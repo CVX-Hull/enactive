@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import subprocess
 from threading import Barrier
 from unittest.mock import Mock
@@ -597,7 +598,7 @@ def test_tight_rsi_budget_reserves_exactly_the_completion_floor(fx):
     observations = {source: replace(item, fallible_evidence=('Check the visible access panel.',))}
     seed = worker._seed(None, None)
     floor = completion_floor(seed)
-    options = dict(seed=seed, observations=observations, transitions=())
+    options = dict(seed=seed, observations=observations)
     floor_settings = sleep_model.ModelSettings(MODEL, max_output_tokens=floor)
     _, exact_budget = sleep_model.prepare(floor_settings, **options, token_budget=20_000)
     settings = sleep_model.ModelSettings(MODEL)
@@ -615,22 +616,20 @@ def test_prompt_packing_preserves_segment_boundaries_and_salient_middle_evidence
     observations['source-12'] = replace(observations['source-12'], verified_evidence=('Actions: key UP',),
                                          mechanically_grounded=True)
     observations['source-21'] = replace(observations['source-21'], fallible_evidence=('Call refused.',))
-    transition = sleep_gate.Transition('source-30', ('closed',), ('open',))
     settings = sleep_model.ModelSettings(MODEL)
-    options = dict(seed=document(), transitions=(transition,), token_budget=30_000)
+    options = dict(seed=document(), token_budget=30_000)
     wire, _ = sleep_model.prepare(settings, observations=observations, **options)
     reordered, _ = sleep_model.prepare(settings, observations=dict(reversed(list(observations.items()))), **options)
     assert wire == reordered
     packet = json.loads(json.loads(wire)['messages'][1]['content'])
     seqs = [row['op_seq'] for row in supplied_rows(packet)]
     assert len(seqs) == 32 and len(set(seqs)) == 32
-    assert {1, 12, 21, 30, 64} <= set(seqs)
+    assert {1, 12, 21, 64} <= set(seqs)
     # Only grounded observations are citable; ungrounded frames are context without evidence fields.
     assert [row['op_seq'] for row in packet['observations']] == [12, 21]
     assert all('verified_evidence' not in row and 'fallible_evidence' not in row for row in packet['context'])
-    assert packet['transitions'][0]['source_id'] == 'source-30'
-    assert sleep_model.prepare(settings, seed=document(), observations={}, transitions=(transition,),
-                               token_budget=30_000) is None
+    assert packet.keys() == {'notes', 'observations', 'context'}
+    assert sleep_model.prepare(settings, observations={}, **options) is None
 
     def bound(_model, _wire, request):
         return 100 * len(supplied_rows(json.loads(request['messages'][1]['content'])))
@@ -639,7 +638,7 @@ def test_prompt_packing_preserves_segment_boundaries_and_salient_middle_evidence
     budget = completion_floor(options['seed']) + 300
     wire, _ = sleep_model.prepare(settings, observations=observations, **(options | {'token_budget': budget}))
     packet = json.loads(json.loads(wire)['messages'][1]['content'])
-    assert [row['op_seq'] for row in supplied_rows(packet)] == [12, 21, 30]
+    assert [row['op_seq'] for row in supplied_rows(packet)] == [1, 12, 21]
 
 
 def test_a_broker_refusal_is_reported_distinctly_and_never_retried(tmp_path):
@@ -862,25 +861,20 @@ def test_a_rejection_is_recorded_in_the_published_ledger_and_a_duplicate_is_inac
     assert fx.lineage.read_notes_head() == pointer  # a duplicate never reaches the CAS
 
 
-@pytest.mark.parametrize('guide, op_seq, source', [
-    ('Phone-off through step 154.', 125, '4431'),
-    ('The flashlight first activated at step 154 ahead of proving step 153.', 154, '6109'),
-    ('The phone was still off, keep it off.', 154, '6109'),
-    ('Keep the flashlight off.', 154, '6109'),
-    ('The flashlight was out through step 170.', 154, '6109'),
-])
-def test_wave_six_step_153_counterexample(guide, op_seq, source):
-    session = sleep_gate.WAVE_SIX_SESSION
-    row = record(session=session, op_seq=op_seq, source_id=f'{session}-{source}', guidance=guide)
-    doc = document(records=[row])
-    anchors = {row['temporal_anchor']['source_id']: sleep_gate.Observation(
-        session, op_seq, 'b' * 64, 50., verified_evidence=('Actions: key UP',), mechanically_grounded=True),
-        sleep_gate.WAVE_SIX_PROOF: sleep_gate.Observation(
-            session, 153, 'b' * 64, 49., verified_evidence=('Actions: key UP',), mechanically_grounded=True)}
-    _, disposition, reason, _, gate = sleep_gate.evaluate(notes_proposal(doc), current=None, digest=None, world=doc['world'],
-        lineage=doc['lineage'], lineage_key=doc['lineage_key'], observations=anchors)
-    assert (disposition, reason) == ('rejected', 'step_153_counterexample_failed')
-    assert (gate['probes_run'], gate['probes_passed']) == (2, 1)
+def test_a_historical_wave_six_rejection_stays_readable_in_the_ledger():
+    """Persisted `operational-notes/2` ledgers may hold a reason code that Sleep does not emit."""
+    entry = dict(fingerprint='f' * 64, reason_code='step_153_counterexample_failed',
+                 detail='Historical Wave 6 refusal.', sleep_id='historical', recorded_wall=1000.0)
+    historical = dict(document(records=[]), rejection_ledger=[entry])
+    historical['token_count'] = notes.estimate_tokens(historical)
+    assert notes.validate(historical)['rejection_ledger'] == [entry]
+
+
+def test_production_sleep_sources_carry_no_run_or_game_vocabulary():
+    """P-GENERALITY: the shared Sleep path holds no recorded session, game object or one-run probe."""
+    fixture = re.compile(r'302f07e3e84b502cfe9822e8ab997ffe|phone|flashlight|step_153|wave[ _-]?(?:six|6)', re.IGNORECASE)
+    for module in (sleep_gate, sleep, sleep_model):
+        assert fixture.findall(Path(module.__file__).read_text()) == [], module.__name__
 
 
 @pytest.mark.parametrize('changes, disposition, reason', [
@@ -904,7 +898,7 @@ def test_note_revision_integrity_and_verified_revisions(changes, disposition, re
         lineage=doc['lineage'], lineage_key=doc['lineage_key'], observations=anchors)
     assert (state, reported) == (disposition, reason)
     if disposition == 'published':
-        assert result == doc and gate['probes_passed'] == 3
+        assert result == doc and (gate['probes_run'], gate['probes_passed']) == (2, 2)
 
 
 def test_an_explicit_verified_prune_and_an_unverified_source(fx):
@@ -1146,7 +1140,7 @@ def test_grounded_empty_seed_joins_settled_store_and_closed_trace_on_reclaim(tmp
             candidate['records'][0]['provenance'], model_id=MODEL))]
         assert set(summary['input_diagnostics']) == {
             'observation_count', 'supplied_observation_count', 'supplied_op_seq_range',
-            'transition_count', 'supplied_transition_count', 'prompt_bytes', 'max_completion_tokens'}
+            'prompt_bytes', 'max_completion_tokens'}
     finally:
         fixture.close()
 
@@ -1221,7 +1215,7 @@ def test_a_full_rejection_ledger_stays_host_owned_and_bad_envelopes_deduplicate(
     observation = sleep_gate.Observation('a' * 32, 1, 'b' * 64, 1000.0, verified_evidence=('input settled as completed',),
                                          mechanically_grounded=True)
     prepared = sleep_model.prepare(sleep_model.ModelSettings('model'), seed=seed,
-                                   observations={'src-1': observation}, transitions=(), token_budget=200_000)
+                                   observations={'src-1': observation}, token_budget=200_000)
     assert prepared is not None
     wire, _ = prepared
     # Neither the prompt nor the completion floor carries the ledger; materialization copies it verbatim.
@@ -1672,7 +1666,7 @@ def test_front_loaded_fallible_evidence_never_starves_late_segment_coverage(dist
     seed = dict(schema=notes.SCHEMA, lineage_key='0' * 32, world=WORLD, lineage=LABEL, revision=1,
                 parent_sha256=None, max_tokens=notes.MAX_TOKENS, token_count=0, records=[], rejection_ledger=[])
     wire, _ = sleep_model.request_body(sleep_model.ModelSettings(MODEL, routing={'only': ['openai']}),
-                                       seed, observations, [], 200_000)
+                                       seed, observations, 200_000)
     payload = json.loads(wire)
     assert payload['provider'] == {'only': ['openai'], 'require_parameters': True}
     packet = json.loads(payload['messages'][1]['content'])

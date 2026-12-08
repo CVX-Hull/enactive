@@ -4,32 +4,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import re
-import unicodedata
 
 from harness.curator import operational_notes as notes
 from harness.jsonio import canonical
 
-WAVE_SIX_SESSION = '302f07e3e84b502cfe9822e8ab997ffe'
 DEFERRED = re.compile(
     r'\b(?:skills?[\s_-]+(?:files?|librar(?:y|ies))|code[\s_-]+(?:patch(?:es)?|rewrit(?:e|es|ing))|'
     r'(?:patch|rewrite|modify)[\s_-]+(?:the[\s_-]+)?code|update[\s_-]+(?:the[\s_-]+)?weights|'
     r'(?:weight|gradient)[\s_-]+(?:updat(?:e|es|ing)|patch(?:es)?|rewrit(?:e|es|ing))|'
     r'fine[\s_-]*tun(?:e|es|ing)|lora)\b', re.IGNORECASE,
 )
-STEP = re.compile(r'\b(?:step\s*[=: -]?\s*|through\s+|until\s+|at\s+|from\s+|to\s+)(\d+)\b', re.IGNORECASE)
 DEFERRED_PAYLOAD = re.compile(r'diff --git|\*\*\* begin patch|\bskill\.md\b|\.safetensors\b', re.IGNORECASE)
-EARLIEST = re.compile(r'\b(?:first|earliest|began|transitioned|activated|turned on)\b', re.IGNORECASE)
-TRANSITION_STEP = re.compile(
-    r'\b(?:first|earliest|began|transitioned|activated|turned on)\b[^.!?]{0,60}?'
-    r'\b(?:step\s+|at\s+)(\d+)\b', re.IGNORECASE,
-)
-LIGHT_SUBJECT = re.compile(r'\b(?:\w*phone|flashlight|cell\s*phone)\b')
-LIGHT_WORD = re.compile(rf'{LIGHT_SUBJECT.pattern}|\b\w+\b')
-LIGHT_OFF = frozenset(('off', 'out', 'unlit', 'unpowered', 'inactive', 'dark', 'disabled'))
-LIGHT_ON = frozenset(('on', 'lit', 'activated', 'active', 'enabled'))
-LIGHT_NEGATION = frozenset(('not', 'never', 'no', 'without'))
-LIGHT_CONTRACTION = re.compile(r"n['’]t\b")
-REPEATED_OFF = re.compile(r'\b(?:keep\s+it|stays|still|remains)\s+off\b')
 
 
 @dataclass(frozen=True)
@@ -49,18 +34,6 @@ class Observation:
     @property
     def grounded(self) -> bool:
         return self.mechanically_grounded or bool(self.fallible_evidence)
-
-
-@dataclass(frozen=True)
-class Transition:
-    source_id: str
-    before: tuple[str, ...]
-    after: tuple[str, ...]
-    counterexample: bool = False
-
-
-WAVE_SIX_PROOF = f'{WAVE_SIX_SESSION}-6067'
-WAVE_SIX_TRANSITION = Transition(WAVE_SIX_PROOF, (), (), True)
 
 
 class Refusal(ValueError):
@@ -92,65 +65,6 @@ def _matches(record, observations):
             or anchor['observed_wall'] != observation.observed_wall
             or anchor['clock_label'] != observation.clock_label):
         raise Refusal('temporal_anchor_conflict', f"{record['id']} does not preserve the verified source anchor")
-
-
-def _light_claims(text):
-    text = LIGHT_CONTRACTION.sub(' not', text)
-    prior = later = False
-    for clause in re.split(r'[.!?;]', text):
-        words = [match.group() for match in LIGHT_WORD.finditer(clause)]
-        for index, word in enumerate(words):
-            if LIGHT_SUBJECT.fullmatch(word) is None:
-                continue
-            for position in range(max(0, index - 7), min(len(words), index + 8)):
-                state = words[position]
-                if state in LIGHT_OFF:
-                    prior = True
-                elif state in LIGHT_ON or (word == 'flashlight' and words[position:index] == ['activate', 'the']):
-                    if LIGHT_NEGATION.intersection(words[max(0, position - 4):position]):
-                        prior = True
-                    else:
-                        later = True
-        subject = LIGHT_SUBJECT.search(clause)
-        if subject is not None and REPEATED_OFF.search(clause, subject.end()):
-            prior = True
-    return prior, later
-
-
-def _temporal_probe(records, observations, transitions):
-    for transition in transitions:
-        proof = observations.get(transition.source_id)
-        if proof is not None:
-            session, proving_step = proof.session, proof.op_seq
-        elif transition.counterexample:
-            # The independently observed counterexample remains available when only
-            # the earlier or later Wave 6 source is selected.
-            session, proving_step = WAVE_SIX_SESSION, 153
-        else:
-            continue
-        for record in records:
-            anchor = record['temporal_anchor']
-            if anchor['session'] != session:
-                continue
-            text = re.sub(r'[-_]', ' ', unicodedata.normalize(
-                'NFKC', record['precondition'] + '. ' + record['guidance']).casefold())
-            steps = [int(step) for step in STEP.findall(text)]
-            if transition.counterexample:
-                prior, later = _light_claims(text)
-            else:
-                prior = any(term in text for term in transition.before)
-                later = any(term in text for term in transition.after)
-            crosses = prior and not later and (anchor['op_seq'] >= proving_step or any(step >= proving_step for step in steps))
-            premature = later and anchor['op_seq'] < proving_step and (
-                EARLIEST.search(text) or re.search(r'\b(?:already|from|since)\b', text))
-            claimed = [int(step) for step in TRANSITION_STEP.findall(text)]
-            late_anchor = anchor['op_seq'] > proving_step and EARLIEST.search(text)
-            misordered = (any(left > right == proving_step for left, right in zip(steps, steps[1:]))
-                          and re.search(r'\b(?:before|ahead of)\b', text))
-            ordered_late = later and (late_anchor or any(step > proving_step for step in claimed) or misordered)
-            if crosses or ordered_late or premature:
-                reason = 'step_153_counterexample_failed' if transition.counterexample else 'temporal_anchor_conflict'
-                raise Refusal(reason, f"{record['id']} conflicts with the covered transition at step {proving_step}")
 
 
 def _check_prunes(old, active, prunes, observations):
@@ -202,11 +116,11 @@ def _fingerprint_record(record, old, revision):
             if key not in expected or type(value) is not int or value != expected[key]}
 
 
-def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observations, transitions=(), supplied=None):
+def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observations, supplied=None):
     """Return the proposal, disposition, reason, detail and exact gate counters.
 
     Record and prune citations must come from `supplied`, the observations a model was shown (default: all
-    closed `observations`); the temporal probe still reads every closed observation."""
+    closed `observations`)."""
     citable = observations if supplied is None else supplied
     gate = dict(passed=False, probes_run=0, probes_passed=0, reason_codes=[],
                 rejection_ledger_size=len(current['rejection_ledger']) if current else 0, candidate_fingerprint=None)
@@ -270,10 +184,6 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
         gate['probes_run'] += 1
         for record in changes:
             _matches(record, citable)
-        gate['probes_passed'] += 1
-
-        gate['probes_run'] += 1
-        _temporal_probe(active.values(), observations, (*transitions, WAVE_SIX_TRANSITION))
         gate['probes_passed'] += 1
 
         gate['probes_run'] += 1
