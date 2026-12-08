@@ -110,6 +110,20 @@ def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):
     assert source_id in briefs["rolling"] and source_id in briefs["tail"]
     assert f"`{source_id}` (cited by a player hint)" in briefs["tail"]
     assert "player hint)" not in briefs["rolling"]
+    # Serialized admission request preserves the non-authoritative changed-world fence when cues exist.
+    from harness.curator import hygiene as curator_hygiene
+    changed_rows = [
+        dict(id="old-lamp", record="fact", statement_kind="state", state_key="lamp",
+             text="Lamp burned with amber glass.", tags=[], links=[],
+             scope={"game": "fixture", "world": "w1"}, lifecycle_state="ended",
+             superseded_reason="changed", superseded_by=["new-lamp"]),
+        dict(id="new-lamp", record="fact", statement_kind="state", state_key="lamp",
+             text="Lamp is dark.", tags=[], links=[],
+             scope={"game": "fixture", "world": "w1"}, lifecycle_state="active"),
+    ]
+    cued_section = curator_hygiene.changed_reading_section(changed_rows, world="w1")
+    assert cued_section[4] == curator_hygiene.CHANGED_READINGS_OPEN
+    assert cued_section[-1] == curator_hygiene.CHANGED_READINGS_CLOSE
     assert "`steps.jsonl`" in prompt and '`statement_kind: "state"` with a `state_key`' in prompt
     assert "hygiene" in briefs["hygiene"] and "grooming.md" in briefs["hygiene"]
     for mode, body in zip(briefs, (rolling, tail, hygiene), strict=True):

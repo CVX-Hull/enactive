@@ -129,7 +129,7 @@ Write facts so they read accurately many turns later without the ingestion windo
 2. **Preserve decision-critical specifics verbatim:** keep exact displayed readings, counts,
    percentages, rates, estimates, and control selectors or keybindings verbatim from the frames.
    A fact about using a control or interface states the visible starting mode or screen, the exact
-   input keys with their modifiers (as the step's actions in `steps.jsonl` record them), and the
+   observed input actions (keys with modifiers, text, or clicks as `steps.jsonl` records them), and the
    observed result. Keep a finding that lacks one of the three in a draft. A key listing shown on
    screen is recorded as what that screen lists, not as an observed result.
 3. **Preserve ongoing aspect and view-scoped absence:** report what a view showed (including local
@@ -338,7 +338,7 @@ Example submission (state transition with `frame_clocks`, atomic world-article r
      "facts": ["camp-brazier-fuel-empty"]}]},
   {"op": "add_fact", "fact": {"schema": "curator-fact/8", "record": "fact", "id": "help-key-lists-commands",
    "statement_kind": "observation", "tags": ["key-binding"],
-   "text": "On the map view, pressing ? with no modifier opened the keybindings screen listing commands and their keys.",
+   "text": "On the map view, sending key ? (recorded with empty modifiers; shifted punctuation implies Shift) opened the keybindings screen listing commands and their keys.",
    "scope": {}, "links": [], "citations": ["0f1e2d3c4b5a69788796a5b4c3d2e1f0-40"]}}
  ]}
 ```

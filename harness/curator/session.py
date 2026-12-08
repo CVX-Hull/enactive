@@ -196,17 +196,27 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
               'Check their source evidence before proposing knowledge. No additional operator hints.']
     records = repo.records(version)
     lines += ['', *_axes_section(trace_manifest, records), '', *type_usage.section(records)]
+    closeout = ['', '## Close-out', '',
+                'Put each proposed change in `submissions/<id>/submission.json`; work to continue later in '
+                '`drafts/<id>/`. Everything else is discarded.', '']
     if session_kind == 'admission':
         sessions = trace_manifest['sessions']
-        cues = hygiene.changed_reading_section(records, world=sessions[-1].get('world') if sessions else None)
-        if cues:
-            lines += ['', *cues]
+        last_session = sessions[-1] if sessions else None
+        active_world = (last_session.get('world')
+                        if isinstance(last_session, dict) and last_session.get('label_check') != 'failed' else None)
+        if isinstance(active_world, str) and active_world.strip():
+            base_bytes = len('\n'.join([*lines, *closeout]).encode('utf-8'))
+            # Reserve 2 bytes for the blank separator line and newline around the optional section.
+            remaining = 262_144 - base_bytes - 2
+            if remaining > 0:
+                cues = hygiene.changed_reading_section(
+                    records, world=active_world, max_bytes=min(hygiene.MAX_SECTION_BYTES, remaining))
+                if cues:
+                    lines += ['', *cues]
     if session_kind == 'hygiene':
         lines += ['', *_grooming_worklist(records), '',
                   *hygiene.worklist_section(records, provenance=repo.provenance(version), version=version, history=history)]
-    lines += ['', '## Close-out', '',
-              'Put each proposed change in `submissions/<id>/submission.json`; work to continue later in '
-              '`drafts/<id>/`. Everything else is discarded.', '']
+    lines += closeout
     return '\n'.join(lines)
 
 

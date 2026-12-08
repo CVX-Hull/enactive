@@ -1275,7 +1275,7 @@ test('the shared prompt teaches only admission and hygiene, real files and no fa
 test('the shared prompt keeps its inspection and authoring rules game-general', () => {
   const prompt = REAL_PROMPT.replace(/\s+/g, ' ');
   assert.doesNotMatch(prompt, /\b(?:combat|injur\w*|healing|character-status)\b/i);
-  assert.match(prompt, /visible starting mode or screen, the exact input keys with their modifiers .*? observed result/);
+  assert.match(prompt, /visible starting mode or screen, the exact observed input actions .*? observed result/);
   assert.match(prompt, /volatile world state as standalone keyed facts/);
   assert.match(prompt, /MUST update the affected citing world-article claim block/);
 });

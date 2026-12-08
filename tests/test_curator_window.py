@@ -198,11 +198,27 @@ def test_hint_sources_take_each_answered_calls_first_frame_before_any_second(tmp
 
     directory = tmp_path/'s'/'actor-1'
     directory.mkdir(parents=True)
-    rows = [call(5, 6), call(7, tool='player_source'), call(8, outcome=dict(error=True)), call(9, outcome=None),
-            call(99, 2, 5), dict(tool='player_hint', outcome=dict(error=False), arguments={})]
+    rows = [
+        call(5, 6),
+        call(7, tool='player_source'),
+        call(8, outcome=dict(error=True)),
+        call(3, outcome=dict(refused=True, reason='blocked')),
+        call(4, outcome=dict(unfinished=True)),
+        call(9, outcome=None),
+        call(99, 2, 5),
+        dict(tool='player_hint', outcome=dict(error=False), arguments={}),
+        dict(tool='player_hint', outcome=dict(error=False), arguments=dict(source_ids=[['nested'], 42, None])),
+        dict(tool='player_hint', outcome=dict(error=False), arguments=dict(source_ids=123)),
+        'not-a-dict',
+    ]
     (directory/'tools.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
-    manifest = dict(sessions=[dict(name='s', actors=[dict(directory='actor-1')])])
+    manifest = dict(sessions=[
+        dict(name='s', actors=[dict(directory='actor-1'), dict(directory='missing-actor')]),
+    ])
     assert [source.rsplit('-', 1)[1] for source in hint_sources(tmp_path, manifest, frames)] == ['5', '2', '6']
+    # Corrupt JSON does not crash advisory hint extraction.
+    (directory/'tools.jsonl').write_text('{bad json\n')
+    assert hint_sources(tmp_path, manifest, frames) == []
 
 
 def test_sealed_second_session_of_the_continuous_play_validation_opens_on_its_hinted_frame(tmp_path):

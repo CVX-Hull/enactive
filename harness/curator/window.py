@@ -186,14 +186,31 @@ def hint_sources(out: Path, manifest: dict, frames: dict[str, dict]) -> list[str
     does not crowd out the others.
     """
     cited = []
-    for session in manifest['sessions']:
-        for actor in session['actors']:
-            for call in _jsonl(out/session['name']/actor['directory']/'tools.jsonl'):
-                outcome = call.get('outcome')
-                if call.get('tool') != 'player_hint' or not outcome or outcome.get('error'):
+    for session in manifest.get('sessions', ()):
+        if not isinstance(session, dict) or not isinstance(session.get('name'), str):
+            continue
+        for actor in session.get('actors', ()):
+            if not isinstance(actor, dict) or not isinstance(actor.get('directory'), str):
+                continue
+            path = out/session['name']/actor['directory']/'tools.jsonl'
+            if not path.is_file():
+                continue
+            try:
+                calls = _jsonl(path)
+            except (OSError, UnicodeDecodeError, ValueError):
+                continue
+            for call in calls:
+                if not isinstance(call, dict) or call.get('tool') != 'player_hint':
                     continue
-                sources = (call.get('arguments') or {}).get('source_ids') or []
-                cited.append([source for source in sources if source in frames])
+                outcome = call.get('outcome')
+                if (not isinstance(outcome, dict) or outcome.get('error')
+                        or outcome.get('refused') or outcome.get('unfinished')):
+                    continue
+                arguments = call.get('arguments')
+                sources = arguments.get('source_ids') if isinstance(arguments, dict) else None
+                if not isinstance(sources, list):
+                    continue
+                cited.append([source for source in sources if isinstance(source, str) and source in frames])
     return list(dict.fromkeys(source for turn in zip_longest(*cited) for source in turn if source is not None))
 
 

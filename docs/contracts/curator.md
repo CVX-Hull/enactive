@@ -218,10 +218,11 @@ govern the fields.
   frame when direct evidence is needed. The gameplay briefing lists at most 24 standalone
   facts ([Six-tier briefing](player-host.md#six-tier-briefing)).
 - **Control facts.** A fact about using a control or interface states the visible starting
-  mode or screen, the exact input keys with their modifiers and the observed result. A finding
-  that lacks one of these stays in a draft. A key listing shown on screen is recorded as what
-  the screen lists. The [shared instructions](../../tools/curator_host/prompt.md) carry this
-  authoring rule. The gate does not check it.
+  mode or screen, the exact observed input actions (keys with modifiers, text, or clicks) and
+  the observed result. A finding that lacks one of these stays in a draft. A key listing shown
+  on screen is recorded as what the screen lists. The
+  [shared instructions](../../tools/curator_host/prompt.md) carry this authoring rule. The gate
+  does not check it.
 - **Existence pins.** A `state_key` pin requires an eligible active or contested
   reading of the key and survives ordinary value change. The effective support graph
   on each surviving timeline must be acyclic.
@@ -555,9 +556,11 @@ Live trigger thresholds and the runner's clean-pass digest use work available to
 hygiene. Findings awaiting observation or evidenced boundary review and changed-reading
 inspection cues are visible in the brief and excluded from live scheduling.
 
-An admission brief shows the same changed-reading cues, for the world of its last trace
-session, in an advisory section that is omitted when there are none. Each of the two cue
-lists holds at most 25 rows and the section at most 16,384 bytes.
+An admission brief shows the same changed-reading cues, for the verified world of its last trace
+session, inside a non-authoritative `BEGIN CHANGED WORLD READINGS` / `END CHANGED WORLD READINGS`
+fence that is omitted when no verified world or cues exist or when the section cannot fit inside the
+host's 262,144-byte brief limit. Each of the two cue lists holds at most 25 rows and the section at
+most 16,384 bytes (with each loss row showing at most 8 missing terms inline).
 
 ### Live runner configuration
 

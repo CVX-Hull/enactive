@@ -318,14 +318,27 @@ def test_changed_reading_section_reuses_the_worklist_cues_for_one_world_and_stay
              _reading('gone', 'Skiff was missing.', state_key='skiff', scope=other)]
     section = hygiene.changed_reading_section([*here, *there], world='camp')
     assert section[0] == '## Changed world readings (advisory)'
+    assert hygiene.CHANGED_READINGS_OPEN in section and section[-1] == hygiene.CHANGED_READINGS_CLOSE
     assert any('`start` → `later`' in line and '`amber`' in line for line in section)
     assert '- `lamp` (camp) has 1 changed transition.' in section
     assert not any('skiff' in line for line in section)
-    assert any('skiff' in line for line in hygiene.changed_reading_section([*here, *there]))
+    # Without a verified world, changed_reading_section returns nothing (never leaks other worlds).
+    assert hygiene.changed_reading_section([*here, *there]) == []
+    assert hygiene.changed_reading_section([*here, *there], world='') == []
     assert set(line for line in section if line.startswith('- ')) <= set(worklist_section(here, provenance=PROVENANCE))
-    assert hygiene.changed_reading_section(here[1:]) == []
-    bounded = hygiene.changed_reading_section(here, max_bytes=250)
-    assert 'truncated' in bounded[-1] and sum(len(line.encode()) + 1 for line in bounded) <= 250
+    assert hygiene.changed_reading_section(here[1:], world='camp') == []
+    # Long missing-term lists are capped inline so churn rows are never suppressed.
+    long_text = ' '.join(f'term{index:02d}word' for index in range(20))
+    long_here = [changed('start', 'later', long_text, 'lamp'),
+                 _reading('later', 'Lamp is dark.', state_key='lamp')]
+    long_section = hygiene.changed_reading_section(long_here, world='camp')
+    assert any('(+12 more)' in line for line in long_section)
+    assert '- `lamp` (camp) has 1 changed transition.' in long_section
+    # Truncation preserves the closing fence within max_bytes.
+    bounded = hygiene.changed_reading_section(here, world='camp', max_bytes=360)
+    assert bounded[-1] == hygiene.CHANGED_READINGS_CLOSE
+    assert 'truncated' in bounded[-2] and sum(len(line.encode()) + 1 for line in bounded) <= 360
+    assert hygiene.changed_reading_section(here, world='camp', max_bytes=50) == []
 
 
 def test_stale_world_premise_groups_dependents_and_does_not_retrigger_text_pass():
