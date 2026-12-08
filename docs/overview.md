@@ -105,7 +105,7 @@ Knowledge moves beside play in four steps, each optional for a run:
    ([#1037](https://github.com/CVX-Hull/enactive/issues/1037)).
 4. **Consolidate.** After a planned stop, the live runner can drain the sealed eligible tail. Between closed Wake ranges, the operator can run
    [Sleep consolidation](operations/curator-hosts.md#inter-session-sleep-consolidation) (`sleep-consolidation/2`) to
-   pin bounded `operational-notes/2` artifacts under `<5%` RSI Tax and deterministic/paired regression gates and measure offline Wake error-token density.
+   pin bounded `operational-notes/2` artifacts under `<5%` RSI Tax and deterministic source-anchor and prune gates and measure offline Wake error-token density.
 
 No cheaper player model is adopted; the
 [acceptance index](acceptance/index.md) holds each investigation and its limits.

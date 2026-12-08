@@ -677,9 +677,9 @@ or pruning one requires verified mechanical evidence from the cited operation.
 Actor interpretations use `AGENT_HYPOTHESIS`. Sleep abstains with
 `no_grounded_wake_evidence` before a call when the segment has only retained
 frames. A model response with `evidence_resolved: false` abstains with
-`noisy_or_unresolved_evidence`. Packing spreads bounded observations (`MAX_PROMPT_OBSERVATIONS = 32`) across
-the full segment span, alternating distinct mechanical and fallible observations.
-At least one observation and a completion allowance must fit the
+`noisy_or_unresolved_evidence`. Packing samples bounded observations (`MAX_PROMPT_OBSERVATIONS = 32`) across
+the segment's sorted observations subject to the budget, alternating distinct mechanical and fallible observations.
+At least one grounded observation and a completion allowance must fit the
 remaining RSI budget. The completion floor is the UTF-8 byte length of a compact delta
 restating every active record divided by four and rounded up, plus 256 tokens. The model
 receives a strict JSON Schema `response_format` and returns a closed compact delta

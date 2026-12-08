@@ -13,7 +13,6 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 import http.client
-from itertools import chain
 import json
 import math
 import re
@@ -149,12 +148,7 @@ def _observation_order(observations):
                          lambda row: (row[1].verified_evidence, row[1].nearby_operations))
     fallible = _dedupe(_spread([row for row in ordered if row[1].fallible_evidence]),
                        lambda row: (row[1].fallible_evidence, row[1].nearby_operations))
-    primary = _interleave(mechanical, fallible, _spread(ordered))
-    seen = set()
-    for row in chain(primary, _spread([row for row in ordered if row[1].grounded]), _spread(ordered)):
-        if row[0] not in seen:
-            seen.add(row[0])
-            yield row
+    return _interleave(mechanical, fallible, _spread(ordered))
 
 
 def _cited(record):

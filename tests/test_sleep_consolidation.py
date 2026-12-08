@@ -872,7 +872,10 @@ def test_a_historical_wave_six_rejection_stays_readable_in_the_ledger():
 
 def test_production_sleep_sources_carry_no_run_or_game_vocabulary():
     """P-GENERALITY: the shared Sleep path holds no recorded session, game object or one-run probe."""
-    fixture = re.compile(r'302f07e3e84b502cfe9822e8ab997ffe|phone|flashlight|step_153|wave[ _-]?(?:six|6)', re.IGNORECASE)
+    fixture = re.compile(
+        r'\b(?:302f07e3e84b502cfe9822e8ab997ffe|WAVE_SIX|LIGHT_SUBJECT|LIGHT_OFF|LIGHT_ON|'
+        r'step_153|wave[ _-]?(?:six|6)|cell\s*phone|flashlight)\b', re.IGNORECASE,
+    )
     for module in (sleep_gate, sleep, sleep_model):
         assert fixture.findall(Path(module.__file__).read_text()) == [], module.__name__
 
