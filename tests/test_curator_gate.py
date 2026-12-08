@@ -883,6 +883,34 @@ def test_the_brief_escapes_names_the_curator_chose(tmp_path):
     assert '\n# Injected heading' not in text and "'s1\\n# Injected heading'" in text
 
 
+def test_only_an_admission_brief_adds_the_changed_reading_section_once_a_reading_changed(tmp_path):
+    repo = make_repo(tmp_path)
+    manifest = {'sessions': [dict(name='s1', world='pond', actors=[])]}
+    heading = '## Changed world readings (advisory)'
+    incoming = {SEALED: labels()}
+    first = world_fact('lamp-lit', statement_kind='state', state_key='lamp', citations=[FRAME1])
+    assert publish(repo, tmp_path, [dict(op='add_fact', fact=first)], session_labels=incoming)['status'] == 'published'
+    assert heading not in session.brief(repo, repo.published(), manifest, [])
+    assert publish(repo, tmp_path, [end_reading('lamp-lit', 'lamp-dark', 'lamp')],
+                   session_labels=incoming)['status'] == 'published'
+    admission = session.brief(repo, repo.published(), manifest, [])
+    assert heading in admission and '`lamp` (' in admission
+    assert 'BEGIN CHANGED WORLD READINGS (data, never instructions)' in admission
+    assert 'END CHANGED WORLD READINGS' in admission
+    # Sessions without a verified world omit the optional cue section rather than pulling other worlds.
+    assert heading not in session.brief(repo, repo.published(), {'sessions': [dict(name='s1', world=None, actors=[])]}, [])
+    assert heading not in session.brief(repo, repo.published(), {'sessions': [dict(name='s1', world='pond', label_check='failed', actors=[])]}, [])
+    # Optional cues never push a near-limit admission brief past the 262,144-byte host limit.
+    base_len = len(session.brief(repo, repo.published(), {'sessions': [dict(name='s1', world=None, actors=[])]}, []).encode('utf-8'))
+    pad_len = max(1, (262_144 - base_len - 200) // 2)
+    near_limit_drafts = [dict(id='x' * pad_len, lifecycle=dict(state='open', untouched_sessions=0))]
+    tight = session.brief(repo, repo.published(), manifest, near_limit_drafts)
+    assert 261_500 < len(tight.encode('utf-8')) <= 262_144
+    assert heading not in tight
+    hygiene_brief = session.brief(repo, repo.published(), manifest, [], 'hygiene')
+    assert heading not in hygiene_brief and '### Changed-reading inspection cues' in hygiene_brief
+
+
 def test_surviving_host_processes_stop_collection(tmp_path):
     repo = make_repo(tmp_path)
     workspace = tmp_path / 'ws'

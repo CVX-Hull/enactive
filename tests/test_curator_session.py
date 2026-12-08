@@ -441,6 +441,24 @@ def test_a_window_session_is_given_only_its_steps_and_frames_and_the_brief_says_
     assert record['manifest']['inputs']['window'] == window.record() and record['manifest']['inputs']['window_frames'] == 3
 
 
+def test_a_window_sessions_brief_opens_on_the_frames_its_player_hints_cite(tmp_path):
+    trace = make_long_session(tmp_path/'evidence', actors=('actor-1',))
+    host_log, = trace.rglob('host.jsonl')
+    events = [json.loads(line) for line in host_log.read_text().splitlines()]
+    hint, = (event for event in events if event.get('type') == 'tool-start' and event.get('tool') == 'player_hint'
+             and event['arguments']['text'] == 'hint at step 9')
+    hint['arguments']['source_ids'] = [frame_id(2), frame_id(8)]  # frame 2 is before the window
+    host_log.write_text(''.join(json.dumps(event) + '\n' for event in events))
+    repo = Repository(tmp_path/'knowledge', 'testgame')
+    repo.ensure()
+    record = run_session(repo, [trace], host(tmp_path, 'hinted', IDLE), window=Window('s1', 'actor-1', 3, 9))
+    assert record['manifest']['lifecycle']['state'] == 'sealed', record['manifest']['lifecycle']
+    brief = (repo.state/'sessions'/record['manifest']['id']/'brief.md').read_text()
+    listed = [line for line in brief.splitlines() if line.startswith('- Step ')]
+    assert listed == [*(f'- Step {seq}: `{frame_id(seq)}`' for seq in (3, 4, 5)),
+                      f'- Step 8: `{frame_id(8)}` (cited by a player hint)']
+
+
 def test_a_window_session_cannot_cite_a_frame_outside_its_range_and_publishes_its_coverage(tmp_path, long_world):
     repo, trace = long_world
     window = Window('s1', 'actor-1', 4, 6)

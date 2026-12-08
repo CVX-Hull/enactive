@@ -18,8 +18,10 @@ range are not in `trace/frames/`, so the gate's provenance check refuses a citat
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import hashlib
+from itertools import zip_longest
 import json
 from pathlib import Path
 import re
@@ -31,6 +33,7 @@ from harness.watch_terminal import actor_id_ordinal
 from .gate import COVERAGE
 
 MANIFEST = 'manifest.json'
+OPENING_BATCH = 4  # one `view_frame` call
 NAME = re.compile(r'[A-Za-z0-9_-]+')
 DROPPED = ('every other actor', 'sealed handoff packets', 'standalone store artifacts',
            "the actor's final report", 'steps, tool calls and frames outside the window')
@@ -176,9 +179,56 @@ class FramePositions(dict[str, dict]):
         self.sessions = sessions
 
 
-def opening_frames(frames: dict[str, dict]) -> list[tuple[str, dict]]:
-    """One chronological view_frame batch to check for early changes in a window."""
-    return sorted(frames.items(), key=lambda item: (item[1]['order'], item[0]))[:4]
+def hint_sources(out: Path, manifest: dict, frames: dict[str, dict]) -> list[str]:
+    """The ids in `frames` that the trace's answered, unrefused `player_hint` calls cite, each once.
+
+    Every call's first cited frame comes before any call's second, so one hint with many sources
+    does not crowd out the others.
+    """
+    cited = []
+    for session in manifest.get('sessions', ()):
+        if not isinstance(session, dict) or not isinstance(session.get('name'), str):
+            continue
+        for actor in session.get('actors', ()):
+            if not isinstance(actor, dict) or not isinstance(actor.get('directory'), str):
+                continue
+            path = out/session['name']/actor['directory']/'tools.jsonl'
+            if not path.is_file():
+                continue
+            try:
+                calls = _jsonl(path)
+            except (OSError, UnicodeDecodeError, ValueError):
+                continue
+            for call in calls:
+                if not isinstance(call, dict) or call.get('tool') != 'player_hint':
+                    continue
+                outcome = call.get('outcome')
+                if (not isinstance(outcome, dict) or outcome.get('error')
+                        or outcome.get('refused') or outcome.get('unfinished')):
+                    continue
+                arguments = call.get('arguments')
+                sources = arguments.get('source_ids') if isinstance(arguments, dict) else None
+                if not isinstance(sources, list):
+                    continue
+                cited.append([source for source in sources if isinstance(source, str) and source in frames])
+    return list(dict.fromkeys(source for turn in zip_longest(*cited) for source in turn if source is not None))
+
+
+def opening_frames(frames: dict[str, dict], *, hint_frames: Sequence[str] = ()) -> list[tuple[str, dict]]:
+    """One view_frame batch, in trace order, to check for early changes in a window.
+
+    It holds the earliest frame, then up to three of `hint_frames` in the order given, then the
+    earliest remaining frames.
+    """
+    ordered = sorted(frames.items(), key=lambda item: (item[1]['order'], item[0]))
+    chosen = {frame for frame, _ in ordered[:1]}
+    chosen.update([frame for frame in dict.fromkeys(hint_frames) if frame in frames and frame not in chosen]
+                  [:OPENING_BATCH - 1])
+    for frame, _ in ordered:
+        if len(chosen) >= OPENING_BATCH:
+            break
+        chosen.add(frame)
+    return [item for item in ordered if item[0] in chosen]
 
 
 def session_labels(manifest: dict) -> dict[str, dict]:

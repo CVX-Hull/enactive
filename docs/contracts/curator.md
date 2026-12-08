@@ -217,6 +217,12 @@ govern the fields.
   citation. Later admissions can use the verified text for closeout and retrieve the
   frame when direct evidence is needed. The gameplay briefing lists at most 24 standalone
   facts ([Six-tier briefing](player-host.md#six-tier-briefing)).
+- **Control facts.** A fact about using a control or interface states the visible starting
+  mode or screen, the exact observed input actions (keys with modifiers, text, or clicks) and
+  the observed result. A finding that lacks one of these stays in a draft. A key listing shown
+  on screen is recorded as what the screen lists. The
+  [shared instructions](../../tools/curator_host/prompt.md) carry this authoring rule. The gate
+  does not check it.
 - **Existence pins.** A `state_key` pin requires an eligible active or contested
   reading of the key and survives ordinary value change. The effective support graph
   on each surviving timeline must be acyclic.
@@ -257,6 +263,11 @@ across revisions; software assigns each revision ID `<slug>@v<N>`.
 An article's stored scope combines the scopes of its cited facts with any declared
 non-world axes: an unbound article cites unbound facts, and a world-bound article cites
 facts of that one world or unbound facts. Every claim traces through a fact to a frame.
+
+By default the curator records volatile world state as standalone keyed `state` facts, and
+writes articles for reusable procedures, mechanics and enduring references. Short current world
+articles remain available. A submission that changes or ends a world fact cited by a current
+world article updates that article in the same submission.
 
 <a id="submissions-curator-submission3"></a>
 
@@ -475,6 +486,9 @@ projection in place; the full window changes nothing.
   canonical `seq` values, not positions among those steps) and what was dropped, and its hashes are of the narrowed
   trace. The session brief surfaces up to four opening frames in step order for
   checking continuity before sampling the rest of the window under the host image cap.
+  They are the earliest frame, up to three in-window frames cited by the window's answered,
+  unrefused `player_hint` calls (labelled as such, taking every call's first source before
+  any call's second), and the earliest remaining frames. A hint stays a fallible report.
 - **Refused.** A window that starts after the actor's last step aborts the session
   before the host runs. The gate refuses a citation of a frame outside the range.
 
@@ -541,6 +555,12 @@ Structural signals retain the `8,192` UTF-8 byte article-size cutoff and bibliog
 Live trigger thresholds and the runner's clean-pass digest use work available to text-only
 hygiene. Findings awaiting observation or evidenced boundary review and changed-reading
 inspection cues are visible in the brief and excluded from live scheduling.
+
+An admission brief shows the same changed-reading cues, for the verified world of its last trace
+session, inside a non-authoritative `BEGIN CHANGED WORLD READINGS` / `END CHANGED WORLD READINGS`
+fence that is omitted when no verified world or cues exist or when the section cannot fit inside the
+host's 262,144-byte brief limit. Each of the two cue lists holds at most 25 rows and the section at
+most 16,384 bytes (with each loss row showing at most 8 missing terms inline).
 
 ### Live runner configuration
 
