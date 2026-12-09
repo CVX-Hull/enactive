@@ -1064,6 +1064,38 @@
       },
       "visibility": "private"
     },
+    "endurance-continuous-play-1267-88a02b71-campaign": {
+      "availability": "present",
+      "bytes": 6140417,
+      "cited_by": [
+        "docs/acceptance/2026-12-08-endurance-continuous-play-88a02b71-1267.md"
+      ],
+      "files": 196,
+      "manifest_sha256": "3a2f4563418b934bb11c029129361b4e1646825824439c116da89d6fe7148285",
+      "note": "Endurance #1267 Stage 2 Option A campaign bundle on 88a02b71 (revoked auth-1267 at $2.4000251, curator v0..v16, lineage-head/3, live spectator probes, evaluations, trace-projection check, post-death save)",
+      "sources": {
+        "auth-1267": ".runtime/spend-authorizations/auth-1267@88a02b71",
+        "knowledge": ".runtime/knowledge/endurance-continuous-play-1267@88a02b71",
+        "lineage": ".runtime/lineages/610c1ac00469008114d4495d9fb92539@88a02b71",
+        "spectator-probes": ".runtime/spectator-probes-1267-88a02b71@88a02b71",
+        "staging": ".runtime/staging-1267-88a02b71@88a02b71"
+      },
+      "visibility": "private"
+    },
+    "endurance-continuous-play-1267-88a02b71-s01": {
+      "availability": "present",
+      "bytes": 67429926,
+      "cited_by": [
+        "docs/acceptance/2026-12-08-endurance-continuous-play-88a02b71-1267.md"
+      ],
+      "files": 451,
+      "manifest_sha256": "fd5e6ae0645b63fab2f951c4119dbd7ba2aafc0462a742408c3cf6d8c2a888dd",
+      "note": "Endurance #1267 Stage 2 Option A Session 1 on 88a02b71 (Morgan, orderly_stop under Stop Rule 3 death at Spring day 61 9:35:30 AM, 1.592 h, 351 decisions, v0..v16 drained)",
+      "sources": {
+        ".": ".runtime/computer-sessions/endurance-continuous-play-1267-s01@88a02b71"
+      },
+      "visibility": "private"
+    },
     "evacuee-continuity-744": {
       "availability": "present",
       "bytes": 10346299,
