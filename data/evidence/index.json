@@ -1156,6 +1156,34 @@
       },
       "visibility": "private"
     },
+    "endurance-continuous-play-1267-r3-0774dcaa-campaign": {
+      "availability": "present",
+      "bytes": 20970304,
+      "cited_by": [
+        "docs/acceptance/2026-12-09-endurance-continuous-play-0774dcaa-1267.md"
+      ],
+      "files": 904,
+      "manifest_sha256": "86c7ca590a3a08e5a15301341c533b69c4c3988a27a44981ef6b8e5ca30a0aca",
+      "note": "#1267 Stage 2 Option A Attempt 3 campaign bundle (revoked auth-1267-r3 at $15.841089575 of $48.00 zero rollover, v0..v69 curator knowledge, lineage-head/3, s01-early live spectator-probe/1, dev-run/4, run-metrics/2, 5-cdda-3.sqlite3, trace-projection-check.json, Hot Sulphur Springs save)",
+      "sources": {
+        ".": ".runtime/staging-1267-0774dcaa@0774dcaa"
+      },
+      "visibility": "private"
+    },
+    "endurance-continuous-play-1267-r3-0774dcaa-s01": {
+      "availability": "present",
+      "bytes": 419327781,
+      "cited_by": [
+        "docs/acceptance/2026-12-09-endurance-continuous-play-0774dcaa-1267.md"
+      ],
+      "files": 2532,
+      "manifest_sha256": "af386be57e6f626637aabab3b26d1e1111a69776802b4a69b45c1f81c15bd78d",
+      "note": "#1267 Stage 2 Option A Attempt 3 S01 (e24db242, Morgan Reed / Hot Sulphur Springs, 48.887 h in-game across 2 full days, 2,387 turns, 2,202 decisions, 69 curator versions, 114 working-state commits, Stop Rule 3 death at Spring day 63 8:53:12 AM, $12.9350089 player / $15.841089575 total)",
+      "sources": {
+        ".": ".runtime/computer-sessions/endurance-continuous-play-1267-r3-s01@0774dcaa"
+      },
+      "visibility": "private"
+    },
     "evacuee-continuity-744": {
       "availability": "present",
       "bytes": 10346299,

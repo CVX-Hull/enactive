@@ -1,0 +1,904 @@
+15da1667d2b956f07fd45733e8435185f08f97f3408c2587a8b9bc512bd2aa59  auth-1267-r3/ledger.sqlite3
+2c050e8e65388893de3f1137bbd07a33b90e6ae8f316e6358a245bbfa556b63c  knowledge/cdda.state/drafts-archive/a23-bindle-location-and-materials/manifest.json
+8764ad569601d88e96da5624a50ad2300424908dfbdd3618861bf3a864ddfacc  knowledge/cdda.state/drafts-archive/a23-bindle-location-and-materials/recheck.md
+94d60ba862cf0c058bc3441f039fe2b7b5685407a6533b86f8a8678fa11f6bc1  knowledge/cdda.state/drafts-archive/a23-club-inventory-boundaries/manifest.json
+bd84ba239ae1ac8d2c9c7382a3493d72f789156172ef560a0646e696d48c1e5d  knowledge/cdda.state/drafts-archive/a23-club-inventory-boundaries/recheck.md
+11494e3c3d8559ae50d5f97422096e0f593f9f0d9c8f2e71f0acc67dd09be73c  knowledge/cdda.state/drafts-archive/a23-cotton-first-aid-recheck/manifest.json
+578a18fee8ff78a396490dd199069470329beba9e452e4aba8092666a9b389af  knowledge/cdda.state/drafts-archive/a23-cotton-first-aid-recheck/recheck.md
+263053cbd836162c8853d23574fac43f702a7151021296ae3e2521bbc326d5a5  knowledge/cdda.state/drafts-archive/a23-exterior-route/manifest.json
+2aae1a95c1af20b805b7b55c43d94b2e9ffe57b1c522bb0e7eb91d01057f0c9d  knowledge/cdda.state/drafts-archive/a23-exterior-route/recheck.md
+60966e50653a2919715c484632fd8ad27e40f3473a3d5c463939da3c421c2d6a  knowledge/cdda.state/drafts-archive/a23-juice-needle-inventory/boundaries.md
+bdbae2d3e82f935b209e0deb16d5b2f31b362796e4a4ce0db942e96ae5589eea  knowledge/cdda.state/drafts-archive/a23-juice-needle-inventory/manifest.json
+ef00e9237ec29771706efc37fd925a70feee596b796af71ca35273494157bc2f  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/c41-basement-continuity.md
+7edf87f5837bd6deefa8c8bff578730fdbf110c6eff9677d14561e501659880a  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/c41-ground-floor-and-treatment-followup.md
+c7582bb8a1e6dc56c30ab5640ee2e5be8bfc7b4454b6ea97193cdccb6093b5a7  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/field-fire-resources-followup.md
+aa260d950b7564dfda68224a92cb7026ae7ac468cf7d9af35f1fca159810e138  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/field-scout-followup.md
+3c4ce6841e89e25d41e557f6e98e5be77067b71a6c723393892fa393c94c3e05  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/forest-trail-continuity.md
+2f6ed050cdc6bd2ffa9c91ad78fea35dd87fb5625d536a8c8f13463f536a2d7f  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/manifest.json
+9d5ca9bb13b0fd1323aaaa241fa86d63c955034be10064482f5b4a0f2d1fcaa0  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/northeast-forest-continuity.md
+abfd493b7bcd6b6c67559bf55778b8b385353445ee00e225913756b9999285ad  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/northern-forest-followup.md
+54690b8d55514a7347a5c347deaf74b40bf778daccde45f850e87d7138527009  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/notes.md
+a14a2b141e5df922a05edc018281c04290cbb2682a259389fb2d2c375e2c77cb  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/radio-tower-continuity.md
+53bd1618baf42964f7e2d12d4836643e195b5fcd3596cd6513d7655654f528a1  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/shallow-water-continuity.md
+4563c465f79beaf2dcda39c803f4bb0e524990760afa9790cee434415acfa840  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/sleep-and-ground-floor-followup.md
+648a78a058950c653417c3ef1e70520d6fb1ef958ba7317b64735b57662fcf6c  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/western-clearing-continuity.md
+c12ccfc3e002d20b1264a3ef3d474cff4c37bcde3a4cd5cc94492196002087b7  knowledge/cdda.state/drafts-archive/a23-location-and-water-recheck/westward-forest-continuity.md
+256d5372ccb7666aae9bdf40a456b24e4c45d496eb519dda47dea1564c30b773  knowledge/cdda.state/drafts-archive/a23-phone-status/manifest.json
+cec1f04e0c300c3858e9f39b0a3fbb037d7c54ca2fc9521fe4da4faf44a6e58a  knowledge/cdda.state/drafts-archive/a23-phone-status/recheck.md
+5f54bd7f9b53f99ad576c8320da0b3985c89c525b55d8ac932404162747b3983  knowledge/cdda.state/drafts-archive/a23-post-trade-continuity/manifest.json
+fa211243abcf44bd1ed240707fabe38e9423f097dba75503502bc20a7a77bcb5  knowledge/cdda.state/drafts-archive/a23-post-trade-continuity/recheck.md
+4f9e5aadeb3084f8a951ed430228268bfb1e2635f7379defe45c60c770d40d02  knowledge/cdda.state/drafts-archive/a23-return-location-boundaries/manifest.json
+718d794b659e4c3404c8f43218d102fd51697e7f8753a0df704496923e74e029  knowledge/cdda.state/drafts-archive/a23-return-location-boundaries/recheck.md
+0d517974696cccfd39b91a2e760c596d1e68d2f868af130f480097d61157d9a1  knowledge/cdda.state/drafts-archive/a23-tinder-patch-and-pickup-boundaries/batch-completion.md
+6ff6870ed554c9c726f7649d1025115f1495185502d311a957f3e95c99e58d9c  knowledge/cdda.state/drafts-archive/a23-tinder-patch-and-pickup-boundaries/manifest.json
+e670ffb8f4f6bc7d983ed69b30b64b5acb00ac0ca706d250a773a540c018b1ff  knowledge/cdda.state/drafts-archive/a23-tinder-patch-and-pickup-boundaries/recheck.md
+4ec13e6bd577ac1a8a34017508479f512ab11280c2e981f5268b21b00c683d4a  knowledge/cdda.state/drafts-archive/a23-trade-and-reading/manifest.json
+34a9c1f743aa8c24378c6368523d0ead7056d43f10098fc6eff46eccdebf27ae  knowledge/cdda.state/drafts-archive/a23-trade-and-reading/recheck.md
+be9672fcdf504ea825688a5438a6890f57145c09c685dc23e634996da22d27b9  knowledge/cdda.state/drafts-archive/a23-west-window-continuity/manifest.json
+f8bdeb92fe507b46ea5382568d43db5a228a0955a5ec6de91a8cc5f3912427dd  knowledge/cdda.state/drafts-archive/a23-west-window-continuity/recheck.md
+62dca34081872f1025740dfe09dc4786fec49f7ef58710afd69f766e9eb2ba35  knowledge/cdda.state/drafts-archive/barn-contents-and-location-gap/manifest.json
+2ebc6463b83b86212a53f3364b46f35c459cd1afff6cd48df78c343336406383  knowledge/cdda.state/drafts-archive/barn-contents-and-location-gap/notes.md
+8d2c0e56dd31c707632800037b214a9fde12625993631d40980fc5eae4f266ba  knowledge/cdda.state/drafts-archive/c41-clean-water-container-continuity/manifest.json
+26d86ae2c0c58325efdec7fe60646e613fcf8dec4147bbbaba1c6aace6d78368  knowledge/cdda.state/drafts-archive/c41-clean-water-container-continuity/notes.md
+dafb97fcffc242cbf044422d6dc59d0b2978e85bb3f0be9af8237d475b58bc57  knowledge/cdda.state/drafts-archive/c41-cupboard-and-study-followup/manifest.json
+f4bc9162e801296a2cfc80ce9c4867b8d8076e430ed03e276f6f8696c0127da5  knowledge/cdda.state/drafts-archive/c41-cupboard-and-study-followup/notes.md
+9d6c3d3ae8fa3cd2c61f97d6b497c566136e5c8be3b8a7e340be0daeabcc1bab  knowledge/cdda.state/drafts-archive/c41-day-63-carried-reserve-boundaries/manifest.json
+d8d04e520a2172721b4898e02ea669ed06130f923b9b3951e2257cdeaf696ef2  knowledge/cdda.state/drafts-archive/c41-day-63-carried-reserve-boundaries/notes.md
+b1d0b84f542b3d10918d489fef991468afa545aa1eae24e5ea5ef3e31f2d42ad  knowledge/cdda.state/drafts-archive/c41-day-63-water-and-club-recheck/manifest.json
+0dec0ebfe0d5503e3a9c4b547760a2035946c04caf479652b6d296079a5fc84e  knowledge/cdda.state/drafts-archive/c41-day-63-water-and-club-recheck/notes.md
+30c980ec4f54d8a46a949a047eef8e0955e24ed997947517b5c41ca0357a994d  knowledge/cdda.state/drafts-archive/c41-evening-reserves-followup/manifest.json
+fd619e8582c96b2cd14a9027a76a2d356d95b9cd0f18a6ef02e10e3167212ef4  knowledge/cdda.state/drafts-archive/c41-evening-reserves-followup/notes.md
+dc66b065bcc8cb25627684a047fb784afe22f323518a299d3f4c20d2f987e56f  knowledge/cdda.state/drafts-archive/field-reserve-and-location-boundaries/manifest.json
+ea9261ac0228c8ae4d59eb65bf7a9199f732a08ba71c3230956323d11571decf  knowledge/cdda.state/drafts-archive/field-reserve-and-location-boundaries/notes.md
+5ea9d67b4ecf5706a00f6a3ce855e24c0d1f8bce55d5f7cda9ca979d9c32ac2d  knowledge/cdda.state/drafts-archive/forest-cougar-treatment-followup/manifest.json
+09654cb6de57544a3fea0a9de097b8c040f5418eb1e1ba705075779893878be6  knowledge/cdda.state/drafts-archive/forest-cougar-treatment-followup/notes.md
+76b1b45e22aaa607d3a9a4f89c64c066f1672d30b9203afb5ecc64e5eb724b2f  knowledge/cdda.state/drafts-archive/forest-treatment-and-location-recheck/manifest.json
+a6fa7e0d63b07f87525354e01b0287f0f04c39d1c711a4873acab08cef797f5c  knowledge/cdda.state/drafts-archive/forest-treatment-and-location-recheck/notes.md
+abe4cd337501e629ff270aad727ee83421cb0c96701dec45254f58b30f6726ea  knowledge/cdda.state/drafts-archive/golf-course-location-boundary/manifest.json
+297c81eecd86f739da13a6d2182c6976a3fe700bd21d930ad236caca4f0c6986  knowledge/cdda.state/drafts-archive/golf-course-location-boundary/notes.md
+571f5367dac09ef14127a8bec9ba2f181e24dcc3f57066b28b7e58d47150d223  knowledge/cdda.state/drafts-archive/shore-matchbook-and-location-gaps/manifest.json
+d648cc23ae29e839c3cf3404644ce1fabe033ca3c19f68b803ac972f3ba3050d  knowledge/cdda.state/drafts-archive/shore-matchbook-and-location-gaps/notes.md
+e73741a1c91fb607ba5ec9554afff3776725704781ebc9dcc1e6f8923a2173b9  knowledge/cdda.state/drafts/northern-field-bag-and-location-gap/manifest.json
+cfc1b53cdad1369b5a4314a797dbe826d6bb4ccc4aae674183e8cf2e0bc8f7e0  knowledge/cdda.state/drafts/northern-field-bag-and-location-gap/notes.md
+99e7867dbb71cad166f27128a9b44993924ab5eb4671f97ad9aa511c4d0dfe6f  knowledge/cdda.state/drafts/northern-field-inventory-and-location-gap/manifest.json
+d55a2c289a806eec6fe810bc829dd7710c100ff7028e6dfce2bf55eb770ac3ed  knowledge/cdda.state/drafts/northern-field-inventory-and-location-gap/notes.md
+37ab30b0f5aa513d246f5173c47da08d0d236ffe2e55d1a75e326e52a79caa09  knowledge/cdda.state/gate.jsonl
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  knowledge/cdda.state/lock
+ffef96a25706fb1e234bc56910d218cf6be3834a362b05cb488e5dfaa1dd28bb  knowledge/cdda.state/sessions/actor-1-1-41-9c0e6610-c0cdfd6f/brief.md
+a05698be883bcd7ae152cdefd355c201422e406149b969fa2b1966cc7a97154c  knowledge/cdda.state/sessions/actor-1-1-41-9c0e6610-c0cdfd6f/close-out.json
+de8312ecfad7f054ec6329995d3aa88f79b1544b740324ecca6571b787bd3eea  knowledge/cdda.state/sessions/actor-1-1-41-9c0e6610-c0cdfd6f/host-output.log
+d3a43f6caefc8a3f141e3d5eec496c92b51b2525da7d76c6469e78c5595d9442  knowledge/cdda.state/sessions/actor-1-1-41-9c0e6610-c0cdfd6f/manifest.json
+d27fcbaf7e460423bdff69384c6ec881f9cf7332bcc4922e166025c656496af1  knowledge/cdda.state/sessions/actor-1-1-41-9c0e6610-c0cdfd6f/submissions/initial-survivor/submission.json
+3e8ede8014a34d3546b8753ffe12e9c43ad9747a48cb5f14f0be4a15c5503c68  knowledge/cdda.state/sessions/actor-1-1031-1070-864a2e5a-6457dd85/brief.md
+3fb550784e315c910cc380ee952fee99124cbeb232dcd49392cb5d1e9ee3967d  knowledge/cdda.state/sessions/actor-1-1031-1070-864a2e5a-6457dd85/close-out.json
+6947d88e100d1f11451c2f8fd4a82b185294074ce3825af13acdc4c1d600d130  knowledge/cdda.state/sessions/actor-1-1031-1070-864a2e5a-6457dd85/host-output.log
+c3e83d7c9291d7d2eba26905eb83c03b56150b96d78346dff1919124f886a1dc  knowledge/cdda.state/sessions/actor-1-1031-1070-864a2e5a-6457dd85/manifest.json
+606305eebc42ecdba417dcc5ffcc9277136a2c69701c760b6c9bf087c16e10ec  knowledge/cdda.state/sessions/actor-1-1031-1070-864a2e5a-6457dd85/submissions/01-radio-tower-and-shelter-scout/submission.json
+2699eb2a5d7c00a7849ad73061819bbd8224475e7d21c7555d430ad2a1f446f7  knowledge/cdda.state/sessions/actor-1-1071-1112-06661f0c-e6bdf022/brief.md
+0e1721ada48ae5c03506bc2926fdd201d9338b02db25db1dbf2fb59943cee1d1  knowledge/cdda.state/sessions/actor-1-1071-1112-06661f0c-e6bdf022/close-out.json
+09d9b8b4559f935bab241a8713de04bb41270093db0d183029319512df67cff6  knowledge/cdda.state/sessions/actor-1-1071-1112-06661f0c-e6bdf022/host-output.log
+9ce02fd56e05066e054bcc437c3fc715208660b77b18c42bd061d058189a7e46  knowledge/cdda.state/sessions/actor-1-1071-1112-06661f0c-e6bdf022/manifest.json
+2053e765c389b5ea46130d1d2954b0d25846e86113d5a938c6566b505926dad5  knowledge/cdda.state/sessions/actor-1-1071-1112-06661f0c-e6bdf022/submissions/01-tower-c41-discoveries/submission.json
+feca8aa67e2258080bcb4e2ee99176aaab3ad891f1a7c3249018eb70c6cbf3a1  knowledge/cdda.state/sessions/actor-1-1113-1153-7f8c48fe-74d2c121/brief.md
+fe4a0ae3df27d2f400e68e3ac07d94efd2927d644872591f4d523c5716737adf  knowledge/cdda.state/sessions/actor-1-1113-1153-7f8c48fe-74d2c121/close-out.json
+7609aa8d267f5b408b4b6f5a24e09afe3db9982d5f71fe0c92d68ac7bb98afb5  knowledge/cdda.state/sessions/actor-1-1113-1153-7f8c48fe-74d2c121/host-output.log
+f8b80fb2593060238a6abb9fbbeeb3699c0d64bde646796c82e917caf94ba87f  knowledge/cdda.state/sessions/actor-1-1113-1153-7f8c48fe-74d2c121/manifest.json
+41494d2e5c57327f66dcfce97368710db47fbf6d63a2f969dbff297f4ef5eae8  knowledge/cdda.state/sessions/actor-1-1113-1153-7f8c48fe-74d2c121/submissions/01-c41-basement-and-ground-floor/submission.json
+f4fe05b1d51e2ee91123479aa817eb6e32d82020377641ab30139eb4492fbd57  knowledge/cdda.state/sessions/actor-1-1154-1193-f7a0a457-d9c80093/brief.md
+4b75345d56eb4c0df7c982d8f4df72404a531291cc2afabef49b9ee9931258fe  knowledge/cdda.state/sessions/actor-1-1154-1193-f7a0a457-d9c80093/close-out.json
+272445f6ae734bb166733547ceb8963034a9309f1b2a322defeb0b6323b352e6  knowledge/cdda.state/sessions/actor-1-1154-1193-f7a0a457-d9c80093/host-output.log
+34233e60d9c30f1147f77d6bfaeeccd012d0d70f4af0a807a55ae52b97cf2147  knowledge/cdda.state/sessions/actor-1-1154-1193-f7a0a457-d9c80093/manifest.json
+b4909f8843d6f776c83c74dd85697999c5f265d3da6bcfede0b7e9ab736b39c9  knowledge/cdda.state/sessions/actor-1-1154-1193-f7a0a457-d9c80093/submissions/01-c41-rations-and-first-aid-reading/submission.json
+3ed5a77bf073c9e47a3c6acc626a5a16a0e57fa8d81b8e8d65b5ee01741ea9a2  knowledge/cdda.state/sessions/actor-1-1194-1233-82ae34a5-8dac322a/brief.md
+b2f4a43494ef643b7102da401006b721ec80de31e4eeaa19eea0e05db2dae239  knowledge/cdda.state/sessions/actor-1-1194-1233-82ae34a5-8dac322a/close-out.json
+69a8eaa42a8e98ac5355f41cb6943461dea6b5b4b52dd754504c53c5efdd44e4  knowledge/cdda.state/sessions/actor-1-1194-1233-82ae34a5-8dac322a/host-output.log
+3664cd3ce050cd5395f10cb5374128dfdb6acae55d3f7296f0d7de804ac691e0  knowledge/cdda.state/sessions/actor-1-1194-1233-82ae34a5-8dac322a/manifest.json
+4db1a3e5227c22ccccaaf83f768187e3e4386d138fabedc944d208788452cdc8  knowledge/cdda.state/sessions/actor-1-1194-1233-82ae34a5-8dac322a/submissions/01-c41-available-water/submission.json
+0e4c1fcbae836b3986448c0aa6f768fa43cce9174ba92226f6695231178bcfe7  knowledge/cdda.state/sessions/actor-1-1194-1233-82ae34a5-8dac322a/submissions/02-c41-reading-and-water/submission.json
+e5c4ec383e1ff3081c3e2382a2b2d9b4fc5f8b5323c4d5de5c193ab58a70376d  knowledge/cdda.state/sessions/actor-1-1234-1274-122e5864-ce17721f/brief.md
+72ed6a6b23ae399a3811729268a561410c6a2521126e2a51a91405ac3191bfd7  knowledge/cdda.state/sessions/actor-1-1234-1274-122e5864-ce17721f/close-out.json
+f15201e0ed02221529d98e1678cfaff56b8331946c6274d4739013a269f3475f  knowledge/cdda.state/sessions/actor-1-1234-1274-122e5864-ce17721f/host-output.log
+6b6699babe2e6a7896efebc442895cd73375b6179b2f081b02846f9c5dde8a79  knowledge/cdda.state/sessions/actor-1-1234-1274-122e5864-ce17721f/manifest.json
+b6e939979741ee08e77a018061d72ab8495b53123602e3118452e300f7575048  knowledge/cdda.state/sessions/actor-1-1234-1274-122e5864-ce17721f/submissions/01-c41-treatment-and-study/submission.json
+e93db9fe46a0a2533244e4d6034976e5a08d567702d966c6b286240caab5ae99  knowledge/cdda.state/sessions/actor-1-124-165-b04c70d3-9b42b20b/brief.md
+05eac11e49ca66e7bda35f134cda82e231cbf44f5d6860b2aaf78eb604989847  knowledge/cdda.state/sessions/actor-1-124-165-b04c70d3-9b42b20b/close-out.json
+a51e863342a9edbbee4866d7daa1b18aa243d25f1ea1c63f6bda8b0c349a8561  knowledge/cdda.state/sessions/actor-1-124-165-b04c70d3-9b42b20b/host-output.log
+a8c8c02612437c9bcbbf9f3a79e03a3a54f66d88716298f19bbea7bebae9554d  knowledge/cdda.state/sessions/actor-1-124-165-b04c70d3-9b42b20b/manifest.json
+92fd780f43ae903f4c4d92be9781599a40a6c87612a37461b533db50de015f51  knowledge/cdda.state/sessions/actor-1-124-165-b04c70d3-9b42b20b/submissions/01-shelter-return/submission.json
+9a83350f2e1c0ea6e860c754c8a2b279c8f668c5205367fcb6b8fea3286dfd7e  knowledge/cdda.state/sessions/actor-1-124-165-b04c70d3-9b42b20b/submissions/02-knife-and-sighting/submission.json
+0b81d5ee989e8d2e16fc5a52908ad8c1567c319f9f37298cdc03e5ef384addb6  knowledge/cdda.state/sessions/actor-1-124-165-b04c70d3-9b42b20b/submissions/03-shelter-npc-sighting/submission.json
+c78b716776f788e2ab59ec36e2aded915822e18529c32f285eed937034fac091  knowledge/cdda.state/sessions/actor-1-1275-1316-f1803f6b-1686c0b5/brief.md
+92829118675de1ef50613547910b0dab0a726ba7050092a7447206f5a1e799a7  knowledge/cdda.state/sessions/actor-1-1275-1316-f1803f6b-1686c0b5/close-out.json
+7df23cbb19ab1fe5a57d505dd80a2aed2e307f36a390fc66552c7491c5032bc8  knowledge/cdda.state/sessions/actor-1-1275-1316-f1803f6b-1686c0b5/host-output.log
+2bded7f89b2220e82df112ba754056a0578faca80948403e2bf0eaca629e913e  knowledge/cdda.state/sessions/actor-1-1275-1316-f1803f6b-1686c0b5/manifest.json
+0150f8c0d6624df87f35eacb7812f62714f143cf1e50738b7d56157978012a11  knowledge/cdda.state/sessions/actor-1-1275-1316-f1803f6b-1686c0b5/submissions/01-c41-bandaging-and-evening/submission.json
+99b3ade56925b1f71adbd4f2bde64a5a7860430b61d67c69d58bcdaecbe73b15  knowledge/cdda.state/sessions/actor-1-1317-1356-0ae6de8c-b174d55c/brief.md
+d47e96ce43a551114e5ae0f5d6a5ae4cfbea3537e30d3a771812031a1b183969  knowledge/cdda.state/sessions/actor-1-1317-1356-0ae6de8c-b174d55c/close-out.json
+023582e04a90f8d2cdf3e9e531b6c2ad3f3e2ab77083d48df8645f92e8d4666a  knowledge/cdda.state/sessions/actor-1-1317-1356-0ae6de8c-b174d55c/host-output.log
+859b4e6f6870122cf85b0ef3586e6aad84b051572590dd03b7d9c6cf40674c42  knowledge/cdda.state/sessions/actor-1-1317-1356-0ae6de8c-b174d55c/manifest.json
+247e5ef192a46464a35d516f17c8b99b0a2f51ee34d8b76c4c7d22c37e20aa26  knowledge/cdda.state/sessions/actor-1-1317-1356-0ae6de8c-b174d55c/submissions/01-overnight-nutrition/submission.json
+486ea593943aa9d662cfc77d00bb6ca20aabaf1a2ae271a04c6c6ce7c9deb9f8  knowledge/cdda.state/sessions/actor-1-1317-1356-0ae6de8c-b174d55c/submissions/02-day-63-treatment-and-practice/submission.json
+85c3b0ce6907dd9d12e3cb58fc417f9e5349ab694596c1fe55292355a7ee3fe6  knowledge/cdda.state/sessions/actor-1-1357-1399-8f3ce701-02648ee9/brief.md
+50560ea3cf94d7e73e58a3fd52b059d95d22eeceaae2a0891ccd07074e5503c7  knowledge/cdda.state/sessions/actor-1-1357-1399-8f3ce701-02648ee9/close-out.json
+93893daee4e1d4964d32c68a4e2b237824a2dd304642199b4d0a38d4ebc847de  knowledge/cdda.state/sessions/actor-1-1357-1399-8f3ce701-02648ee9/host-output.log
+484f6b18caf7ddba8cbb8aa99406eae7f9e07bce33585e26ddc5c16509f67722  knowledge/cdda.state/sessions/actor-1-1357-1399-8f3ce701-02648ee9/manifest.json
+1b2fe5b4319b9f03faf99184198380b4170165d09526bee09bd84a2c2ae06bb1  knowledge/cdda.state/sessions/actor-1-1357-1399-8f3ce701-02648ee9/submissions/01-c41-water-lockers-and-threat/submission.json
+1604a438df2fdf8f91131b34c3cf94c694b523a711f1bb9ef311c57afbd4fe09  knowledge/cdda.state/sessions/actor-1-1400-1441-57d60d2f-d3ed6cfb/brief.md
+d1f26b63d6f1a76f6aaa808eb9baed25e21af2805e4b33a9f121cb86c2d265eb  knowledge/cdda.state/sessions/actor-1-1400-1441-57d60d2f-d3ed6cfb/close-out.json
+149b202e7b3cd23fa5b382973948accb3b45d5bbcf9f7316678662e3fa34a169  knowledge/cdda.state/sessions/actor-1-1400-1441-57d60d2f-d3ed6cfb/host-output.log
+edf004f40cc616d827cdf9464a08509f1d67a43236156a05f01082f2cdf8ea45  knowledge/cdda.state/sessions/actor-1-1400-1441-57d60d2f-d3ed6cfb/manifest.json
+3f597c5cef5424ba02c0e2de9d29d59417a81628700502408675827013a1e20e  knowledge/cdda.state/sessions/actor-1-1400-1441-57d60d2f-d3ed6cfb/submissions/01-c41-club-salvage-and-sightings/submission.json
+6c27a3d18f462659af03d34fb01cd3c0e43b02ce8ca88e8a7940e3a99c98eba6  knowledge/cdda.state/sessions/actor-1-1442-1481-247679a1-2ba1925d/brief.md
+efeadc4517ff0defa9ada510c3a6d316242ff09c41f21690b53350dc9b651321  knowledge/cdda.state/sessions/actor-1-1442-1481-247679a1-2ba1925d/close-out.json
+b9430a26129ee7196889ccb58182b8ac9cb7087ececd46f728fbcd93736c377e  knowledge/cdda.state/sessions/actor-1-1442-1481-247679a1-2ba1925d/host-output.log
+309887cc35cabe823821ed608d6f1af8c7c53d9a16cd62c093b6da110f74ed93  knowledge/cdda.state/sessions/actor-1-1442-1481-247679a1-2ba1925d/manifest.json
+bcc0cfd22c6c5f4f4c8b7e2d764ba0f0d83a30390789330c39af16c08f75f6a9  knowledge/cdda.state/sessions/actor-1-1442-1481-247679a1-2ba1925d/submissions/01-forest-cougar-and-treatment/submission.json
+bf55bdab2ab6f96c1331f1ec6c2f80bcb1968c959287b2437fc3919129c92ef2  knowledge/cdda.state/sessions/actor-1-1482-1521-d25dd95d-57241879/brief.md
+13de7494222a812ae3d369f62ffd2ef2635cd84bc3d6d1f9504e329ba5191e20  knowledge/cdda.state/sessions/actor-1-1482-1521-d25dd95d-57241879/close-out.json
+435da190d924372e415af93bcc0d1a1a7b06852dc9f5d7a8c22a9ab1c6dc3467  knowledge/cdda.state/sessions/actor-1-1482-1521-d25dd95d-57241879/host-output.log
+f45b70e67f68b842b5924e0c2f67e1ec3d54cdaf7774643ce208c74897f77688  knowledge/cdda.state/sessions/actor-1-1482-1521-d25dd95d-57241879/manifest.json
+2cbe1a53518ba2e32b2d21692a29aaeb3dcc55f68032f1c8a4ff5e7991c9a701  knowledge/cdda.state/sessions/actor-1-1482-1521-d25dd95d-57241879/submissions/01-forest-treatment-and-field/submission.json
+35b015b7bcee0cd64cb5427afca0af0668c032683d35d6efccf87c55264ec0dd  knowledge/cdda.state/sessions/actor-1-1522-1562-d258e734-cc021ffd/brief.md
+487520ec620f08780041afc0b3535fd2e9adf96e6c8798b929c71c37d504969a  knowledge/cdda.state/sessions/actor-1-1522-1562-d258e734-cc021ffd/close-out.json
+ee5cdabb9026a73e173da806d11021c5262b1777d209508d17400e06e5f232d1  knowledge/cdda.state/sessions/actor-1-1522-1562-d258e734-cc021ffd/host-output.log
+b31ca2ba2d7d43dd909e19451d847d9f7aba40661bbafa38426662b0d57e7636  knowledge/cdda.state/sessions/actor-1-1522-1562-d258e734-cc021ffd/manifest.json
+2acc170dc6be9dfea6de739f24e2807c93a6cfffe5fd4e2440a9cd44e57859af  knowledge/cdda.state/sessions/actor-1-1522-1562-d258e734-cc021ffd/submissions/01-arlington-field-threats/submission.json
+78de7c0e8620d34e60143d950854d64c69e655d24adb6e9e521edc4042cb37b6  knowledge/cdda.state/sessions/actor-1-1563-1602-017b71a4-c2a56ad7/brief.md
+95291443c69147c4d671771c81d977e124199bee11d6cae8c055c75594f64bbd  knowledge/cdda.state/sessions/actor-1-1563-1602-017b71a4-c2a56ad7/close-out.json
+992b7671a103599dc59906244d5e2ae397a886621682f0c98ecb365b43e18cfb  knowledge/cdda.state/sessions/actor-1-1563-1602-017b71a4-c2a56ad7/host-output.log
+6e9135938e2270bf6506e75825fb4807e4b6cc9fd928f322264684452beef869  knowledge/cdda.state/sessions/actor-1-1563-1602-017b71a4-c2a56ad7/manifest.json
+0c8487266d3cb5e04e3b5f598e4118a38295198523776e32b4143fb44a0d1dc1  knowledge/cdda.state/sessions/actor-1-1563-1602-017b71a4-c2a56ad7/submissions/01-field-reserves-and-forest/submission.json
+dc5368d090dacb6ee1c42bde8019577f45e1d5a43d03ace5c3b8cd42f0cf1951  knowledge/cdda.state/sessions/actor-1-1603-1643-1b34ec21-e3da8886/brief.md
+9e29e3ea2d3613ccf548123fc544aa28005b530976bfea70da617e8096f6cc5c  knowledge/cdda.state/sessions/actor-1-1603-1643-1b34ec21-e3da8886/close-out.json
+427197ec1f24d94ef8f4ab8ab73604a81bdf54c8cf84986cff80d06b4fb8661c  knowledge/cdda.state/sessions/actor-1-1603-1643-1b34ec21-e3da8886/host-output.log
+8cdff05942ac6da3ae149043b68cb714479546ee44bd5e9d595e3407b8415981  knowledge/cdda.state/sessions/actor-1-1603-1643-1b34ec21-e3da8886/manifest.json
+a0b8fbb01465df62b2c6244ece628867bf6b32d34a79a2550ba721b615dedd7b  knowledge/cdda.state/sessions/actor-1-1603-1643-1b34ec21-e3da8886/submissions/01-field-scout-and-cold-clothing/submission.json
+1d1f05c1d2d8e3c7963ce2c760a5d82b205a64d1cee79caaa3463597530d74ea  knowledge/cdda.state/sessions/actor-1-1644-1684-54aafa40-c2589e57/brief.md
+e151a0dc63d54cfaa9adc4493d8d432f96b2ea380202f6ba013c6f01044f9ee5  knowledge/cdda.state/sessions/actor-1-1644-1684-54aafa40-c2589e57/close-out.json
+829a658a0fc016104ffd009b9babb5ceef66bbaeef04f9775b6fa2b427667404  knowledge/cdda.state/sessions/actor-1-1644-1684-54aafa40-c2589e57/host-output.log
+a13bd790d753ef5427271aa5938d390803780f2f2050139454465a401510ff3c  knowledge/cdda.state/sessions/actor-1-1644-1684-54aafa40-c2589e57/manifest.json
+6249efd934fa3be1dbabfc7dc7ee03540a44566042c268e9ca8cf59e92d7b18c  knowledge/cdda.state/sessions/actor-1-1644-1684-54aafa40-c2589e57/submissions/01-barn-and-headscarf/submission.json
+55cdcbd0a63593eaa2b12d37781c9f9980a727b49f667fdee3c70a096420a9f9  knowledge/cdda.state/sessions/actor-1-166-205-620d4417-163a9db9/brief.md
+2bd5a0c3e210843dc7f1edff18e79db018846917b4a73a38953e00ddf1035221  knowledge/cdda.state/sessions/actor-1-166-205-620d4417-163a9db9/close-out.json
+138b1efa5159deeba50f1ed93bfe7b72033e117d77654ebb450850d62074658e  knowledge/cdda.state/sessions/actor-1-166-205-620d4417-163a9db9/host-output.log
+d8115bd348725868cb13b98308da0449e265040e1b162255da2f577f2c2a7e88  knowledge/cdda.state/sessions/actor-1-166-205-620d4417-163a9db9/manifest.json
+7f7c7fa834b731a68bd0faa0cf02adf33d0ed4343c793eca1bca63556606adc6  knowledge/cdda.state/sessions/actor-1-166-205-620d4417-163a9db9/submissions/01-shelter-crafting/submission.json
+2b00eb58448d5ebd1c87131503df0454e40217dcc7730d7feeeaaad1a273d3b9  knowledge/cdda.state/sessions/actor-1-1685-1724-09f0c122-852a2a56/brief.md
+4dba9938d1e05ce1fcb7b81411de63fa2f902cbb25aed85ebda0c46bc1f54cfa  knowledge/cdda.state/sessions/actor-1-1685-1724-09f0c122-852a2a56/close-out.json
+d6effbd5572ba3a50f9489bbe6acb781caa5113d59afa5bb46861a03e1af1e7e  knowledge/cdda.state/sessions/actor-1-1685-1724-09f0c122-852a2a56/host-output.log
+6b984733b04bad778787ad12b2a9a4da5ba58dcba30eb2e29ab60c46841cba01  knowledge/cdda.state/sessions/actor-1-1685-1724-09f0c122-852a2a56/manifest.json
+d0607e9b6b43df6f508a647df436be9aae9144b60b293fd8ec7be4d47b8e45a8  knowledge/cdda.state/sessions/actor-1-1685-1724-09f0c122-852a2a56/submissions/01-barn-and-western-field/submission.json
+bbb9a76bd7608de3c09eb9b0ff61c23d4fd55f7044b91dbe2d33bb16794ebca9  knowledge/cdda.state/sessions/actor-1-1725-1764-a6766247-21cc91e4/brief.md
+6b6ec5c8b386d15d521d5b9f66f6462676e489d1d96dd3866c8960932a99c378  knowledge/cdda.state/sessions/actor-1-1725-1764-a6766247-21cc91e4/close-out.json
+ce60f90c91702af720df6156447cb251a0c60721e038d24863cc947a1ec8abda  knowledge/cdda.state/sessions/actor-1-1725-1764-a6766247-21cc91e4/host-output.log
+852562fe8e8bc4e682fa92b92923c7764db9a530142f9e8d22e1e0bdb985af15  knowledge/cdda.state/sessions/actor-1-1725-1764-a6766247-21cc91e4/manifest.json
+9ece49bc0a3bbc7668fcec786f9e6ce05ba728787c89824baa0d1c82f7f5b3e8  knowledge/cdda.state/sessions/actor-1-1725-1764-a6766247-21cc91e4/submissions/01-golf-course-discovery/submission.json
+3d43f96644e3d194f1c6b4ae73097e310eb55b2af717eb4bf83d36cb6cf275c4  knowledge/cdda.state/sessions/actor-1-1765-1805-22ec3f3c-0d39924a/brief.md
+0036332157a49b3ba05614381edd122514dc51996996888ed3c1b5234ccbc7e4  knowledge/cdda.state/sessions/actor-1-1765-1805-22ec3f3c-0d39924a/close-out.json
+2c826fd0f64c4d58c537637fc4bf31929083a6b972170f5bea38c18c44d1ab8f  knowledge/cdda.state/sessions/actor-1-1765-1805-22ec3f3c-0d39924a/host-output.log
+cf317be07c05c93ae9a6bb90f83f40fe980e91543ace0b6b66792860e8942956  knowledge/cdda.state/sessions/actor-1-1765-1805-22ec3f3c-0d39924a/manifest.json
+a3d224f83dab9bd8101d0a568ab6c9e171ac1d40e19aaa8d790340989a8d8487  knowledge/cdda.state/sessions/actor-1-1765-1805-22ec3f3c-0d39924a/submissions/01-golf-course-service-and-threats/submission.json
+1f20cb816e48f570106b59f318ccf9949412f30871199b597aa68204530a3c4e  knowledge/cdda.state/sessions/actor-1-1765-1805-22ec3f3c-0d39924a/submissions/02-stick-and-huckleberry/submission.json
+813e696ada496b6aaa6168f820c47a172cf4ce67c10544c584ab80ba2aaa7bd8  knowledge/cdda.state/sessions/actor-1-1806-1846-a510e05b-442907fe/brief.md
+8e7d7886eb7a5aed17a2e673b0047b89c28fb71c5e02f047aed9084509f4e5fd  knowledge/cdda.state/sessions/actor-1-1806-1846-a510e05b-442907fe/close-out.json
+f43ffa9b4820d14447c697cc1144097484f09f62132cf93da39146a547b0cc83  knowledge/cdda.state/sessions/actor-1-1806-1846-a510e05b-442907fe/host-output.log
+3e90fb2315b27dfb7d298746d2b8447ff26c36e8f883c45390c81228ac994b6d  knowledge/cdda.state/sessions/actor-1-1806-1846-a510e05b-442907fe/manifest.json
+ed27bccfb6350c21549920b1d76b66f954cf63f0c50f190fe488b41ba3a3feab  knowledge/cdda.state/sessions/actor-1-1806-1846-a510e05b-442907fe/submissions/01-northwest-freshwater-shore/submission.json
+8121c4e5b3b94776cdbfa0457197e4b3d73869f70bfb8d8ffdb425c8d3deb965  knowledge/cdda.state/sessions/actor-1-1847-1887-11a5bb71-75c49f03/brief.md
+adf0c415f6c0f1e3a5fbfd9b153e4077bae11ca7ab90ee2a8934f5805ddc5b1b  knowledge/cdda.state/sessions/actor-1-1847-1887-11a5bb71-75c49f03/close-out.json
+60a3d27f53fad44d4b30d319e73414ae4b39a4eb4ca49075f12d72c518714214  knowledge/cdda.state/sessions/actor-1-1847-1887-11a5bb71-75c49f03/host-output.log
+d6a693113b8003dcb578d74653e1967043bfcc5751ad4fcd8dc243d34b2e1cb0  knowledge/cdda.state/sessions/actor-1-1847-1887-11a5bb71-75c49f03/manifest.json
+3569855bd32e47c94c8cd94e1de75bc8d3489815b78a900f3d1ae15dc13302f9  knowledge/cdda.state/sessions/actor-1-1847-1887-11a5bb71-75c49f03/submissions/01-industrial-field-scout/submission.json
+2bcff18e639b4174468fae08eaca8c7dc630ef3f33b1f309d9304a665005be03  knowledge/cdda.state/sessions/actor-1-1888-1928-a751bfd3-347cfb67/brief.md
+c729d633d6eaf605accfe0f6952502801a3ce0904999a514fc4b65d3b80f83cc  knowledge/cdda.state/sessions/actor-1-1888-1928-a751bfd3-347cfb67/close-out.json
+a5025afbc201d0e97a1d8eea6e3dc299009147e600f0a081d6c87b37449bbbe6  knowledge/cdda.state/sessions/actor-1-1888-1928-a751bfd3-347cfb67/host-output.log
+5a70a365d54eea6a2d8b6632e7e4dcb6d4d14eb2b372d36ec32763ab48eb5479  knowledge/cdda.state/sessions/actor-1-1888-1928-a751bfd3-347cfb67/manifest.json
+0fa045f3def21ef5325833237465f6107e1b2ccf58998bb136c89454aceb4872  knowledge/cdda.state/sessions/actor-1-1888-1928-a751bfd3-347cfb67/submissions/01-northern-pond-and-field/submission.json
+6b877c2a5fa7cb8b3e9689389f59690dec69216b0641abf2efe7dfe4ccef867c  knowledge/cdda.state/sessions/actor-1-1929-1969-fbb1f215-0761ea07/brief.md
+335f8d4205827cd7756c5c6e306d5127fd950d44191477090b849ee8f8ac608e  knowledge/cdda.state/sessions/actor-1-1929-1969-fbb1f215-0761ea07/close-out.json
+16bbeb301e46d789fe80865df86029a8984975721a001ca4a82dac016b50d709  knowledge/cdda.state/sessions/actor-1-1929-1969-fbb1f215-0761ea07/host-output.log
+50623090c8479eee7c2bf1420b895527d0af29ba4499983fef4c063648366a8f  knowledge/cdda.state/sessions/actor-1-1929-1969-fbb1f215-0761ea07/manifest.json
+1a55c2c5c4fd263a775e9e007a8e357d457c31bef17429d2fd409cc2d917d96e  knowledge/cdda.state/sessions/actor-1-1929-1969-fbb1f215-0761ea07/submissions/01-field-goose-combat/submission.json
+e244d9a71f338c2793f218b1f9511aa8a7b28358f2c3836fa66491f7c3f217b0  knowledge/cdda.state/sessions/actor-1-1970-2009-f0d6dcb0-430ed59c/brief.md
+5856e0d2b39b1d8a4057622a75ad7286ec8a85c54bddb3c28a4bd5699fb8f135  knowledge/cdda.state/sessions/actor-1-1970-2009-f0d6dcb0-430ed59c/close-out.json
+0bfe3637304d554a1cfe2603b71ed001929aaa08a227ca96f538a78198c6524a  knowledge/cdda.state/sessions/actor-1-1970-2009-f0d6dcb0-430ed59c/host-output.log
+84102bc2175153b23b4bbfe9ec6f0908a748c2e6e14f659da62156f9c27a54f4  knowledge/cdda.state/sessions/actor-1-1970-2009-f0d6dcb0-430ed59c/manifest.json
+ef56716653b3e9903f7adfbebd6d7454d997559a699285a40807dcf720f2349f  knowledge/cdda.state/sessions/actor-1-1970-2009-f0d6dcb0-430ed59c/submissions/01-field-goose-and-bag/submission.json
+090d7c79932462158b4dfdd1597944389babb19e290de9a01640b6d52d5bf7ec  knowledge/cdda.state/sessions/actor-1-2010-2049-b7fa21f6-0620e62f/brief.md
+53a40191cdcbf7867ee488fc3e2f18a683d5be366cd871f246039200f6d0dcf0  knowledge/cdda.state/sessions/actor-1-2010-2049-b7fa21f6-0620e62f/close-out.json
+7adccb40a00f30e58656fec330ae80f2b8700df28de088bd526af24639e7d500  knowledge/cdda.state/sessions/actor-1-2010-2049-b7fa21f6-0620e62f/host-output.log
+940268b2f4c4267c896f66f4be0b4d42fa00f91348b9b88cfc0bf1d61a9ba0d7  knowledge/cdda.state/sessions/actor-1-2010-2049-b7fa21f6-0620e62f/manifest.json
+02b4e04289302291fab65a9c7fe442acf6d16767ccedc44c9b628ce1825b559d  knowledge/cdda.state/sessions/actor-1-2010-2049-b7fa21f6-0620e62f/submissions/01-forest-stick-and-sightings/submission.json
+b3106062f4f501cb552859ad5fa3c066e5d97f8de3a25dc6b4050fc7f0430ec2  knowledge/cdda.state/sessions/actor-1-2050-2090-5c61188e-98428076/brief.md
+156441b29eb66eabb88b7444dedcb7f88249fdbeb55dc49dfeb5c49f311f66c4  knowledge/cdda.state/sessions/actor-1-2050-2090-5c61188e-98428076/close-out.json
+410e8d4aba3296c74bf74e1572cc4c007bc265674624b5d51203be60365ed4e9  knowledge/cdda.state/sessions/actor-1-2050-2090-5c61188e-98428076/host-output.log
+c6d5e67bc95da8145b787485d89173fa97339b41653f3c104be34298301b7a38  knowledge/cdda.state/sessions/actor-1-2050-2090-5c61188e-98428076/manifest.json
+6fc1d47c2697cd4cee73ba184eca40dc92b2880878ce0b9b89cde6e7f743968e  knowledge/cdda.state/sessions/actor-1-2050-2090-5c61188e-98428076/submissions/01-north-road-sightings/submission.json
+259f3018112ddd053f87035d561908aeaf1630aeffd60c23ea6ca8e12a4b3b1c  knowledge/cdda.state/sessions/actor-1-206-247-37a56ace-e547e41c/brief.md
+831ca960c761cded3d96e46558f74a679959113f7686ec22f83a5a4c1751f800  knowledge/cdda.state/sessions/actor-1-206-247-37a56ace-e547e41c/close-out.json
+adbcac00be777fb24f82ed05dc1695260e5b166b5e67813cb86b2057c40b7358  knowledge/cdda.state/sessions/actor-1-206-247-37a56ace-e547e41c/host-output.log
+6837c241013ed7fddf5c8d7f5f1ccb18e3d8ccb3d97f63f23427c5c4617d93ee  knowledge/cdda.state/sessions/actor-1-206-247-37a56ace-e547e41c/manifest.json
+f4954d44bebf14cb53cb10cb020fe3c4fc7bb555e05d5f2eb608e5d465c24801  knowledge/cdda.state/sessions/actor-1-206-247-37a56ace-e547e41c/submissions/01-south-window-care/submission.json
+079ae11e412772533fc205ae740d487ebf2ae9e15e3e59ef2e262bf7e6807cc3  knowledge/cdda.state/sessions/actor-1-2091-2130-5adbeffe-5226e48a/brief.md
+11bd764711323573ea6108a7e46a3ddeb03c0105d109f828205c0c7a1419eac1  knowledge/cdda.state/sessions/actor-1-2091-2130-5adbeffe-5226e48a/close-out.json
+9b625910ceed64a97d84377b02e7b2bb001feb08fe57931d3ac31ef809e30396  knowledge/cdda.state/sessions/actor-1-2091-2130-5adbeffe-5226e48a/host-output.log
+0732455ffcab825701dad508149f07ea49d8e70f741c21665b4710ccfbb1ffce  knowledge/cdda.state/sessions/actor-1-2091-2130-5adbeffe-5226e48a/manifest.json
+45fa20ddd9d9daddef97a16287de0f2669b16e950406ce84cdf8a0388bae3f9f  knowledge/cdda.state/sessions/actor-1-2091-2130-5adbeffe-5226e48a/submissions/01-bernardston-field-sightings/submission.json
+fbe05f9c7f925bc3c9bd31695792412bfb24e2f9127495903bcc1b77ee156468  knowledge/cdda.state/sessions/actor-1-2131-2170-51424d5a-e6061889/brief.md
+2ebe12edfc3c5047f9b926929130a5e4260f6c60483d91a1dfcb0c0da3d387e5  knowledge/cdda.state/sessions/actor-1-2131-2170-51424d5a-e6061889/close-out.json
+e9e22070f670a46d4995ddef02693ef57f589b652ffc2ad46f9fc3ee25449b9e  knowledge/cdda.state/sessions/actor-1-2131-2170-51424d5a-e6061889/host-output.log
+962068fd66636d4e4b188a4d455f539911db8d9cbf2e15f064cdad0abbdeb55e  knowledge/cdda.state/sessions/actor-1-2131-2170-51424d5a-e6061889/manifest.json
+71b699e9153ed57e56c7367e041547d2b1fb633119c38841b7c9f6fdb6ea2444  knowledge/cdda.state/sessions/actor-1-2131-2170-51424d5a-e6061889/submissions/01-forest-medic-and-threats/submission.json
+e15fbc52af09975bcf94bb8138a7e0922b582494a442f3f1175a19ef2ce904c0  knowledge/cdda.state/sessions/actor-1-2171-2203-82e24091-d87f37b3/brief.md
+1f94614e8f2fbdcde4ac5066d90a554b6cce6a7eb27353c03ea7d05ae5675191  knowledge/cdda.state/sessions/actor-1-2171-2203-82e24091-d87f37b3/close-out.json
+a2a00a1a9ea13dc0837207379bb983e2728685018dc1249b542fb22f495a625f  knowledge/cdda.state/sessions/actor-1-2171-2203-82e24091-d87f37b3/host-output.log
+27b872818ec9554355c14a6281ebd4433638883a0160fe07412ea3376b1eb56d  knowledge/cdda.state/sessions/actor-1-2171-2203-82e24091-d87f37b3/manifest.json
+04793ecdcb78ab4807f88cc55416514b5f41c5fe040d02d493f6ec792fd8eb0d  knowledge/cdda.state/sessions/actor-1-248-287-c4147aa2-b612f561/brief.md
+f8873ef921852b92c91a7a200e8afa76d8b62be121030c2f55a226b3085adc72  knowledge/cdda.state/sessions/actor-1-248-287-c4147aa2-b612f561/close-out.json
+a028f8a3821a6ccdd0d8b0a79fbe107c978567531c595a9a8c92ce89f7806149  knowledge/cdda.state/sessions/actor-1-248-287-c4147aa2-b612f561/host-output.log
+197dd58c686c14edd0401d88bc3fb8149a2e1b2ef69b2e85535f27842f86deb8  knowledge/cdda.state/sessions/actor-1-248-287-c4147aa2-b612f561/manifest.json
+21f1358334799e360ea4a7e6ace86c45c3092b35efe82a895efd572bec76e272  knowledge/cdda.state/sessions/actor-1-248-287-c4147aa2-b612f561/submissions/01-first-bandage/submission.json
+18ec1792dfb06e4e3fca6413fd201010b037d608779e6153d9342774d00dfbe8  knowledge/cdda.state/sessions/actor-1-248-287-c4147aa2-b612f561/submissions/02-second-bandage/submission.json
+3b55b26ab035efa0981032c8cc15a5b127fab367a4d4320dcd74bbca81c12072  knowledge/cdda.state/sessions/actor-1-248-287-c4147aa2-b612f561/submissions/03-third-bandage/submission.json
+bd24e4f842b00d4e0e685fee6e9597697bbb5f51e57f0a35612684ffa4c71793  knowledge/cdda.state/sessions/actor-1-248-287-c4147aa2-b612f561/submissions/04-first-aid-and-supplies/submission.json
+84473159db0dc6cd3b0b7d8f38998c688c1caaac76897c8a25a9cd39d8f314a3  knowledge/cdda.state/sessions/actor-1-288-328-b5bdf452-7c2bbaf6/brief.md
+effefbdb1a0457fa8263494193e282bb67416467dc6d14f5f062663a80309100  knowledge/cdda.state/sessions/actor-1-288-328-b5bdf452-7c2bbaf6/close-out.json
+91f39bfd8f313440d1cfb87b2bd9623c061b5b63d086da63325cb561701308fc  knowledge/cdda.state/sessions/actor-1-288-328-b5bdf452-7c2bbaf6/host-output.log
+29664a62fe35c2fe61ba382d6d6b58ef765ff5ec98c730dcf189ab595b3aeb5b  knowledge/cdda.state/sessions/actor-1-288-328-b5bdf452-7c2bbaf6/manifest.json
+c533ba02359960b298a2b9fdfb116c95e3bfde70c7ca5c1d2a211b2668785cc4  knowledge/cdda.state/sessions/actor-1-288-328-b5bdf452-7c2bbaf6/submissions/01-shelter-supplies-and-sewing/submission.json
+e038b5d9ac7ab67aab4a13f81418add9bdbabe54c0d9527c2b1ea6faa1290e23  knowledge/cdda.state/sessions/actor-1-288-328-b5bdf452-7c2bbaf6/submissions/02-shelter-sightings/submission.json
+71a5d15ababac3d126a69a4ac75c3b8b5857226f7d643a2245bfe339d86eab36  knowledge/cdda.state/sessions/actor-1-329-368-f799ee16-9dbda85b/brief.md
+ffdf941abb312e520d375a9fc00d1d54f3f03e5c60aa2b14df3b1b0edea16aa0  knowledge/cdda.state/sessions/actor-1-329-368-f799ee16-9dbda85b/close-out.json
+cc205298db64e8a14104e63c17de5d31d34e193dfbee61ad46fbb9509f832926  knowledge/cdda.state/sessions/actor-1-329-368-f799ee16-9dbda85b/host-output.log
+c8025bdf6b4b2332078fd88e02bf01ccc21c6b1ee7860cedb33ef866d3c88c3d  knowledge/cdda.state/sessions/actor-1-329-368-f799ee16-9dbda85b/manifest.json
+2245faa49de29db35f932f486d77fdd3e3ff4f9ccdb81876ba2a85f7cfc2eddd  knowledge/cdda.state/sessions/actor-1-329-368-f799ee16-9dbda85b/submissions/01-shelter-sewing-trade/submission.json
+df41102f905dd2c976d4e22db89621e424ef70be7e690f98dcf947f74f17fec9  knowledge/cdda.state/sessions/actor-1-369-409-dc92e62e-843c7317/brief.md
+35a3894af3dc8f44c872715ee4764f819e1378e0ecdda2881fb14990ce86c109  knowledge/cdda.state/sessions/actor-1-369-409-dc92e62e-843c7317/close-out.json
+9ff6105d8ac23e9506029e44f224c399a852382bb40cdc788ce89dbf5ecb6204  knowledge/cdda.state/sessions/actor-1-369-409-dc92e62e-843c7317/host-output.log
+7f3c95d27504521f69fb9c7097017eeb958070f6d60f76ee9dd04d8a9c780145  knowledge/cdda.state/sessions/actor-1-369-409-dc92e62e-843c7317/manifest.json
+374a03a0feca6e8a11c069c739458a481228fa83708e6237c2d562c6619acd52  knowledge/cdda.state/sessions/actor-1-369-409-dc92e62e-843c7317/submissions/01-shelter-water-and-trade/submission.json
+2147157259da9279bbb16dec67107b84071f3577266caf6ef57a01a6724b55ef  knowledge/cdda.state/sessions/actor-1-410-450-6a32d5a6-ae8acbe8/brief.md
+e81e27e23598449b811c443003a5e2a2477e100e6ac12928c2f896a86e74c813  knowledge/cdda.state/sessions/actor-1-410-450-6a32d5a6-ae8acbe8/close-out.json
+b6c9cb6eb405407d16093563eb8f798c260b3352f67cc622e1d0f7e347a1defa  knowledge/cdda.state/sessions/actor-1-410-450-6a32d5a6-ae8acbe8/host-output.log
+3d1890343a0912c48efbfb2fc7838f27031f265fa416f02fdf954460d438c5ba  knowledge/cdda.state/sessions/actor-1-410-450-6a32d5a6-ae8acbe8/manifest.json
+c12558d059f4b6ada6ee8a75478e278146577ce425edf9a7c58a25c20c744dad  knowledge/cdda.state/sessions/actor-1-410-450-6a32d5a6-ae8acbe8/submissions/01-bindle-and-shelter-reference/submission.json
+fc7eeb2c1061fda7eb384941267e46bf755f0b4711ad29b2f83d6333f3b51843  knowledge/cdda.state/sessions/actor-1-42-81-97ad24f4-e62b97a1/brief.md
+895faa1af4a8b74f4a086013874baf5d7b54f6ebcaf29cc5dae5cfe44e0f5dee  knowledge/cdda.state/sessions/actor-1-42-81-97ad24f4-e62b97a1/close-out.json
+e3f81dd3036342d8ceb15115bc1c964926b209040fb5fc1ab3c3b4f09ba0e3e4  knowledge/cdda.state/sessions/actor-1-42-81-97ad24f4-e62b97a1/host-output.log
+2b922760b04e90c33b60cf66fc23de28a0deb5e8eab19da5a236a9d74f8e5720  knowledge/cdda.state/sessions/actor-1-42-81-97ad24f4-e62b97a1/manifest.json
+a073dfa223325b328b38321c9d83cce9537f3d1c5d0b35046d74bc21a8f9c00c  knowledge/cdda.state/sessions/actor-1-42-81-97ad24f4-e62b97a1/submissions/01-basement/submission.json
+fefd0c44ce07e38536d66b369d7467c83b7adbadc018c6306cba8d108625f5ff  knowledge/cdda.state/sessions/actor-1-42-81-97ad24f4-e62b97a1/submissions/02-upstairs/submission.json
+1f0c24185ffd6feb8744aa0aa890aa4b030db28673a6757612358c3213bc3c49  knowledge/cdda.state/sessions/actor-1-451-492-4abae0bc-d6680144/brief.md
+b9ea455b88b9bc4cc182d9f4454efa50f53acea9868adafe19d161e3aafccfd0  knowledge/cdda.state/sessions/actor-1-451-492-4abae0bc-d6680144/close-out.json
+f48d82ffd6a5474b4a0189015ac0d0b5815cae802f843f5579da3ef9c5849b93  knowledge/cdda.state/sessions/actor-1-451-492-4abae0bc-d6680144/host-output.log
+a0ebd0aa002129de1b97ccd1338dda0d829df8b6b22e97944f3ea9aae5bf8c85  knowledge/cdda.state/sessions/actor-1-451-492-4abae0bc-d6680144/manifest.json
+36f3bd79914ce24b421d69f7c7b1e9bfd03f7ca4550120c9586c94b9404a623d  knowledge/cdda.state/sessions/actor-1-451-492-4abae0bc-d6680144/submissions/01-tinder-and-water/submission.json
+a6547bbbf270385b599ea53da33d1bdd4dff61a7dae8199808333b690414b97d  knowledge/cdda.state/sessions/actor-1-493-534-b1081683-d9c22ddb/brief.md
+5d088951014b8019f8f9a180e78cfbc3f09617cbf87caaa77fb470024d744f5c  knowledge/cdda.state/sessions/actor-1-493-534-b1081683-d9c22ddb/close-out.json
+e648150163303faafd9bd8340a201b611e3401c6486185f31b79ff3c176a55fe  knowledge/cdda.state/sessions/actor-1-493-534-b1081683-d9c22ddb/host-output.log
+581064bac728ae9bad74f604f78afcbb25aa802bfbb1d01e875f65925dd3e6ca  knowledge/cdda.state/sessions/actor-1-493-534-b1081683-d9c22ddb/manifest.json
+209b0c8c215d662317970a85459a5081bc2c27572bf69970ee3e3a7a2e4dfd26  knowledge/cdda.state/sessions/actor-1-493-534-b1081683-d9c22ddb/submissions/01-tinder-reading-and-food/submission.json
+beaa201ef2cefe91e8f1f8137abf8e873a9e2bf0ccabf6ea4fe7610fec9222ed  knowledge/cdda.state/sessions/actor-1-493-534-b1081683-d9c22ddb/submissions/02-safe-mode-and-reading/submission.json
+062f35040b43549c11bcda732540a4e9d77459f9f287cc9654af509b1f4eb7c2  knowledge/cdda.state/sessions/actor-1-535-575-20743ea7-ffd590da/brief.md
+7371839cc40e24e0a39768246536ebba9041a366ca2820d74906a8377e13346c  knowledge/cdda.state/sessions/actor-1-535-575-20743ea7-ffd590da/close-out.json
+fee95ad8ae75dc4914fc80cf4d5e71873bcd40ec10a32db2153dbcbe663d974d  knowledge/cdda.state/sessions/actor-1-535-575-20743ea7-ffd590da/host-output.log
+2d83361860765a3325ea6c1f5ec1d3022d1995e9c35a52a3385e589ff0013bf9  knowledge/cdda.state/sessions/actor-1-535-575-20743ea7-ffd590da/manifest.json
+1036240f80e7a1174c238d1e7a8844b8fcd776952d86df2de70f95fae1cd9792  knowledge/cdda.state/sessions/actor-1-535-575-20743ea7-ffd590da/submissions/01-shelter-water-tinder-and-heating/submission.json
+ee0d748bde8e800e66d160a3fdb46f060444d384f4b5332cb93df7ed6440eb2c  knowledge/cdda.state/sessions/actor-1-576-616-0102ed47-8c28594c/brief.md
+bff3d8e5877efeb0ca460681a8f2efa196baeb7bd7357ef10c0fe610c0481da1  knowledge/cdda.state/sessions/actor-1-576-616-0102ed47-8c28594c/close-out.json
+95feb5417c907843712a2af0f156187df0fdc9bf34e7edc5ca1569329a7897a3  knowledge/cdda.state/sessions/actor-1-576-616-0102ed47-8c28594c/host-output.log
+f5b813bbd46a033c751753964ed11453e8916faca46f2e9e0db534752add00d2  knowledge/cdda.state/sessions/actor-1-576-616-0102ed47-8c28594c/manifest.json
+0ace4607b5967e242da7cf68de5f84d7fffc22e33e6dc0bebd512777c84ab937  knowledge/cdda.state/sessions/actor-1-576-616-0102ed47-8c28594c/submissions/01-water-sleep-and-blanket/submission.json
+6dd639fba54a8586657922564df1a4927da2c9c7e502654f53956647692f2f11  knowledge/cdda.state/sessions/actor-1-617-656-e9901126-0d44d304/brief.md
+35448d32e5db8a7bf72f42af75940a9b2872ef6e56ef92faaa486e5f81005781  knowledge/cdda.state/sessions/actor-1-617-656-e9901126-0d44d304/close-out.json
+9b81412e4f2588afb2cd4acbf3cd7f17a4d7cedb793dda2554ec20a28601d822  knowledge/cdda.state/sessions/actor-1-617-656-e9901126-0d44d304/host-output.log
+f2e0a1b4fb07d2d5c02cc64dff50cea4be7579b32053665adbb12d97808524cf  knowledge/cdda.state/sessions/actor-1-617-656-e9901126-0d44d304/manifest.json
+87c2c303dc54d3d9eb6fb553a599a4800010ec7df12aaa7b9f9473b7c8a128ec  knowledge/cdda.state/sessions/actor-1-617-656-e9901126-0d44d304/submissions/01-scarf-sleep-and-water/submission.json
+92d8350381b5aa6b107259b2241ab1639b84756b03e44bb88d107d32c03c4053  knowledge/cdda.state/sessions/actor-1-657-698-ff617b80-0c15d57b/brief.md
+2dcdb4912defc5a0bcfb07b959ced885018ef54c7ae8d6724db228a431506303  knowledge/cdda.state/sessions/actor-1-657-698-ff617b80-0c15d57b/close-out.json
+47974c536cc7f79007a74fa1c5c06d6c4234019d79521822f06878cc3d57b972  knowledge/cdda.state/sessions/actor-1-657-698-ff617b80-0c15d57b/host-output.log
+030d53535847897503d18b60a1c6ff98a028191cd4acb972c039cc25b6476ec0  knowledge/cdda.state/sessions/actor-1-657-698-ff617b80-0c15d57b/manifest.json
+49455e0e02af13d8d5aa8fff68d3779d0a1f9abd0fcc3e25ec29e8362e003c86  knowledge/cdda.state/sessions/actor-1-657-703-a4199e00-813f41f9/brief.md
+544e532088852a50d10bd8be6e1502b75782c0c14bed53e3da1132cd3b80245d  knowledge/cdda.state/sessions/actor-1-657-703-a4199e00-813f41f9/close-out.json
+a2f40eeb9f31bf2c316f98b5f70c24283b3539e919303b7c9ac33144a749d5e3  knowledge/cdda.state/sessions/actor-1-657-703-a4199e00-813f41f9/host-output.log
+b8ba62249571c2a17b0893e3c73d87fcf15ec104acab9fe50dfae0b03d8324e7  knowledge/cdda.state/sessions/actor-1-657-703-a4199e00-813f41f9/manifest.json
+833f6323b06116698ae004558b4f6465fc9cb2b8639a55011b7562db789db990  knowledge/cdda.state/sessions/actor-1-657-703-a4199e00-813f41f9/submissions/01-scouting-sightings/submission.json
+662aef713b9cc7b49f102ca6ba823dc61531095711f9aad03315005a3998432c  knowledge/cdda.state/sessions/actor-1-704-745-293e3640-d8e40fce/brief.md
+d1e10769b4ef7717224a664a168e2b47d88b7fddd0095a1b71f9411df25cd47e  knowledge/cdda.state/sessions/actor-1-704-745-293e3640-d8e40fce/close-out.json
+71b83ec510974b97344337e1bce4326ec87a638d4593f8bc79736527c9f2f36a  knowledge/cdda.state/sessions/actor-1-704-745-293e3640-d8e40fce/host-output.log
+c627dc68c80016d82a66688daaf8518a41ccd82a545be20d1670eea85f8e2bfa  knowledge/cdda.state/sessions/actor-1-704-745-293e3640-d8e40fce/manifest.json
+cf667ba4ada75aae5f795557bea83b99744b055e1e78035b87838265c1dcd097  knowledge/cdda.state/sessions/actor-1-704-745-293e3640-d8e40fce/submissions/01-can-and-forest-scout/submission.json
+276a3bfd518f89e16484967d3461b003843a7be2b23e347d187cbd16e311f6da  knowledge/cdda.state/sessions/actor-1-704-745-293e3640-d8e40fce/submissions/02-terrain-movement/submission.json
+880d53fea1a080f0bdd64ef7a23fade424f436a367472d527ea19c47435858cc  knowledge/cdda.state/sessions/actor-1-746-785-8fda2a25-61e7c983/brief.md
+8fd77336439e7f40bb5bc517b17050d3692bb1041bdfceedc451f76a61c08b07  knowledge/cdda.state/sessions/actor-1-746-785-8fda2a25-61e7c983/close-out.json
+e54f844dcf73f1edf119b395b9c6f987cc9c035237dbee8a01a955b1053eca0f  knowledge/cdda.state/sessions/actor-1-746-785-8fda2a25-61e7c983/host-output.log
+3aeb934d9bf43a802d2f32ee7cc2bf7f8edcabfea7eecaa6019a1d19be063de7  knowledge/cdda.state/sessions/actor-1-746-785-8fda2a25-61e7c983/manifest.json
+be7792277d0aad7b0e577a0caf2a6d0b33affc2993e1709be65f9af8932077ea  knowledge/cdda.state/sessions/actor-1-746-785-8fda2a25-61e7c983/submissions/01-shallow-water-and-trail/submission.json
+afee9d806400bda0399077914b149d7396e5809919bd08760c4968e2180f2fd9  knowledge/cdda.state/sessions/actor-1-786-825-17202729-a578916f/brief.md
+7273cc575390260ca26f61e38087e84aaa7e6ca37b73710ca5f56ac9af558e98  knowledge/cdda.state/sessions/actor-1-786-825-17202729-a578916f/close-out.json
+b81cfe8cf731a413ae9eac329bf36328b52f3eedb9875c431fdcbf7fe03776d2  knowledge/cdda.state/sessions/actor-1-786-825-17202729-a578916f/host-output.log
+0bcc030ffafd7db40d90d9e253a06362749665fdbc7a9dde46d5b354b37820c5  knowledge/cdda.state/sessions/actor-1-786-825-17202729-a578916f/manifest.json
+2f543ef66c1bf4e64ee68098602ed8fb2a5be528286013f9db437f11454b72c3  knowledge/cdda.state/sessions/actor-1-786-825-17202729-a578916f/submissions/01-northern-field-scout/submission.json
+c274157a8a8d1b76e353e046866465c90188199ab5d604071fab322bf1dbdc5f  knowledge/cdda.state/sessions/actor-1-82-123-23c334f3-270edc3d/brief.md
+24a7eaf68d11871dbbbdfe167c66f675e9ffc3c6352a2220175ebe4ffe2c233d  knowledge/cdda.state/sessions/actor-1-82-123-23c334f3-270edc3d/close-out.json
+7b3b6cee5d7718fdcefd7f73d2f7b22ec48f7b3fc5cd5de2fe99462653bd6d66  knowledge/cdda.state/sessions/actor-1-82-123-23c334f3-270edc3d/host-output.log
+3225a75cd99172998dc10d594582f3592a6352fd9f42006068c171ea6257174e  knowledge/cdda.state/sessions/actor-1-82-123-23c334f3-270edc3d/manifest.json
+44e0c4aa9f9c4e70aeb13731819e9716a055ba7a3d03ab9333005c10f30f5c2c  knowledge/cdda.state/sessions/actor-1-82-123-23c334f3-270edc3d/submissions/01-shelter-opening/submission.json
+30866da470cd1d2155d6e418d48ae45f2b5ffee6c677316cc57c7ebe7bdf37ac  knowledge/cdda.state/sessions/actor-1-82-123-23c334f3-270edc3d/submissions/02-cupboard-rations/submission.json
+6dc9dfe14fd4e13b1dfa6f7a74711b0860b3c9a8d78710cd11c1788bc8638e61  knowledge/cdda.state/sessions/actor-1-82-123-23c334f3-270edc3d/submissions/03-flashlight-on/submission.json
+46a82d341f801a2e972918cba22484af20af1ef0eadb178aab4457d6244f81b6  knowledge/cdda.state/sessions/actor-1-82-123-23c334f3-270edc3d/submissions/04-flashlight-off-window/submission.json
+8b278f120b4f94fbb93c7bb508d1219f2b1d4a7a472023f6f1499f6742ed5ba9  knowledge/cdda.state/sessions/actor-1-82-123-23c334f3-270edc3d/submissions/05-outside-sightings/submission.json
+cc6d04d327c1dcdc98f1a184a21b5535d99f258d269e1adcd4a6ec0250bda081  knowledge/cdda.state/sessions/actor-1-826-865-029821f7-ebbe176c/brief.md
+237b51ad10d39852bc51ce2646d3e02cfc52318d55450ad4c578f1fdfa718e65  knowledge/cdda.state/sessions/actor-1-826-865-029821f7-ebbe176c/close-out.json
+415450d65a5e5ed177e1fe1e8603c756ee935f711fe52948533ce1015ab6b8a9  knowledge/cdda.state/sessions/actor-1-826-865-029821f7-ebbe176c/host-output.log
+b801382fc76a88a0fdc9e6ca3fa3e0f9874f6668e0432d1d3899b5e5c49bf42d  knowledge/cdda.state/sessions/actor-1-826-865-029821f7-ebbe176c/manifest.json
+44bde1043076b30c36bf7a7a71d83ba2d4c80d1ef85ab7faedaaa82520c05a1a  knowledge/cdda.state/sessions/actor-1-826-865-029821f7-ebbe176c/submissions/01-field-fire-and-clean-water/submission.json
+8bf13ddb4c6d060d94fa2e255526e98bbe6605c0b4b3b436fd1648dfea1a160d  knowledge/cdda.state/sessions/actor-1-866-906-1fd07ae8-62db7455/brief.md
+c3cf2490805e0158e0b416e9188399576e7b5908191f5f2b6f38cb7140b4086d  knowledge/cdda.state/sessions/actor-1-866-906-1fd07ae8-62db7455/close-out.json
+19a8dfbaf4f239eefd56ee35a88e02ea9b56f264a77ca5c804ce71c6c4feafcd  knowledge/cdda.state/sessions/actor-1-866-906-1fd07ae8-62db7455/host-output.log
+5c32de842bb26004b0d57b1edb3d1e1526bf822a1922fe4747eafe7ae6c42288  knowledge/cdda.state/sessions/actor-1-866-906-1fd07ae8-62db7455/manifest.json
+e8a50f54c745ba6b1fc77928b3dd0c4bf8dc9ffc197bc149b789c79a61ed2d59  knowledge/cdda.state/sessions/actor-1-866-906-1fd07ae8-62db7455/submissions/01-field-water-forest/submission.json
+068a5dd60d6ab1b22881bcbd673182ec4d7859e29bb5914f5d23b394a20f6a61  knowledge/cdda.state/sessions/actor-1-907-947-18102962-53c6c29c/brief.md
+2c3033367b505e7da7e873ec6c67d9aa87966795e9fb3203e2b370acecb4fd81  knowledge/cdda.state/sessions/actor-1-907-947-18102962-53c6c29c/close-out.json
+01a0144fb370f24a765eb05555ac574670cf8ef131a380b8447dc07faac20bd4  knowledge/cdda.state/sessions/actor-1-907-947-18102962-53c6c29c/host-output.log
+2630a9635654a9dd74307b63418ca7651dd5930aabf1be5b233d8559f1c9b2e7  knowledge/cdda.state/sessions/actor-1-907-947-18102962-53c6c29c/manifest.json
+f9904e2e2b514cb32998067484609df3b2005f1c809065bc0a7edc8078f2bfb7  knowledge/cdda.state/sessions/actor-1-907-947-18102962-53c6c29c/submissions/01-northern-forest-scout/submission.json
+8974a9a24ac34f77f65bdb2fa0e3ec0723e6bf9c8bfe6e2e685d00377a76c699  knowledge/cdda.state/sessions/actor-1-948-988-448f3b26-84536e9b/brief.md
+e201629c74c67a89bc445f55a3336d9bded5ff99be2c180dc72687ea94c3dd41  knowledge/cdda.state/sessions/actor-1-948-988-448f3b26-84536e9b/close-out.json
+de2c801f97f7649b4af523fdde3c8f1d9c4faa83ae0457911046073f90862dad  knowledge/cdda.state/sessions/actor-1-948-988-448f3b26-84536e9b/host-output.log
+a0648f1361d4e3f12ad0016f7ecc03599a2e62f692000ea5e88920057580f733  knowledge/cdda.state/sessions/actor-1-948-988-448f3b26-84536e9b/manifest.json
+3624a9ce09f80a1fe6a7e55dd80d7ecc8bea60d16a318ddefca9c1fa5e0e9c0f  knowledge/cdda.state/sessions/actor-1-948-988-448f3b26-84536e9b/submissions/01-forest-route-and-sightings/submission.json
+cb6780ca9b8864c57fb703f60870d9b1a46b0fc6657fff9f9fe0fc940a695284  knowledge/cdda.state/sessions/actor-1-989-1030-9eff3a52-abeba47c/brief.md
+279818a1bed6bb76b25df39dacecab09f57835cd64bf93b30a471172a714adc6  knowledge/cdda.state/sessions/actor-1-989-1030-9eff3a52-abeba47c/close-out.json
+2d3c6758ceccc245868d40be6e251a4fa28d285b4f7bce3c968d90995523f936  knowledge/cdda.state/sessions/actor-1-989-1030-9eff3a52-abeba47c/host-output.log
+2a2062acb4925401c33481437709033c340a3330e7bf849c3b6dbbc1fdcffab8  knowledge/cdda.state/sessions/actor-1-989-1030-9eff3a52-abeba47c/manifest.json
+2e94d4f107fef906b8bb136e2b284174d0ce0e066b507217a89b6aba37ac9482  knowledge/cdda.state/sessions/actor-1-989-1030-9eff3a52-abeba47c/submissions/01-western-clearing-sightings/submission.json
+f14064505f888602beae6426bae73c0beaed93b5cd57bf33fc6f6bb3d645bd68  knowledge/cdda.state/sessions/hygiene-c2072d72-a2a981ec/close-out.json
+45e150d64971d5a939a2bf8b1ace55d2765886b8fe74009596a5c26eb734cc7a  knowledge/cdda.state/sessions/hygiene-c2072d72-a2a981ec/manifest.json
+1b3aba3eaf01c3702e3121c21a87387fc277bdb9d05ff885c88afa86397f2ed7  knowledge/cdda.state/sessions/hygiene-cf77587e-579260ca/close-out.json
+bb1e5a8a24af30de7b9e3255a85188a23df4634555dc5495e6e8aed59fda0011  knowledge/cdda.state/sessions/hygiene-cf77587e-579260ca/manifest.json
+45e8473c1ff2cdf49baaab924e87f6466d68d1ccc8589ce332a77cd0720de4bf  knowledge/cdda/.git/COMMIT_EDITMSG
+28d25bf82af4c0e2b72f50959b2beb859e3e60b9630a5e8c603dad4ddb2b6e80  knowledge/cdda/.git/HEAD
+a650fd659952f1df1b539ea0d3a076690bc1f2d055f9dcbdd8691e4670c54e9d  knowledge/cdda/.git/ORIG_HEAD
+cae33efdb02cf774435c1ff9cb16bcc1014606908530c6e1dc727615fe3e8cda  knowledge/cdda/.git/config
+85ab6c163d43a17ea9cf7788308bca1466f1b0a8d1cc92e26e9bf63da4062aee  knowledge/cdda/.git/description
+0223497a0b8b033aa58a3a521b8629869386cf7ab0e2f101963d328aa62193f7  knowledge/cdda/.git/hooks/applypatch-msg.sample
+efc1401b0e99d1ff51494d154d98b46c1e99059bcd8bf9f73cecde19fd3eb23b  knowledge/cdda/.git/hooks/commit-msg.sample
+9159720099ad5595b8e66645cbfd47763c1e920f46e0b50ae75e642bbec57ef0  knowledge/cdda/.git/hooks/fsmonitor-watchman.sample
+81765af2daef323061dcbc5e61fc16481cb74b3bac9ad8a174b186523586f6c5  knowledge/cdda/.git/hooks/post-update.sample
+e15c5b469ea3e0a695bea6f2c82bcf8e62821074939ddd85b77e0007ff165475  knowledge/cdda/.git/hooks/pre-applypatch.sample
+57185b7b9f05239d7ab52db045f5b89eb31348d7b2177eab214f5eb872e1971b  knowledge/cdda/.git/hooks/pre-commit.sample
+d3825a70337940ebbd0a5c072984e13245920cdf8898bd225c8d27a6dfc9cb53  knowledge/cdda/.git/hooks/pre-merge-commit.sample
+ecce9c7e04d3f5dd9d8ada81753dd1d549a9634b26770042b58dda00217d086a  knowledge/cdda/.git/hooks/pre-push.sample
+4febce867790052338076f4e66cc47efb14879d18097d1d61c8261859eaaa7b3  knowledge/cdda/.git/hooks/pre-rebase.sample
+a4c3d2b9c7bb3fd8d1441c31bd4ee71a595d66b44fcf49ddb310252320169989  knowledge/cdda/.git/hooks/pre-receive.sample
+e9ddcaa4189fddd25ed97fc8c789eca7b6ca16390b2392ae3276f0c8e1aa4619  knowledge/cdda/.git/hooks/prepare-commit-msg.sample
+a53d0741798b287c6dd7afa64aee473f305e65d3f49463bb9d7408ec3b12bf5f  knowledge/cdda/.git/hooks/push-to-checkout.sample
+44ebfc923dc5466bc009602f0ecf067b9c65459abfe8868ddc49b78e6ced7a92  knowledge/cdda/.git/hooks/sendemail-validate.sample
+8d5f2fa83e103cf08b57eaa67521df9194f45cbdbcb37da52ad586097a14d106  knowledge/cdda/.git/hooks/update.sample
+9d34777c78d1055d26d1eef823aa1f563ac021c9706789e479c58dd1f766609d  knowledge/cdda/.git/index
+6671fe83b7a07c8932ee89164d1f2793b2318058eb8b98dc5c06ee0a5a3b0ec1  knowledge/cdda/.git/info/exclude
+9b29a4656b574b0f0582b8a4cfa7a29721ef0d44c0860214c93aa3ca46ed0367  knowledge/cdda/.git/logs/HEAD
+e87abc964fded738ce486f76b4a08eef0322761810872e535739c2ac6e781232  knowledge/cdda/.git/logs/refs/heads/main
+f934514d63b029a6f9f9685486f60b42ef5c6d266a66ac916bec3e67c02a3df6  knowledge/cdda/.git/objects/00/2ca813fa0afc86caeccae5ccc19c57c5cddaf1
+28a977db76ba0e8beefb32e4f14285fd66d98ae81e320b2c68e7af7d7a3f44c6  knowledge/cdda/.git/objects/00/cb6aee5979937e7c1c464de85df2e7e6bead6e
+35574256a92534a4cd5c1e0d505195bb41d24d23187c255d75a92b068d555ab4  knowledge/cdda/.git/objects/01/5afd40311e9d45e6991b609ca1c2a805e44015
+a71635241261a755b8b6d36c8ef72f2a6f52ff83d467aae5000a6a145d408974  knowledge/cdda/.git/objects/01/b095b2daf792f4f070a06805e581fb0bc68cce
+0f279bbd2cabf5fc3eeb947e41542b0c563ecb2839e6dec7537ba68a5e9b1dcf  knowledge/cdda/.git/objects/01/eb1150ad1031b1bdde82860487e37e9b18da95
+2126872f7085f254f937733fd328517fe8a88f843a480bc0265f481c85bb9b5e  knowledge/cdda/.git/objects/01/fe01095d104b384faea6404a1df5f8adccbfcc
+c11cd9d61512f89d982d45babc9e75d8866b04a758811fafc187106615b816d3  knowledge/cdda/.git/objects/03/7f1bb87be3c5d7ce0359d8ac350092df4e3f55
+8262de8dd096ca7f2486afebdcf7bdbc1ecf728ba59fb89558b318043216e8c8  knowledge/cdda/.git/objects/03/afcf5fecac2997c7569cf434c27e1483591229
+77b34694dc5b5beaaf822d241085affd78d1aebb596a8d780a8d559bf960db5a  knowledge/cdda/.git/objects/04/e558fdc984f9a5ce0f52228a0ed7c9eb675d0e
+15494b53c8f8a348ed43fbf4b4f73e31c87d1bd13fdd7d2c70af56c3a669ca14  knowledge/cdda/.git/objects/06/1e93b852e8a07dfbad8c4a4ec7ae0838916326
+baac4ad2ad2621f0ce3905d109dc8b233f37fd014ad9f9a73c411c64bacda5cf  knowledge/cdda/.git/objects/06/af255ab7b4158d35321511e91b960def1e84ef
+16e81bccc711feaf268354cefe35e5b65d27b233661d306398404ce12a93cd3a  knowledge/cdda/.git/objects/06/df40969f012d3ad84c03bbcaa728ab56abd2ba
+7e60d5d00cdca45bf8c10c33940cf62608d31e5f0c03d9438c85804dfa6788b6  knowledge/cdda/.git/objects/07/60e4ee7e20c052aebf6a7eceb39d2d569d8876
+02bc3c3d8b2310b05655a0cbefc84857b27f518064d3bc9bdc1c216e5fe701ee  knowledge/cdda/.git/objects/07/8ec154ce27fcb7d05ea40f02751747c32b9d4f
+607c9ee36c449a000ba7ff43f8acbf24f393b06e575c48bad2f3b530a410a07a  knowledge/cdda/.git/objects/08/49c65de54af79350c62714a238d5de8839e793
+cce27ffe743deb136f014d0cc55075e2a11a1d3c08b7703cf548954c5fc4dc6c  knowledge/cdda/.git/objects/08/4a073ac826dfd0424d157ccefd53340f6674fe
+889796f6ca3fcda130588b5a77c43325a8561fd82bbefa1b7083ec4f74caa996  knowledge/cdda/.git/objects/09/8841ca04925508bc45e74bd196f3dc2639ec82
+0003fb4a5394544d33ef20edd7625e65293ce9b002b4067308ad810ba1b84f1e  knowledge/cdda/.git/objects/0b/27f49407aa9021ade00c2642c7b57d3f65f455
+25f8b8a07c2dc234e9ea131982744e2c77389aca2b4679c9d523b19a27cce664  knowledge/cdda/.git/objects/0b/50c2798a1be82e747ff0831de9d9f50478f033
+ddc5e216ae7c3b18c45fc73a13d44ea2f1cab4fbaea28a17fc43de505ec4aeaf  knowledge/cdda/.git/objects/0c/10ede3da9dd63f193d38e3e6c28defb7034bba
+f0d3047e39b8eda85cb68b0a94ce26f79eb2349767e4416f476ea0e2e5517855  knowledge/cdda/.git/objects/0c/a6aa11546b09b6cb82b98720bcf1ba9a47a6b5
+0d7d1a2efc75ad0a564535636eb0861f9cc8a526bafa426f3d7ebca7d2199efb  knowledge/cdda/.git/objects/0f/3824af271ac4e1410ed7de5b83520e628f1b61
+2c3509c69bf294c2c3c66c8dafb4406eeccd5f61b367a0c33c7e4ec1ce662637  knowledge/cdda/.git/objects/10/820ac12b58c92712c605396b9702634ddeb038
+ea887ce8de627ce8f99413905534a487acfc535feef8e8a06ff5200b7ab0085a  knowledge/cdda/.git/objects/11/15203d25b6d42fc54846b6fb79cc2a94ec945a
+e88b0d605956be3e99f73cef26ce4de1b9ba9a598b93c68e51587d6dc478ce37  knowledge/cdda/.git/objects/11/9d09bb6e5f73eaf346a3884695c590305e9533
+7141686e76c6a4aeb02c390a0e940fe8c0287c9b2a8e74ea3d6ea144e379d26b  knowledge/cdda/.git/objects/11/b84fcc2386eb6f46dc649763d03414b578998a
+820f4aad12dca1d65f7a21200c1403bec53063d4860a20222ddbd9acacd49af0  knowledge/cdda/.git/objects/12/132ca8af66211392c6061ca2fd961e39158117
+da6b4283f3f8a5906fd9feb1e9c3161cfbbfe4a80b16447d016b9f271dce9143  knowledge/cdda/.git/objects/13/8f8ce1575750a5d85da6997ca6637ecbf3571f
+e54a8293445ed5912ed63490731239c4fd4421ee56795e547b338c910896dadc  knowledge/cdda/.git/objects/15/0b58595b094855c64e3fe53c0ebc9a82f8dbe6
+14e22655e965667fa2ed5b80fa0793e336bf8f743d8b814b2807a7fe21c41db1  knowledge/cdda/.git/objects/15/123452ffe9eb3fbae43d76c0906f40245a8af1
+0b2b3194e7d34fee6061aadb86ff19022666447fdc20d4294ee291fbd2c9c224  knowledge/cdda/.git/objects/15/1fe01f715daf5371145449f95a1944d9926411
+7c27d0baef3043e0a4f90f7012c311b55c16c582bf404e8635351876a58ab1e4  knowledge/cdda/.git/objects/15/8121ecdb4dd91ec123fb9a630467a1989b8c70
+7457975b6f9bc2cf89947a88947210b7fb31ed1dfc0183405e9331d9ce944494  knowledge/cdda/.git/objects/16/6d3128e60affeb2e537fe83acb14baab79b09e
+43ccc56328c5ce39053772ab03762832edc96545d53ca1587faa8ade8f5418ea  knowledge/cdda/.git/objects/16/bc6565be6a93c4f3ee58c20f5a494d14c52274
+6d2d6fe23a75d3802ddae63b9bbe4636c307639ebf0f66b7780902146176bb11  knowledge/cdda/.git/objects/16/d6083e3ed6d3fad65d4fbeefb7f70cfd361ed7
+27ea6e00769dfff038378fbec2381c042f57261639c3b662ccb9ad0b4311caa0  knowledge/cdda/.git/objects/18/0358a05bf9879df4de77857b0afbe93b23a1fc
+a8b1e3a9ceecc357abcfbc98cbdb62f73787862d40120ed350013f40b1b4894b  knowledge/cdda/.git/objects/19/5f008ccf4443c46b10cc0199436a27d271ee80
+89855683cf215f4ddde622a8206fe06632117b406e8f5b139f2ec8cacc7e000c  knowledge/cdda/.git/objects/1a/b9e7f2772fc6d81ac7dfb3ced17537e0f25f13
+5985cf45997c6399a7344c9fa4735c67e955f4c7ff21938b129b78e0f4b20b45  knowledge/cdda/.git/objects/1b/1545946ea41d8c006cb92c1838fe64bf7c94b1
+4a2fe435916b153f11145f67162fa470fe860d532f85625eef14ddc33262b414  knowledge/cdda/.git/objects/1c/ba6357f4ba56dc612f9739c65dafe6777824a3
+2cf26548eacf87394de4b490e7d1b2949b2ef3552702b1721578b3ddebc1cec7  knowledge/cdda/.git/objects/1d/513f4458c4ba0ecc6339b2e4b88839d6596bd3
+0f2311fceb073f73100b62d4ce1ae03c868f136c3f2cf13b9c90d16205fde785  knowledge/cdda/.git/objects/1e/00d1b5184c0d4216de356686ddbcc077a61496
+abe0841019beba41f227177501a5ca4f95bce5015a6a18a83f5e90dd083577aa  knowledge/cdda/.git/objects/1e/1e8c80d8885a1cccff9ba2ab8297b1de711726
+48fa608b488f0fb730b50b13cc42d50bae9f2df650d0c9aa76848b65e37f4d12  knowledge/cdda/.git/objects/1f/0ce8d30ad0de12f821e5f29739a5868ce3a401
+853770a0b735acd2109bebbd960bcd0556c49b96c03e82be00a74a47e4fa2151  knowledge/cdda/.git/objects/1f/dd0ecd3ca9dc9e06e6c3518a44ec3bd14c76cc
+eb7607134516f1ba3d8ff6a556828ae11b4a6bbd53d193ca6cda2f4c9ffbe30a  knowledge/cdda/.git/objects/20/9ea4bb82ecddb5f1ed18f5f3869619ef1a5c43
+b35ab72dc7967ef46c28a7d61646ec555a65984df3d96c1974ece1b32963c9da  knowledge/cdda/.git/objects/21/bafe0dceff02141e53a7fa4d6bc8032c153ee0
+523a58c6079a9f2fdcf87692c9401396518b285aefba227fee6f0f811b4e0b19  knowledge/cdda/.git/objects/22/4745ea7f1f2189d074a9b6132971bb331f1f05
+2a37ad14aa04626edb1ee09a171a5cbc9079e8fadcea2a836e04455bdcb8663d  knowledge/cdda/.git/objects/22/62422868f6b0e5874ae47d2cee116515e2ab48
+b4f3a69d24ea8943338fe9843234989fbabf0487f163e87b43556bc84aa99c24  knowledge/cdda/.git/objects/22/700b5d15a9bb9ea38d2e20caadfd3731b81035
+a9d9c60720d1c9b14bb5103de247397c8985392574bd6397b331b70951f49624  knowledge/cdda/.git/objects/23/7cf777add3743dacc466e3a387231ff4a5a7d7
+271efafc1df4e1384bca61773d6aafab0ce3352569732dad7b3d7a4dad47ae1c  knowledge/cdda/.git/objects/24/14de383c444d491d17e9b5124c5bfdf2ac8b10
+61ac656d3f10acfdbe323917c3b12058bff7dfe022e24c9dac5bdd49a71fd7ff  knowledge/cdda/.git/objects/24/a23e37d3d6fb928ae8cb174e829d9ca7949a3e
+9b9ad5c897a30d250ce2548b2e9e80bf6ca063d6f8a5bf40739400942f5f10f6  knowledge/cdda/.git/objects/27/372ecf8bc8624eae06f53d3a0def5e8ae2c3cd
+57498da01d4befe5fc2e96bdb025f57b56aa2da48ed3f53e903d990dc13dc490  knowledge/cdda/.git/objects/28/2d018ff797e491314254c66e970725e9143713
+bc91394ff592d92eeffb66675019f20583324da290e10f0d5674fde864b9f854  knowledge/cdda/.git/objects/29/a422c19251aeaeb907175e9b3219a9bed6c616
+36207f76cee6419fc760daf03beb6e9cc307800775c2fc18a9cc8df53a87051d  knowledge/cdda/.git/objects/2a/5a7f2826a0f11be97cb077fcd39c4024461c55
+37201452028c314f74f7af9e557d50a4285b2694f32d9e9308e27f7fd62e7912  knowledge/cdda/.git/objects/2b/af65ce0c73f3e5b4af8e5f875461aee4550f04
+fd82abb4bd1cd832978c79dc2e161d092d911adfa1712e46503768da88a417f1  knowledge/cdda/.git/objects/2d/cce7d2b49e50e995077fbc2f360167b9b8622b
+353fc8fd5ad6736cd526d304af95944c26d9e7a890c3317e3eb4755e304cd01e  knowledge/cdda/.git/objects/31/46b83cf214110cda7c327b9ed3470c2ddd3f5b
+e5cd0be944a908378ff6ae76ab028d130da706ce857f618f3858bbd87bc8c412  knowledge/cdda/.git/objects/31/e84c38d42d737944d439090485727067d15562
+97b2cf3a3d2cfeca94cbbd4debb15c255edc35713cc7255be563a45528365917  knowledge/cdda/.git/objects/32/09f4a7db635619be547cd0aa473114ab9909d8
+32ae028453c37959ed74ce899b2e0a8ff9c2679c2282fa6bad38acef6d3a946a  knowledge/cdda/.git/objects/32/b6a6bffb92f9ff70504a8ad085d8150802f057
+aff2c4408a2148bcea134f2eafd7062b35092608411544a6e9ef1244928ea2f6  knowledge/cdda/.git/objects/32/d3619a431f7f19b301fe001433a095611c9e78
+b37e62813de4a307e3a228ec11a941b3ca73de4e0da2835ecb0cb5ee877bfb1c  knowledge/cdda/.git/objects/32/ff06166d84b282c5978985df34ff9597ebe224
+13023021648e25fe8be8ac338579a7c4c1f2c2b18f4c891d2e53fef0b81c802d  knowledge/cdda/.git/objects/33/9404b9453b26e44e7c12b3d1a761b158d04c7e
+eaa962cf96ecf89c8b91f4b4fbb93a7d07dd0615e3a5d6da3bdf8a54d7e3dd07  knowledge/cdda/.git/objects/34/9c7fe96b81570f0fc6cb3e3a44f74f413524f3
+64be5c58ca17d5b9064a6514d00b3a84d4e45e8cea0868f4555543d9257852b3  knowledge/cdda/.git/objects/34/d82ef509c7274ef7cc6941fc9f699d4973e1f7
+9004001a67811965d0c5f1f0ef8b9324df4a80c502be0d0b8fe81bf693d8c782  knowledge/cdda/.git/objects/34/fdf3fc0765bfe1f3c35995174d91d03ebcee7c
+143bd4c2cc1f33677ca50d6f75a841e5e2abe19fa4b749ab6ea8e0c359060b6f  knowledge/cdda/.git/objects/35/25b9c160afe1ff2a03879fd4794a4f5cebe56e
+859400a50dceb0980ce2ae63b29f8a58794e01186788a1150365ce7a9f98ead3  knowledge/cdda/.git/objects/35/a731cf3701df3d15f8240f487a2ad896206252
+db394733e3e0fad6d06cd95da08417bc4d2da094a57fc891d7a949a63e75ed62  knowledge/cdda/.git/objects/37/1750c080ce6351e781f3f0d28b23520f8f7567
+140524e6e3bf47bd34bf621bab22071291b55ee5e162fd8e00fcdf178a9c5c8c  knowledge/cdda/.git/objects/37/488e24b2cb65b89c184695a03f68311d7eed86
+07714d032ca24ac28e5731914a7f72629358f47598c87bd4c9b1d44a99eefd48  knowledge/cdda/.git/objects/39/424f8b0dab7eee295f8daa33b364f9c7065db8
+ed1c8df38ca4ef828880bd2a114319c09c223439f8460932806c1aec75f1547d  knowledge/cdda/.git/objects/39/a86d2de8cabc3d433325d791206e9231dd0d3e
+77c979d654fb07ae023e03b834d4a601d5e83c84fb8f0eb00b86274e20cb960a  knowledge/cdda/.git/objects/3a/98b776662f0f1bada2f958701979b1337a8c26
+d7b6d0324c203b6c78e5a6f8ab9f12beae003846a1dbba4cfc6d6f5ef66499ce  knowledge/cdda/.git/objects/3a/d7bd4a3d988cf1c5b709286c0cf7a11277c0d2
+297fbda42816c00d5c963cfdd534dec4037aeaf86dc7da855eb6862711f24cb2  knowledge/cdda/.git/objects/3b/644e2c2dc79001eafdca9a1ed066da5c068f2e
+9e4d6036ffee4f0ea043238462b029f354970002106413b62827b49700fb6b98  knowledge/cdda/.git/objects/3b/7d6502de21ef85739fb6bf1bcdb9d250e9ce9a
+a1d69de547b8c0724fa8f21ac7d548c70e5d11cd1716b909a61d354567ec3c6d  knowledge/cdda/.git/objects/3b/a3032b39e784c56a381d09121199ae40f261d4
+79c59d76b7b1151ca8e650fa4a0d6149215303b484cc610a532f2333098c2738  knowledge/cdda/.git/objects/3e/1499c3ffe8fd2e8e979ec409e9f21c5bc039a5
+9df6ed44087c252bd32b745ca1c377da8c6aca3239a738be292859ad2f68cc69  knowledge/cdda/.git/objects/3e/6f1ce81ec577afe621fe1c68426f4f535bd1e3
+a8dda3ee78a7082c2e938346f054e78b21783b3ab6cdae3bf9be4ac7fe6641df  knowledge/cdda/.git/objects/3f/b140d654da0dedc40bd843c58b0dc2c8a2772c
+36d73a937e79bd845759fc167c3d04fd9666b1f09cd5b1ecfa8395579dc127c7  knowledge/cdda/.git/objects/41/a40c47fb9964cda9105117225a6351a57ff1f7
+02f6a7727593b5bf1486df527c33220fbbbe0e42ea67a2a03f99294e7f1ebde9  knowledge/cdda/.git/objects/42/f71f69da2e126ab059a9c0cdd58c2a1b0bcf0f
+30e8e63c96e7521efce4cab9bac0a22c74e20a18ba9297e6b501736d807d2b92  knowledge/cdda/.git/objects/43/0efc51d23ad3a71ce29a6239bbebf7339bb3ec
+cbd2acceb93f3e97f97cf065647a69ce967fac86e661e30c0c20437cbeaffa5a  knowledge/cdda/.git/objects/43/8c3dd3ed260190347404b5380525c2f1f89aa5
+f6682e2852e0978f655cc12f77704539a4bbe1099c2d6f0aaed274b4128bf2dd  knowledge/cdda/.git/objects/44/1df2b855268074fae477ee9d9e4b47dc010594
+2a8f2f7ee1cf70bdeb3fa709381eaad461d1f669109f987827f4506513bcd358  knowledge/cdda/.git/objects/45/6957988371e75813a6a33ef60335ffed8c0464
+7fee5caeaa7e0ec991304aa571fdf8eb07e0bac24f59ce4cffbb1018f23056b7  knowledge/cdda/.git/objects/45/f7d67cdb1b2bcc2b9e6e07b3b31c08839b892b
+ee51a670e15d4090005c61eabadd31382fc8ee421726fdf1903ea8eb36c55f0b  knowledge/cdda/.git/objects/46/a28ef267d968d814fb58b469b50d184e13edf4
+d5819fc9c753f2200fcfc3414f8ae6de4c7f68605ec625b7b240436d1842c385  knowledge/cdda/.git/objects/46/b21a76eeef89b9ac9ce668dea4bf5f2b3ef6b9
+5b1efd4f47bcda12f571bbfc8eaf931fb45284209a7a2fdc8417da6f93d481d0  knowledge/cdda/.git/objects/46/dc303c8757f1d36861a24b8753d73cfcaa55fd
+58f4be00e999baecc21e1bdd6a7bea59dfcade52088a9ba253470bcaeb1f7ad8  knowledge/cdda/.git/objects/47/92471daac87d7d0ac97724460bbbb4c081678b
+b2cc92bff0f169fa876cf342d09285d6705d469981435af6bb815f322f01ac2a  knowledge/cdda/.git/objects/48/53f575d4cb8476b758b225440282f092321096
+7423ef15b84172ff50b427bcd41259356ad6d90dd34debd9b37e4ae1d26b8187  knowledge/cdda/.git/objects/48/5c3d6c4cb8842a8b3acea7d2bb5db5b0c1cd59
+678a8d57ae3f392c6eab7228c927dcac7b1f89c91dd65a5a91499d7caba70620  knowledge/cdda/.git/objects/49/4c44bdec266679e29ff47eb1aba5c74ea3beff
+b4070b1ca095abd71e8b31aa45b260ab79474422a6105e14c92e7bd12a441d17  knowledge/cdda/.git/objects/49/91c38bfb27bc32ae97abf0a5a4f6150279faaa
+424c3437bc6fba4d490825f731d03e0884457c3d4ea6ccc69aa223e7fc2c31f5  knowledge/cdda/.git/objects/4b/2bca66b28a924e2fdfafd997cb4f81fbe6abff
+8c66b1d7ab0ccda0629ee8ee7f493ab78c6e75ece77b042e13d7a33ca65a261d  knowledge/cdda/.git/objects/4b/40cb5fe9b7bd0a0c28bf9d4b489116a4e85c81
+ee9e0673dba801a9c7b9d3ca0a00a257b983be969f6aed69386839922efe548f  knowledge/cdda/.git/objects/4b/e5500a0c7e3518da1a6f8d21f3d72c5f8dacea
+ce0c60a26b6c102e7b9f9ffdb89cd18a20fdcce6fbf2a3cb7b0c0ab1438ef9e8  knowledge/cdda/.git/objects/4c/01a30e47befbaa7c3a1976f33f70bd5060cdce
+5292f644d22832a48d941199dcaa5b512cccd9a69310a987a49888f8798bf004  knowledge/cdda/.git/objects/4d/5a745f6125ac72b10f29cce05113f07e677644
+e352e54ca0dc1fd792ca82001e3e9f45e18d9cdd61b51636e8a1e4bf89ca5b9c  knowledge/cdda/.git/objects/4d/d9429a167eba911d607794749a81267fec1f94
+9e2156aaa426e17f7dc9528e886160fed05b43a3f32711c6dc0dacb501066bd9  knowledge/cdda/.git/objects/4e/6648e54d2ccc0f7309db3faf51188dcb66b8b8
+d4ec69a0c85ff9eae9f4e6ef64d5a8c428d6e3accf56e7d0b7c118ff1d35bcf7  knowledge/cdda/.git/objects/4f/1f239b28efa4c18cc5d22ca6fc8828a7447c16
+e4917b2fe8eee1bd322cca09dee8198e3ee1503a793c5ff366a0cde6274a278e  knowledge/cdda/.git/objects/4f/7806309c3a8fc50cbfd9141f68045b5861b5e9
+016082bf711c4746555d40f5a9f675a6d71a0362d17d573b39383834f996fac3  knowledge/cdda/.git/objects/50/44e18cbbfc032bea904b2cf3a3056dcb6ced4f
+fdde55c5d19241710159c9fa006727f6624431ffeded8d3c527fd617d2f6ba9a  knowledge/cdda/.git/objects/51/ed87d686556dd6d6a0cb7546586d59fec92180
+f9cff2228a5c5c4323f85712072bac9b48c0dc3062789dd2232d7917b8371ebe  knowledge/cdda/.git/objects/52/e80aef131b087fe388bee0f64eb3706240beaa
+fa8501669e36cda3a004c98238ead2d0d32e3b0128fc2edb3a039ecb356d6fc2  knowledge/cdda/.git/objects/53/0deb164f2d1d416ea75ef563acb62e646ac435
+a5566deb9b5e0156140afb7fb6fbec3077b54f73af6b30b19c612647eb0e9b7c  knowledge/cdda/.git/objects/53/9d2c0952dc375063afc6f30a387a89ba6fea06
+afb01d5e95eefa94c16b5b6e52442ad5b81cf5f78512c1a7910b5f42bcdfdbec  knowledge/cdda/.git/objects/53/ef95f1d0b557179e14621dbbdd8a76ec2fddac
+11969a73ec0e0763b09647e50c326fb250987f154e2b27ccbbe6dad57b4dacd5  knowledge/cdda/.git/objects/55/3eea99b3203f68f12747bed6a20e7f18b4f047
+51849d1216530fc30c79eb2d96bd0faf7b19631d07eb571715de1829537e900f  knowledge/cdda/.git/objects/55/d9ac6ef2825be0ff746d03ecf41c82655d191d
+ec26d01bddef287f42aad66e970034c6d03d482d315a44aadd9a58ee56d28d39  knowledge/cdda/.git/objects/55/dccfa640ee961c42880229043706bba0af7850
+688040cc32417267bf06d7d60eedeea8615646c00c80557abb27845c6ba05821  knowledge/cdda/.git/objects/56/850681d5d9479c0b94b942c933cf5b96e7beee
+c087aa7b941b2b852200504b0d2eb91152645e792145d147872863cee95324d2  knowledge/cdda/.git/objects/57/2c8ff412f14994ff77104cbd8a4ca7ccaf6fea
+7f6f3b9b2c551039ed459a30cf7712e315ae132e63926632495cbd302ae5dd46  knowledge/cdda/.git/objects/57/64ca31405fdb84b609be8ac85545ef22e95985
+91abd3ba44373aeef147e5a84daeb3aeebe8f1f3b053e065704307f3405510ef  knowledge/cdda/.git/objects/58/b6b9ee58e0a74b9ad88354793cd0f13be3579f
+0432a7cb5197e92808d5002efcd27ebb99e2119954c96e4e45390a905b8d1f42  knowledge/cdda/.git/objects/58/db7b7c64e9669350347c3ed5fb5ac097cb5ad7
+d005272c88b44ae01558f42a1e85d9237d06faf8ad5c68d8f2257c92e6d6cfe6  knowledge/cdda/.git/objects/59/4021be736491a365e5c0f29127bdfa8504c02a
+faa5df2ec3b9262b4deb20aa1ce2f2ca1652a4bad2bb0edd4de37734b551ea5e  knowledge/cdda/.git/objects/59/7c885ccbdd2f8e171a4bd182f2166b119ae332
+1633d5c1619e732ab8038f5965cc7dd6dbfbba089294c7ca95144ccb4f435173  knowledge/cdda/.git/objects/59/a4f6c389544c9f65a1d8fa780c9a1c300b645f
+951f9e38fb2282a6d7f9ca2a0a575a5971d1eac69bfa37236b821edfd2e948da  knowledge/cdda/.git/objects/5a/0cc4f566582cfa3cac5ebaf617f731431d1682
+fa4b5e8e6bff21ef69ab0a2d7813299e01e696197bbcf897b294f1ad9de975a3  knowledge/cdda/.git/objects/5a/dc3953e9beddc16e5367f6498eb8f3c55d20b1
+af9850d969ce4b8943af88d387afd635b42236631c57a1878a9b78d35e1548a0  knowledge/cdda/.git/objects/5b/8ac0652d448066591cb68904606c49a3fca1ff
+15eeda3222fa69017e10d170ef0056335c31862c4e015fb44a9a9dfa96541297  knowledge/cdda/.git/objects/5b/f4b6b14d2b37d38792612b63eae013f16cf1e3
+5705b084f0b1b5b1bcd3ae82c06f4e63acbe72f47f1eb68521f30e0a14ab380d  knowledge/cdda/.git/objects/5b/fd304e1bc0b26d6a58c0eaec149320b6c5b18a
+e00bf983fcaf7affcf4fdf9da10d70c9bd69c232a7670bc1964f470dd553f387  knowledge/cdda/.git/objects/5c/359282b4de52406d620b366d16c08e698db53e
+75324e982741c2a60d8946547e8f578d0eac9b4499e73a466dd5150c7ae63cb4  knowledge/cdda/.git/objects/5c/6592287a893b5521334ad5f0268deb92055dcf
+41e544716c08307ea8dea9bbec922830d7bcabeee3ca912ba006e4038474d990  knowledge/cdda/.git/objects/5c/a3eef1bb51d7e5c9e22de0e9b3320d9a05e3e2
+54504def2ccc0e89c2b986d726f4e9b88f198ad92c8bd7b5eab44584111d517c  knowledge/cdda/.git/objects/5e/76b840714e1d80db60695fa7e0c12b212e32de
+7fd602fd0c856a4008a8ef0463cda6c4e3b85c6337d1db9b60251508b60d37e6  knowledge/cdda/.git/objects/5e/95fa30da5c25b14cb6f501c5e879b70b61423e
+7b45641c6c060e7f77bfdafb07d429492ccd9f70f36cac802a60c47ebcc32c82  knowledge/cdda/.git/objects/5e/96490f7827c9f44be9f48a98303fdc0a7bef9d
+b02fcaef47ae4b139e0549809c6d92ec2fb50e7976f9667d720c7a3de30d1d96  knowledge/cdda/.git/objects/5f/3146f6a35e0232f9b551de6e675cfcbdb3ca6a
+6d14fb4ef13b7a231731f3b41c15ed721cdf34518c3d7f3f1a75cc7eeb18aa6e  knowledge/cdda/.git/objects/5f/fdc87d962abddcec13db1b3be7f4f3ce60da7a
+427ce316f069475ef83016ef51c002938cb3650314abb1bdb0739a586fd354d5  knowledge/cdda/.git/objects/60/1da99457d48545fb5abde491f0192041380a22
+c1c19f06c2420f5fdb241d98816f3f2e8cb2d25c44cf7f0f076cb505e5a875e1  knowledge/cdda/.git/objects/61/e56e37acdbc78db350b6b0199c96826860fd64
+69ead110a83e281b26fb6b43fea39cc032cdf30546a3bfd414d11eea9ed162d9  knowledge/cdda/.git/objects/62/25a5c063d752a76392c011fb92a881a60077c2
+3941e9ecc7d8ff39de12813b38bc03cd177f49692403241f38b564a5f4e6589d  knowledge/cdda/.git/objects/62/a0ab85c33aff65a0beb893f0bda54b2a679c5c
+ab66c623e05519f6531ed6787521eba1a4e84c4bd3fc7c5a746df9149ff0efe2  knowledge/cdda/.git/objects/62/a52efe3b385e5b2d1e3db9c36796913f8bed7a
+0a8c467b08ef889ad7b0e0283c528d74b6ebeb6ac809ae2ada794a0ca177740d  knowledge/cdda/.git/objects/63/63b08a7a512bbc5d6e43eb922af18626e6f180
+f354a8b58acbbd2c1293c16e0a9295e5769e2d4e08aba61fd623c28b0ae47a71  knowledge/cdda/.git/objects/63/72ec43a39f3806415c3f374ca1ca3c2657b9a9
+53c2d8e4b8f50b054efdcd9bc2b4caa1c0659eb96f85c062d1530f09083155b6  knowledge/cdda/.git/objects/64/9bbc7a00a0bf6eed6736ae185527b394f3228e
+0a87cddb99c61ec0208e9c32d9dda43a7f46902d094738679ecd557eb6b28b89  knowledge/cdda/.git/objects/65/15adac33acbc23f7599cbc50710d779471aa3a
+fcee8106d1908ef07c403b811c13e6c2c89c82fc7592bb2811f6cb73b89b1e7e  knowledge/cdda/.git/objects/65/6947939f6212fe373f0973b431b3fed74a88bd
+ece56f25907d4c6c3533eafd472cc3f585cdccff75d2f3a36386821da2636769  knowledge/cdda/.git/objects/65/ec25e9a2d25e1523f1a8f8999637b1431b7e03
+f7e573cab143c58db74e66ea91adc429d67cc65be6bd0765c1a934352ba9f289  knowledge/cdda/.git/objects/66/580cb06413896a5721a111fc5c56a5293f01f7
+90d8ce3133ea88843e83a96dacac62ec976efedaa7cebf77b656fef9c7191acc  knowledge/cdda/.git/objects/66/e5af68a3ffbfe76e14969fd186c43726993512
+05109660180ae3b673a537e45b85b8881836ee9a59a9e329732e242c6da3670d  knowledge/cdda/.git/objects/68/cc0a1f6867d3d8fc4c8fb8ee96e9600fe3ff1b
+34511efb320c3f4d8efbbd8446a3b5f0fdb37ec39c679908cb3961419caa3c63  knowledge/cdda/.git/objects/69/d884b0b1d420fbcdd831b4e5cb6457215b6e55
+b8a4a142bf5c4821932f22bf16992a8248bfe479c30074c43892b57c3a7b8c45  knowledge/cdda/.git/objects/6a/5f65d74c78e00ad2f429bb7d3c3e899c8518b7
+dad0cfbb587d92ff4e5764b4bdf2b5316a01c576c4a05ae9b76a315bfcad41ea  knowledge/cdda/.git/objects/6b/06748d0786a93ec2bcb3ba769e19146363d737
+507314ef479c67895778b6080adce6bce6e4a4e0cf1f2cd318112bd603c1152f  knowledge/cdda/.git/objects/6b/8bc44654a98da71ca58a02101caf95c0910d3c
+104650a7552dbd2611d55052de60e0d9d1fd67ded6e5b6ff98b24ed028ad526c  knowledge/cdda/.git/objects/6b/cb3053878e03c0e2185d0111aa1b420f9211c3
+6551f9d56e9364a2f3ad2393b1a0b4cec3ed14cb2e8d2bf21015671537b13bfc  knowledge/cdda/.git/objects/6d/34c8870d603677193ced2ed85a3be70b95e998
+645ae58961604ec3c8ff74f48d0d9c4874bc4adedff6a7f5f393c3e0e0cbfbbd  knowledge/cdda/.git/objects/6e/ec59f9f4069b96bcf211e25c9f72c4b7f9b95d
+a9b126f7592343905657486519d4a35eb1d44946de2910c8dd3ff4998f0e890d  knowledge/cdda/.git/objects/6f/06a8193de1d47d10198788e58d20579deaf583
+d3d59a45d8e4dabec2327aa237b693cd8bd815e29d49c89ecd3c5b3d386f5656  knowledge/cdda/.git/objects/71/9ca4c15db04cf761738da7507e101017fae633
+e49aeed369e1b812f41ba2f21294bb36e7cbddce0adc941b0124be5ab2d353de  knowledge/cdda/.git/objects/75/52e345fa356c7233cb0e7449477be25aa6142f
+1ee8bb056e67dc2714fca21c638455eaddce2a7a1646270299a747fbe271f2d9  knowledge/cdda/.git/objects/75/e8244d4beb34f7c346bdd15c9c0d676fd0650b
+99fbf9205181c60fa1e32c655df6fe629889d6f6ce98340b0d27cf19b2bed491  knowledge/cdda/.git/objects/76/72e254717e96889329c2332a398953ca66b218
+f4615d0bc16ad472d453a57b54a4f90cdafd4603db056c712a45824bedd87436  knowledge/cdda/.git/objects/77/1117322a4431b6b610b19c8896671d6f1c621f
+e08c49d427ddfed496ec5128286a56468d3566e219220e4b04b4f291649bb7d3  knowledge/cdda/.git/objects/77/690f17c5adc1f17869dabeecfc641c6cd396bd
+a4ba8f9daa5bee6c4c1a4ec6ebff8a9084a8c4f8d14c57da21a8af21c7a0e5ec  knowledge/cdda/.git/objects/78/a033923e09c7edb28e457d9c8045f6b164bfe0
+edcd81bfa4424d863c80b91fe7c81caf7d74528da21d6c693222128e7264e692  knowledge/cdda/.git/objects/7a/2d310063bfc781edcfe090689d2e0430575466
+96545a0a8620a3011fa882b892497cf74774e0c1e4d8e1a5b1b505d75fe0cdb1  knowledge/cdda/.git/objects/7a/832161c7bf64f1753d507052795f5d5960bfec
+393b17b70b52e0df69edb3f24a5824d1248adb68bb4567806274ea8523138433  knowledge/cdda/.git/objects/7a/c637fd1034604cb09e11a85ea9709f0ec90765
+2b945027ad2d22c332d51124e0b484fb05f7ba22cdc0e52ecc0349ef4bc4f024  knowledge/cdda/.git/objects/7a/e1982d334507e6dcc7fc471031abd269a99a8b
+4c329392a2f44a191af71d53c272293868cdfcc22119313b1fad285ec12ff2e1  knowledge/cdda/.git/objects/7c/2576ce9d53d8a037d2f0dd434022b2d9c7db01
+b8989900b7c0449696c4466996bfbbdc29b1324d4ec674219c75f613ca412d99  knowledge/cdda/.git/objects/7c/470a0ef0f4667e0fcc3165bb7d4fba7ed226a9
+1176536c867ab28871a0c6fd9d96971d0db74c8955a5743f56e4abc62116035a  knowledge/cdda/.git/objects/7c/6182a892cda4f60f9cbd712b544753fde4a846
+7857dc08948b5a71ed968fd443765d6dd52ad56cfe6219b512ccbaaec2bae9ba  knowledge/cdda/.git/objects/7d/187e2d2e060257dcb8b39bf93919b5ff2a1377
+2dbde662a46ee20a57b4e5a4e8c4ed6ceb5c0f2d95230d9a2e6dd7d08b51f68c  knowledge/cdda/.git/objects/7d/65a28b3613a9169cb14f696c2fe79cd25749a0
+1135954a722048ae0a26a12d25adeb738ac9d87d2e6140713a8cc02491030d8b  knowledge/cdda/.git/objects/80/0b37a180c74f03a633be57a44a31772a4a6eae
+e936748df8a06f0f85c19123b68563c75cb352043ded5161ceed1de783e214eb  knowledge/cdda/.git/objects/80/db462954502d49273e6ce10f7f42b68f1c0e76
+9166052bc0632b04f4b371dd54a180d300cb6b839f90b7020527c9cb373d1b83  knowledge/cdda/.git/objects/82/b8f2b76f27d9a924de225979cf054671fdf598
+dcbe0bdebaf1f0ba22232b6a9ee109f1038ce0108abc897d33190bcdacfabaaa  knowledge/cdda/.git/objects/84/789b0c17cc0f997b2f119b9f1144d062cca1fb
+f4c0b7df58a1892332241f6ace719daf218345131afb7ae65d4d75906e71a7c7  knowledge/cdda/.git/objects/85/5f1a52a30ce6f7e1e6488186a17cc5c828810f
+60ae817e43fb971ff2773a4d8f97adef942ae72e0655595c8f2c99ba15815002  knowledge/cdda/.git/objects/85/92aa8e7be7ea5bfc38766d2cd7249bced285e1
+0f1f535ae2758f8404139ce48b17c24a9c0089111c492505949a99e276fd5c52  knowledge/cdda/.git/objects/85/9f35179b1abac6dd59d42ea91ca767bf7dfdc8
+0add88e7954aecac9826918bbd598f737af5bd488c9a90c8ec9bda35d59985bc  knowledge/cdda/.git/objects/85/d12325fa9f1a1c8e4577ff2bb48160b72b9654
+2f70acfe51872ed5c73b0a9b8094c2928e9b7e4959c51721466064fbcbe678f1  knowledge/cdda/.git/objects/85/e36618381735e040c66aa46b98079ffb2cd85f
+ea3c52976f262e23dcc7771afc4aa511e180094f8bf5515f2bdbe01e4675d097  knowledge/cdda/.git/objects/86/751766117bd7fa8fc86b03163d017fb280689e
+e9726459ced45e0c0aa686369dacc527fad7aa4c569d71209d2c3a086003662e  knowledge/cdda/.git/objects/86/8a7633c3cb05b60567f9dca3d074a5acff8dee
+d0a3607573f3916fb7a400bfb92f745baa532073c683103a964f0ea3e1b6320e  knowledge/cdda/.git/objects/86/d8638095d9b9f3457fa14dd9e80af8294631b8
+2bab9eecc518b21b5794b39e2b1d6c7ebc1b3d0aca0e9ac2653847bb879f365d  knowledge/cdda/.git/objects/87/eda37af3ee0c7d1beb9365d9463e7c638b400a
+2937682d8a5ae8b5e822aea27414a4a39a68a46bb79cdb303163bece8f85a018  knowledge/cdda/.git/objects/88/4bba819dd34f267fee33a1ed1b94d1b0092e3c
+9e1cd8a8ddf5b1e11c2569d168d4b939fa2e3d21a399b44ef80577d71e4c0fc7  knowledge/cdda/.git/objects/88/4c35c8e5f4b7f9a737e8e0bd042ba57d1eafcd
+d4f4f2ea4e17fbcf61adbc9b12fda613b369e305903f61b1f35d3bd4b45bb728  knowledge/cdda/.git/objects/89/8c45109ad5b58b6556d043a12bbe7dcb15192f
+0decc1e4e68aeb82932bb20b62084689e9c845abea8becf31e3e956f8bef41b6  knowledge/cdda/.git/objects/89/930bd9b89fbe2817ef36f50f850d24eb520bab
+7d1732d73ea71995cd6995ae36358a71c5868ad47fd31606a76bd2e4e9135185  knowledge/cdda/.git/objects/8b/275c2f346262069000e6eee34eaf9f8a9dcfec
+59eb5cddc05d3a51914d759a8c9dfcf64a1d781fcce4f96ee307206c78e0a7ff  knowledge/cdda/.git/objects/8b/a3013a1ddb8e76be159130c0130ee4aa1ae67d
+ce3a6ec10aeae94f1e311c0dfa78b3f5c7f68266ee41236162451b3f0e6c2b21  knowledge/cdda/.git/objects/8c/24a5b97756a74fc5bd56992b606bccd72046f5
+5c44008fa8b04d36cbf343e7be15528cc8c8ed584090d36eadfae810e4635b3c  knowledge/cdda/.git/objects/8c/5509212568d0a4bcc352221c2b2dbd5ba3bf6b
+367e620443dd6c000fe3549b48558052a43593a08d1ee4bc685c9a056adad00d  knowledge/cdda/.git/objects/8e/739cf91a63e42654879eb6543b5cdcbd8f42d8
+639cd4893a225e17a92ffcdb3657a6218ec9e8842978bb8f97e9acbe7f529f30  knowledge/cdda/.git/objects/8e/a2febff2e2b09f9d33d1c9cffa87770c630bb3
+8e2d1a582688468312a66c32f77641d498e327fa9cf719d421107128d00a28cd  knowledge/cdda/.git/objects/91/43d6d1ad774d1ae7d931d5b2b870595381e341
+41ddc06abc5028fa13563f0f85d3a591458c2681b063c477ad39914cd47ac15b  knowledge/cdda/.git/objects/91/faf5616201fd1a750c91175eafbbbbb2b04c4a
+4665065ab7beb314c155aaf9fc703635f613759af41051eedb172c91c06ef0d1  knowledge/cdda/.git/objects/92/35bdc57b9885e976afd93333543d7b1743cd99
+8d6b131b40e29f7526105871a23ddebd0764216e4eba07be34d7c38a8569ba6a  knowledge/cdda/.git/objects/93/ef881a377089bd47cc741c4d68742139f7fe57
+07ce4561731c40645c8e2fa8c7032a60cbc1e46722ab119202490e84294d030a  knowledge/cdda/.git/objects/94/2a06df0ef4066fddf59152f9c09636360aa473
+f23940d551edc0a8532b44d19f17af441415bf3998d593f857632d6b68c4d19b  knowledge/cdda/.git/objects/94/76c8c7449adc218bc4d0ce107cd39937f85d52
+44e238ecfe98469d1ea54c250354892f9b8535bd5e728063c62387349a223604  knowledge/cdda/.git/objects/94/82fb8a5a09907fd03350f5d235b76d62319d30
+f97c5e3a4935b15f16d1c74b71d51a4110926d5fad6faa283a8df186782af1b0  knowledge/cdda/.git/objects/94/f1a71394a987dcdad68a91e6c345e9887bfc27
+aabf54eec3f3987ce3a73a2d3d0f3cbf2c6577e85d64aaccc1e707d9f7061056  knowledge/cdda/.git/objects/95/bb1fc94324a520b91f6ed4347f651fdc9e8390
+b5292fb81bbdb2a1c3066dc446211fc75a530b6e42ca07c520752da4b3b42f52  knowledge/cdda/.git/objects/96/cc65033579ca876d6ca59ef3392f1c6dc1dbf3
+078a58659486d28d4057a6d8a5bd893920dc7d5d622aab2acce624375d610c35  knowledge/cdda/.git/objects/98/bd448e709274a6ee0f02303943c32810c86c42
+cd78e3f55c905f99dbea8407f37ba595fea818e2ea35fa61a65677f661527ec2  knowledge/cdda/.git/objects/9a/3674f00f17893431fb8215402e3675a2055f87
+46ebcdd3384c25cdf0070fda1a1527db5488b9246b403ab9f08cd67420fd6583  knowledge/cdda/.git/objects/9a/cc16e6b0f7c42f670ac7eb9efb983333f31175
+6e70b031d422eb6eb750a6b9f36a8e836b5734694ef77f8beb629cb1119d09c9  knowledge/cdda/.git/objects/9c/e3d616f07aa45b62f4a02221d15e0c9148fc88
+4943487f0de45faa17593a24359dbad9baf67fa0fd2f74a2121bd86238862a63  knowledge/cdda/.git/objects/9d/3bb1da748e92974f361555171f93c34931b692
+737ee79dea10b07b2de692ff50cd9f83ca27d6534e939f47b6826e8a6ccb02f0  knowledge/cdda/.git/objects/9e/5b36b7b26f6802030c0854a2778b9e50c1f3e0
+aaf3ae411cd908bb2fbbcfece5df162453abef300c55ddc26660d8149fedcb2a  knowledge/cdda/.git/objects/9f/09e3caa7e1158b2c22b826c36d6ea80ddd3e4f
+96b216eb50739b32650b0eb6f5b604857d0eb6660f84cf3fcf5cc7c86639d830  knowledge/cdda/.git/objects/a0/3d1f34375e3bab58b231188ea9a965460edeb0
+9c2ffe3b583c074bf5243f29bc852a0750b9e7b10bfce67b1ad33ab858ac5013  knowledge/cdda/.git/objects/a1/e0c94ebf08f6f5baccaa5ab621944082a9e786
+8f4e1a4f03ad9c24f0f175c453856231248c53b8a1de6065c88237838d124e9b  knowledge/cdda/.git/objects/a3/4976814ed2a19da4a96bda7530115df750aa49
+1ad5a19f6f63a20dd48e74e0c2ce588446c877bd40100a4f2a73171c086a5b9e  knowledge/cdda/.git/objects/a3/56a375ab812c0632e5cba237c90eee6ec82f2a
+ddf3b6dfdb9260f6aa14dcaab469785818f09b9b00283cf21963d12405f87cae  knowledge/cdda/.git/objects/a4/5e2c879f47a4db03f3f111aaf95a6960e0a76d
+6cc80b55ab6a1838878d4fa371d1dc8449057ab1a2c69a37d25f642aeefd8643  knowledge/cdda/.git/objects/a4/90a82617f7c5df2e5cb1b768357d8410762fa8
+65e5d80e352cba06db6b2de1a9ce0c2814051c207e53a01dcb7935bb672e0d27  knowledge/cdda/.git/objects/a5/bb6223e93e72e82e5683a1e77e4e6c48b69414
+188bf3bd4e6c4f55f8822d9ca5a70e91438cc99952c62d85b23e7f17d20481fb  knowledge/cdda/.git/objects/a6/812aa1ae12bca7134dc6e8ba2771798b15335a
+1ca76adbee21d40dd326f2942fc4f58239284cb20e67054e23c80578dea516f3  knowledge/cdda/.git/objects/a6/b4bc78025b97475427f6f0db8f7ce0bc780315
+43bb89685189dc5e22aa0f92edef9efb249b038dc7d9794476d74cf0be61f844  knowledge/cdda/.git/objects/a8/25535924703800c87a4048d014d0d9790837d1
+fcf6abc27e14eb53c6916e294a0f763bdb676536f36b7718cb28d723e4ce255a  knowledge/cdda/.git/objects/a8/a0cfb52662f53e9a16335a746c73f9801cebb8
+2051f561d1ce891a03fa6867e8bebd56b60df76f2175e140d03722e9b633cf64  knowledge/cdda/.git/objects/a8/ba2a9800901f4e987a77a20d2cf54db2c4b849
+42fec9b29e4a26234bd03eae00af31a2868c0e21f7d3d95b32b352ba766784ec  knowledge/cdda/.git/objects/a8/d021842165e5250db5bc43ec41cc04a4c212fa
+3ca11f53aeb4b8b1d18e8c4463ad2092a989558fddad8e3a596c1bcabc53c01e  knowledge/cdda/.git/objects/a9/c7fddb3a3f74cef161fe321237b6c60e15920a
+7235404415248bb619657f81fd19caf0e96dec219bc927ff7f7f492c67e79523  knowledge/cdda/.git/objects/aa/8ac5f332b180054fad7069df429550f7d4e5c7
+6f6753482f3110e1d3227ae7aaf7aeab9ea2caee08a61549849ea73597a97515  knowledge/cdda/.git/objects/ab/4e7aefb09f223d4b3f273ecf6c0fccb6f7ec26
+6744aaf5ed7921cdc4a65c0c1b3d860c5d8bcdac388ac63637310f937fa5eaed  knowledge/cdda/.git/objects/ab/a29d9fc727c19b12881bd2b5e9fa80c20e3af1
+d5fae1910b2a3586e9a1e8084052e7cb6a97be39a9c3336cd8a8a59f529fcc25  knowledge/cdda/.git/objects/ab/d67b1bc919710204a35851096d771b7a74e096
+1a377d2ac3d4c192e7a2af4328ed371f5a26f18e51fffb8d4e5f19e4c82b2ee6  knowledge/cdda/.git/objects/ac/cc3b10461f52450511940ed34fcc3773a8b038
+d6048a3fa13976bda2480e4d5406d30df2c4abe0f780090b70c31fb79818df77  knowledge/cdda/.git/objects/ad/dd75431585b3a2f9a8f151c8ba3c58d2779fa5
+846003e189e56c38177ae324ba6de5530119486b3bb8b086286267c196a5182b  knowledge/cdda/.git/objects/ae/ea01ac213980bc67cfb7c3bc3a67575b032487
+3d359a8c52a49e69a72e116108d5e10bac7aa64daddcc1c613cbeb9881da1217  knowledge/cdda/.git/objects/af/31d70a7861ed3fde271ca170a57e430f9478f2
+fdd02b2e118b0c27856a93c0121887a8852e995dac7cbd062f1ddf89704fd2a9  knowledge/cdda/.git/objects/af/50016db115cd8d3fc0ac655c19248be8fa4d94
+954bb7e2b817d31d8fa8019210e5961ac87749ae1890a0772ca0c2b1bc6f7656  knowledge/cdda/.git/objects/af/7e3d500f57240bd7ec6059226875dcf28d1a4b
+92b4eea279c4504ccb76bf34010dacde2357cf6a2967add8e4186ac6314c2fcd  knowledge/cdda/.git/objects/af/d00f40a09111b73040fd0dd6450bf760fb3cb4
+562a3870b4ea0fe112f3222d5088079c8d6705c8d7cb87dc571da773c62a24d1  knowledge/cdda/.git/objects/b0/61650edbd7b11128547e2a229535ba4a6e99ac
+47c856df4e9a996d02cf4c98e26f6b1c50007ff9bd23e7f7a848b429c5320239  knowledge/cdda/.git/objects/b0/865cf925b2f883eada73c5cd9550d3c183b93d
+1da651c11ce1c5b08436682ed0465b240e99bdca95a2dd858e47ca9a7be19dc0  knowledge/cdda/.git/objects/b0/8b6936f505ef8fd04a987bd855376a2f57318a
+fa479c92305e241389126a03e570d1fdb54208f7ae88c4038a48a41fc54eb5e6  knowledge/cdda/.git/objects/b1/0d445fbb5dd840c4070242f0091cee4332cf17
+0f825fd56ee186ba6005ee8ca2576cb27d139ebc00c51dfbc7d4513390ad0177  knowledge/cdda/.git/objects/b1/788a465aeb931f3dd06a1f1ed585d2c7eaa349
+39e82bf3b852889a7dcd9525a5df1d62970bb747757b0be2466669714a131801  knowledge/cdda/.git/objects/b2/056d541d25660cc89f401ef9aae3f8ab472c8d
+898da1f1b75cd81440e5a99757376a2a2b72a0a4fc5c35f2ac8faa946a2c35ec  knowledge/cdda/.git/objects/b5/19f25f6f4b39ca7c4389e3650eba0eef304e05
+198a49034431dc165ceb24a096541cbf12255de254b525f8cc450e0643a1a2c3  knowledge/cdda/.git/objects/b5/df8a4861e5246bf2b9500e058499e145fe385f
+db7f0b75fae0f7c3c23203c6febd13da786c4415c2b4bcd6a4fe0625c609f6b5  knowledge/cdda/.git/objects/b6/f734fe26d06cf35550ec51b8263c8a33954b13
+5ad112017329650b9bc35334ef1ccc7de631b217e1067eec32f4ff18c580ea36  knowledge/cdda/.git/objects/b8/74a0e76fc57dbab0708aad3adac18cc77b62b5
+12af9a174519fad1a980814c1e3672fd91b75b5d68a025bda0e8f82c908a616f  knowledge/cdda/.git/objects/b8/c2619dcbd994c313734eb3ca5f35cdc876d054
+2534699e06421608cdb82cd0589044d59461d77d478dfd9e9c91d275eb52104c  knowledge/cdda/.git/objects/b8/f136b39dbffb7af0f865f9673326388ca09f10
+da294930e0d70b9ecede85e65e95b730314d1f47f58113cf2dbd2836219654af  knowledge/cdda/.git/objects/b9/117925e977a618de92f733f5cb662010bca01a
+32480d6824dd9f403252d93b30a2eb5e52daa823037b0ddf0f0ae8fd02e99de3  knowledge/cdda/.git/objects/b9/ab050e8c28c3c56d51fa33edbfac4a2882a820
+8070a19f08fe5192f3756a5a17d5de7f0a78f2880acb0731add1ad754e28a7bd  knowledge/cdda/.git/objects/ba/aa7d3e742442f660b3750b774df421de122cf3
+be5f9478308d8fc9411780cb32e5269be63a813ebc0e6096c3d1f8793aaf91b9  knowledge/cdda/.git/objects/bb/02869564cf9821435e436b482845b865003bd7
+1a1357745fe2625a67d01309c592d4d1c029bff8385886fb4ec73b977605748c  knowledge/cdda/.git/objects/bb/d3286a23e2b09a9cf6cef8e9c929816f178712
+c8b3fa77c907fc1b84599441a625661fd6ac4143dfcb76306f5733d64848a903  knowledge/cdda/.git/objects/bb/f8de157b7ff90908f0ef99d32241ddb59bbc1a
+a2b0fec95adce3abbe1ff9a604bbfdfb4e68fa87b5a097360a53b58493749d92  knowledge/cdda/.git/objects/be/2a6ac60a56a929db370c93d86a17ce2d7d4ea3
+cdc569f013467d669494f4e00a48bd97f0c0be1396cecb7214c83c2c1c35650e  knowledge/cdda/.git/objects/be/c41c23ef850172ec2929227b538f360625b802
+925eed4a149318c62095edea890ffb278020eb0cf3e622c14fe38b048b7bc31e  knowledge/cdda/.git/objects/bf/99ef1f77c5cd1a1823491f81f6bc7395a77fa7
+dec36d213835472c5911ada778d6cad800c271a746537da4ba566add77cc7b4f  knowledge/cdda/.git/objects/c0/840fdafb961e28e9c585351e1ddd917ed4c00a
+ac91294f577192edfc3b5478705b82a6ef67da09266843874a4707530b2a2b23  knowledge/cdda/.git/objects/c1/1741e5b38f50395f2657f5f230a6dbf9a3b3bb
+1347d78433862351c4e03027646ae60e52d1a802b4eca7eb43917957ec021300  knowledge/cdda/.git/objects/c1/38e4f90aa8c273c5ecd2f65072876193331db7
+4bd00b0ff2061f292c844ef71be45ab21aa978af75c7328301c50555e96397df  knowledge/cdda/.git/objects/c3/1b26488ecd33e57b3613c68132e18853f23037
+db64ce0b0922bccff8a5116905b4fb54ab34526d2d2a659f7e73b8fc9ed20dee  knowledge/cdda/.git/objects/c3/ed4a71f392ef8df211e2bbd5fa972652ca1525
+ff6a0bda539018d7e04fca3ad0cabf682a6930b660021a36aae9f76d6cee5c69  knowledge/cdda/.git/objects/c4/476266ea5cf8b73ea7ced94c0f58d83d4c99e6
+329e613dfe5fb0ef66a27d51dad6318c29d635d1dbca8a3cbb7f2aa5d43933e4  knowledge/cdda/.git/objects/c4/563f2e83f94b018544b154a8d469b3a0b5b117
+1ff33528ddbc56dcad2f9d1d123e006817f92b476abfe8a1ff7d5b9e33fb1aa1  knowledge/cdda/.git/objects/c4/d1b6ac9f776c0f4e8bd50ecb8352feef8990e9
+b47386fce4af870e517b1bef5fd681d2fe6301329de15552d6a01b312e1d02b3  knowledge/cdda/.git/objects/c5/0b9b2d15a1eb952a8d445f9aa6bce496de6f4c
+d81c3640d0f4fae1eff71206021f9870888c30c2ed6236664f0b7f6bff10cc67  knowledge/cdda/.git/objects/c5/1cb58c72b9b23ffaa0a7701fe36320558bac18
+92ce0b3602e5c46078be858cd3cb232bc2ca13886bfe65371f4fac16258ea2b3  knowledge/cdda/.git/objects/c6/b0ae9b53e49b77a0d0f98a67bf1bd573e8feb8
+3c3bd09ba2a42458f105921940cf645172ae5d4ebb18aea17c6a441180fcb723  knowledge/cdda/.git/objects/c9/25f761e30cd2e677c06c86af340603496e3473
+db819446ca206fc6b93477a41af44d060162821df712f12855496c9fad3b1c57  knowledge/cdda/.git/objects/ca/073b0ed42f7c4dd62e24847f92b1cbd5468c1e
+0b44e30c679f23290980305899a09a8cd73584b5b72d37f4ff5115606d9397e3  knowledge/cdda/.git/objects/ca/c3b2f48a15ee8dfc286aa2cf022f51010a948b
+8bc4dfff04e56ecb5f6e9aa0d8859a65b34da63278d8d788ee084f22b34331ab  knowledge/cdda/.git/objects/ca/df6c00815b3217706f9fca712b870def212076
+906ca4fd76169ce4f064e2eaa5bdd62608ed2153f2f2389defca489c860a1eb0  knowledge/cdda/.git/objects/cb/42b6c8308b654b93e838467b77040aac6521a4
+bbacf1902c64fb3ca5d28ccf044298117f6307a16f31816eca5db80ed24b6c9c  knowledge/cdda/.git/objects/cd/3e5bf3e409479e09611b3b0803a99b66279589
+ddd13033cd653d44f732577a5e497e848588f52b41d00173a6f42e03fe6fc8d0  knowledge/cdda/.git/objects/ce/57fbdb95272fe4bb7f5737a0124168c1511552
+74ccb9fb3e3da0048ccc51db5248533538dbc3b86af605c0d371c142210db888  knowledge/cdda/.git/objects/cf/356bf97df29cd12e362bb8ff7b0ed06674cd66
+9b5e3283ca93ac1b7592a32f6657f7a6c8442da100a710d50a9a1617e0b4b58a  knowledge/cdda/.git/objects/d0/22d531df0003a9b735a6fc387199ac2693c719
+8e03685fad4871da3441317c075a9b8656ddce4888abce06a3d343a6ef99ecce  knowledge/cdda/.git/objects/d0/902748fa17c1b8b1f20eea7592bc597c2a895d
+8d5fd12b809b034657f7c002c165d25f42f06a3ff846c2ffb4fe319a76ee8d68  knowledge/cdda/.git/objects/d1/b53fd68522eeb87ef3f686df78a1e45906ee5c
+b6278dd25be8cc795e1a26026bbd1d5841ebc321fa161daf0aa480100989484d  knowledge/cdda/.git/objects/d2/fcea21059e4b66a384227221dba7183e7c2be6
+fc7904e56d688404180c3e5ea57f9e8812791f90761999fd1617de3ce1c57637  knowledge/cdda/.git/objects/d4/b13fa6ac35e86467f3052bb30b772874a25ac7
+f2a840f381c726383b6ccfdb700c04412838a5bd5d874ec9c360de8d6a109bb3  knowledge/cdda/.git/objects/d5/d0249e15278c60f85ee8923ea5757cf3c4203d
+e8422ced1fc35f0bc2544a71ae58ea32e44df9d4ef1f8487e69835faf43cbe77  knowledge/cdda/.git/objects/d6/2384f95e6be50eaa96cb5bcad461148bbec15f
+96dc83f8acff43b2c28d841eb1c3415b8cc5de4ce05855dfb63b98922473080f  knowledge/cdda/.git/objects/d8/2af16060ccbbd7c426e5f0279c991cac68b0fb
+4987621a772e428832f797d12927c406e8b3eb6d7fbac6a1d3982fb27074ce5b  knowledge/cdda/.git/objects/d8/c7ff76fe6b792af6c0a7cb81ffa6941e1ba8e6
+f23d5365a497135dbc678b928a1816a812621b942ce3bc5f38b1233ce6d37a0d  knowledge/cdda/.git/objects/d8/eaf2cfe69eee1b3442545a1d0a7db28e2628b0
+8a2f5dae4d8ebd2fc1ba82b5c61432f103839ee8b12e8c1ac23906425877fa7b  knowledge/cdda/.git/objects/da/2693fa5f671ae4615eb00987f6ccc649435e1c
+ac32ffb857692b5b895ab9aa1b11e02f91f57b6d671ad63c544ce47a49374689  knowledge/cdda/.git/objects/db/0aafa9040432553245f7a56393a5e057185de3
+fd771d78c59b6bc6b1e362258c3ad46f7d1323fc18c2a172e6bfc4d112f278f3  knowledge/cdda/.git/objects/db/37ceaad0bd87b8c61d970aa6ebeca4cefb36ca
+eb506a9918db67fa1bdf20ce77d453a7259b96800b8d6b674d015ca8698c4a97  knowledge/cdda/.git/objects/db/a3e5949c9756511367b043c17709a442838672
+c86003ac62efc2435b48e7c2eb298ac5ea333b8edc0882db3b3e24a3e299cb55  knowledge/cdda/.git/objects/db/a697c30e28df95fcd467d556b8ad62a7d36244
+ed2ca8188f0bc436d858be296fa88b46f1058d226946e070c98600647c378afe  knowledge/cdda/.git/objects/dc/139502a84d6d2e3093234c34c8955370f6dbeb
+9ac7ec68ae88a39f2bc49c5384519d2396eb068dd386eeb160b459ad693d319d  knowledge/cdda/.git/objects/dd/932971d8504ee75bd1f89c33a910fbe524ad9e
+c22790a3f0fdedc9200e120bb949a0c2a69b9294c7f68d9f26f282b3c7e130b7  knowledge/cdda/.git/objects/dd/a98721b52252d9a78f1ce0bf1cfdbd310e6553
+ca4c3908ef4a6d5250f646eee46b5f37e940fc7758d4f179c4ec39c4b582537e  knowledge/cdda/.git/objects/de/01c292744d08968a3aa1c37927cf9269e15e7e
+0439e7919ad0679812102c934d927985774708ea095e5c69b159bbd2a6252aeb  knowledge/cdda/.git/objects/de/5e22874639ea9257a53c06f5e83c9b1af28693
+43efee4c844710ee08ab4b341e74d437a541073763bdf12062f117746e85c888  knowledge/cdda/.git/objects/e0/10e3e2caa39b3e2bd8006154dc13486e4ec338
+df3672875501c9ce89168bd3c6f36e197ff296067e53b1d05297ec23d026cec9  knowledge/cdda/.git/objects/e0/7df0254c06dbf02cd6ae4e670a6b4fe9a6c66b
+bf3e9fe3ccb4117f037ef4751fb6cfdeec9479308a9e35ce7a3f1a6760522b56  knowledge/cdda/.git/objects/e1/2f975f86261dd7d1fea319df02c0f111f6d78b
+d1ae32e6498c1068f72ee5401f5c96dd5d8a859fb8f0f6549e34a796bcb9dba4  knowledge/cdda/.git/objects/e1/9ad1301c652931291d3f370fd24af61a470eb3
+33af609b8fb36fabbd136d932c56f381673ef1dc03306f93639e784333f867cc  knowledge/cdda/.git/objects/e1/ba452775eb0912d3f62ec227cd8b0d5472a9d4
+a561b1e6cb32a77e170a0f5f852da8e60a1e15712e919a0d48b4e0ff5ec9d95e  knowledge/cdda/.git/objects/e2/207273b7c0364507658d6debd48b1d00b0b74c
+6f33a3d096fa4f9d52b8bda18395a172289d3b86cecd07f5ad118820acf206f9  knowledge/cdda/.git/objects/e4/31dcea2418805f28e2fb7f7831ee5f6a4c9a72
+3172cfc239a687320da3d899fecd8b40245bca4abcbe98a6e36bbe1b5bee960d  knowledge/cdda/.git/objects/e4/fa2784cb768f921418253d7fa5e3f27719e035
+20f9b85b77f7a72f0eab806ec502e036aa03186cc6d11a5d1e38a103d79bddf2  knowledge/cdda/.git/objects/e5/4c48415d558748b1e1a5b3563f5f877f610993
+48b96f027095ec42e61e139dec9ee17bc3d9d67dfc17c6aa6146d105c424c2ca  knowledge/cdda/.git/objects/e6/4945148763e8e2daa114ee2a3816c73c85a5d8
+164c5fa8067facf1a43f09ce3d0e35ebf53a7f5723ecbf15a8667cfc53c26f6c  knowledge/cdda/.git/objects/e6/9de29bb2d1d6434b8b29ae775ad8c2e48c5391
+c5dc4655a4c2229e0da4bd5988e22d9ac3a598ec151c844d10100e7bed650437  knowledge/cdda/.git/objects/e9/13175ab72a046748212c86af03a3e8efc54946
+d3edcad6a570a60e240eeb49b0da406af156879959beb3c787437207b70d0da9  knowledge/cdda/.git/objects/e9/3e534d2956ca40ed8f9d4b366fcef9fb615b29
+5a01a58d8d9331cf85d070694d931efbf69e58f8ec8671512e0d0e0637659a1b  knowledge/cdda/.git/objects/e9/8c582aa617233bbd2feb742756ca20a0b50c48
+1be25dfd0cb130471cdc4a0841056f45ab0e1cb6d09e7cc404bddbf42fefa32e  knowledge/cdda/.git/objects/eb/3e6e259341d5431671a1c09ade656d75f83577
+348a4067dcd72bcb7cf8dd4ef430f419c0661a04e12395fce846dbecfc034e1d  knowledge/cdda/.git/objects/ec/69da91c876babb6d5d1f3eea1ccc02eb7f25ba
+d0bb417066bbb99203c4dcbe01d330fe2ad22c28054ba6ec8efd46d52185c155  knowledge/cdda/.git/objects/ee/aa2ba440440e47b07bf9eb61471ea358bd2b19
+8ad84bf4851d6bc2051b42737fa088e77d24d27f52ea6a4d394b3d2aaea15d22  knowledge/cdda/.git/objects/ef/1b16ee95e5165125be8f0052894639c7525a2a
+474befbd38831a6cc525b4b1c58af467af7f391570d39c839add90cee9c520f8  knowledge/cdda/.git/objects/ef/211b96171df782e3523bb14ac85e5a0b5e95f5
+ed493929ec85a5fb9e0f6841434b566868a5877ee9115445a1be06cdfc621fc9  knowledge/cdda/.git/objects/ef/880bf67e79b8626a01627e19b0702f674bce17
+42635c8c71bd45269fe90e45513b2021e0b8ff80ea224d41ac1a64e855701018  knowledge/cdda/.git/objects/ef/eaf3b22c931864ffe415c023309506389f6ce8
+82c3c5038f643c99c9663f01d4a612f9c9f3bf94a5448fa26c2228f2c06ccf58  knowledge/cdda/.git/objects/f3/5337a3fb5152c0ba369643bffe84ecde526bad
+cee202ac2cb4ae18f577856ddf11a47b7bebd685f0bfb90f7f4c1b7124337c07  knowledge/cdda/.git/objects/f7/e1031395415d05c520c6de52ecf24f804a2b94
+99940ccbbb0cc5b5ef83411e7742d499f8143d0d419bf7ad3b53efbb0310cc16  knowledge/cdda/.git/objects/fb/8e92546a4952fa1e26353308e026a38399ec82
+20626d78538a13ddf54eede64c39c1b36d13bd852e244f5f2f73456238cba9aa  knowledge/cdda/.git/objects/fc/5dee7609492cae67b8ea2101e2d12b49798d48
+ec059fd9b1bae36b5c5093ae9448d048a2241dbe7680326c61dc6a7e3c22e8c0  knowledge/cdda/.git/objects/fc/86cfd10e71b17cdcb96c0372b15556b1ab27f4
+d7b119e8e085b726a5d8b312c0bf04eea0b3de4669aa7b93d36ebe1845924dfc  knowledge/cdda/.git/objects/fd/70ed9fc26bf8fb24e3b54c5ed33b61931d1e2a
+35c171d73bb066901fb48464950ade5a3672a548cf6e5630918c26d07cb8d4b7  knowledge/cdda/.git/objects/fd/d6a4233527ddbe6e015c1bfaa9136c70e36f1a
+d062366c96f4cabb11f4defe7511db5af01798279a1aa74485483750b39e7c26  knowledge/cdda/.git/objects/fe/1fe79a31c224816fc7a06385adec67fc0c8da3
+3013423ccd1f20a878dd86687fc4e20e18cd09cbf0bac8525e8af11a756bf293  knowledge/cdda/.git/objects/fe/a62d27417ffce2f06748f6628aec78871d8678
+ca9e3e00339e2f1a670d6cc9182a9c5cf476667e5a8d791db36bf95952c1f421  knowledge/cdda/.git/objects/ff/45379c889c23336e855c97fcddef4901381645
+506f7b4a937d922cac2db3046f7cd60a7e7c308c4b8d59513adc08c38d5cbc5d  knowledge/cdda/.git/objects/ff/c728b59531c4958707de7e9fdc27a06e64ac94
+440dbb8250e6db91604d43346f5d4d941c70d5017c8fb083222db9a6d4312814  knowledge/cdda/.git/objects/ff/fdeb49cf46b9944c1d6790c324baeebe6048d9
+cb967a0fd0c3e743dd5e9d94af4d9bb732a69bb411493f2496e1556c1a2c0c0e  knowledge/cdda/.git/packed-refs
+1e283626e19a79303cc2f3f8feae3904ccfeda545d2977ee5b02859eeccf8941  knowledge/cdda/.git/refs/heads/main
+a650fd659952f1df1b539ea0d3a076690bc1f2d055f9dcbdd8691e4670c54e9d  knowledge/cdda/.git/refs/tags/v68
+1e283626e19a79303cc2f3f8feae3904ccfeda545d2977ee5b02859eeccf8941  knowledge/cdda/.git/refs/tags/v69
+eb2d7978e704b4e069bd11220034cf60d0c7a0c29ef49eae345fde2e5bdaf267  knowledge/cdda/coverage.json
+6d554ff2dd8c518503effa35d19ab726c4b330eb12ccd1a220496d8bdfc6cc59  knowledge/cdda/facts.jsonl
+6770ed151eb1260c5ea8bf230b6adff3ccac4b9be0102b99cd3de39d48951ea2  knowledge/cdda/knowledge.json
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  knowledge/cdda/programs/.keep
+3a9cca8eb2edfea1c937f2ce0c86f0d629011bc0fa5616f28117d2beff98c020  knowledge/cdda/provenance.json
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  knowledge/cdda/tests/.keep
+cf1087526fb2cb82cc008d6c5d40663f04b6d42078ef735c3490a32e86ba8985  lineage/config.json
+f22eba61dc2b0382e7689c61b09d231569efaaebff8a9fe68bd179d6e5dfe104  lineage/head.json
+75809a22413d21cd1404e7bbf623ae58e3ba44f10c0dece6616d7ff17397b2ce  spectator-probes/s01-early.json/curator.png
+ae2591b505aef9e41e3156853a067647985bc289cc75bbee646257e3a60a6ef1  spectator-probes/s01-early.json/diagnostics.png
+49ca2a6cdc81b38d5f366bb65e6daf58cdbaa14e586ad9213288c34761c78037  spectator-probes/s01-early.json/probe.json
+67dbc5e0868a58a47398c6afb3354448c3c8398561d2cb8f985f5d6469b941c1  spectator-probes/s01-early.json/watch.png
+fbd2eaa5304d5c9eb2eada1245e431f7c9b94daa1d4f9e9e2a01a79e3fe5accf  staging/1267-0774dcaa-run-metrics.jsonl
+e600e8b3364c43540c8c7756e6fecff257175f59cc9b886b7a5984b08dfd3d9f  staging/evaluations/e24db242a9a046b19798ba8ced66a9a1/5-cdda-3.sqlite3
+abcd62c8781cb539f6a01fb1acc581ba400f2426aef0ab65ad62e497f5940278  staging/save/Hot Sulphur Springs/#TW9yZ2FuIFJlZWQ=.ano.json
+fce339fc661f5d526c9774d40a112ff1e9be66cb367b6412a600456f4fdc5f78  staging/save/Hot Sulphur Springs/#TW9yZ2FuIFJlZWQ=.log
+933de8d2a20086896320538a9f1359b266bf7c31e7b6e9c8e53a8fc0af35a1b8  staging/save/Hot Sulphur Springs/#TW9yZ2FuIFJlZWQ=.mm1/#TW9yZ2FuIFJlZWQ=.mm1.cold.zzip
+4b5b51093cfdb53f31c000a6f762c5ca312c7723e62416647811d6c3962c77be  staging/save/Hot Sulphur Springs/#TW9yZ2FuIFJlZWQ=.mm1/#TW9yZ2FuIFJlZWQ=.mm1.hot.zzip
+5294510da0bbbabab6d9951ccc286249c1f31977b7fd0190cb55a0c1b83d75b9  staging/save/Hot Sulphur Springs/#TW9yZ2FuIFJlZWQ=.mm1/#TW9yZ2FuIFJlZWQ=.mm1.warm.zzip
+e1dd0983444ac4b47d400581f9dbd7944959d7e43695c37e024456352646b7a9  staging/save/Hot Sulphur Springs/#TW9yZ2FuIFJlZWQ=.pt
+972dad92af3a70b891e59a4e22b513982be31023e3ee22fcf6922f24a70769d4  staging/save/Hot Sulphur Springs/#TW9yZ2FuIFJlZWQ=.sav.zzip
+24963e4801ebf74292b998002ed500c68b9d73c5c2515a8f2f2435d2e0560e56  staging/save/Hot Sulphur Springs/#TW9yZ2FuIFJlZWQ=.seen.0.0
+af1151aeffe580c35961e7b939681fa68781cb49477447b93eb2c7e9ec52f271  staging/save/Hot Sulphur Springs/#TW9yZ2FuIFJlZWQ=.zones.json
+af1151aeffe580c35961e7b939681fa68781cb49477447b93eb2c7e9ec52f271  staging/save/Hot Sulphur Springs/#TW9yZ2FuIFJlZWQ=.zoneszmgr-temp.json
+06fb6c185ba109565c7d0e991e53a25d99411cb6b68a90de1a6e63dc313ea5b8  staging/save/Hot Sulphur Springs/#TW9yZ2FuIFJlZWRfZGlhcnk=.json
+46bf73b3f5d7e95ba965a8aba0fca8d1f6c4777e20556f560679d1a71fd326cb  staging/save/Hot Sulphur Springs/maps.dict
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.-1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.-10.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.-2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.-3.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.-4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.-5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.-6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.-7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.-8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.-9.zzip
+2769c572edfaba870d0fdb12c2ed8ec6a143b93bec2d7b3d62227c73375cab65  staging/save/Hot Sulphur Springs/maps/0.2.0.zzip
+b68cfb505d4b7bab619d81f1173f94d80209155270b47c74b90013fd713511f6  staging/save/Hot Sulphur Springs/maps/0.2.1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.10.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.3.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.2.9.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.-1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.-10.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.-2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.-3.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.-4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.-5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.-6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.-7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.-8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.-9.zzip
+dc2e21118728ddd1074fa3fc064449f9f039fa53c4d8b629fc1c9650aa1d2e4b  staging/save/Hot Sulphur Springs/maps/0.3.0.zzip
+c5cf57cfac49394905d639f2977ce61d911341c126770b7bf0563e529651e425  staging/save/Hot Sulphur Springs/maps/0.3.1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.10.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.3.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/0.3.9.zzip
+257fc123606c16600af1ec9896447245ec0183fb2ed5d165951317efc1847677  staging/save/Hot Sulphur Springs/maps/1.2.-1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.-10.zzip
+bd4ddcd1fa6adbd85985f8e01e170b0e40ffc74a2c3543610270b93054cf27e2  staging/save/Hot Sulphur Springs/maps/1.2.-2.zzip
+aebf7a9703eb59cae62c23f7c8fc504ac1f541ad38d978121c7eb8d76f1960f4  staging/save/Hot Sulphur Springs/maps/1.2.-3.zzip
+7354f0c36900b4c783739db058fd59c0904296cb870187ea27afacaf14136b86  staging/save/Hot Sulphur Springs/maps/1.2.-4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.-5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.-6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.-7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.-8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.-9.zzip
+98bfb3d204cd5c90b3a5778f93ead0212deddca66f94f4df30e41739f1252030  staging/save/Hot Sulphur Springs/maps/1.2.0.zzip
+1c776846d0e64ab3d5a190ca102efd45f1ac889b2280574a8d891eb92dd43482  staging/save/Hot Sulphur Springs/maps/1.2.1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.10.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.3.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.2.9.zzip
+915546afea06ad01bd599ec55a85f56144094aaac8a1e971e1b895470ed01977  staging/save/Hot Sulphur Springs/maps/1.3.-1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.-10.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.-2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.-3.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.-4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.-5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.-6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.-7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.-8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.-9.zzip
+662ff3c7a180a4088ab6da6de61cbe23abedb5eb053c0c9151173271bed38b5f  staging/save/Hot Sulphur Springs/maps/1.3.0.zzip
+c3905a6525e9a2304214151d70630518321b0450f3406800b9c6ea731fe5a3ee  staging/save/Hot Sulphur Springs/maps/1.3.1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.10.zzip
+043e73fe350932ebd791ec08bd61b3e5bfbf076e2ad40ea91745b29a7a8c6904  staging/save/Hot Sulphur Springs/maps/1.3.2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.3.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/1.3.9.zzip
+3b87121e19636d7cb9a87a2a4b2611a1049e5691c67a79f626b8d0d135f66c15  staging/save/Hot Sulphur Springs/maps/2.2.-1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.-10.zzip
+aa61baa475b1c3c59b49f95873be5b996c6707a5dc8092fa52a2c8badac93364  staging/save/Hot Sulphur Springs/maps/2.2.-2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.-3.zzip
+c02af1daf6b906475a0fa192a640035e42cee66f50020d0619067601d66e14be  staging/save/Hot Sulphur Springs/maps/2.2.-4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.-5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.-6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.-7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.-8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.-9.zzip
+334b2fd8b332888166a0faac995893df9d384bbbe31063ee41501a1544d382b7  staging/save/Hot Sulphur Springs/maps/2.2.0.zzip
+782665a1217d6ebbdac8a8b136563f59f328fffb46a22cc65ac1f3fec2dff7b1  staging/save/Hot Sulphur Springs/maps/2.2.1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.10.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.3.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.2.9.zzip
+96dd83a9a7314d95435b0985704b6bcbaf6b8c22483e8308e081c307a0fca7fa  staging/save/Hot Sulphur Springs/maps/2.3.-1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.3.-10.zzip
+fa6d32ef6defe304f909ff44bd0a2d7d08d0dec9949554cad866ff8a18215fd5  staging/save/Hot Sulphur Springs/maps/2.3.-2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.3.-3.zzip
+81313035831c5c8103bdf4699b09e70afa2a02922b1adc4a0f8db6b4b5cf92bf  staging/save/Hot Sulphur Springs/maps/2.3.-4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.3.-5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.3.-6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.3.-7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.3.-8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.3.-9.zzip
+dde7ac2cc54b7edaf57ad2e55ae170bcfe2ed1bbbbf10176ab56dfd5fe6a5ea7  staging/save/Hot Sulphur Springs/maps/2.3.0.zzip
+fe231e9645d529651b8a07bff4d7d87531adf29b490de89c8eea4f5813dc43f8  staging/save/Hot Sulphur Springs/maps/2.3.1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.3.10.zzip
+cf715cc71381d95cbd9b227f84dac90a53823a548a1eb2d8293659dbe1c0f084  staging/save/Hot Sulphur Springs/maps/2.3.2.zzip
+2dd7441d8499f28d4c3f44b4ec3221dabad95e8f1996351bb185eec9fc408365  staging/save/Hot Sulphur Springs/maps/2.3.3.zzip
+29dc468ffe92759ace7ea8c52998e3b02cb40c4a10a52fdcc9dac500ddb675ef  staging/save/Hot Sulphur Springs/maps/2.3.4.zzip
+ae98a4381dc914cd8c2f860a6fcc857e9b0218df5b9e8022132dbcca357aef34  staging/save/Hot Sulphur Springs/maps/2.3.5.zzip
+da67eed71175ea983ee9d13302d4a78022e27cc1f1229394f5c5424fc2c5e919  staging/save/Hot Sulphur Springs/maps/2.3.6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.3.7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.3.8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.3.9.zzip
+1259e586c1d614115516071a19ecf380604a92ccf694ea70ea1be9d68dfe03b0  staging/save/Hot Sulphur Springs/maps/2.4.-1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.-10.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.-2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.-3.zzip
+9d2b78d9b59b04092ccb2cd63e59c403a9fa00f21e2dac85c48d9f97f23a518f  staging/save/Hot Sulphur Springs/maps/2.4.-4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.-5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.-6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.-7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.-8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.-9.zzip
+874ed3439a36ad9b20c83fe1fed5e0e7b90690eb5d8f0205c274ff87b03fd407  staging/save/Hot Sulphur Springs/maps/2.4.0.zzip
+b7de243dd25ac005d923d53d6a4a3f519d08e679d26096c163f8eb8f5f3a50e1  staging/save/Hot Sulphur Springs/maps/2.4.1.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.10.zzip
+e10f3df598248bde94428051f2af13e2b9e8d2dd8ee56224d8db0c382cc7210c  staging/save/Hot Sulphur Springs/maps/2.4.2.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.3.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.4.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.5.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.6.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.7.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.8.zzip
+515b4556e7101f6021fe7c2ae186a46b63de70d6e8b10d765406c549ce40361b  staging/save/Hot Sulphur Springs/maps/2.4.9.zzip
+cbeff189489b026f9c069276f92b77e77bd1911dbb35f3fce9d6b4bf0fc2ec4c  staging/save/Hot Sulphur Springs/master.gsav
+4c64126c55e9eddc8f18887e666b99333f5776dba6c4e76136bc869d2182fd80  staging/save/Hot Sulphur Springs/mmr.dict
+9b494bba6bcd3cc2e37012dd403e8c12c03b5b107180255320260e7cc79b6c93  staging/save/Hot Sulphur Springs/mods.json
+b4247d75e3e8c6d50909b8d4a8c610cd448b2060ef4a415e066997ea247b7d5c  staging/save/Hot Sulphur Springs/overmaps.dict
+6a73194981a387b3157871035f7d590a67e22e75ea2ef9cc0074688ad1e02f16  staging/save/Hot Sulphur Springs/overmaps/o.0.0.zzip
+300192c42f64f0d61ca3d598663f0d689909eb2865cba2b4fdfa22dde9ce3e69  staging/save/Hot Sulphur Springs/uistate.json
+312b2aa58b904bfda508a9604cf763a7189f13bb3459dc17f3d20c4915d52659  staging/save/Hot Sulphur Springs/world_timestamp.json
+77fc7649bf35967012df216acc7b320301083c524f6f624c6b937795c1233417  staging/save/Hot Sulphur Springs/worldoptions.json
+4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945  staging/save/Hot Sulphur Springs/zones.json
+4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945  staging/save/Hot Sulphur Springs/zoneszmgr-temp.json
+b7fd11a593ae70e4f4bcd8973b9bddeec7fa48ca2331d32d11f041613cf4d6c5  staging/staging-runs-1267-0774dcaa.jsonl
+f9321ae2e1054270b635669b503dcc50c37e7618b6b1e780c4340d5ae15c0231  staging/trace-projection-check.json
