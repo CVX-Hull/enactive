@@ -1096,6 +1096,66 @@
       },
       "visibility": "private"
     },
+    "endurance-continuous-play-1267-r2-e0aadb65-campaign": {
+      "availability": "present",
+      "bytes": 10229478,
+      "cited_by": [
+        "docs/acceptance/2026-12-08-endurance-continuous-play-e0aadb65-1267.md"
+      ],
+      "files": 309,
+      "manifest_sha256": "3f288ffffd5b86e33426f6bd35dae33b92d05a1b4fb994f755d519cddecc0d80",
+      "note": "Endurance #1267 Attempt 2 campaign bundle on e0aadb65 (revoked auth-1267-r2 at $6.247002025, 25.596 h day_check passed, curator v0..v36, lineage-head/3, live spectator probes, evaluations, trace-projection check, Goodwell save)",
+      "sources": {
+        "auth-1267-r2": ".runtime/spend-authorizations/auth-1267-r2@e0aadb65",
+        "knowledge": ".runtime/knowledge/endurance-continuous-play-1267-r2@e0aadb65",
+        "lineage": ".runtime/lineages/68b784f10e9539fed59ce35a7f5ace06@e0aadb65",
+        "spectator-probes": ".runtime/spectator-probes-1267-e0aadb65@e0aadb65",
+        "staging": ".runtime/staging-1267-e0aadb65@e0aadb65"
+      },
+      "visibility": "private"
+    },
+    "endurance-continuous-play-1267-r2-e0aadb65-s01": {
+      "availability": "present",
+      "bytes": 76832665,
+      "cited_by": [
+        "docs/acceptance/2026-12-08-endurance-continuous-play-e0aadb65-1267.md"
+      ],
+      "files": 575,
+      "manifest_sha256": "c9f7ae016c87fd07b6bc6fb43f30d933423326b46f284e41081b725b60c14980",
+      "note": "Endurance #1267 Attempt 2 Session 1 on e0aadb65 (Morgan Hale / Goodwell, orderly_stop, 460 decisions, 1.015 h, v0..v25 drained)",
+      "sources": {
+        ".": ".runtime/computer-sessions/endurance-continuous-play-1267-r2-s01@e0aadb65"
+      },
+      "visibility": "private"
+    },
+    "endurance-continuous-play-1267-r2-e0aadb65-s02": {
+      "availability": "present",
+      "bytes": 61643102,
+      "cited_by": [
+        "docs/acceptance/2026-12-08-endurance-continuous-play-e0aadb65-1267.md"
+      ],
+      "files": 466,
+      "manifest_sha256": "4c0b08bf0568fe116ee76826980145ed502b3344332614fb17a63c8c3e585832",
+      "note": "Endurance #1267 Attempt 2 Session 2 on e0aadb65 (Morgan Hale / Goodwell, Clean Resume 0s, completed, 365 decisions, 24.579 h across overnight sleep into Day 62, v25..v35 drained)",
+      "sources": {
+        ".": ".runtime/computer-sessions/endurance-continuous-play-1267-r2-s02@e0aadb65"
+      },
+      "visibility": "private"
+    },
+    "endurance-continuous-play-1267-r2-e0aadb65-s03": {
+      "availability": "present",
+      "bytes": 4208132,
+      "cited_by": [
+        "docs/acceptance/2026-12-08-endurance-continuous-play-e0aadb65-1267.md"
+      ],
+      "files": 78,
+      "manifest_sha256": "6e4d49e27326201cb8939004c0ad5ccdc1dd90caaf3890d688e7c0a60c1384bc",
+      "note": "Endurance #1267 Attempt 2 Session 3 on e0aadb65 (Morgan Hale / Goodwell, Clean Resume 0s, completed early task_complete on single-cycle prompt.txt, 16 decisions)",
+      "sources": {
+        ".": ".runtime/computer-sessions/endurance-continuous-play-1267-r2-s03@e0aadb65"
+      },
+      "visibility": "private"
+    },
     "evacuee-continuity-744": {
       "availability": "present",
       "bytes": 10346299,
