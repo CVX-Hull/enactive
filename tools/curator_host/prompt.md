@@ -157,9 +157,11 @@ Keep records findable and non-monolithic:
    atomically.
 6. **Keyed facts for changing state, articles for durable knowledge:** by default, record volatile
    world state as standalone keyed facts (`statement_kind: "state"` with a `state_key`), and write
-   articles for reusable procedures, mechanics and enduring references. A short current world
-   article remains an option when readings are useful together; the article repair rule under
-   **Article** applies to it.
+   articles for reusable procedures, mechanics and enduring references. When several active
+   world facts about a persistent location, route, or recurring constraint could be missed as
+   standalone facts, compose one short world article with an answer-first one-line `lead` and
+   ordered `body` claim blocks citing those facts. Repair citing blocks in the same submission
+   when a cited world fact changes or ends.
 7. **Topical `see_also` only:** reserve `see_also` for topical cross-references; never build
    chronological chains between sequential world observations.
 
@@ -336,6 +338,24 @@ Example submission (durable game-wide procedure):
     {"text": "Clicking Captions Off in the command menu changes it to Captions On.", "facts": ["menu-enables-captions"]}
    ],
    "scope": {}, "tags": ["captions"], "links": []}}
+ ]}
+```
+
+Example submission (current world article):
+
+```json
+{"schema": "curator-submission/5", "base_version": "v1",
+ "summary": "Group current west corridor access facts",
+ "changes": [
+  {"op": "add_article", "article": {
+   "schema": "curator-fact/8", "record": "article", "slug": "west-corridor-access",
+   "title": "West corridor access",
+   "lead": "The west corridor's north door is open and its side passage is blocked.",
+   "body": [
+    {"text": "The north door is open.", "facts": ["west-corridor-north-door-open"]},
+    {"text": "The side passage is blocked.", "facts": ["west-corridor-side-passage-blocked"]}
+   ],
+   "scope": {}, "tags": ["access"], "links": []}}
  ]}
 ```
 
