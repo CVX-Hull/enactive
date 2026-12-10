@@ -54,7 +54,7 @@ Each field joins existing tool calls with the work that first reads it, under th
 [decision on tool intent and citations](../decisions/owner-decisions.md#tool-intent-required-and-cites-optional).
 
 - `expectation` predicts visible effects. Prediction errors guide curator attention, program success checks and source reliability.
-- `goal` marks the start, finish or abandonment of a subgoal for program induction.
+- `goal` marks the start, finish or abandonment of a subgoal for program induction. (Superseded for strategic row tracking by the [Wave 2 owner decision](../decisions/owner-decisions.md#wave2-1285-working-state-v3-world-articles-and-177-2026-12-09): authorized readers derive strategic row transitions from `working-state-commits/`.)
 - `confidence` states the actor's certainty for calibration against outcomes.
 - `flags` mark anomalies or recurring situations to surface ontology gaps and program candidates.
 

@@ -157,9 +157,11 @@ Keep records findable and non-monolithic:
    atomically.
 6. **Keyed facts for changing state, articles for durable knowledge:** by default, record volatile
    world state as standalone keyed facts (`statement_kind: "state"` with a `state_key`), and write
-   articles for reusable procedures, mechanics and enduring references. A short current world
-   article remains an option when readings are useful together; the article repair rule under
-   **Article** applies to it.
+   articles for reusable procedures, mechanics and enduring references. When two or more active
+   world facts describe one persistent location, route, or recurring constraint that helps to read
+   together, compose one short world article with an answer-first one-line `lead` and ordered
+   `body` claim blocks citing those facts. Repair citing blocks in the same submission when a cited
+   world fact changes or ends.
 7. **Topical `see_also` only:** reserve `see_also` for topical cross-references; never build
    chronological chains between sequential world observations.
 
@@ -286,6 +288,8 @@ Operations apply in order on a working copy:
   For a reusable game-wide procedure, cite only verified game-wide facts, put the answer in a
   concise one-line `lead`, order `body` claim blocks with `text` and supporting `facts` IDs, and
   submit `scope: {}` or declared non-world axes matching the cited facts (following **Scope** above).
+  For a current world article, cite verified active world facts and submit `scope: {}` (or declared
+  non-world axes); software derives `world` from the cited world-bound facts.
 - `supersede_fact`: `{"op": "supersede_fact", "ids": [<current fact ids>], "reason_kind":
   "restated" | "corrected" | "changed", "fact": <new fact>}`. Omit `scope` and `binds` in `fact`
   (inherited from targets).
@@ -336,6 +340,24 @@ Example submission (durable game-wide procedure):
     {"text": "Clicking Captions Off in the command menu changes it to Captions On.", "facts": ["menu-enables-captions"]}
    ],
    "scope": {}, "tags": ["captions"], "links": []}}
+ ]}
+```
+
+Example submission (current world article):
+
+```json
+{"schema": "curator-submission/5", "base_version": "v1",
+ "summary": "Group current west corridor access facts",
+ "changes": [
+  {"op": "add_article", "article": {
+   "schema": "curator-fact/8", "record": "article", "slug": "west-corridor-access",
+   "title": "West corridor access",
+   "lead": "The west corridor's north door is open and its side passage is blocked.",
+   "body": [
+    {"text": "The north door is open.", "facts": ["west-corridor-north-door-open"]},
+    {"text": "The side passage is blocked.", "facts": ["west-corridor-side-passage-blocked"]}
+   ],
+   "scope": {}, "tags": ["access"], "links": []}}
  ]}
 ```
 

@@ -457,6 +457,93 @@ def test_the_prompt_procedure_example_passes_the_curator_gate(tmp_path, context)
     assert article['links'] == []
 
 
+@pytest.mark.parametrize('context', [{}, {'ruleset': 'standard'}])
+def test_the_prompt_world_article_example_passes_the_curator_gate(tmp_path, context):
+    prompt = (shadow.HOST_DIR/'prompt.md').read_text()
+    example = re.search(r'^Example submission \(current world article\):\n\n```json\n(.*?)\n```$',
+                        prompt, re.M | re.S)
+    assert example is not None
+    submission_path = tmp_path/'submission.json'
+    submission_path.write_text(example[1])
+    submission, errors, _ = check.read_submission(tmp_path)
+    assert errors == []
+
+    trace_id = 'a' * 32
+    frames = {
+        f'{trace_id}-{step}': dict(session='corridor', actor='actor-1', step=step, order=[1, 1, step])
+        for step in range(1, 4)
+    }
+    labels = {trace_id: dict(name='corridor', world='fixture-world', session_ordinal=1,
+                            **(dict(context=context) if context else {}))}
+    reservations = check.empty_reservations()
+    empty = check.Candidate('v0', [], dict(frames={}, **reservations), reservations)
+
+    def evaluate(data, base, session_id, window_frames, session_labels):
+        return check.evaluate(
+            data, base_records=base.records, base_provenance=base.provenance, game='fixture',
+            base_version=base.version, reserved_ids={row['id'] for row in base.records},
+            reserved_sessions=base.reservations, session_id=session_id, window_frames=window_frames,
+            session_kind='admission', session_labels=session_labels,
+            declared_axes=check.declared_axes(base.provenance, session_labels),
+        )
+
+    door_id = 'west-corridor-north-door-open'
+    passage_id = 'west-corridor-side-passage-blocked'
+    readings = [
+        (door_id, 'west-corridor-north-door', 'The north door is open.'),
+        (passage_id, 'west-corridor-side-passage', 'The side passage is blocked.'),
+    ]
+    changes = [
+        dict(op='add_fact', fact=dict(
+            schema=check.FACT, record='fact', id=fact_id, statement_kind='state', state_key=key,
+            binds=['world'], text=text, tags=['access'], scope={}, links=[], citations=[f'{trace_id}-{step}'],
+        ))
+        for step, (fact_id, key, text) in enumerate(readings, 1)
+    ]
+    base, errors = evaluate(
+        dict(schema=check.SUBMISSION, base_version='v0', summary='Record corridor access', changes=changes),
+        empty, 'seed-corridor', {frame: position for frame, position in frames.items() if position['step'] < 3},
+        labels,
+    )
+    assert base is not None, errors
+    assert errors == []
+
+    candidate, errors = evaluate(submission, base, 'compose-corridor', {}, {})
+    assert candidate is not None, errors
+    assert errors == []
+    article, = [row for row in candidate.records if row['record'] == 'article']
+    assert article['scope']['world'] == 'fixture-world'
+    assert article['scope']['game'] == 'fixture'
+    assert article['scope'].get('ruleset') == context.get('ruleset')
+    assert [claim['facts'] for claim in article['body']] == [[door_id], [passage_id]]
+
+    later_frame = f'{trace_id}-3'
+    replacement = dict(
+        schema=check.FACT, record='fact', id='west-corridor-north-door-closed',
+        statement_kind='state', state_key='west-corridor-north-door', text='The north door is closed.',
+        tags=['access'], links=[], citations=[later_frame],
+    )
+    transition = dict(schema=check.SUBMISSION, base_version=candidate.version,
+                      summary='Record the closed north door',
+                      changes=[dict(op='supersede_fact', ids=[door_id], reason_kind='changed', fact=replacement)])
+    rejected, errors = evaluate(transition, candidate, 'update-corridor', {later_frame: frames[later_frame]}, labels)
+    assert rejected is None
+    assert len(errors) == 1
+    assert 'without repairing citing world article' in errors[0]
+
+    transition['changes'].append(dict(
+        op='edit_article', slug=article['slug'],
+        set_lead="The west corridor's north door is closed and its side passage is blocked.",
+        replace_claims=[dict(index=0, old_text=article['body'][0]['text'], old_facts=[door_id],
+                             text=replacement['text'], facts=[replacement['id']])],
+    ))
+    updated, errors = evaluate(transition, candidate, 'update-corridor', {later_frame: frames[later_frame]}, labels)
+    assert updated is not None, errors
+    assert errors == []
+    revised, = [row for row in updated.records if row['record'] == 'article' and check.current(row)]
+    assert [claim['facts'] for claim in revised['body']] == [[replacement['id']], [passage_id]]
+
+
 def test_the_prompt_guides_evidence_selection_and_fact_authoring():
     prompt = ' '.join((shadow.HOST_DIR/'prompt.md').read_text().split())
     for phrase in (
