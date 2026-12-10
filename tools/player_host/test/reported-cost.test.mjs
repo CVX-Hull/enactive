@@ -34,7 +34,7 @@ test('exact reported USD is independent of configured rates and absent cost perm
   ]);
   assert.equal(result.ok, true);
   const start = events.find(event => event.type === 'host-start');
-  assert.deepEqual([start.schema, start.telemetry_version], ['player-host/16', 16]);
+  assert.deepEqual([start.schema, start.telemetry_version], ['player-host/17', 17]);
   const attempts = events.filter(event => event.type === 'response-complete');
   assert.deepEqual(attempts.map(row => [row.request_id, row.reported_cost_usd, row.usage_available]), [
     ['request-1','0.000000000000000000000038',true], ['request-2',null,false],

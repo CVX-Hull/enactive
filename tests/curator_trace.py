@@ -42,13 +42,13 @@ def png(color) -> bytes:
     return stream.getvalue()
 
 
-def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/18',
+def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/19',
                    session_id: str = SESSION_ID, live: bool = False, context: dict | None = None) -> None:
     source_commit = 'c' * 40
     current = dict(live_knowledge_updates=live) if schema in ('campaign-run/12', 'campaign-run/13', 'campaign-run/14') else {}
     if schema in ('campaign-run/13', 'campaign-run/14', 'campaign-run/15'):
         current['context'] = {} if context is None else context
-    if schema == 'campaign-run/18':
+    if schema == 'campaign-run/19':
         current['context'] = {} if context is None else context
         current['lineage'] = dict(parent_checkpoint_sha256=None)
         labels = dict(world=None, lineage=None) | labels
@@ -57,7 +57,7 @@ def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/1
     (session/'manifest.json').write_bytes(package)
     opening = dict(session=session_id, source_commit=source_commit,
                    manifest_sha256=hashlib.sha256(package).hexdigest(), viewer_port=54321)
-    if schema == 'campaign-run/18':
+    if schema == 'campaign-run/19':
         opening.update(schema='campaign-watch-start/5', claim_id='e' * 32)
     else:
         opening.update(schema='campaign-watch-start/4', started_wall=1.0, started_monotonic=1.0)
@@ -180,7 +180,7 @@ class _Writer:
         self.actor = dict(id=identity, directory=directory)
         self.write(directory/'actor.json', dict(schema='player-adapter/2', base_url='http://127.0.0.1:54321',
                                                 session=self.session, actor_id=identity, token=token))
-        self.write(directory/'route.json', dict(schema='player-host/16', model=dict(id='synthetic')))
+        self.write(directory/'route.json', dict(schema='player-host/17', model=dict(id='synthetic')))
         self.write(directory/'mcp.json', dict(servers=dict(player=dict(command='synthetic'))))
         self.write(directory/'context.txt', 'Play the game.')
         self.write(directory/'prompt.txt', f'You are actor {identity}.')
@@ -199,7 +199,7 @@ class _Writer:
         self.write(directory/'frozen.json', dict(schema='player-host-inputs/8', actor_id=self.actor['id'],
             session=self.session, knowledge_updates=None,
             files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names}))
-        self.log(dict(type='host-start', schema='player-host/16', telemetry_version=16, session=self.session, actor_id=self.actor['id']))
+        self.log(dict(type='host-start', schema='player-host/17', telemetry_version=17, session=self.session, actor_id=self.actor['id']))
         return {}
 
     def frame(self, op_seq: int) -> tuple[dict, bytes]:

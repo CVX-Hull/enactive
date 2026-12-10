@@ -301,7 +301,8 @@ class Player:
     """Script the two admissions, with one live spectator hold in each."""
 
     PLAN = dict(intent='Record the survey plan before handing off', situation='Moved once in the fixture window.',
-                items=[dict(text='Survey the fixture window', status='active')])
+                items=[dict(text='Survey the fixture window', status='active',
+                            ready_when='When the window is visible')])
     FACT = dict(kind='fact_id', id='fact-1')
 
     def __init__(self):
@@ -360,6 +361,8 @@ class Player:
         plan = result['working_state']
         if session == RESUMED_SESSION:
             assert plan['items'][0]['refs'] == [dict(self.FACT, premise='ok')]
+            assert plan['items'][0]['ready_when'] == self.PLAN['items'][0]['ready_when']
+            assert 'parked_cuts' not in plan['items'][0]
         summary = 'Surveyed the fixture window.'
         if session == SESSION:
             # Reproduce a predecessor that mistakenly carried closeout prose as game state.
@@ -652,6 +655,8 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
     for path in commits.glob('v*.json'):
         state = json.loads(path.read_bytes())['state']
         assert state['items'][0]['refs'] == [Player.FACT]
+        assert state['items'][0]['ready_when'] == Player.PLAN['items'][0]['ready_when']
+        assert state['items'][0]['parked_at_cut'] is None
     assert driver2['actor_count'] == 2 and driver2['board_tip']['ordinal'] == 8
     for directory, disposition in ((actor, 'handoff'), (successor, 'task_complete')):
         events = [json.loads(line) for line in (directory / 'host.jsonl').read_text().splitlines()]

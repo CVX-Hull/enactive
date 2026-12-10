@@ -2,7 +2,7 @@
 
 The synthetic fixtures are portable and shared by the other trace and curator tests: `make_session`,
 `make_long_session` and `record_package` build the shape a sealed run has now (canonical `operations.seq`,
-numeric `actor-<N>` directories, `campaign-run/18` with `campaign-watch-start/5`). Historical `/1` stores,
+numeric `actor-<N>` directories, `campaign-run/19` with `campaign-watch-start/5`). Historical `/1` stores,
 packages and labels are read only under `harness/historical/` and are tested there.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ TOKEN = 'secret-custody-token-0123456789abcdef'
 BASE_URL = 'http://127.0.0.1:52341'
 ROUTE_KEY = 'provider-route-key-should-never-appear'
 NOTES_SENTINEL = 'private operational note sentinel: press the amber latch twice'
-PACKAGE = 'campaign-run/18'
+PACKAGE = 'campaign-run/19'
 
 
 def png(color) -> bytes:
@@ -106,7 +106,7 @@ def make_session(root: Path, name='s1', *, session_id=SESSION_ID) -> Path:
     (actor_dir/'host-process.json').write_text(json.dumps(dict(pid=1, argv=['host', TOKEN])))
     (actor_dir/'prompt.txt').write_text('Play the game.')
     events = [
-        dict(type='host-start', schema='player-host/16', telemetry_version=16),
+        dict(type='host-start', schema='player-host/17', telemetry_version=17),
         dict(type='tool-start', tool_call_id='c1', tool='computer_input',
              arguments=dict(actions=[dict(type='key', key='RIGHT', modifiers=[])], authorization=TOKEN)),
         dict(type='tool-result', tool_call_id='c1', tool='computer_input', wall_time='t',
@@ -140,7 +140,7 @@ def make_long_session(root: Path, name: str = 's1', steps: int = 12, actors: tup
         (actor_dir/'frozen.json').write_text(json.dumps(dict(actor_id=directory)))
         (actor_dir/'prompt.txt').write_text(f'Play the game as {directory}.')
         (actor_dir/'player-final.txt').write_text(f'Actor {directory} report: everything, including the end.')
-        events = [dict(type='host-start', schema='player-host/16', telemetry_version=16)]
+        events = [dict(type='host-start', schema='player-host/17', telemetry_version=17)]
         for step in range(1, steps + 1):
             seq += 1
             sid, op = frame_id(seq, session_id), f'op-{seq}'
@@ -741,7 +741,7 @@ def test_bare_computer_sessions_have_no_package_labels(tmp_path):
     assert entry['actors'][0]['frames'] == 1
 
 
-@pytest.mark.parametrize('schema,telemetry', [('player-host/16', 3), ('player-host/15', 15), ('player-host/14', 14)])
+@pytest.mark.parametrize('schema,telemetry', [('player-host/17', 3), ('player-host/15', 15), ('player-host/14', 14)])
 def test_current_package_rejects_unsupported_host_telemetry(tmp_path, schema, telemetry):
     session = make_session(tmp_path)
     record_package(session, labels=dict(world=None, lineage=None))

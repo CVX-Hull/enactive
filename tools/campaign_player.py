@@ -397,7 +397,7 @@ class HostEvents:
             if not self.started and kind != 'host-start' and not (kind == 'settled' and value.get('ok') is False):
                 raise ControlError('Host event lacks current origin')
             if kind=='host-start':
-                if (self.started or type(value.get('telemetry_version')) is not int or value['telemetry_version']!=16
+                if (self.started or type(value.get('telemetry_version')) is not int or value['telemetry_version']!=17
                         or value.get('schema')!=HOST_SCHEMA or 'reflection' in value):raise ControlError('Unsupported/repeated current host trace')
                 self.started=True
             elif kind in ('tool-start','tool-result'):

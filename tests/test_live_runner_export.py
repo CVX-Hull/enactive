@@ -35,7 +35,7 @@ def test_live_delivery_uses_verified_context_and_blinds_positions(tmp_path):
     context = {'ruleset': 'standard', 'difficulty': 'hard'}
     run, manifest = package(tmp_path, world=world, lineage=lineage, context=context, live=True)
     launch_record(run)
-    assert manifest['schema'] == 'campaign-run/18'
+    assert manifest['schema'] == 'campaign-run/19'
     labels = _session_labels(run, SESSION)
     assert labels['world'] == world and labels['lineage'] == lineage and labels['context'] == context
     assert live_runner.delivery_target(run, root=tmp_path) == (True, world, lineage, context, SESSION)

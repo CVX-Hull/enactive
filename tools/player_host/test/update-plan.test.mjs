@@ -10,7 +10,8 @@ import { PLAN_STALE_DECISIONS, runHost } from '../host.mjs';
 import { rankOverflowEntries } from '../knowledge.mjs';
 import {
   advanceWorkingStateCut, applyUpdatePlan, boardEvidence, boardSeeds, diffPremiseEvaluations, emptyWorkingState,
-  evaluateWorkingState, serializeWorkingState, workingStateSchema,
+  evaluateWorkingState, planProjection, prepareLifecycleWorkingState, serializeWorkingState,
+  validateUpdatePlanArguments, workingStateSchema,
 } from '../working-state.mjs';
 import { listUpdate } from './delivery-scenario.mjs';
 import { actorId, emptyKnowledge, fact, model, realDelay, reply, route, sessionId, usageRecord } from './host-scenario.mjs';
@@ -19,7 +20,7 @@ import { item, plan } from './plan-fixture.mjs';
 const intent = 'Check the current route';
 const args = (items = [], fields = {}) => ({intent, situation:'At the junction', items, ...fields});
 const active = (fields = {}) => ({text:'Check the passage', status:'active', ...fields});
-const parked = (fields = {}) => ({text:'Return to the passage', status:'parked', recheck_when:'When the door opens', ...fields});
+const parked = (fields = {}) => ({text:'Return to the passage', status:'parked', ready_when:'When the door opens', ...fields});
 const factRef = id => ({kind:'fact_id', id});
 const valueRef = {kind:'state_key', id:'passage', track:'value'};
 const evidence = boardEvidence(emptyKnowledge());
@@ -98,8 +99,8 @@ test('flat replacement validates bounds, closes explicitly, and echoes omissions
   const refs = Array.from({length:7}, (_, n) => factRef(`fact-${n}`));
   for (const invalid of [
     args([active(), active()]), args(Array.from({length:7},() => parked())),
-    args([parked({recheck_when:null})]), args([active({recheck_when:'Later'})]), args([active({stop_when:'Later'})]),
-    args([parked({stop_when:' '})]), args([parked({recheck_when:'é'.repeat(81)})]),
+    args([active({ready_when:' '})]), args([active({ready_when:'é'.repeat(81)})]),
+    args([parked({ready_when:'é'.repeat(81)})]),
     args([active({text:' '})]), args([active({text:'é'.repeat(81)})]),
     args([active({refs})]), args([active({refs:[refs[0],refs[0]]})]),
     args([active({refs:[factRef('unknown')]})]), args([active({refs:[{...valueRef, stamp:{readings:[]}}]})]),
@@ -108,10 +109,10 @@ test('flat replacement validates bounds, closes explicitly, and echoes omissions
   ]) assert.throws(() => applyUpdatePlan(initial, invalid, source), Error);
 
   const first = applyUpdatePlan(initial, args([active({text:'é'.repeat(80), refs:refs.slice(0,6)}),
-    parked(), parked({stop_when:'If blocked by water'}), parked(), parked(), parked()],
+    parked(), parked({ready_when:'After the water clears'}), parked(), parked(), parked()],
   {situation:'é'.repeat(600)}), source).state;
   assert.equal(first.items.length,6);
-  assert.equal(first.items[1].stop_when,null);
+  assert.equal(first.items[1].parked_at_cut,0);
   assert.equal(first.next_id,7);
   for (const invalid of [
     args([active({id:'p1'}),parked({id:'p1'})]),
@@ -131,6 +132,55 @@ test('flat replacement validates bounds, closes explicitly, and echoes omissions
   assert.deepEqual([cut.revision,cut.cut_count], [4,1]);
   assert.ok(cut.recent_closed.every(row => row.cut_age === 1));
   assert.deepEqual(advanceWorkingStateCut(cut).recent_closed,[]);
+});
+
+test('ready_when is retained by ID while the host stamps only the current parking interval', () => {
+  const replace = (state, row) => applyUpdatePlan(state, args([row]), evidence).state;
+  const opening = advanceWorkingStateCut(advanceWorkingStateCut(initial));
+  let state = replace(opening, parked());
+  const firstReadiness = state.items[0].ready_when;
+  assert.equal(state.items[0].parked_at_cut, 2);
+  assert.equal(planProjection(state, evidence).items[0].parked_cuts, 0);
+
+  const cut = advanceWorkingStateCut(state);
+  assert.deepEqual(cut, {...state, cut_count:3, revision:state.revision + 1});
+  const edit = {id:'p1', text:'Check the other entrance', status:'parked'};
+  assert.equal(validateUpdatePlanArguments(args([edit])).items[0], edit);
+  state = replace(cut, edit);
+  assert.equal(state.items[0].ready_when, firstReadiness);
+  assert.equal(state.items[0].parked_at_cut, 2);
+  state = prepareLifecycleWorkingState(state, 'At the other entrance');
+  assert.equal(state.items[0].parked_at_cut, 2);
+  assert.equal(planProjection(state, evidence).items[0].parked_cuts, 1);
+
+  state = replace(state, active({id:'p1'}));
+  assert.equal(state.items[0].ready_when, firstReadiness);
+  assert.equal(state.items[0].parked_at_cut, null);
+  const activeRow = planProjection(state, evidence).items[0];
+  assert.equal(activeRow.ready_when, firstReadiness);
+  assert.ok(!Object.hasOwn(activeRow, 'parked_cuts'));
+  state = replace(state, active({id:'p1', text:'Try the other entrance'}));
+  assert.equal(state.items[0].ready_when, firstReadiness);
+
+  state = replace(state, edit);
+  assert.equal(state.items[0].parked_at_cut, 3);
+  assert.equal(planProjection(state, evidence).items[0].parked_cuts, 0);
+  state = replace(state, active({id:'p1', ready_when:null}));
+  assert.equal(state.items[0].ready_when, null);
+  assert.throws(() => replace(state, edit), {reason:'invalid-working-state', diagnostic:'missing-ready-when'});
+});
+
+test('closed update_plan arguments reject anchors, retired conditions and missing parked readiness', () => {
+  for (const fields of [{parked_at_cut:0}, {stop_when:'Later'}]) {
+    assert.throws(() => validateUpdatePlanArguments(args([parked(fields)])),
+      {reason:'invalid-working-state', diagnostic:'invalid-arguments'});
+  }
+  const omitted = {text:'Wait for a signal', status:'parked'};
+  for (const row of [omitted, {...omitted, ready_when:null}, {...omitted, id:'p1', ready_when:null},
+    {...omitted, ready_when:'\u0085'}]) {
+    assert.throws(() => validateUpdatePlanArguments(args([row])),
+      {reason:'invalid-working-state', diagnostic:'missing-ready-when'});
+  }
 });
 
 test('the canonical state cap applies even when every individual row fits', () => {
@@ -300,7 +350,8 @@ test('pre-cut watermark appears once and a single request jumping past the mark 
     const notice = resultText(payloads[2].messages.at(-1));
     assert.match(notice,/routine context cut.*not a handoff signal/s);
     assert.match(notice,/stale parked items you will not pursue in closed/);
-    assert.match(notice,/verify recheck_when before making one active/);
+    assert.match(notice,/Review parked_cuts/);
+    assert.match(notice,/Verify ready_when before making a parked item active/);
     assert.match(notice,/If the current plan still captures the work, continue normal play/);
     assert.doesNotMatch(notice,/player_handoff/);
     const prior = payloads[1].messages;
@@ -347,7 +398,7 @@ test('adopted knowledge drives per-row premise changes, with one opening warning
   assert.deepEqual(notices(events,'premise-degraded').map(event => event.request_id),['request-2']);
   assert.deepEqual(notices(events,'parked-recheck').map(event => event.request_id),['request-2','request-4']);
   assert.match(resultText(payloads[1].messages.at(-1)), /p1: fact_id active-fact: ok .* → stale/);
-  assert.match(resultText(payloads[1].messages.at(-1)), /Recheck parked item p2: fact_id parked-fact: ok .* → stale/);
+  assert.match(resultText(payloads[1].messages.at(-1)), /Review ready_when for parked item p2: fact_id parked-fact: ok .* → stale/);
   assert.match(resultText(payloads[3].messages.at(-1)), /p2: fact_id parked-fact: stale .* → ok/);
   assert.match(resultText(payloads[3].messages.at(-1)), /p2: state_key passage: uncertain .* → uncertain/);
 });
@@ -369,7 +420,7 @@ test('retained plan text and situation seed retrieval without generic English ma
   assert.deepEqual(rank('and when after'),rank(''));
   assert.deepEqual(rank('Lantern and when after'),rank('Lantern'));
   assert.equal(rank('Lantern')[0],'signal');
-  for (const state of [plan([item(1,{text:'Lantern and recheck after',recheck_when:'When the bell sounds'})]),
+  for (const state of [plan([item(1,{text:'Lantern and recheck after',ready_when:'When the bell sounds'})]),
     plan([], {situation:'Lantern and when after'})]) {
     assert.equal(rank(boardSeeds(state).text)[0],'signal');
   }
@@ -402,12 +453,12 @@ test('paired actions report the barrier even when both calls have invalid argume
 
 test('update_plan refusals provide bounded diagnostics from argument and transition validation', async t => {
   const {payloads} = await replay(t, [
-    reply(null, [update({situation:'é'.repeat(601)}), ['update_plan', args([parked({recheck_when:''})])],
+    reply(null, [update({situation:'é'.repeat(601)}), ['update_plan', args([parked({ready_when:''})])],
       ['update_plan', args([active({id:'p99'})])], ['update_plan', args([active({refs:[factRef('hidden')]})])]],
     true, undefined, 'diagnostic'),
     reply(null, [finish]),
   ]);
-  for (const [index, diagnostic] of ['situation-too-long', 'missing-recheck-when', 'unknown-id', 'unearned-ref'].entries()) {
+  for (const [index, diagnostic] of ['situation-too-long', 'missing-ready-when', 'unknown-id', 'unearned-ref'].entries()) {
     const message = payloads[1].messages.find(row => row.tool_call_id === `diagnostic-${index}`);
     assert.equal(JSON.parse(resultText(message)).diagnostic, diagnostic);
   }

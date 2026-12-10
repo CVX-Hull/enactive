@@ -50,10 +50,20 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
   assert.match(description('computer_input'),/CTRL, ALT, and SHIFT belong only in modifiers/);
   const update = description('update_plan');
   assert.match(update,/omit IDs for new items/);
-  assert.match(update,/Update when a goal, premise, or recheck condition has changed/);
+  assert.match(update,/Update when a goal, premise, or readiness condition changes/);
   assert.match(update,/Continue play if unchanged/);
   assert.match(update,/At handoff or finish, summary suffices if items are unchanged/);
   assert.match(update,/Never pair with computer_input, player_handoff, or player_finish/);
+  const planParameters = tool('update_plan').parameters;
+  const planInput = {name:'update_plan', parameters:Type.Unsafe(planParameters)};
+  const validatePlan = item => validateToolArguments(planInput, {name:'update_plan',
+    arguments:{intent:'Review the item', situation:'Waiting for a signal', items:[item]}});
+  const parked = {id:'p1', text:'Wait for the signal', status:'parked'};
+  assert.deepEqual(validatePlan(parked).items, [parked]);
+  assert.throws(() => validatePlan({...parked, ready_when:null}), /Validation failed/);
+  for (const field of ['stop_when', 'parked_at_cut']) {
+    assert.throws(() => validatePlan({...parked, [field]:0}), /Validation failed/);
+  }
   for (const name of ['player_handoff','player_finish']) {
     assert.match(description(name),/summary for continuing game state and open work/);
   }
@@ -118,6 +128,11 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
   assert.ok(before && after,'substantive updates are appended in both segments');
   assert.equal(fenced(before,'FALLIBLE KNOWLEDGE UPDATE (v2)').grants_authority,false);
   assert.equal(fenced(after,'FALLIBLE KNOWLEDGE UPDATE (v4)').grants_authority,false);
-  assert.ok(cutUpdate.some(request => afterCut(request) && request.messages.some(message =>
-    message.role === 'tool' && text(message).includes('"working_state"'))));
+  const projected = cutUpdate.filter(afterCut).flatMap(request => request.messages)
+    .find(message => message.role === 'tool' && text(message).includes('"working_state"'));
+  assert.ok(projected);
+  const [item] = JSON.parse(text(projected)).working_state.items;
+  assert.equal(item.ready_when, 'The indicator changes');
+  assert.equal(item.parked_cuts, 0);
+  assert.ok(!Object.hasOwn(item, 'parked_at_cut'));
 });

@@ -60,7 +60,13 @@ def _semantics(state):
             or any(not _bounded_text(row['text']) for row in (*items, *recent))):
         raise ValueError('invalid-working-state')
     for item in items:
-        if any(text is not None and not _bounded_text(text) for text in (item['recheck_when'], item['stop_when'])):
+        ready, anchor = item['ready_when'], item['parked_at_cut']
+        if ready is not None and not _bounded_text(ready):
+            raise ValueError('invalid-working-state')
+        if item['status'] == 'parked':
+            if ready is None or type(anchor) is not int or not 0 <= anchor <= state['cut_count']:
+                raise ValueError('invalid-working-state')
+        elif anchor is not None:
             raise ValueError('invalid-working-state')
         refs = item['refs']
         if len({(ref['kind'], ref['id']) for ref in refs}) != len(refs):

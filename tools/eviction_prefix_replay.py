@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the image projections of current (player-host/16, telemetry 16) and sealed historical (player-host/13 and
+"""Replay the image projections of current (player-host/17, telemetry 17) and sealed historical (player-host/13 and
 /14) runs without a provider or the game. A run is read as the kind its manifest says: a current run's actors
 `actor-<N>` in numeric order, a sealed run through `harness/historical/`; one command never mixes the two kinds.
 `--schedule FILE` (`curator-coverage-schedule/2` for a current run, `/1` for a sealed one; one run) replays each

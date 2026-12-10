@@ -42,7 +42,7 @@ def prepare_actor(run: Run, actor_id: str = 'actor-1', *, operations: int = 6, f
     (directory/'frozen.json').write_text(json.dumps(dict(
         schema='player-host-inputs/8', actor_id=actor_id, session=run.session,
         files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names})))
-    events = [dict(type='host-start', schema='player-host/16', telemetry_version=16, actor_id=actor_id)]
+    events = [dict(type='host-start', schema='player-host/17', telemetry_version=17, actor_id=actor_id)]
     for number in range(1, operations + 1):
         events += [dict(type='tool-start', tool_call_id=f'c{number}', tool='computer_input', arguments=dict(actions=[])),
                    dict(type='tool-result', tool_call_id=f'c{number}', tool='computer_input', wall_time='t',

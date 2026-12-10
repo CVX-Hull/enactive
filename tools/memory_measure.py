@@ -666,7 +666,7 @@ def _bound_lineage_config(directory: Path, manifest: dict) -> dict | None:
 
 def live_knowledge_updates(directory: Path, manifest: dict) -> bool:
     """Whether the run adopted knowledge versions during play. Registered historical schemas store the flag at
-    manifest top level; real `campaign-run/18` packages bind `lineage-config/2` (repeated in `experiment_overlay`
+    manifest top level; real `campaign-run/19` packages bind `lineage-config/2` (repeated in `experiment_overlay`
     and reflected in each actor's session-bound `frozen.json` `knowledge_updates` field)."""
     if manifest['schema'] != MANIFEST_SCHEMA:
         return manifest.get('live_knowledge_updates') is True

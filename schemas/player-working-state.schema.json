@@ -214,6 +214,12 @@
       "minLength": 1,
       "maxLength": 160
     },
+    "ready_text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "[^\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    },
     "intent": {
       "type": "string",
       "minLength": 1,
@@ -227,8 +233,8 @@
         "id",
         "text",
         "status",
-        "recheck_when",
-        "stop_when",
+        "ready_when",
+        "parked_at_cut",
         "refs"
       ],
       "properties": {
@@ -244,23 +250,24 @@
             "parked"
           ]
         },
-        "recheck_when": {
+        "ready_when": {
+          "description": "Observable advisory readiness condition, required when parked. At most 160 UTF-8 bytes.",
           "oneOf": [
             {
               "type": "null"
             },
             {
-              "$ref": "#/$defs/item_text"
+              "$ref": "#/$defs/ready_text"
             }
           ]
         },
-        "stop_when": {
+        "parked_at_cut": {
           "oneOf": [
             {
               "type": "null"
             },
             {
-              "$ref": "#/$defs/item_text"
+              "$ref": "#/$defs/uint"
             }
           ]
         },
@@ -280,21 +287,18 @@
         }
       },
       "then": {
-        "required": [
-          "recheck_when"
-        ],
         "properties": {
-          "recheck_when": {
-            "$ref": "#/$defs/item_text"
+          "ready_when": {
+            "$ref": "#/$defs/ready_text"
+          },
+          "parked_at_cut": {
+            "$ref": "#/$defs/uint"
           }
         }
       },
       "else": {
         "properties": {
-          "recheck_when": {
-            "type": "null"
-          },
-          "stop_when": {
+          "parked_at_cut": {
             "type": "null"
           }
         }
@@ -346,7 +350,7 @@
       ],
       "properties": {
         "schema": {
-          "const": "player-working-state/2"
+          "const": "player-working-state/3"
         },
         "cut_count": {
           "$ref": "#/$defs/uint"
@@ -487,17 +491,8 @@
                   "parked"
                 ]
               },
-              "recheck_when": {
-                "oneOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "$ref": "#/$defs/item_text"
-                  }
-                ]
-              },
-              "stop_when": {
+              "ready_when": {
+                "description": "Observable advisory condition (up to 160 UTF-8 bytes). Parked requires a value. Omit to retain on the same id. Null clears on active.",
                 "oneOf": [
                   {
                     "type": "null"
@@ -524,23 +519,16 @@
               }
             },
             "then": {
-              "required": [
-                "recheck_when"
-              ],
               "properties": {
-                "recheck_when": {
+                "ready_when": {
                   "$ref": "#/$defs/item_text"
                 }
-              }
-            },
-            "else": {
-              "properties": {
-                "recheck_when": {
-                  "type": "null"
-                },
-                "stop_when": {
-                  "type": "null"
-                }
+              },
+              "if": {
+                "required": ["id"]
+              },
+              "else": {
+                "required": ["ready_when"]
               }
             }
           }

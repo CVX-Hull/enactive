@@ -1,5 +1,6 @@
 """Finish-up requests and verification of continuity after an ordinary close-out."""
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -29,7 +30,7 @@ def read(path: Path) -> dict:
 @pytest.fixture
 def running(tmp_path):
     run = tmp_path / resume.SESSIONS / 'running'
-    put(run / 'manifest.json', dict(schema='campaign-run/18', session=SESSION))
+    put(run / 'manifest.json', dict(schema='campaign-run/19', session=SESSION))
     put(run / 'started.json', dict(schema=START_SCHEMA, session=SESSION))
     return run
 
@@ -63,7 +64,7 @@ def test_finish_up_refuses_terminal_or_pause_evidence(tmp_path, running, artifac
 
 
 @pytest.mark.parametrize(('file', 'changes'), [
-    ('manifest.json', {'schema': 'campaign-run/16'}),
+    ('manifest.json', {'schema': 'campaign-run/18'}),
     ('manifest.json', {'session': 'f' * 32}),
     ('started.json', {'schema': 'computer-start/1'}),
     ('started.json', {'session': 'f' * 32}),
@@ -93,7 +94,7 @@ def launched(tmp_path):
     config_sha256 = lineage.write_config(config(lineage.key))
     run = tmp_path / resume.SESSIONS / 'predecessor'
     put(run / 'manifest.json', dict(
-        schema='campaign-run/18', session=SESSION, lineage=dict(key=lineage.key, claim_id=CLAIM,
+        schema='campaign-run/19', session=SESSION, lineage=dict(key=lineage.key, claim_id=CLAIM,
         config_sha256=config_sha256, parent_checkpoint_sha256=None),
     ))
     digest = file_sha256(run / 'manifest.json')
@@ -126,7 +127,7 @@ def test_resume_freezes_binding_only_after_verified_advance(tmp_path, launched):
     assert lineage.read()[0] == head
 
     successor = run.with_name('stale')
-    put(successor / 'manifest.json', dict(schema='campaign-run/18', session='a1' * 16,
+    put(successor / 'manifest.json', dict(schema='campaign-run/19', session='a1' * 16,
                                          lineage=binding | {'parent_checkpoint_sha256': None}))
     with pytest.raises(ValueError, match='current lineage and checkpoint'):
         lineage.launch_start_two_phase(
@@ -265,6 +266,39 @@ def test_advance_cli_completes_a_deferred_advancement_and_is_idempotent(tmp_path
     assert resume.advance_deferred_cli(run, root=tmp_path) == dict(
         action='already_advanced', checkpoint_sha256=head['checkpoint_sha256'])
     assert lineage.read()[0] == head
+
+
+@pytest.mark.parametrize('retired', [False, True])
+def test_closeout_checkpoint_carries_current_board_commit(tmp_path, launched, retired):
+    lineage, run = launched
+    item = dict(id='p1', text='Survey the entrance.', status='parked', ready_when='When the light returns',
+                parked_at_cut=1, refs=[])
+    state = dict(empty_working_state(), cut_count=3, revision=5, next_id=2, items=[item])
+    if retired:
+        old_item = dict(id='p1', text=item['text'], status='parked', recheck_when=item['ready_when'],
+                        stop_when=None, refs=[])
+        state = dict(state, schema='player-working-state/2', items=[old_item])
+        raw_state = json.dumps(state, separators=(',', ':')).encode()
+    else:
+        raw_state = serialize_working_state(state)
+    state_sha256 = sha256(raw_state).hexdigest()
+    commit = dict(session=SESSION, actor='actor-2', ordinal=5, parent_sha256='f' * 64,
+                  cause='finish', request_id='request-1', tool_call_id='call-1', state_sha256=state_sha256, state=state)
+    source = run / 'working-state-commits' / 'v5.json'
+    put(source, commit)
+    tip = dict(ordinal=5, commit_sha256=file_sha256(source), state_sha256=state_sha256)
+    sealed_with_driver(run, driver_changes=dict(board_tip=tip))
+
+    if retired:
+        with pytest.raises(ValueError, match='Invalid working-state commit'):
+            resume.advance_deferred_cli(run, root=tmp_path)
+        assert lineage.read()[0]['checkpoint'] is None
+    else:
+        assert resume.advance_deferred_cli(run, root=tmp_path)['action'] == 'advanced'
+        head, _ = lineage.read()
+        assert head['checkpoint']['board_tip'] == tip
+        assert resume.read_lineage_board_commit(lineage, tip) == state
+        assert resume.prepare_resume(run, root=tmp_path)['parent_checkpoint_sha256'] == head['checkpoint_sha256']
 
 
 def test_advance_cli_refuses_ineligible_terminal_and_exposes_command(tmp_path, launched, monkeypatch, capsys):
@@ -430,7 +464,7 @@ def test_recover_cli_clears_starting_claim_and_refuses_a_listening_port(tmp_path
     config_sha256 = lineage.write_config(config(lineage.key))
     run = tmp_path / resume.SESSIONS / 'starting'
     put(run / 'manifest.json', dict(
-        schema='campaign-run/18', session=SESSION, lineage=dict(
+        schema='campaign-run/19', session=SESSION, lineage=dict(
             key=lineage.key, claim_id=CLAIM, config_sha256=config_sha256, parent_checkpoint_sha256=None)))
 
     def crash():

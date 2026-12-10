@@ -1,4 +1,4 @@
-"""Adapter-agnostic conformance for `player-host/16` (docs/contracts/player-host.md).
+"""Adapter-agnostic conformance for `player-host/17` (docs/contracts/player-host.md).
 
 Each listed adapter is driven only through the contract surface: argv modes,
 files, environment, stdin, stdout JSONL, stderr and exit status. A scripted
@@ -78,7 +78,7 @@ def adapter(request) -> Adapter:
 RESPONSE_COST_USD = 0.004
 
 
-def route(adapter: Adapter, base_url: str, *, schema="player-host/16") -> dict:
+def route(adapter: Adapter, base_url: str, *, schema="player-host/17") -> dict:
     """The contract envelope around the adapter-owned model."""
     return dict(schema=schema, service_tier="default", broker_url=base_url.removesuffix("/v1") + "/cap/" + BROKER_TOKEN,
                 max_context_images=4, context_image_block=1, context_reserve_tokens=512, context_cut=None,
@@ -383,7 +383,7 @@ def test_completed_run_reports_final_text_and_accountable_telemetry(adapter, hos
     events = hosted.events()
     kinds = [event["type"] for event in events]
     assert kinds[0] == "host-start" and kinds.count("host-start") == 1
-    assert events[0]["schema"] == "player-host/16" and events[0]["telemetry_version"] == 16
+    assert events[0]["schema"] == "player-host/17" and events[0]["telemetry_version"] == 17
     assert kinds[-1] == "settled" and kinds.count("settled") == 1
     attempt, = hosted.attempts()
     assert attempt["reported_cost_usd"] == attempt["spent_usd"] == "0.004"

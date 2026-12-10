@@ -20,7 +20,7 @@ from tools.configure_player_tools import configuration
 from tools.player_working_state import empty_working_state, serialize_working_state
 
 
-START=dict(type='host-start',telemetry_version=16,schema='player-host/16')
+START=dict(type='host-start',telemetry_version=17,schema='player-host/17')
 
 
 def test_fresh_actor_prompts_scope_custody_without_rewriting_package(tmp_path):

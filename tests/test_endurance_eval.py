@@ -1,9 +1,6 @@
-"""Synthetic scoring checks and read-only replay of the retained validation lineages."""
+"""Synthetic scoring and read-only input checks for the endurance evaluator."""
 import hashlib
 import json
-from pathlib import Path
-import subprocess
-import sys
 
 import pytest
 
@@ -37,7 +34,7 @@ class Campaign:
         self.path = self.run.directory
         self.session = session
         self.traces = {}
-        write(self.path/'manifest.json', dict(schema='campaign-run/18', session=session,
+        write(self.path/'manifest.json', dict(schema='campaign-run/19', session=session,
               labels=dict(world=WORLD, lineage=LABEL),
               lineage=dict(parent_checkpoint_sha256='e' * 64 if resume else None)))
         write(self.path/'receipt.json', dict(schema='campaign-receipt/11', session=session,
@@ -45,7 +42,7 @@ class Campaign:
 
     def event(self, actor, **event):
         if actor not in self.traces:
-            self.traces[actor] = [dict(type='host-start', schema='player-host/16', telemetry_version=16,
+            self.traces[actor] = [dict(type='host-start', schema='player-host/17', telemetry_version=17,
                                        session=self.session, actor_id=actor)]
         self.traces[actor].append(event)
 
@@ -230,12 +227,12 @@ def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_
     second = Campaign(tmp_path/'second', '2' * 32, resume=True, start=200)
     actor = 'actor-1'
     source = f'{first.session}-1'
-    item = dict(id='p1', text='Open the access panel.', status='parked', recheck_when='When the status light turns green.',
-                stop_when='If the seal breaks.', refs=[dict(kind='source_id', id=source)])
-    active = dict(id='p2', text='Inspect the nearby entrance.', status='active', recheck_when=None, stop_when=None, refs=[])
+    item = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the status light turns green.',
+                parked_at_cut=0, refs=[dict(kind='source_id', id=source)])
+    active = dict(id='p2', text='Inspect the nearby entrance.', status='active', ready_when=None, parked_at_cut=None, refs=[])
     initial = empty_working_state()
     parked = dict(initial, revision=1, next_id=3, items=[item, active])
-    resumed = dict(parked, revision=2, items=[dict(item, status='active', recheck_when=None, stop_when=None)],
+    resumed = dict(parked, revision=2, items=[dict(item, status='active', parked_at_cut=None)],
                    recent_closed=[dict(id='p2', text=active['text'], closed_as='done', cut_age=0)])
     first.board('working-state.json', initial)
     first.turn(actor, 'request-1')
@@ -255,7 +252,10 @@ def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_
     assert report['exposure']['resume_boundaries'] == 1
     assert report['exposure']['session_boundaries'] == 1
     goals = report['interrupted_goals']
-    assert (goals['distinct_parked_items'], goals['recheck_conditions'], goals['stop_conditions']) == (1, 1, 1)
+    assert (goals['distinct_parked_items'], goals['parked_ready_when'], goals['active_ready_when']) == (1, 1, 1)
+    snapshots = [row['items'][0] for row in goals['state_snapshots'] if row['items']]
+    assert [(row['parked_at_cut'], row['parked_cuts']) for row in snapshots] == [(0, 0), (0, 0), (None, None)]
+    assert {row['ready_when'] for row in snapshots} == {item['ready_when']}
     assert (goals['parked_recheck_notices'], goals['premise_degraded_notices']) == (1, 1)
     assert goals['successor_recoveries'] == 2
     assert {row['boundary'] for row in goals['carry_opportunities']} == {'session'}
@@ -266,12 +266,12 @@ def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_
 
 
 @pytest.mark.parametrize('second_boundary', ['verified', 'held-back', 'missing-commit', 'mismatched-count',
-                                             'changed-items', 'skipped-revision'])
+                                             'changed-items', 'changed-parking-anchor', 'skipped-revision'])
 def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boundary):
     campaign = Campaign(tmp_path/'admission')
     actor = 'actor-1'
-    parked = dict(id='p1', text='Open the access panel.', status='parked', recheck_when='When the light turns green.',
-                  stop_when=None, refs=[])
+    parked = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the light turns green.',
+                  parked_at_cut=0, refs=[])
     closed = dict(id='p2', text='Inspect the panel.', closed_as='done', cut_age=0)
     initial = dict(empty_working_state(), revision=1, next_id=3, situation='At the panel.',
                    items=[parked], recent_closed=[closed])
@@ -285,6 +285,8 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
     if second_boundary not in {'held-back', 'missing-commit'}:
         if second_boundary == 'changed-items':
             second_cut = dict(second_cut, items=[dict(parked, text='Replace the panel.')])
+        if second_boundary == 'changed-parking-anchor':
+            second_cut = dict(second_cut, items=[dict(parked, parked_at_cut=2)])
         if second_boundary == 'skipped-revision':
             second_cut = dict(second_cut, revision=4)
         parent = campaign.commit(actor, None, second_cut, parent=parent, cause='cut')
@@ -292,11 +294,11 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
     marker = dict(second_cut, cut_count=3) if second_boundary == 'mismatched-count' else second_cut
     campaign.turn(actor, 'request-3', cut='held-back' if second_boundary == 'held-back' else 'cut', board=marker)
     resumed = dict(current, revision=current['revision'] + 1,
-                   items=[dict(current['items'][0], status='active', recheck_when=None)])
+                   items=[dict(current['items'][0], status='active', parked_at_cut=None)])
     campaign.commit(actor, 'request-3', resumed, parent=parent)
 
     report = endurance_eval.evaluate([campaign.seal()])
-    assert report['schema'] == 'endurance-eval/2'
+    assert report['schema'] == 'endurance-eval/3'
     goals = report['interrupted_goals']
     carries = goals['carry_opportunities']
     expected = [('request-1', 'request-2')]
@@ -315,15 +317,18 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
     assert goals['successor_recoveries'] == len(recoveries)
     cuts = 1 if second_boundary in {'held-back', 'missing-commit'} else 2
     assert (goals['update_plan_commits'], goals['cut_commits'], len(goals['state_snapshots'])) == (1, cuts, 2 + cuts)
+    if second_boundary == 'verified':
+        assert [(row['items'][0]['parked_at_cut'], row['items'][0]['parked_cuts'])
+                for row in goals['state_snapshots']] == [(0, 0), (0, 1), (0, 2), (None, None)]
     assert f'1 `update_plan` commits and {cuts} mechanical cut commits' in endurance_eval.markdown(report)
 
 
 def test_intra_session_actor_handoff_carries_and_recovers(tmp_path):
     campaign = Campaign(tmp_path/'admission')
-    item = dict(id='p1', text='Open the access panel.', status='parked', recheck_when='When the light turns green.',
-                stop_when=None, refs=[])
+    item = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the light turns green.',
+                parked_at_cut=0, refs=[])
     initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
-    resumed = dict(initial, revision=2, items=[dict(item, status='active', recheck_when=None)])
+    resumed = dict(initial, revision=2, items=[dict(item, status='active', parked_at_cut=None)])
     campaign.board('working-state.json', initial)
     campaign.turn('actor-1', 'request-1')
     campaign.board('actors/actor-1/working-state-final.json', initial)
@@ -344,6 +349,30 @@ def test_intra_session_actor_handoff_carries_and_recovers(tmp_path):
     assert goals['successor_recoveries'] == 1
 
 
+def test_readiness_only_edit_does_not_count_as_carry_progress(tmp_path):
+    campaign = Campaign(tmp_path/'admission')
+    actor = 'actor-1'
+    item = dict(id='p1', text='Open the access panel.', status='active', ready_when=None, parked_at_cut=None, refs=[])
+    initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
+    cut = dict(initial, revision=2, cut_count=1)
+    advised = dict(item, ready_when='When the light turns green.')
+    ready_edit = dict(cut, revision=3, items=[advised])
+    progressed = dict(ready_edit, revision=4, items=[dict(advised, text='Check the panel latch.')])
+    campaign.board('working-state.json', initial)
+    campaign.turn(actor, 'request-1')
+    parent = campaign.commit(actor, None, cut, cause='cut')
+    campaign.turn(actor, 'request-2', cut='cut', board=cut)
+    parent = campaign.commit(actor, 'request-2', ready_edit, parent=parent)
+    campaign.turn(actor, 'request-3')
+    campaign.commit(actor, 'request-3', progressed, parent=parent)
+
+    goals = endurance_eval.evaluate([campaign.seal()])['interrupted_goals']
+    carry, = goals['carry_opportunities']
+    assert carry['recovery']['kind'] == 'plan_progressed'
+    assert carry['recovery']['at']['request_id'] == 'request-3'
+    assert (goals['parked_ready_when'], goals['active_ready_when']) == (0, 1)
+
+
 def test_inherited_source_premises_use_authoritative_local_rows_at_observation(tmp_path):
     campaign = Campaign(tmp_path/'admission')
     actor = 'actor-1'
@@ -354,7 +383,7 @@ def test_inherited_source_premises_use_authoritative_local_rows_at_observation(t
     with campaign.run.store.connection as db:
         db.execute("UPDATE sources SET state='evicted', created_wall=1000, metadata=? WHERE id=?",
                    (json.dumps(dict(state='retained', created_wall=1)), evicted))
-    item = dict(id='p1', text='Inspect the panel.', status='active', recheck_when=None, stop_when=None,
+    item = dict(id='p1', text='Inspect the panel.', status='active', ready_when=None, parked_at_cut=None,
                 refs=[dict(kind='source_id', id=identity) for identity in (retained, evicted, future, missing)])
     initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
     campaign.board('working-state.json', initial)
@@ -372,49 +401,12 @@ def test_inherited_source_premises_use_authoritative_local_rows_at_observation(t
     assert endurance_eval._premise(ref, None, {}, None, earned=True) == 'stale'
 
 
-@pytest.mark.parametrize('label,count,turns,decisions,cuts,recurrences,omissions,discoveries,cut_recoveries', [
-    ('bd781801', 3, 353, 287, 4, 2, 50, 17, 4),
-    ('194b0cb1', 2, 350, 293, 5, 1, 53, 19, 5),
-])
-def test_retained_campaign_cli_reads_sealed_evidence_without_mutation(
-        label, count, turns, decisions, cuts, recurrences, omissions, discoveries, cut_recoveries, tmp_path):
-    repo = Path(__file__).resolve().parents[1]
-    name = f'continuous-play-validation-1170-{label}'
-    evidence = next((parent/'.runtime'/'evidence' for parent in (repo, *repo.parents)
-                     if (parent/'.runtime'/'evidence'/f'{name}-campaign').is_dir()), None)
-    if evidence is None:
-        pytest.skip(f'{label} sealed local evidence is absent')
-    campaign = evidence/f'{name}-campaign'
-    sessions = [evidence/f'{name}-s{ordinal:02}' for ordinal in range(1, count + 1)]
-    if not all(path.is_dir() for path in sessions):
-        pytest.skip(f'{label} sealed local session evidence is absent')
-    before = snapshot(campaign, *sessions)
+def test_endurance_cli_rejects_retired_campaign_version_without_mutation(tmp_path, capsys):
+    run = tmp_path/'bundle'/'run'
+    write(run/'manifest.json', dict(schema='campaign-run/18', session='1' * 32))
+    before = snapshot(run)
     markdown = tmp_path/'summary.md'
-    command = [sys.executable, '-m', 'tools.endurance_eval', '--campaign-dir', str(campaign),
-               '--markdown', str(markdown), *map(str, sessions)]
-    result = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=True)
-    assert snapshot(campaign, *sessions) == before
-    report = json.loads(result.stdout)
-    assert report['schema'] == 'endurance-eval/2' and report['spend_usd'] == '0'
-    exposure = report['exposure']
-    assert (exposure['foreground_turns'], exposure['hands_on_decisions'], exposure['context_cuts']) == (
-        turns, decisions, cuts)
-    assert exposure['actors'] == count and exposure['resume_boundaries'] == count - 1
-    assert exposure['elapsed_game_hours'] > 0 and exposure['wall_seconds'] > 0
-    assert len(report['difficulty_recurrence']['recurrence_packets']) == recurrences
-    assert report['difficulty_recurrence']['paired_negative_controls'] == recurrences
-    assert (report['briefing_omissions']['omission_instances'],
-            report['briefing_omissions']['discovered'],
-            report['briefing_omissions']['distinct_discovery_events']) == (omissions, discoveries, discoveries)
-    goals = report['interrupted_goals']
-    assert goals['successor_recoveries'] == cut_recoveries
-    assert {row['boundary'] for row in goals['carry_opportunities'] if row['recovery']} == {'context-cut'}
-    assert '| Lineage |' in markdown.read_text()
-    completeness = [session['sleep_shadow']['wake_usage_complete'] for session in report['sessions']]
-    assert completeness == ([True, True, True] if label == 'bd781801' else [True, False])
-    for session in report['sessions']:
-        shadow = session['sleep_shadow']
-        assert shadow['actual_sleep_tokens'] == 0
-        assert 0 < shadow['reserved_token_bound'] <= shadow['rsi_tax_budget_tokens']
-        assert shadow['reserved_token_bound'] * 20 < shadow['wake_foreground_tokens']
-        assert all(segment['prompt_fits'] and segment['grounded_observations'] for segment in shadow['segments'])
+    assert endurance_eval.main([str(run.parent), '--markdown', str(markdown)]) == 2
+    assert 'expected campaign-run/19' in capsys.readouterr().err
+    assert snapshot(run) == before
+    assert not markdown.exists()

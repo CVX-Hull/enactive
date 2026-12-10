@@ -18,7 +18,7 @@ from tools.campaign_resume import atomic_sidecar
 from tools.player_working_state import empty_working_state, serialize_working_state
 from tools.source_index import (
     board_source_pins, build_source_index, closed_source_rows, index_from_roots, main, resolve_source_roots,
-    roots_from_index,
+    roots_from_index, write_package_continuity,
 )
 
 PNG_1X1 = (
@@ -31,7 +31,7 @@ ID = SESSION + '-1'
 
 
 def _make_closed_run(root: Path, name: str, *, session=SESSION, world='world', lineage='lineage',
-                     schema='campaign-run/18', states=('retained', 'evicted', 'retained')) -> Path:
+                     schema='campaign-run/19', states=('retained', 'evicted', 'retained')) -> Path:
     run = root / '.runtime' / 'computer-sessions' / name
     run.mkdir(parents=True)
     atomic_sidecar(run / 'manifest.json', dict(schema=schema, session=session,
@@ -150,7 +150,7 @@ def test_read_verified_does_not_traverse_and_checks_hash(tmp_path, fault, reason
 ])
 def test_explicit_ancestor_requires_current_bound_terminal_and_sealed_store(tmp_path, fault, message):
     run = _make_closed_run(tmp_path, 'ancestor', states=(), world='other' if fault == 'other-scope' else 'world',
-                           schema='campaign-run/17' if fault == 'old' else 'campaign-run/18')
+                           schema='campaign-run/17' if fault == 'old' else 'campaign-run/19')
     if fault == 'no-terminal':
         (run / 'watch-terminal.json').unlink()
     elif fault == 'pause-marker':
@@ -200,9 +200,9 @@ def test_deleted_live_root_can_repoint_to_sealed_current_evidence(tmp_path):
 def test_cli_freezes_board_and_evicted_pins_are_provenance_not_retrieval(tmp_path, capsys):
     run = _make_closed_run(tmp_path, 'ancestor')
     evicted = SESSION + '-2'
-    item = dict(id='p1', text='Check camp', status='active', recheck_when=None, stop_when=None,
+    item = dict(id='p1', text='Check camp', status='parked', ready_when='When the path clears', parked_at_cut=1,
                 refs=[dict(kind='source_id', id=identity) for identity in (ID, evicted)])
-    board = dict(empty_working_state(), revision=1, next_id=2, items=[item])
+    board = dict(empty_working_state(), revision=6, cut_count=3, next_id=2, items=[item])
     board_bytes = serialize_working_state(board)
     prior = run / 'working-state-final.json'
     prior.write_bytes(board_bytes)
@@ -223,3 +223,12 @@ def test_cli_freezes_board_and_evicted_pins_are_provenance_not_retrieval(tmp_pat
     alias.symlink_to(index_path)
     with pytest.raises(SourceIndexError, match='Unreadable'):
         SourceIndex.from_file(alias, root_dir=tmp_path)
+
+
+def test_freezing_resume_rejects_retired_working_state_bytes(tmp_path):
+    prior = tmp_path / 'working-state-final.json'
+    prior.write_bytes(serialize_working_state(empty_working_state()).replace(b'/3"', b'/2"'))
+    package = tmp_path / 'successor'
+    with pytest.raises(ValueError, match='invalid-working-state'):
+        write_package_continuity(package, root=tmp_path, prior_working_state=prior)
+    assert not package.exists()

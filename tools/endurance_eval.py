@@ -22,7 +22,7 @@ from tools import campaign_resume as boundary
 from tools.player_working_state import MAX_BYTES, parse_working_state, read_board_commit, working_state_sha256
 from tools.curator_host import sleep, sleep_model, wake_metrics
 
-SCHEMA = 'endurance-eval/2'
+SCHEMA = 'endurance-eval/3'
 KNOWLEDGE_TOOLS = {'player_knowledge_query', 'player_knowledge_read'}
 CONTROL_WINDOW = 10
 FACT_LIMIT = 24
@@ -608,12 +608,11 @@ class BoardLifecycle:
     def register_carries(self, before, successor, state):
         self.pending.clear()
         for identity, item in _items(state).items():
-            if item['status'] == 'active' or (item['status'] == 'parked' and item.get('recheck_when')):
-                row = dict(item_id=identity, before=before, successor=successor,
-                           boundary=_boundary(before, successor), status=item['status'],
-                           recheck_when=item['recheck_when'], recovery=None)
-                self.carries.append(row)
-                self.pending[identity] = row
+            row = dict(item_id=identity, before=before, successor=successor,
+                       boundary=_boundary(before, successor), status=item['status'],
+                       ready_when=item['ready_when'], recovery=None)
+            self.carries.append(row)
+            self.pending[identity] = row
 
     def start_actor(self, state, point, knowledge, local_sources, observed_wall, *, can_resume):
         carried = state is not None and self.previous_final is not None and state == self.previous_final and can_resume
@@ -637,8 +636,10 @@ class BoardLifecycle:
                 refs.append(entry)
                 if new:
                     earned.append(ref)
-            rows.append(dict(id=identity, status=item['status'], recheck_when=item['recheck_when'],
-                             stop_when=item['stop_when'], refs=refs))
+            anchor = item['parked_at_cut']
+            rows.append(dict(id=identity, status=item['status'], ready_when=item['ready_when'],
+                             parked_at_cut=anchor, parked_cuts=None if anchor is None else state['cut_count'] - anchor,
+                             refs=refs))
         if cause == 'update_plan':
             closed = {row['id']: row['closed_as'] for row in state['recent_closed']}
             for identity, record in list(self.pending.items()):
@@ -651,6 +652,7 @@ class BoardLifecycle:
                 elif old is not None and new['status'] == 'active':
                     if old['status'] == 'parked':
                         recovery = 'resumed'
+                    # Editing only advisory readiness does not count as carry progress.
                     elif (new['text'], new['refs']) != (old['text'], old['refs']):
                         recovery = 'plan_progressed'
                 if recovery:
@@ -851,8 +853,7 @@ def _omission_summary(briefings, distinct_discovery_events):
 
 
 def _board_summary(snapshots, carries, notices, events):
-    conditions = set()
-    stops = set()
+    conditions = {'parked': set(), 'active': set()}
     parked = set()
     causes = Counter(snapshot['cause'] for snapshot in snapshots)
     present, earned = Counter(), Counter()
@@ -861,10 +862,8 @@ def _board_summary(snapshots, carries, notices, events):
             identity = item['id']
             if item['status'] == 'parked':
                 parked.add(identity)
-            if item['recheck_when']:
-                conditions.add((identity, item['recheck_when']))
-            if item['stop_when']:
-                stops.add((identity, item['stop_when']))
+            if item['ready_when'] is not None:
+                conditions[item['status']].add((identity, item['ready_when']))
             for ref in item['refs']:
                 kind = (ref['kind'], ref['premise'])
                 present[kind] += 1
@@ -873,7 +872,8 @@ def _board_summary(snapshots, carries, notices, events):
                  earned=earned[kind, premise]) for kind, premise in sorted(present)]
     return dict(state_snapshots=snapshots, carry_opportunities=carries, notices=notices, lifecycle_events=events,
                 update_plan_commits=causes['update_plan'], cut_commits=causes['cut'],
-                distinct_parked_items=len(parked), recheck_conditions=len(conditions), stop_conditions=len(stops),
+                distinct_parked_items=len(parked), parked_ready_when=len(conditions['parked']),
+                active_ready_when=len(conditions['active']),
                 refs=refs, successor_recoveries=sum(row['recovery'] is not None for row in carries),
                 parked_recheck_notices=sum(row['kind'] == 'parked-recheck' for row in notices),
                 premise_degraded_notices=sum(row['kind'] == 'premise-degraded' for row in notices))

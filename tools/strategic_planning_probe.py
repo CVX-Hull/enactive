@@ -7,8 +7,10 @@ trial identifiers in metadata, separately from the model-facing payload.
 
 For a plan-result turn, the offline Node host rules use the window's private
 `plan_evidence` metadata: adopted delivered `knowledge` and already earned
-`source_ids`. `grounding_refs` identifies the relevant refs for scoring. The CLI
-only replays recorded fixture responses and opens no network connections.
+`source_ids`. `grounding_refs` identifies the relevant refs for scoring.
+Opening plans default to synthetic cut zero. A plan with a nonzero `cut_count`
+supplies a `parked_at_cut` for each parked row. The CLI replays recorded fixture
+responses offline.
 """
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ import subprocess
 import sys
 from typing import Any, Callable
 
-SCHEMA = 'strategic-planning-probe/1'
+SCHEMA = 'strategic-planning-probe/2'
 GAMEPLAY_TOOLS = frozenset({'computer_input'})
 BARRED_WITH_PLAN = frozenset({'computer_input', 'player_handoff', 'player_finish'})
 ARMS = ('no_working_state', 'prompt_echo', 'prose_1d', 'flat_1a_prime', 'multi_front_1b',
@@ -52,8 +54,7 @@ const evidence = boardEvidence(knowledge, new Set(source_ids));
 const items = opening.items.map(item => ({...item, refs:item.refs.map(ref =>
   ref.track === 'value' && !ref.stamp ? evidence.pin(ref) : ref)}));
 const next_id = 1 + Math.max(0, ...[...items, ...opening.recent_closed].map(row => Number(row.id.slice(1))));
-const cut_count = Number(opening.recent_closed.some(row => row.cut_age === 1));
-let state = validateWorkingState({...emptyWorkingState(), ...opening, items, next_id, revision:cut_count, cut_count});
+let state = validateWorkingState({...emptyWorkingState(), ...opening, items, next_id, revision:opening.cut_count});
 const results = plans.map(args => {
   try {
     const applied = applyUpdatePlan(state, args, evidence);
@@ -152,8 +153,11 @@ def arms_for(window: dict[str, Any]) -> tuple[str, ...]:
     return CORE_ARMS + (('multi_front_1b',) if window.get('fronts') else ())
 
 
-def _state(situation: str, items: list[dict[str, Any]], closed: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def _state(situation: str, items: list[dict[str, Any]], closed: list[dict[str, Any]] | None = None, *,
+           cut_count: int = 0) -> dict[str, Any]:
     closed = closed or []
+    if type(cut_count) is not int or not 0 <= cut_count < 2**53:
+        raise ProbeError('cut_count must be a nonnegative safe integer')
     active = [item for item in items if item.get('status') == 'active']
     if len(items) > MAX_ITEMS or len(active) > 1 or len(closed) > MAX_CLOSED:
         raise ProbeError('flat state exceeds the item, active or recent_closed cap')
@@ -163,20 +167,29 @@ def _state(situation: str, items: list[dict[str, Any]], closed: list[dict[str, A
     allocated = {row['id'] for row in [*items, *closed] if 'id' in row}
     available_ids = (f'p{index}' for index in range(1, len(allocated) + len(items) + 1) if f'p{index}' not in allocated)
     for item in items:
+        if item.keys() - {'id', 'text', 'status', 'ready_when', 'parked_at_cut', 'refs'}:
+            raise ProbeError('unknown opening plan item field')
         status = item.get('status')
-        if status not in ('active', 'parked') or not item.get('text') or _bytes(item['text']) > MAX_TEXT_BYTES:
+        if (status not in ('active', 'parked') or not isinstance(item.get('text'), str)
+                or not item['text'].strip() or _bytes(item['text']) > MAX_TEXT_BYTES):
             raise ProbeError('item needs bounded text and an active or parked status')
-        if status == 'parked' and not item.get('recheck_when'):
-            raise ProbeError('a parked item needs an observable recheck_when')
-        if status == 'active' and (item.get('recheck_when') or item.get('stop_when')):
-            raise ProbeError('an active item carries no recheck_when or stop_when')
+        ready = item.get('ready_when')
+        if (status == 'parked' or ready is not None) and (
+                not isinstance(ready, str) or not ready.strip() or _bytes(ready) > MAX_TEXT_BYTES):
+            raise ProbeError('ready_when must be bounded nonblank text when supplied or parked')
+        anchor = item.get('parked_at_cut', 0 if status == 'parked' and cut_count == 0 else None)
+        if status == 'parked':
+            if type(anchor) is not int or not 0 <= anchor <= cut_count:
+                raise ProbeError('a parked item needs a parked_at_cut between zero and cut_count')
+        elif anchor is not None:
+            raise ProbeError('an active item needs a null parked_at_cut')
         refs = list(item.get('refs', []))
         if len(refs) > MAX_REFS:
             raise ProbeError('an item holds at most six refs')
         identity = item['id'] if 'id' in item else next(available_ids)
-        rows.append(dict(id=identity, text=item['text'], status=status, recheck_when=item.get('recheck_when'),
-                         stop_when=item.get('stop_when'), refs=refs))
-    return dict(situation=situation, items=rows, recent_closed=list(closed))
+        rows.append(dict(id=identity, text=item['text'], status=status, ready_when=ready,
+                         parked_at_cut=anchor, refs=refs))
+    return dict(cut_count=cut_count, situation=situation, items=rows, recent_closed=list(closed))
 
 
 def build_working_state(arm: str, window: dict[str, Any]) -> dict[str, Any]:
@@ -194,7 +207,8 @@ def build_working_state(arm: str, window: dict[str, Any]) -> dict[str, Any]:
         return _state(_clip(window.get('reference_situation', ''), MAX_SITUATION_BYTES), [])
     if arm == 'flat_1a_prime':
         plan = window.get('plan', {})
-        return _state(plan.get('situation', ''), plan.get('items', []), plan.get('recent_closed'))
+        return _state(plan.get('situation', ''), plan.get('items', []), plan.get('recent_closed'),
+                      cut_count=plan.get('cut_count', 0))
     if arm == 'multi_front_1b':
         fronts = window['fronts']
         items = [dict(text=text, status=band) for band in ('active', 'queued', 'blocked')
@@ -208,7 +222,7 @@ def build_working_state(arm: str, window: dict[str, Any]) -> dict[str, Any]:
     # Successor arms: the committed items may be empty or stale; only the floor carries the summary.
     plan = window.get('handoff_plan', {})
     situation = window.get('handoff_summary', '') if arm == 'handoff_summary_floor' else ''
-    return _state(_clip(situation, MAX_SITUATION_BYTES), plan.get('items', []))
+    return _state(_clip(situation, MAX_SITUATION_BYTES), plan.get('items', []), cut_count=plan.get('cut_count', 0))
 
 
 def _strip_prefix_plan(value):
@@ -248,6 +262,9 @@ def build_payload(arm: str, window: dict[str, Any]) -> dict[str, Any]:
         raise ProbeError('prefix must be a message array and png_digests an array of SHA-256 digests')
     state = build_working_state(arm, window)
     for item in state['items']:
+        anchor = item.pop('parked_at_cut', None)
+        if item['status'] == 'parked':
+            item['parked_cuts'] = state['cut_count'] - anchor
         if 'refs' in item:
             item['refs'] = [{key: value for key, value in ref.items() if key != 'stamp'} for ref in item['refs']]
     return dict(schema=SCHEMA, prefix=_strip_prefix_plan(prefix), png_digests=list(images),

@@ -11,7 +11,7 @@ import { INPUT_LIMIT_BYTES, HostError, runHost, validateConfiguration, validateM
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 const SOURCE_IMAGE_LIMIT = 16 * 1024 * 1024;
 
-// player-host/16 modes: `run` hosts one actor, `validate` checks route and MCP
+// player-host/17 modes: `run` hosts one actor, `validate` checks route and MCP
 // table offline. Each required flag occurs exactly once and each optional flag at
 // most once; values are non-empty. The flag set is closed.
 function parseFlags(argv, required, optional = new Set()) {
@@ -194,7 +194,7 @@ try {
   output(settlement);
   process.exitCode = result.ok && !writeFailed ? 0 : 1;
 } catch (error) {
-  output({type:'settled', telemetry_version:16, wall_time:new Date().toISOString(), monotonic_ms:performance.now() - started, ok:false, reason:error instanceof HostError ? error.reason : error.message?.startsWith('invalid-delivered-knowledge') ? 'invalid-delivered-knowledge' : 'invalid-input-or-output', requests:0, player_requests:0,
+  output({type:'settled', telemetry_version:17, wall_time:new Date().toISOString(), monotonic_ms:performance.now() - started, ok:false, reason:error instanceof HostError ? error.reason : error.message?.startsWith('invalid-delivered-knowledge') ? 'invalid-delivered-knowledge' : 'invalid-input-or-output', requests:0, player_requests:0,
     spent_usd:'0', board_tip:null, native_cleanup_claimed:false});
   process.exitCode=1;
 } finally {

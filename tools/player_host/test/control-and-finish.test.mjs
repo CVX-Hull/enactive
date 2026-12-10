@@ -300,7 +300,7 @@ test('pre-cut watermark calls for changed plan items only and continued play wit
     configuration,observations:true});
   assert.equal(result.reason,'task_complete');
   const notice=payloads.at(-1).messages.at(-1).content[0].text;
-  assert.match(notice,/routine context cut.*not a handoff signal.*update_plan when a goal, premise, or recheck condition has changed/s);
+  assert.match(notice,/routine context cut.*not a handoff signal.*update_plan when a goal, premise, or readiness condition changes/s);
   assert.match(notice,/If the current plan still captures the work, continue normal play/);
   assert.doesNotMatch(notice,/Host context capacity|player_handoff/);
 });

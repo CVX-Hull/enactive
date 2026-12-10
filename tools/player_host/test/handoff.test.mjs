@@ -57,7 +57,7 @@ test('only this host pending or uncertain handoff can settle through collection'
   });
 });
 test('collecting a pending handoff keeps the latest state after an intervening cut', async t => {
-  const initial = plan([item(2)], {revision:4, cut_count:1,
+  const initial = plan([item(2,{parked_at_cut:1})], {revision:4, cut_count:1,
     recent_closed:[{id:'p1', text:'Finished', closed_as:'done', cut_age:1}]});
   const staged = [], discarded = [], persisted = [];
   const {result, events} = await scenario(t, [
@@ -77,6 +77,7 @@ test('collecting a pending handoff keeps the latest state after an intervening c
   assert.equal(cut.working_state_cut_count, 2);
   const compacted = advanceWorkingStateCut(initial);
   assert.deepEqual(result.workingState, {...compacted, revision:cut.working_state_revision + 1, situation:handoffArgs.summary});
+  assert.equal(result.workingState.items[0].parked_at_cut, 1);
   assert.equal(staged.length, 2);
   assert.deepEqual(discarded, [staged[0]]);
   assert.deepEqual(persisted, [result.workingState]);

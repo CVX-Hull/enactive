@@ -22,7 +22,7 @@ function sealedBriefingReplay(schedule) {
   for (const [index, value] of schedule.entries()) {
     validateKnowledge(value);
     const pin = value.facts.find(fact => fact.state_key);
-    const state = planFixture(pin ? [planItem(1, {status:'active', recheck_when:null, refs:[{kind:'fact_id', id:pin.id}]})] : []);
+    const state = planFixture(pin ? [planItem(1, {status:'active', ready_when:null, refs:[{kind:'fact_id', id:pin.id}]})] : []);
     const ranking = {workingState:state, recentIntents:['Verify the current situation'],
       recentReadIds:value.articles.slice(0, 2).map(row => row.id)};
     const opening = openingBriefing(value, {workingState:state});
