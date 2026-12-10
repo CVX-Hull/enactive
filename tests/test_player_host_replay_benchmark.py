@@ -359,5 +359,6 @@ def test_current_briefing_replay_checks_sealed_publications():
         assert metrics['maxChars'] <= 24_000
     opening = versions['1084']['latestOpening']
     assert opening['version'] == 'v30'
-    assert opening['worldStateProse'] >= 17  # Stage 1 #1084 opening scenario basis.
+    assert 1 <= opening['worldStateProse'] <= 9
+    assert opening['stateProse'] >= opening['worldStateProse']
     assert opening['worldIdOnly'] == 0

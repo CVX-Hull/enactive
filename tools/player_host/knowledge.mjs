@@ -543,6 +543,8 @@ export const WORKING_STATE_CHARS = 4_000;
 const BRIEFING_METADATA_RESERVE = 1_200;
 const WORLD_SITUATION_MIN_CHARS = 800;
 const WORLD_SITUATION_TARGET_CHARS = 6_500;
+const WORLD_STATE_STANDALONE_FACTS = 8;
+const TACTICAL_MIN_STANDALONE_FACTS = 12;
 export const CUT_DELTA_CHARS = CUT_BRIEFING_CHARS - WORKING_STATE_CHARS
   - BRIEFING_METADATA_RESERVE - WORLD_SITUATION_MIN_CHARS;
 const OVERFLOW_IDS = 3;
@@ -760,8 +762,15 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
   const seeds = boardSeeds(workingState);
   const boardIds = new Set(resolveRefs(knowledge, seeds.ids));
   const priority = item => boardIds.has(item.id) ? 0 : statusOf(item).length ? 1 : item.state_key ? 2 : 3;
-  const protectedEntries = records.filter(item => priority(item) < 3 || (worldBound(item) && !filed.has(item.id)))
-    .sort((a, b) => priority(a) - priority(b));
+  const states = records.filter(item => priority(item) === 2);
+  const rankedStates = rankOverflowEntries(knowledge, seeds.text, [...boardIds], states);
+  const protectedEntries = [
+    ...records.filter(item => priority(item) === 0),
+    ...records.filter(item => priority(item) === 1),
+    ...rankedStates,
+    ...states.filter(item => item.shadowed_by.length),
+    ...records.filter(item => priority(item) === 3 && worldBound(item) && !filed.has(item.id)),
+  ];
   const world = {rows:[], unlisted:protectedEntries.length, read_ids:[]};
   const tacticalOverflow = {unlisted:records.length - filed.size, read_ids:[]};
   const data = {grants_authority:false, version:knowledge.version, coverage:knowledge.coverage,
@@ -790,10 +799,18 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
   const worldIdSpace = idSpace(protectedEntries, OVERFLOW_IDS);
   let worldSize = JSON.stringify(world).length;
   let worldBoundBudget;
+  let standaloneStates = 0;
   for (const item of protectedEntries) {
+    const tier = priority(item);
+    const standaloneFact = classOf(item) === 'standalone_facts';
+    if (tier >= 2 && standaloneFact && (standalone >= CUT_BRIEFING_FACTS - TACTICAL_MIN_STANDALONE_FACTS
+      || (tier === 2 && standaloneStates >= WORLD_STATE_STANDALONE_FACTS))) {
+      worldOverflow.push(item);
+      continue;
+    }
     // Use the expanded space for Board, flagged and state records. Leave room for tactical rows
     // by giving the remaining world-bound records at most another 800 characters.
-    if (priority(item) === 3) worldBoundBudget ??= Math.min(worldBudget, worldSize + WORLD_SITUATION_MIN_CHARS);
+    if (tier === 3) worldBoundBudget ??= Math.min(worldBudget, worldSize + WORLD_SITUATION_MIN_CHARS);
     const prose = briefingRow(item);
     const separator = Number(world.rows.length > 0);
     const available = (worldBoundBudget ?? worldBudget) - worldSize - worldIdSpace - separator;
@@ -809,6 +826,7 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
     worldSize += rowChars + separator;
     world.rows.push(row);
     worldListed.push(item);
+    if (tier === 2 && standaloneFact) standaloneStates++;
     list(item);
   }
   world.unlisted = worldOverflow.length;
