@@ -3,8 +3,33 @@ import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { item, plan } from './plan-fixture.mjs';
-import { classifySourcePins, emptyWorkingState, parseWorkingState, prepareLifecycleWorkingState,
+import { boardEvidence, boardSeeds, classifySourcePins, diffPremiseEvaluations, emptyWorkingState,
+  evaluateWorkingState, parseWorkingState, prepareLifecycleWorkingState,
   serializeWorkingState, workingStateSha256 } from '../working-state.mjs';
+
+test('fact_id and state_key pins seed retrieval and parked-recheck while source_id pins track active degradation only', () => {
+  const source='a'.repeat(32)+'-1';
+  const refs=[{kind:'fact_id',id:'claim'},{kind:'state_key',id:'supply',track:'existence'},{kind:'source_id',id:source}];
+  const parkedState=plan([item(1,{refs})]);
+  assert.deepEqual([...boardSeeds(parkedState).ids].sort(),['claim','supply']);
+
+  const row=(id,fields={})=>({id,text:id,scope:{game:'example',world:null},citation_source_ids:[],...fields});
+  const before=boardEvidence({facts:[row('claim'),row('reading',{state_key:'supply'})],history:{replaced:{}}},
+    new Set([source]));
+  const after=boardEvidence({facts:[],history:{replaced:{}}});
+  const prior=evaluateWorkingState(parkedState,before), next=evaluateWorkingState(parkedState,after);
+  assert.deepEqual(prior[0].refs.map(({status})=>status),['ok','ok','ok']);
+  assert.deepEqual(next[0].refs.map(({status})=>status),['stale','stale','stale']);
+  assert.deepEqual(diffPremiseEvaluations(prior,next).map(({kind,ref})=>[kind,ref.kind]),
+    [['parked-recheck','fact_id'],['parked-recheck','state_key']]);
+
+  const activeState=plan([item(1,{status:'active',recheck_when:null,refs:[{kind:'source_id',id:source}]})]);
+  const activePrior=evaluateWorkingState(activeState,before), activeNext=evaluateWorkingState(activeState,after);
+  assert.deepEqual(activePrior[0].refs.map(({status})=>status),['ok']);
+  assert.deepEqual(activeNext[0].refs.map(({status})=>status),['stale']);
+  assert.deepEqual(diffPremiseEvaluations(activePrior,activeNext).map(({kind,ref})=>[kind,ref.kind]),
+    [['premise-degraded','source_id']]);
+});
 
 test('Python and JS serialize identical canonical working-state bytes, digests, validation and source tiers', () => {
   const session='a'.repeat(32), ancestor='b'.repeat(32);

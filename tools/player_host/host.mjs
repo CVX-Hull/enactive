@@ -1887,7 +1887,7 @@ export async function runHost(options) {
             || plan.projection.summary.input_images >= Math.ceil(configuration.max_context_images * PRE_CUT_WATERMARK_RATIO))) {
         const messages = plan.projection.messages;
         const withoutTail = plan.tail ? messages.slice(0, -1) : messages;
-        const event = {kind:'pre-cut-watermark', text:'A routine context cut is approaching. This notice is not a handoff signal. Update the plan with update_plan when a goal, premise, or recheck condition has changed. If the current plan still captures the work, continue normal play.'};
+        const event = {kind:'pre-cut-watermark', text:'A routine context cut is approaching. This notice is not a handoff signal. Update the plan with update_plan when a goal, premise, or recheck condition has changed. List stale parked items you will not pursue in closed, and verify recheck_when before making one active. If the current plan still captures the work, continue normal play.'};
         const steps = {...plan.priorSteps, 'pre-cut-watermark':1};
         const tail = tailNotice(contextTokens(withoutTail).tokens, steps, canonicalLength, [...plan.tail?.events ?? [], event]);
         const withTail = [...withoutTail, tail.message];

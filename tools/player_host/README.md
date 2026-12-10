@@ -550,8 +550,10 @@ order, runs the plan update and refuses the paired call with `plan-update-barrie
 Tools still run sequentially. Event notices append at the tail and repeat only when
 their condition changes. They include `premise-degraded`, `parked-recheck`,
 `resume-degraded`, `stall-detected` and `pre-cut-watermark`. The watermark announces
-a routine cut and calls for the same conditional plan update. When the plan still
-captures the work, the player continues normal play.
+a routine cut, calls for the same conditional plan update, and reminds the player to
+close stale parked items it no longer intends to pursue and verify `recheck_when`
+before reactivating one. When the plan still captures the work, the player continues
+normal play.
 
 Each mutation writes a file `working-state-commits/v<ordinal>.json` in the
 session directory. The record contains `session`, `actor`, `ordinal`,

@@ -70,6 +70,18 @@ def test_player_guide_names_and_argument_keys_match_the_live_registry(player_wir
     assert RETIRED.search(guide) is None
 
 
+def test_player_guide_states_pin_kind_effects_and_parked_item_review():
+    guide = " ".join((ROOT / "docs/player-guide.md").read_text().split())
+    assert "degrading any ref on an `active` item can raise `premise-degraded`" in guide
+    assert "`fact_id` and `state_key` pins also prioritize briefing retrieval" in guide
+    assert "premise-health change on a parked item raises `parked-recheck`" in guide
+    assert ("`source_id` pins track frame provenance and availability only: they do not seed "
+            "briefing retrieval or raise `parked-recheck`") in guide
+    assert "grants no retrieval access by itself; `player_source` checks prior disclosure and retained bytes" in guide
+    assert "list stale ones you no longer intend to pursue in `closed`" in guide
+    assert "verify an item's `recheck_when` condition before making it `active` again" in guide
+
+
 def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):
     repo = knowledge.Repository(tmp_path / "knowledge", "fixture")
     version = repo.ensure()

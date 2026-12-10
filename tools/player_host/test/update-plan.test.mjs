@@ -292,11 +292,19 @@ test('three repeated errors and then three unchanged captures each emit one appe
 test('pre-cut watermark appears once and a single request jumping past the mark cuts without it', async t => {
   const use = total => ({...usageRecord,prompt_tokens:total-5,total_tokens:total});
   await t.test('approach and cut', async sub => {
-    const {events} = await replay(sub,[
+    const {events,payloads} = await replay(sub,[
       reply(null,[read],use(10_000)), reply(null,[read],use(17_000)),
       reply(null,[read],use(17_000)), reply(null,[read],use(40_000)), reply(null,[finish]),
     ],{cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
     assert.deepEqual(notices(events,'pre-cut-watermark').map(event => event.request_id),['request-3']);
+    const notice = resultText(payloads[2].messages.at(-1));
+    assert.match(notice,/routine context cut.*not a handoff signal/s);
+    assert.match(notice,/stale parked items you will not pursue in closed/);
+    assert.match(notice,/verify recheck_when before making one active/);
+    assert.match(notice,/If the current plan still captures the work, continue normal play/);
+    assert.doesNotMatch(notice,/player_handoff/);
+    const prior = payloads[1].messages;
+    assert.equal(bytes(payloads[2].messages.slice(0,prior.length)),bytes(prior));
     assert.ok(events.some(event => event.type === 'context-cut' && event.outcome === 'cut' && event.request_id === 'request-5'));
   });
   await t.test('jump past', async sub => {
