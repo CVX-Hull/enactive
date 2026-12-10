@@ -265,6 +265,11 @@ test('hostile run, tool, finding and knowledge bytes are rendered as inert text'
   await open();
   await S.pick(page, fx, 'hostile');
   assert.ok((await page.$eval('#runpick option:checked', n => n.textContent)).includes(fx.hostile));
+  await disclosure('#working-state-dock > details');
+  await S.visible(page, '[data-plan-item="p1"] [data-plan-ready]');
+  assert.ok((await text('[data-plan-item="p1"] [data-plan-ready]')).includes(fx.hostile));
+  await disclosure('.plan-diff');
+  assert.match(await text('.plan-diff'), /ready when.*parked at cut|parked at cut.*ready when/);
   const liveCSP = (await fetch(fx.url)).headers.get('content-security-policy');
   assert.match(liveCSP, /default-src 'self'/);
   await go('#diagnostics/calls', '#more-calls .calls tbody tr');

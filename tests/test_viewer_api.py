@@ -3967,6 +3967,12 @@ def test_parked_items_show_their_cut_age_while_context_cuts_leave_the_plan_diff_
         dict(id='p2', text='Map the ridge.', fields=['status', 'parked_at_cut'])]
     assert shown(rows[4])[0] == ('p1', 'parked', 'The ford is shallow.', 2, 1)
     assert not any({'stop_when', 'recheck_when'} & set(item) for row in rows for item in row['items'])
+    # Across a page boundary where earlier commits are omitted, diff_from_previous names the surviving baseline via from_index.
+    paged = client.get('/api/view/run/aging/working-state?commit_after=4&commit_limit=1').json()
+    paged_commit, = [row for row in paged['snapshots'] if row['source'] == 'commit']
+    assert paged_commit['revision'] == 5
+    baseline = paged['snapshots'][paged_commit['diff_from_previous']['from_index']]
+    assert baseline['source'] == 'actor-opening' and baseline['revision'] == 0
 
 
 def test_viewer_state_validator_enforces_the_current_item_anchor_rules():

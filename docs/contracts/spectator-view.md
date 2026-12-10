@@ -170,8 +170,9 @@ snapshot with different bytes by `from_index` and lists added, removed (with
 `closed_as`) and changed items with the changed persisted fields, plus newly closed rows.
 `situation_changed` indicates a situation text change. Copies with the same digest keep their individual source
 labels. The comparison never reconstructs content: it compares persisted fields only, so a
-cut that only ages `parked_cuts` changes no item, while a re-park's new `parked_at_cut`
-is a changed field. Watch renders each item's `ready_when` and each `parked` item's
+cut compared to its immediate predecessor changes no item, while a re-park's new `parked_at_cut`
+is a changed field (across omitted pages, `diff_from_previous` compares against the
+earlier surviving snapshot named by `from_index`). Watch renders each item's `ready_when` and each `parked` item's
 `parked_cuts` (`0 cuts parked`, `1 cut parked`, …).
 
 A `commit` snapshot reads a session-level `working-state-commits/v<N>.json`

@@ -492,7 +492,7 @@
                 ]
               },
               "ready_when": {
-                "description": "Observable advisory condition (up to 160 UTF-8 bytes). Parked requires a value. Omit to retain on the same id. Null clears on active.",
+                "description": "Observable condition. Omit to keep on the same id; null clears on active.",
                 "oneOf": [
                   {
                     "type": "null"

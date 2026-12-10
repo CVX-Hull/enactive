@@ -158,6 +158,8 @@ def _state(situation: str, items: list[dict[str, Any]], closed: list[dict[str, A
     closed = closed or []
     if type(cut_count) is not int or not 0 <= cut_count < 2**53:
         raise ProbeError('cut_count must be a nonnegative safe integer')
+    if cut_count == 0 and any(row.get('cut_age') == 1 for row in closed):
+        raise ProbeError('a cut_age 1 closure requires an explicit nonzero cut_count')
     active = [item for item in items if item.get('status') == 'active']
     if len(items) > MAX_ITEMS or len(active) > 1 or len(closed) > MAX_CLOSED:
         raise ProbeError('flat state exceeds the item, active or recent_closed cap')

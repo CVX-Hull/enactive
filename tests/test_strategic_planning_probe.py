@@ -150,6 +150,9 @@ def test_flat_state_caps():
     parked = dict(text='t', status='parked')
     with pytest.raises(probe.ProbeError, match='ready_when'):
         probe.build_working_state('flat_1a_prime', plan(items=[parked]))
+    with pytest.raises(probe.ProbeError, match='nonzero cut_count'):
+        probe.build_working_state('flat_1a_prime', plan(
+            items=[], recent_closed=[dict(id='p1', text='done', closed_as='done', cut_age=1)]))
     two = [dict(text='a', status='active'), dict(text='b', status='active')]
     with pytest.raises(probe.ProbeError, match='cap'):
         probe.build_working_state('flat_1a_prime', plan(items=two))

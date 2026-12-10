@@ -116,6 +116,29 @@ def recorded_runs(runs, records):
             (directory / 'actors' / actor / 'host.jsonl').unlink()
         if name == 'hostile':
             opening_delivery(directory, session, hostile=True)
+            open_plan = plan_bytes(0, f'Camp {XSS}', items=[
+                plan_item(1, f'Cross {XSS}', 'active', ready=f'Clear {XSS}'),
+            ])
+            open_sha = hashlib.sha256(open_plan).hexdigest()
+            (directory / 'working-state.json').write_bytes(open_plan)
+            actor_dir = directory / 'actors' / actor
+            (actor_dir / 'working-state.json').write_bytes(open_plan)
+            manifest = json.loads((directory / 'manifest.json').read_text())
+            manifest['files'] = dict(manifest.get('files') or {}, **{'working-state.json': open_sha})
+            atomic_sidecar(directory / 'manifest.json', manifest, replace=True)
+            frozen_path = actor_dir / 'frozen.json'
+            frozen_doc = json.loads(frozen_path.read_text()) if frozen_path.is_file() else dict(
+                schema=PLAYER_HOST_INPUTS, actor_id=actor, session=session, files={})
+            frozen_doc['files'] = dict(frozen_doc.get('files') or {}, **{'working-state.json': open_sha})
+            atomic_sidecar(frozen_path, frozen_doc, replace=True)
+            parked_plan = plan_bytes(1, f'Camp {XSS}', items=[
+                plan_item(1, f'Cross {XSS}', 'parked', ready=f'Later {XSS}', parked_at=0),
+            ])
+            commits = directory / 'working-state-commits'
+            commits.mkdir()
+            commit_bytes, commit_event = commit_record(actor, 1, parked_plan, session=session, request='request-1', tool='call-plan')
+            (commits / 'v1.json').write_bytes(commit_bytes)
+            write_lines(actor_dir / 'host.jsonl', [dict(type='working-state-commit', monotonic_ms=900, wall_time=iso(run.wall()), **commit_event)])
         if name != 'unfinished':
             bind_receipt(directory, session, spend=SPEND if name in ('receipt', 'partial') else None, custody=CUSTODY)
         path = evaluate(directory, FakeBinding(), records, state='live' if name == 'unfinished' else 'final')

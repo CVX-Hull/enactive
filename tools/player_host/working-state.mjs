@@ -454,7 +454,7 @@ export function planProjection(state, evidence, maxChars = Infinity) {
     prose.sort((a, b) => encodedLength(b) - encodedLength(a));
     const [row, field] = prose[0];
     const value = row[field];
-    if (typeof value !== 'string' || value.length < 4) break;
+    if (typeof value !== 'string' || value.length <= 4) break;
     row[field] = value.slice(0, Math.floor(value.length * 0.75)).toWellFormed() + '…';
   }
   for (const [index, item] of view.items.entries()) {
