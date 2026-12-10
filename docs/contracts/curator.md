@@ -513,7 +513,7 @@ coverage-gated cuts for the run ([player-host coverage updates](player-host.md#a
 
 | Rule | Admission session | Hygiene session |
 | --- | --- | --- |
-| Trace | The supplied sessions or one window | Last admission's cited frames, steps, tool calls and actor boundary operations |
+| Trace | The supplied sessions or one window | Last admission's cited frames, steps, tool calls and actor boundary operations; live hygiene sees those of a [bounded trailing slice](#live-hygiene-slice) |
 | Store | `knowledge/index.md`, `knowledge/records/<id>.json`, and `run_workbench(["knowledge", "search"|"get", ...])` | Same targeted store surface, with text-only access |
 | Instructions | Brief and [shared instructions](../../tools/curator_host/prompt.md) | Also [`grooming.md`](../../tools/curator_host/grooming.md) |
 | Window | Full or restricted | Full only |
@@ -524,7 +524,16 @@ coverage-gated cuts for the run ([player-host coverage updates](player-host.md#a
 - **Hygiene inputs.** The host passes `SessionConfig.grooming_brief`; the session
   copies it into the workspace and records its contents and SHA-256. A missing path, a
   restricted window, a trace other than the last published admission, or a retained
-  citation absent from that trace stops the session before the host starts.
+  citation absent from that trace stops the session before the host starts, except as
+  the live slice below allows.
+- <a id="live-hygiene-slice"></a>**Live slice.** Live hygiene stages only the last admission's actor, over at most
+  `ceiling_steps` operations ending at its coverage stamp, and records the staged bounds
+  as `staged_slice` in `trace/manifest.json`. A retained citation is left out of the
+  session's trace only when provenance places it in that session before the first staged
+  operation and no staged step names it. Every other retained citation must be in the
+  trace or marked `evicted` or `missing` by a step. A trace without `staged_slice` must
+  hold them all. The admission's recorded citations and coverage stamp do not change,
+  and the gate still applies inherited-citation authority to the omitted evidence.
 - **Inherited citations.** A hygiene replacement may cite the union of the superseded
   facts' citations and the session's frames. A world fact retirement may cite that
   fact's recorded citations and session frames from its own world. Citations of unrelated

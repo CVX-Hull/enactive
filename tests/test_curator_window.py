@@ -431,3 +431,68 @@ def test_verified_coverage_stops_before_the_first_evicted_frame(tmp_path, evicte
     assert manifest['window']['last'] == 6
     assert coverage(window, ['s1'], manifest)['last_step'] == evicted - 1
     assert steps(out)[-1]['frame'] == frame_id(6)
+
+
+# ------------------------------------------------------------------------------- #1280: bounded hygiene slices
+
+
+def _staged_slice(tmp_path):
+    """Operations 3 and 4 of a four-step actor as a bounded hygiene input, with every frame's recorded position."""
+    trace = make_long_session(tmp_path/'evidence', steps=4, actors=('actor-1',))
+    whole = tmp_path/'whole'
+    recorded = dict(positions(whole, project([trace], whole), {}))
+    out, bounds = tmp_path/'trace', Window('s1', 'actor-1', 3, 4)
+    manifest = restrict(out, project([trace], out), bounds)
+    manifest['staged_slice'] = bounds.record()
+    return out, manifest, recorded
+
+
+def _lose(out: Path, manifest: dict, frame: str, *, step: bool) -> None:
+    """Drop a frame's pixels from the projection without a tombstone, and with `step` the step that names it."""
+    (out/'frames'/f'{frame}.png').unlink()
+    del manifest['files'][f'frames/{frame}.png']
+    if step:
+        path = out/'s1'/'actor-1'/'steps.jsonl'
+        path.write_text(''.join(line for line in path.read_text().splitlines(keepends=True) if frame not in line))
+
+
+def test_a_staged_slice_leaves_out_citations_recorded_before_it(tmp_path):
+    out, manifest, recorded = _staged_slice(tmp_path)
+    reduced = grooming_context(out, manifest, {frame_id(1), frame_id(2), frame_id(4)}, recorded)
+    assert reduced['grooming_citations'] == [frame_id(4)]
+    assert reduced['grooming_unavailable_citations'] == []
+
+
+def test_a_trace_that_is_not_a_staged_slice_must_hold_every_citation(tmp_path):
+    out, manifest, recorded = _staged_slice(tmp_path)
+    del manifest['staged_slice']
+    with pytest.raises(WindowError, match='missing from trace'):
+        grooming_context(out, manifest, {frame_id(1), frame_id(4)}, recorded)
+
+
+@pytest.mark.parametrize('step', [True, False], ids=['step-and-pixels', 'pixels-only'])
+def test_an_in_slice_citation_missing_from_the_projection_is_still_refused(tmp_path, step):
+    out, manifest, recorded = _staged_slice(tmp_path)
+    _lose(out, manifest, frame_id(4), step=step)
+    with pytest.raises(WindowError, match=f"missing from trace: \\['{frame_id(4)}'\\]"):
+        grooming_context(out, manifest, {frame_id(1), frame_id(4)}, recorded)
+
+
+def test_a_source_a_slice_step_names_is_required_even_when_first_recorded_before_the_slice(tmp_path):
+    out, manifest, recorded = _staged_slice(tmp_path)
+    recorded[frame_id(4)] = recorded[frame_id(1)]
+    _lose(out, manifest, frame_id(4), step=False)
+    with pytest.raises(WindowError, match='missing from trace'):
+        grooming_context(out, manifest, {frame_id(4)}, recorded)
+
+
+@pytest.mark.parametrize('position', [None, dict(session='other', actor='actor-1', step=1, order=[1, 1, 1]),
+                                      dict(session='s1', actor='actor-1', step=5, order=[1, 1, 5])],
+                         ids=['unrecorded', 'another-session', 'after-the-slice'])
+def test_a_staged_slice_leaves_out_only_citations_known_to_precede_it(tmp_path, position):
+    out, manifest, recorded = _staged_slice(tmp_path)
+    absent = 'a' * 32 + '-99'
+    if position is not None:
+        recorded[absent] = position
+    with pytest.raises(WindowError, match='missing from trace'):
+        grooming_context(out, manifest, {absent}, recorded)

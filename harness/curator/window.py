@@ -33,6 +33,7 @@ from harness.watch_terminal import actor_id_ordinal
 from .gate import COVERAGE
 
 MANIFEST = 'manifest.json'
+STAGED_SLICE = 'staged_slice'  # trace manifest key: the `Window` record of a bounded hygiene input
 OPENING_BATCH = 4  # one `view_frame` call
 NAME = re.compile(r'[A-Za-z0-9_-]+')
 DROPPED = ('every other actor', 'sealed handoff packets', 'standalone store artifacts',
@@ -284,10 +285,30 @@ def positions(out: Path, manifest: dict, previous: dict[str, dict], reserved: di
     return result
 
 
-def grooming_context(out: Path, manifest: dict, citations: set[str]) -> dict:
-    """Retain the last admission's citations and each actor's boundary observations."""
+def _before_slice(out: Path, manifest: dict, absent: set[str], recorded: dict[str, dict]) -> set[str]:
+    """The ids in `absent` that a bounded staged slice cannot hold: no projected step names them, and
+    their recorded position is in the slice's session before its first operation."""
+    bounds = Window.read(manifest[STAGED_SLICE])
+    named = {s.get(key) for session in manifest['sessions'] for actor in session['actors']
+             for s in _jsonl(out/session['name']/actor['directory']/'steps.jsonl')
+             for key in ('frame', 'frame_source')}
+    return {frame for frame in absent - named
+            if (position := recorded.get(frame)) is not None
+            and position['session'] == bounds.session and position['step'] < bounds.first}
+
+
+def grooming_context(out: Path, manifest: dict, citations: set[str], recorded: dict[str, dict] | None = None) -> dict:
+    """Retain the last admission's citations and each actor's boundary observations.
+
+    Every citation must be in the trace, as a frame or as a step's tombstone. A trace whose manifest
+    carries `staged_slice` (the bounds of the operations that were staged) is the exception: a citation
+    that `recorded` (provenance frame positions) places before the slice, and that no step in it names,
+    is left out. The gate takes such inherited citations from provenance.
+    """
     require_current(manifest)
     available = {Path(name).stem for name in manifest['files'] if name.startswith('frames/')}
+    if STAGED_SLICE in manifest:
+        citations = citations - _before_slice(out, manifest, citations - available, recorded or {})
     unavailable = set()
     if citations - available:
         # A cited frame whose pixels were evicted (or are gone) cannot be shown again, and is never covered;

@@ -36,9 +36,9 @@ from harness.curator.runner import (  # noqa: E402
     TagLook,
 )
 from harness.curator.session import FLEX_DEFERRED_EXIT_CODE  # noqa: E402
-from harness.curator.window import Window  # noqa: E402
+from harness.curator.window import STAGED_SLICE, Window  # noqa: E402
 from harness.evaluation.core.sources import MANIFEST_SCHEMA  # noqa: E402
-from harness.trace.projection import valid_context  # noqa: E402
+from harness.trace.projection import project, valid_context  # noqa: E402
 from harness.watch_terminal import actor_id_ordinal, read_watch_start  # noqa: E402
 from tools import knowledge_export  # noqa: E402
 from tools.spend_broker import ProviderRoute, validate_broker_url  # noqa: E402
@@ -225,6 +225,13 @@ def _outcome(summary: dict) -> Outcome:
                                              'applied_service_tiers', 'escalation_reason')})
 
 
+def _slice_projector(bounds: Window):
+    """The trace projection, with the bounds of the staged operations recorded in its manifest."""
+    def projector(sessions: list[Path], out: Path) -> dict:
+        return dict(project(sessions, out), **{STAGED_SLICE: bounds.record()})
+    return projector
+
+
 class Sessions:
     """Run ingestion and hygiene windows with the same scoped curator capability."""
 
@@ -243,7 +250,8 @@ class Sessions:
         self.tools = None
 
     def _run(self, read: Reading, window: Window, label: str, *, escalation_reason: str | None,
-             drain_deadline: float | None = None, hygiene: bool = False) -> Outcome:
+             drain_deadline: float | None = None, hygiene: bool = False,
+             staged_slice: Window | None = None) -> Outcome:
         host = self.config['host']
         settings = self.config['hygiene']
         wall = settings.wall_seconds if hygiene else host['wall_seconds']
@@ -265,7 +273,8 @@ class Sessions:
             name=label, trace=read.directory, repo=self.repo, host=self.tools, config_dir=self.config_dir,
             model_config=model_config, broker_url=self.default_broker_url if escalation_reason else self.broker_url,
             actor_id=label, out=self.out, wall_seconds=wall, window=window, live_ingestion=not hygiene,
-            session_kind='hygiene' if hygiene else 'admission', escalation_reason=escalation_reason)
+            session_kind='hygiene' if hygiene else 'admission', escalation_reason=escalation_reason,
+            projector=None if staged_slice is None else _slice_projector(staged_slice))
         return _outcome(summary)
 
     def __call__(self, read: Reading, window: Window, label: str, *, escalation_reason: str | None = None,
@@ -284,7 +293,11 @@ class Sessions:
         with TemporaryDirectory(dir=self.out.parent / SNAPSHOTS) as staging:
             window = Window(self.reader.run.name, actor, start, end)
             staged = self.reader.stage(read, window, Path(staging))
-            return self._run(staged, Window(), label, escalation_reason=escalation_reason, hygiene=True)
+            # Only this actor's operations are staged, so after a handoff the slice begins later than `start`.
+            operations, _ = self.reader.model.window_rows(actor, start, end)
+            bounds = Window(window.session, actor, operations[0]['seq'], end)
+            return self._run(staged, Window(), label, escalation_reason=escalation_reason, hygiene=True,
+                             staged_slice=bounds)
 
 
 VERSION_FILE = re.compile(r'v(0|[1-9][0-9]*)\.json')
