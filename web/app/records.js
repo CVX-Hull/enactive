@@ -47,15 +47,18 @@ function PremiseRef({reference}) {
   </li>`;
 }
 
-/** The flat plan: the active item first, then parked items with their observable recheck and optional stop conditions. */
+const parkedCutsText = cuts => cuts === 1 ? '1 cut parked' : `${cuts} cuts parked`;
+
+/** The flat plan: the active item first, then parked items with their observable readiness condition and how many
+ *  context cuts each has stayed parked, shown on every parked item including those parked since the latest cut. */
 function PlanItems({items}) {
   const ordered = [...items.filter(item => item.status === 'active'), ...items.filter(item => item.status !== 'active')];
   return html`<ul class="plan-items">${ordered.map(item => html`<li key=${item.id} data-plan-item=${item.id} data-status=${item.status}>
     <div class="plan-row"><span class=${`state ${item.status === 'active' ? 'clear' : 'quiet'}`}>${item.status}</span>
-      <b class="plan-text">${item.text}</b> <span class="note">${item.id}</span></div>
-    ${item.recheck_when || item.stop_when || item.refs.length ? html`<dl class="plan-fields">
-      ${item.recheck_when ? html`<dt>Recheck when</dt><dd data-plan-recheck>${item.recheck_when}</dd>` : null}
-      ${item.stop_when ? html`<dt>Stop when</dt><dd data-plan-stop>${item.stop_when}</dd>` : null}
+      <b class="plan-text">${item.text}</b> <span class="note">${item.id}</span>
+      ${item.status === 'parked' ? html` <span class="tag quiet" data-plan-parked-cuts=${item.parked_cuts}>${parkedCutsText(item.parked_cuts)}</span>` : null}</div>
+    ${item.ready_when || item.refs.length ? html`<dl class="plan-fields">
+      ${item.ready_when ? html`<dt>Ready when</dt><dd data-plan-ready>${item.ready_when}</dd>` : null}
       ${item.refs.length ? html`<dt>Premises</dt><dd><ul class="plan-refs">${item.refs.map(reference =>
         html`<${PremiseRef} key=${`${reference.kind}:${reference.id}`} reference=${reference} />`)}</ul></dd>` : null}
     </dl>` : null}

@@ -1,7 +1,9 @@
 ---
 owner: lead
-status: active
-review_trigger: 'Wave 2 #1290 cuts over to player-working-state/3'
+status: historical
+replacement: docs/contracts/player-host.md
+date: '2026-12-09'
+scope: Settled player-working-state/3 design (parked-row cut age, status-neutral ready_when, stop_when removal) and the four-layer boundary between working state, curated knowledge, Sleep and Programs for issues 1289 and 1290
 ---
 
 # Long-horizon strategic planning, working state, and Programs boundary (`#1289`)

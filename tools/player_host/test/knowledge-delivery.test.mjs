@@ -266,14 +266,16 @@ test('overflow ranking walks weighted Unicode matches, citations and state-key d
   assert.ok(ranked.indexOf('article-a') < ranked.indexOf('routine-64'), 'state-key hop ranks the older article');
   assert.ok(ranked.indexOf('article-b') < ranked.indexOf('routine-64'), 'citation hop ranks the older article');
   assert.ok(!ranked.includes('fact-alone'));
-  const workingState = plan([item(1,{text:'Éclairs'})]);
+  const workingState = plan([item(1,{text:'Check refreshments', ready_when:'Éclairs are visible'})]);
   for (const make of [openingBriefing, cutBriefing]) {
     const briefing = make(value, {workingState, reservedChars:2000});
     assert.ok(briefing.text.length + 2000 <= CUT_BRIEFING_CHARS);
     assert.equal(briefing.article_ids.length, 64);
     assert.ok(briefing.article_ids.includes('article-a'));
     assert.ok(briefing.article_ids.includes('article-b'));
-    assert.ok(payloadOf(briefing).unlisted_entries > 0);
+    const payload = payloadOf(briefing);
+    assert.ok(payload.unlisted_entries > 0);
+    assert.equal(payload.working_state.items[0].parked_cuts, 0);
   }
 });
 

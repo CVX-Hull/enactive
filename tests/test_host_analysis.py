@@ -30,7 +30,7 @@ def test_delivered_reminder_is_a_notice_for_prompt_composition_pairs(tmp_path):
                   usage=dict(input=10,output=1,cacheRead=0,cacheWrite=0)),
             event('tool-start',at+2,request_id=key,tool_call_id='call',tool='x',arguments={}),
             event('tool-result',at+3,request_id=key,tool_call_id='call',result={'content':[{'type':'text','text':'x'}]})]
-    events=[event('host-start',0,schema='player-host/16',telemetry_version=16),*request('request-1',1),
+    events=[event('host-start',0,schema='player-host/17',telemetry_version=17),*request('request-1',1),
         event('knowledge-delivery',5,kind='reminder',outcome='delivered',receiving_player_request_id='request-2'),
         *request('request-2',6),
         # A delivered knowledge update is a message the host added too; a refused one added nothing.
@@ -64,7 +64,7 @@ class HostAnalysisTests(unittest.TestCase):
         if kind == "knowledge-delivery":
             fields.setdefault("delivered_knowledge_schema", "delivered-knowledge/6")
         if kind == "host-start":
-            fields = {"schema": "player-host/16", "telemetry_version": 16, **fields}
+            fields = {"schema": "player-host/17", "telemetry_version": 17, **fields}
         return dict(type=kind, monotonic_ms=at, **fields)
 
     def test_historical_reflection_diagnostic_codes_roll_up_when_present(self):
@@ -396,9 +396,9 @@ class HostAnalysisTests(unittest.TestCase):
                        {"schema": "player-host/9", "telemetry_version": 9},
                        {"schema": "player-host/10", "telemetry_version": 10},
                        {"schema": "player-host/11", "telemetry_version": 11},
-                       {"schema": "player-host/16", "telemetry_version": 11},
-                       {"schema": "player-host/16", "telemetry_version": 1},
-                       {"schema": "player-host/16", "telemetry_version": True}):
+                       {"schema": "player-host/17", "telemetry_version": 11},
+                       {"schema": "player-host/17", "telemetry_version": 1},
+                       {"schema": "player-host/17", "telemetry_version": True}):
             row = analyze_trace(self.trace([dict(type="host-start", monotonic_ms=0, **fields)]))
             self.assertEqual(row["coverage"], "unsupported_version")
             self.assertNotIn("requests", row)
@@ -451,7 +451,7 @@ class HostAnalysisTests(unittest.TestCase):
         path = actor / "host.jsonl"
         path.write_text(json.dumps(self.event("host-start", 0)) + "\n")
         session = "a" * 32
-        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/18", session=session, context={}, source_commit="abc")))
+        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/19", session=session, context={}, source_commit="abc")))
         driver_bytes = json.dumps(dict(
             schema="player-driver/11", session=session, outcome="orderly_stop", actor_count=1, settled_through=1,
             operation_tail=None, terminal_unacknowledged_input=None)).encode()

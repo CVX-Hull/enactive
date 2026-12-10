@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { item, plan } from './plan-fixture.mjs';
 import { boardEvidence, boardSeeds, classifySourcePins, diffPremiseEvaluations, emptyWorkingState,
-  evaluateWorkingState, parseWorkingState, prepareLifecycleWorkingState,
+  evaluateWorkingState, parseWorkingState, planProjection, prepareLifecycleWorkingState,
   serializeWorkingState, workingStateSha256 } from '../working-state.mjs';
 
 test('fact_id and state_key pins seed retrieval and parked-recheck while source_id pins track active degradation only', () => {
@@ -23,12 +23,20 @@ test('fact_id and state_key pins seed retrieval and parked-recheck while source_
   assert.deepEqual(diffPremiseEvaluations(prior,next).map(({kind,ref})=>[kind,ref.kind]),
     [['parked-recheck','fact_id'],['parked-recheck','state_key']]);
 
-  const activeState=plan([item(1,{status:'active',recheck_when:null,refs:[{kind:'source_id',id:source}]})]);
+  const activeState=plan([item(1,{status:'active',ready_when:null,refs:[{kind:'source_id',id:source}]})]);
   const activePrior=evaluateWorkingState(activeState,before), activeNext=evaluateWorkingState(activeState,after);
   assert.deepEqual(activePrior[0].refs.map(({status})=>status),['ok']);
   assert.deepEqual(activeNext[0].refs.map(({status})=>status),['stale']);
   assert.deepEqual(diffPremiseEvaluations(activePrior,activeNext).map(({kind,ref})=>[kind,ref.kind]),
     [['premise-degraded','source_id']]);
+});
+
+test('retrieval seeds use all item text and only parked readiness', () => {
+  const state = plan([
+    item(1, {text:'Inspect the entry', status:'active', ready_when:'Active only signal'}),
+    item(2, {text:'Return to the panel', ready_when:'Parked signal'}),
+  ]);
+  assert.equal(boardSeeds(state).text, 'Inspect the entry Return to the panel Parked signal');
 });
 
 test('Python and JS serialize identical canonical working-state bytes, digests, validation and source tiers', () => {
@@ -42,20 +50,26 @@ test('Python and JS serialize identical canonical working-state bytes, digests, 
   assert.deepEqual([...pins.provenance],[ids[0],ids[2],ids[3]]);
   assert.deepEqual([...pins.retrievable],[ids[0],ids[2]]);
   const value=plan([
-    item(10,{text:'β\u2028😀\n',refs:[{kind:'source_id',id:ids[2]},{kind:'fact_id',id:'a'}]}),
-    item(2,{text:'Two',stop_when:'On expiry',refs:[{kind:'state_key',id:'clock',track:'value',
+    item(10,{text:'β\u2028😀\n',parked_at_cut:1,refs:[{kind:'source_id',id:ids[2]},{kind:'fact_id',id:'a'}]}),
+    item(2,{text:'Two',status:'active',ready_when:'When the reading is stable',refs:[{kind:'state_key',id:'clock',track:'value',
       stamp:{readings:[{id:'a',digest:'a'.repeat(64)},{id:'z',digest:'b'.repeat(64)}]}}]})],
     {situation:'Éclair\t\u0000',revision:3,cut_count:2,recent_closed:[
       {id:'p8', text:'Latest', closed_as:'omitted', cut_age:0},
       {id:'p1', text:'Earlier', closed_as:'done', cut_age:1},
     ]});
-  const reordered={...value, recent_closed:[...value.recent_closed].reverse(),
+  const reordered={...value,
     items:[...value.items].reverse().map(item=>({...item, refs:[...item.refs].reverse().map(ref=>
       ref.stamp ? {...ref, stamp:{readings:[...ref.stamp.readings].reverse()}} : ref)}))};
-  const malformed=[{...value,extra:true},{...value,items:[{...value.items[0],text:'\ud800'}]},
-    {...value,items:[{...value.items[0],recheck_when:' '}]} ,
-    {...value,items:[{...value.items[0],status:'active'}]},
-    {...value,items:[{...value.items[0],refs:[...value.items[0].refs,...value.items[0].refs]}]}];
+  const parked = value.items[1], active = value.items[0];
+  const malformed=[{...value,extra:true}, {...value,schema:'player-working-state/2'},
+    {...value,recent_closed:[...value.recent_closed].reverse()},
+    ...[
+      {...parked,text:'\ud800'}, {...parked,ready_when:' '}, {...parked,ready_when:null},
+      {...parked,ready_when:'é'.repeat(81)}, {...parked,parked_at_cut:null},
+      {...parked,parked_at_cut:-1}, {...parked,parked_at_cut:1.5}, {...parked,parked_at_cut:3},
+      {...active,parked_at_cut:0}, {...active,ready_when:'\u0085'},
+      {...parked,refs:[...parked.refs,...parked.refs]},
+    ].map(row => ({...value,items:[row]}))];
   const inputs=[emptyWorkingState(),reordered,...malformed];
   const python=process.env.ENACTIVE_TEST_PYTHON;
   assert.ok(python);
@@ -76,9 +90,36 @@ print(json.dumps(dict(rows=rows, pins={key:sorted(values) for key, values in pin
     try {return [serializeWorkingState(state),workingStateSha256(state)];}
     catch {return null;}
   }));
+  assert.equal(output.rows[1][0],serializeWorkingState(value));
+  assert.ok(output.rows.slice(2).every(row => row === null));
+  assert.deepEqual(Object.keys(value.items[0]), ['id','text','status','ready_when','parked_at_cut','refs']);
   assert.deepEqual(output.pins,Object.fromEntries(Object.entries(pins).map(([key,value])=>[key,[...value].sort()])));
   assert.deepEqual(parseWorkingState(Buffer.from(serializeWorkingState(value)+'\n')),value);
   assert.throws(()=>parseWorkingState(Buffer.from(' '+serializeWorkingState(value))),/invalid-working-state/);
+});
+
+test('near-cap briefing clips escaped Unicode while preserving all six newly parked rows', () => {
+  const escaped = '\u0000"\\😀';
+  const state = plan(Array.from({length:6}, (_, index) => item(index + 1, {
+    text:escaped.repeat(22), ready_when:escaped.repeat(22), parked_at_cut:4,
+    refs:Array.from({length:6}, (_, ref) => ({kind:'fact_id', id:`note-${ref}-${'x'.repeat(50)}`})),
+  })), {cut_count:4, revision:5, situation:escaped.repeat(166)});
+  const full = planProjection(state);
+  assert.ok(JSON.stringify(full).length > 4000);
+
+  const clipped = planProjection(state, undefined, 4000);
+  const chars = JSON.stringify(clipped).length;
+  assert.ok(chars >= 3900 && chars <= 4000, `projected ${chars} chars`);
+  assert.deepEqual(clipped.items.map(row => row.id), state.items.map(row => row.id));
+  for (const row of clipped.items) {
+    assert.equal(row.parked_cuts, 0);
+    assert.ok(!Object.hasOwn(row, 'parked_at_cut'));
+    assert.ok(row.text.isWellFormed() && row.ready_when.isWellFormed());
+    assert.equal(row.refs.length + (row.unlisted_refs ?? 0), 6);
+  }
+  assert.ok(clipped.situation.isWellFormed());
+  assert.ok([clipped.situation, ...clipped.items.flatMap(row => [row.text,row.ready_when])]
+    .some(text => text.endsWith('…')));
 });
 
 test('lifecycle summary replacement at the state cap is deterministic and fails cleanly', () => {

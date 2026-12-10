@@ -104,7 +104,7 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
 
 ## Freeze, launch and inspect
 
-1. Prepare the exact clean source and fresh `campaign-run/18` package through the
+1. Prepare the exact clean source and fresh `campaign-run/19` package through the
    [campaign procedure](campaign-run.md). Resolve scope, the spend envelope, storage
    and recovery bounds and stop rules before admission. Preserve original
    saves and failed chains; old experiment launchers stay historical evidence.

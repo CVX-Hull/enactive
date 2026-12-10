@@ -994,7 +994,7 @@ def test_the_viewer_reads_only_manifests_of_a_supported_version(tmp_path):
     current, unversioned, future, replaced = (tmp_path / 'runs' / name for name in ('current', 'unversioned', 'future', 'replaced'))
     # The immediately prior manifest is refused for a session the closed archive does not list.
     for directory, manifest in ((current, dict(schema=CAMPAIGN_RUN, session='1' * 32, context={})), (unversioned, dict(session='2' * 32)),
-                (future, dict(schema='campaign-run/19', session='3' * 32, context={})), (replaced, dict(schema='campaign-run/17', session='4' * 32, context={}))):
+                (future, dict(schema='campaign-run/20', session='3' * 32, context={})), (replaced, dict(schema='campaign-run/18', session='4' * 32, context={}))):
         directory.mkdir()
         (directory / 'manifest.json').write_text(json.dumps(manifest))
     catalog = Catalog(tmp_path / 'root', (tmp_path / 'runs',), data_dir=data_directory(tmp_path))
@@ -3511,16 +3511,18 @@ def commit_record(actor: str, ordinal: int, state: bytes, *, cause: str = 'updat
                       commit_sha256=hashlib.sha256(data).hexdigest())
 
 
-def plan_item(number: int, text: str, status: str = 'active', *, recheck: str | None = None, stop: str | None = None,
+def plan_item(number: int, text: str, status: str = 'active', *, ready: str | None = None, parked_at: int | None = None,
               refs=()) -> dict:
-    """One `player-working-state/2` item; a parked item states its observable recheck condition."""
-    if status == 'parked' and recheck is None:
-        recheck = f'Recheck {text}'
-    return dict(id=f'p{number}', text=text, status=status, recheck_when=recheck, stop_when=stop, refs=list(refs))
+    """One `player-working-state/3` item; a parked item states its observable readiness condition and the cut count
+    at which it was parked (by default the first)."""
+    if status == 'parked':
+        ready = f'Ready for {text}' if ready is None else ready
+        parked_at = 0 if parked_at is None else parked_at
+    return dict(id=f'p{number}', text=text, status=status, ready_when=ready, parked_at_cut=parked_at, refs=list(refs))
 
 
 def plan_bytes(revision: int, situation: str = '', *, items=(), recent_closed=(), cut_count: int = 0) -> bytes:
-    """Canonical `player-working-state/2` bytes, serialized by the host's own Python serializer."""
+    """Canonical `player-working-state/3` bytes, serialized by the host's own Python serializer."""
     from tools.player_working_state import empty_working_state, serialize_working_state
 
     rows = [*items, *recent_closed]
@@ -3609,7 +3611,7 @@ def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission
 def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_premises_as_of_adoption(tmp_path):
     directory, root = tmp_path / 'runs' / 'plans', tmp_path / 'root'
     source = f'{SESSION}-1'
-    water = plan_item(1, 'Find drinking water', 'parked', recheck='The water level falls.', stop='The crossing is unsafe.',
+    water = plan_item(1, 'Find drinking water', 'parked', ready='The water level falls.',
                       refs=[dict(kind='fact_id', id='fact-water'), dict(kind='source_id', id=source)])
     scout = plan_item(2, 'Scout the trail')
     route = plan_item(3, 'Plan a route back')
@@ -3678,8 +3680,10 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
     assert not {'nodes', 'tombstones', 'version'} & set(plans[-1])
     parked, active = plans[-1]['items']
     assert (parked['id'], parked['status'], parked['text']) == ('p1', 'parked', 'Find drinking water downstream')
-    assert (parked['recheck_when'], parked['stop_when']) == ('The water level falls.', 'The crossing is unsafe.')
-    assert (active['id'], active['status'], active['recheck_when'], active['stop_when']) == ('p3', 'active', None, None)
+    assert (parked['ready_when'], parked['parked_at_cut'], parked['parked_cuts']) == ('The water level falls.', 0, 3)
+    assert (active['id'], active['status'], active['ready_when'], active['parked_at_cut'], active['parked_cuts']) == (
+        'p3', 'active', None, None, None)
+    assert 'stop_when' not in parked and 'recheck_when' not in parked
     assert plans[-1]['recent_closed'] == [dict(id='p2', text='Scout the trail', closed_as='done', cut_age=0)]
     # Each reference's premise is the host's rule over the knowledge adopted when the snapshot was recorded; a source pin
     # records provenance only.
@@ -3723,14 +3727,20 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
 
     # A matching hash alone cannot establish canonical, schema-valid plan bytes.
     manifest = directory / 'manifest.json'
-    two_active = middle.replace(b'"status":"parked","recheck_when":"The water level falls.","stop_when":"The crossing is unsafe."',
-                                b'"status":"active","recheck_when":null,"stop_when":null')
+    two_active = middle.replace(b'"status":"parked","ready_when":"The water level falls.","parked_at_cut":0',
+                                b'"status":"active","ready_when":"The water level falls.","parked_at_cut":null')
     assert two_active != middle
     fact_ref = b'{"kind":"fact_id","id":"fact-water"}'
     duplicate_fact = middle.replace(fact_ref, fact_ref + b',' + fact_ref)
     assert duplicate_fact != middle
+    # A parked item anchored after the latest cut, a retired `stop_when` field and a `/2` plan are not current plans.
+    late_anchor = middle.replace(b'"parked_at_cut":0', b'"parked_at_cut":2')
+    retired_field = middle.replace(b'"parked_at_cut":0', b'"parked_at_cut":0,"stop_when":null')
+    retired_schema = middle.replace(PLAYER_WORKING_STATE.encode(), b'player-working-state/2')
+    assert middle not in (late_anchor, retired_field, retired_schema)
     for malformed in (start + b' ', start.replace(b'"cut_count":0', b'"cut_count":3'), b'x' * 16_390, two_active,
-                      middle.replace(b'"next_id":3', b'"next_id":2'), duplicate_fact):
+                      middle.replace(b'"next_id":3', b'"next_id":2'), duplicate_fact, late_anchor, retired_field,
+                      retired_schema):
         (directory / 'working-state.json').write_bytes(malformed)
         manifest.write_text(json.dumps(dict(run.manifest, files={'working-state.json': hashlib.sha256(malformed).hexdigest()})))
         assert not any(row['source'] == 'opening' for row in snapshots()['snapshots'])
@@ -3925,6 +3935,69 @@ def test_live_plan_commits_of_every_cause_precede_the_handoff_terminal_plan(tmp_
     assert [row['revision'] for row in at['snapshots'] if row['source'] == 'commit'] == [1]
 
 
+def test_parked_items_show_their_cut_age_while_context_cuts_leave_the_plan_diff_quiet(tmp_path):
+    """`parked_cuts` is derived from the persisted anchor on every parked item, age 0 included; a pure context cut
+    ages it without changing any persisted item field, while a re-park's new anchor is a changed field."""
+    ford = dict(ready='The ford is shallow.')
+    plan = lambda revision, cuts, cross, ridge: plan_bytes(revision, 'At the river.', cut_count=cuts, items=[
+        plan_item(1, 'Cross the river.', cross[0], parked_at=cross[1], **ford),
+        plan_item(2, 'Map the ridge.', ridge[0], ready='The fog lifts.', parked_at=ridge[1])])
+    commits = [(1, plan(1, 0, ('active', None), ('parked', 0)), None),
+               (2, plan(2, 1, ('active', None), ('parked', 0)), None),
+               (3, plan(3, 2, ('active', None), ('parked', 0)), None),
+               (4, plan(4, 2, ('parked', 2), ('active', None)), None),
+               (5, plan(5, 3, ('parked', 2), ('active', None)), None)]
+    client, directory, records = _plan_run(tmp_path, 'aging', commits)
+    directory.mkdir()
+    for ordinal, record in records.items():
+        (directory / f'v{ordinal}.json').write_bytes(record)
+    rows = [row for row in client.get('/api/view/run/aging/working-state').json()['snapshots'] if row['source'] == 'commit']
+    assert [row['revision'] for row in rows] == [1, 2, 3, 4, 5]
+    shown = lambda row: [(item['id'], item['status'], item['ready_when'], item['parked_at_cut'], item['parked_cuts'])
+                         for item in row['items']]
+    assert shown(rows[0]) == [('p1', 'active', 'The ford is shallow.', None, None), ('p2', 'parked', 'The fog lifts.', 0, 0)]
+    assert [shown(row)[1][4] for row in rows[:3]] == [0, 1, 2]
+    quiet = dict(situation_changed=False, added=[], removed=[], changed=[], closed=[])
+    for row in (rows[1], rows[2], rows[4]):
+        assert {key: value for key, value in row['diff_from_previous'].items() if key != 'from_index'} == quiet
+    # Re-parking the active item anchors it at the current cut; the activated item keeps its readiness condition.
+    assert shown(rows[3]) == [('p1', 'parked', 'The ford is shallow.', 2, 0), ('p2', 'active', 'The fog lifts.', None, None)]
+    assert rows[3]['diff_from_previous']['changed'] == [
+        dict(id='p1', text='Cross the river.', fields=['status', 'parked_at_cut']),
+        dict(id='p2', text='Map the ridge.', fields=['status', 'parked_at_cut'])]
+    assert shown(rows[4])[0] == ('p1', 'parked', 'The ford is shallow.', 2, 1)
+    assert not any({'stop_when', 'recheck_when'} & set(item) for row in rows for item in row['items'])
+    # Across a page boundary where earlier commits are omitted, diff_from_previous names the surviving baseline via from_index.
+    paged = client.get('/api/view/run/aging/working-state?commit_after=4&commit_limit=1').json()
+    paged_commit, = [row for row in paged['snapshots'] if row['source'] == 'commit']
+    assert paged_commit['revision'] == 5
+    baseline = paged['snapshots'][paged_commit['diff_from_previous']['from_index']]
+    assert baseline['source'] == 'actor-opening' and baseline['revision'] == 0
+
+
+def test_viewer_state_validator_enforces_the_current_item_anchor_rules():
+    from harness.viewer.telemetry import valid_state
+
+    valid = plan_bytes(2, 'Ridge.', cut_count=1, items=[plan_item(1, 'Map the ridge.', 'parked', ready='The fog lifts.', parked_at=1)])
+
+    def state(cuts=1, **changes):
+        value = json.loads(valid)
+        value['cut_count'] = cuts
+        value['items'][0].update(changes)
+        return value
+
+    assert valid_state(state()) and valid_state(state(status='active', parked_at_cut=None))
+    assert valid_state(state(status='active', ready_when=None, parked_at_cut=None))
+    for invalid in (state(cuts=0), state(parked_at_cut=None), state(parked_at_cut=True), state(parked_at_cut=-1),
+                    state(ready_when=None), state(ready_when=' '), state(ready_when='界' * 54),
+                    state(status='active', parked_at_cut=0), state(status='active', ready_when=' ', parked_at_cut=None)):
+        assert not valid_state(invalid)
+    retired = state()
+    retired['items'][0]['stop_when'] = None
+    assert not valid_state(retired)
+    assert not valid_state(dict(state(), schema='player-working-state/2'))
+
+
 def test_live_board_commit_response_stays_far_below_the_gateway_cap_and_pages_without_rereading_history(tmp_path, monkeypatch):
     from harness.viewer import working_state
 
@@ -4057,7 +4130,7 @@ def test_working_state_lifecycle_snapshots_respect_response_byte_budget(tmp_path
     def big_plan(revision):
         paths = ' '.join(f'/{chr(97 + (j % 26))}' for j in range(24))
         items = [plan_item(i, f'界 {paths} {revision}-{i}', 'active' if i == 1 else 'parked',
-                           recheck=None if i == 1 else paths, stop=None if i == 1 else paths) for i in range(1, 7)]
+                           ready=paths) for i in range(1, 7)]
         return plan_bytes(revision, ' '.join('/a' for _ in range(390)) + f' {revision}', items=items)
 
     monkeypatch.setattr(working_state, 'RESPONSE_BYTE_BUDGET', 200_000)

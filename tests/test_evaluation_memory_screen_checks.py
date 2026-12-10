@@ -49,8 +49,8 @@ class Trace:
     def __init__(self, actor: str, start: float, sealed: bool = False) -> None:
         self.actor, self.wall, self.requests, self.images, self.omitted = actor, start, 0, 0, 0
         self.sealed, self.created = sealed, []  # `created`: the operations the calls made, in order
-        self.events = [dict(type='host-start', schema='player-host/14' if sealed else 'player-host/16',
-            telemetry_version=14 if sealed else 16, session=SESSION, actor_id=actor, wall_time=self.iso(), monotonic_ms=0)]
+        self.events = [dict(type='host-start', schema='player-host/14' if sealed else 'player-host/17',
+            telemetry_version=14 if sealed else 17, session=SESSION, actor_id=actor, wall_time=self.iso(), monotonic_ms=0)]
 
     def opid(self, name: str | None) -> str | None:
         return name if name is None or self.sealed else opid(name)

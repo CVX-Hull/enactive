@@ -61,7 +61,7 @@ def local_file(value: str, *, root: Path | None = None) -> Path:
 
 
 def host_argv(host) -> list[str]:
-    """Validate the closed `player-host/16` adapter selection and return its argv."""
+    """Validate the closed `player-host/17` adapter selection and return its argv."""
     closed(host,{'argv'})
     argv=host['argv']
     if (type(argv) is not list or not 1<=len(argv)<=8

@@ -6,7 +6,7 @@ status: active
 
 # Player host contract
 
-`player-host/16` is the current boundary between the
+`player-host/17` is the current boundary between the
 [campaign driver](../../tools/campaign_player.py) and the program hosting a
 deciding player. The host owns the model/tool loop, player context and ephemeral
 [working state](#working-state). The finite test driver owns original limits, process-group
@@ -56,7 +56,7 @@ zero requires successful settlement, owned MCP closure and any final-file write.
 
 ## Route envelope
 
-The closed route has `schema:"player-host/16"`, `model`, `broker_url`,
+The closed route has `schema:"player-host/17"`, `model`, `broker_url`,
 `max_context_images`, `context_image_block`, `context_reserve_tokens`,
 `context_cut`, `request_timeout_seconds`, `service_tier` and `endpoint_costs`.
 It names a single player lane. The adapter validates the URL
@@ -186,8 +186,8 @@ pre-dispatch refusals count.
 
 ### Delivered knowledge
 
-Every `campaign-run/18` package carries `delivered-knowledge.json` (`delivered-knowledge/6`),
-`source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/2`),
+Every `campaign-run/19` package carries `delivered-knowledge.json` (`delivered-knowledge/6`),
+`source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/3`),
 including empty files of those formats when no prior knowledge, ancestor frames or plan exist.
 `private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/8`).
 
@@ -305,17 +305,19 @@ The host checks the exact serialized byte count before fetch and stops with
 
 ### Working state
 
-The host owns `player-working-state/2`, the player's only strategic memory. The closed
+The host owns `player-working-state/3`, the player's only strategic memory. The closed
 state holds `schema`, `cut_count`, `revision`, `next_id`, `situation`, `items` and
 `recent_closed`, and its compact serialization stays within 16,384 UTF-8 bytes.
 
 - `situation` is prose of up to 1,200 UTF-8 bytes for the current tactical context.
 - `items` holds zero to six rows. The host assigns each `id` (`p<N>`), never reuses
   one and keeps rows in ID order. Each row has `text` (1–160 bytes), `status`
-  (`active` or `parked`, at most one `active`), `recheck_when`, `stop_when` and up to
-  six `refs`. An `active` row has null `recheck_when` and `stop_when`. A `parked` row
-  requires an observable `recheck_when`; `stop_when` is optional and records why an
-  attempt failed. An empty `items` list is valid.
+  (`active` or `parked`, at most one `active`), `ready_when`, `parked_at_cut` and up to
+  six `refs`. `ready_when` is a status-neutral, advisory, observable readiness condition
+  (nonblank, 1–160 bytes): a `parked` row requires one, and an `active` row holds one or
+  null. `parked_at_cut` is host-written: the `cut_count` at which the row was last parked
+  (an integer no greater than `cut_count`) on a `parked` row, and null on an `active` row.
+  An empty `items` list is valid.
 - `recent_closed` holds the newest six removed rows as `{id, text, closed_as, cut_age}`,
   where `closed_as` is `done`, `dropped` or `omitted` and `cut_age` is 0 or 1. An
   applied cut raises age 0 to 1 and drops older rows.
@@ -323,9 +325,14 @@ state holds `schema`, `cut_count`, `revision`, `next_id`, `situation`, `items` a
 
 **`update_plan`.** The foreground player is the single writer. One call replaces the
 authored fields `{intent, situation, items, closed?, reaffirm_refs?}`. The player updates
-when a goal, premise or recheck condition changes and continues normal play when
+when a goal, premise or readiness condition changes and continues normal play when
 the plan still captures the work. A kept row echoes
-its `id`; a new row omits it. `closed` lists `{id, status}` with `done` or `dropped` for
+its `id`; a new row omits it. A kept row that omits `ready_when` retains its prior value,
+and an explicit `null` clears it on an `active` row; the host checks a `parked` row's
+readiness after that retention, so a new `parked` row without a nonblank `ready_when` is
+rejected. `parked_at_cut` is not an input: a row kept `parked` keeps its anchor, and a row
+that becomes `parked` (or is new and `parked`) is anchored at the current `cut_count`.
+Activating a row clears its anchor, and cuts, handoffs and Clean Resume never change it. `closed` lists `{id, status}` with `done` or `dropped` for
 rows the player completes or abandons. A prior row neither kept nor closed becomes
 `omitted`, which the result echoes so an accidental omission never reads as completion.
 Refs are `fact_id`, `source_id` or `state_key` (`existence` or `value`) pins the player
@@ -334,7 +341,7 @@ footprints. A retained, unchanged ref keeps its prior stamp, and only `reaffirm_
 or a replacement ref recertifies it after review. A commit returns the normalized view
 with per-ref premise status in the tool result. A rejected call leaves the state
 unchanged and returns `{error, diagnostic}` with a bounded non-secret code (such as
-`situation-too-long`, `too-many-active`, `missing-recheck-when`, `text-too-long`,
+`situation-too-long`, `too-many-active`, `missing-ready-when`, `text-too-long`,
 `unknown-id`, `unearned-ref`, or `state-too-large`); an `unearned-ref` refusal also
 includes the attempted `ref` (`{kind, id}`) and the host's `adopted_knowledge_version`
 (`string | null`). Telemetry records only `intent` as the arguments.
@@ -361,11 +368,14 @@ degraded on opening), `stall-detected` (three consecutive identical tool errors 
 `context-capacity` and the stop notice. `pre-cut-watermark` fires once per segment
 before a cut triggers, at 80% of `high_mark` or of the image peak, when `items` is empty
 or no plan update has followed twelve successful decisions. It announces a routine
-cut and asks the actor to update the plan when a goal, premise or recheck condition
-has changed and to continue normal play when the plan still captures the work.
+cut, asks the actor to review `parked_cuts`, close stale parked rows and verify `ready_when`
+before activating a parked row, to update the plan when a goal, premise or readiness
+condition has changed, and to continue normal play when the plan still captures the work.
 `context-capacity` is the sole capacity-based handoff signal. A request that crosses a
 threshold directly cuts without a stale warning. Cuts, handoffs and clean Resume fold
-the latest plan into the opening briefing.
+the latest plan into the opening briefing. The briefing and tool-result plan view omit
+`parked_at_cut` and show each `parked` row's derived `parked_cuts` (`cut_count -
+parked_at_cut`), including `0`; an `active` row has no `parked_cuts`.
 
 **Lifecycle floor.** `player_handoff` and `player_finish` carry `summary` of continuing
 game state and open work (up to 1,200 bytes, blank allowed), `intent` and no item edits.
@@ -400,8 +410,8 @@ directory, `update_plan` and plan notices. Evidence readers report its absence i
 runs as `not recorded`. See the [telemetry binding](player-host-telemetry.md#working-state-commit-evidence).
 
 **Retrieval seeds.** `boardSeeds()` takes the `fact_id` and `state_key` ref IDs of the
-rows, the active row first, and the stopword-filtered text of their `text`, `recheck_when`
-and `stop_when`; with no rows it uses `situation`.
+rows, the active row first, and the stopword-filtered text of every row's `text` and each
+`parked` row's `ready_when`; with no rows it uses `situation`.
 
 A premise status prompts rechecking and cannot drop a row or authorize an action.
 `fact_id` pins and value-stamped `state_key` pins

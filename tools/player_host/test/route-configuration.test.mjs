@@ -11,7 +11,7 @@ test('route is closed, graphical, finite and model/effort exact', ()=>{
   assert.throws(()=>validateConfiguration(route(),'other','off'));
   assert.throws(()=>validateConfiguration(route(),model.id,'low'));
   for (const old of ['pi-player-host/1','pi-player-host/2','pi-player-host/3','pi-player-host/6',
-    ...Array.from({length:14}, (_, index) => 'player-host/' + (index + 1))])
+    ...Array.from({length:16}, (_, index) => 'player-host/' + (index + 1))])
     assert.throws(()=>validateConfiguration({...route(),schema:old},model.id,'off'));
   for (const service_tier of [undefined,null,true,1,'flex','auto','',{},[]]) {
     assert.throws(()=>validateConfiguration({...route(),service_tier},model.id,'off'));
@@ -172,7 +172,7 @@ test('frozen serving tier uses the SDK payload hook and reports only observed st
   }
 });
 
-test('only player-host/16 is accepted and recall is outside its closed route', () => {
+test('only player-host/17 is accepted and recall is outside its closed route', () => {
   for (const change of [{schema:'player-host/15'}, {reflection:null}, {reflection_broker_url:brokerUrl}, {recall:null}, {recall:{}}]) {
     assert.throws(() => validateConfiguration({...route(), ...change}, model.id, 'off'), /invalid-configuration/);
   }

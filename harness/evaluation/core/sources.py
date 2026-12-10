@@ -33,7 +33,7 @@ from harness.watch_terminal import (DRIVER_SCHEMA as DRIVER_SCHEMA, RECEIPT_SCHE
 from .records import EvaluationError, connect_readonly, loads
 
 #: The current campaign input versions.
-HOST_TELEMETRY = 16
+HOST_TELEMETRY = 17
 CURRENT_INPUTS = (PLAYER_HOST_INPUTS, DELIVERED_KNOWLEDGE, PLAYER_KNOWLEDGE)
 WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/5'
 CONTEXT_SCHEMA = 'player-handoff-context/2'

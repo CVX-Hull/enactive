@@ -109,7 +109,11 @@ export function validateWorkingState(value) {
       || state.items.filter(item => item.status === 'active').length > 1) fail();
   state.items.sort(byOrdinal);
   for (const item of state.items) {
-    if ([item.recheck_when, item.stop_when].some(value => value !== null && !boundedText(value))
+    if ((item.ready_when !== null && !boundedText(item.ready_when))
+        || (item.status === 'parked'
+          ? item.ready_when === null || !Number.isSafeInteger(item.parked_at_cut)
+            || item.parked_at_cut < 0 || item.parked_at_cut > state.cut_count
+          : item.parked_at_cut !== null)
         || !unique(item.refs.map(refKey))) fail();
     item.refs.sort((a, b) => compare(a.kind, b.kind) || compare(a.id, b.id));
     for (const ref of item.refs) {
@@ -352,10 +356,11 @@ export function validateUpdatePlanArguments(args) {
     if (args.items.length > 6) fail('invalid-working-state', 'too-many-items');
     if (args.items.filter(item => item?.status === 'active').length > 1) fail('invalid-working-state', 'too-many-active');
     for (const item of args.items) {
-      if (item?.status === 'parked' && (typeof item.recheck_when !== 'string' || !nonblank(item.recheck_when))) {
-        fail('invalid-working-state', 'missing-recheck-when');
+      if (item?.status === 'parked' && (has(item, 'ready_when') || item.id === undefined)
+          && (typeof item.ready_when !== 'string' || !nonblank(item.ready_when))) {
+        fail('invalid-working-state', 'missing-ready-when');
       }
-      for (const text of [item?.text, item?.recheck_when, item?.stop_when]) {
+      for (const text of [item?.text, item?.ready_when]) {
         if (typeof text !== 'string') continue;
         if (!nonblank(text)) fail('invalid-working-state', 'blank-text');
         if (Buffer.byteLength(text) > 160) fail('invalid-working-state', 'text-too-long');
@@ -384,15 +389,22 @@ export function applyUpdatePlan(current, args, evidence) {
   const remaining = new Set(reaffirmed);
   let next_id = current.next_id;
   const items = args.items.map(item => {
+    const prior = item.id !== undefined ? priorById.get(item.id) : undefined;
+    const ready_when = has(item, 'ready_when') ? item.ready_when : prior?.ready_when ?? null;
+    const parked = item.status === 'parked';
+    if (parked && (typeof ready_when !== 'string' || !nonblank(ready_when))) {
+      fail('invalid-working-state', 'missing-ready-when');
+    }
+    const parked_at_cut = parked ? prior?.parked_at_cut ?? current.cut_count : null;
     const id = item.id ?? `p${next_id++}`;
-    const priorRefs = new Map((priorById.get(id)?.refs ?? []).map(ref => [refKey(ref), ref]));
+    const priorRefs = new Map((prior?.refs ?? []).map(ref => [refKey(ref), ref]));
     const refs = (item.refs ?? []).map(ref => {
       const prior = priorRefs.get(refKey(ref));
       const retained = prior && prior.track === ref.track;
       const reaffirm = retained && remaining.delete(`${id}:${refKey(ref)}`);
       return retained && !reaffirm ? prior : evidence.pin(ref, reaffirm);
     });
-    return {...item, id, recheck_when:item.recheck_when ?? null, stop_when:item.stop_when ?? null, refs};
+    return {...item, id, ready_when, parked_at_cut, refs};
   });
   if (remaining.size) fail('invalid-plan-reaffirmation');
 
@@ -420,7 +432,9 @@ export function prepareLifecycleWorkingState(current, summary) {
 export function planProjection(state, evidence, maxChars = Infinity) {
   const evaluation = evaluateWorkingState(state, evidence);
   const view = {revision:state.revision, cut_count:state.cut_count, situation:state.situation,
-    items:state.items.map((item, index) => ({...item, premise:evaluation[index].status,
+    items:state.items.map(({parked_at_cut, ...item}, index) => ({...item,
+      ...(item.status === 'parked' ? {parked_cuts:state.cut_count - parked_at_cut} : {}),
+      premise:evaluation[index].status,
       refs:evaluation[index].refs.map(({ref, status}) => ({...ref, premise:status,
         ...(ref.kind === 'source_id' ? {clickable:false} : {})}))})),
     recent_closed:state.recent_closed.map(row => ({...row}))};
@@ -433,14 +447,14 @@ export function planProjection(state, evidence, maxChars = Infinity) {
     item.refs = [];
   }
   const prose = [[view, 'situation'],
-    ...view.items.flatMap(item => ['text','recheck_when','stop_when'].map(field => [item, field])),
+    ...view.items.flatMap(item => ['text','ready_when'].map(field => [item, field])),
     ...view.recent_closed.map(row => [row, 'text'])];
   const encodedLength = ([row, field]) => JSON.stringify(row[field]).length;
   while (JSON.stringify(view).length > maxChars) {
     prose.sort((a, b) => encodedLength(b) - encodedLength(a));
     const [row, field] = prose[0];
     const value = row[field];
-    if (typeof value !== 'string' || value.length < 4) break;
+    if (typeof value !== 'string' || value.length <= 4) break;
     row[field] = value.slice(0, Math.floor(value.length * 0.75)).toWellFormed() + '…';
   }
   for (const [index, item] of view.items.entries()) {
@@ -463,7 +477,7 @@ export function boardSeeds(state) {
   const items = [...state.items.filter(item => item.status === 'active'),
     ...state.items.filter(item => item.status === 'parked')];
   const ids = new Set(items.flatMap(item => item.refs.filter(ref => ref.kind !== 'source_id').map(ref => ref.id)));
-  const text = items.length ? items.flatMap(item => [item.text, item.recheck_when, item.stop_when]).filter(Boolean).join(' ')
+  const text = items.length ? items.flatMap(item => item.status === 'parked' ? [item.text, item.ready_when] : [item.text]).join(' ')
     : state.situation;
   return {ids, text};
 }

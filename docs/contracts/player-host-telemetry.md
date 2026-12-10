@@ -30,7 +30,7 @@ account for, and observers project only known kinds.
 
 | Event | Contract |
 | --- | --- |
-| `host-start` | Exactly once and first after admitted inputs, with `telemetry_version:16` and `schema:"player-host/16"`. It records `session_affinity_id` and the route's `context_cut`, including null when cuts are disabled. `provider_routing` records the configured routing policy with one or two tags in both `only` and `order`, or null on a direct route. `endpoint_costs` records the frozen rates per declared endpoint on a two-endpoint route and is null otherwise. |
+| `host-start` | Exactly once and first after admitted inputs, with `telemetry_version:17` and `schema:"player-host/17"`. It records `session_affinity_id` and the route's `context_cut`, including null when cuts are disabled. `provider_routing` records the configured routing policy with one or two tags in both `only` and `order`, or null on a direct route. `endpoint_costs` records the frozen rates per declared endpoint on a two-endpoint route and is null otherwise. |
 | `tail-notice` | One per request that actually placed a notice (`100%`, `50%`, `25%`, `12.5%` of the warning threshold; earlier notices stay in the history without a new event): `request_id`, `kinds` (`context-capacity`, `orderly_stop`, `premise-degraded`, `parked-recheck`, `resume-degraded`, `stall-detected`, `pre-cut-watermark`) and the context `tokens` estimate. Event notices deduplicate until their condition changes. The driver ignores this event. |
 | `broker-refusal` | One per upstream request the spend broker refuses: `code` (the broker's refusal code, such as `spend-reserve-reached`, `broker-revoked` or `unpriced-model`), a bounded `message`, `request_id`, `actor_id`, `purpose` and the HTTP `status`. A revoked capability (`broker-revoked`) stops the host. Consumed by the live driver to issue `orderly_stop` when ordinary-work admission fails before the host's 2 s wait expires. |
 | `request-start` | Every observed HTTP start, including retries and failures, with one contiguous sequence `request-1` onward and `purpose:"player"`. Use the same purpose on completion. |
@@ -56,7 +56,7 @@ events. See the [stream-start decision](../decisions/owner-decisions.md#player-s
 
 In telemetry version 16, `working-state-commit.commit_sha256` is the SHA-256 of the
 exact bytes of `working-state-commits/v<ordinal>.json`, and `state_sha256` is the
-digest of the committed `player-working-state/2` state it holds. Each envelope names
+digest of the committed `player-working-state/3` state it holds. Each envelope names
 its `cause` and its parent commit digest. On a persistence failure, the host settles
 with `working-state-persist-failed` before emitting the commit event. Evidence readers
 report absence in older runs as `not recorded`. The private directory follows the

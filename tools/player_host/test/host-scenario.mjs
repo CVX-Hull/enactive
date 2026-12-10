@@ -18,7 +18,7 @@ const fixture = fileURLToPath(new URL('./lifecycle-mcp.py', import.meta.url));
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII=';
 const model = { id: 'fixture-model', name: 'Offline fixture', api: 'openai-completions', provider: 'fixture', baseUrl: 'https://fixture.invalid/v1', reasoning: false, input: ['text', 'image'], cost: {input:0, output:0, cacheRead:0, cacheWrite:0}, contextWindow: 100000, maxTokens: 1024, compat: { supportsDeveloperRole:false, supportsStore:false, supportsUsageInStreaming:true } };
 const brokerUrl = `http://127.0.0.1:12345/cap/${'a'.repeat(64)}`;
-const route = () => ({schema:'player-host/16',endpoint_costs:null,context_cut:null,context_reserve_tokens:4096,service_tier:'default', model:structuredClone(model), broker_url:brokerUrl, max_context_images:4, context_image_block:1, request_timeout_seconds:2});
+const route = () => ({schema:'player-host/17',endpoint_costs:null,context_cut:null,context_reserve_tokens:4096,service_tier:'default', model:structuredClone(model), broker_url:brokerUrl, max_context_images:4, context_image_block:1, request_timeout_seconds:2});
 // The usage record a fixture response carries unless a test supplies its own: token counts and a reported cost.
 const usageRecord = {prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038};
 function reply(content = 'finished', calls = [], withUsage = true, reasoning, callPrefix = 'call', provider) {

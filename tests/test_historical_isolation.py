@@ -52,7 +52,7 @@ def test_live_readers_never_open_the_historical_index(tmp_path, monkeypatch, mal
     actor = run.actor()
     run.step(actor, 'observe', [], F('in_play', 3600))
     directory = run.finish()
-    assert read_manifest(directory)['schema'] == 'campaign-run/18'
+    assert read_manifest(directory)['schema'] == 'campaign-run/19'
     assert read_run(directory).actors == (actor,)
     root = tmp_path / 'evaluation'
     assert evaluate(directory, FakeBinding(), root).is_file()
@@ -81,7 +81,7 @@ def test_live_readers_never_open_the_historical_index(tmp_path, monkeypatch, mal
     live.store.connection.close()
 
 
-@pytest.mark.parametrize('schema', ['campaign-run/17', 'campaign-run/16', 'campaign-run/15', 'campaign-run/14', 'campaign-run/10'])
+@pytest.mark.parametrize('schema', ['campaign-run/18', 'campaign-run/17', 'campaign-run/16', 'campaign-run/15', 'campaign-run/14', 'campaign-run/10'])
 def test_live_evaluation_and_projection_reject_old_manifests(tmp_path, schema):
     from harness.evaluation.core.pipeline import evaluate
     from harness.evaluation.core.sources import EvaluationError, read_manifest, read_run
@@ -125,7 +125,7 @@ def test_historical_entry_points_require_the_indexed_manifest(tmp_path):
     from tests.test_trace_projection import make_long_session
 
     sessions = historical.archive_sessions()
-    assert len(sessions) == 180
+    assert len(sessions) == 184
     assert historical.archived_manifests() == {
         name: entry.combination.versions['manifest'] for name, entry in sessions.items()
     }
@@ -169,7 +169,7 @@ def test_evaluate_cli_requires_historical_selection(tmp_path, monkeypatch, capsy
     root = tmp_path / 'evals'
     arguments = ['evaluate-run', str(run), '--root', str(root)]
     assert main(arguments, binding=FakeBinding()) == 1
-    assert 'expected campaign-run/18' in capsys.readouterr().err
+    assert 'expected campaign-run/19' in capsys.readouterr().err
     assert main([*arguments, '--historical'], binding=FakeBinding()) == 0
     record = json.loads(capsys.readouterr().out)
     assert record['session'] == SESSION
@@ -306,3 +306,296 @@ def test_six_sealed_wave1_admissions_read_at_their_original_versions(tmp_path):
     shutil.copyfile(run / 'manifest.json', live / 'manifest.json')
     with patch.object(campaign_package, 'ROOT', tmp_path), pytest.raises(ValueError, match='Unsupported campaign package'):
         preflight(live)
+
+
+V2_VERSIONS = dict(manifest='campaign-run/18', receipt='campaign-receipt/11', driver='player-driver/11',
+                   host='player-host/16', host_telemetry=16, run_ending='campaign-watch-terminal/5')
+
+
+def v2_state(revision: int, *, cut_count: int = 0, parked: bool = True) -> dict:
+    """A canonical `player-working-state/2` plan: an active item and, optionally, a parked one with its recheck."""
+    items = [dict(id='p1', text='Cross the river.', status='active', recheck_when=None, stop_when=None, refs=[])]
+    if parked:
+        items.append(dict(id='p2', text='Map the ridge.', status='parked', recheck_when='The fog lifts.',
+                          stop_when='The ridge path is washed out.', refs=[dict(kind='fact_id', id='fact-ridge')]))
+    return dict(schema='player-working-state/2', cut_count=cut_count, revision=revision, next_id=3,
+                situation='At the river.', items=items, recent_closed=[])
+
+
+def v2_session(tmp_path, monkeypatch, session='e' * 32, *, listed=True) -> Path:
+    """One sealed-shaped `campaign-run/18` session with `/2` plans: the run's opening, the actor's bound opening and
+    final plan and two chained commit records, listed (or not) in an index of its own."""
+    import hashlib
+
+    from harness.historical import archive
+    from harness.jsonio import canonical
+
+    document = json.loads(archive.ARCHIVE_INDEX.read_text())
+    if listed:
+        document['sessions'][session] = dict(study='endurance', run='endurance', versions=V2_VERSIONS)
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    index = tmp_path / 'archive-sessions.json'
+    index.write_text(json.dumps(document))
+    monkeypatch.setattr(archive, 'ARCHIVE_INDEX', index)
+    run = tmp_path / 'endurance'
+    actor = run / 'actors' / 'actor-1'
+    actor.mkdir(parents=True)
+    encode = lambda value: canonical(value).encode('utf-8')  # noqa: E731
+    opening = encode(v2_state(0, parked=False))
+    digest = hashlib.sha256(opening).hexdigest()
+    (run / 'working-state.json').write_bytes(opening)
+    (actor / 'working-state.json').write_bytes(opening)
+    (actor / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/8', actor_id='actor-1', session=session,
+                                                       files={'working-state.json': digest})))
+    (run / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/18', session=session, context={},
+                                                       files={'working-state.json': digest})))
+    commits, parent = run / 'working-state-commits', None
+    commits.mkdir()
+    host_events = [dict(type='host-start', schema='player-host/16', telemetry_version=16, session=session, actor_id='actor-1')]
+    final_state_sha = digest
+    for ordinal, cause, cuts in ((1, 'update_plan', 0), (2, 'cut', 1)):
+        state = v2_state(ordinal, cut_count=cuts)
+        state_sha = hashlib.sha256(encode(state)).hexdigest()
+        record = encode(dict(session=session, actor='actor-1', ordinal=ordinal, parent_sha256=parent, cause=cause,
+                             request_id=f'request-{ordinal}', tool_call_id=None,
+                             state_sha256=state_sha, state=state))
+        (commits / f'v{ordinal}.json').write_bytes(record)
+        commit_sha = hashlib.sha256(record).hexdigest()
+        host_events.append(dict(type='working-state-commit', actor_id='actor-1', ordinal=ordinal, cause=cause,
+                                commit_sha256=commit_sha, state_sha256=state_sha,
+                                request_id=f'request-{ordinal}', tool_call_id=None))
+        parent = commit_sha
+        final_state_sha = state_sha
+    host_events.append(dict(type='player-finish', actor_id='actor-1', working_state_sha256=final_state_sha))
+    (actor / 'host.jsonl').write_text(''.join(json.dumps(ev) + '\n' for ev in host_events))
+    (actor / 'working-state-final.json').write_bytes(encode(v2_state(2, cut_count=1)) + b'\n')
+    return run
+
+
+def test_the_historical_working_state_reader_reads_indexed_v2_plans_only(tmp_path, monkeypatch):
+    import hashlib
+
+    from harness import historical
+    from harness.evaluation.core.sources import EvaluationError
+    from harness.jsonio import canonical
+    from harness.viewer.telemetry import valid_state
+
+    assert not hasattr(historical, 'read_historical_working_state')
+    run = v2_session(tmp_path, monkeypatch)
+    plans = historical.read_historical_plans(run)
+    assert [(plan.source, plan.actor, plan.state['revision']) for plan in plans] == [
+        ('opening', None, 0), ('actor-opening', 'actor-1', 0), ('actor-final', 'actor-1', 2),
+        ('commit', 'actor-1', 1), ('commit', 'actor-1', 2)]
+    assert plans[-1].commit['cause'] == 'cut' and plans[-1].sha256 == plans[2].sha256
+    parked = plans[-1].state['items'][1]
+    assert (parked['recheck_when'], parked['stop_when']) == ('The fog lifts.', 'The ridge path is washed out.')
+    # A `/2` plan is never a current plan: the live viewer's validator refuses it.
+    assert not any(valid_state(plan.state) for plan in plans)
+
+    def refused(match, path, data):
+        original = path.read_bytes()
+        path.write_bytes(data)
+        try:
+            with pytest.raises(EvaluationError, match=match):
+                historical.read_historical_plans(run)
+        finally:
+            path.write_bytes(original)
+
+    current = dict(v2_state(2, cut_count=1), schema='player-working-state/3')
+    final = run / 'actors/actor-1/working-state-final.json'
+    refused('unsupported working state version', final, canonical(current).encode())
+    refused('invalid player-working-state/2', final, canonical(dict(v2_state(2), cut_count=3)).encode())
+    refused('canonical', final, json.dumps(v2_state(2)).encode())
+    refused('bound digest', final, canonical(v2_state(2, cut_count=0)).encode())
+    refused('bound digest', run / 'working-state.json', canonical(v2_state(0)).encode())
+    second = run / 'working-state-commits/v2.json'
+    record = json.loads(second.read_bytes())
+    refused('commit digest', second, canonical(dict(record, parent_sha256='0' * 64)).encode())
+    refused('commit digest', second, canonical(dict(record, session='d' * 32)).encode())
+    stale = dict(record, state=v2_state(2, cut_count=0))
+    refused('commit digest', second, canonical(stale).encode())
+    # Recomputing a tampered commit's digest in host.jsonl still fails on boolean ordinal, invalid actor or missing revision.
+    host_path = run / 'actors/actor-1/host.jsonl'
+    orig_host = host_path.read_text()
+    try:
+        bad_actor_rec = canonical(dict(record, actor='bogus')).encode()
+        bad_actor_sha = hashlib.sha256(bad_actor_rec).hexdigest()
+        second.write_bytes(bad_actor_rec)
+        lines = [json.loads(line) for line in orig_host.splitlines()]
+        lines[2]['commit_sha256'] = bad_actor_sha
+        host_path.write_text(''.join(json.dumps(ev) + '\n' for ev in lines))
+        with pytest.raises(EvaluationError, match='actor|commit record'):
+            historical.read_historical_plans(run)
+
+        bool_ord_rec = canonical(dict(record, ordinal=True)).encode()
+        bool_ord_sha = hashlib.sha256(bool_ord_rec).hexdigest()
+        second.write_bytes(bool_ord_rec)
+        lines[2]['commit_sha256'] = bool_ord_sha
+        host_path.write_text(''.join(json.dumps(ev) + '\n' for ev in lines))
+        with pytest.raises(EvaluationError, match='ordinal|commit record'):
+            historical.read_historical_plans(run)
+    finally:
+        second.write_bytes(canonical(record).encode())
+        host_path.write_text(orig_host)
+
+    # Missing revision gap is refused.
+    saved_v2 = second.read_bytes()
+    second.unlink()
+    try:
+        with pytest.raises(EvaluationError, match='differ from recorded revisions'):
+            historical.read_historical_plans(run)
+    finally:
+        second.write_bytes(saved_v2)
+
+    # Symlinked commit directory, actors directory, manifest and final plan are all refused.
+    commits_dir = run / 'working-state-commits'
+    real_commits = tmp_path / 'real-commits'
+    commits_dir.rename(real_commits)
+    commits_dir.symlink_to(real_commits, target_is_directory=True)
+    try:
+        with pytest.raises(EvaluationError, match='symlinked|directory'):
+            historical.read_historical_plans(run)
+    finally:
+        commits_dir.unlink()
+        real_commits.rename(commits_dir)
+
+    actors_dir = run / 'actors'
+    real_actors = tmp_path / 'real-actors'
+    actors_dir.rename(real_actors)
+    actors_dir.symlink_to(real_actors, target_is_directory=True)
+    try:
+        with pytest.raises(EvaluationError, match='symlinked|directory'):
+            historical.read_historical_plans(run)
+    finally:
+        actors_dir.unlink()
+        real_actors.rename(actors_dir)
+
+    manifest_path = run / 'manifest.json'
+    real_manifest = tmp_path / 'real-manifest.json'
+    manifest_path.rename(real_manifest)
+    manifest_path.symlink_to(real_manifest)
+    try:
+        with pytest.raises(EvaluationError, match='regular file'):
+            historical.read_historical_plans(run)
+    finally:
+        manifest_path.unlink()
+        real_manifest.rename(manifest_path)
+
+    final.unlink()
+    final.symlink_to(run / 'working-state.json')
+    with pytest.raises(EvaluationError, match='regular file'):
+        historical.read_historical_plans(run)
+    final.unlink()
+    assert [plan.source for plan in historical.read_historical_plans(run)][:3] == ['opening', 'actor-opening', 'commit']
+    assert hashlib.sha256((run / 'working-state.json').read_bytes()).hexdigest() == plans[0].sha256
+
+
+def test_bound_historical_ending_requires_terminal_and_verifies_driver_ref(tmp_path, monkeypatch):
+    import hashlib
+
+    from harness import historical
+    from harness.evaluation.core.sources import EvaluationError
+
+    run = v2_session(tmp_path, monkeypatch)
+    manifest = json.loads((run / 'manifest.json').read_bytes())
+    manifest['lineage'] = dict(claim_id='c' * 32)
+    (run / 'manifest.json').write_text(json.dumps(manifest))
+    manifest_sha = hashlib.sha256((run / 'manifest.json').read_bytes()).hexdigest()
+    # Missing watch-terminal.json is refused for a sealed campaign-run/18 session.
+    with pytest.raises(EvaluationError, match='missing or symlinked watch-terminal'):
+        historical.read_historical_end_facts(run, manifest)
+
+    driver_doc = dict(schema='player-driver/11', session=manifest['session'], actor_count=1,
+                      outcome='completed', board_tip=None)
+    driver_bytes = json.dumps(driver_doc).encode()
+    (run / 'driver.json').write_bytes(driver_bytes)
+    receipt_doc = dict(
+        schema='campaign-receipt/11', session=manifest['session'], outcome='completed',
+        manifest_sha256=manifest_sha,
+        started_at=1_700_000_000.0, ended_at=1_700_000_060.0,
+        custody=dict(native_absent=True, host_absent=True, input_revoked=True, normal_exit_zero=True),
+        pause=dict(paused=False, reason=None),
+        spend=dict(spent_usd='0.00', spend_complete=True, reported_usd='0.00', unpriced_requests=0),
+        store_seal=dict(settled_through=1), save_evidence_ref=None,
+        driver_ref=dict(ref='driver.json', sha256=hashlib.sha256(driver_bytes).hexdigest(), actor_count=1),
+    )
+
+    def write_ending():
+        (run / 'receipt.json').write_text(json.dumps(receipt_doc))
+        terminal_doc = dict(
+            schema='campaign-watch-terminal/5', session=manifest['session'], claim_id='c' * 32,
+            manifest_sha256=manifest_sha, outcome='completed', ended_at=1_700_000_060.0,
+            receipt_sha256=hashlib.sha256((run / 'receipt.json').read_bytes()).hexdigest(),
+            receipt_ref='receipt.json', pause_requested=False, reason=None,
+        )
+        (run / 'watch-terminal.json').write_text(json.dumps(terminal_doc))
+
+    write_ending()
+    facts = historical.read_historical_end_facts(run, manifest)
+    assert facts.outcome == 'completed'
+
+    # Tampered driver.json bytes are refused.
+    (run / 'driver.json').write_bytes(json.dumps(dict(driver_doc, outcome='aborted')).encode())
+    with pytest.raises(EvaluationError, match='driver_ref digest'):
+        historical.read_historical_end_facts(run, manifest)
+
+    # Wrong driver schema (even with matching digest) is refused.
+    wrong_driver = json.dumps(dict(driver_doc, schema='player-driver/12')).encode()
+    (run / 'driver.json').write_bytes(wrong_driver)
+    receipt_doc['driver_ref']['sha256'] = hashlib.sha256(wrong_driver).hexdigest()
+    write_ending()
+    with pytest.raises(EvaluationError, match="expected 'player-driver/11'"):
+        historical.read_historical_end_facts(run, manifest)
+
+
+def test_the_historical_working_state_reader_refuses_unlisted_and_non_v2_sessions(tmp_path, monkeypatch):
+    from harness import historical
+    from harness.evaluation.core.sources import EvaluationError
+
+    unlisted = v2_session(tmp_path / 'unlisted', monkeypatch, listed=False)
+    with pytest.raises(EvaluationError, match='not listed for historical inspection'):
+        historical.read_historical_plans(unlisted)
+    # A listed session of a combination that records no `/2` plans is refused too.
+    board = 'f6a80b3d215fc5021688b56605cdf5aa'
+    run = v2_session(tmp_path / 'board', monkeypatch, listed=False)
+    manifest = json.loads((run / 'manifest.json').read_text())
+    (run / 'manifest.json').write_text(json.dumps(dict(manifest, schema='campaign-run/15', session=board)))
+    assert historical.archive_sessions()[board].combination.working_state is None
+    with pytest.raises(EvaluationError, match='not listed with player-working-state/2 plans'):
+        historical.read_historical_plans(run)
+    # A current run is never read by the historical reader.
+    (run / 'manifest.json').write_text(json.dumps(dict(manifest, schema='campaign-run/19')))
+    with pytest.raises(EvaluationError, match='campaign-run/19'):
+        historical.read_historical_plans(run)
+
+
+def test_the_sealed_v2_plans_read_without_changing_the_sealed_store():
+    import hashlib
+    import os
+
+    from harness import historical
+    from tools.evidence import default_store
+
+    store = default_store()
+    names = ('endurance-continuous-play-1267-r2-e0aadb65-s01', 'endurance-continuous-play-1267-r2-e0aadb65-s02',
+             'endurance-continuous-play-1267-r2-e0aadb65-s03', 'endurance-continuous-play-1267-r3-0774dcaa-s01')
+    if not all((store / name / 'manifest.json').is_file() for name in names):
+        pytest.skip('the sealed #1267 endurance sessions are not on this checkout')
+
+    def state(run):
+        rows = {}
+        for path in sorted(p for p in run.rglob('*') if 'working-state' in p.name or p.parent.name == 'working-state-commits'):
+            info = path.lstat()
+            rows[path] = (info.st_mtime_ns, info.st_size, info.st_mode,
+                          hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
+        return rows, sorted(os.listdir(run))
+
+    for name in names:
+        run = store / name
+        before = state(run)
+        plans = historical.read_historical_plans(run)
+        assert before == state(run)
+        commits = [plan for plan in plans if plan.source == 'commit']
+        final = next(plan for plan in plans if plan.source == 'actor-final')
+        assert commits and final.sha256 == commits[-1].sha256
+        assert {plan.state['schema'] for plan in plans} == {'player-working-state/2'}

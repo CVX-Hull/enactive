@@ -1,4 +1,4 @@
-"""Verified lifecycle snapshots, commits and comparisons of the recorded `player-working-state/2` plan.
+"""Verified lifecycle snapshots, commits and comparisons of the recorded `player-working-state/3` plan.
 
 Each snapshot's typed references carry the premise (`ok`, `uncertain` or `stale`) the player host's evaluator gives them
 against the delivered knowledge the run had adopted when the snapshot was recorded: the same rules over the same
@@ -25,7 +25,7 @@ from .telemetry import (COMMIT_CAUSES, MAX_STATE_BYTES, _document, actor_input_b
                         bound_working_state, digest, read, valid_state, working_state_input)
 
 PREMISES = ('ok', 'uncertain', 'stale')
-ITEM_FIELDS = ('id', 'text', 'status', 'recheck_when', 'stop_when', 'refs')
+ITEM_FIELDS = ('id', 'text', 'status', 'ready_when', 'parked_at_cut', 'refs')
 _VALUE_FIELDS = ('statement_kind', 'text', 'subject', 'when', 'state_key', 'anchor', 'scope', 'citation_source_ids')
 
 
@@ -116,7 +116,9 @@ def _persisted(item):
     return {key: item[key] for key in ITEM_FIELDS}
 
 
-def _item(item, premises):
+def _item(item, premises, cut_count):
+    """A persisted item with its refs' premises and, when parked, its derived age in context cuts (`parked_cuts`, which
+    `_diff` ignores, so a pure context cut leaves the item unchanged while a re-park's new anchor shows)."""
     refs = []
     for ref in item['refs']:
         try:
@@ -124,7 +126,8 @@ def _item(item, premises):
         except (KeyError, TypeError, ValueError):
             premise = None
         refs.append(dict(ref, premise=premise))
-    return dict(_persisted(item), refs=refs)
+    parked_cuts = cut_count - item['parked_at_cut'] if item['status'] == 'parked' else None
+    return dict(_persisted(item), parked_cuts=parked_cuts, refs=refs)
 
 
 def _diff(before, after):
@@ -516,7 +519,7 @@ def _append(items, state, source, *, adopted, actor=None, actor_index=None, seal
     version, premises = adopted
     item = dict(source=source, actor=actor, actor_index=actor_index, sealed_at=sealed_at, commit=commit, wall_time=wall_time,
         **{key: state[key] for key in ('schema', 'revision', 'cut_count', 'situation', 'working_state_sha256')},
-        items=[_item(row, premises) for row in state['items']],
+        items=[_item(row, premises, state['cut_count']) for row in state['items']],
         recent_closed=[dict(row) for row in state['recent_closed']],
         premise_knowledge_version=version if premises is not None else None)
     prior = next((index for index in reversed(range(len(items)))

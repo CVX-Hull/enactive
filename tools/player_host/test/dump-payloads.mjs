@@ -95,7 +95,8 @@ export async function capture({notes = false, stopAt = null, cut = false} = {}) 
         }
         if (cut && turn === 4 && !stopAt) {
           await publish('v4',false);
-          return reply(null,[['update_plan',{intent:'Track the observation', situation:'Inspect the fixture', items:[]}]]);
+          return reply(null,[['update_plan',{intent:'Track the observation', situation:'Inspect the fixture',
+            items:[{text:'Check the next view', status:'parked', ready_when:'The indicator changes'}]}]]);
         }
         return turn >= (cut ? 6 : 3) ? finish() : observe(turn);
       },

@@ -24,6 +24,7 @@ export const DEFAULT_MAX_PAYLOAD_BYTES = 20 << 20;
 const BYTE_CUT_WATERMARK_RATIO = 0.85;
 const BYTE_CUT_TARGET_RATIO = 0.70;
 const WIRE_ENVELOPE_MARGIN = 64 * 1024;
+const PLAYER_HOST = 'player-host/17';
 const identity = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 export const validActorId = value => typeof value === 'string' && /^actor-[1-9][0-9]*$/.test(value)
   && Number.isSafeInteger(Number(value.slice(6)));
@@ -116,7 +117,7 @@ export function validateConfiguration(configuration, selectedModel, effort) {
   bounded(configuration);
   closed(configuration, ['schema', 'model', 'broker_url', 'max_context_images',
     'context_image_block', 'request_timeout_seconds', 'service_tier', 'context_reserve_tokens', 'context_cut', 'endpoint_costs']);
-  requireThat(configuration.schema === 'player-host/16');
+  requireThat(configuration.schema === PLAYER_HOST);
   requireThat(validBrokerUrl(configuration.broker_url), 'invalid-broker-url');
   requireThat(Number.isSafeInteger(configuration.max_context_images) && configuration.max_context_images > 0);
   requireThat(Number.isSafeInteger(configuration.context_image_block) && configuration.context_image_block > 0
@@ -1279,7 +1280,7 @@ export async function runHost(options) {
     }
     affinityId = sessionAffinityId(options.session);
     startedHost = true;
-    emit('host-start', {telemetry_version:16, schema:configuration.schema, session:options.session, actor_id:options.actorId,
+    emit('host-start', {telemetry_version:17, schema:configuration.schema, session:options.session, actor_id:options.actorId,
       requested_service_tier:configuration.service_tier, model:configuration.model.id, provider:configuration.model.provider,
       api:configuration.model.api, effort:options.effort, max_output_tokens:configuration.model.maxTokens,
       context_window:configuration.model.contextWindow, context_reserve_tokens:configuration.context_reserve_tokens,
@@ -1541,7 +1542,7 @@ export async function runHost(options) {
         }
       }});
     tools.push({name:'update_plan', label:'update_plan',
-      description:'Keep existing IDs, omit IDs for new items, close removed items. Parked items need observable recheck_when. Pin earned refs; use reaffirm_refs. Update when a goal, premise, or recheck condition has changed. Continue play if unchanged. At handoff or finish, summary suffices if items are unchanged. Never pair with computer_input, player_handoff, or player_finish.',
+      description:'Keep existing IDs, omit IDs for new items, close removed items. Parked items need ready_when. Pin earned refs and use reaffirm_refs. Update when a goal, premise, or readiness condition changes. Continue play if unchanged. At handoff or finish, summary suffices if items are unchanged. Never pair with computer_input, player_handoff, or player_finish.',
       parameters:Type.Unsafe(workingStateSchema('update_plan_arguments')),
       prepareArguments(args) {
         if (fatal) throw new HostError(fatal);
@@ -1625,7 +1626,7 @@ export async function runHost(options) {
     const premiseNotice = event => {
       const labels = {
         'premise-degraded':'Active premise degraded for',
-        'parked-recheck':'Recheck parked item',
+        'parked-recheck':'Review ready_when for parked item',
         'resume-degraded':'Carried premise degraded on opening for',
       };
       const before = event.previous_status
@@ -1887,7 +1888,7 @@ export async function runHost(options) {
             || plan.projection.summary.input_images >= Math.ceil(configuration.max_context_images * PRE_CUT_WATERMARK_RATIO))) {
         const messages = plan.projection.messages;
         const withoutTail = plan.tail ? messages.slice(0, -1) : messages;
-        const event = {kind:'pre-cut-watermark', text:'A routine context cut is approaching. This notice is not a handoff signal. Update the plan with update_plan when a goal, premise, or recheck condition has changed. List stale parked items you will not pursue in closed, and verify recheck_when before making one active. If the current plan still captures the work, continue normal play.'};
+        const event = {kind:'pre-cut-watermark', text:'A routine context cut is approaching. This notice is not a handoff signal. Review parked_cuts and list stale parked items you will not pursue in closed. Verify ready_when before making a parked item active. Use update_plan when a goal, premise, or readiness condition changes. If the current plan still captures the work, continue normal play.'};
         const steps = {...plan.priorSteps, 'pre-cut-watermark':1};
         const tail = tailNotice(contextTokens(withoutTail).tokens, steps, canonicalLength, [...plan.tail?.events ?? [], event]);
         const withTail = [...withoutTail, tail.message];

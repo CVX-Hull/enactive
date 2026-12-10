@@ -14,6 +14,10 @@ BOARD_MANIFEST_SCHEMAS = (BOARD_ARCHIVE_MANIFEST_SCHEMA,)
 AGENDA_MANIFEST_SCHEMA = 'campaign-run/14'
 #: These package versions use player-journal/1 and player-handoff-context/2.
 JOURNAL_MANIFEST_SCHEMAS = (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA, 'campaign-run/13', 'campaign-run/12', 'campaign-run/10')
+#: The first archived manifest whose run ending is the `campaign-watch-terminal/5` that binds a `campaign-receipt/11`
+#: (and through its `driver_ref` a `player-driver/11`), and whose plan is a `player-working-state/2`.
+BOUND_TERMINAL_MANIFEST_SCHEMA = 'campaign-run/18'
+BOUND_TERMINAL_SCHEMA = 'campaign-watch-terminal/5'
 
 #: The closed archive index (S-MIGRATION, Historical-data readers): the sealed sessions the evaluator reads, keyed by
 #: session ID, each with the record versions its files carry and, for the `campaign-run/4` sessions, the operator
@@ -31,12 +35,14 @@ ARCHIVE_VERSION_KEYS = ('manifest', 'receipt', 'driver', 'host', 'host_telemetry
 @dataclass(frozen=True)
 class ArchiveCombination:
     """One accepted set of record versions. `fields` names, for each record whose version here is not the current
-    one, the fields read from it; `labels` says whether its entries carry the operator labels."""
+    one, the fields read from it; `labels` says whether its entries carry the operator labels; `working_state` names
+    the plan version its sealed working-state snapshots and commits carry, where a historical reader reads them."""
 
     versions: dict
     fields: dict[str, tuple[str, ...]]
     labels: bool = False
     inputs: tuple[str, str, str] | None = None
+    working_state: str | None = None
 
 
 #: An old manifest is returned whole, as a current one is; its fields are the ones `read_run`, `facts.run_facts`
@@ -65,6 +71,9 @@ _COST_ARCHIVE_FIELDS = dict(receipt=_RECEIPT_7, driver=_DRIVER_7)
 #: the reader checks (`schema`, `telemetry_version`, `session`) and the ones the reader and `facts.run_facts` take.
 #: Nothing else differs for a reader: the dollar-limit fields a current trace adds are read by no evaluator code.
 _HOST_3 = ('schema', 'telemetry_version', 'session', 'actor_id', 'model', 'provider', 'effort', 'provider_routing')
+#: The manifest fields `read_run` and `facts.run_facts` take from a `campaign-run/18` manifest.
+_MANIFEST_18 = ('schema', 'session', 'player_store', 'source_commit', 'effort', 'files', 'labels', 'context', 'lineage',
+                'authorization', 'experiment_overlay', 'finish_up', 'operation_bounds', 'recovery', 'storage')
 _SHARED = dict(receipt=_RECEIPT_3, driver=_DRIVER_3, host=_HOST_3)
 #: Every accepted historical combination, bound to exact sealed session IDs. An index entry with any other is an error
 #: at load. `read_end_facts` applies the receipt, driver and run-ending fields and takes nothing else from an old
@@ -133,6 +142,15 @@ ARCHIVE_COMBINATIONS = (
              host='player-host/14', host_telemetry=14, run_ending='campaign-watch-terminal/4'),
         dict(_COST_ARCHIVE_FIELDS, manifest=(*_MANIFEST_12, 'context', 'reflection')),
         inputs=('player-host-inputs/6', 'delivered-knowledge/5', 'player-knowledge/5')),
+    # Owner decision, 9 December 2026: #1267's four sealed endurance admissions (`e0aadb65` and `0774dcaa`), kept
+    # for read-only inspection of their `player-working-state/2` plans after the `player-working-state/3` cutover.
+    # Their terminal, receipt and driver summary are verified and read whole, as the bound ending they record.
+    ArchiveCombination(
+        dict(manifest=BOUND_TERMINAL_MANIFEST_SCHEMA, receipt='campaign-receipt/11', driver='player-driver/11',
+             host='player-host/16', host_telemetry=16, run_ending=BOUND_TERMINAL_SCHEMA),
+        dict(manifest=_MANIFEST_18, host=_HOST_3),
+        inputs=('player-host-inputs/8', 'delivered-knowledge/6', 'player-knowledge/5'),
+        working_state='player-working-state/2'),
 )
 #: The manifest versions `read_manifest` names when it refuses one: the archived ones, then the current one.
 MANIFEST_SCHEMAS = tuple(dict.fromkeys(c.versions['manifest'] for c in ARCHIVE_COMBINATIONS))

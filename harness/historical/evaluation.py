@@ -29,9 +29,10 @@ from harness.evaluation.core.sources import (
 )
 from harness.jsonio import canonical
 from harness.trace.projection import valid_context
+from harness.watch_terminal import verify_watch_terminal_on_disk
 
 from .archive import (
-    AGENDA_MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS,
+    AGENDA_MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS, BOUND_TERMINAL_SCHEMA,
     HISTORICAL_DELIVERY_TELEMETRY, JOURNAL_MANIFEST_SCHEMAS, MANIFEST_SCHEMAS,
     ArchiveSession, accepted_versions, archive_entry,
 )
@@ -42,6 +43,8 @@ from .store import read_operations
 DRIVER_SCHEMA = 'player-driver/8'
 RECEIPT_SCHEMA = 'campaign-receipt/8'
 WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/4'
+BOUND_RECEIPT_SCHEMA = 'campaign-receipt/11'
+BOUND_DRIVER_SCHEMA = 'player-driver/11'
 LABEL_KEYS = ('arm', 'start', 'scenario', 'lineage', 'admission', 'world')
 
 
@@ -244,7 +247,8 @@ def iter_historical_host(path: Path, actor_hint: str, entry: ArchiveSession | No
     events = _iter_host(path, actor_hint, partial_tail=partial_tail, session=entry.session,
                         expected=(versions['host'], telemetry),
                         inputs=entry.combination.inputs if telemetry >= 13 else None,
-                        purpose_contract='explicit_reflection' if telemetry == 14 else 'legacy_implicit')
+                        purpose_contract='explicit_reflection' if telemetry == 14
+                        else 'player_only' if telemetry > 14 else 'legacy_implicit')
     return (_interpret_host(event, telemetry) for event in events)
 
 
@@ -364,10 +368,48 @@ def _ending(receipt: dict, watch: dict, driver: dict) -> EndFacts:
         final_settled=final_actor.get('settled') if isinstance(final_actor.get('settled'), dict) else None)
 
 
+def _bound_ending(run_dir: Path, manifest: dict, entry: ArchiveSession) -> EndFacts:
+    """A sealed run whose `campaign-watch-terminal/5` binds its receipt and `driver_ref` summary: verified on disk
+    without writing to the sealed directory, pinning the indexed receipt, terminal and driver schemas."""
+    terminal_path = run_dir / 'watch-terminal.json'
+    if terminal_path.is_symlink() or not terminal_path.is_file():
+        raise EvaluationError(f'{terminal_path}: missing or symlinked watch-terminal.json')
+    lineage = manifest.get('lineage')
+    try:
+        terminal, receipt = verify_watch_terminal_on_disk(run_dir, expected_session=manifest['session'],
+            expected_claim_id=lineage.get('claim_id') if isinstance(lineage, dict) else None, fsync_dir=False)
+    except (ValueError, OSError, KeyError) as exc:
+        raise EvaluationError(f'{terminal_path}: {exc}') from exc
+    versions = entry.combination.versions
+    if terminal.get('schema') != versions['run_ending'] or versions['run_ending'] != BOUND_TERMINAL_SCHEMA:
+        raise EvaluationError(f'{terminal_path}: expected {versions["run_ending"]!r}, found {terminal.get("schema")!r}')
+    if receipt.get('schema') != versions['receipt'] or versions['receipt'] != BOUND_RECEIPT_SCHEMA:
+        raise EvaluationError(f'{run_dir / "receipt.json"}: expected {versions["receipt"]!r}, found {receipt.get("schema")!r}')
+    driver_ref = receipt.get('driver_ref')
+    ref_name = driver_ref.get('ref') if isinstance(driver_ref, dict) else None
+    ref_sha = driver_ref.get('sha256') if isinstance(driver_ref, dict) else None
+    if (not isinstance(ref_name, str) or not ref_name or '/' in ref_name or '\\' in ref_name
+            or ref_name in ('.', '..') or not isinstance(ref_sha, str) or len(ref_sha) != 64):
+        raise EvaluationError(f'{run_dir / "receipt.json"}: missing or invalid driver_ref')
+    driver_bytes = _read_frozen_bytes(run_dir, ref_name)
+    driver_path = run_dir / ref_name
+    if driver_bytes is None or len(driver_bytes) > MAX_JSON_FILE_BYTES:
+        raise EvaluationError(f'{driver_path}: missing, symlinked or oversized driver summary')
+    if hashlib.sha256(driver_bytes).hexdigest() != ref_sha:
+        raise EvaluationError(f'{driver_path}: bytes differ from receipt driver_ref digest')
+    driver = loads(driver_bytes, str(driver_path))
+    if (not isinstance(driver, dict) or driver.get('schema') != versions['driver']
+            or versions['driver'] != BOUND_DRIVER_SCHEMA or driver.get('session') != manifest['session']):
+        raise EvaluationError(f'{driver_path}: expected {versions["driver"]!r} for session {manifest["session"]!r}')
+    return sources._live_ending(run_dir, manifest, terminal, receipt)
+
+
 def read_historical_end_facts(run_dir, manifest, *, entry=None, archived_actors=None):
     entry = entry if entry is not None else archive_entry(manifest)
     if entry is None:
         raise EvaluationError(f'{run_dir / "manifest.json"}: session is not listed for historical inspection')
+    if entry.combination.versions['run_ending'] == BOUND_TERMINAL_SCHEMA:
+        return _bound_ending(Path(run_dir), manifest, entry)
     receipt_path = run_dir / 'receipt.json'
     receipt = _optional_json(receipt_path, accepted_versions(entry, 'receipt', RECEIPT_SCHEMA)) or {}
     watch_path = run_dir / 'watch-terminal.json'

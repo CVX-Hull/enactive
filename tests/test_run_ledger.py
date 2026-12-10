@@ -32,7 +32,7 @@ def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, outcome: s
     """A finished package: its manifest, the supervisor's terminal and the receipt it binds."""
     directory = root / name
     directory.mkdir(parents=True)
-    manifest = json.dumps(dict(schema='campaign-run/18', context={}, session=session, source_commit=COMMIT,
+    manifest = json.dumps(dict(schema='campaign-run/19', context={}, session=session, source_commit=COMMIT,
         labels=dict(world='cdda-main', lineage='L9'), experiment_overlay=experiment_overlay,
         lineage=dict(key='k' * 8, config_sha256='d' * 64, parent_checkpoint_sha256=None, claim_id=CLAIM))).encode()
     (directory / 'manifest.json').write_bytes(manifest)
@@ -409,7 +409,7 @@ def test_current_evaluation_records_project_overlay_labels_into_metrics_snapshot
 ):
     from harness.evaluation.core.facts import run_facts
     from harness.evaluation.core.records import RecordWriter
-    manifest = dict(schema='campaign-run/18', session=SESSION, source_commit=COMMIT,
+    manifest = dict(schema='campaign-run/19', session=SESSION, source_commit=COMMIT,
                     labels=dict(world='cdda-main', lineage='L9'), experiment_overlay=overlay,
                     files={}, lineage=dict(key='k' * 8, config_sha256='d' * 64, parent_checkpoint_sha256=None, claim_id=CLAIM))
     facts = run_facts(manifest, {}, ())

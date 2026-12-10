@@ -48,5 +48,5 @@ def test_freezing_writes_current_contract_without_consuming_the_claim(tmp_path):
                 if key not in ('schema', 'lineage', 'storage', 'recovery', 'finish_up')}
     frozen = campaign_package.freeze_manifest(directory, selected, lineage.read_config(), root=tmp_path)
     assert validate(directory, tmp_path)[0] == frozen
-    assert frozen['schema'] == 'campaign-run/18' and frozen['lineage']['config_sha256'] == profile['lineage']['config_sha256']
+    assert frozen['schema'] == 'campaign-run/19' and frozen['lineage']['config_sha256'] == profile['lineage']['config_sha256']
     assert path.read_bytes() != original and lineage.read()[0]['claim'] is None

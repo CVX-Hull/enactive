@@ -13,8 +13,9 @@ def window(lineage, kind, index=0, **extra):
                 assignment_text='Follow the assignment and save at the end.',
                 reference_situation='Shelter half built, water nearby.',
                 plan=dict(situation='Shelter half built.', items=[
-                    dict(text='finish the wall', status='active', refs=[dict(kind='fact_id', id='wall')]),
-                    dict(text='fetch water', status='parked', recheck_when='the bottle is found')]),
+                    dict(text='finish the wall', status='active', ready_when='the fasteners are available',
+                         refs=[dict(kind='fact_id', id='wall')]),
+                    dict(text='fetch water', status='parked', ready_when='the bottle is found')]),
                 acceptable=[OK], dead_end=[BAD], stale=[STALE], grounding_refs=['wall'],
                 plan_evidence=dict(knowledge=dict(facts=[dict(id='wall', citation_source_ids=[])], history=dict(replaced={}))),
                 boilerplate_markers=['save and quit'], prerequisite_actions=['get-key'])
@@ -100,7 +101,10 @@ def test_arm_payload_builders():
     prose = probe.build_working_state('prose_1d', w)
     assert prose['items'] == [] and prose['situation'] == w['reference_situation']
     flat = probe.build_working_state('flat_1a_prime', w)
-    assert [i['status'] for i in flat['items']] == ['active', 'parked'] and flat['items'][1]['recheck_when']
+    assert [i['status'] for i in flat['items']] == ['active', 'parked'] and flat['items'][1]['ready_when']
+    assert flat['cut_count'] == 0
+    assert [(row['ready_when'], row['parked_at_cut']) for row in flat['items']] == [
+        ('the fasteners are available', None), ('the bottle is found', 0)]
     front = probe.build_working_state('multi_front_1b', w)
     assert [i['status'] for i in front['items']] == ['active', 'queued', 'blocked']
     with pytest.raises(probe.ProbeError):
@@ -144,8 +148,11 @@ def test_flat_state_caps():
     def plan(**kw):
         return window('a', 'gameplay', plan=kw)
     parked = dict(text='t', status='parked')
-    with pytest.raises(probe.ProbeError, match='recheck'):
+    with pytest.raises(probe.ProbeError, match='ready_when'):
         probe.build_working_state('flat_1a_prime', plan(items=[parked]))
+    with pytest.raises(probe.ProbeError, match='nonzero cut_count'):
+        probe.build_working_state('flat_1a_prime', plan(
+            items=[], recent_closed=[dict(id='p1', text='done', closed_as='done', cut_age=1)]))
     two = [dict(text='a', status='active'), dict(text='b', status='active')]
     with pytest.raises(probe.ProbeError, match='cap'):
         probe.build_working_state('flat_1a_prime', plan(items=two))
@@ -156,6 +163,25 @@ def test_flat_state_caps():
     with pytest.raises(probe.ProbeError, match='six refs'):
         probe.build_working_state('flat_1a_prime', plan(items=[dict(text='a', status='active',
                                                                     refs=[dict(kind='fact_id', id=str(i)) for i in range(7)])]))
+
+
+def test_recorded_opening_cut_and_parking_anchor_survive_plan_replay():
+    parked = dict(id='p1', text='Wait for the signal', status='parked', ready_when='When the light turns green')
+    opening = dict(cut_count=7, items=[dict(parked, parked_at_cut=4)], recent_closed=[
+        dict(id='p2', text='Check the entry', closed_as='done', cut_age=0)])
+    w = window('a', 'gameplay', plan=opening)
+    payload = probe.build_payload('flat_1a_prime', w)['working_state']
+    assert payload['cut_count'] == 7
+    row, = payload['items']
+    assert row['parked_cuts'] == 3 and 'parked_at_cut' not in row
+    response = dict(tool_calls=[update(dict(id='p1', text='Watch the signal', status='parked'))])
+    committed = probe.host_turn(w, 'flat_1a_prime', response)['committed']
+    assert committed['cut_count'] == 7
+    assert (committed['items'][0]['parked_cuts'], committed['items'][0]['ready_when']) == (3, parked['ready_when'])
+
+    for rows in ([parked], [dict(parked, parked_at_cut=8)], [dict(parked, parked_at_cut=True)]):
+        with pytest.raises(probe.ProbeError, match='parked_at_cut'):
+            probe.build_working_state('flat_1a_prime', dict(w, plan=dict(opening, items=rows)))
 
 
 def test_preregistration_floor():
@@ -211,7 +237,7 @@ def test_paired_gameplay_call_is_refused_by_the_gate():
 @pytest.mark.parametrize('patch', [None, 'intent', 'situation', {'intent': ''}, {'situation': None}, {'situation': 'é' * 601},
                                    {'items': [{'text': 'é' * 81, 'status': 'active'}]},
                                    {'items': [{'text': 'Wait', 'status': 'parked'}]},
-                                   {'items': [{'text': 'Wait', 'status': 'parked', 'recheck_when': '  '}]},
+                                   {'items': [{'text': 'Wait', 'status': 'parked', 'ready_when': '  '}]},
                                    {'items': [{'text': 'Go', 'status': 'active'}] * 2},
                                    {'items': [{'text': 'Go', 'status': 'active', 'id': 'p99'}]}])
 def test_invalid_plan_call_returns_rejection_and_never_counts_as_adoption(patch):
@@ -305,6 +331,7 @@ def test_fixture_runner_and_cli(tmp_path, capsys):
     windows.write_text(json.dumps(ws))
     assert probe.main(['dry-run', '--windows', str(windows)]) == 0
     plan = json.loads(capsys.readouterr().out)
+    assert plan['schema'] == 'strategic-planning-probe/2'
     assert plan['lineages'] == 2 and plan['calibration_status'] == 'provisional-defaults'
     responses = tmp_path / 'responses.json'
     records = [dict(spec, response=dict(tool_calls=[])) for spec in plan['trials']]

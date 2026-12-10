@@ -273,7 +273,7 @@ test('a high-mark cut delivers a bounded briefing, clears stale usage and warnin
     return observe(n, 1, [3, 4].includes(n) ? 95_000 : n === 5 ? 12_345 : 16);
   }, {contextCut:tokenCut, maxImages:12});
   const start = events.find(event => event.type === 'host-start');
-  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/16', 16, tokenCut]);
+  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/17', 17, tokenCut]);
   assert.ok(start.unsupported_features.includes('compaction'));
   const [held, cut] = cutEvents(events);
   assert.equal(cutEvents(events).length, 2);
@@ -549,7 +549,9 @@ test('cut markers diff from the previous briefing even after mid-segment deliver
   assert.equal(second.changes_since.claim_updates[0].text, 'Changed claim under the same lead.');
   assert.equal(second.changes_since.corrections, undefined);
   assert.deepEqual([boardIn(payloads[3]).cut_count, boardIn(payloads[3]).recent_closed], [2, []]);
+  assert.deepEqual([0, 2, 3].map(index => boardIn(payloads[index]).items[0].parked_cuts), [0, 1, 2]);
   assert.deepEqual(result.workingState.items.map(node=>node.id), ['p1']);
+  assert.equal(result.workingState.items[0].parked_at_cut, 0);
   assert.ok(!payloads[2].messages.some(message => messageText(message).startsWith('BEGIN FALLIBLE KNOWLEDGE UPDATE')));
   assert.deepEqual(cutEvents(events).map(event => event.uncovered_turns), [0, 0]);
   assert.equal(events.filter(event => event.type === 'context-cut-overflow').length, 0);

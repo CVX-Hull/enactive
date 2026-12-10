@@ -57,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_GET(self):
-        body = json.dumps(dict(schema='spectator-view/10', items=[])).encode()
+        body = json.dumps(dict(schema='spectator-view/11', items=[])).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -677,7 +677,7 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
 def test_planned_closeout_admits_only_a_verified_terminal_quit_input(tmp_path, driver_changes, receipt_changes,
                                                                      returncode, planned):
     run = tmp_path / 'run'
-    put(run / 'manifest.json', dict(schema='campaign-run/18', session=SESSION))
+    put(run / 'manifest.json', dict(schema='campaign-run/19', session=SESSION))
     sealed_with_driver(run, settled_through=68, tail=QUIT_TAIL, terminal_input=quit_eof_record(),
                        driver_changes=driver_changes, receipt_changes=receipt_changes)
     receipt = json.loads((run / 'receipt.json').read_bytes())

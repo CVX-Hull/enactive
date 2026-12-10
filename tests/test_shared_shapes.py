@@ -799,12 +799,15 @@ def test_clock_label_astral_code_point_length_parity():
 def test_board_schema_and_canonical_bytes_match_the_host():
     from tools.player_working_state import empty_working_state, serialize_working_state, working_state_sha256
 
-    board = dict(empty_working_state(), revision=1, situation='Check rain at camp 🌧')
+    board = dict(empty_working_state(), cut_count=2, revision=3, next_id=2, situation='Check rain at camp 🌧',
+                 items=[dict(id='p1', text='Check the crossing', status='parked', ready_when='The water recedes',
+                             parked_at_cut=1, refs=[])])
     validator = _load_validator('player-working-state.schema.json')
     validator.validate(board)
+    assert board['schema'] == 'player-working-state/3'
     assert not validator.is_valid(dict(board, threads=[]))
-    assert not validator.is_valid(dict(board, schema='player-working-state/1'))
-    commit = dict(session='a' * 32, actor='actor-10', ordinal=1, parent_sha256=None, cause='finish',
+    assert not validator.is_valid(dict(board, schema='player-working-state/2'))
+    commit = dict(session='a' * 32, actor='actor-10', ordinal=3, parent_sha256='d' * 64, cause='finish',
                   request_id='request-1', tool_call_id='tool-1', state_sha256=working_state_sha256(board), state=board)
     commit_validator = Draft202012Validator(dict(validator.schema, **{'$ref': '#/$defs/commit'}))
     commit_validator.validate(commit)

@@ -48,7 +48,7 @@ def test_live_imports_and_default_evaluation_leave_offline_modules_unloaded(tmp_
     from tests.test_evaluation_core import main_scenario
 
     run = main_scenario(tmp_path / 'run')
-    assert json.loads((run / 'manifest.json').read_text())['schema'] == 'campaign-run/18'
+    assert json.loads((run / 'manifest.json').read_text())['schema'] == 'campaign-run/19'
     code = f"""
 import sys, importlib
 from argparse import Namespace

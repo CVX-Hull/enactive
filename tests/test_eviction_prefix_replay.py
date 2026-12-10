@@ -49,7 +49,7 @@ def parts_for(letters, omitted='', cut=False):
 
 
 def fixture_route(sealed=False):
-    return dict(schema='player-host/14' if sealed else 'player-host/16', max_context_images=3, context_image_block=2,
+    return dict(schema='player-host/14' if sealed else 'player-host/17', max_context_images=3, context_image_block=2,
                 context_cut=dict(high_mark=6000, low_mark=2000, min_free=1),
                 model=dict(contextWindow=10000, maxTokens=1000,
                            cost=dict(input=1, cacheRead=0.05, cacheWrite=1.25, output=5)))
@@ -92,7 +92,7 @@ def write_run(run, *, sealed=False, number=1, start=BASE):
         emit('response-complete', request_id=request_id, purpose=purpose, usage_available=True, usage=tokens,
              reported_cost_usd=str(cost), spent_usd=str(spent), **({'counted_cost_usd': str(cost)} if sealed else {}))
 
-    emit('host-start', telemetry_version=14 if sealed else 16, actor_id=actor, session=SESSION, **{key: route[key] for key in (
+    emit('host-start', telemetry_version=14 if sealed else 17, actor_id=actor, session=SESSION, **{key: route[key] for key in (
         'schema', 'max_context_images', 'context_image_block', 'context_cut')})
     for number, (letters, omitted) in enumerate([
         ('a', ''), ('ab', ''), ('abc', ''), ('abcd', 'ab'), ('abcde', 'ab'), ('abcdef', 'abcd'),
@@ -360,7 +360,7 @@ def test_a_current_and_a_sealed_run_are_never_replayed_together_or_with_the_othe
     with pytest.raises(ValueError, match='host-start and route disagree on schema'):
         read_runs([sealed], False)
     (current / 'route.json').write_text(json.dumps(fixture_route(sealed=True)))
-    with pytest.raises(ValueError, match='expected player-host/16|unsupported host trace version|disagree'):
+    with pytest.raises(ValueError, match='expected player-host/17|unsupported host trace version|disagree'):
         read_runs([current], False)
     # the command takes the schedule from a file and reports a refusal as an error
     (current / 'route.json').write_text(json.dumps(fixture_route()))

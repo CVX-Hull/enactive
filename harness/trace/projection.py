@@ -61,7 +61,7 @@ from . import journal_reader
 from .manifest import ProjectionError, SCHEMA
 from .stores import STAGED_SCHEMA, STAGED_USER_VERSION, STORE_SCHEMA, STORE_USER_VERSION, SealedStoreError, sealed
 
-LIVE_HOST = (PLAYER_HOST, 16)
+LIVE_HOST = (PLAYER_HOST, 17)
 HISTORY_MODES = ('history_id', 'history_key', 'history_topic')
 PRIVATE_TOOLS = ('update_plan',)
 PRIVATE_EVENTS = ('working-state-commit', 'tail-notice')

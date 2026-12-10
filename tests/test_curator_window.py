@@ -9,7 +9,6 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
-import subprocess
 
 import pytest
 
@@ -221,21 +220,31 @@ def test_hint_sources_take_each_answered_calls_first_frame_before_any_second(tmp
     assert hint_sources(tmp_path, manifest, frames) == []
 
 
-def test_sealed_second_session_of_the_continuous_play_validation_opens_on_its_hinted_frame(tmp_path):
-    """Reads the local sealed run bd781801; hosted runners do not have it."""
-    common = subprocess.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-                            cwd=Path(__file__).parent, capture_output=True, text=True, check=True).stdout.strip()
-    sealed = Path(common).parent/'.runtime'/'evidence'/'continuous-play-validation-1170-bd781801-s02'
-    if not sealed.is_dir():
-        pytest.skip(f'local sealed evidence is absent: {sealed}')
+def test_projected_session_window_opens_on_its_hinted_frames(tmp_path):
+    """End-to-end projection -> restrict -> hint_sources -> opening_frames on a current campaign-run/19 trace."""
+    trace = make_long_session(tmp_path/'evidence', steps=8, actors=('actor-1',))
+    host_path = trace/'actors'/'actor-1'/'host.jsonl'
+    events = [json.loads(line) for line in host_path.read_text().splitlines()]
+    # Attach explicit in-window source_ids to the existing player_hint at step 6 and add a second hint at step 8.
+    for ev in events:
+        if ev.get('type') == 'tool-start' and ev.get('tool') == 'player_hint' and ev.get('arguments', {}).get('text') == 'hint at step 6':
+            ev['arguments'] = dict(ev['arguments'], source_ids=[frame_id(6), frame_id(7)])
+    last_wall = events[-1]['wall_time']
+    events.extend([
+        dict(type='tool-start', wall_time=last_wall, request_id='r-hint-8', tool_call_id='call-hint-8',
+             tool='player_hint', arguments=dict(text='hint at step 8', source_ids=[frame_id(8)])),
+        dict(type='tool-result', wall_time=last_wall, request_id='r-hint-8', tool_call_id='call-hint-8',
+             tool='player_hint', result=dict(ok=True)),
+    ])
+    host_path.write_text(''.join(json.dumps(ev) + '\n' for ev in events))
     out = tmp_path/'trace'
-    manifest = restrict(out, project([sealed], out), Window(sealed.name, 'actor-1', 42, 72))
+    manifest = restrict(out, project([trace], out), Window('s1', 'actor-1', 2, 8))
     frames = positions(out, manifest, {})
     hinted = hint_sources(out, manifest, frames)
-    assert [source.rsplit('-', 1)[1] for source in hinted] == ['1894', '2810', '2811']
+    assert hinted == [frame_id(6), frame_id(8), frame_id(7)]
     opening = opening_frames(frames, hint_frames=hinted)
-    assert [(pos['step'], frame.rsplit('-', 1)[1]) for frame, pos in opening] == [
-        (42, '1734'), (46, '1894'), (63, '2810'), (64, '2811')]
+    assert [(pos['step'], frame) for frame, pos in opening] == [
+        (2, frame_id(2)), (6, frame_id(6)), (7, frame_id(7)), (8, frame_id(8))]
 
 
 def test_gate_input_keeps_session_labels_separate_from_the_four_frame_position_keys(tmp_path):
