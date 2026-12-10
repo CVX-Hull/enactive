@@ -11,7 +11,7 @@ import { contest, knowledge } from './delivery-scenario.mjs';
 import { cutBriefing, openingBriefing, rankOverflowEntries, representsUpdate, substantiveDelta, updateDelivery,
   parseDeliveredKnowledgeJson, validateKnowledge, CUT_DELTA_CHARS, CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
 import { article, fact, model, position, reply, route, usageRecord, eventStream } from './host-scenario.mjs';
-import { runHost } from '../host.mjs';
+import { runHost, withPlacedNotices } from '../host.mjs';
 
 // Evidence gate 1 (reader parity), Node half: tests/test_shared_shapes.py loads the same directory for the Python
 // reference, and the Python reader's suite loads it too.
@@ -353,6 +353,60 @@ test('standalone fact overflow invokes BM25 even without article or character pr
   assert.equal(data.memory_map.unlisted.standalone_facts, 2);
   assert.equal(data.tactical_overflow.unlisted, 2);
   assert.equal(data.tactical_overflow.read_ids.length, 2);
+});
+
+test('world state and routine rows leave standalone capacity for tactical ranking', () => {
+  const value = {...knowledge(), articles:[], facts:[]};
+  const world = {scope:{game:'example', world:null}, branch_relation:'same'};
+  const pins = ['pinned', 'flagged'];
+  value.facts.push(
+    fact('pinned', {...world, statement_kind:'state', state_key:'pinned-key'}),
+    fact('flagged', {...world, needs_review:true}),
+    ...Array.from({length:36}, (_, n) => fact(`state-${n}`, {...world, statement_kind:'state',
+      state_key:`key-${n}`, seen:position(n + 2), text:n < 14 ? 'Quartz' : 'Reading'})),
+    ...Array.from({length:30}, (_, n) => fact(`routine-${n}`, {...world, text:'Routine'})),
+    fact('tactical', {text:'Jasper', tags:['jasper']}),
+  );
+  validateKnowledge(value);
+  const workingState = plan([item(1, {text:'Quartz', refs:[{kind:'fact_id', id:'pinned'}]})]);
+  const options = {workingState, recentIntents:['Jasper'], recentReadIds:['state-0'], reservedChars:2000};
+  const briefing = cutBriefing(value, options);
+  const data = payloadOf(briefing);
+  const worldIds = data.world_situation.rows.map(row => row.id);
+  const states = data.world_situation.rows.filter(row => row.state_key && row.id !== 'pinned');
+  assert.deepEqual(worldIds.slice(0, 2), pins);
+  assert.deepEqual(states.map(row => row.id), Array.from({length:8}, (_, n) => `state-${13 - n}`));
+  assert.ok(data.index.length >= 12);
+  assert.ok(data.index.some(row => row.id === 'tactical'));
+  assert.ok(data.index.some(row => row.id === 'state-0'));
+  const visible = new Set([...worldIds, ...data.index.map(row => row.id)]);
+  const omittedWorld = value.facts.filter(row => Object.hasOwn(row.scope, 'world') && !visible.has(row.id));
+  assert.equal(data.world_situation.unlisted, omittedWorld.length);
+  assert.ok(data.world_situation.read_ids.some(id => id.startsWith('state-')));
+  assert.ok(data.world_situation.read_ids.every(id => omittedWorld.some(row => row.id === id)));
+  assert.equal(data.memory_map.unlisted.standalone_facts, value.facts.length - visible.size);
+  assert.equal(visible.size, 24);
+  assert.ok(briefing.text.length + options.reservedChars <= CUT_BRIEFING_CHARS);
+  assert.equal(cutBriefing(value, options).text, briefing.text);
+  const prefix = [{role:'user', content:briefing.text}];
+  const appended = withPlacedNotices(prefix, [{at:prefix.length, message:{role:'user', content:'Later update'}}]);
+  assert.deepEqual(Buffer.from(JSON.stringify(appended.slice(0, prefix.length))), Buffer.from(JSON.stringify(prefix)));
+});
+
+test('more than twelve pins and flags still preserve all mandatory rows and leave remaining standalone slots to tactical', () => {
+  const value = {...knowledge(), articles:[], facts:[]};
+  const world = {scope:{game:'example', world:null}, branch_relation:'same'};
+  const flags = Array.from({length:15}, (_, n) => fact(`flag-${n}`, {...world, needs_review:true, text:`Flag ${n}`}));
+  const states = Array.from({length:10}, (_, n) => fact(`state-${n}`, {...world, statement_kind:'state',
+    state_key:`key-${n}`, text:`State ${n}`}));
+  const tactical = Array.from({length:12}, (_, n) => fact(`tac-${n}`, {text:`Jasper ${n}`, tags:['jasper']}));
+  value.facts.push(...flags, ...states, ...tactical);
+  validateKnowledge(value);
+  const briefing = cutBriefing(value, {recentIntents:['Jasper']});
+  const data = payloadOf(briefing);
+  assert.deepEqual(data.world_situation.rows.map(row => row.id), flags.map(row => row.id));
+  assert.equal(data.index.length, 9);
+  assert.equal(briefing.index_ids.length, 24);
 });
 
 test('read IDs resolve to current records before hop propagation, without matching their slug words', () => {
