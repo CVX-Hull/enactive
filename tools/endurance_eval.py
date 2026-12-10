@@ -142,6 +142,7 @@ class Admission:
     sources: dict = field(default_factory=dict)
     actors: set = field(default_factory=set)
     traces: dict = field(default_factory=dict)
+    opening_walls: dict = field(default_factory=dict)
     replay: dict = field(default_factory=dict)
     exposure: dict = field(default_factory=dict)
 
@@ -155,7 +156,8 @@ class Admission:
 
     def ingest_page(self, page):
         self.operations.update((op['id'], op) for op in page['operations'])
-        self.sources.update((row['id'], dict(strict_loads(row['metadata']), op_seq=row['op_seq']))
+        self.sources.update((row['id'], dict(strict_loads(row['metadata']), op_seq=row['op_seq'],
+                                             state=row['state'], created_wall=row['created_wall']))
                             for row in page['sources'])
         self.actors.update(actor['id'] for actor in page['actors'])
 
@@ -188,15 +190,17 @@ def _turns(admissions):
         admission.actors.update(traces)
         for actor, path in traces.items():
             epoch += 1
-            requests, cuts, pending = {}, {}, defaultdict(list)
+            requests, cuts, pending = {}, set(), defaultdict(list)
             turn = None
             for entry in sources.iter_host(path, actor, session=admission.session, partial_tail=True):
                 line, event, kind = entry.line, entry.fields, entry.type
+                if kind == 'host-start':
+                    admission.opening_walls[actor] = entry.wall
                 if kind not in TRACE_EVENTS:
                     continue
                 request = event.get('request_id', event.get('receiving_player_request_id'))
                 if kind == 'context-cut' and event.get('outcome') == 'cut':
-                    cuts[request] = line
+                    cuts.add(request)
                     context_cuts += 1
                 if kind == 'handoff':
                     handoffs += 1
@@ -204,15 +208,16 @@ def _turns(admissions):
                     if request in cuts:
                         epoch += 1
                     turn = Turn(len(turns), admission, actor, request, epoch)
-                    turn.events.extend(pending.pop(request, ()))
+                    turn.events.extend(sorted([*pending.pop(None, ()), *pending.pop(request, ())]))
                     requests[request] = turn
                     turns.append(turn)
                 if request in requests:
                     requests[request].events.append((line, event))
                 elif request is not None:
                     pending[request].append((line, event))
-                elif kind == 'working-state-commit' and turn is not None:
-                    turn.events.append((line, event))
+                elif kind == 'working-state-commit':
+                    # A null-request cut commit precedes the marker for the next foreground turn.
+                    (turn.events if turn is not None else pending[None]).append((line, event))
             admission.traces[actor] = list(requests.values())
         inputs = [op for op in admission.operations.values() if op['kind'] == 'input']
         start, end = (admission.receipt.get(key) for key in ('started_at', 'ended_at'))
@@ -526,12 +531,15 @@ def _value_digest(fact):
     return hashlib.sha256(canonical(value, sort_keys=True).encode()).hexdigest()
 
 
-def _premise(ref, snapshot, *, earned):
+def _premise(ref, snapshot, local_sources, observed_wall, *, earned):
     if ref.get('premise') in {'ok', 'uncertain', 'stale'}:
         return ref['premise']
     if ref['kind'] == 'source_id':
         # A new pin was accepted by the host's source-evidence gate.
-        return 'ok' if earned else 'unknown'
+        source = local_sources.get(ref['id'])
+        retained = (source is not None and source['state'] == 'retained' and observed_wall is not None
+                    and source['created_wall'] <= observed_wall)
+        return 'ok' if earned or retained else 'unknown'
     if snapshot is None:
         return 'unknown'
     facts = {fact['id']: fact for fact in snapshot['facts']}
@@ -573,6 +581,19 @@ def _items(state):
     return {row['id']: row for row in state['items']} if state else {}
 
 
+def _matches_cut(commit, event, line):
+    if commit is None:
+        return False
+    point, before, after = commit
+    if (before is None or point['trace_line'] >= line
+            or after['revision'] != event.get('working_state_revision')
+            or after['cut_count'] != event.get('working_state_cut_count')):
+        return False
+    recent_closed = [dict(row, cut_age=1) for row in before['recent_closed'] if row['cut_age'] == 0]
+    return after == dict(before, revision=before['revision'] + 1, cut_count=before['cut_count'] + 1,
+                         recent_closed=recent_closed)
+
+
 @dataclass
 class BoardLifecycle:
     snapshots: list = field(default_factory=list)
@@ -582,39 +603,41 @@ class BoardLifecycle:
     pending: dict = field(default_factory=dict)
     state: dict | None = None
 
-    def start_actor(self, state, point, *, can_resume, knowledge):
-        carried = state is not None and self.previous_final is not None and state == self.previous_final and can_resume
-        self.pending = {}
-        if carried:
-            for identity, item in _items(state).items():
-                if item['status'] == 'active' or (item['status'] == 'parked' and item.get('recheck_when')):
-                    row = dict(item_id=identity, before=self.previous_point, successor=point,
-                               boundary=_boundary(self.previous_point, point), status=item['status'],
-                               recheck_when=item['recheck_when'], recovery=None)
-                    self.carries.append(row)
-                    self.pending[identity] = row
-        self.observe(state, point, 'opening', knowledge, changed=False)
+    def register_carries(self, before, successor, state):
+        self.pending.clear()
+        for identity, item in _items(state).items():
+            if item['status'] == 'active' or (item['status'] == 'parked' and item.get('recheck_when')):
+                row = dict(item_id=identity, before=before, successor=successor,
+                           boundary=_boundary(before, successor), status=item['status'],
+                           recheck_when=item['recheck_when'], recovery=None)
+                self.carries.append(row)
+                self.pending[identity] = row
 
-    def observe(self, state, point, cause, knowledge, *, changed):
+    def start_actor(self, state, point, knowledge, local_sources, observed_wall, *, can_resume):
+        carried = state is not None and self.previous_final is not None and state == self.previous_final and can_resume
+        self.register_carries(self.previous_point, point, state if carried else None)
+        self.observe(state, point, 'opening', knowledge, local_sources, observed_wall)
+
+    def observe(self, state, point, cause, knowledge, local_sources, observed_wall):
         if state is None:
             self.state = None
             return []
-        before, now = _items(self.state) if changed else {}, _items(state)
+        before, now = _items(self.state), _items(state)
         earned = []
         rows = []
         for identity, item in now.items():
             old_refs = before.get(identity, {}).get('refs', [])
             refs = []
             for ref in item['refs']:
-                new = changed and cause == 'update_plan' and ref not in old_refs
+                new = cause == 'update_plan' and ref not in old_refs
                 entry = dict(kind=ref['kind'], id=ref['id'], earned_here=new,
-                             premise=_premise(ref, knowledge, earned=new))
+                             premise=_premise(ref, knowledge, local_sources, observed_wall, earned=new))
                 refs.append(entry)
                 if new:
                     earned.append(ref)
             rows.append(dict(id=identity, status=item['status'], recheck_when=item['recheck_when'],
                              stop_when=item['stop_when'], refs=refs))
-        if changed and cause == 'update_plan':
+        if cause == 'update_plan':
             closed = {row['id']: row['closed_as'] for row in state['recent_closed']}
             for identity, record in list(self.pending.items()):
                 old, new = before.get(identity), now.get(identity)
@@ -636,8 +659,8 @@ class BoardLifecycle:
         self.state = state
         return earned
 
-    def end_actor(self, final, point, knowledge):
-        self.observe(final, point, 'final', knowledge, changed=False)
+    def end_actor(self, final, point, knowledge, local_sources, observed_wall):
+        self.observe(final, point, 'final', knowledge, local_sources, observed_wall)
         self.previous_final, self.previous_point = final, point
 
 
@@ -709,16 +732,30 @@ def _knowledge_and_board(admissions, turns, knowledge):
                 initial = _board_state(admission.run/'working-state.json')
             same_admission = board.previous_point is not None and board.previous_point['session'] == admission.session
             actor_point = dict(session=admission.session, actor=actor, request_id=None)
-            board.start_actor(initial, actor_point, can_resume=same_admission or admission.resumed, knowledge=start)
+            local_sources = admission.sources
+            board.start_actor(initial, actor_point, start, local_sources, admission.opening_walls.get(actor),
+                              can_resume=same_admission or admission.resumed)
             snapshot = start
             repository = start['repository_id'] if start else None
-            final_digest = None
+            final_digest = final_wall = None
+            cut_commit = None
             opening = True
             for turn in actor_turns:
+                receiving_cut, cut_commit = cut_commit, None
                 for line, event in turn.events:
                     point = turn.where(line)
                     kind = event['type']
-                    if kind == 'knowledge-delivery' and event.get('outcome') == 'delivered':
+                    if kind == 'context-cut':
+                        if event.get('outcome') == 'cut':
+                            if _matches_cut(receiving_cut, event, line):
+                                before, _, carried = receiving_cut
+                                board.register_carries(before, point, carried)
+                            else:
+                                board.pending.clear()
+                        receiving_cut = None
+                    elif kind == 'request-start':
+                        receiving_cut = cut_commit = None
+                    elif kind == 'knowledge-delivery' and event.get('outcome') == 'delivered':
                         snapshot = find(event['version'])
                         if snapshot is not None:
                             repository = snapshot['repository_id']
@@ -734,12 +771,18 @@ def _knowledge_and_board(admissions, turns, knowledge):
                                        if name in {'parked-recheck', 'premise-degraded', 'resume-degraded'})
                     elif kind in {'handoff', 'player-finish'}:
                         final_digest = event.get('working_state_sha256')
+                        final_wall = sources._wall(event.get('wall_time'))
                         lifecycle_events.append(dict(at=point, kind=kind,
                                                      working_state_sha256=event.get('working_state_sha256')))
                     elif kind == 'working-state-commit':
+                        receiving_cut = None
                         state = _committed_state(admission, actor, event, previous_tip)
                         previous_tip = event['commit_sha256']
-                        refs = board.observe(state, point, event['cause'], snapshot, changed=True)
+                        cause = event['cause']
+                        cut_commit = ((point, board.state, state)
+                                      if cause == 'cut' and event.get('request_id') is None else None)
+                        refs = board.observe(state, point, cause, snapshot, local_sources,
+                                             sources._wall(event.get('wall_time')))
                         for ref in refs:
                             ids = ([ref['id']] if ref['kind'] == 'fact_id' else
                                    [fact['id'] for fact in snapshot.get('facts', [])
@@ -754,7 +797,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
             final = _board_state(actor_dir/'working-state-final.json')
             if final is not None and final_digest and working_state_sha256(final) != final_digest:
                 raise ValueError(f'{actor_dir}: final working state differs from the lifecycle event')
-            board.end_actor(final, actor_point, snapshot)
+            board.end_actor(final, actor_point, snapshot, local_sources, final_wall)
 
     epoch_last = {}
     for turn in turns:
@@ -809,6 +852,7 @@ def _board_summary(snapshots, carries, notices, events):
     conditions = set()
     stops = set()
     parked = set()
+    causes = Counter(snapshot['cause'] for snapshot in snapshots)
     present, earned = Counter(), Counter()
     for snapshot in snapshots:
         for item in snapshot['items']:
@@ -826,6 +870,7 @@ def _board_summary(snapshots, carries, notices, events):
     refs = [dict(kind=kind, premise=premise, snapshot_occurrences=present[kind, premise],
                  earned=earned[kind, premise]) for kind, premise in sorted(present)]
     return dict(state_snapshots=snapshots, carry_opportunities=carries, notices=notices, lifecycle_events=events,
+                update_plan_commits=causes['update_plan'], cut_commits=causes['cut'],
                 distinct_parked_items=len(parked), recheck_conditions=len(conditions), stop_conditions=len(stops),
                 refs=refs, successor_recoveries=sum(row['recovery'] is not None for row in carries),
                 parked_recheck_notices=sum(row['kind'] == 'parked-recheck' for row in notices),
@@ -929,7 +974,10 @@ def markdown(report):
                       f"{omissions['discovered']} same-epoch discoveries "
                       f"({omissions['distinct_discovery_events']} distinct discovery events).",
                       f"- Interrupted goals recorded {goals['distinct_parked_items']} parked items and "
-                      f"{goals['successor_recoveries']} successor recoveries.", ''])
+                      f"{goals['successor_recoveries']} successor recoveries. "
+                      f"The {len(goals['state_snapshots'])} working-state snapshots include "
+                      f"{goals['update_plan_commits']} `update_plan` commits and {goals['cut_commits']} "
+                      "mechanical cut commits.", ''])
 
 
 def main(argv=None):
