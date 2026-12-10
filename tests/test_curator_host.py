@@ -1112,3 +1112,308 @@ def test_host_prompt_guides_transition_bracket_closure_and_count_reconciliation(
     assert '3, 3, and 2' in rows['storage-rations-count']['text'] and '8 total' in rows['storage-rations-count']['text']
     assert rows['storage-rations-count']['scope']['ruleset'] == 'standard'
     assert json.loads(repo._show('v2', 'knowledge.json'))['schema'] == 'curator-knowledge/7'
+
+
+# ---------------------------------------------------------------- live hygiene over a bounded trailing slice (#1280)
+def live_hygiene_world(tmp_path):
+    """One admission published twice across a handoff: v1 cites a source the trailing slice does not stage,
+    v2 cites two it does, one of which is evicted afterwards.
+
+    Operations 1 to 3 are actor-1's and 4 to 6 actor-2's. With a ceiling of 5, hygiene asks for 2 to 6 and
+    stages actor-2's 4 to 6, so the cited source of operation 2 is before the slice."""
+    from harness.curator.gate import gate
+    from harness.curator.runner import LiveReader, Settings
+    from harness.curator.window import positions
+    from harness.trace.projection import project
+    from tests.test_trace_snapshot import prepare_actor
+    from tests.test_trace_stores import Run
+
+    run = Run(tmp_path)
+    sources = {}
+    for number in range(1, 7):
+        if number == 4:
+            run.store.set_actor_stage('actor-1', 'quiescent')
+        sources[number] = run.settle('actor-1' if number <= 3 else 'actor-2', frame=True)[2]
+    prepare_actor(run, 'actor-1', operations=3)
+    log = prepare_actor(run, 'actor-2', operations=6)/'host.jsonl'
+    log.write_text(''.join(line for line in log.read_text().splitlines(keepends=True)
+                           if not re.search(r'"c[1-3]"', line)))
+    directory = tmp_path/'runner'
+    (directory/'snapshots').mkdir(parents=True)
+    reader = LiveReader(run.directory, directory, Settings(trigger_steps=5, ceiling_steps=5))
+    read = reader(0, 5)
+    repo = Repository(tmp_path/'knowledge'/'live', 'cdda')
+    repo.ensure()
+
+    def fact(identity, *numbers):
+        return dict(op='add_fact', fact=dict(
+            schema='curator-fact/8', record='fact', id=identity, statement_kind='observation', tags=['control'],
+            text=f'statement {identity}', scope={}, links=[], citations=[sources[n] for n in numbers],
+            subject='one subject'))
+
+    for actor, first, last, changes in (('actor-1', 1, 3, [fact('early', 2)]),
+                                        ('actor-2', 4, 6, [fact('late', 6), fact('evicted-later', 5)])):
+        parent = tmp_path/f'admission-{actor}'
+        parent.mkdir()
+        staged = reader.stage(read, Window(run.directory.name, actor, first, last), parent)
+        out = parent/'trace'
+        frames = positions(out, project([staged.directory], out), repo.provenance()['frames'])
+        submission = parent/'submission'
+        submission.mkdir()
+        (submission/'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version=repo.published(), summary=actor, changes=changes)))
+        verdict = gate(repo, submission, session_id=actor, window_frames=frames, session_kind='admission',
+                       coverage=dict(schema='curator-coverage/2', session=run.directory.name, actor=actor,
+                                     last_step=last))
+        assert verdict['status'] == 'published', verdict
+    run.evict(sources[5])
+    assert repo.provenance()['last_admission']['citations'] == sorted(sources[n] for n in (2, 5, 6))
+    return run, reader, read, repo, directory, sources
+
+
+def live_hygiene_config(tmp_path, upstream):
+    from tools.curator_host import live_runner
+
+    path = tmp_path/'runner.json'
+    path.write_text(json.dumps(dict(
+        schema='curator-runner-config/4', arm='terra', knowledge_root=str(tmp_path/'knowledge'/'live'),
+        upstream=upstream, service_tier='default', trigger_steps=5, ceiling_steps=5,
+        host=dict(max_output_tokens=4096, request_timeout_seconds=30),
+        hygiene=dict(max_requests=8, wall_seconds=90))))
+    return live_runner.read_config(path, tmp_path)
+
+
+@native
+def test_live_hygiene_merges_a_fact_cited_before_the_staged_slice(tmp_path, monkeypatch):
+    from harness.curator.gate import current, gate
+    from tests import curator_stand_in
+    from tools.curator_host import live_runner
+
+    _require_curator_host()
+    run, reader, read, repo, directory, sources = live_hygiene_world(tmp_path)
+    before, cursors = repo.provenance(), reader.model.cursors()
+    coverage = json.loads(repo.snapshot(repo.published())['coverage.json'])
+
+    def script(messages, attack=None, *, unfiled=False):
+        turns = sum(1 for message in messages if message.get('role') == 'assistant')
+        if turns == 0:
+            return [('read_file', {'path': 'brief.md'}), ('read_file', {'path': 'trace/manifest.json'})]
+        if turns == 1:
+            merged = dict(schema='curator-fact/8', record='fact', id='merged', statement_kind='observation',
+                          tags=['control'], text='one statement', scope={}, links=[], citations=[],
+                          subject='one subject')
+            body = dict(schema='curator-submission/5', base_version='v2', summary='merge', changes=[
+                dict(op='supersede_fact', ids=['early', 'late'], reason_kind='restated', fact=merged)])
+            return [('write_file', {'path': 'submissions/merge/submission.json', 'content': json.dumps(body)}),
+                    ('validate_submission', {'submission': 'merge'})]
+        return [('finish', {'summary': 'merged'})] if turns == 2 else None
+
+    monkeypatch.setattr(curator_stand_in, 'script', script)
+    with StandIn() as stand_in:
+        config = live_hygiene_config(tmp_path, stand_in.url)
+        model = live_runner.session_host_configuration(config, PRICES, text_only=True, max_requests=8,
+                                                       wall_seconds=90, max_output_tokens=4096)
+        broker = start_broker(tmp_path, stand_in.url, model_config=model)
+        try:
+            url = broker.issue_token('curator', 'shadow-test', actor_id='hygiene-1')['base_url']
+            sessions = live_runner.Sessions(directory, config, repo, url, reader=reader)
+            outcome = sessions.hygiene(read, 'hygiene-1')
+        finally:
+            broker.shutdown()
+            run.store.connection.close()
+    assert outcome.state == 'sealed', outcome
+    assert [v['status'] for v in outcome.verdicts] == ['published'], outcome
+    assert len(stand_in.requests) == 3
+
+    record = repo.state/'sessions'/outcome.session_id
+    brief = (record/'brief.md').read_text()
+    assert 'bounded trailing slice of the last admission, for actor `actor-2` (canonical `seq` 4 to 6)' in brief
+    tool_messages = [curator_stand_in._text(m) for m in stand_in.requests[-1]['body']['messages']
+                     if m.get('role') == 'tool']
+    manifest_text = next(text for text in tool_messages if '"staged_slice"' in text)
+    manifest = json.loads(manifest_text)
+    assert manifest['staged_slice'] == dict(session=run.directory.name, actor='actor-2', first=4, last=6)
+    assert manifest['grooming_unavailable_citations'] == [sources[5]]
+
+    merged = next(f for f in repo.facts() if f['id'] == 'merged' and current(f))
+    assert sorted(merged['citations']) == sorted([sources[2], sources[6]])
+    assert repo.provenance()['last_admission'] == before['last_admission']
+    assert repo.provenance()['frames'][sources[2]] == before['frames'][sources[2]]
+    assert json.loads(repo.snapshot(repo.published())['coverage.json']) == coverage
+    assert reader.model.cursors() == cursors
+
+    # A new fact gets no authority over the off-slice source from having it in the admission's citations.
+    submission = tmp_path/'claim'
+    submission.mkdir()
+    (submission/'submission.json').write_text(json.dumps(dict(
+        schema='curator-submission/5', base_version=repo.published(), summary='claim', changes=[dict(
+            op='add_fact', fact=dict(schema='curator-fact/8', record='fact', id='claimed', tags=['control'],
+                                     statement_kind='observation', text='claimed', scope={}, links=[],
+                                     citations=[sources[2]], subject='another subject'))])))
+    in_slice = {sources[6]: before['frames'][sources[6]]}
+    verdict = gate(repo, submission, session_id='claim', window_frames=in_slice, coverage=coverage,
+                   session_kind='hygiene', session_labels={})
+    assert verdict['status'] == 'rejected' and 'outside the trace window' in verdict['diagnostics'][0], verdict
+
+
+@native
+def test_live_hygiene_still_aborts_when_the_projection_loses_an_in_slice_citation(tmp_path, monkeypatch):
+    from tools.curator_host import live_runner
+
+    _require_curator_host()
+    run, reader, read, repo, directory, sources = live_hygiene_world(tmp_path)
+    project = live_runner.project
+
+    def losing(sessions, out):
+        manifest = project(sessions, out)
+        steps = out/run.directory.name/'actor-2'/'steps.jsonl'
+        steps.write_text(''.join(line for line in steps.read_text().splitlines(keepends=True)
+                                 if sources[6] not in line))
+        (out/'frames'/f'{sources[6]}.png').unlink()
+        del manifest['files'][f'frames/{sources[6]}.png']
+        return manifest
+
+    monkeypatch.setattr(live_runner, 'project', losing)
+    sessions = live_runner.Sessions(directory, live_hygiene_config(tmp_path, 'http://127.0.0.1:9'), repo,
+                                    BROKER_URL, reader=reader)
+    try:
+        outcome = sessions.hygiene(read, 'hygiene-1')
+    finally:
+        run.store.connection.close()
+    assert outcome.state == 'aborted' and not outcome.verdicts
+    closed = json.loads((repo.state/'sessions'/outcome.session_id/'close-out.json').read_text())
+    error, = closed['manifest']['lifecycle']['errors']
+    assert error == f"session: WindowError: last admission citations missing from trace: ['{sources[6]}']"
+    assert repo.published() == 'v2'
+
+
+@native
+@pytest.mark.parametrize('case', ['post_tombstone_citation', 'handoff_first_evicted', 'session_first_evicted'])
+def test_live_hygiene_handles_evicted_frame_before_later_citation_or_first_op(tmp_path, monkeypatch, case):
+    from harness.curator.gate import gate
+    from harness.curator.knowledge import Repository
+    from harness.curator.runner import LiveReader, Settings
+    from harness.curator.window import Window, positions
+    from harness.trace.projection import project
+    from tests import curator_stand_in
+    from tests.test_trace_snapshot import prepare_actor
+    from tests.test_trace_stores import Run
+    from tools.curator_host import live_runner
+
+    _require_curator_host()
+    run = Run(tmp_path)
+    sources = {}
+    if case == 'post_tombstone_citation':
+        for number in range(1, 7):
+            sources[number] = run.settle('actor-1', frame=True)[2]
+        prepare_actor(run, 'actor-1', operations=6)
+        run.evict(sources[5])
+        admissions = [('actor-1', 1, 6, 4, [dict(
+            op='add_fact', fact=dict(schema='curator-fact/8', record='fact', id='after-gap',
+                                     statement_kind='observation', tags=['control'], text='after gap',
+                                     scope={}, links=[], citations=[sources[6]], subject='gap'))])]
+        expected_slice = dict(session=run.directory.name, actor='actor-1', first=2, last=6)
+        expected_coverage_last = 4
+    elif case == 'handoff_first_evicted':
+        for number in range(1, 7):
+            if number == 4:
+                run.store.set_actor_stage('actor-1', 'quiescent')
+            sources[number] = run.settle('actor-1' if number <= 3 else 'actor-2', frame=True)[2]
+        prepare_actor(run, 'actor-1', operations=3)
+        log = prepare_actor(run, 'actor-2', operations=6)/'host.jsonl'
+        log.write_text(''.join(line for line in log.read_text().splitlines(keepends=True)
+                               if not re.search(r'"c[1-3]"', line)))
+        run.evict(sources[4])
+        admissions = [
+            ('actor-1', 1, 3, 3, [dict(
+                op='add_fact', fact=dict(schema='curator-fact/8', record='fact', id='early',
+                                         statement_kind='observation', tags=['control'], text='early',
+                                         scope={}, links=[], citations=[sources[2]], subject='early'))]),
+            ('actor-2', 4, 6, 3, [dict(
+                op='supersede_fact', ids=['early'], reason_kind='restated',
+                fact=dict(schema='curator-fact/8', record='fact', id='early-restated',
+                          statement_kind='observation', tags=['control'], text='early restated',
+                          scope={}, links=[], citations=[], subject='early'))]),
+        ]
+        expected_slice = dict(session=run.directory.name, actor='actor-2', first=4, last=4)
+        expected_coverage_last = 3
+    else:
+        (tmp_path/'prior').mkdir()
+        prior_run = Run(tmp_path/'prior', session='b' * 32)
+        prior_source = prior_run.settle('actor-1', frame=True)[2]
+        prepare_actor(prior_run, 'actor-1', operations=1)
+        prior_run.store.seal_and_close()
+        prior_dir = prior_run.directory.rename(tmp_path/'prior'/'prior-session')
+        for number in range(1, 4):
+            sources[number] = run.settle('actor-1', frame=True)[2]
+        prepare_actor(run, 'actor-1', operations=3)
+        run.evict(sources[1])
+        admissions = [('actor-1', 1, 3, 0, [dict(
+            op='supersede_fact', ids=['prior-fact'], reason_kind='restated',
+            fact=dict(schema='curator-fact/8', record='fact', id='prior-restated',
+                      statement_kind='observation', tags=['control'], text='prior restated',
+                      scope={}, links=[], citations=[], subject='prior'))])]
+        expected_slice = dict(session=run.directory.name, actor='actor-1', first=1, last=1)
+        expected_coverage_last = 0
+
+    directory = tmp_path/'runner'
+    (directory/'snapshots').mkdir(parents=True)
+    reader = LiveReader(run.directory, directory, Settings(trigger_steps=5, ceiling_steps=5))
+    read = reader(0, 6)
+    repo = Repository(tmp_path/'knowledge'/'live', 'cdda')
+    repo.ensure()
+    if case == 'session_first_evicted':
+        out = tmp_path/'prior-trace'
+        frames = positions(out, project([prior_dir], out), repo.provenance()['frames'])
+        submission = tmp_path/'prior-submission'
+        submission.mkdir()
+        (submission/'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version=repo.published(), summary='prior', changes=[dict(
+                op='add_fact', fact=dict(schema='curator-fact/8', record='fact', id='prior-fact',
+                                         statement_kind='observation', tags=['control'], text='prior',
+                                         scope={}, links=[], citations=[prior_source], subject='prior'))])))
+        verdict = gate(repo, submission, session_id='prior', window_frames=frames, session_kind='admission',
+                       coverage=dict(schema='curator-coverage/2', session=prior_dir.name,
+                                     actor='actor-1', last_step=1))
+        assert verdict['status'] == 'published', verdict
+    for actor, first, last, verified, changes in admissions:
+        parent = tmp_path/f'admission-{actor}'
+        parent.mkdir()
+        staged = reader.stage(read, Window(run.directory.name, actor, first, last), parent)
+        out = parent/'trace'
+        frames = positions(out, project([staged.directory], out), repo.provenance()['frames'])
+        submission = parent/'submission'
+        submission.mkdir()
+        (submission/'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version=repo.published(), summary=actor, changes=changes)))
+        verdict = gate(repo, submission, session_id=actor, window_frames=frames, session_kind='admission',
+                       coverage=dict(schema='curator-coverage/2', session=run.directory.name, actor=actor,
+                                     last_step=verified))
+        assert verdict['status'] == 'published', verdict
+
+    def script(messages, attack=None, *, unfiled=False):
+        turns = sum(1 for message in messages if message.get('role') == 'assistant')
+        if turns == 0:
+            return [('read_file', {'path': 'trace/manifest.json'})]
+        return [('finish', {'summary': 'nothing needed'})] if turns == 1 else None
+
+    monkeypatch.setattr(curator_stand_in, 'script', script)
+    with StandIn() as stand_in:
+        config = live_hygiene_config(tmp_path, stand_in.url)
+        model = live_runner.session_host_configuration(config, PRICES, text_only=True, max_requests=4,
+                                                       wall_seconds=90, max_output_tokens=4096)
+        broker = start_broker(tmp_path, stand_in.url, model_config=model)
+        try:
+            url = broker.issue_token('curator', 'shadow-test', actor_id='hygiene-1')['base_url']
+            sessions = live_runner.Sessions(directory, config, repo, url, reader=reader)
+            outcome = sessions.hygiene(read, 'hygiene-1')
+        finally:
+            broker.shutdown()
+            run.store.connection.close()
+    assert outcome.state == 'sealed', outcome
+    tool_messages = [curator_stand_in._text(m) for m in stand_in.requests[-1]['body']['messages']
+                     if m.get('role') == 'tool']
+    manifest_text = next(text for text in tool_messages if '"staged_slice"' in text)
+    manifest = json.loads(manifest_text)
+    assert manifest['staged_slice'] == expected_slice
+    assert json.loads(repo.snapshot(repo.published())['coverage.json'])['last_step'] == expected_coverage_last

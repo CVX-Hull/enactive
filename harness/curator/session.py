@@ -34,8 +34,8 @@ from harness.trace.sidecar import validate
 from . import check, hygiene, sandbox, temporal, type_usage
 from .containers import Drafts, UnsafeTree, read_tree, write_tree
 from .gate import _history, gate, journal as gate_journal
-from .window import (FULL, Window, coverage as window_coverage, restrict, positions, grooming_context, hint_sources,
-                     opening_frames)
+from .window import (FULL, STAGED_SLICE, Window, coverage as window_coverage, restrict, positions, grooming_context,
+                     hint_sources, opening_frames)
 from .knowledge import Repository
 
 TRACE_PACKAGE = Path(__file__).resolve().parents[1]/'trace'
@@ -175,9 +175,16 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
                         + (' (cited by a player hint)' if frame in hint_frames else '')
                         for frame, position in opening)]
     if session_kind == 'hygiene':
+        staged = trace_manifest.get(STAGED_SLICE)
+        contents = ('The trace contains the last admission\'s cited frames and the first and last framed '
+                    'operations of each actor.' if staged is None else
+                    f"The trace is a bounded trailing slice of the last admission, for actor `{staged['actor']}` "
+                    f"(canonical `seq` {staged['first']} to {staged['last']}): it contains the cited frames "
+                    'available in that slice and its first and last framed operations. Earlier cited frames can be '
+                    'absent from the trace when no staged step names them. A replacement may still carry the '
+                    'recorded citations of the facts it supersedes.')
         lines += ['', 'Follow `grooming.md` for this session; a text-only host already includes it in your instructions, '
-                  'and it is also in the workspace. The trace contains the last admission\'s cited '
-                  'frames and the first and last framed operations of each actor.']
+                  f'and it is also in the workspace. {contents}']
     lines += ['', 'Read `knowledge/index.md` and targeted `knowledge/records/<id>.json` files. '
               'Use `run_workbench(["knowledge", "search", "<query>"])` to find records or '
               '`run_workbench(["knowledge", "get", "<id>"])` to fetch a specific record.']
@@ -401,7 +408,8 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
                 raise SessionError(f'{session_kind} needs a published admission')
             if ','.join(p.name for p in trace_sessions) != last['coverage']['session']:
                 raise SessionError(f'{session_kind} trace must be the last admission')
-            trace_manifest = grooming_context(workspace/'trace', trace_manifest, set(last['citations']))
+            trace_manifest = grooming_context(workspace/'trace', trace_manifest, set(last['citations']),
+                                              provenance['frames'])
             coverage = last['coverage']
         else:
             coverage = window_coverage(window, [p.name for p in trace_sessions], trace_manifest)
