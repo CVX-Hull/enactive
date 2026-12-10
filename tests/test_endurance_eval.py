@@ -49,9 +49,11 @@ class Campaign:
                                        session=self.session, actor_id=actor)]
         self.traces[actor].append(event)
 
-    def turn(self, actor, request, *, cut=None):
+    def turn(self, actor, request, *, cut=None, board=None):
         if cut is not None:
-            self.event(actor, type='context-cut', request_id=request, outcome=cut)
+            self.event(actor, type='context-cut', request_id=request, outcome=cut,
+                       working_state_revision=board['revision'] if board else None,
+                       working_state_cut_count=board['cut_count'] if board else None)
         self.event(actor, type='request-start', request_id=request, purpose='player')
         self.event(actor, type='response-complete', request_id=request, purpose='player', usage_available=True,
                    usage=dict(input=60_000, output=1000, cacheRead=0, cacheWrite=0))
@@ -82,14 +84,14 @@ class Campaign:
                    outcome=outcome, version=version, delivered_knowledge_schema='delivered-knowledge/6',
                    index_ids=list(index), fact_ids=list(facts), article_ids=list(articles))
 
-    def commit(self, actor, request, state, *, parent=None):
+    def commit(self, actor, request, state, *, parent=None, cause='update_plan', wall_time=None):
         record = dict(session=self.session, actor=actor, ordinal=state['revision'], parent_sha256=parent,
-                      cause='update_plan', request_id=request, tool_call_id=f'call-{request}',
+                      cause=cause, request_id=request, tool_call_id=f'call-{request}' if request else None,
                       state_sha256=working_state_sha256(state), state=state)
         path = self.path/'working-state-commits'/f"v{record['ordinal']}.json"
         write(path, record)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        self.event(actor, type='working-state-commit', actor_id=actor, commit_sha256=digest,
+        self.event(actor, type='working-state-commit', actor_id=actor, commit_sha256=digest, wall_time=wall_time,
                    **{key: record[key] for key in ('ordinal', 'cause', 'request_id', 'tool_call_id', 'state_sha256')})
         return digest
 
@@ -99,8 +101,12 @@ class Campaign:
         path.write_bytes(serialize_working_state(state) + b'\n')
 
     def seal(self):
+        previous = None
         for actor, events in self.traces.items():
+            if previous is not None:
+                self.run.store.set_actor_stage(previous, 'quiescent')
             self.run.actor(actor)
+            previous = actor
             path = self.path/'actors'/actor/'host.jsonl'
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_text(''.join(json.dumps(row) + '\n' for row in [*events, dict(type='settled')]))
@@ -252,18 +258,126 @@ def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_
     assert (goals['distinct_parked_items'], goals['recheck_conditions'], goals['stop_conditions']) == (1, 1, 1)
     assert (goals['parked_recheck_notices'], goals['premise_degraded_notices']) == (1, 1)
     assert goals['successor_recoveries'] == 2
+    assert {row['boundary'] for row in goals['carry_opportunities']} == {'session'}
     assert {row['item_id']: row['recovery']['kind'] for row in goals['carry_opportunities']} == {
         'p1': 'resumed', 'p2': 'closed_done'}
     assert {row['premise']: row['earned'] for row in goals['refs'] if row['kind'] == 'source_id'} == {
         'ok': 1, 'unknown': 0}
 
 
-@pytest.mark.parametrize('label,count,turns,decisions,cuts,recurrences,omissions,discoveries', [
-    ('bd781801', 3, 353, 287, 4, 2, 50, 17),
-    ('194b0cb1', 2, 350, 293, 5, 1, 53, 19),
+@pytest.mark.parametrize('second_boundary', ['verified', 'held-back', 'missing-commit', 'mismatched-count',
+                                             'changed-items', 'skipped-revision'])
+def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boundary):
+    campaign = Campaign(tmp_path/'admission')
+    actor = 'actor-1'
+    parked = dict(id='p1', text='Open the access panel.', status='parked', recheck_when='When the light turns green.',
+                  stop_when=None, refs=[])
+    closed = dict(id='p2', text='Inspect the panel.', closed_as='done', cut_age=0)
+    initial = dict(empty_working_state(), revision=1, next_id=3, situation='At the panel.',
+                   items=[parked], recent_closed=[closed])
+    first_cut = dict(initial, revision=2, cut_count=1, recent_closed=[dict(closed, cut_age=1)])
+    second_cut = dict(first_cut, revision=3, cut_count=2, recent_closed=[])
+    campaign.board('working-state.json', initial)
+    campaign.turn(actor, 'request-1')
+    parent = campaign.commit(actor, None, first_cut, cause='cut')
+    campaign.turn(actor, 'request-2', cut='cut', board=first_cut)
+    current = first_cut
+    if second_boundary not in {'held-back', 'missing-commit'}:
+        if second_boundary == 'changed-items':
+            second_cut = dict(second_cut, items=[dict(parked, text='Replace the panel.')])
+        if second_boundary == 'skipped-revision':
+            second_cut = dict(second_cut, revision=4)
+        parent = campaign.commit(actor, None, second_cut, parent=parent, cause='cut')
+        current = second_cut
+    marker = dict(second_cut, cut_count=3) if second_boundary == 'mismatched-count' else second_cut
+    campaign.turn(actor, 'request-3', cut='held-back' if second_boundary == 'held-back' else 'cut', board=marker)
+    resumed = dict(current, revision=current['revision'] + 1,
+                   items=[dict(current['items'][0], status='active', recheck_when=None)])
+    campaign.commit(actor, 'request-3', resumed, parent=parent)
+
+    report = endurance_eval.evaluate([campaign.seal()])
+    assert report['schema'] == 'endurance-eval/2'
+    goals = report['interrupted_goals']
+    carries = goals['carry_opportunities']
+    expected = [('request-1', 'request-2')]
+    if second_boundary == 'verified':
+        expected.append(('request-2', 'request-3'))
+    assert [(row['before']['request_id'], row['successor']['request_id']) for row in carries] == expected
+    assert all(row['item_id'] == 'p1' and row['boundary'] == 'context-cut'
+               and row['before']['trace_line'] < row['successor']['trace_line'] for row in carries)
+    recoveries = [row for row in carries if row['recovery'] is not None]
+    if second_boundary in {'verified', 'held-back'}:
+        assert recoveries == [carries[-1]]
+        assert recoveries[0]['recovery']['kind'] == 'resumed'
+        assert recoveries[0]['recovery']['at']['request_id'] == 'request-3'
+    else:
+        assert not recoveries
+    assert goals['successor_recoveries'] == len(recoveries)
+    cuts = 1 if second_boundary in {'held-back', 'missing-commit'} else 2
+    assert (goals['update_plan_commits'], goals['cut_commits'], len(goals['state_snapshots'])) == (1, cuts, 2 + cuts)
+    assert f'1 `update_plan` commits and {cuts} mechanical cut commits' in endurance_eval.markdown(report)
+
+
+def test_intra_session_actor_handoff_carries_and_recovers(tmp_path):
+    campaign = Campaign(tmp_path/'admission')
+    item = dict(id='p1', text='Open the access panel.', status='parked', recheck_when='When the light turns green.',
+                stop_when=None, refs=[])
+    initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
+    resumed = dict(initial, revision=2, items=[dict(item, status='active', recheck_when=None)])
+    campaign.board('working-state.json', initial)
+    campaign.turn('actor-1', 'request-1')
+    campaign.board('actors/actor-1/working-state-final.json', initial)
+    campaign.board('actors/actor-2/working-state.json', initial)
+    campaign.turn('actor-2', 'request-1')
+    campaign.commit('actor-2', 'request-1', resumed)
+    campaign.board('actors/actor-2/working-state-final.json', resumed)
+
+    report = endurance_eval.evaluate([campaign.seal()])
+    assert report['exposure']['actor_boundaries'] == 1
+    goals = report['interrupted_goals']
+    carry, = goals['carry_opportunities']
+    assert carry['boundary'] == 'actor'
+    assert carry['item_id'] == 'p1'
+    assert (carry['before']['actor'], carry['successor']['actor']) == ('actor-1', 'actor-2')
+    assert carry['recovery']['kind'] == 'resumed'
+    assert carry['recovery']['at']['actor'] == 'actor-2'
+    assert goals['successor_recoveries'] == 1
+
+
+def test_inherited_source_premises_use_authoritative_local_rows_at_observation(tmp_path):
+    campaign = Campaign(tmp_path/'admission')
+    actor = 'actor-1'
+    campaign.turn(actor, 'request-1')
+    campaign.traces[actor][0]['wall_time'] = '1970-01-01T00:16:41Z'
+    retained, evicted, future = [campaign.operation(actor, 'request-1') for _ in range(3)]
+    missing = f'{campaign.session}-99'
+    with campaign.run.store.connection as db:
+        db.execute("UPDATE sources SET state='evicted', created_wall=1000, metadata=? WHERE id=?",
+                   (json.dumps(dict(state='retained', created_wall=1)), evicted))
+    item = dict(id='p1', text='Inspect the panel.', status='active', recheck_when=None, stop_when=None,
+                refs=[dict(kind='source_id', id=identity) for identity in (retained, evicted, future, missing)])
+    initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
+    campaign.board('working-state.json', initial)
+    campaign.commit(actor, 'request-1', dict(initial, revision=2), wall_time='1970-01-01T00:16:44Z')
+
+    goals = endurance_eval.evaluate([campaign.seal()])['interrupted_goals']
+    opening, update = goals['state_snapshots']
+    for recorded, future_status in ((opening, 'unknown'), (update, 'ok')):
+        refs = recorded['items'][0]['refs']
+        assert {ref['id']: ref['premise'] for ref in refs} == {
+            retained: 'ok', evicted: 'unknown', future: future_status, missing: 'unknown'}
+        assert not any(ref['earned_here'] for ref in refs)
+
+    ref = dict(kind='source_id', id=retained, premise='stale')
+    assert endurance_eval._premise(ref, None, {}, None, earned=True) == 'stale'
+
+
+@pytest.mark.parametrize('label,count,turns,decisions,cuts,recurrences,omissions,discoveries,cut_recoveries', [
+    ('bd781801', 3, 353, 287, 4, 2, 50, 17, 4),
+    ('194b0cb1', 2, 350, 293, 5, 1, 53, 19, 5),
 ])
 def test_retained_campaign_cli_reads_sealed_evidence_without_mutation(
-        label, count, turns, decisions, cuts, recurrences, omissions, discoveries, tmp_path):
+        label, count, turns, decisions, cuts, recurrences, omissions, discoveries, cut_recoveries, tmp_path):
     repo = Path(__file__).resolve().parents[1]
     name = f'continuous-play-validation-1170-{label}'
     evidence = next((parent/'.runtime'/'evidence' for parent in (repo, *repo.parents)
@@ -281,7 +395,7 @@ def test_retained_campaign_cli_reads_sealed_evidence_without_mutation(
     result = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=True)
     assert snapshot(campaign, *sessions) == before
     report = json.loads(result.stdout)
-    assert report['schema'] == 'endurance-eval/1' and report['spend_usd'] == '0'
+    assert report['schema'] == 'endurance-eval/2' and report['spend_usd'] == '0'
     exposure = report['exposure']
     assert (exposure['foreground_turns'], exposure['hands_on_decisions'], exposure['context_cuts']) == (
         turns, decisions, cuts)
@@ -292,7 +406,9 @@ def test_retained_campaign_cli_reads_sealed_evidence_without_mutation(
     assert (report['briefing_omissions']['omission_instances'],
             report['briefing_omissions']['discovered'],
             report['briefing_omissions']['distinct_discovery_events']) == (omissions, discoveries, discoveries)
-    assert report['interrupted_goals']['successor_recoveries'] == 0
+    goals = report['interrupted_goals']
+    assert goals['successor_recoveries'] == cut_recoveries
+    assert {row['boundary'] for row in goals['carry_opportunities'] if row['recovery']} == {'context-cut'}
     assert '| Lineage |' in markdown.read_text()
     completeness = [session['sleep_shadow']['wake_usage_complete'] for session in report['sessions']]
     assert completeness == ([True, True, True] if label == 'bd781801' else [True, False])
