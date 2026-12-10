@@ -393,6 +393,22 @@ test('world state and routine rows leave standalone capacity for tactical rankin
   assert.deepEqual(Buffer.from(JSON.stringify(appended.slice(0, prefix.length))), Buffer.from(JSON.stringify(prefix)));
 });
 
+test('more than twelve pins and flags still preserve all mandatory rows and leave remaining standalone slots to tactical', () => {
+  const value = {...knowledge(), articles:[], facts:[]};
+  const world = {scope:{game:'example', world:null}, branch_relation:'same'};
+  const flags = Array.from({length:15}, (_, n) => fact(`flag-${n}`, {...world, needs_review:true, text:`Flag ${n}`}));
+  const states = Array.from({length:10}, (_, n) => fact(`state-${n}`, {...world, statement_kind:'state',
+    state_key:`key-${n}`, text:`State ${n}`}));
+  const tactical = Array.from({length:12}, (_, n) => fact(`tac-${n}`, {text:`Jasper ${n}`, tags:['jasper']}));
+  value.facts.push(...flags, ...states, ...tactical);
+  validateKnowledge(value);
+  const briefing = cutBriefing(value, {recentIntents:['Jasper']});
+  const data = payloadOf(briefing);
+  assert.deepEqual(data.world_situation.rows.map(row => row.id), flags.map(row => row.id));
+  assert.equal(data.index.length, 9);
+  assert.equal(briefing.index_ids.length, 24);
+});
+
 test('read IDs resolve to current records before hop propagation, without matching their slug words', () => {
   const value = knowledge();
   value.history.replaced['retired-evidence'] = {reason:'corrected', by:['fact-a'], premise:'stale'};

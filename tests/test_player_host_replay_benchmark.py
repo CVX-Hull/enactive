@@ -359,6 +359,8 @@ def test_current_briefing_replay_checks_sealed_publications():
         assert metrics['maxChars'] <= 24_000
     opening = versions['1084']['latestOpening']
     assert opening['version'] == 'v30'
-    assert 1 <= opening['worldStateProse'] <= 9
-    assert opening['stateProse'] >= opening['worldStateProse']
+    # 1 pin + 7 needs_review flags take 8 slots; the 12-slot World Situation limit admits 4 more states (5 total)
+    # and 4 additional state rows surface via Tactical BM25 (9 total).
+    assert opening['worldStateProse'] == 5
+    assert opening['stateProse'] == 9
     assert opening['worldIdOnly'] == 0

@@ -339,8 +339,14 @@ async function replaySealed(evidence, candidateCap) {
   const baseline = await knowledgeModule(execFileSync('git',
     ['show', 'fccde586:tools/player_host/knowledge.mjs'], {encoding:'utf8'}));
   const source = readFileSync(new URL('../knowledge.mjs', import.meta.url), 'utf8');
-  const candidate = await knowledgeModule(candidateCap === undefined ? source
-    : source.replace(/WORLD_STATE_STANDALONE_FACTS = [0-9]+/, `WORLD_STATE_STANDALONE_FACTS = ${candidateCap}`));
+  let candidateSource = source;
+  if (candidateCap !== undefined) {
+    assert.match(source, /WORLD_STATE_STANDALONE_FACTS = [0-9]+/);
+    candidateSource = source.replace(/WORLD_STATE_STANDALONE_FACTS = [0-9]+/,
+      `WORLD_STATE_STANDALONE_FACTS = ${candidateCap}`);
+    if (candidateCap !== '8') assert.notEqual(candidateSource, source);
+  }
+  const candidate = await knowledgeModule(candidateSource);
   const sessions = {}, benchmarks = [], matched = [];
   const render = (module, {value, previous, ranking, cut}) => cut ? module.cutKnowledge(previous, value, ranking)
     : {briefing:module.openingBriefing(value, ranking), reservedChars:0};
@@ -425,6 +431,7 @@ async function replaySealed(evidence, candidateCap) {
   same(benchmarkCohort.pins, 72);
   same(benchmarkCohort.flags, 48);
   same(benchmarkCohort.benchmark, 11);
+  same(matched.length, Object.keys(articleProbes).length);
   return {benchmarkCohort, all:combine(Object.values(sessions)), sessions, benchmarks, matched};
 }
 
