@@ -180,9 +180,9 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
                     'operations of each actor.' if staged is None else
                     f"The trace is a bounded trailing slice of the last admission, for actor `{staged['actor']}` "
                     f"(canonical `seq` {staged['first']} to {staged['last']}): it contains the cited frames "
-                    'available in that slice and its first and last framed operations. Earlier cited frames are '
-                    'not in the trace. A replacement may still carry the recorded citations of the facts it '
-                    'supersedes.')
+                    'available in that slice and its first and last framed operations. Earlier cited frames can be '
+                    'absent from the trace when no staged step names them. A replacement may still carry the '
+                    'recorded citations of the facts it supersedes.')
         lines += ['', 'Follow `grooming.md` for this session; a text-only host already includes it in your instructions, '
                   f'and it is also in the workspace. {contents}']
     lines += ['', 'Read `knowledge/index.md` and targeted `knowledge/records/<id>.json` files. '

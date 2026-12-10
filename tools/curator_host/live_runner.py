@@ -282,19 +282,36 @@ class Sessions:
         return self._run(read, window, label, escalation_reason=escalation_reason, drain_deadline=drain_deadline)
 
     def hygiene(self, read: Reading, label: str, *, escalation_reason: str | None = None) -> Outcome:
-        previous = self.repo.provenance().get('last_admission')
+        provenance = self.repo.provenance()
+        previous = provenance.get('last_admission')
         if self.reader is None or previous is None:
             return Outcome(state=None, refused=True)
         coverage = previous['coverage']
-        actor, end = coverage.get('actor'), coverage.get('last_step')
-        if coverage['session'] != self.reader.run.name or actor is None or type(end) is not int:
+        actor, verified = coverage.get('actor'), coverage.get('last_step')
+        if coverage['session'] != self.reader.run.name or actor is None or type(verified) is not int:
             return Outcome(state=None, refused=True)
-        start = max(1, end - self.config['settings'].ceiling_steps + 1)
+        frames = provenance['frames']
+        cited_steps = [
+            pos['step'] for frame in previous['citations']
+            if (pos := frames.get(frame)) is not None
+            and pos['session'] == coverage['session'] and pos['actor'] == actor
+        ]
+        end = max([verified, *cited_steps])
+        ceiling = self.config['settings'].ceiling_steps
+        start = max(1, end - ceiling + 1)
+        operations, _ = self.reader.model.window_rows(actor, start, end) if end >= 1 else ([], False)
+        if not operations:
+            # An unverified first frame stops verified coverage before this actor's first operation.
+            actor_rows, _ = self.reader.model.window_rows(actor, max(1, verified + 1), self.reader.model.cursors()[0])
+            if not actor_rows:
+                return Outcome(state=None, refused=True)
+            end = actor_rows[0]['seq']
+            start = max(1, end - ceiling + 1)
+            operations, _ = self.reader.model.window_rows(actor, start, end)
         with TemporaryDirectory(dir=self.out.parent / SNAPSHOTS) as staging:
             window = Window(self.reader.run.name, actor, start, end)
             staged = self.reader.stage(read, window, Path(staging))
             # Only this actor's operations are staged, so after a handoff the slice begins later than `start`.
-            operations, _ = self.reader.model.window_rows(actor, start, end)
             bounds = Window(window.session, actor, operations[0]['seq'], end)
             return self._run(staged, Window(), label, escalation_reason=escalation_reason, hygiene=True,
                              staged_slice=bounds)

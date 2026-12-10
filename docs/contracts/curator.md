@@ -527,7 +527,9 @@ coverage-gated cuts for the run ([player-host coverage updates](player-host.md#a
   citation absent from that trace stops the session before the host starts, except as
   the live slice below allows.
 - <a id="live-hygiene-slice"></a>**Live slice.** Live hygiene stages only the last admission's actor, over at most
-  `ceiling_steps` operations ending at its coverage stamp, and records the staged bounds
+  `ceiling_steps` operations ending at the furthest of its verified coverage stamp and
+  retained citations for that actor (or that actor's first operation when its first frame
+  was unverified before any later citation), and records the staged bounds
   as `staged_slice` in `trace/manifest.json`. A retained citation is left out of the
   session's trace only when provenance places it in that session before the first staged
   operation and no staged step names it. Every other retained citation must be in the
