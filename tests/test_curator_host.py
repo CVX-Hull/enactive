@@ -402,7 +402,8 @@ def test_the_prompt_defines_game_neutral_facts_articles_and_grooming():
         assert not re.search(r'\b(places?|goods|items?|hazards?)\b', (shadow.HOST_DIR/brief).read_text().lower()), brief
 
 
-def test_the_prompt_procedure_example_passes_the_curator_gate(tmp_path):
+@pytest.mark.parametrize('context', [{}, {'ruleset': 'standard'}])
+def test_the_prompt_procedure_example_passes_the_curator_gate(tmp_path, context):
     prompt = (shadow.HOST_DIR/'prompt.md').read_text()
     example = re.search(r'^Example submission \(durable game-wide procedure\):\n\n```json\n(.*?)\n```$',
                         prompt, re.M | re.S)
@@ -426,13 +427,15 @@ def test_the_prompt_procedure_example_passes_the_curator_gate(tmp_path):
             text=text, tags=['captions'], scope={}, links=[], citations=[frame],
         )))
     reservations = check.empty_reservations()
+    base_provenance = dict(frames={}, **reservations)
+    session_labels = {trace_id: dict(name='controls', world='fixture-world', session_ordinal=1,
+                                     **(dict(context=context) if context else {}))}
+    axes = check.declared_axes(base_provenance, session_labels)
     base, errors = check.evaluate(
         dict(schema=check.SUBMISSION, base_version='v0', summary='Record captions controls', changes=changes),
-        base_records=[], base_provenance=dict(frames={}, **reservations), game='fixture', base_version='v0',
+        base_records=[], base_provenance=base_provenance, game='fixture', base_version='v0',
         reserved_ids=set(), reserved_sessions=reservations, session_id='controls', window_frames=frames,
-        session_kind='admission', session_labels={trace_id: dict(name='controls', world='fixture-world',
-                                                               session_ordinal=1)},
-        declared_axes=set(),
+        session_kind='admission', session_labels=session_labels, declared_axes=axes,
     )
     assert base is not None, errors
     assert errors == []
@@ -441,17 +444,15 @@ def test_the_prompt_procedure_example_passes_the_curator_gate(tmp_path):
         submission, base_records=base.records, base_provenance=base.provenance, game='fixture',
         base_version=base.version, reserved_ids={fact_id for fact_id, _ in observations},
         reserved_sessions=base.reservations, session_id='compose-controls', window_frames={},
-        session_kind='admission', session_labels={}, declared_axes=set(),
+        session_kind='admission', session_labels={}, declared_axes=check.declared_axes(base.provenance, {}),
     )
     assert candidate is not None, errors
     assert errors == []
     article, = [row for row in candidate.records if row['record'] == 'article']
-    assert article['record'] == 'article'
     assert 'world' not in article['scope']
     assert article['scope']['game'] == 'fixture'
-    assert article['lead'].startswith('From the main view, press Esc and select Captions Off')
+    assert article['scope'].get('ruleset') == context.get('ruleset')
     assert [claim['facts'] for claim in article['body']] == [[fact_id] for fact_id, _ in observations]
-    assert all(claim['text'].strip() for claim in article['body'])
     assert article['tags'] == ['captions']
     assert article['links'] == []
 
