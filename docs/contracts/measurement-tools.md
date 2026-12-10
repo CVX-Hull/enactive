@@ -27,7 +27,7 @@ their numbers for latency and delivery counts.
 | `python -m tools.memory_reads` | text, or `--json` | For sealed historical traces, per memory read (`player_memory_query`, `player_memory_read`, `player_memory_context`) in `player-host` traces: the records returned, whether the reading actor already held each, each record's age, and the actor's calls before and after, with later calls that type a record's words, fetch a source it cites or name it marked as references. It lists and counts; it does not judge use. |
 | `python -m tools.memory_screen_checks` | text, or `--json`; `schedule` writes `curator-coverage-schedule/2` (`/1` for a sealed historical run) | Four [subcommands](#memory-screen-checks) for the [coverage-gated cut](player-host.md#coverage-gated-context-cut): `store`, `replay`, `cut` and `schedule`. |
 
-### Endurance evaluation (`endurance-eval/1`)
+### Endurance evaluation (`endurance-eval/2`)
 
 ```sh
 python -m tools.endurance_eval --campaign-dir CAMPAIGN SESSION... --out REPORT.json --markdown SUMMARY.md
@@ -88,8 +88,9 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
   Matching final and opening boards establish an `actor` or clean Resume (`session`)
   carry opportunity. Within an actor, a `context-cut` carry requires a successful
   marker for the receiving foreground request and a preceding verified null-request
-  cut commit. The marker must match the committed revision and cut count. Both must
-  advance by one, preserving the items and situation while aging recently closed
+  cut commit. The marker must match the committed revision and cut count. Revision
+  and cut count must each advance by one, preserving the items and situation while
+  aging recently closed
   items. At each boundary only active items and parked items with a recheck condition
   qualify for a carry. A successful cut without matching commit evidence clears
   pending carries. A held-back cut leaves them pending. `successor_recoveries`

@@ -22,7 +22,7 @@ from tools import campaign_resume as boundary
 from tools.player_working_state import MAX_BYTES, parse_working_state, read_board_commit, working_state_sha256
 from tools.curator_host import sleep, sleep_model, wake_metrics
 
-SCHEMA = 'endurance-eval/1'
+SCHEMA = 'endurance-eval/2'
 KNOWLEDGE_TOOLS = {'player_knowledge_query', 'player_knowledge_read'}
 CONTROL_WINDOW = 10
 FACT_LIMIT = 24
@@ -194,6 +194,8 @@ def _turns(admissions):
             turn = None
             for entry in sources.iter_host(path, actor, session=admission.session, partial_tail=True):
                 line, event, kind = entry.line, entry.fields, entry.type
+                if entry.wall is not None:
+                    event = dict(event, _wall=entry.wall)
                 if kind == 'host-start':
                     admission.opening_walls[actor] = entry.wall
                 if kind not in TRACE_EVENTS:
@@ -535,7 +537,7 @@ def _premise(ref, snapshot, local_sources, observed_wall, *, earned):
     if ref.get('premise') in {'ok', 'uncertain', 'stale'}:
         return ref['premise']
     if ref['kind'] == 'source_id':
-        # A new pin was accepted by the host's source-evidence gate.
+        # Earned pins passed the host's source gate; inherited local pins stay ok while retained.
         source = local_sources.get(ref['id'])
         retained = (source is not None and source['state'] == 'retained' and observed_wall is not None
                     and source['created_wall'] <= observed_wall)
@@ -771,7 +773,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
                                        if name in {'parked-recheck', 'premise-degraded', 'resume-degraded'})
                     elif kind in {'handoff', 'player-finish'}:
                         final_digest = event.get('working_state_sha256')
-                        final_wall = sources._wall(event.get('wall_time'))
+                        final_wall = event.get('_wall')
                         lifecycle_events.append(dict(at=point, kind=kind,
                                                      working_state_sha256=event.get('working_state_sha256')))
                     elif kind == 'working-state-commit':
@@ -782,7 +784,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
                         cut_commit = ((point, board.state, state)
                                       if cause == 'cut' and event.get('request_id') is None else None)
                         refs = board.observe(state, point, cause, snapshot, local_sources,
-                                             sources._wall(event.get('wall_time')))
+                                             event.get('_wall'))
                         for ref in refs:
                             ids = ([ref['id']] if ref['kind'] == 'fact_id' else
                                    [fact['id'] for fact in snapshot.get('facts', [])

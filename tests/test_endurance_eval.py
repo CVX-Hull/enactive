@@ -101,8 +101,12 @@ class Campaign:
         path.write_bytes(serialize_working_state(state) + b'\n')
 
     def seal(self):
+        previous = None
         for actor, events in self.traces.items():
+            if previous is not None:
+                self.run.store.set_actor_stage(previous, 'quiescent')
             self.run.actor(actor)
+            previous = actor
             path = self.path/'actors'/actor/'host.jsonl'
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_text(''.join(json.dumps(row) + '\n' for row in [*events, dict(type='settled')]))
@@ -292,6 +296,7 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
     campaign.commit(actor, 'request-3', resumed, parent=parent)
 
     report = endurance_eval.evaluate([campaign.seal()])
+    assert report['schema'] == 'endurance-eval/2'
     goals = report['interrupted_goals']
     carries = goals['carry_opportunities']
     expected = [('request-1', 'request-2')]
@@ -311,6 +316,32 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
     cuts = 1 if second_boundary in {'held-back', 'missing-commit'} else 2
     assert (goals['update_plan_commits'], goals['cut_commits'], len(goals['state_snapshots'])) == (1, cuts, 2 + cuts)
     assert f'1 `update_plan` commits and {cuts} mechanical cut commits' in endurance_eval.markdown(report)
+
+
+def test_intra_session_actor_handoff_carries_and_recovers(tmp_path):
+    campaign = Campaign(tmp_path/'admission')
+    item = dict(id='p1', text='Open the access panel.', status='parked', recheck_when='When the light turns green.',
+                stop_when=None, refs=[])
+    initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
+    resumed = dict(initial, revision=2, items=[dict(item, status='active', recheck_when=None)])
+    campaign.board('working-state.json', initial)
+    campaign.turn('actor-1', 'request-1')
+    campaign.board('actors/actor-1/working-state-final.json', initial)
+    campaign.board('actors/actor-2/working-state.json', initial)
+    campaign.turn('actor-2', 'request-1')
+    campaign.commit('actor-2', 'request-1', resumed)
+    campaign.board('actors/actor-2/working-state-final.json', resumed)
+
+    report = endurance_eval.evaluate([campaign.seal()])
+    assert report['exposure']['actor_boundaries'] == 1
+    goals = report['interrupted_goals']
+    carry, = goals['carry_opportunities']
+    assert carry['boundary'] == 'actor'
+    assert carry['item_id'] == 'p1'
+    assert (carry['before']['actor'], carry['successor']['actor']) == ('actor-1', 'actor-2')
+    assert carry['recovery']['kind'] == 'resumed'
+    assert carry['recovery']['at']['actor'] == 'actor-2'
+    assert goals['successor_recoveries'] == 1
 
 
 def test_inherited_source_premises_use_authoritative_local_rows_at_observation(tmp_path):
@@ -364,7 +395,7 @@ def test_retained_campaign_cli_reads_sealed_evidence_without_mutation(
     result = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=True)
     assert snapshot(campaign, *sessions) == before
     report = json.loads(result.stdout)
-    assert report['schema'] == 'endurance-eval/1' and report['spend_usd'] == '0'
+    assert report['schema'] == 'endurance-eval/2' and report['spend_usd'] == '0'
     exposure = report['exposure']
     assert (exposure['foreground_turns'], exposure['hands_on_decisions'], exposure['context_cuts']) == (
         turns, decisions, cuts)
