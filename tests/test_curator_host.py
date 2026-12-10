@@ -21,7 +21,7 @@ import uuid
 
 import pytest
 
-from harness.curator import sandbox
+from harness.curator import check, sandbox
 from harness.curator.knowledge import Repository
 from harness.curator.proxy import body_token_bound
 from harness.curator.session import SessionConfig, run_session
@@ -400,6 +400,60 @@ def test_the_prompt_defines_game_neutral_facts_articles_and_grooming():
         assert f'| `{path}` |' in prompt, path
     for brief in ('prompt.md', 'grooming.md'):
         assert not re.search(r'\b(places?|goods|items?|hazards?)\b', (shadow.HOST_DIR/brief).read_text().lower()), brief
+
+
+def test_the_prompt_procedure_example_passes_the_curator_gate(tmp_path):
+    prompt = (shadow.HOST_DIR/'prompt.md').read_text()
+    example = re.search(r'^Example submission \(durable game-wide procedure\):\n\n```json\n(.*?)\n```$',
+                        prompt, re.M | re.S)
+    assert example is not None
+    (tmp_path/'submission.json').write_text(example[1])
+    submission, errors, _ = check.read_submission(tmp_path)
+    assert errors == []
+
+    trace_id = 'a' * 32
+    observations = [
+        ('esc-opens-command-menu', 'From the main view, pressing Esc opened the command menu.'),
+        ('menu-enables-captions', 'Clicking Captions Off in the command menu changed the option to Captions On.'),
+    ]
+    changes = []
+    frames = {}
+    for step, (fact_id, text) in enumerate(observations, 1):
+        frame = f'{trace_id}-{step}'
+        frames[frame] = dict(session='controls', actor='actor-1', step=step, order=[1, 1, step])
+        changes.append(dict(op='add_fact', fact=dict(
+            schema=check.FACT, record='fact', id=fact_id, statement_kind='observation',
+            text=text, tags=['captions'], scope={}, links=[], citations=[frame],
+        )))
+    reservations = check.empty_reservations()
+    base, errors = check.evaluate(
+        dict(schema=check.SUBMISSION, base_version='v0', summary='Record captions controls', changes=changes),
+        base_records=[], base_provenance=dict(frames={}, **reservations), game='fixture', base_version='v0',
+        reserved_ids=set(), reserved_sessions=reservations, session_id='controls', window_frames=frames,
+        session_kind='admission', session_labels={trace_id: dict(name='controls', world='fixture-world',
+                                                               session_ordinal=1)},
+        declared_axes=set(),
+    )
+    assert base is not None, errors
+    assert errors == []
+
+    candidate, errors = check.evaluate(
+        submission, base_records=base.records, base_provenance=base.provenance, game='fixture',
+        base_version=base.version, reserved_ids={fact_id for fact_id, _ in observations},
+        reserved_sessions=base.reservations, session_id='compose-controls', window_frames={},
+        session_kind='admission', session_labels={}, declared_axes=set(),
+    )
+    assert candidate is not None, errors
+    assert errors == []
+    article, = [row for row in candidate.records if row['record'] == 'article']
+    assert article['record'] == 'article'
+    assert 'world' not in article['scope']
+    assert article['scope']['game'] == 'fixture'
+    assert article['lead'].startswith('From the main view, press Esc and select Captions Off')
+    assert [claim['facts'] for claim in article['body']] == [[fact_id] for fact_id, _ in observations]
+    assert all(claim['text'].strip() for claim in article['body'])
+    assert article['tags'] == ['captions']
+    assert article['links'] == []
 
 
 def test_the_prompt_guides_evidence_selection_and_fact_authoring():
