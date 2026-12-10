@@ -26,13 +26,13 @@ service tier. Configuration metadata/prices are not invoice, quality or latency
 attestation. New live calls remain bounded by the shared rolling
 `spend-authorization/3` envelope and the package's storage and recovery policy.
 
-The package freezes `route.json` (`player-host/16`), `delivered-knowledge.json`, `source-index.json`,
+The package freezes `route.json` (`player-host/17`), `delivered-knowledge.json`, `source-index.json`,
 `working-state.json`, `mcp-template.json`, `context.txt`, `prompt.txt` and `target.json`. The route declares explicit model
 text/image capabilities, context/output capacities, effort mapping, costs, request
 timeout, loopback `broker_url`,
 `service_tier`, `endpoint_costs`, image peak (`max_context_images`), eviction block (`context_image_block`) and
 required `context_reserve_tokens` (at least `maxTokens`, below `contextWindow`).
-The `player-host/16` route validator rejects obsolete per-admission spend fields (`spend_limit_usd`, `unpriced_request_usd`) and credential-variable fields.
+The `player-host/17` route validator rejects obsolete per-admission spend fields (`spend_limit_usd`, `unpriced_request_usd`) and credential-variable fields.
 Set `context_cut` to `null` to disable cuts, or supply the closed object
 with `high_mark`, `low_mark` and `min_free`. The marks count tokens above the
 briefing and `min_free` is the minimum number of turns a cut must free.
@@ -58,7 +58,7 @@ version is adopted. Once the driver sees a restore, it seeds each successor's
 list with the invalidation before the host starts.
 Spend envelopes, finish-up reserves and recovery breakers remain outside player context. Pi loads no coding-agent
 shell/file tools, personal settings, resource discovery or resumed history.
-Every actor starts fresh under the same `campaign-run/18` custody lease.
+Every actor starts fresh under the same `campaign-run/19` custody lease.
 The driver rewrites each actor's frozen `route.json` with the supervisor-issued loopback
 `broker_url`. There is no per-actor dollar limit,
 wall-clock deadline or actor-count ceiling: the supervisor-owned spend broker enforces the shared

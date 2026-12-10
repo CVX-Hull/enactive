@@ -16,7 +16,7 @@ Before changing a deployment:
 
 1. Close writers and verify exact owned native/host/MCP cleanup. Never migrate under a live actor/game.
 2. Preserve original saves, SQLite/JSON/PNG, configuration, source checkpoint and binary bytes as inert evidence. Keep failed/abandoned chains intact.
-3. Select current coherent source, current adapter/native bytes and normal project-local input settings. Freeze a fresh explicit `campaign-run/18` package under `.runtime/computer-sessions/`.
+3. Select current coherent source, current adapter/native bytes and normal project-local input settings. Freeze a fresh explicit `campaign-run/19` package under `.runtime/computer-sessions/`.
 4. Use a fresh `computer-session/2` store and launch marker. A selected partial directory refuses even with no DB; do not delete markers to rearm it.
 5. Select a `player-journal/2` store (`user_version=2`); a supported journal can span fresh native-child sessions. Unsupported or unrecognized nonempty stores are refused before native launch without conversion.
 6. Requalify the affected native/gameplay boundary. Earlier test/demo results remain bound to their source and cannot qualify the replacement.
@@ -30,14 +30,14 @@ lineage. Preserve the previous stores and draws as sealed evidence. Build new ex
 
 | Surface | Live versions |
 | --- | --- |
-| Admission and host | `campaign-run/18`, `player-host/16` with telemetry 16, `player-host-inputs/8` |
+| Admission and host | `campaign-run/19`, `player-host/17` with telemetry 17, `player-host-inputs/8` |
 | Lineage, spend and finish-up | `lineage-head/3`, `lineage-config/2`, `operational-notes-head/1`, `spend-authorization/3` (rolling envelope held by the supervisor-owned `tools/spend_broker.py`), `finish-up-request/1` |
-| Working state and Resume | `player-working-state/2` |
+| Working state and Resume | `player-working-state/3` |
 | Curator store and submissions | `curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `operational-notes/2`, `sleep-consolidation/2` |
 | Curator host and runner | `curator-window-store/1`, `curator-host/3`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/2` |
 | Delivery and reads | `delivered-knowledge/6`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/2`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
 | Computer boundary | `computer-session/2`, `computer-request/4`, `computer-operation/2`, `computer-start/2`, `computer-ready/2`, `computer-status/3`, `player-journal/2` |
-| Closure and spectator | `campaign-receipt/11`, `player-driver/11`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/10`, `trace-projection/4` |
+| Closure and spectator | `campaign-receipt/11`, `player-driver/11`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/11`, `trace-projection/4` |
 | Evaluation records | `dev-run/4`, `run-metrics/2`, `probe-episodes/2` |
 | Actor projection | `player-computer-result/2`, `player-computer-operation/2`, `player-error/2`, `player-transport/2` |
 

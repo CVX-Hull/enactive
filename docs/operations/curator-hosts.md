@@ -455,6 +455,6 @@ suppression, deterministic source-anchor and prune probes, bounded rejection
 ledgers, and loopback `lane: "sleep"` spend settlement at `$0`.
 `tests/test_curator_host.py`, `tests/test_curator_runner.py`, and
 `tests/test_live_path_dress_rehearsal.py` cover the real Node host, broker, gate, live
-interleaved `hygiene`, Seatbelt sandbox, planned tail drain, and `sleep-consolidation/2` → `spectator-view/10`
+interleaved `hygiene`, Seatbelt sandbox, planned tail drain, and `sleep-consolidation/2` → `spectator-view/11`
 projection using loopback fixtures and no real credentials. Native host unit tests run
 with `npm test` in `tools/curator_host`. No paid run or store-size measurement is implied.

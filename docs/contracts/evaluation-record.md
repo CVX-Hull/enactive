@@ -19,18 +19,18 @@ rule still decide acceptance. No evaluation value reaches the player.
 The evaluator reads one run directory read-only:
 - `session.sqlite3` (`computer-session/2`);
 - `sources/*.png`;
-- each `actors/actor-N/host.jsonl` (`player-host/16`, telemetry 16), including its per-request context
+- each `actors/actor-N/host.jsonl` (`player-host/17`, telemetry 17), including its per-request context
   manifest;
 - `actors/actor-N/frozen.json` (`player-host-inputs/8`) and matching frozen
   `delivered-knowledge/6`;
-- available `player-working-state/2` input and lifecycle output for verified continuity evidence;
+- available `player-working-state/3` input and lifecycle output for verified continuity evidence;
 - frozen references to `lineage-head/3` and `spend-authorization/3` in current
   packages, drivers and receipts when attached. These are recorded references in
   the run directory. Evaluation has no access to the mutable head or spend ledger;
 - the handoff contexts under `contexts/*.json` (`player-handoff-context/2`),
   the unchanged custody and audit record. ADR006 leaves `harness/application.py`
   and this record free of plan semantics;
-- `manifest.json` (`campaign-run/18` or an indexed sealed archive tuple), including its operator labels and `context`;
+- `manifest.json` (`campaign-run/19` or an indexed sealed archive tuple), including its operator labels and `context`;
 - `receipt.json` (`campaign-receipt/11`, with `player-driver/11`) and
   `watch-terminal.json` (`campaign-watch-terminal/5`), when recorded;
 - the run's `player-journal/2` public call and hint store.
@@ -62,13 +62,13 @@ name (`sources.run_name`), so the runs of two bundles never share the name `run`
   unsupported version is rejected there too.
 - `harness/computer/protocol.py` keeps its own decoder, because the import contracts
   forbid the computer importing evaluation.
-- `sources.iter_host` is the one offline parser of `host.jsonl` (`player-host/16`, telemetry 16), used by
+- `sources.iter_host` is the one offline parser of `host.jsonl` (`player-host/17`, telemetry 17), used by
   the evaluator, the viewer and `host-summary`. The supervisor's live incremental reader in
   `tools/campaign_player.py` stays separate because evaluation never gates the control path
   ([ADR008](../decisions/008-evaluation-and-spectator.md)). `iter_host` is bounded to 64 MiB
   per line and two million lines per trace, skips blank lines, and rejects a trace that is
   empty (or only blank lines), whose first event is not a `host-start`, or whose
-  `host-start` is not `player-host/16` telemetry 16. For an [archived run](#implementation-rules),
+  `host-start` is not `player-host/17` telemetry 17. For an [archived run](#implementation-rules),
   the parser also accepts the exact host version and session in its manifest's archive
   entry. An unterminated final line that does not parse is an error for `host-summary`.
   The evaluator and viewer ignore it because a trace may still be appending. A malformed
@@ -425,7 +425,16 @@ final native EOF into an earlier provider failure.
   selecting an archive parser. The nine indexed `campaign-run/15` sessions keep
   `campaign-receipt/7`, `player-driver/7`, `player-host/14` (telemetry 14) and
   `campaign-watch-terminal/4`, with `player-host-inputs/6`, `delivered-knowledge/5`
-  and `player-knowledge/5`. Mixed tuples are refused and absent fields remain
+  and `player-knowledge/5`. The four indexed `#1267` endurance sessions
+  (`e0aadb65` and `0774dcaa`) keep `campaign-run/18`, `player-host/16` (telemetry 16),
+  `player-host-inputs/8`, `delivered-knowledge/6` and `player-knowledge/5`. Their
+  `campaign-watch-terminal/5` binds their `campaign-receipt/11`, whose `driver_ref` names
+  the separate `player-driver/11` summary; the historical reader verifies that ending
+  without writing to the sealed directory and reads it as a live ending is read. Their
+  plans are `player-working-state/2`, which only `read_historical_plans` reads and
+  validates (the run and actor openings, actor finals and commit records) against a
+  frozen copy of the `/2` schema; their `computer-session/2` stores are not read by the
+  historical run reader. Mixed tuples are refused and absent fields remain
   unavailable. All historical archive decoding and reads of
   `data/evaluation/archive-sessions.json` are isolated behind the explicit read-only
   `harness/historical/` entry point (`tools/evaluate.py --historical`); live evaluation,

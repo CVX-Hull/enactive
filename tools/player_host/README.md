@@ -7,7 +7,7 @@ status: active
 # Pi player host
 
 This private package is the Pi-based adapter that implements the host-neutral
-[player-host contract](../../docs/contracts/player-host.md) (`player-host/16`);
+[player-host contract](../../docs/contracts/player-host.md) (`player-host/17`);
 the campaign driver selects it only through the package's frozen `host.argv`.
 The [player interface component](../../docs/components/player-interface.md) describes
 the adapter's place in the run.
@@ -38,7 +38,7 @@ programmatic seam; tests inject `fetch` there. No fake-provider CLI is exposed.
 
 ## Frozen route and serving tier
 
-The closed route requires `schema: "player-host/16"`, `model`, `broker_url`,
+The closed route requires `schema: "player-host/17"`, `model`, `broker_url`,
 `request_timeout_seconds`, `service_tier`, `max_context_images`,
 `context_image_block`, `context_reserve_tokens`, `endpoint_costs`
 and `context_cut`. The block is an integer in `[1, max_context_images]`. The
@@ -527,17 +527,19 @@ out of `prompt.txt` and host telemetry.
 
 ## Working state
 
-`--working-state` reads canonical `player-working-state/2` UTF-8 JSON up to
+`--working-state` reads canonical `player-working-state/3` UTF-8 JSON up to
 16,384 bytes with one optional final LF. `--working-state-out` names the fresh
 final artifact. The host stages a candidate privately and writes the accepted
 handoff or finish atomically at mode 0600. The accepted `summary` becomes the
 state's `situation`, so a clean closeout carries prose even with empty `items`.
 
 The foreground player uses `update_plan({intent, situation, items, closed?, reaffirm_refs?})`
-when a goal, premise or recheck condition changes. The plan allows up to six items,
-at most one `active`, parked
-items with an observable `recheck_when` and optional `stop_when`, and up to six
-earned `refs` per item. The host assigns IDs, preserves the stamp of an unchanged
+when a goal, premise or readiness condition changes. The plan allows up to six items,
+at most one `active`, an observable `ready_when` on every parked item (optional on the
+active one), and up to six earned `refs` per item. A kept ID that omits `ready_when`
+retains its prior value, and an explicit `null` clears it on the active item. The host
+assigns IDs, writes each parked item's `parked_at_cut` anchor (kept while the item stays
+parked), shows the derived `parked_cuts` in the plan view, preserves the stamp of an unchanged
 ref, keeps the newest six removed rows as `recent_closed`, and returns the
 normalized view with per-ref premise status. The
 [schema](../../schemas/player-working-state.schema.json) defines the wire shapes.
@@ -551,8 +553,8 @@ Tools still run sequentially. Event notices append at the tail and repeat only w
 their condition changes. They include `premise-degraded`, `parked-recheck`,
 `resume-degraded`, `stall-detected` and `pre-cut-watermark`. The watermark announces
 a routine cut, calls for the same conditional plan update, and reminds the player to
-close stale parked items it no longer intends to pursue and verify `recheck_when`
-before reactivating one. When the plan still captures the work, the player continues
+review `parked_cuts`, close stale parked items it no longer intends to pursue and verify
+`ready_when` before reactivating one. When the plan still captures the work, the player continues
 normal play.
 
 Each mutation writes a file `working-state-commits/v<ordinal>.json` in the

@@ -43,8 +43,14 @@ test('Watch shows the verified flat plan with premises, recent closures and its 
     [['p2', 'active'], ['p3', 'parked']]);
   assert.equal(await text('[data-plan-ref="fact_id:fact-water"] [data-premise]'), 'ok');
   assert.match(await text('[data-plan-premise-basis]'), /knowledge v2 · 1 ok/);
-  assert.equal(await text('[data-plan-item="p3"] [data-plan-recheck]'), 'The fog lifts.');
-  assert.equal(await text('[data-plan-item="p3"] [data-plan-stop]'), 'The ridge path is washed out.');
+  // Both rows show their readiness condition; the parked row shows how many cuts it has stayed parked.
+  assert.equal(await text('[data-plan-item="p2"] [data-plan-ready]'), 'The stream is in reach.');
+  assert.equal(await text('[data-plan-item="p3"] [data-plan-ready]'), 'The fog lifts.');
+  assert.equal(await page.$eval('[data-plan-item="p3"] [data-plan-parked-cuts]', n => n.dataset.planParkedCuts), '1');
+  assert.equal(await text('[data-plan-item="p3"] [data-plan-parked-cuts]'), '1 cut parked');
+  assert.equal(await page.$('[data-plan-item="p2"] [data-plan-parked-cuts]'), null);
+  assert.deepEqual(await page.$$('[data-plan-stop], [data-plan-recheck]'), []);
+  assert.doesNotMatch(await text(dock), /Stop when|Recheck when|stop_when|recheck_when|parked_at_cut/);
   assert.match(await text('[data-plan-closed="p1"]'), /done Reach the trailhead\. p1 · before the last cut/);
   await page.select('[aria-label="Plan snapshot"]', '0');
   await S.visible(page, '[data-plan-source="opening"]');
@@ -74,6 +80,9 @@ test('a plan commit in the story opens its own plan, and the playhead shows the 
   await S.visible(page, '[data-plan-focus]');
   assert.match(await text('[data-plan-focus]'), /Opened from the plan commit r1 in Continuity\./);
   assert.match(await text('[data-plan-counts]'), /revision 1 · 2 items/);
+  // Parked at the current cut, the item still states its age explicitly: zero cuts.
+  assert.equal(await page.$eval('[data-plan-item="p3"] [data-plan-parked-cuts]', n => n.dataset.planParkedCuts), '0');
+  assert.equal(await text('[data-plan-item="p3"] [data-plan-parked-cuts]'), '0 cuts parked');
   await page.click('[data-plan-focus] button');
   await page.waitForFunction(() => !document.querySelector('[data-plan-focus]'));
   // The first recorded frame predates every commit: the dock and the reader both show the opening plan as of it.

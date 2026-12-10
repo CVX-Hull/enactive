@@ -239,9 +239,11 @@ class LiveRun:
                   text=f'BEGIN BRIEFING\n{json.dumps(briefing_payload)}\nEND BRIEFING')
         self.advance(2)
         # The player replaces its plan with `update_plan`: the reached goal closes as done, the water goal becomes
-        # active on the delivered fact, and the ridge is parked behind an observable recheck condition.
-        items = [plan_item(2, 'Fill the canteen at the stream.', refs=[dict(kind='fact_id', id='fact-water')]),
-                 plan_item(3, 'Scout the ridge.', 'parked', recheck='The fog lifts.', stop='The ridge path is washed out.')]
+        # active on the delivered fact with its readiness condition kept, and the ridge is parked behind an observable
+        # readiness condition at cut count 0, so it reads as parked 0 cuts until the cut below ages it to 1.
+        items = [plan_item(2, 'Fill the canteen at the stream.', ready='The stream is in reach.',
+                           refs=[dict(kind='fact_id', id='fact-water')]),
+                 plan_item(3, 'Scout the ridge.', 'parked', ready='The fog lifts.', parked_at=0)]
         updated = plan_bytes(1, 'Water is east of the trail.', items=items,
                              recent_closed=[dict(id='p1', text='Reach the trailhead.', closed_as='done', cut_age=0)])
         commit, event = commit_record(ACTOR, 1, updated, request='request-2', tool='call-plan')

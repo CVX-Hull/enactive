@@ -75,10 +75,10 @@ mid-run fail-isolation does not weaken either: once play is live, a viewer failu
 <a id="spectator-view-api-spectator-view5"></a>
 <a id="spectator-view-api-spectator-view6"></a>
 
-## Spectator view API (`spectator-view/10`)
+## Spectator view API (`spectator-view/11`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/10"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/11"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -144,7 +144,7 @@ digest is available. Missing events remain unavailable.
 
 ### Working-state snapshots
 
-The snapshot route reads canonical `player-working-state/2` bytes in the current
+The snapshot route reads canonical `player-working-state/3` bytes in the current
 run format. `available` indicates a supported run manifest. `snapshots` lists
 only readable, schema-valid states whose bytes match the recorded SHA-256. For
 the admission opening and actor openings, the binding is the run manifest or
@@ -157,15 +157,22 @@ the actor and its ordinal when applicable, `sealed_at`, a
 `wall_time` when the trace recorded one, `commit` (null except for a `commit`
 snapshot), `schema`, `revision`, `cut_count`, `situation`, flat `items`, `recent_closed` and the
 `working_state_sha256` of the original bytes. Each item has `id`, `text`, `status`
-(`active` or `parked`), `recheck_when`, optional `stop_when` and its typed `refs`,
-each with the premise status evaluated against the knowledge the actor held at that
-time. Cut commits use the applied cut event's `knowledge_version`. Actor openings
+(`active` or `parked`), `ready_when` (required on a `parked` item, nullable on an
+`active` one), the persisted `parked_at_cut` anchor (null on an `active` item), the
+derived `parked_cuts` (`cut_count - parked_at_cut` on every `parked` item, including `0`;
+null on an `active` item) and its typed `refs`, each with the premise status evaluated
+against the knowledge the actor held at that time. A state whose `parked` item lacks
+`ready_when` or has an anchor above `cut_count`, whose `active` item has an anchor, or
+that carries any other field is invalid and withheld. Cut commits use the applied cut event's `knowledge_version`. Actor openings
 use the actor's digest-bound frozen `delivered-knowledge.json`. Free text passes through the
 viewer's host-path withholding. `diff_from_previous` identifies the earlier
 snapshot with different bytes by `from_index` and lists added, removed (with
-`closed_as`) and changed items with the changed fields, plus newly closed rows.
+`closed_as`) and changed items with the changed persisted fields, plus newly closed rows.
 `situation_changed` indicates a situation text change. Copies with the same digest keep their individual source
-labels. The comparison never reconstructs content: it compares persisted bytes only.
+labels. The comparison never reconstructs content: it compares persisted fields only, so a
+cut that only ages `parked_cuts` changes no item, while a re-park's new `parked_at_cut`
+is a changed field. Watch renders each item's `ready_when` and each `parked` item's
+`parked_cuts` (`0 cuts parked`, `1 cut parked`, …).
 
 A `commit` snapshot reads a session-level `working-state-commits/v<N>.json`
 for a recorded `working-state-commit` event with cause `update_plan`, `cut`,
@@ -527,7 +534,7 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
 - `snapshot_status` is `verified`, `unavailable`, `hash_unavailable` or
   `hash_mismatch`. Entries are served only after the actor's version-matched
   `frozen.json` names this actor/session and its `delivered-knowledge.json` digest
-  matches. Current `campaign-run/18` uses `player-host-inputs/8` with
+  matches. Current `campaign-run/19` uses `player-host-inputs/8` with
   `delivered-knowledge/6`.
   Missing/mismatched bytes are never presented as the frozen contents.
   The snapshot is the version the actor started with, never one adopted during play.
@@ -763,7 +770,7 @@ body and error message. Host paths are withheld.
 The Archive page shows the tracked container inventory and forgetting probes.
 The container and probe roots default to `data/containers` and
 `data/evaluation/probes`. Tests can override them with `create_app(frame_sources=)`.
-The viewer's run routes read current `campaign-run/18` sessions. Explicit offline
+The viewer's run routes read current `campaign-run/19` sessions. Explicit offline
 tools use [the historical readers](measurement-tools.md#trace-projection) to inspect
 indexed sealed runs.
 

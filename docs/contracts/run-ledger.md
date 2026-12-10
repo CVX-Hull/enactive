@@ -15,7 +15,7 @@ Development-run quantities live as data in git, and pages render them or cite th
 
 | File | Format | Written by |
 | --- | --- | --- |
-| `runs.jsonl` | One [`dev-run/4`](../../schemas/dev-run.schema.json) row per admission with run identity, nullable experiment labels, outcome, wall seconds and receipt accounting when available | `tools/run_ledger.py record`, from the `campaign-run/18` manifest, verified terminal and any bound `campaign-receipt/11` |
+| `runs.jsonl` | One [`dev-run/4`](../../schemas/dev-run.schema.json) row per admission with run identity, nullable experiment labels, outcome, wall seconds and receipt accounting when available | `tools/run_ledger.py record`, from the `campaign-run/19` manifest, verified terminal and any bound `campaign-receipt/11` |
 | `run-metrics.jsonl` | One [`run-metrics/2`](../../schemas/run-metrics.schema.json) row per session and evaluator core and binding version: the headline metric values, copied verbatim from the evaluation record | `tools/evaluate.py evaluate-table RECORDS --snapshot data/evaluation/run-metrics.jsonl` |
 
 - **Origin.** The run name is the package directory's name (a bounded identifier matching

@@ -29,9 +29,10 @@ from harness.evaluation.core.sources import (
 )
 from harness.jsonio import canonical
 from harness.trace.projection import valid_context
+from harness.watch_terminal import verify_watch_terminal_on_disk
 
 from .archive import (
-    AGENDA_MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS,
+    AGENDA_MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS, BOUND_TERMINAL_SCHEMA,
     HISTORICAL_DELIVERY_TELEMETRY, JOURNAL_MANIFEST_SCHEMAS, MANIFEST_SCHEMAS,
     ArchiveSession, accepted_versions, archive_entry,
 )
@@ -244,7 +245,8 @@ def iter_historical_host(path: Path, actor_hint: str, entry: ArchiveSession | No
     events = _iter_host(path, actor_hint, partial_tail=partial_tail, session=entry.session,
                         expected=(versions['host'], telemetry),
                         inputs=entry.combination.inputs if telemetry >= 13 else None,
-                        purpose_contract='explicit_reflection' if telemetry == 14 else 'legacy_implicit')
+                        purpose_contract='explicit_reflection' if telemetry == 14
+                        else 'player_only' if telemetry > 14 else 'legacy_implicit')
     return (_interpret_host(event, telemetry) for event in events)
 
 
@@ -364,10 +366,26 @@ def _ending(receipt: dict, watch: dict, driver: dict) -> EndFacts:
         final_settled=final_actor.get('settled') if isinstance(final_actor.get('settled'), dict) else None)
 
 
+def _bound_ending(run_dir: Path, manifest: dict) -> EndFacts:
+    """A sealed run whose `campaign-watch-terminal/5` binds its receipt and driver summary: verified on disk without
+    writing to the sealed directory, and read as the live ending reads it."""
+    if not (run_dir / 'watch-terminal.json').exists():
+        return sources._live_ending(run_dir, manifest, None, None)
+    lineage = manifest.get('lineage')
+    try:
+        terminal, receipt = verify_watch_terminal_on_disk(run_dir, expected_session=manifest['session'],
+            expected_claim_id=lineage.get('claim_id') if isinstance(lineage, dict) else None, fsync_dir=False)
+    except (ValueError, OSError, KeyError) as exc:
+        raise EvaluationError(f'{run_dir / "watch-terminal.json"}: {exc}') from exc
+    return sources._live_ending(run_dir, manifest, terminal, receipt)
+
+
 def read_historical_end_facts(run_dir, manifest, *, entry=None, archived_actors=None):
     entry = entry if entry is not None else archive_entry(manifest)
     if entry is None:
         raise EvaluationError(f'{run_dir / "manifest.json"}: session is not listed for historical inspection')
+    if entry.combination.versions['run_ending'] == BOUND_TERMINAL_SCHEMA:
+        return _bound_ending(Path(run_dir), manifest)
     receipt_path = run_dir / 'receipt.json'
     receipt = _optional_json(receipt_path, accepted_versions(entry, 'receipt', RECEIPT_SCHEMA)) or {}
     watch_path = run_dir / 'watch-terminal.json'

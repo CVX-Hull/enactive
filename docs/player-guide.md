@@ -89,12 +89,16 @@ context and cannot impose an input fence across a clean Resume or valid handoff.
 Your opening briefing includes published knowledge and your carried working state. The host
 refreshes both at context cuts and appends substantive knowledge updates and event notices during play.
 Use `update_plan` once live observations establish concrete work, and when a goal,
-premise or recheck condition changes. If the current plan still captures the work, continue
+premise or readiness condition changes. If the current plan still captures the work, continue
 normal play. Leave static assignment or closeout boilerplate out of active items.
 Empty `items` stays valid.
-Keep `situation` concise (`<= 1,200` UTF-8 bytes) and hold at most 6 flat `items`: at most 1 `active`,
-and any remaining items `parked` with a concrete observable `recheck_when` condition (plus optional
-`stop_when` when recording why a blocked attempt halted).
+Keep `situation` concise (`<= 1,200` UTF-8 bytes) and hold at most 6 flat `items`: at most 1 `active`
+and the rest `parked`. `ready_when` is a concrete observable condition (`<= 160` UTF-8 bytes) under
+which an item is ready to pursue; a `parked` item requires one, and an `active` item may keep one.
+When you keep an item's `id`, omitting `ready_when` retains its prior condition, so an item made
+`active` keeps it; send `ready_when: null` to clear it from an `active` item. Your briefing shows each
+parked item's `parked_cuts`: the number of context cuts since it was parked (`0` when parked since
+the latest cut).
 
 Pin up to 6 earned refs per item (optional; pin a premise because its change would affect the plan) to
 track premise health (`ok`, `uncertain`, `stale`) on every row; degrading any ref on an `active` item can
@@ -209,8 +213,8 @@ refresh your briefing and index, and insert a `BEGIN CONTEXT CUT` marker listing
 removed frames' source IDs and recent intents. Use `player_source` to re-read any
 needed trimmed or pixel-omitted frame, or check the current screen and knowledge tools.
 A pre-cut watermark announces a routine cut. Use `update_plan` when a goal, premise
-or recheck condition has changed. Review parked items: list stale ones you no longer
-intend to pursue in `closed`, and verify an item's `recheck_when` condition before
+or readiness condition has changed. Review parked items and their `parked_cuts`: list stale ones you no longer
+intend to pursue in `closed`, and verify an item's `ready_when` condition before
 making it `active` again. If the current plan still captures the work, continue
 normal play.
 

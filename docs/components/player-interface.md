@@ -65,7 +65,7 @@ runtime. After play, the evaluator reads [delivery evidence](../contracts/measur
 ## Context and failure boundaries
 
 The [working state](../contracts/player-host.md#working-state)
-(`player-working-state/2`) is a flat capped plan the deciding player rewrites with the
+(`player-working-state/3`) is a flat capped plan the deciding player rewrites with the
 foreground `update_plan` tool. The host carries it across
 cuts, verified handoffs and clean Resume, outside curator memory. The host wraps
 handoff and owns finish; both carry `summary`, which becomes the plan's `situation`

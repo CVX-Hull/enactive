@@ -405,8 +405,11 @@ def valid_state(state):
         return False
     rows = (*state['items'], *state['recent_closed'])
     ids = [row['id'] for row in rows]
-    texts = [row['text'] for row in rows] + [text for item in state['items'] for text in (item['recheck_when'], item['stop_when'])
-                                              if text is not None]
+    texts = [row['text'] for row in rows] + [item['ready_when'] for item in state['items'] if item['ready_when'] is not None]
+    if not all(item['ready_when'] is not None and type(item['parked_at_cut']) is int
+               and 0 <= item['parked_at_cut'] <= state['cut_count'] if item['status'] == 'parked'
+               else item['parked_at_cut'] is None for item in state['items']):
+        return False
     if not (len(ids) == len(set(ids)) and all(_ordinal(identity) < state['next_id'] for identity in ids)
             and state['cut_count'] <= state['revision'] and len(state['situation'].encode()) <= SITUATION_MAX_BYTES
             and sum(item['status'] == 'active' for item in state['items']) <= 1

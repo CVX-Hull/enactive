@@ -1,7 +1,8 @@
 """Explicit read-only access to indexed historical run evidence."""
 from .archive import (
     AGENDA_MANIFEST_SCHEMA, ARCHIVE_COMBINATIONS, ARCHIVE_INDEX, ARCHIVE_INDEX_SCHEMA,
-    ARCHIVE_VERSION_KEYS, BOARD_ARCHIVE_MANIFEST_SCHEMA, HISTORICAL_DELIVERY_TELEMETRY,
+    ARCHIVE_VERSION_KEYS, BOARD_ARCHIVE_MANIFEST_SCHEMA, BOUND_TERMINAL_MANIFEST_SCHEMA, BOUND_TERMINAL_SCHEMA,
+    HISTORICAL_DELIVERY_TELEMETRY,
     JOURNAL_MANIFEST_SCHEMAS, ArchiveCombination, ArchiveSession, accepted_versions,
     archive_entry, archive_sessions,
 )
@@ -12,3 +13,4 @@ from .evaluation import (
     record_ids, returned_records, run_archive_entry,
 )
 from .trace import archived_manifests, project_historical
+from .working_state import HistoricalPlan, read_historical_plans, read_historical_working_state, valid_historical_working_state
