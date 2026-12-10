@@ -283,6 +283,9 @@ Operations apply in order on a working copy:
 
 - `add_fact`: `{"op": "add_fact", "fact": <fact>}`.
 - `add_article`: `{"op": "add_article", "article": <article>}`.
+  For a reusable game-wide procedure, cite only verified game-wide facts, put the answer in a
+  concise one-line `lead`, order `body` claim blocks with `text` and supporting `facts` IDs, and
+  submit `scope: {}` or declared non-world axes matching the cited facts (following **Scope** above).
 - `supersede_fact`: `{"op": "supersede_fact", "ids": [<current fact ids>], "reason_kind":
   "restated" | "corrected" | "changed", "fact": <new fact>}`. Omit `scope` and `binds` in `fact`
   (inherited from targets).
@@ -317,6 +320,24 @@ Operations apply in order on a working copy:
   claim citations (`body[*].facts`), never for `depends_on` reading pins.
 - `retag` (`hygiene` only, at most once per submission):
   `{"op": "retag", "assignments": {"<id or slug>": [<new tags>]}}`.
+
+Example submission (durable game-wide procedure):
+
+```json
+{"schema": "curator-submission/5", "base_version": "v1",
+ "summary": "Compose the captions procedure from verified controls",
+ "changes": [
+  {"op": "add_article", "article": {
+   "schema": "curator-fact/8", "record": "article", "slug": "enable-captions",
+   "title": "Enable captions",
+   "lead": "From the main view, press Esc and click Captions Off to enable captions.",
+   "body": [
+    {"text": "Esc opens the command menu from the main view.", "facts": ["esc-opens-command-menu"]},
+    {"text": "Clicking Captions Off in the command menu changes it to Captions On.", "facts": ["menu-enables-captions"]}
+   ],
+   "scope": {}, "tags": ["captions"], "links": []}}
+ ]}
+```
 
 Example submission (state transition with `frame_clocks`, atomic world-article repair, and a new observation):
 
