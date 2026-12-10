@@ -97,7 +97,12 @@ and any remaining items `parked` with a concrete observable `recheck_when` condi
 `stop_when` when recording why a blocked attempt halted).
 
 Pin up to 6 earned refs per item (optional; pin a premise because its change would affect the plan) to
-prioritize briefing retrieval and track premise health (`ok`, `uncertain`, `stale`) on every row.
+track premise health (`ok`, `uncertain`, `stale`) on every row. `fact_id` and `state_key` pins also
+prioritize briefing retrieval, and a premise-health change on a parked item raises a `parked-recheck`
+notice. `source_id` pins record frame provenance only: they do not seed briefing retrieval or raise
+`parked-recheck`. For a volatile resource or world-state premise whose updates should surface or wake a
+parked item, prefer a `state_key` pin: `track: "value"` also wakes it when the reading changes, while
+`track: "existence"` wakes it only on a premise-health change.
 Choose by premise: a curated claim from delivered knowledge is `{"kind":"fact_id","id":"<fact row id>"}`;
 a named entity or state key still existing or its current reading is
 `{"kind":"state_key","id":"...","track":"existence"}` or `{"kind":"state_key","id":"...","track":"value"}`;
@@ -203,7 +208,9 @@ refresh your briefing and index, and insert a `BEGIN CONTEXT CUT` marker listing
 removed frames' source IDs and recent intents. Use `player_source` to re-read any
 needed trimmed or pixel-omitted frame, or check the current screen and knowledge tools.
 A pre-cut watermark announces a routine cut. Use `update_plan` when a goal, premise
-or recheck condition has changed. If the current plan still captures the work, continue
+or recheck condition has changed. Review parked items: list stale ones you no longer
+intend to pursue in `closed`, and verify an item's `recheck_when` condition before
+making it `active` again. If the current plan still captures the work, continue
 normal play.
 
 A context-capacity notice is the capacity signal for handoff. If a successor

@@ -60,6 +60,10 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
   assert.match(description('player_finish'),/closeout and delivery status in player_finish\.report/);
   assert.match(description('player_finish'),
     /player_finish.*game open.*forces cleanup without saving.*whatever the disposition.*input custody is usable.*ordinary save and quit/s);
+  // The system prompt carries the live guide; its prefix stability is checked for every row below.
+  const guide = plain[0].systemPrompt.replace(/\s+/g,' ');
+  assert.match(guide,/`source_id` pins record frame provenance only/);
+  assert.match(guide,/pre-cut watermark announces a routine cut.*stale ones.*`closed`.*`recheck_when`.*`active` again/);
   const players = requests => requests.filter(row => row.purpose === 'player');
   const afterCut = row => has(row,/^BEGIN CONTEXT CUT/m);
   for (const {case:name,requests} of rows) {
