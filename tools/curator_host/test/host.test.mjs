@@ -889,6 +889,24 @@ test('broker gateway refusals use transient retries and report exhaustion as a p
   });
 });
 
+test('503 transient admission refusals and 402 broker-closing end the window cleanly without blind 1 s retries', async t => {
+  for (const [status, code] of [[503, 'rate-breaker-open'], [503, 'concurrency-limit'], [402, 'broker-closing']]) {
+    await t.test(`${status} ${code}`, async sub => {
+      const { result, events } = await session(sub, [
+        () => new Response(JSON.stringify({ error: { type: 'broker_refusal', code, message: 'refused' } }), {
+          status,
+          headers: { 'x-enactive-broker-refusal': code, 'x-enactive-broker-dispatched': '0', 'retry-after': '60' },
+        }),
+        sse([['finish', { summary: 'unreachable' }]]),
+      ]);
+      assert.deepEqual([result.ok, result.reason, result.requests], [true, 'broker-refusal', 1]);
+      const refusal = events.find(event => event.type === 'broker-refusal');
+      assert.deepEqual([refusal.code, refusal.status], [code, status]);
+      assert.equal(events.filter(event => event.type === 'request-end' && event.retry).length, 0);
+    });
+  }
+});
+
 test('a gateway error on the last request that may read is not retried into a note that would contradict the refusal', async t => {
   const gateway = () => new Response('bad gateway', { status: 503 });
   assert.equal(readingClosedAt(4, 6), false);

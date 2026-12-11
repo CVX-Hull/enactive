@@ -396,7 +396,7 @@ def stand_in(tmp_path, *, tokens=(30, 10), content=None, status=200, limit='100'
 
     upstream = Upstream(script)
     route = ProviderRoute('router', OPENROUTER, upstream.origin, 'real-key', {MODEL: PRICE},
-                          header_timeout=5, semantic_idle_timeout=5, absolute_timeout=20, retry_backoff=0.02)
+                          header_timeout=5, semantic_idle_timeout=5, absolute_timeout=20)
     stamp = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
     ledger = Ledger.create('lineage-1', limit, '0', stamp, path=tmp_path / f'ledger-{len(list(tmp_path.glob("ledger-*")))}' / 'l.sqlite3')
     broker = SpendBroker(ledger, route)
@@ -1759,8 +1759,8 @@ def test_sleep_rate_breaker_open_releases_segment_at_zero_tokens_for_retry(fx, m
     import http.client  # noqa: PLC0415
 
     class FakeResponse:
-        status = 402
-        headers = {'X-Enactive-Broker-Refusal': 'rate-breaker-open', 'X-Enactive-Broker-Dispatched': '0'}
+        status = 503
+        headers = {'X-Enactive-Broker-Refusal': 'rate-breaker-open', 'X-Enactive-Broker-Dispatched': '0', 'Retry-After': '60'}
         def getheader(self, name, default=None):
             return self.headers.get(name, default)
         def read(self, _n=-1):
@@ -1778,8 +1778,17 @@ def test_sleep_rate_breaker_open_releases_segment_at_zero_tokens_for_retry(fx, m
 
     monkeypatch.setattr(http.client, 'HTTPConnection', FakeConn)
     reply = sleep_model.call('http://127.0.0.1:9/cap/' + 'a' * 64, b'{}', request_id='req-1', timeout=5)
-    assert reply == sleep_model.Reply(None, 0, 'sleep_broker_transport:rate-breaker-open', 402, '0')
+    assert reply == sleep_model.Reply(None, 0, 'sleep_broker_transport:rate-breaker-open', 503, '0')
     assert not sleep_model.terminal_refusal(reply.failure)
+
+    # Session teardown (`402 broker-closing`) also releases the segment at zero tokens rather than consuming it.
+    FakeResponse.status = 402
+    FakeResponse.headers = {'X-Enactive-Broker-Refusal': 'broker-closing', 'X-Enactive-Broker-Dispatched': '0'}
+    closing_reply = sleep_model.call('http://127.0.0.1:9/cap/' + 'a' * 64, b'{}', request_id='req-2', timeout=5)
+    assert closing_reply == sleep_model.Reply(None, 0, 'sleep_broker_transport:broker-closing', 402, '0')
+    assert not sleep_model.terminal_refusal(closing_reply.failure)
+    FakeResponse.status = 503
+    FakeResponse.headers = {'X-Enactive-Broker-Refusal': 'rate-breaker-open', 'X-Enactive-Broker-Dispatched': '0', 'Retry-After': '60'}
 
     worker = fx.worker(broker_url='http://127.0.0.1:9/cap/' + 'a' * 64, settings=sleep_model.ModelSettings(MODEL))
     segment = worker.claim_segment()

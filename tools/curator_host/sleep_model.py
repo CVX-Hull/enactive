@@ -91,7 +91,7 @@ class Reply:
     spend_usd: str | None = None
 
 
-TRANSIENT_REFUSAL_CODES = frozenset({'rate-breaker-open', 'concurrency-limit'})
+TRANSIENT_REFUSAL_CODES = frozenset({'rate-breaker-open', 'concurrency-limit', 'broker-closing'})
 
 
 def terminal_refusal(reason: str | None) -> bool:

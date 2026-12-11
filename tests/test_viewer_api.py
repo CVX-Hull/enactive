@@ -2633,6 +2633,7 @@ def test_a_settled_actor_whose_request_has_no_usage_marks_the_spend_incomplete(m
 
 @pytest.mark.parametrize('status, code, dispatched', [
     (402, 'spend-reserve-reached', False), (413, 'body-size', False),
+    (503, 'rate-breaker-open', False), (503, 'concurrency-limit', False),
     (502, 'upstream-failed', True), (504, 'upstream-stall', True),
 ])
 def test_broker_refusal_preserves_spend_and_only_verified_refusals_close_accounting(mission, status, code, dispatched):

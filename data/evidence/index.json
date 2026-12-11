@@ -1922,6 +1922,34 @@
       },
       "visibility": "private"
     },
+    "post-1285-multi-day-validation-1304-r3-61f2aa9a-campaign": {
+      "availability": "present",
+      "bytes": 1609120,
+      "cited_by": [
+        "docs/acceptance/2026-12-11-post-1285-attempt3-broker-resilience-and-refreeze-1304.md"
+      ],
+      "files": 119,
+      "manifest_sha256": "ec1bcf6b9da8fff8259304826bd483d83de4b0c3f46298ba7b1389cf374f813f",
+      "note": "Failed #1304 Stage 2 Option A Attempt 3 campaign bundle (61f2aa9a, revoked auth-1304-r3 ledger $0.669800375 tracked + 1 SIGTERM curator missing_usage hold $0.2171575 / zero rollover, curator v0..v3 19 facts + organic world article evac-shelter-a23-overview, lineage-head/3, s01-early spectator-probe/1 ok: true, Thomson save)",
+      "sources": {
+        ".": ".runtime/staging-1304-r3-61f2aa9a@61f2aa9a"
+      },
+      "visibility": "private"
+    },
+    "post-1285-multi-day-validation-1304-r3-61f2aa9a-s01": {
+      "availability": "present",
+      "bytes": 13121063,
+      "cited_by": [
+        "docs/acceptance/2026-12-11-post-1285-attempt3-broker-resilience-and-refreeze-1304.md"
+      ],
+      "files": 191,
+      "manifest_sha256": "8b3e6b78788b92882cdd777917cea6121d2f51ef33b468142d417056ad63dc05",
+      "note": "Failed #1304 Stage 2 Option A Attempt 3 Session 1 (563c93a3, 61f2aa9a, Rowan Hale / Thomson, halted at 9m01s / 540.657 s on actor-1 request-118 upstream-stall and actor-2 request-1 rate-breaker-open after connect blip, 117 turns, 4 cuts, 6 working-state commits, v3 curator 19 facts + organic world article evac-shelter-a23-overview, outcome incomplete / failed_post_actor, Stop Rules 2 & 4, $0.669800375 tracked on revoked auth-1304-r3)",
+      "sources": {
+        ".": ".runtime/computer-sessions/post-1285-multi-day-validation-1304-r3-s01@61f2aa9a"
+      },
+      "visibility": "private"
+    },
     "post-adoption-backlog-grooming": {
       "availability": "present",
       "bytes": 3859687,

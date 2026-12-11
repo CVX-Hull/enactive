@@ -631,7 +631,10 @@ hold that never settled; `recover AUTHORIZATION` frees holds of dead brokers and
 holds diagnostically, without revoking the envelope, and `revoke AUTHORIZATION` stops every
 dispatch (Emergency Pause revokes through the broker). Settlement is best-effort per request,
 so a request without usable usage is a diagnosed `missing_usage` row and never blocks the
-envelope. Each hold is a bounded exact decimal, and the sum of settled spend, active holds and
+envelope. On non-Pause closeout, the supervisor closes new background (`curator`/`sleep`) broker
+admission (`402 broker-closing`) and waits up to 20 s for already-dispatched background holds to
+settle before terminating the curator runner, avoiding synthetic `missing_usage` holds without
+delaying Emergency Pause. Each hold is a bounded exact decimal, and the sum of settled spend, active holds and
 the finish-up reserve is checked against the limit for every new hold.
 This addresses [R-OVERSPEND](../risks.md#operating-risks) with one durable spend
 transaction per reservation or close-out, plus conservative pending exposure

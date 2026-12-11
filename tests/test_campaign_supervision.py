@@ -995,3 +995,228 @@ def test_broker_holds_dispatch_until_admitted_and_runner_poll_requires_fresh_tim
         assert ledger.status()['holds'] == []
     finally:
         broker.shutdown()
+
+
+def _slow_upstream_sse(started: threading.Event, release: threading.Event, cost_usd: str = '0.0042'):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    body = (
+        b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+        + f'data: {{"choices":[],"usage":{{"prompt_tokens":10,"completion_tokens":5,"cost":{cost_usd}}}}}\n\n'.encode()
+        + b'data: [DONE]\n\n'
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get('content-length', '0')))
+            started.set()
+            if not release.wait(5):
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+                self.wfile.flush()
+            except OSError:
+                pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_failed_non_pause_closeout_quiesces_inflight_curator_stream_before_sigterm(tmp_path, monkeypatch):
+    """Non-Pause teardown closes background admission and lets an in-flight curator stream settle before SIGTERM."""
+    from decimal import Decimal
+    from harness.curator.proxy import Price
+    from tools.curator_host.providers import OPENROUTER
+    from tools.spend_authorization import Ledger
+    from tools.spend_broker import DISPATCHED_HEADER, ProviderRoute, SpendBroker
+
+    started, release = threading.Event(), threading.Event()
+    upstream = _slow_upstream_sse(started, release, '0.0042')
+    ledger = Ledger.create('test-quiesce', '10', '1', '2099-01-01T00:00:00Z', path=tmp_path / 'ledger.sqlite3')
+    route = ProviderRoute('router', OPENROUTER, f'http://127.0.0.1:{upstream.server_port}', 'local-stand-in',
+                          {'m': Price(Decimal(1), Decimal(1), Decimal(1), Decimal(1))})
+    broker = SpendBroker(ledger, route, hold_until_admitted=True)
+    broker.start()
+    try:
+        player_cap = broker.issue_token('player', SESSION)['base_url']
+        curator_cap = broker.issue_token('curator', SESSION)['base_url']
+        run, profile = package(tmp_path)
+        lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+        supervised(run, profile, lineage, broker, {'player': player_cap, 'curator': curator_cap}, monkeypatch, tmp_path)
+
+        second_status = {}
+        curator_inflight = None
+
+        def run_curator_stream():
+            from urllib.parse import urlsplit
+            parts = urlsplit(curator_cap)
+            conn = HTTPConnection(parts.hostname, parts.port, timeout=5)
+            payload = json.dumps(dict(
+                model='m', service_tier='default', stream=True, stream_options=dict(include_usage=True),
+                messages=[dict(role='user', content='hi')], max_completion_tokens=16)).encode()
+            try:
+                conn.request('POST', parts.path + '/api/v1/chat/completions', payload,
+                             {'Content-Type': 'application/json', 'X-Enactive-Request-Id': 'req-c1',
+                              'X-Enactive-Actor-Id': 'curator-1'})
+                resp = conn.getresponse()
+                resp.read()
+                second_status['first'] = resp.status
+            finally:
+                conn.close()
+
+        def try_second_after_closing():
+            assert started.wait(5)
+            # Wait until close_background_admission() has been called by supervisor teardown, then probe.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not broker._background_closed:
+                time.sleep(0.02)
+            from urllib.parse import urlsplit
+            parts = urlsplit(curator_cap)
+            conn = HTTPConnection(parts.hostname, parts.port, timeout=5)
+            payload = json.dumps(dict(
+                model='m', service_tier='default', stream=True, stream_options=dict(include_usage=True),
+                messages=[dict(role='user', content='hi')], max_completion_tokens=16)).encode()
+            try:
+                conn.request('POST', parts.path + '/api/v1/chat/completions', payload,
+                             {'Content-Type': 'application/json', 'X-Enactive-Request-Id': 'req-c2',
+                              'X-Enactive-Actor-Id': 'curator-1'})
+                resp = conn.getresponse()
+                body = json.loads(resp.read())
+                second_status['second'] = (resp.status, body['error']['code'], resp.getheader(DISPATCHED_HEADER))
+            finally:
+                conn.close()
+                release.set()
+
+        def spawn(argv, **kwargs):
+            nonlocal curator_inflight
+            if 'harness.viewer' in argv:
+                return viewer_double(argv, kwargs)
+            if 'tools.campaign_run' in argv:
+                # Start an in-flight curator stream after admission, then exit failed (non-Pause).
+                curator_inflight = threading.Thread(target=run_curator_stream, daemon=True)
+                probe = threading.Thread(target=try_second_after_closing, daemon=True)
+
+                def trigger():
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline and not (run / 'private' / guard.ADMISSION_RELEASE_FILE).exists():
+                        time.sleep(0.02)
+                    curator_inflight.start()
+                    probe.start()
+
+                threading.Thread(target=trigger, daemon=True).start()
+                return custodian_double(run, profile, 'import time; time.sleep(0.35); raise SystemExit(1)', [], kwargs)
+            return subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+
+        terminal = guard.run_supervised(run, popen=spawn, background_quiesce_seconds=5.0)
+        curator_inflight.join(timeout=5)
+        assert terminal['outcome'] == 'failed_pre_actor'
+        assert second_status['first'] == 200
+        assert second_status['second'] == (402, 'broker-closing', '0')
+        holds = ledger.status()['holds']
+        assert [(h['lane'], h['state'], h['settled_usd']) for h in holds] == [('curator', 'settled', '0.0042')]
+    finally:
+        release.set()
+        broker.shutdown()
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def test_pause_during_background_quiescence_still_wins_immediately(tmp_path, monkeypatch):
+    """Emergency Pause arriving during non-Pause background quiescence still finishes well under 2 s."""
+    from decimal import Decimal
+    from harness.curator.proxy import Price
+    from tools.curator_host.providers import OPENROUTER
+    from tools.spend_authorization import Ledger
+    from tools.spend_broker import ProviderRoute, SpendBroker
+
+    started, release = threading.Event(), threading.Event()
+    upstream = _slow_upstream_sse(started, release, '0.0042')
+    ledger = Ledger.create('test-pause-quiesce', '10', '1', '2099-01-01T00:00:00Z', path=tmp_path / 'ledger.sqlite3')
+    route = ProviderRoute('router', OPENROUTER, f'http://127.0.0.1:{upstream.server_port}', 'local-stand-in',
+                          {'m': Price(Decimal(1), Decimal(1), Decimal(1), Decimal(1))})
+    broker = SpendBroker(ledger, route, hold_until_admitted=True)
+    broker.start()
+    try:
+        player_cap = broker.issue_token('player', SESSION)['base_url']
+        curator_cap = broker.issue_token('curator', SESSION)['base_url']
+        run, profile = package(tmp_path)
+        lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+        supervised(run, profile, lineage, broker, {'player': player_cap, 'curator': curator_cap}, monkeypatch, tmp_path)
+
+        pause_url = {}
+        pause_elapsed = {}
+
+        def run_curator_stream():
+            from urllib.parse import urlsplit
+            parts = urlsplit(curator_cap)
+            conn = HTTPConnection(parts.hostname, parts.port, timeout=10)
+            payload = json.dumps(dict(
+                model='m', service_tier='default', stream=True, stream_options=dict(include_usage=True),
+                messages=[dict(role='user', content='hi')], max_completion_tokens=16)).encode()
+            try:
+                conn.request('POST', parts.path + '/api/v1/chat/completions', payload,
+                             {'Content-Type': 'application/json', 'X-Enactive-Request-Id': 'req-c1',
+                              'X-Enactive-Actor-Id': 'curator-1'})
+                resp = conn.getresponse()
+                resp.read()
+            except Exception:
+                pass
+            finally:
+                conn.close()
+
+        def trigger_pause_during_quiescence():
+            assert started.wait(5)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not broker._background_closed:
+                time.sleep(0.02)
+            assert broker._background_closed
+            t0 = time.monotonic()
+            from urllib.parse import urlsplit
+            parts = urlsplit(pause_url['url'])
+            conn = HTTPConnection(parts.hostname, parts.port, timeout=5)
+            try:
+                conn.request('POST', parts.path, b'{"reason":"operator pause"}', {'Content-Type': 'application/json'})
+                resp = conn.getresponse()
+                resp.read()
+                pause_elapsed['status'] = resp.status
+                pause_elapsed['seconds'] = time.monotonic() - t0
+            finally:
+                conn.close()
+
+        def spawn(argv, **kwargs):
+            if 'harness.viewer' in argv:
+                return viewer_double(argv, kwargs)
+            if 'tools.campaign_run' in argv:
+                pause_url['url'] = kwargs['env']['ENACTIVE_PAUSE_URL']
+                def start_stream():
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline and not (run / 'private' / guard.ADMISSION_RELEASE_FILE).exists():
+                        time.sleep(0.02)
+                    threading.Thread(target=run_curator_stream, daemon=True).start()
+                    threading.Thread(target=trigger_pause_during_quiescence, daemon=True).start()
+                threading.Thread(target=start_stream, daemon=True).start()
+                return custodian_double(run, profile, 'import time; time.sleep(0.35); raise SystemExit(1)', [], kwargs)
+            return subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+
+        t_supervise = time.monotonic()
+        terminal = guard.run_supervised(run, popen=spawn, background_quiesce_seconds=10.0)
+        total_elapsed = time.monotonic() - t_supervise
+        assert terminal['outcome'] == 'paused'
+        assert pause_elapsed['status'] == 200 and pause_elapsed['seconds'] < 2.0
+        assert total_elapsed < 5.0  # never waited the 10 s background quiescence cap
+    finally:
+        release.set()
+        broker.shutdown()
+        upstream.shutdown()
+        upstream.server_close()
