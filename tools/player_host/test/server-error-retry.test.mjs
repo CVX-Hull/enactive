@@ -107,3 +107,51 @@ test('every other 402 stays terminal',async t=>{
     assertRetry(await scenario(sub,[response(),reply()]),{ok:false,attempts:1,classes:overCap?['in-flight-budget']:[],started:0});
   });
 });
+
+function midStreamError(error = {code:502,type:'provider_unavailable',message:'fixture-key upstream unavailable'}, headers = {}) {
+  const delta = JSON.stringify({id:'chatcmpl-mid',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'call_mid',type:'function',function:{name:'computer_input',arguments:'{"actions":'}}]},finish_reason:null}]});
+  const errChunk = JSON.stringify({error});
+  return new Response(`data: ${delta}\n\ndata: ${errChunk}\n\n`,
+    {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0',...headers}});
+}
+
+test('HTTP 200 mid-stream 502 provider_unavailable retries with identical body and executes no partial tool call',async t=>{
+  const observed=await scenario(t,[midStreamError(),reply()]);
+  assertRetry(observed,{ok:true,attempts:2,classes:['mid-stream-error']});
+  const refusal=observed.events.find(e=>e.type==='provider-refusal');
+  assert.equal(refusal.mid_stream_error,true);
+  assert.equal(refusal.error_code,'502');
+  assert.equal(refusal.error_type,'provider_unavailable');
+  assert.deepEqual(observed.events.filter(e=>e.type==='tool-start'),[]);
+});
+
+test('mid-stream 502/503/504 retries are capped at two per logical request',async t=>{
+  const observed=await scenario(t,[
+    midStreamError({code:502,type:'provider_unavailable',message:'fixture-key 1'}),
+    midStreamError({code:503,message:'fixture-key 2'}),
+    midStreamError({code:504,message:'fixture-key 3'}),
+    reply(),
+  ]);
+  assertRetry(observed,{ok:false,attempts:3,classes:['mid-stream-error','mid-stream-error']});
+});
+
+test('terminal, suppressed, over-cap, and post-finish mid-stream errors stay terminal without retry',async t=>{
+  const afterFinish = () => {
+    const doneDelta = JSON.stringify({id:'chatcmpl-fin',choices:[{index:0,delta:{role:'assistant',content:'done'},finish_reason:'stop'}]});
+    const errChunk = JSON.stringify({error:{code:502,type:'provider_unavailable',message:'fixture-key late'}});
+    return new Response(`data: ${doneDelta}\n\ndata: ${errChunk}\n\n`,
+      {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  };
+  for (const [name,response] of [
+    ['500',()=>midStreamError({code:500,message:'fixture-key internal'})],
+    ['400',()=>midStreamError({code:400,type:'invalid_request_error',message:'fixture-key bad'})],
+    ['auth',()=>midStreamError({code:401,type:'authentication_error',message:'fixture-key auth'})],
+    ['credits',()=>midStreamError({code:502,type:'provider_unavailable',message:'insufficient credits'})],
+    ['suppressed',()=>midStreamError(undefined,{'x-should-retry':'false'})],
+    ['delay-over-cap',()=>midStreamError(undefined,{'retry-after-ms':'61000'})],
+    ['post-finish',afterFinish],
+  ]) await t.test(name,async sub=>{
+    const observed=await scenario(sub,[response(),reply()]);
+    assertRetry(observed,{ok:false,attempts:1,classes:[]});
+  });
+});

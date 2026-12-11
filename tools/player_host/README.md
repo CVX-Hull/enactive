@@ -234,6 +234,21 @@ declared classes, recorded as `provider-retry.retry_class`, are:
   including `openrouter_credits`, a missing or mismatched source or reason, or a
   missing, empty or unparseable `Retry-After`, is terminal.
 
+- `mid-stream-error`: up to twice per logical request, an HTTP 200 event stream
+  that already delivered partial output emits an inline JSON error event before
+  any `finish_reason` with a retryable gateway code (`502`, `503`, `504`) or
+  `error_type: provider_unavailable` (and no terminal/credit classification, no
+  `x-should-retry:false`, and no server delay over 60 seconds). Because the host
+  buffers the completed assistant turn before handing it to Pi, no partial tool
+  call from the failed stream can enter the conversation or reach MCP. The host
+  records `provider-refusal` (`mid_stream_error: true`), settles the failed
+  attempt privately, waits an abortable bounded backoff, and retries with a new
+  request deadline and byte-identical payload. A computer stop, pending handoff
+  or earlier computer input/observation without a confirmed completed operation
+  receipt disables this recovery; pending orderly stop and cancellation take
+  precedence. Raw mid-stream transport resets and undeclared error codes (`500`,
+  `400`, auth, moderation, credits) stay terminal.
+
 - `incomplete-stream-timeout`: once per actor, the first HTTP 200 event stream of
   a logical request reaches its request deadline after Pi has parsed content,
   reasoning or tool arguments and before a provider finish reason or error. The host aborts and settles that attempt privately. Pi receives only the
@@ -249,8 +264,8 @@ declared classes, recorded as `provider-retry.retry_class`, are:
 
 The pre-output retry budget is shared across the eligible classes. A provider
 `x-should-retry:false` suppresses recovery for every class. HTTP 500, 408, 409 and
-other undeclared statuses and partial-stream failures outside the bounded timeout
-case are terminal. The provider stream's own retries remain disabled, so there
+other undeclared statuses and partial-stream failures outside the bounded
+`mid-stream-error` and `incomplete-stream-timeout` cases are terminal. The provider stream's own retries remain disabled, so there
 is no nested retry loop or assistant-turn restart. Error text is neither traced nor
 sent back as model context. Bounded diagnostic identifiers include OpenRouter
 metadata error_type, provider_code, limit_source and reason when present; raw

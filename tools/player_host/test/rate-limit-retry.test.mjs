@@ -65,9 +65,9 @@ test('a retry retains the charge returned by the failed first attempt',async t=>
     assert.deepEqual(events.filter(e=>e.type==='response-complete').map(e=>e.reported_cost_usd),['0.25','0.000038']);
   }
 });
-test('a stream error after delivered data is not retried',async t=>{
+test('an undeclared stream error after delivered data is not retried',async t=>{
   const first={id:'fixture-response',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',content:'partial'},finish_reason:null}]};
-  const late=eventStream('data: '+JSON.stringify(first)+'\n\ndata: {"error":{"message":"Upstream error","code":502}}\n\n');
+  const late=eventStream('data: '+JSON.stringify(first)+'\n\ndata: {"error":{"message":"Internal error","code":500}}\n\n');
   const {result,events}=await scenario(t,[late,reply()]);
   assert.equal(result.ok,false);assert.equal(result.requests,1);
   assert.ok(!events.some(e=>e.type==='provider-retry'));
