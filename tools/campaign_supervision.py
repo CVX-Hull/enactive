@@ -48,6 +48,7 @@ from tools.spend_broker import ProviderRoute, SpendBroker
 CREDENTIALS = ROOT / '.runtime' / 'credentials.json'
 PAUSE_REPLY_SECONDS = 1.5
 REAP_GRACE_SECONDS = 15.0
+BACKGROUND_QUIESCE_SECONDS = 20.0
 GAME_LOCK_WAIT_SECONDS = 5.0
 READINESS_TIMEOUT_SECONDS = 30.0
 READINESS_POLL_SECONDS = 0.05
@@ -583,7 +584,8 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                    curator_sessions=(), curator_drafts=(), curator_runner: Path | None = None,
                    root: Path | None = None, upstream_override: str | None = None,
                    readiness_timeout_seconds: float = READINESS_TIMEOUT_SECONDS,
-                   readiness_poll_seconds: float = READINESS_POLL_SECONDS) -> dict:
+                   readiness_poll_seconds: float = READINESS_POLL_SECONDS,
+                   background_quiesce_seconds: float = BACKGROUND_QUIESCE_SECONDS) -> dict:
     directory = directory.resolve(strict=True)
     effective_root = ROOT if root is None else root.resolve(strict=True)
     runtime = effective_root / '.runtime'
@@ -848,6 +850,35 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             _reap_orphaned_native(directory, profile['session'], receipt)
         except (OSError, ValueError) as exc:
             reason = reason or f'Native cleanup failed: {str(exc)[:240]}'
+        if broker is not None and not teardown_started.is_set() and not arbiter.won() and not interrupted.is_set():
+            import sqlite3
+            try:
+                quiesce_deadline = clock.monotonic() + background_quiesce_seconds
+                closed = broker.close_background_admission(
+                    deadline=quiesce_deadline,
+                    cancelled=lambda: teardown_started.is_set() or arbiter.won() or interrupted.is_set(),
+                )
+                while (closed and not teardown_started.is_set() and not arbiter.won()
+                       and not interrupted.is_set() and clock.monotonic() < quiesce_deadline):
+                    remaining = quiesce_deadline - clock.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        live = broker.ledger.session_live_holds(
+                            profile['session'], lanes=('curator', 'sleep'), timeout=min(1.0, remaining))
+                    except sqlite3.OperationalError as exc:
+                        if any(token in str(exc).lower() for token in ('locked', 'busy', 'interrupted')):
+                            teardown_started.wait(min(0.05, max(0.0, quiesce_deadline - clock.monotonic())))
+                            continue
+                        raise
+                    if not live:
+                        break
+                    teardown_started.wait(min(0.05, max(0.0, quiesce_deadline - clock.monotonic())))
+                if interrupted.is_set() and not arbiter.won():
+                    arbiter.request(UNSPECIFIED)
+            except Exception as exc:
+                print(f'campaign_supervision: background quiescence ended early: {type(exc).__name__}: {exc}',
+                      file=sys.stderr, flush=True)
         try:
             _terminate(runner)
             _reap(runner, grace=2)

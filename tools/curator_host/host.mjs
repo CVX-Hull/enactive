@@ -24,6 +24,7 @@ const CORRELATION = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/;
 const REFUSAL_CODE = /^[a-z][a-z0-9-]{0,63}$/;
 const SDK_PLACEHOLDER = 'enactive-loopback'; // Pi's client needs a nonempty credential; the transport strips it.
 const RETRY_STATUSES =[502, 503, 504];
+const TRANSIENT_ADMISSION_REFUSALS = new Set(['rate-breaker-open', 'concurrency-limit']);
 const MAX_RETRY_DELAY_MS = { default: 60_000, flex: 120_000 };
 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -533,14 +534,16 @@ export async function runCurator(options) {
                   throw error;
                 }
                 httpStatus = response.status;
-                // Policy refusals end this window. Gateway failures use the bounded HTTP retry path.
+                // Policy and transient admission refusals end this window without blind 1 s retries.
+                // Upstream gateway failures (502/503/504) use the bounded HTTP retry path.
                 const refusalHeader = response.headers.get('x-enactive-broker-refusal');
                 if (refusalHeader !== null) {
                   const code = REFUSAL_CODE.test(refusalHeader) ? refusalHeader : 'broker-refused';
                   emit('broker-refusal', { request_id: id, actor_id: actorId ?? null, code, status: httpStatus });
-                  if (httpStatus >= 400 && httpStatus < 500) {
+                  if ((httpStatus >= 400 && httpStatus < 500)
+                      || (httpStatus === 503 && TRANSIENT_ADMISSION_REFUSALS.has(code))) {
                     void response.body?.cancel().catch(() => {});
-                    if (httpStatus === 402 && code !== 'broker-revoked') brokerRefused = code;
+                    if ((httpStatus === 402 || httpStatus === 503) && code !== 'broker-revoked') brokerRefused = code;
                     else stop(code === 'broker-revoked' ? 'broker-revoked' : 'broker-refusal');
                     return response;
                   }

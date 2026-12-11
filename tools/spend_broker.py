@@ -48,6 +48,9 @@ REFUSAL_HEADER = 'X-Enactive-Broker-Refusal'
 DISPATCHED_HEADER = 'X-Enactive-Broker-Dispatched'
 BROKER_MAX_BODY = 24 << 20
 REFUSAL_DRAIN_SECONDS = 0.25
+HAPPY_EYEBALLS_DELAY = 0.25
+MAX_INFLIGHT_RESOLVES = 4
+CONCURRENCY_RETRY_AFTER_SECONDS = 2
 ACTOR_HEADER = 'X-Enactive-Actor-Id'
 REQUEST_HEADER = 'X-Enactive-Request-Id'
 STATUS_PATH = '/v1/enactive/status'
@@ -97,7 +100,7 @@ class ProviderRoute:
     header_timeout: float = 60.0
     semantic_idle_timeout: float = 120.0
     absolute_timeout: float = 960.0
-    retry_backoff: float = 0.5
+    happy_eyeballs_delay: float = HAPPY_EYEBALLS_DELAY
 
     def __post_init__(self):
         parts = urlsplit(self.upstream)
@@ -183,6 +186,9 @@ class _Attempt:
     status: int | None = None
     provider_error: dict | None = None
     failure_write: Future | None = None
+    phase: str = 'admit'
+    address_family: str | None = None
+    dial_started: float | None = None
 
 
 class _Io:
@@ -344,11 +350,14 @@ class SpendBroker:
         if not hold_until_admitted:
             self._admitted.set()
         self._revoked = False
+        self._background_closed = False
         self._revoked_tokens: set[str] = set()
         self._revoke_lock = threading.Lock()
+        self._background_gate = threading.Lock()
         self._active_upstreams: set[_UpstreamHandle] = set()
         self._resolve_lock = threading.Lock()
-        self._resolutions: dict[tuple[str, int], Future] = {}
+        self._resolutions: dict[tuple[str, int], tuple[Future, float]] = {}
+        self._resolve_inflight: dict[tuple[str, int], int] = {}
         self._stopping = threading.Event()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -436,12 +445,31 @@ class SpendBroker:
             for handle in self._active_upstreams:
                 self._cancel(handle)
 
+    def close_background_admission(self, *, deadline: float | None = None, cancelled=None) -> bool:
+        """Fence new curator/sleep dispatches immediately and wait boundedly for any in-flight transition."""
+        self._background_closed = True
+        while True:
+            if cancelled is not None and cancelled():
+                return False
+            wait = 0.05 if deadline is None else min(0.05, deadline - time.monotonic())
+            if wait <= 0:
+                if self._background_gate.acquire(blocking=False):
+                    self._background_gate.release()
+                    return True
+                return False
+            if self._background_gate.acquire(timeout=wait):
+                self._background_gate.release()
+                return True
+
     def open_admission(self) -> None:
         """Allow capability requests to proceed once pre-admission readiness has committed."""
         self._admitted.set()
 
     def _is_revoked(self, token: str) -> bool:
         return self._revoked or token in self._revoked_tokens
+
+    def _background_refused(self, capability: _Capability) -> bool:
+        return capability.lane != 'player' and self._background_closed
 
     def _event(self, event: str, **fields) -> None:
         self.events.append(dict(event=event, time=time.time(), **fields))
@@ -529,13 +557,7 @@ class SpendBroker:
         job = _Request(capability, route, path, body, request, model, format_usd(price.reservation(tokens, limit)),
                        actor_id, request_id, headers, f'{route.name}:{capability.lane}', deadline)
         try:
-            if self._attempt(handler, job, final=capability.lane == 'sleep'):
-                retry_at = min(deadline, time.monotonic() + route.retry_backoff)
-                while (remaining := retry_at - time.monotonic()) > 0:
-                    self._check_pending(handler, job)
-                    self._stopping.wait(min(remaining, 0.05))
-                self._check_pending(handler, job)
-                self._attempt(handler, job, final=True)
+            self._attempt(handler, job)
         except _ClientGone:
             handler.close_connection = True
         except _Cancelled:
@@ -551,14 +573,22 @@ class SpendBroker:
         if time.monotonic() >= job.deadline:
             raise TimeoutError
 
-    def _attempt(self, handler: '_Handler', job: _Request, *, final: bool) -> bool:
+    def _attempt(self, handler: '_Handler', job: _Request) -> None:
         ledger, capability = self.ledger, job.capability
         self._check_pending(handler, job)
+        if self._background_refused(capability):
+            self._refuse(handler, job, 402, 'broker-closing', 'Background admission is closed for shutdown')
+            return
         expires_wall = time.time() + (job.deadline - time.monotonic())
         attempt_id = secrets.token_hex(16)
-        if not ledger.rate_breaker_admit(job.route_key, attempt_id, expires_wall, self.instance_id):
-            self._refuse(handler, job, 402, 'rate-breaker-open', 'The route failure-loop breaker is open')
-            return False
+        admitted = ledger.rate_breaker_admit(job.route_key, attempt_id, expires_wall, self.instance_id)
+        if not admitted:
+            if admitted.code != 'rate-breaker-open':
+                self._refuse(handler, job, 402, admitted.code, admitted.message)
+                return
+            self._refuse(handler, job, 503, admitted.code, admitted.message,
+                         retry_after=admitted.retry_after_seconds)
+            return
         try:
             finish_up = False
             if capability.lane == 'player' and capability.session_dir is not None:
@@ -570,6 +600,10 @@ class SpendBroker:
                 ledger.envelope_id, capability.session, capability.lane, job.hold_usd, self.instance_id,
                 expires_wall, actor_id=job.actor_id, request_id=job.request_id, finish_up=finish_up)
             if not decision.admitted:
+                if decision.code == 'concurrency-limit':
+                    self._refuse(handler, job, 503, decision.code, decision.message,
+                                 retry_after=CONCURRENCY_RETRY_AFTER_SECONDS)
+                    return
                 if decision.code == 'spend-reserve-reached' and capability.session_dir is not None:
                     try:
                         now = time.time()
@@ -579,32 +613,82 @@ class SpendBroker:
                     except (OSError, ValueError) as exc:
                         self._event('finish-up-request-failed', error=type(exc).__name__, session=capability.session)
                 self._refuse(handler, job, 402, decision.code, decision.message)
-                return False
-            return self._dispatch(handler, job, _Attempt(attempt_id, decision.hold_id), final)
+                return
+            self._dispatch(handler, job, _Attempt(attempt_id, decision.hold_id))
         finally:
             ledger.rate_breaker_finish(job.route_key, attempt_id)
 
-    def _refuse(self, handler, job, status, code, message):
+    def _refuse(self, handler, job, status, code, message, *, retry_after: int | None = None):
         self._event('broker-refusal', code=code, lane=job.capability.lane, session=job.capability.session,
-                    actor_id=job.actor_id, request_id=job.request_id)
-        handler.refuse(status, code, message, dispatched=job.upstream_dispatched)
+                    actor_id=job.actor_id, request_id=job.request_id, status=status, retry_after=retry_after)
+        handler.refuse(status, code, message, dispatched=job.upstream_dispatched, retry_after=retry_after)
+
+    @staticmethod
+    def _interleave_addresses(infos: list[tuple]) -> list[tuple]:
+        seen: set[tuple] = set()
+        buckets: dict[int, list[tuple]] = {}
+        order: list[int] = []
+        for info in infos:
+            key = (info[0], info[4])
+            if key in seen:
+                continue
+            seen.add(key)
+            family = info[0]
+            if family not in buckets:
+                buckets[family] = []
+                order.append(family)
+            buckets[family].append(info)
+        interleaved: list[tuple] = []
+        index = 0
+        while True:
+            added = False
+            for family in order:
+                items = buckets[family]
+                if index < len(items):
+                    interleaved.append(items[index])
+                    added = True
+            if not added:
+                break
+            index += 1
+        return interleaved
 
     def _resolve(self, handler, job, deadline):
-        """Share one pending OS lookup per origin and bound each request's wait."""
+        """Share one pending OS lookup per origin, interleave families, and bound stalled lookups."""
         route = job.route
         key = route.host, route.port
+        now = time.monotonic()
         with self._resolve_lock:
-            future = self._resolutions.get(key)
-            if future is None or future.done():
-                future = self._resolutions[key] = Future()
+            entry = self._resolutions.get(key)
+            stale = (entry is not None and not entry[0].done()
+                     and now - entry[1] >= route.connect_timeout
+                     and self._resolve_inflight.get(key, 0) < MAX_INFLIGHT_RESOLVES)
+            if entry is None or entry[0].done() or stale:
+                future: Future = Future()
+                self._resolutions[key] = (future, now)
+                self._resolve_inflight[key] = self._resolve_inflight.get(key, 0) + 1
 
                 def resolve():
                     try:
-                        future.set_result(socket.getaddrinfo(*key, type=socket.SOCK_STREAM)[0])
+                        infos = socket.getaddrinfo(*key, type=socket.SOCK_STREAM)
+                        ordered = self._interleave_addresses(infos)
+                        if not ordered:
+                            raise OSError('No upstream addresses resolved')
+                        future.set_result(ordered)
                     except (OSError, IndexError, UnicodeError) as exc:
                         future.set_exception(exc)
+                    finally:
+                        with self._resolve_lock:
+                            self._resolve_inflight[key] = max(0, self._resolve_inflight.get(key, 1) - 1)
 
-                threading.Thread(target=resolve, daemon=True).start()
+                try:
+                    threading.Thread(target=resolve, daemon=True).start()
+                except Exception as exc:
+                    self._resolve_inflight[key] = max(0, self._resolve_inflight.get(key, 1) - 1)
+                    if self._resolutions.get(key) == (future, now):
+                        self._resolutions.pop(key, None)
+                    raise OSError(f'Failed to start DNS resolver thread: {exc}') from exc
+            else:
+                future = entry[0]
         while not future.done():
             self._check_pending(handler, job)
             remaining = deadline - time.monotonic()
@@ -619,14 +703,20 @@ class SpendBroker:
             raise TimeoutError
         return future.result()
 
-    def _connect(self, handler, job, deadline):
-        info = self._resolve(handler, job, deadline)
-        if self._before_connect_lock_hook is not None:
-            self._before_connect_lock_hook()
-        self._check_pending(handler, job)
+    @staticmethod
+    def _family_label(family: int) -> str:
+        if family == socket.AF_INET6:
+            return 'ipv6'
+        if family == socket.AF_INET:
+            return 'ipv4'
+        return str(family)
+
+    def _start_candidate(self, job, info, deadline) -> tuple[_UpstreamHandle, bool]:
         with self._revoke_lock:
             if self._is_revoked(job.capability.token):
                 raise _Cancelled
+            if self._background_refused(job.capability):
+                raise DispatchRefused('broker-closing', 'Background admission is closed for shutdown')
             if time.monotonic() >= deadline:
                 raise TimeoutError
             sock = socket.socket(info[0], socket.SOCK_STREAM)
@@ -649,7 +739,101 @@ class SpendBroker:
                 os.close(cancel_w)
                 raise
             self._active_upstreams.add(handle)
-            return handle
+            return handle, error == 0
+
+    def _connect(self, handler, job, attempt: _Attempt, deadline) -> _UpstreamHandle:
+        attempt.phase = 'dns'
+        attempt.dial_started = time.monotonic()
+        candidates = self._resolve(handler, job, deadline)
+        attempt.phase = 'tcp'
+        if self._before_connect_lock_hook is not None:
+            self._before_connect_lock_hook()
+        self._check_pending(handler, job)
+        active: list[tuple[_UpstreamHandle, str]] = []
+        next_index = 0
+        next_start = time.monotonic()
+        last_error: OSError | None = None
+        delay = max(0.0, job.route.happy_eyeballs_delay)
+
+        def close_all(except_handle: _UpstreamHandle | None = None) -> None:
+            kept: list[tuple[_UpstreamHandle, str]] = []
+            while active:
+                item, fam = active.pop()
+                if item is except_handle:
+                    kept.append((item, fam))
+                else:
+                    self._close_upstream(item)
+            active.extend(kept)
+
+        try:
+            while active or next_index < len(candidates):
+                self._check_pending(handler, job)
+                if self._background_refused(job.capability):
+                    raise DispatchRefused('broker-closing', 'Background admission is closed for shutdown')
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError
+                if next_index < len(candidates) and (not active or now >= next_start):
+                    info = candidates[next_index]
+                    next_index += 1
+                    family = self._family_label(info[0])
+                    attempt.address_family = family
+                    try:
+                        handle, connected = self._start_candidate(job, info, deadline)
+                    except OSError as exc:
+                        last_error = exc
+                        next_start = time.monotonic()
+                        continue
+                    if connected:
+                        close_all()
+                        attempt.address_family = family
+                        return handle
+                    active.append((handle, family))
+                    next_start = time.monotonic() + delay
+                    continue
+                wait_until = min(deadline, next_start) if next_index < len(candidates) else deadline
+                remaining = wait_until - time.monotonic()
+                if remaining <= 0:
+                    continue
+                read_fds = [handler.connection, *(h.cancel_r for h, _ in active)]
+                write_fds = [h.sock for h, _ in active]
+                try:
+                    ready_r, ready_w, _ = select.select(read_fds, write_fds, [], min(0.05, remaining))
+                except (OSError, ValueError):
+                    if any(h.cancelled for h, _ in active):
+                        raise _Cancelled from None
+                    raise
+                if any(h.cancelled or h.cancel_r in ready_r for h, _ in active):
+                    raise _Cancelled
+                if handler.connection in ready_r and _peer_closed(handler.connection):
+                    raise _ClientGone
+                if not ready_w:
+                    continue
+                for item in list(active):
+                    handle, family = item
+                    if handle.sock not in ready_w:
+                        continue
+                    try:
+                        err = handle.sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                    except OSError as exc:
+                        if handle.cancelled:
+                            raise _Cancelled from None
+                        err = exc.errno or 1
+                    if err == 0:
+                        active.remove(item)
+                        close_all()
+                        attempt.address_family = family
+                        return handle
+                    active.remove(item)
+                    self._close_upstream(handle)
+                    last_error = OSError(err, os.strerror(err))
+                    next_start = time.monotonic()
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            raise last_error or OSError('No reachable upstream address')
+        except BaseException:
+            close_all()
+            raise
 
     def _close_upstream(self, handle):
         with self._revoke_lock:
@@ -661,23 +845,38 @@ class SpendBroker:
     def _exchange(self, handler, job, attempt):
         route = job.route
         connect_deadline = min(time.monotonic() + route.connect_timeout, job.deadline)
-        handle = self._connect(handler, job, connect_deadline)
+        handle = self._connect(handler, job, attempt, connect_deadline)
         io_ = _Io(handle, handler.connection, connect_deadline)
         try:
-            io_.connect_done()
             if route.tls:
+                attempt.phase = 'tls'
                 self._tls(handle, route, io_)
             io_.check()
             payload = self._http_request(job)
-            expires_wall = self.ledger.mark_dispatched(attempt.hold_id)
-            attempt.dispatched = True
+            attempt.phase = 'send'
+            if job.capability.lane != 'player':
+                with self._background_gate:
+                    if self._is_revoked(job.capability.token):
+                        raise _Cancelled
+                    if self._background_closed:
+                        raise DispatchRefused('broker-closing', 'Background admission is closed for shutdown')
+                    expires_wall = self.ledger.mark_dispatched(attempt.hold_id)
+                    attempt.dispatched = True
+            else:
+                with self._revoke_lock:
+                    if self._is_revoked(job.capability.token):
+                        raise _Cancelled
+                expires_wall = self.ledger.mark_dispatched(attempt.hold_id)
+                attempt.dispatched = True
             io_.deadline = min(time.monotonic() + route.connect_timeout + 5, job.deadline)
 
             io_.send_all(payload, expires_wall, attempt)
+            attempt.phase = 'headers'
             io_.deadline = min(time.monotonic() + route.header_timeout, job.deadline)
             with http.client.HTTPResponse(_Shim(io_.raw()), method='POST') as response:
                 response.begin()
                 attempt.status = response.status
+                attempt.phase = 'stream'
                 sse_200 = response.status == 200 and response.headers.get_content_type() == 'text/event-stream'
                 forward, truncated = self._stream(handler, job, attempt, response, io_)
         except (OSError, ValueError):
@@ -689,20 +888,28 @@ class SpendBroker:
             self._close_upstream(handle)
             if attempt.failure_write is not None:
                 attempt.failure_write.result()
+        if truncated is None:
+            # Upstream completed definitively; record breaker success before any late client-close check.
+            self._record_outcome(job, attempt, True)
+            if self._is_revoked(job.capability.token):
+                raise _Cancelled
+            try:
+                forward()
+            except (OSError, _ClientGone):
+                return
+            return
         self._check_pending(handler, job)
-        if truncated is not None and not attempt.sent_headers and attempt.failure_write is None and sse_200:
+        if not attempt.sent_headers and attempt.failure_write is None and sse_200:
             raise truncated
         forward()
-        if truncated is not None:
-            # Keep the provider headers and buffered payload, and leave the downstream body incomplete.
-            raise truncated
+        # Keep the provider headers and buffered payload, and leave the downstream body incomplete.
+        raise truncated
 
-    def _dispatch(self, handler, job: _Request, attempt: _Attempt, final: bool) -> bool:
+    def _dispatch(self, handler, job: _Request, attempt: _Attempt) -> None:
         try:
             self._exchange(handler, job, attempt)
         except DispatchRefused as exc:
-            if attempt.dispatched:
-                self._finish_attempt(job, attempt, dict(aborted=exc.code), release=exc.code)
+            self._finish_attempt(job, attempt, dict(aborted=exc.code), release=exc.code)
             self._refuse(handler, job, 402, exc.code, str(exc))
         except (_Cancelled, _ClientGone) as exc:
             reason = 'revoked' if isinstance(exc, _Cancelled) else 'client-disconnect'
@@ -713,27 +920,33 @@ class SpendBroker:
             if reason == 'revoked' and not attempt.sent_headers:
                 self._refuse(handler, job, 402, 'broker-revoked', 'The broker is revoked')
         except TimeoutError:
-            retry = not attempt.sent_headers and not attempt.recorded and not final and time.monotonic() < job.deadline
-            self._finish_attempt(job, attempt, dict(stall='deadline'), release='deadline-before-dispatch')
+            elapsed_ms = round((time.monotonic() - attempt.dial_started) * 1000) if attempt.dial_started is not None else None
+            self._finish_attempt(job, attempt, dict(stall='deadline', phase=attempt.phase, family=attempt.address_family),
+                                 release='deadline-before-dispatch')
             self._record_outcome(job, attempt, False)
-            if retry:
-                self._event('upstream-stall', hold_id=attempt.hold_id, request_id=job.request_id, retry=True)
-                return True
+            self._event('upstream-stall', hold_id=attempt.hold_id, request_id=job.request_id,
+                        phase=attempt.phase, family=attempt.address_family, elapsed_ms=elapsed_ms)
             if not attempt.sent_headers:
                 handler.refuse(504, 'upstream-stall', 'Upstream produced no output before its deadline',
                                dispatched=job.upstream_dispatched)
         except (OSError, http.client.HTTPException, ValueError, IndexError) as exc:
-            self._finish_attempt(job, attempt, dict(transport=type(exc).__name__), release='connect-failed')
+            elapsed_ms = round((time.monotonic() - attempt.dial_started) * 1000) if attempt.dial_started is not None else None
+            self._finish_attempt(job, attempt, dict(transport=type(exc).__name__, phase=attempt.phase, family=attempt.address_family),
+                                 release='connect-failed')
             self._record_outcome(job, attempt, False)
+            self._event('upstream-failed', hold_id=attempt.hold_id, request_id=job.request_id,
+                        error=type(exc).__name__, phase=attempt.phase, family=attempt.address_family, elapsed_ms=elapsed_ms)
             if not attempt.sent_headers:
                 handler.refuse(502, 'upstream-failed', type(exc).__name__, dispatched=job.upstream_dispatched)
         else:
             self._settle(job, attempt)
             self._record_outcome(job, attempt, True)
             if not self._is_revoked(job.capability.token):
-                handler.end_chunks()
+                try:
+                    handler.end_chunks()
+                except OSError:
+                    pass
         handler.close_connection = True
-        return False
 
     def _record_outcome(self, job, attempt, success):
         if not attempt.recorded:
@@ -828,6 +1041,8 @@ class SpendBroker:
         if response.status == 429 or response.status >= 500:
             record_failure()
         while True:
+            if response.isclosed() or (not response.chunked and response.length == 0):
+                break
             io_.deadline = min(last + route.semantic_idle_timeout, job.deadline)
             io_.check()
             try:
@@ -869,6 +1084,8 @@ class SpendBroker:
                 semantic_output = True
                 last = time.monotonic()
             pending += chunk
+            if response.isclosed() or (not response.chunked and response.length == 0):
+                break
             if semantic_output or attempt.failure_write is not None:
                 forward()
         if (truncated is None and sse and response.status == 200 and not semantic_output
@@ -936,7 +1153,8 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def refuse(self, status: int, code: str, message: str, *, dispatched: bool = False) -> None:
+    def refuse(self, status: int, code: str, message: str, *, dispatched: bool = False,
+               retry_after: int | None = None) -> None:
         data = json.dumps(dict(error=dict(type='broker_refusal', code=code, message=message))).encode()
         self.close_connection = True
         try:
@@ -945,6 +1163,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header('content-length', str(len(data)))
             self.send_header(REFUSAL_HEADER, code)
             self.send_header(DISPATCHED_HEADER, '1' if dispatched else '0')
+            if retry_after is not None:
+                self.send_header('retry-after', str(retry_after))
             if code == 'body-size':
                 self.send_header('x-should-retry', 'false')
             self.send_header('connection', 'close')

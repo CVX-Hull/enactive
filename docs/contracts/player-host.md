@@ -175,12 +175,25 @@ supplies spend admission.
 [adapter billing rules](../operations/campaign-run.md#provider-reported-cost)).
 
 The broker bounds upstream work with header, semantic-idle and absolute
-deadlines. Player and curator requests may retry one pre-output stall
-under the original absolute deadline, with a new hold after the first connection
-closes and its hold settles. A Sleep call makes at most one upstream attempt so
-Sleep can account for every attempt in its token budget. The
-persisted route/lane breaker opens after three failures in five minutes and admits
-one probe when its cooldown ends.
+deadlines. Every host request across all lanes (`player`, `curator`, `sleep`)
+makes at most one upstream HTTP POST and takes at most one ledger hold; the
+broker never hides a second potentially billable POST behind one host request.
+Before any bytes are sent upstream, the broker may race interleaved resolved
+addresses (Happy Eyeballs) under the single hold's deadline and releases the
+hold at `$0` (`X-Enactive-Broker-Dispatched: 0`) if no connection completes.
+The persisted route/lane breaker opens after three failures in five minutes,
+admits one probe when its cooldown ends, and resets on a completed upstream
+probe even if the local client disconnects immediately afterward. Transient
+admission refusals (`rate-breaker-open` and `concurrency-limit`) return
+HTTP 503 with `Retry-After` and `X-Enactive-Broker-Dispatched: 0`, keeping hard
+policy refusals on HTTP 402; the player host waits locally outside its
+per-inference timer (up to 8 pre-dispatch attempts / 7 retries within 360 s of
+elapsed recovery time, interruptible immediately by orderly stop or
+cancellation) so brief outages
+recover inside the same warm actor without losing prompt cache. On non-Pause
+closeout, the supervisor closes new background admission (`402 broker-closing`)
+and waits up to 20 s for already-dispatched `curator` and `sleep` holds to
+settle before terminating the curator runner, without delaying Emergency Pause.
 
 The driver reconciles each `request-start` with its cost record and checks
 the attempt counts and charge subtotal against the host's settlement. A lost

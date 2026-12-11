@@ -235,6 +235,11 @@ earlier of `drain_seconds` and the request's own drain deadline. The gateway kee
 wait, and Pause signals the runner, whose interruption unwinds its owned sandbox process group.
 
 On unplanned stop, signal, startup or supervision failure, the custodian is terminated before bounded waits.
+On non-Pause closeout (planned or unplanned, after custodian and orphaned-native reap and before terminating the
+curator runner), the supervisor closes new background (`curator`/`sleep`) broker admission (`402 broker-closing`)
+and waits up to 20 s (`BACKGROUND_QUIESCE_SECONDS`) on WAL read snapshots for already-dispatched background holds
+to settle so live curator/sleep streams report real provider usage instead of synthetic `missing_usage` rows;
+Emergency Pause bypasses this wait and wakes it immediately to preserve the immediate Pause fence.
 Every launched child, including the viewer and Mac `caffeinate`, is reaped as its own process group, and
 an owned group that has not been closed is a refusal. A viewer that exits early or cannot start is not a
 supervision loss, and the curator runner is treated the same way; neither fails a run. The runner gets up to

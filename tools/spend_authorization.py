@@ -21,6 +21,7 @@ import re
 import secrets
 import sqlite3
 import time
+from urllib.parse import quote
 
 from harness.jsonio import canonical, strict_loads
 from harness.money import format_usd, parse_usd
@@ -97,6 +98,17 @@ class HoldDecision:
     hold_id: str | None = None
     code: str | None = None
     message: str | None = None
+
+
+@dataclass(frozen=True)
+class BreakerDecision:
+    admitted: bool
+    retry_after_seconds: int | None = None
+    code: str | None = None
+    message: str | None = None
+
+    def __bool__(self) -> bool:
+        return self.admitted
 
 
 class DispatchRefused(ValueError):
@@ -177,6 +189,31 @@ class Ledger:
             db.execute('BEGIN IMMEDIATE')
             with db:
                 yield db
+
+    @contextmanager
+    def _read_connection(self, *, timeout: float | None = None):
+        """Read-only WAL snapshot connection without taking a SQLite write lock."""
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        busy_ms = 5000 if timeout is None else max(1, int(max(0.0, timeout) * 1000))
+        uri = f'file:{quote(str(self.path), safe="/")}?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, isolation_level=None,
+                                     timeout=busy_ms / 1000.0)) as db:
+            db.row_factory = sqlite3.Row
+            if deadline is not None:
+                db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+            db.execute(f'PRAGMA busy_timeout = {busy_ms}')
+            if db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
+                raise ValueError('Spend authorization requires SQLite WAL')
+            if db.execute('PRAGMA user_version').fetchone()[0] != USER_VERSION:
+                raise ValueError(f'Unsupported spend ledger version; expected {SCHEMA}')
+            db.execute('BEGIN DEFERRED')
+            try:
+                yield db
+            finally:
+                try:
+                    db.execute('ROLLBACK')
+                except sqlite3.Error:
+                    pass
 
     @property
     def envelope_id(self) -> str:
@@ -409,21 +446,42 @@ class Ledger:
         with self._transaction() as db:
             return self._breaker_status(self._breaker_row(db, route_key, now), now)
 
+    def session_live_holds(self, session: str, *, lanes: tuple[str, ...] | None = None, timeout: float = 5.0) -> list[dict]:
+        """Return currently live holds for one session (optionally filtered by lanes) on a WAL read snapshot."""
+        if lanes is not None and not lanes:
+            return []
+        with self._read_connection(timeout=timeout) as db:
+            envelope_id = self._envelope_id or self._envelope(db)['id']
+            sql = "SELECT * FROM holds WHERE envelope_id = ? AND session = ? AND state IN ('held', 'dispatched')"
+            params: list[object] = [envelope_id, session]
+            if lanes is not None:
+                placeholders = ', '.join('?' for _ in lanes)
+                sql += f' AND lane IN ({placeholders})'
+                params.extend(lanes)
+            sql += ' ORDER BY created_wall, hold_id'
+            return [dict(row) for row in db.execute(sql, params).fetchall()]
+
     def rate_breaker_admit(self, route_key: str, attempt_id: str, expires_wall: float,
-                           broker_instance_id: str, *, now: float | None = None) -> bool:
-        """A half-open probe owns its slot through its deadline or explicit completion."""
+                           broker_instance_id: str, *, now: float | None = None) -> BreakerDecision:
+        """Atomically verify envelope standing and admit a closed-route request or one half-open probe."""
         with self._transaction() as db:
             now = time.time() if now is None else now
+            if (refused := self._dispatch_refusal(self._envelope(db), now)) is not None:
+                return BreakerDecision(False, None, refused[0], refused[1])
             state = self._breaker_row(db, route_key, now)
             label = self._breaker_status(state, now)['state']
             if label == 'closed':
-                return True
-            if label == 'open' or (state['probe_attempt_id'] and state['probe_expires_wall'] > now):
-                return False
+                return BreakerDecision(True)
+            if label == 'open':
+                return BreakerDecision(False, max(1, math.ceil(state['open_until_wall'] - now)),
+                                       'rate-breaker-open', 'The route failure-loop breaker is open')
+            if state['probe_attempt_id'] and state['probe_expires_wall'] > now:
+                return BreakerDecision(False, min(10, max(1, math.ceil(state['probe_expires_wall'] - now))),
+                                       'rate-breaker-open', 'The route failure-loop breaker is open')
             state.update(probe_attempt_id=attempt_id, probe_expires_wall=expires_wall,
                          probe_broker_instance_id=broker_instance_id)
             self._store_breaker(db, state)
-            return True
+            return BreakerDecision(True)
 
     @staticmethod
     def _clear_probe(db, route_key, attempt_id):

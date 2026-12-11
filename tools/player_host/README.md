@@ -235,6 +235,20 @@ declared classes, recorded as `provider-retry.retry_class`, are:
   including `openrouter_credits`, a missing or mismatched source or reason, or a
   missing, empty or unparseable `Retry-After`, is terminal.
 
+- `broker-transient-wait`: up to 8 pre-dispatch attempts (7 retries) within
+  360 seconds of elapsed recovery time per logical request, when the local spend
+  broker returns a verified pre-dispatch
+  `5xx` transient refusal (`X-Enactive-Broker-Dispatched: 0` on HTTP `503`
+  `rate-breaker-open` or `concurrency-limit`, `504` `upstream-stall`, or `502`
+  `upstream-failed`). The host settles that unsent attempt at `$0`
+  (`pre-dispatch-refusal`), waits outside `request_timeout_seconds` using the
+  broker's `Retry-After` delay (falling back to 60 s for `rate-breaker-open`,
+  2 s for `concurrency-limit`, or capped jittered backoff for transport
+  refusals), and retries with a fresh request deadline and byte-identical
+  payload inside the same warm actor. Orderly stop or cancellation interrupts
+  the wait immediately; post-dispatch refusals (`X-Enactive-Broker-Dispatched: 1`)
+  and `402` policy refusals never enter this path.
+
 - `mid-stream-error`: up to twice per logical request, an HTTP 200 event stream
   that already delivered partial output (content, reasoning or tool arguments)
   terminates on a classified inline JSON error event (bound to the SDK's actual
@@ -293,11 +307,15 @@ reading. [Stream-start retry decision](../../docs/decisions/owner-decisions.md#p
 
 The host checks `X-Enactive-Broker-Refusal` before classifying upstream errors.
 It emits `broker-refusal` with `code`, `message`, `request_id`, `actor_id`, `purpose`
-and `status`. Revocation stops the host immediately. A foreground
-`spend-reserve-reached` refusal settles that attempt and waits up to two seconds,
-bounded by the configured request timeout, for the driver's orderly-stop command.
-On receipt it sends a new logical request carrying the accepted control ID.
-Without control it settles with the broker code.
+and `status`. Revocation stops the host immediately. Verified pre-dispatch `5xx`
+transient refusals (`rate-breaker-open`, `concurrency-limit`, `upstream-stall`,
+`upstream-failed` with `X-Enactive-Broker-Dispatched: 0`) enter bounded
+`broker-transient-wait` recovery outside `request_timeout_seconds` inside the
+same warm actor; exhausting that budget settles with the broker code. A
+foreground `spend-reserve-reached` refusal settles that attempt and waits up to
+two seconds, bounded by the configured request timeout, for the driver's
+orderly-stop command. On receipt it sends a new logical request carrying the
+accepted control ID. Without control it settles with the broker code.
 
 ## MCP tools and control
 

@@ -32,7 +32,7 @@ account for, and observers project only known kinds.
 | --- | --- |
 | `host-start` | Exactly once and first after admitted inputs, with `telemetry_version:17` and `schema:"player-host/17"`. It records `session_affinity_id` and the route's `context_cut`, including null when cuts are disabled. `provider_routing` records the configured routing policy with one or two tags in both `only` and `order`, or null on a direct route. `endpoint_costs` records the frozen rates per declared endpoint on a two-endpoint route and is null otherwise. |
 | `tail-notice` | One per request that actually placed a notice (`100%`, `50%`, `25%`, `12.5%` of the warning threshold; earlier notices stay in the history without a new event): `request_id`, `kinds` (`context-capacity`, `orderly_stop`, `premise-degraded`, `parked-recheck`, `resume-degraded`, `stall-detected`, `pre-cut-watermark`) and the context `tokens` estimate. Event notices deduplicate until their condition changes. The driver ignores this event. |
-| `broker-refusal` | One per upstream request the spend broker refuses: `code` (the broker's refusal code, such as `spend-reserve-reached`, `broker-revoked` or `unpriced-model`), a bounded `message`, `request_id`, `actor_id`, `purpose` and the HTTP `status`. A revoked capability (`broker-revoked`) stops the host. Consumed by the live driver to issue `orderly_stop` when ordinary-work admission fails before the host's 2 s wait expires. |
+| `broker-refusal` | One per upstream request the spend broker refuses: `code` (the broker's refusal code, such as `spend-reserve-reached`, `broker-revoked`, `rate-breaker-open`, `concurrency-limit` or `unpriced-model`), a bounded `message`, `request_id`, `actor_id`, `purpose` and the HTTP `status` (`402` for policy refusals, `503` with `Retry-After` for transient admission refusals `rate-breaker-open` and `concurrency-limit`, `502`/`504` for upstream transport failures). A revoked capability (`broker-revoked`) stops the host. Consumed by the live driver to issue `orderly_stop` when ordinary-work admission fails before the host's 2 s wait expires; verified pre-dispatch `5xx` transient refusals (`X-Enactive-Broker-Dispatched: 0`) may enter bounded local `broker-transient-wait` recovery in the same warm actor. |
 | `request-start` | Every observed HTTP start, including retries and failures, with one contiguous sequence `request-1` onward and `purpose:"player"`. Use the same purpose on completion. |
 | `context-cut` | One per triggered [cut decision](#context-cut) (edge-reported per `(reason, coverage_frontier)` state for holds), before the next player request's image projection. |
 | `context-cut-overflow` | Emitted before that attempt's `request-start` on the first HTTP attempt carrying an applied cut whose `changes_since.overflow` is non-null: `request_id`, `from_version`, `to_version`, and `overflow` (exact `changes_since.overflow` `{omitted_count, read_ids}`). Omitted when the delta fit or if the cut stops before send; carries no working-state prose or flags. Added under a now-retired additive evidence-only exception; older sealed traces may omit the event or carry `overflow: null`. |
@@ -160,10 +160,12 @@ bytes or data URLs, so the bodies stay unrecoverable from telemetry.
 ### Accounting
 
 The CLI exits nonzero on a final report write failure. No event follows `settled`.
-On a broker refusal, `X-Enactive-Broker-Dispatched: 0` confirms that every hold for
-the HTTP request, including internal retries, ended `released` at `$0`. A connection
-or TLS handshake may have started. The header remains `1` across retries once
-upstream request bytes may have been sent.
+On a broker refusal, `X-Enactive-Broker-Dispatched: 0` confirms that no upstream
+request bytes were sent and that any hold created for the HTTP request ended
+`released` at `$0` (the broker never hides a second upstream POST behind one
+host request; pre-dispatch multi-address connect fallback stays inside that
+single hold). A connection or TLS handshake may have started. The header is `1`
+once upstream request bytes may have been sent.
 The host records `upstream_dispatched:false`, `cost_source:"pre-dispatch-refusal"`
 and `reported_cost_usd:"0"`. Readers require all three fields for verified zero.
 The refusal counts as an observed attempt and leaves the spend subtotal and usage

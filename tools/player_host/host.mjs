@@ -48,6 +48,9 @@ const UPDATE_READER = fileURLToPath(new URL('./update-reader.mjs', import.meta.u
 const PROVIDER_ERROR_LIMIT_BYTES = 16_384;
 // The server delay cap matches the pinned helper's default.
 const MAX_RETRY_DELAY_MS = 60000;
+const DEFAULT_MAX_ADMISSION_WAIT_MS = 360_000;
+const MAX_TRANSIENT_BROKER_ATTEMPTS = 8;
+const TRANSIENT_BROKER_REFUSALS = new Set(['rate-breaker-open', 'concurrency-limit', 'upstream-stall', 'upstream-failed']);
 const MAX_PRE_OUTPUT_RETRIES = 3;
 const MAX_MID_STREAM_RETRIES = 2;
 // Gateway status can authorize a retry even when the body is unreadable.
@@ -1614,6 +1617,9 @@ export async function runHost(options) {
     const configuration = validateConfiguration(options.configuration, options.model, options.effort);
     const maxPayloadBytes = options.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
     requireThat(Number.isSafeInteger(maxPayloadBytes) && maxPayloadBytes > 0 && maxPayloadBytes <= DEFAULT_MAX_PAYLOAD_BYTES);
+    const maxAdmissionWaitMs = options.maxAdmissionWaitMs ?? DEFAULT_MAX_ADMISSION_WAIT_MS;
+    requireThat(typeof maxAdmissionWaitMs === 'number' && Number.isFinite(maxAdmissionWaitMs)
+      && maxAdmissionWaitMs >= 0 && maxAdmissionWaitMs <= DEFAULT_MAX_ADMISSION_WAIT_MS);
     const mcp = validateMcpConfiguration(options.mcpConfig);
     requireThat(identity(options.session) && validActorId(options.actorId) && options.control?.on
       && (options.pendingControlId === null || identity(options.pendingControlId)), 'invalid-control-binding');
@@ -2331,6 +2337,7 @@ export async function runHost(options) {
           const profile = providerProfile(model);
           let requestSignal, recoverableResponse = false, stalled = false, originalDigest;
           let midStreamRetries = 0, midStreamRecovering = false, midStreamErrorRecord = null;
+          let brokerTransientRefusal = null, brokerTransientAttempts = 0, brokerTransientStartedAt = null, brokerTransientRecovering = false;
           let finishedBeforeError = false, sawRefusalDelta = false, streamResponseStatus = null, streamResponseHeaders = null;
           const backendModels = new Set(), observedServiceTiers = new Set();
           let logicalRequestId = `request-${requests + 1}`;
@@ -2361,9 +2368,12 @@ export async function runHost(options) {
             attempts = 0;
             preOutputRetries = 0;
             midStreamRetries = 0;
+            brokerTransientAttempts = 0;
+            brokerTransientStartedAt = null;
             previousRequestId = undefined;
             originalDigest = undefined;
-            retryQueued = recoverableResponse = stalled = midStreamRecovering = superseded = false;
+            retryQueued = recoverableResponse = stalled = midStreamRecovering = brokerTransientRecovering = superseded = false;
+            brokerTransientRefusal = null;
             midStreamErrorRecord = null;
             finishedBeforeError = false;
             sawRefusalDelta = false;
@@ -2419,7 +2429,7 @@ export async function runHost(options) {
             const payload = providerPayload(init, model.provider, affinityId);
             const sizes = {...payloadSize(payload), payload_bytes:payloadBytes,
               payload_sha256:createHash('sha256').update(init.body).digest('hex')};
-            if (stalled || midStreamRecovering) requireThat(sizes.payload_sha256 === originalDigest, 'stream-recovery-context-changed');
+            if (stalled || midStreamRecovering || brokerTransientRecovering) requireThat(sizes.payload_sha256 === originalDigest, 'stream-recovery-context-changed');
             originalDigest ??= sizes.payload_sha256;
             backendModels.clear();
             midStreamErrorRecord = null;
@@ -2453,7 +2463,7 @@ export async function runHost(options) {
             attempts++;
             if (previousRequestId) emit('provider-retry', {stage:'started', request_id:attemptId, previous_request_id:previousRequestId});
             emit('request-start', {request_id:attemptId, purpose:'player', logical_request_id:logicalRequestId, model:model.id, provider:model.provider,
-              sdk_after_payload_ms:(attempts === 1 || stalled || midStreamRecovering) && payloadReadyAt !== undefined ? fetchEntered - payloadReadyAt : null,
+              sdk_after_payload_ms:(attempts === 1 || stalled || midStreamRecovering || brokerTransientRecovering) && payloadReadyAt !== undefined ? fetchEntered - payloadReadyAt : null,
               host_inspection_ms:inspectionMs, ...sizes});
             emit('context-manifest', nextContextManifest(attemptId, payload));
             let response;
@@ -2480,6 +2490,15 @@ export async function runHost(options) {
               if (refused === 'spend-reserve-reached' && !requestControlId) {
                 reserveRefused = true;
                 throw new Error('broker-reserve-refusal');
+              }
+              if (preDispatchRefusal && response.status >= 500 && TRANSIENT_BROKER_REFUSALS.has(refused)
+                  && !fatal && !requestSignal.aborted) {
+                brokerTransientRefusal = {
+                  code:refused,
+                  status:response.status,
+                  retryAfterMs:requestedRetryDelay(response.headers),
+                };
+                throw new Error('broker-transient-refusal');
               }
               throw new HostError(refused);
             }
@@ -2610,7 +2629,7 @@ export async function runHost(options) {
             streamStarted = performance.now();
             requestSignal = AbortSignal.any([streamOptions.signal, stopped.signal, deadline.signal].filter(Boolean));
             requestTimer = setTimeout(() => {
-              if (attempts === 1 && recoverableResponse && responseProgress?.last_field_delta_ms != null
+              if (attempts - brokerTransientAttempts === 1 && recoverableResponse && responseProgress?.last_field_delta_ms != null
                   && streamRecoveryAvailable && !pendingHandoff && !control && !requestSignal.aborted) {
                 stalled = true;
                 deadline.abort();
@@ -2636,6 +2655,57 @@ export async function runHost(options) {
               }
               if (fatal || !control) throw new HostError(fatal ?? 'spend-reserve-reached');
               addAcceptedControl();
+              continue;
+            }
+            if (!fatal && brokerTransientRefusal) {
+              const transient = brokerTransientRefusal;
+              brokerTransientRefusal = null;
+              const previous = requestId;
+              if (requestInFlight) {
+                const settledMessage = terminal
+                  ? (terminal.type === 'error' ? terminal.error : terminal.message)
+                  : {model:model.id, provider:model.provider, stopReason:'error'};
+                settlePlayerAttempt(settledMessage);
+              }
+              if (controlSupersedes(requestControlId)) {
+                addAcceptedControl();
+                continue;
+              }
+              brokerTransientAttempts++;
+              brokerTransientStartedAt ??= performance.now();
+              const defaultWait = transient.code === 'rate-breaker-open' ? 60_000
+                : transient.code === 'concurrency-limit' ? 2_000
+                : Math.min(15_000, Math.round(1000 * 2 ** (brokerTransientAttempts - 1) * (1 - Math.random() * 0.25)));
+              const waitMs = Number.isFinite(transient.retryAfterMs) ? Math.max(0, transient.retryAfterMs) : defaultWait;
+              const elapsedMs = performance.now() - brokerTransientStartedAt;
+              if (brokerTransientAttempts >= MAX_TRANSIENT_BROKER_ATTEMPTS
+                  || elapsedMs + waitMs > maxAdmissionWaitMs) {
+                throw new HostError(transient.code);
+              }
+              previousRequestId = previous;
+              brokerTransientRecovering = true;
+              emit('provider-retry', {stage:'eligible', request_id:previous, retry_class:'broker-transient-wait',
+                max_retry_delay_ms:maxAdmissionWaitMs});
+              const waitSignal = AbortSignal.any([
+                streamOptions.signal,
+                stopped.signal,
+                ...(!requestControlId ? [controlAccepted.signal] : []),
+              ].filter(Boolean));
+              if (waitMs > 0) {
+                await delay(waitMs, undefined, {signal:waitSignal}).catch(error => {
+                  if (error.name !== 'AbortError') throw error;
+                });
+              }
+              if (fatal || stopped.signal.aborted || streamOptions.signal?.aborted) {
+                return failureStream(model, fatal ?? 'cancelled');
+              }
+              if (controlSupersedes(requestControlId)) {
+                addAcceptedControl();
+                continue;
+              }
+              if (performance.now() - brokerTransientStartedAt > maxAdmissionWaitMs) {
+                throw new HostError(transient.code);
+              }
               continue;
             }
             if (!fatal && (superseded || (retryQueued && control && requestControlId !== control.id))) {

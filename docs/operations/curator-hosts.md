@@ -121,8 +121,11 @@ Node tests: `cd tools/curator_host && npm test`.
 - A pre-header transport failure or HTTP 502/503/504 gets at most one retry after one
   second. HTTP 429 gets that same single retry only with a valid `Retry-After` of at
   most 60 seconds (seconds or a canonical HTTP date), unless `x-should-retry: false` suppresses
-  it. A broker refusal (`X-Enactive-Broker-Refusal`) is classified before any retry, emitted as
-  `broker-refusal` telemetry and never retried. The pinned SDK owns
+  it. A broker refusal (`X-Enactive-Broker-Refusal`) is classified before any retry and emitted as
+  `broker-refusal` telemetry: `4xx` policy refusals (including `402 broker-closing`) and `503`
+  transient admission refusals (`rate-breaker-open`, `concurrency-limit`) end the window cleanly
+  without retrying, while `502`/`503`/`504` upstream transport refusals (`upstream-failed`,
+  `upstream-unavailable`, `upstream-stall`) use the single bounded gateway retry path. The pinned SDK owns
   the cancellable wait; both attempts and backoff share the original request and wall
   limits. No resources are renewed. OpenRouter documents the
   [server retry instruction](https://openrouter.ai/docs/api_reference/errors-and-debugging#retry-after-header).
@@ -157,10 +160,13 @@ settled, and its accounting lives in the envelope ledger, not in a per-session s
   without usage never revokes the envelope or blocks later requests. A hold that never settles
   (a crashed broker or dropped stream) is freed by `tools.spend_authorization recover`, which leaves
   the envelope in force.
-- **Refusals.** A broker refusal returns an `X-Enactive-Broker-Refusal` code (for example
-  `reserve-protected`, `spend-reserve-reached`, `broker-revoked`, `rate-breaker-open` or `concurrency-limit`). The host stops on
-  a terminal refusal and the runner treats `rate-breaker-open` and `concurrency-limit` as transient.
-  A persisted route/lane breaker opens after three failures in five minutes.
+- **Refusals.** A broker refusal returns an `X-Enactive-Broker-Refusal` code (`402` for policy
+  refusals such as `reserve-protected`, `spend-reserve-reached`, `broker-revoked` or
+  `broker-closing`; `503` with `Retry-After` for transient admission refusals `rate-breaker-open`
+  and `concurrency-limit`). The host ends cleanly on `402` policy refusals and `503` transient
+  admission refusals without blind 1 s retries, and the runner treats `rate-breaker-open` and
+  `concurrency-limit` as transient. A persisted route/lane breaker opens after three failures in
+  five minutes.
 - **Bounds.** A request body is at most 8 MiB (`MAX_BODY`), the response accounting buffer is capped
   at 32 MiB (`MAX_RESPONSE`), and the broker's output-token and upstream deadlines apply. Exceeding
   the response buffer aborts the request.

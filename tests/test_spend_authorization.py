@@ -377,3 +377,47 @@ def test_retired_reflection_lane_is_rejected_by_api_and_database(tmp_path):
     hold(ledger)
     with sqlite3.connect(ledger.path) as db, pytest.raises(sqlite3.IntegrityError):
         db.execute("UPDATE holds SET lane = 'reflection'")
+
+
+def test_rate_breaker_admit_reports_transactional_retry_after_and_session_live_holds(tmp_path):
+    ledger, key = make(tmp_path), 'router:player'
+    for wall in (1_000.0, 1_001.0, 1_002.0):
+        record(ledger, key, wall)
+    denied = ledger.rate_breaker_admit(key, 'a-1', 1_100.0, 'broker-1', now=1_010.2)
+    assert not denied and denied.admitted is False and denied.retry_after_seconds == 52
+    admitted = ledger.rate_breaker_admit(key, 'probe-1', 1_183.0, 'broker-1', now=1_063.0)
+    assert admitted and admitted.admitted is True and admitted.retry_after_seconds is None
+    occupied = ledger.rate_breaker_admit(key, 'a-2', 1_200.0, 'broker-1', now=1_064.0)
+    assert not occupied and occupied.retry_after_seconds == 10
+    p_hold = hold(ledger, 'player', session='s1')
+    c_hold = hold(ledger, 'curator', session='s1')
+    other = hold(ledger, 'curator', session='s2')
+    assert {row['hold_id'] for row in ledger.session_live_holds('s1')} == {p_hold.hold_id, c_hold.hold_id}
+    assert {row['hold_id'] for row in ledger.session_live_holds('s1', lanes=('curator', 'sleep'))} == {c_hold.hold_id}
+    assert {row['hold_id'] for row in ledger.session_live_holds('s2', lanes=('curator',))} == {other.hold_id}
+    ledger.settle_hold(c_hold.hold_id, Decimal('0.01'))
+    assert ledger.session_live_holds('s1', lanes=('curator', 'sleep')) == []
+
+
+def test_session_live_holds_reads_under_concurrent_sqlite_writer_lock(tmp_path):
+    ledger = make(tmp_path)
+    c_hold = hold(ledger, 'curator', session='s1')
+    writer = sqlite3.connect(ledger.path, isolation_level=None)
+    try:
+        writer.execute('BEGIN IMMEDIATE')
+        live = ledger.session_live_holds('s1', lanes=('curator', 'sleep'), timeout=0.2)
+        assert [row['hold_id'] for row in live] == [c_hold.hold_id]
+    finally:
+        writer.execute('ROLLBACK')
+        writer.close()
+    # Missing ledger path fails read-only without creating a zero-byte file.
+    missing = tmp_path / 'absent.sqlite3'
+    with pytest.raises(sqlite3.OperationalError):
+        Ledger(missing).session_live_holds('s1', timeout=0.2)
+    assert not missing.exists()
+    # Revoked envelope with open breaker atomically refuses with envelope-revoked.
+    for wall in (1_000.0, 1_001.0, 1_002.0):
+        record(ledger, 'router:player', wall)
+    ledger.revoke()
+    decision = ledger.rate_breaker_admit('router:player', 'a-rev', 1_100.0, 'broker-1', now=1_010.0)
+    assert not decision and decision.code == 'envelope-revoked' and decision.retry_after_seconds is None
