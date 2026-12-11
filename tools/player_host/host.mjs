@@ -598,6 +598,8 @@ function refusalDiagnostic(error, secret) {
   }
   const terminalStatus = codes.some(code => /^4\d\d$/.test(code)
     && ![402, 429].includes(Number(code)) && !(Number(code) === 403 && refusalClass === 'upstream-provider'));
+  const rawErrorType = [metadata?.error_type, error?.type, rawError?.type, structuredRaw?.type]
+    .find(value => typeof value === 'string' && value.trim().length > 0)?.trim() ?? null;
   return {
     diagnostic:{refusal_class:refusalClass, provider_name:providerName,
       error_type:identifier(metadata?.error_type ?? error?.type ?? rawError?.type ?? structuredRaw?.type),
@@ -605,7 +607,7 @@ function refusalDiagnostic(error, secret) {
       provider_error_code:identifier(metadata?.provider_code ?? rawError?.code ?? structuredRaw?.code),
       limit_source:identifier(metadata?.limit_source), reason:identifier(metadata?.reason)},
     terminal:invalidRequest || terminalStatus || ['auth', 'moderation'].includes(refusalClass),
-    creditLimit, rateLimit, details, codes,
+    creditLimit, rateLimit, details, codes, rawErrorType,
   };
 }
 
@@ -774,7 +776,6 @@ function observeMidStreamErrors(response, onError) {
   const reader = response.body.getReader();
   const utf8 = new TextDecoder();
   let stash = null;
-  let slicePrevEndedLine = false, sliceTailCr = false;
 
   let lineChunks = [], lineBytes = 0, lineOversized = false, linePrefix = new Uint8Array(0);
   let skipLeadingLf = false;
@@ -885,15 +886,15 @@ function observeMidStreamErrors(response, onError) {
     }
   };
   const processLine = line => {
-    if (ended) return;
-    if (line === '') { flushEvent(); return; }
-    if (line.startsWith(':')) return;
+    if (ended) return false;
+    if (line === '') { flushEvent(); return true; }
+    if (line.startsWith(':')) return false;
     const colon = line.indexOf(':');
     const field = colon < 0 ? line : line.slice(0, colon);
     const raw = colon < 0 ? '' : line.slice(colon + 1);
     const value = raw.startsWith(' ') ? raw.slice(1) : raw;
     if (field === 'event') {
-      if (oversized) { if (value) eventOversized = true; return; }
+      if (oversized) { if (value) eventOversized = true; return false; }
       const nextNameBytes = Buffer.byteLength(value);
       if (nextNameBytes + dataBytes > PROVIDER_ERROR_LIMIT_BYTES) {
         oversized = true;
@@ -908,7 +909,7 @@ function observeMidStreamErrors(response, onError) {
       }
     } else if (field === 'data') {
       hasData = true;
-      if (oversized) return;
+      if (oversized) return false;
       const sepBytes = dataLines.length > 0 ? 1 : 0;
       const added = sepBytes + Buffer.byteLength(value);
       if (eventNameBytes + dataBytes + added > PROVIDER_ERROR_LIMIT_BYTES) {
@@ -922,9 +923,13 @@ function observeMidStreamErrors(response, onError) {
         dataLines.push(value);
       }
     }
+    return false;
   };
+  // Scan bytes up to the first record-terminating blank line (including BOM-only
+  // blank lines after per-line UTF-8 decoding) and return the exact byte offset
+  // consumed so pull() enqueues at most one SSE event per SDK read.
   const feedBytes = (bytes, final = false) => {
-    if (ended) return;
+    if (ended) return bytes.byteLength;
     let pos = 0;
     const len = bytes.byteLength;
     if (len > 0) {
@@ -944,6 +949,7 @@ function observeMidStreamErrors(response, onError) {
           if (lineBytes + frag.byteLength > PROVIDER_ERROR_LIMIT_BYTES) markOversizedLine();
           else if (frag.byteLength > 0) { lineChunks.push(frag); lineBytes += frag.byteLength; }
         }
+        pos = len;
         break;
       }
       const seg = bytes.subarray(pos, nl);
@@ -968,11 +974,15 @@ function observeMidStreamErrors(response, onError) {
         continue;
       }
       if (seg.byteLength > 0) { lineChunks.push(seg); lineBytes += seg.byteLength; }
+      const rawLineBytes = lineBytes;
       const line = utf8.decode(concatBytes(lineChunks));
       lineChunks = [];
       lineBytes = 0;
       linePrefix = new Uint8Array(0);
-      processLine(line);
+      // A non-empty line that decodes to "" (BOM-only separator) flushes SSEDecoder
+      // without splitting iterSSEChunks; fail closed so no later event is scanned early.
+      if (rawLineBytes > 0 && line === '') { ended = true; return pos; }
+      if (processLine(line)) return pos;
     }
     if (final && !ended) {
       if (lineOversized) {
@@ -989,38 +999,7 @@ function observeMidStreamErrors(response, onError) {
       }
       flushEvent();
     }
-  };
-  const takeOneEventSlice = buf => {
-    let i = 0;
-    const len = buf.byteLength;
-    if (len > 0) {
-      if (sliceTailCr && buf[0] === 0x0a) i = 1;
-      sliceTailCr = false;
-    }
-    while (i < len) {
-      const b = buf[i];
-      if (b === 0x0a) {
-        if (slicePrevEndedLine) { slicePrevEndedLine = false; return i + 1; }
-        slicePrevEndedLine = true;
-        i++;
-      } else if (b === 0x0d) {
-        if (i + 1 < len && buf[i + 1] === 0x0a) {
-          if (slicePrevEndedLine) { slicePrevEndedLine = false; return i + 2; }
-          slicePrevEndedLine = true;
-          i += 2;
-        } else {
-          const atEnd = i + 1 === len;
-          if (slicePrevEndedLine) { slicePrevEndedLine = false; sliceTailCr = atEnd; return i + 1; }
-          slicePrevEndedLine = true;
-          sliceTailCr = atEnd;
-          i++;
-        }
-      } else {
-        slicePrevEndedLine = false;
-        i++;
-      }
-    }
-    return len;
+    return pos;
   };
   const tapped = new ReadableStream({
     async pull(controller) {
@@ -1037,10 +1016,9 @@ function observeMidStreamErrors(response, onError) {
         }
         chunk = step.value instanceof Uint8Array ? step.value : new Uint8Array(step.value);
       }
-      const cut = takeOneEventSlice(chunk);
+      const cut = feedBytes(chunk, false);
       const emit = cut < chunk.byteLength ? chunk.subarray(0, cut) : chunk;
       if (cut < chunk.byteLength) stash = chunk.subarray(cut);
-      feedBytes(emit, false);
       controller.enqueue(emit);
     },
     cancel(reason) {
@@ -1062,7 +1040,7 @@ function expectedSdkErrorMessage(rawErr) {
 }
 
 function validTokenCount(value) {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 function normalizeStreamUsage(rawUsage, model) {
@@ -1081,17 +1059,38 @@ function normalizeStreamUsage(rawUsage, model) {
   const cacheWrite = rawCacheWrite ?? 0;
   const input = Math.max(0, promptTokens - cacheRead - cacheWrite);
   const output = rawUsage.completion_tokens;
+  const totalTokens = input + output + cacheRead + cacheWrite;
+  if (!Number.isSafeInteger(totalTokens)) return null;
   const usage = {
     input,
     output,
     cacheRead,
     cacheWrite,
     reasoning:rawReasoning ?? 0,
-    totalTokens:input + output + cacheRead + cacheWrite,
+    totalTokens,
     cost:{input:0, output:0, cacheRead:0, cacheWrite:0, total:0},
   };
   calculateCost(model, usage);
+  if (!Number.isFinite(usage.cost.input) || !Number.isFinite(usage.cost.output)
+      || !Number.isFinite(usage.cost.cacheRead) || !Number.isFinite(usage.cost.cacheWrite)
+      || !Number.isFinite(usage.cost.total)) {
+    return null;
+  }
   return usage;
+}
+
+function validReasoningDetail(detail) {
+  if (!object(detail)) return false;
+  if (!(detail.id === undefined || detail.id === null || typeof detail.id === 'string')) return false;
+  if (!(detail.format === undefined || typeof detail.format === 'string')) return false;
+  if (!(detail.index === undefined || typeof detail.index === 'number')) return false;
+  if (detail.type === 'reasoning.summary') return typeof detail.summary === 'string';
+  if (detail.type === 'reasoning.encrypted') return typeof detail.data === 'string';
+  if (detail.type === 'reasoning.text') {
+    return typeof detail.text === 'string'
+      && (detail.signature === undefined || detail.signature === null || typeof detail.signature === 'string');
+  }
+  return false;
 }
 
 function isRetryableMidStreamGatewayError(error, refusal) {
@@ -1109,7 +1108,7 @@ function isRetryableMidStreamGatewayError(error, refusal) {
       return false;
     }
   }
-  return sawGatewayCode || refusal.diagnostic.error_type === 'provider_unavailable';
+  return sawGatewayCode || refusal.rawErrorType === 'provider_unavailable';
 }
 
 /** The parsed body of one serialized provider attempt, or a HostError naming why it must not be sent: a body
@@ -2570,7 +2569,7 @@ export async function runHost(options) {
             const reasoning = [delta?.reasoning_content, delta?.reasoning, delta?.reasoning_text].find(text);
             const reasoningDetailBytes = (Array.isArray(delta?.reasoning_details) ? delta.reasoning_details : [])
               .reduce((total, detail) => {
-                if (!object(detail)) return total;
+                if (!validReasoningDetail(detail)) return total;
                 if (detail.type === 'reasoning.text') return total + bytes(detail.text);
                 if (detail.type === 'reasoning.summary') return total + bytes(detail.summary);
                 if (detail.type === 'reasoning.encrypted') return total + bytes(detail.data);

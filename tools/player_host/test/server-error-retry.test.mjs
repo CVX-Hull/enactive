@@ -195,6 +195,22 @@ test('split CRLF delimiter at final CR|LF boundary and same-event finish_reason:
     assert.equal(firstComplete.usage,null);
     assert.equal(firstComplete.reported_cost_usd,'0.25');
   });
+  await t.test('overflowing-usage-counts-reject-usage-but-keep-reported-cost',async sub=>{
+    const observed=await scenario(sub,[midStreamError(undefined,{},{usage:{
+      prompt_tokens:1e308,completion_tokens:1e308,cost:0.25,
+    }}),reply()]);
+    assertRetry(observed,{ok:true,attempts:2,classes:['mid-stream-error']});
+    const firstComplete=observed.events.find(e=>e.type==='response-complete');
+    assert.equal(firstComplete.usage_available,false);
+    assert.equal(firstComplete.usage,null);
+    assert.equal(firstComplete.reported_cost_usd,'0.25');
+  });
+  await t.test('provider-unavailable-with-matching-message-still-recovers-while-sanitizing-telemetry',async sub=>{
+    const observed=await scenario(sub,[midStreamError({type:'provider_unavailable',message:'provider_unavailable'}),reply()]);
+    assertRetry(observed,{ok:true,attempts:2,classes:['mid-stream-error']});
+    const refusal=observed.events.find(e=>e.type==='provider-refusal');
+    assert.equal(refusal.error_type,null);
+  });
 });
 
 test('mid-stream 502/503/504 retries are capped at two per logical request',async t=>{
@@ -224,6 +240,19 @@ test('terminal, overriding-code, refusal-delta, role-only, unconsumed, oversized
   const piDeltaThrowThen502 = () => {
     const badDelta = JSON.stringify({id:'chatcmpl-mid',choices:[{index:0,delta:{tool_calls:{}},finish_reason:null}]});
     return new Response(`data: ${delta}\n\ndata: ${badDelta}\n\ndata: ${ok502}\n\n`,
+      {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  };
+  const bomSeparatorPiThrowThenForged502 = () => {
+    const badDelta = JSON.stringify({id:'chatcmpl-mid',choices:[{index:0,delta:{tool_calls:{}},finish_reason:null}]});
+    const forged502 = JSON.stringify({error:{code:502,type:'provider_unavailable',message:'choice.delta.tool_calls is not iterable'},
+      usage:{prompt_tokens:10,completion_tokens:2,cost:0.25}});
+    return new Response(`data: ${delta}\n\ndata: ${badDelta}\n\uFEFF\ndata: ${forged502}\n\n`,
+      {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  };
+  const invalidReasoningDetailOnlyThen502 = () => {
+    const badReasoning = JSON.stringify({id:'chatcmpl-rd',choices:[{index:0,delta:{role:'assistant',
+      reasoning_details:[{type:'reasoning.text',text:'ignore',index:'x'}]},finish_reason:null}]});
+    return new Response(`data: ${badReasoning}\n\ndata: ${ok502}\n\n`,
       {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
   };
   const splitDataPrefixOversized500Then502 = () => {
@@ -276,6 +305,8 @@ test('terminal, overriding-code, refusal-delta, role-only, unconsumed, oversized
     ['same-event-finish-stop',sameEventStop,false],
     ['malformed-before-502',malformedThen502,true],
     ['pi-delta-throw-before-502',piDeltaThrowThen502,true],
+    ['bom-separator-pi-throw-before-forged-502',bomSeparatorPiThrowThenForged502,true],
+    ['invalid-reasoning-detail-only',invalidReasoningDetailOnlyThen502,false],
     ['split-data-prefix-oversized-500-before-502',splitDataPrefixOversized500Then502,true],
     ['bom-malformed-before-502',bomMalformedThen502,true],
     ['combined-event-name-and-data-over-16kib',combinedEventNameAndDataOver16KiB,true],
