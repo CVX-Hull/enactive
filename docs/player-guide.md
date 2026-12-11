@@ -39,10 +39,10 @@ not add an observation, hint or narration after every key. Batch inputs while th
 next input would still be your choice after the plausible results of the previous
 one, and reconsider dependent steps when their assumptions become unclear. Under
 active threat, fragile protection, rapid resource loss, or after dismissing a
-warning, send one consequential input and inspect its returned frame before
-continuing. An unverified game effect is your interpretation; it differs from
-transport status unknown and is neither a harness stop rule nor permission to
-replay input.
+warning, send one consequential action, inspect its returned frame before
+continuing, and observe first if a completed call returns no frame. An unverified
+game effect is your interpretation; it differs from transport status unknown and
+is neither a harness stop rule nor permission to replay input.
 
 ## Calls and returned evidence
 

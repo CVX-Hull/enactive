@@ -708,20 +708,28 @@ the curator's progress. Exports and actual deliveries are recorded separately in
 The reader returns `source_status` (`available`, `not_configured`, `other_run`, `missing`,
 `unreadable`, `too_large`, `empty`, `malformed` or `unsupported`), `snapshot`
 (`sha256` and `bytes` when available), `read_wall` and `status`. When the file
-is unavailable, `status` is null. For a readable status, `status_schema` identifies
-the producer format. Current files use [`curator-runner-status/3`](curator.md#live-runner-status);
-older status schemas are rejected as `unsupported`.
+is unavailable, `status` is null. For a readable status, `status.status_schema`
+projects the producer's `schema` field. Current files use
+[`curator-runner-status/3`](curator.md#live-runner-status); older status schemas
+are rejected as `unsupported`.
 
-The projection includes the runner's `session`, `state`, `updated_wall`,
-`ended_wall`, `covered_prefix` (`settled_through`, `end`, `restore`),
-`examined_ops`, `unconfirmed_ops`, `unexamined_ops`, `latest_version`,
-`publication_count`, `baseline_published`, `drain`, `hygiene` (`state`,
-`last_version`, `pending_count`), and `rate_breaker` (`state`, `failures`,
-`open_until_wall`). The curator view and run records render the runner state,
-`examined_ops` / `unexamined_ops`, `baseline_published`, `hygiene` state /
-last version / pending windows, and `rate_breaker` state alongside session-derived
-spend and flex-deferral counts. The projection withholds path-like or overlong
-identifiers and gives `omitted_characters` for withheld fields.
+The projection includes `status_schema`, `session`, `state`, `updated_wall`,
+`ended_wall` (omitted by `status.json` even when the runner ends and therefore
+projected as `"unknown"` on live status, whereas poll rows and examined end rows
+carry real `ended_wall` values), `covered_prefix` (`settled_through`, `end`,
+`restore`), `examined_ops`, `unconfirmed_ops`, `unexamined_ops`,
+`latest_version`, `publication_count`, `baseline_published`, `drain`, `hygiene`
+(`state`, `last_version`, `pending_count`), and `rate_breaker` (`state`,
+`failures`, `open_until_wall`). Explicit producer nulls stay `null`, while
+missing or mistyped fields become `"unknown"`. Any string longer than `512`
+characters or containing `/` or `\` is withheld as `null`, and its containing
+object carries `omitted_characters` mapping withheld field names to original
+character counts. Across the UI, the runner card renders state and
+`examined_ops` / `unexamined_ops`, the Spend & tier card renders session-derived
+spend and deferrals, the Hygiene health card renders `hygiene` (`state`,
+`last_version`, `pending_count`), hygiene failure totals and `rate_breaker`
+(`state` and consecutive ingestion failures), and the full runner detail in run
+records renders `baseline_published` alongside the runner status fields.
 
 ### Run curator sessions
 

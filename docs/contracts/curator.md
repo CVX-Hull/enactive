@@ -620,10 +620,13 @@ An in-flight session can settle within the same deadline. The runner then consid
 each actor ended so short tails can produce covering windows. It applies the original
 Flex policy and starts no hygiene pass in drain.
 
-`curator-runner-status/3` records a drain disposition of `drained`,
-`deadline-reached`, `budget-reached`, `provider-limited` or `interrupted`, with
-separate `examined_through` and `confirmed_covered_through` positions. The latter
-requires confirmed contiguous publications. A drained cursor can extend beyond
+`curator-runner-status/3` sets `drain` to `null` until a drain request is
+accepted, then records `{state, target_settled_through, target_last_operation,
+deadline_wall, examined_ops, confirmed_covered_ops}`: `state` starts as
+`draining` and ends as `drained`, `deadline-reached`, `budget-reached`,
+`provider-limited` or `interrupted`; `target_last_operation` is `null` for an
+empty settled prefix; `deadline_wall` is nullable; and `confirmed_covered_ops`
+requires confirmed contiguous publications while `examined_ops` can extend beyond
 confirmed coverage when a window publishes nothing.
 
 ### Live runner status
@@ -636,30 +639,35 @@ successful read. The status file carries no configured limits; the runner config
 `max_consecutive_failures`.
 
 Internally the runner tracks consecutive failure streaks for admission sessions
-(exported in `rate_breaker`: `{state, failures, open_until_wall}`), snapshot reads,
-hygiene passes (`max_consecutive_failures`, skipping sessions that did not run,
-were interrupted or were flex-deferred), and flex-deferred ingestion outcomes
-(skipping hygiene, sessions that did not run and interrupted sessions; a new
-escalation cooldown starts a fresh streak for the next Flex probe). Proxy
+(exported in `rate_breaker`: `{state, failures, open_until_wall}`, where `state`
+is `closed` at `0`, `half_open` at `1`, or `open` at `>= 2` consecutive failed
+admission outcomes, and `open_until_wall` is currently always `null`), snapshot
+reads, hygiene passes (`max_consecutive_failures`, skipping sessions that did not
+run, were interrupted or were flex-deferred), and flex-deferred ingestion
+outcomes (skipping hygiene, sessions that did not run and interrupted sessions; a
+new escalation cooldown starts a fresh streak for the next Flex probe). Proxy
 revocation, unsettled accounting, unconfirmed cleanup and insufficient spend
 headroom take precedence. The runner records `session_kind: "hygiene"` in
-`examined.jsonl` (and in-memory `current`) for hygiene passes.
+`examined.jsonl` (and in its in-memory `current` tracker) for hygiene passes.
 
 `status.json`, every row of `polls.jsonl` (`curator-runner-poll/2`), and each
 `examined.jsonl` `coverage` object carry the shared bounded `hygiene` summary
 `{state, last_version, pending_count}`: `last_version` is the integer publication
 number of the last published hygiene version (`null` before any hygiene
 publication), `pending_count` is the count of confirmed non-hygiene admission
-windows since the last completed hygiene attempt, and `state` starts as
-`not-evaluated` and updates on evaluated `read` polls to `ingestion-due` (a window
-is chosen), `disabled`, `max-failures`, `backlog` (above `max_unexamined_steps`),
-`min-windows` (`pending_count` below `min_windows`), `unavailable`, `check-error`,
-`no-work` (the check did not trigger), `digest-seen` (triggered on the digest of
-the last clean pass) or `eligible` (the poll met all hygiene eligibility gates).
-When an eligible pass dispatches, the subsequent `session_kind: "hygiene"` `start`
-row in `examined.jsonl` records `hygiene_trigger` (`digest`, `reasons`, `counts`).
-See the [viewer projection](spectator-view.md#curator-runner-status) for reading
-archived status files.
+windows since the last completed hygiene attempt (interrupted, non-started and
+Flex-deferred hygiene outcomes leave `pending_count` intact), and `state` starts
+as `not-evaluated` and updates on evaluated `read` polls to `ingestion-due` (a
+window is chosen), `disabled`, `max-failures`, `backlog` (above
+`max_unexamined_steps`), `min-windows` (`pending_count` below `min_windows`),
+`unavailable`, `check-error`, `no-work` (the check did not trigger),
+`digest-seen` (triggered on the digest of the last clean pass) or `eligible` (the
+poll met all hygiene eligibility gates). When an eligible pass dispatches, the
+subsequent `curator-runner-examined/2` `session_kind: "hygiene"` `start` row in
+`examined.jsonl` records `hygiene_trigger` (`digest`: nullable string, `reasons`:
+string array, `counts`: nonnegative integer map by reason). See the [viewer
+projection](spectator-view.md#curator-runner-status) for reading archived status
+files.
 
 <a id="boundary-grooming-summary-curator-boundary-grooming2"></a>
 <a id="operational-notes-operational-notes1"></a>
