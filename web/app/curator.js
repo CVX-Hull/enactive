@@ -80,10 +80,10 @@ function HygieneCard({spend, sessions, runner}) {
   const breaker = s && s.rate_breaker && s.rate_breaker !== 'unknown' ? s.rate_breaker : null;
   return html`<section class="kpi panel interp" id="cur-hygiene" aria-label="Hygiene health"><h3>Hygiene health</h3>
     <div class="big num" id="cur-hygiene-passes">${(n => `${count(n)} ${n === 1 ? 'pass' : 'passes'}`)(spend ? spend.hygiene_sessions : passes.length)}</div>
-    <div class="sub">${breaker ? `${known(breaker, 'failures')} consecutive failures` : 'consecutive failures not recorded'} · ${failed} failed in all</div>
+    <div class="sub">${failed} hygiene failed in all</div>
     <dl class="kv">${hygiene ? html`<dt>State</dt><dd>${known(hygiene, 'state')}</dd><dt>Last version</dt><dd>${hygiene.last_version === null ? 'none' : known(hygiene, 'last_version')}</dd>
         <dt>Windows pending</dt><dd>${known(hygiene, 'pending_count')}</dd>` : html`<dt>Watch</dt><dd>not recorded</dd>`}
-      <dt>Rate breaker</dt><dd>${breaker ? known(breaker, 'state') : 'unknown'}</dd></dl></section>`;
+      <dt>Rate breaker</dt><dd>${breaker ? `${known(breaker, 'state')} · ${known(breaker, 'failures')} consecutive ingestion failures` : 'unknown'}</dd></dl></section>`;
 }
 
 // A missing summary can still arrive only while the run is live and the curator runner has not stopped or ended.

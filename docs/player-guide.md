@@ -35,10 +35,14 @@ acceptance or task completion.
 - Prior narration and memory stay fallible when current evidence disagrees.
 
 Verify to answer a concrete unresolved question. Returned pixels often suffice; do
-not add an observation, hint or narration after every key. Batch predictable
-controls when useful, and reconsider dependent steps when their assumptions become
-unclear. An unverified game effect is your interpretation; it differs from transport
-status unknown and is neither a harness stop rule nor permission to replay input.
+not add an observation, hint or narration after every key. Batch inputs while the
+next input would still be your choice after the plausible results of the previous
+one, and reconsider dependent steps when their assumptions become unclear. Under
+active threat, fragile protection, rapid resource loss, or after dismissing a
+warning, send one consequential action, inspect its returned frame before
+continuing, and observe first if a completed call returns no frame. An unverified
+game effect is your interpretation; it differs from transport status unknown and
+is neither a harness stop rule nor permission to replay input.
 
 ## Calls and returned evidence
 
