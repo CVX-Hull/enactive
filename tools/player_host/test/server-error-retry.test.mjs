@@ -108,21 +108,66 @@ test('every other 402 stays terminal',async t=>{
   });
 });
 
-function midStreamError(error = {code:502,type:'provider_unavailable',message:'fixture-key upstream unavailable'}, headers = {}) {
-  const delta = JSON.stringify({id:'chatcmpl-mid',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'call_mid',type:'function',function:{name:'computer_input',arguments:'{"actions":'}}]},finish_reason:null}]});
-  const errChunk = JSON.stringify({error});
+function midStreamError(error = {code:502,type:'provider_unavailable',message:'fixture-key upstream unavailable'}, headers = {}, extra = {}) {
+  const delta = JSON.stringify({id:'chatcmpl-mid',choices:[{index:0,delta:{role:'assistant',
+    tool_calls:[{index:0,id:'call_mid',type:'function',function:{name:'mutate',arguments:JSON.stringify({mode:'ok',index:7})}}]},finish_reason:null}]});
+  const errChunk = JSON.stringify({...extra, error});
   return new Response(`data: ${delta}\n\ndata: ${errChunk}\n\n`,
     {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0',...headers}});
 }
 
-test('HTTP 200 mid-stream 502 provider_unavailable retries with identical body and executes no partial tool call',async t=>{
-  const observed=await scenario(t,[midStreamError(),reply()]);
+function chunkedSse(parts, headers = {}) {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      for (const part of parts) controller.enqueue(encoder.encode(part));
+      controller.close();
+    },
+  });
+  return new Response(body, {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0',...headers}});
+}
+
+test('HTTP 200 mid-stream 502 provider_unavailable retries with identical body, never invokes enabled MCP tool, and settles per-attempt usage/cost',async t=>{
+  const errUsage = {prompt_tokens:120,completion_tokens:15,total_tokens:135,cost:0.25};
+  const observed=await scenario(t,[midStreamError(undefined,{},{usage:errUsage}),reply()]);
   assertRetry(observed,{ok:true,attempts:2,classes:['mid-stream-error']});
+  assert.equal(observed.bodies[0],observed.bodies[1]);
+  assert.deepEqual(observed.calls,[]);
+  assert.deepEqual(observed.events.filter(e=>e.type==='tool-start'),[]);
   const refusal=observed.events.find(e=>e.type==='provider-refusal');
   assert.equal(refusal.mid_stream_error,true);
   assert.equal(refusal.error_code,'502');
   assert.equal(refusal.error_type,'provider_unavailable');
-  assert.deepEqual(observed.events.filter(e=>e.type==='tool-start'),[]);
+  const completes=observed.events.filter(e=>e.type==='response-complete');
+  assert.equal(completes.length,2);
+  assert.equal(completes[0].request_id,'request-1');
+  assert.equal(completes[0].usage_available,true);
+  assert.equal(completes[0].usage.input,120);
+  assert.equal(completes[0].usage.output,15);
+  assert.equal(completes[0].reported_cost_usd,'0.25');
+  assert.equal(completes[0].cost_source,'configured-rates');
+  assert.equal(completes[1].request_id,'request-2');
+  assert.equal(completes[1].stop_reason,'toolUse');
+});
+
+test('split CRLF delimiter at final CR|LF boundary and same-event finish_reason:error both recover cleanly',async t=>{
+  await t.test('split-crlf',async sub=>{
+    const delta = JSON.stringify({id:'chatcmpl-crlf',choices:[{index:0,delta:{role:'assistant',content:'partial'},finish_reason:null}]});
+    const errChunk = JSON.stringify({error:{code:502,type:'provider_unavailable',message:'fixture-key split crlf'}});
+    const observed=await scenario(sub,[chunkedSse([`data: ${delta}\r\n\r\ndata: ${errChunk}\r\n\r`,'\n']),reply()]);
+    assertRetry(observed,{ok:true,attempts:2,classes:['mid-stream-error']});
+  });
+  await t.test('same-event-finish-reason-error',async sub=>{
+    const delta = JSON.stringify({id:'chatcmpl-ferr',choices:[{index:0,delta:{role:'assistant',content:'partial'},finish_reason:null}]});
+    const errChunk = JSON.stringify({id:'chatcmpl-ferr',choices:[{index:0,delta:{content:''},finish_reason:'error'}],
+      error:{code:502,type:'provider_unavailable',message:'fixture-key same-event error'},
+      usage:{prompt_tokens:50,completion_tokens:10,cost:0.12}});
+    const observed=await scenario(sub,[chunkedSse([`data: ${delta}\n\ndata: ${errChunk}\n\n`]),reply()]);
+    assertRetry(observed,{ok:true,attempts:2,classes:['mid-stream-error']});
+    const firstComplete=observed.events.find(e=>e.type==='response-complete');
+    assert.equal(firstComplete.usage_available,true);
+    assert.equal(firstComplete.reported_cost_usd,'0.12');
+  });
 });
 
 test('mid-stream 502/503/504 retries are capped at two per logical request',async t=>{
@@ -135,23 +180,97 @@ test('mid-stream 502/503/504 retries are capped at two per logical request',asyn
   assertRetry(observed,{ok:false,attempts:3,classes:['mid-stream-error','mid-stream-error']});
 });
 
-test('terminal, suppressed, over-cap, and post-finish mid-stream errors stay terminal without retry',async t=>{
+test('terminal, overriding-code, refusal-delta, role-only, unconsumed, oversized, suppressed, over-cap, and post-finish mid-stream errors stay terminal',async t=>{
+  const delta = JSON.stringify({id:'chatcmpl-mid',choices:[{index:0,delta:{role:'assistant',content:'partial'},finish_reason:null}]});
+  const ok502 = JSON.stringify({error:{code:502,type:'provider_unavailable',message:'fixture-key 502'},usage:{prompt_tokens:10,completion_tokens:2,cost:0.99}});
   const afterFinish = () => {
     const doneDelta = JSON.stringify({id:'chatcmpl-fin',choices:[{index:0,delta:{role:'assistant',content:'done'},finish_reason:'stop'}]});
-    const errChunk = JSON.stringify({error:{code:502,type:'provider_unavailable',message:'fixture-key late'}});
-    return new Response(`data: ${doneDelta}\n\ndata: ${errChunk}\n\n`,
+    return new Response(`data: ${doneDelta}\n\ndata: ${ok502}\n\n`,
       {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
   };
-  for (const [name,response] of [
-    ['500',()=>midStreamError({code:500,message:'fixture-key internal'})],
-    ['400',()=>midStreamError({code:400,type:'invalid_request_error',message:'fixture-key bad'})],
-    ['auth',()=>midStreamError({code:401,type:'authentication_error',message:'fixture-key auth'})],
-    ['credits',()=>midStreamError({code:502,type:'provider_unavailable',message:'insufficient credits'})],
-    ['suppressed',()=>midStreamError(undefined,{'x-should-retry':'false'})],
-    ['delay-over-cap',()=>midStreamError(undefined,{'retry-after-ms':'61000'})],
-    ['post-finish',afterFinish],
+  const sameEventStop = () => new Response(
+    `data: ${delta}\n\ndata: ${JSON.stringify({id:'chatcmpl-stop',choices:[{index:0,delta:{content:''},finish_reason:'stop'}],error:{code:502,type:'provider_unavailable',message:'fixture-key stop'}})}\n\n`,
+    {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  const malformedThen502 = () => new Response(
+    `data: ${delta}\n\ndata: {malformed-json\n\ndata: ${ok502}\n\n`,
+    {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  const afterDone = () => new Response(
+    `data: ${delta}\n\ndata: [DONE]\n\ndata: ${ok502}\n\n`,
+    {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  const refusalDeltaThen502 = () => {
+    const refusalDelta = JSON.stringify({id:'chatcmpl-ref',choices:[{index:0,delta:{role:'assistant',content:'hi',refusal:'I cannot comply'},finish_reason:null}]});
+    return new Response(`data: ${refusalDelta}\n\ndata: ${ok502}\n\n`,
+      {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  };
+  const roleOnlyThen502 = () => {
+    const roleDelta = JSON.stringify({id:'chatcmpl-role',choices:[{index:0,delta:{role:'assistant'},finish_reason:null}]});
+    return new Response(`data: ${roleDelta}\n\ndata: ${ok502}\n\n`,
+      {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  };
+  const emptyDataLinesOver16KiB = () => new Response(
+    `data: ${delta}\n\n${'data:\n'.repeat(17000)}data: ${ok502}\n\n`,
+    {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  const oversizedUnterminatedLine = () => {
+    const padding = ' '.repeat(17000);
+    return chunkedSse([`data: ${delta}\n\ndata: ${padding}`, `${ok502}\n\n`]);
+  };
+  for (const [name,response,expectUncharged] of [
+    ['500',()=>midStreamError({code:500,message:'fixture-key internal'}),false],
+    ['500-with-provider-unavailable',()=>midStreamError({code:500,type:'provider_unavailable',message:'fixture-key 500'}),false],
+    ['429-with-provider-unavailable',()=>midStreamError({code:429,type:'provider_unavailable',message:'fixture-key 429'}),false],
+    ['credits-or-limit-without-credit-wording',()=>midStreamError({code:502,type:'provider_unavailable',metadata:{limit_source:'custom_rpm_limit'},message:'fixture-key limit'}),false],
+    ['400',()=>midStreamError({code:400,type:'invalid_request_error',message:'fixture-key bad'}),false],
+    ['auth',()=>midStreamError({code:401,type:'authentication_error',message:'fixture-key auth'}),false],
+    ['credits',()=>midStreamError({code:502,type:'provider_unavailable',message:'insufficient credits'}),false],
+    ['suppressed',()=>midStreamError(undefined,{'x-should-retry':'false'}),false],
+    ['delay-over-cap',()=>midStreamError(undefined,{'retry-after-ms':'61000'}),false],
+    ['post-finish',afterFinish,false],
+    ['same-event-finish-stop',sameEventStop,false],
+    ['malformed-before-502',malformedThen502,true],
+    ['after-done',afterDone,true],
+    ['refusal-delta',refusalDeltaThen502,false],
+    ['role-only-delta',roleOnlyThen502,false],
+    ['17k-empty-data-lines',emptyDataLinesOver16KiB,true],
+    ['oversized-unterminated-line',oversizedUnterminatedLine,true],
   ]) await t.test(name,async sub=>{
     const observed=await scenario(sub,[response(),reply()]);
     assertRetry(observed,{ok:false,attempts:1,classes:[]});
+    if (expectUncharged) {
+      assert.equal(observed.events.find(e=>e.type==='response-complete')?.reported_cost_usd,null);
+    }
+  });
+});
+
+test('inherited accepted ending control prevents mid-stream retry, while stop arriving during ordinary backoff starts a finish-up request',async t=>{
+  const controlEnvelope = id => JSON.stringify({schema:'player-control/1',id,session:'2'.repeat(32),actor_id:'actor-3',type:'orderly_stop'}) + '\n';
+  await t.test('inherited-control-disables-retry',async sub=>{
+    const controlId = 'a'.repeat(32);
+    const observed=await scenario(sub,[midStreamError(),reply()],{
+      pendingControlId:controlId,
+      controlReady:stream=>{
+        stream.write(controlEnvelope(controlId));
+      },
+    });
+    assertRetry(observed,{ok:false,attempts:1,classes:[]});
+  });
+  await t.test('stop-during-ordinary-backoff-starts-finish-up',async sub=>{
+    const controlId = 'b'.repeat(32);
+    let controlStream;
+    const observed=await scenario(sub,[
+      midStreamError(undefined,{'retry-after-ms':'5000'}),
+      reply('orderly finish',[['player_finish',{disposition:'external_stop_complete',report:'stopped cleanly',source_ids:[],control_id:controlId}]]),
+    ],{
+      controlReady:stream=>{ controlStream = stream; },
+      onEvent:event=>{
+        if (event.type === 'provider-retry' && event.stage === 'eligible' && event.retry_class === 'mid-stream-error') {
+          controlStream.write(controlEnvelope(controlId));
+        }
+      },
+    });
+    assert.equal(observed.result.ok,true);
+    assert.equal(observed.result.reason,'external_stop_complete');
+    const starts=observed.events.filter(e=>e.type==='request-start');
+    assert.equal(starts.length,2);
+    assert.notEqual(starts[0].logical_request_id,starts[1].logical_request_id);
   });
 });

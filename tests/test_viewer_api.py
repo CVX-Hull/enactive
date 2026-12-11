@@ -1549,6 +1549,8 @@ def test_provider_refusals_and_context_cut_overflows_reach_diagnostics_without_b
     events = [json.loads(line) for line in trace.read_text().splitlines()]
     extra = [run.event(actor, 'provider-refusal', run.wall() + 1, request_id='request-1', status=429, body_read=True, stream_start_error=True,
                   refusal_class='credits-or-limit', provider_name='Endpoint A', error_code='rate', message='SECRET body text /Users/private/x'),
+             run.event(actor, 'provider-refusal', run.wall() + 1.5, request_id='request-1', status=200, body_read=True, mid_stream_error=True,
+                  refusal_class='unknown', error_code='502', error_type='provider_unavailable'),
              run.event(actor, 'context-cut-overflow', run.wall() + 2, request_id='request-1', from_version='v1', to_version='v3',
                   overflow=dict(omitted_count=4, read_ids=['a', 'b'])),
              run.event(actor, 'provider-refusal', run.wall() + 3, request_id=None, status=500)]
@@ -1558,10 +1560,13 @@ def test_provider_refusals_and_context_cut_overflows_reach_diagnostics_without_b
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
     response = client.get('/api/view/run/refusals/telemetry')
     assert response.is_success and 'SECRET' not in response.text and '/Users/private' not in response.text
-    refusal, overflow = response.json()['host_diagnostics']
-    assert isinstance(refusal['line'], int) and isinstance(overflow['line'], int) and refusal['line'] < overflow['line']
-    assert (refusal['event'], refusal['status'], refusal['refusal_class'], refusal['provider_name'], refusal['stream_start_error']) == (
-        'provider-refusal', 429, 'credits-or-limit', 'Endpoint A', True)
+    refusal, mid_refusal, overflow = response.json()['host_diagnostics']
+    assert isinstance(refusal['line'], int) and isinstance(mid_refusal['line'], int) and isinstance(overflow['line'], int)
+    assert refusal['line'] < mid_refusal['line'] < overflow['line']
+    assert (refusal['event'], refusal['status'], refusal['refusal_class'], refusal['provider_name'], refusal['stream_start_error'], refusal['mid_stream_error']) == (
+        'provider-refusal', 429, 'credits-or-limit', 'Endpoint A', True, False)
+    assert (mid_refusal['event'], mid_refusal['status'], mid_refusal['error_code'], mid_refusal['error_type'], mid_refusal['stream_start_error'], mid_refusal['mid_stream_error']) == (
+        'provider-refusal', 200, '502', 'provider_unavailable', False, True)
     assert (overflow['event'], overflow['from_version'], overflow['to_version'], overflow['omitted_count'], overflow['read_id_count']) == (
         'context-cut-overflow', 'v1', 'v3', 4, 2)
     assert response.json()['host_diagnostics_omitted'] == 0

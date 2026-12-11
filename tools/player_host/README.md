@@ -235,19 +235,28 @@ declared classes, recorded as `provider-retry.retry_class`, are:
   missing, empty or unparseable `Retry-After`, is terminal.
 
 - `mid-stream-error`: up to twice per logical request, an HTTP 200 event stream
-  that already delivered partial output emits an inline JSON error event before
-  any `finish_reason` with a retryable gateway code (`502`, `503`, `504`) or
-  `error_type: provider_unavailable` (and no terminal/credit classification, no
-  `x-should-retry:false`, and no server delay over 60 seconds). Because the host
-  buffers the completed assistant turn before handing it to Pi, no partial tool
-  call from the failed stream can enter the conversation or reach MCP. The host
+  that already delivered partial output (content, reasoning or tool arguments)
+  terminates on a classified inline JSON error event (bound to the SDK's actual
+  terminal event within a 16 KiB line and event cap) before any completion
+  `finish_reason` or assistant refusal delta, with a retryable gateway code
+  (`502`, `503`, `504`) or `error_type: provider_unavailable` when no explicit
+  non-gateway code, `credits-or-limit` / terminal classification,
+  `x-should-retry:false` header or server delay over 60 seconds overrides it
+  (preserving same-event `finish_reason: "error"` while keeping completion
+  finish reasons terminal). Because the host buffers the completed assistant
+  turn before handing it to Pi, no partial or unconfirmed tool call from the
+  failed stream can enter the conversation or reach MCP. The host normalizes any
+  token usage and reported cost carried on that classified terminal error event,
   records `provider-refusal` (`mid_stream_error: true`), settles the failed
   attempt privately, waits an abortable bounded backoff, and retries with a new
-  request deadline and byte-identical payload. A computer stop, pending handoff
-  or earlier computer input/observation without a confirmed completed operation
-  receipt disables this recovery; pending orderly stop and cancellation take
-  precedence. Raw mid-stream transport resets and undeclared error codes (`500`,
-  `400`, auth, moderation, credits) stay terminal.
+  request deadline and byte-identical payload. A computer stop, pending handoff,
+  accepted ending control or earlier computer input/observation without a
+  confirmed completed operation receipt disables this recovery; an orderly stop
+  arriving during ordinary backoff supersedes the unsent retry and starts a
+  fresh finish-up request. Role-only streams, malformed-before-error streams,
+  post-`[DONE]` errors, raw mid-stream transport resets, oversized (>16 KiB)
+  error events and undeclared or overriding error codes (`500`, `429`, `400`,
+  auth, moderation, credits/limits) stay terminal.
 
 - `incomplete-stream-timeout`: once per actor, the first HTTP 200 event stream of
   a logical request reaches its request deadline after Pi has parsed content,

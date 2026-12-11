@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Agent } from '@earendil-works/pi-agent-core';
-import { Type, AssistantMessageEventStream, isRetryableAssistantError } from '@earendil-works/pi-ai';
+import { Type, AssistantMessageEventStream, calculateCost, isRetryableAssistantError } from '@earendil-works/pi-ai';
 import { stream } from '@earendil-works/pi-ai/api/openai-completions';
 import { retryProviderRequest } from '@earendil-works/pi-ai/utils/provider-retry';
 import { estimateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
@@ -765,56 +765,199 @@ async function peekFirstEvent(response, signal, extractCost) {
 // Tap an already-opened SSE response stream without buffering the whole stream or
 // altering bytes forwarded to the SDK. OpenAI's SDK throws on inline error events
 // before yielding chunks to onProviderStreamEvent, so this captures bounded inline
-// JSON error payloads (<= 16 KiB per SSE event) for fail-closed retry classification.
+// JSON error payloads (<= 16 KiB per line and per SSE event) in exact wire order
+// and binds any candidate error event to the count of preceding SDK-yielded events.
 function observeMidStreamErrors(response, onError) {
   if (!response.body) return response;
-  let pending = '', eventName = '', dataLines = [], eventBytes = 0, oversized = false, sawFinish = false;
+  let pending = '', pendingBytes = 0, lineOversized = false, lineKind = null;
+  let skipLeadingLf = false;
+  let eventName = null, hasData = false, dataLines = [], eventBytes = 0, oversized = false;
+  let ended = false, precedingEvents = 0, sawFinish = false, sawRefusalDelta = false;
   const decoder = new TextDecoder();
-  const flushEvent = () => {
-    if (!oversized && dataLines.length) {
-      const payload = dataLines.join('\n').trim();
-      if (payload && payload !== '[DONE]') {
-        try {
-          const parsed = JSON.parse(payload);
-          if (object(parsed?.error)) onError(parsed.error, parsed, sawFinish);
-          else if (eventName === 'error' && object(parsed)) onError(parsed, parsed, sawFinish);
-          else if (Array.isArray(parsed?.choices) && parsed.choices.some(choice => choice?.finish_reason != null)) {
-            sawFinish = true;
-          }
-        } catch { /* Leave malformed events for the SDK. */ }
-      }
+  const classifyPrefix = sample => {
+    if (!sample) return null;
+    if (sample.startsWith(':')) return 'comment';
+    if (/^data(?::|$)/.test(sample)) return 'data';
+    if (/^event(?::|$)/.test(sample)) return 'event';
+    return 'other';
+  };
+  const markOversizedLine = sample => {
+    lineKind ??= classifyPrefix(sample);
+    lineOversized = true;
+    pending = '';
+    pendingBytes = 0;
+    if (lineKind !== 'comment') {
+      oversized = true;
+      dataLines = [];
+      eventBytes = 0;
+      if (lineKind === 'data') hasData = true;
+      else if (lineKind === 'event' && eventName === null) eventName = '';
     }
-    eventName = '';
+  };
+  const resetEvent = () => {
+    eventName = null;
+    hasData = false;
     dataLines = [];
     eventBytes = 0;
     oversized = false;
   };
-  const feed = (chunkText, final = false) => {
-    pending += chunkText;
-    for (;;) {
-      const end = /\r\n|\r|\n/.exec(pending);
-      if (!end || (end[0] === '\r' && end.index === pending.length - 1 && !final)) break;
-      const line = pending.slice(0, end.index);
-      pending = pending.slice(end.index + end[0].length);
-      if (line === '') { flushEvent(); continue; }
-      if (line.startsWith(':')) continue;
-      const colon = line.indexOf(':');
-      const field = colon < 0 ? line : line.slice(0, colon);
-      const raw = colon < 0 ? '' : line.slice(colon + 1);
-      const value = raw.startsWith(' ') ? raw.slice(1) : raw;
-      if (field === 'event') {
-        eventName = value;
-      } else if (field === 'data') {
-        eventBytes += Buffer.byteLength(value);
-        if (eventBytes > PROVIDER_ERROR_LIMIT_BYTES) {
-          oversized = true;
-          dataLines = [];
-        } else if (!oversized) {
-          dataLines.push(value);
-        }
+  const flushEvent = () => {
+    if (ended || (eventName === null && !hasData)) {
+      resetEvent();
+      return;
+    }
+    const name = eventName;
+    const wasOversized = oversized;
+    const payload = wasOversized ? null : dataLines.join('\n');
+    resetEvent();
+    if (wasOversized) {
+      precedingEvents++;
+      return;
+    }
+    if (payload === '[DONE]') {
+      ended = true;
+      return;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      // Matches openai/core/streaming.mjs: malformed SSE JSON throws SyntaxError
+      // and stops the SDK before any later event in the same chunk is consumed.
+      ended = true;
+      return;
+    }
+    if (name !== null && name.startsWith('thread.')) {
+      precedingEvents++;
+      return;
+    }
+    if (name === 'error' || Boolean(parsed && parsed.error)) {
+      ended = true;
+      const choices = Array.isArray(parsed?.choices) ? parsed.choices : [];
+      const sameEventCompletionFinish = choices.some(choice => choice?.finish_reason != null && choice.finish_reason !== 'error');
+      const sameEventRefusal = choices.some(choice => typeof choice?.delta?.refusal === 'string' && choice.delta.refusal.length > 0);
+      const rawErr = name === 'error' ? (parsed?.error ?? parsed) : parsed.error;
+      onError({
+        error:object(rawErr) ? rawErr : {message:String(rawErr)},
+        rawEvent:object(parsed) ? parsed : null,
+        afterFinish:sawFinish || sameEventCompletionFinish,
+        sawRefusal:sawRefusalDelta || sameEventRefusal,
+        expectedProviderEvents:precedingEvents,
+      });
+      return;
+    }
+    precedingEvents++;
+    if (Array.isArray(parsed?.choices)) {
+      if (parsed.choices.some(choice => choice?.finish_reason != null && choice.finish_reason !== 'error')) sawFinish = true;
+      if (parsed.choices.some(choice => typeof choice?.delta?.refusal === 'string' && choice.delta.refusal.length > 0)) sawRefusalDelta = true;
+    }
+  };
+  const processLine = line => {
+    if (ended) return;
+    if (line === '') { flushEvent(); return; }
+    if (line.startsWith(':')) return;
+    const colon = line.indexOf(':');
+    const field = colon < 0 ? line : line.slice(0, colon);
+    const raw = colon < 0 ? '' : line.slice(colon + 1);
+    const value = raw.startsWith(' ') ? raw.slice(1) : raw;
+    if (field === 'event') {
+      eventName = oversized ? '' : value;
+    } else if (field === 'data') {
+      hasData = true;
+      if (oversized) return;
+      const sepBytes = dataLines.length > 0 ? 1 : 0;
+      const added = sepBytes + Buffer.byteLength(value);
+      if (eventBytes + added > PROVIDER_ERROR_LIMIT_BYTES) {
+        oversized = true;
+        dataLines = [];
+        eventBytes = 0;
+      } else {
+        eventBytes += added;
+        dataLines.push(value);
       }
     }
-    if (final) flushEvent();
+  };
+  const feed = (chunkText, final = false) => {
+    if (ended) return;
+    let pos = 0;
+    const len = chunkText.length;
+    if (len > 0) {
+      if (skipLeadingLf && chunkText.charCodeAt(0) === 10) pos = 1;
+      skipLeadingLf = false;
+    }
+    while (pos < len && !ended) {
+      let nl = -1;
+      for (let i = pos; i < len; i++) {
+        const ch = chunkText.charCodeAt(i);
+        if (ch === 10 || ch === 13) { nl = i; break; }
+      }
+      if (nl < 0) {
+        if (!lineOversized) {
+          const fragLen = len - pos;
+          if (pendingBytes + fragLen > PROVIDER_ERROR_LIMIT_BYTES) {
+            markOversizedLine(pending || chunkText.slice(pos, pos + 16));
+          } else {
+            const frag = chunkText.slice(pos);
+            const fragBytes = Buffer.byteLength(frag);
+            if (pendingBytes + fragBytes > PROVIDER_ERROR_LIMIT_BYTES) {
+              markOversizedLine(pending || frag.slice(0, 16));
+            } else {
+              pending += frag;
+              pendingBytes += fragBytes;
+            }
+          }
+        }
+        break;
+      }
+      const segLen = nl - pos;
+      let nextPos = nl + 1;
+      if (chunkText.charCodeAt(nl) === 13) {
+        if (nextPos < len && chunkText.charCodeAt(nextPos) === 10) nextPos++;
+        else if (nextPos === len && !final) skipLeadingLf = true;
+      }
+      if (lineOversized) {
+        lineOversized = false;
+        lineKind = null;
+        pending = '';
+        pendingBytes = 0;
+        pos = nextPos;
+        continue;
+      }
+      if (pendingBytes + segLen > PROVIDER_ERROR_LIMIT_BYTES) {
+        markOversizedLine(pending || chunkText.slice(pos, Math.min(nl, pos + 16)));
+        lineOversized = false;
+        lineKind = null;
+        pos = nextPos;
+        continue;
+      }
+      const seg = chunkText.slice(pos, nl);
+      pos = nextPos;
+      const segBytes = Buffer.byteLength(seg);
+      if (pendingBytes + segBytes > PROVIDER_ERROR_LIMIT_BYTES) {
+        markOversizedLine(pending || seg.slice(0, 16));
+        lineOversized = false;
+        lineKind = null;
+        continue;
+      }
+      const line = pending ? pending + seg : seg;
+      pending = '';
+      pendingBytes = 0;
+      processLine(line);
+    }
+    if (final && !ended) {
+      if (lineOversized) {
+        lineOversized = false;
+        lineKind = null;
+        pending = '';
+        pendingBytes = 0;
+      } else if (pending) {
+        const line = pending;
+        pending = '';
+        pendingBytes = 0;
+        processLine(line);
+      }
+      flushEvent();
+    }
   };
   const tapped = response.body.pipeThrough(new TransformStream({
     transform(chunk, controller) {
@@ -826,6 +969,41 @@ function observeMidStreamErrors(response, onError) {
     },
   }));
   return new Response(tapped, {status:response.status, statusText:response.statusText, headers:response.headers});
+}
+
+function normalizeStreamUsage(rawUsage, model) {
+  const promptTokens = rawUsage.prompt_tokens || 0;
+  const cacheReadTokens = rawUsage.prompt_tokens_details?.cached_tokens
+    ?? rawUsage.prompt_cache_hit_tokens ?? rawUsage.cached_tokens ?? 0;
+  const cacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens || 0;
+  const input = Math.max(0, promptTokens - cacheReadTokens - cacheWriteTokens);
+  const output = rawUsage.completion_tokens || 0;
+  const usage = {
+    input,
+    output,
+    cacheRead:cacheReadTokens,
+    cacheWrite:cacheWriteTokens,
+    reasoning:rawUsage.completion_tokens_details?.reasoning_tokens || 0,
+    totalTokens:input + output + cacheReadTokens + cacheWriteTokens,
+    cost:{input:0, output:0, cacheRead:0, cacheWrite:0, total:0},
+  };
+  calculateCost(model, usage);
+  return usage;
+}
+
+function isRetryableMidStreamGatewayError(error, refusal) {
+  if (!object(error)) return false;
+  if (refusal.terminal || refusal.creditLimit || refusal.rateLimit) return false;
+  if (refusal.diagnostic.refusal_class === 'credits-or-limit') return false;
+  const explicitCode = error.code ?? error.status ?? error.status_code;
+  if (explicitCode != null && explicitCode !== '') {
+    return SERVER_RETRY_STATUSES.includes(Number(explicitCode));
+  }
+  const providerCode = refusal.diagnostic.provider_error_code;
+  if (providerCode != null && /^\d{3}$/.test(providerCode) && !SERVER_RETRY_STATUSES.includes(Number(providerCode))) {
+    return false;
+  }
+  return refusal.diagnostic.error_type === 'provider_unavailable';
 }
 
 /** The parsed body of one serialized provider attempt, or a HostError naming why it must not be sent: a body
@@ -2047,8 +2225,8 @@ export async function runHost(options) {
           const timeoutMs = configuration.request_timeout_seconds * 1000;
           const profile = providerProfile(model);
           let requestSignal, recoverableResponse = false, stalled = false, originalDigest;
-          let midStreamRetries = 0, midStreamRecovering = false, midStreamError = null;
-          let finishedBeforeError = false, streamResponseStatus = null, streamResponseHeaders = null;
+          let midStreamRetries = 0, midStreamRecovering = false, midStreamErrorRecord = null;
+          let finishedBeforeError = false, sawRefusalDelta = false, streamResponseStatus = null, streamResponseHeaders = null;
           const backendModels = new Set(), observedServiceTiers = new Set();
           let logicalRequestId = `request-${requests + 1}`;
           let streamStarted, payloadReadyAt;
@@ -2081,8 +2259,9 @@ export async function runHost(options) {
             previousRequestId = undefined;
             originalDigest = undefined;
             retryQueued = recoverableResponse = stalled = midStreamRecovering = superseded = false;
-            midStreamError = null;
+            midStreamErrorRecord = null;
             finishedBeforeError = false;
+            sawRefusalDelta = false;
             streamResponseStatus = null;
             streamResponseHeaders = null;
           };
@@ -2138,8 +2317,9 @@ export async function runHost(options) {
             if (stalled || midStreamRecovering) requireThat(sizes.payload_sha256 === originalDigest, 'stream-recovery-context-changed');
             originalDigest ??= sizes.payload_sha256;
             backendModels.clear();
-            midStreamError = null;
+            midStreamErrorRecord = null;
             finishedBeforeError = false;
+            sawRefusalDelta = false;
             streamResponseStatus = null;
             streamResponseHeaders = null;
             const inspectionMs = performance.now() - fetchEntered;
@@ -2230,13 +2410,9 @@ export async function runHost(options) {
               recoverableResponse = response.status === 200 && response.headers.get('x-should-retry') !== 'false';
               streamResponseStatus = response.status;
               streamResponseHeaders = response.headers;
-              return observeMidStreamErrors(peeked.response, (errorObj, rawEvent, afterFinish) => {
-                if (!midStreamError) {
-                  midStreamError = errorObj;
-                  if (afterFinish) finishedBeforeError = true;
-                }
+              return observeMidStreamErrors(peeked.response, record => {
+                if (!midStreamErrorRecord) midStreamErrorRecord = record;
                 recoverableResponse = false;
-                requestReportedCost = profile.extractCost(requestReportedCost, rawEvent);
               });
             }
             let errorBody = null;
@@ -2269,12 +2445,14 @@ export async function runHost(options) {
             onProviderStreamEvent:chunk => {
             responseProgress.provider_events++;
             if (object(chunk?.error)) {
-              if (!midStreamError) midStreamError = chunk.error;
               recoverableResponse = false;
             }
-            if (Array.isArray(chunk?.choices) && chunk.choices.some(choice => choice?.finish_reason != null)) {
-              if (!midStreamError) finishedBeforeError = true;
+            if (Array.isArray(chunk?.choices) && chunk.choices.some(choice => choice?.finish_reason != null && choice.finish_reason !== 'error')) {
+              finishedBeforeError = true;
               recoverableResponse = false;
+            }
+            if (Array.isArray(chunk?.choices) && chunk.choices.some(choice => typeof choice?.delta?.refusal === 'string' && choice.delta.refusal.length > 0)) {
+              sawRefusalDelta = true;
             }
             const eventAt = performance.now() - started;
             markProgress(responseProgress, 'provider_event', eventAt);
@@ -2373,34 +2551,41 @@ export async function runHost(options) {
                 continue;
               }
             }
-            if (!fatal && terminal.type === 'error' && midStreamError !== null && !streamOptions.signal?.aborted) {
-              const refusal = refusalDiagnostic(midStreamError, SDK_PLACEHOLDER);
+            if (!fatal && terminal.type === 'error' && midStreamErrorRecord !== null
+                && responseProgress.provider_events === midStreamErrorRecord.expectedProviderEvents
+                && !streamOptions.signal?.aborted) {
+              if (midStreamErrorRecord.rawEvent) {
+                requestReportedCost = profile.extractCost(requestReportedCost, midStreamErrorRecord.rawEvent);
+                const errorUsage = streamUsage(midStreamErrorRecord.rawEvent);
+                if (Number.isFinite(errorUsage?.prompt_tokens) && Number.isFinite(errorUsage?.completion_tokens)) {
+                  terminal.error.usage = normalizeStreamUsage(errorUsage, model);
+                  requestUsageAvailable = true;
+                }
+              }
+              const refusal = refusalDiagnostic(midStreamErrorRecord.error, SDK_PLACEHOLDER);
               emit('provider-refusal', {request_id:requestId, status:streamResponseStatus ?? 200, body_read:true,
                 mid_stream_error:true, ...refusal.diagnostic});
-              const retryableCode = SERVER_RETRY_STATUSES.includes(Number(midStreamError.code))
-                || refusal.diagnostic.error_type === 'provider_unavailable';
               const requested = requestedRetryDelay(streamResponseHeaders);
               const delayOverCap = Number.isFinite(requested) && requested > MAX_RETRY_DELAY_MS;
-              const canMidStreamRetry = streamResponseStatus === 200 && !finishedBeforeError
-                && midStreamRecoveryAllowed && !pendingHandoff
+              const canMidStreamRetry = streamResponseStatus === 200
+                && responseProgress?.last_field_delta_ms != null
+                && !finishedBeforeError && !midStreamErrorRecord.afterFinish
+                && !sawRefusalDelta && !midStreamErrorRecord.sawRefusal
+                && midStreamRecoveryAllowed && !pendingHandoff && !control && !requestControlId
                 && midStreamRetries < MAX_MID_STREAM_RETRIES
                 && streamResponseHeaders?.get('x-should-retry') !== 'false'
-                && !refusal.terminal && !refusal.creditLimit && retryableCode && !delayOverCap;
+                && isRetryableMidStreamGatewayError(midStreamErrorRecord.error, refusal)
+                && !delayOverCap;
               if (canMidStreamRetry) {
                 const previous = requestId;
                 settlePlayerAttempt(terminal.error);
-                if (controlSupersedes(requestControlId)) {
-                  addAcceptedControl();
-                  continue;
-                }
                 midStreamRetries++;
                 midStreamRecovering = true;
                 previousRequestId = previous;
                 emit('provider-retry', {stage:'eligible', request_id:previous, retry_class:'mid-stream-error', max_retry_delay_ms:MAX_RETRY_DELAY_MS});
                 const backoff = Number.isFinite(requested) ? Math.max(0, requested)
                   : 1000 * 2 ** (midStreamRetries - 1) * (1 - Math.random() * 0.25);
-                const waitSignal = AbortSignal.any([streamOptions.signal, stopped.signal,
-                  ...(!requestControlId ? [controlAccepted.signal] : [])].filter(Boolean));
+                const waitSignal = AbortSignal.any([streamOptions.signal, stopped.signal, controlAccepted.signal].filter(Boolean));
                 await delay(backoff, undefined, {signal:waitSignal}).catch(error => {
                   if (error.name !== 'AbortError') throw error;
                 });

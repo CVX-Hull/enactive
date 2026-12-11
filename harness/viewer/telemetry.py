@@ -469,7 +469,8 @@ def host_diagnostic(kind, f):
     if kind == 'provider-refusal':
         refusal = f.get('refusal_class')
         return dict(event=kind, request_id=request, status=count(f.get('status')), body_read=f.get('body_read') is True,
-            stream_start_error=f.get('stream_start_error') is True, refusal_class=refusal if refusal in REFUSAL_CLASSES else None,
+            stream_start_error=f.get('stream_start_error') is True, mid_stream_error=f.get('mid_stream_error') is True,
+            refusal_class=refusal if refusal in REFUSAL_CLASSES else None,
             **{key: identifier(f.get(key), LABEL_LIMIT) for key in ('provider_name', 'error_type', 'error_code', 'provider_error_code', 'limit_source', 'reason')})
     overflow = f.get('overflow')
     if not isinstance(overflow, dict):
