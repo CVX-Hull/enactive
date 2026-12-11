@@ -712,21 +712,16 @@ is unavailable, `status` is null. For a readable status, `status_schema` identif
 the producer format. Current files use [`curator-runner-status/3`](curator.md#live-runner-status);
 older status schemas are rejected as `unsupported`.
 
-The projection includes the runner's session, state and timestamps, settings,
-last observed position and snapshot timings, current session, covered prefix, lag,
-stamp distance, backlog, `stop_reason`, `look_error` and failures. The main
-runner card and the detail show the stop reason, last read error, consecutive
-`failures.flex_deferrals` and the unexamined step count.
-`last_confirmed` and `latest_version`
-include the runner's recorded `baseline` flag. `examined` and `unexamined` give
-`items`, `total` and `omitted` for the latest 100 examined and first 100 unexamined
-ranges. `unexamined_steps` sums the inclusive step ranges from the last
-successful read, including ranges outside the display limit. The range list,
-its counts and the step count are null before the runner stops or ends.
-`unconfirmed` counts publications the runner could not confirm.
-`after_last_read` stays `unknown`.
-The projection withholds path-like or overlong identifiers and gives
-`omitted_characters` for withheld fields.
+The projection includes the runner's `session`, `state`, `updated_wall`,
+`ended_wall`, `covered_prefix` (`settled_through`, `end`, `restore`),
+`examined_ops`, `unconfirmed_ops`, `unexamined_ops`, `latest_version`,
+`publication_count`, `baseline_published`, `drain`, `hygiene` (`state`,
+`last_version`, `pending_count`), and `rate_breaker` (`state`, `failures`,
+`open_until_wall`). The curator view and run records render the runner state,
+`examined_ops` / `unexamined_ops`, `baseline_published`, `hygiene` state /
+last version / pending windows, and `rate_breaker` state alongside session-derived
+spend and flex-deferral counts. The projection withholds path-like or overlong
+identifiers and gives `omitted_characters` for withheld fields.
 
 ### Run curator sessions
 

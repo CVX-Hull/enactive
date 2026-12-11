@@ -150,8 +150,10 @@ Keep records findable and non-monolithic:
    omit `subject` when `anchor`, `state_key`, and `text` suffice.
 3. **Partitioning `tags`:** choose facet tags that partition records rather than majority stopword
    buckets or tags duplicating a scope axis or world label.
-4. **Answer-first `lead`:** write a concise one-line `lead` stating the entry's core answer,
-   binding, or threshold directly without check-first directives.
+4. **Answer-first `lead` and opening sentence:** write a concise one-line `lead` stating an
+   article's core answer, binding, or threshold directly without check-first directives. Open
+   standalone facts with the observed decision-changing condition, reading, or constraint in
+   sentence one (preserving uncertainty) rather than a bare existence sentence.
 5. **Topical, current articles:** keep articles topical and focused on current knowledge rather
    than append-only logs; directly searchable facts may stand alone, and splits transfer citations
    atomically.

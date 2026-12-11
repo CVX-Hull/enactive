@@ -629,32 +629,37 @@ confirmed coverage when a window publishes nothing.
 ### Live runner status
 
 The runner atomically replaces `curator-runner/status.json` at polls and session
-boundaries. The `curator-runner-status/3` file records progress as of its last
+boundaries. The `curator-runner-status/3` file (`schema`, `session`, `updated_wall`,
+`state`, and the shared bounded summary) records progress as of its last
 successful read. The status file carries no configured limits; the runner configuration's `hygiene` fields are
 `enabled`, `min_windows`, `max_unexamined_steps`, `max_requests`, `wall_seconds` and
 `max_consecutive_failures`.
 
-`failures` includes `sessions`, `snapshots`, `hygiene` and `flex_deferrals`.
-`hygiene` counts consecutive failed hygiene outcomes, skipping sessions that did
-not run, were interrupted or were flex-deferred. `flex_deferrals` counts consecutive
-flex-deferred ingestion outcomes, skipping hygiene, sessions that did not run and
-interrupted sessions. A new escalation cooldown starts a fresh streak for the
-next Flex probe. Proxy revocation, unsettled accounting, unconfirmed
-cleanup and insufficient spend headroom take precedence. The runner records
-`session_kind: "hygiene"` in `current`
-and `examined` for hygiene passes.
+Internally the runner tracks consecutive failure streaks for admission sessions
+(exported in `rate_breaker`: `{state, failures, open_until_wall}`), snapshot reads,
+hygiene passes (`max_consecutive_failures`, skipping sessions that did not run,
+were interrupted or were flex-deferred), and flex-deferred ingestion outcomes
+(skipping hygiene, sessions that did not run and interrupted sessions; a new
+escalation cooldown starts a fresh streak for the next Flex probe). Proxy
+revocation, unsettled accounting, unconfirmed cleanup and insufficient spend
+headroom take precedence. The runner records `session_kind: "hygiene"` in
+`examined.jsonl` (and in-memory `current`) for hygiene passes.
 
-`status.json` and every `read` row of `polls.jsonl` carry `hygiene`, the last completed hygiene
-eligibility evaluation (`null` until the first evaluated `read` poll, or on a `read` row whose
-selection or evaluation was interrupted or failed before completing; restored from `polls.jsonl` on
-restart): `disposition`, `backlog`, `max_unexamined_steps`, `confirmed_windows`, `min_windows`,
-`triggered`, `reasons`, `counts` and `digest` (`null` or empty where the check was not evaluated).
-`disposition` is `ingestion-due` (a window is chosen), `disabled`, `max-failures`, `backlog` (above
-`max_unexamined_steps`), `min-windows`, `unavailable`, `check-error`, `no-work` (the check did not
-trigger), `digest-seen` (triggered on the digest of the last clean pass) or `eligible` (the poll
-met all hygiene eligibility gates; dispatch itself is recorded by the subsequent
-`session_kind: "hygiene"` `start` row in `examined.jsonl`). See the [viewer projection](spectator-view.md#curator-runner-status)
-for reading archived status files.
+`status.json`, every row of `polls.jsonl` (`curator-runner-poll/2`), and each
+`examined.jsonl` `coverage` object carry the shared bounded `hygiene` summary
+`{state, last_version, pending_count}`: `last_version` is the integer publication
+number of the last published hygiene version (`null` before any hygiene
+publication), `pending_count` is the count of confirmed non-hygiene admission
+windows since the last completed hygiene attempt, and `state` starts as
+`not-evaluated` and updates on evaluated `read` polls to `ingestion-due` (a window
+is chosen), `disabled`, `max-failures`, `backlog` (above `max_unexamined_steps`),
+`min-windows` (`pending_count` below `min_windows`), `unavailable`, `check-error`,
+`no-work` (the check did not trigger), `digest-seen` (triggered on the digest of
+the last clean pass) or `eligible` (the poll met all hygiene eligibility gates).
+When an eligible pass dispatches, the subsequent `session_kind: "hygiene"` `start`
+row in `examined.jsonl` records `hygiene_trigger` (`digest`, `reasons`, `counts`).
+See the [viewer projection](spectator-view.md#curator-runner-status) for reading
+archived status files.
 
 <a id="boundary-grooming-summary-curator-boundary-grooming2"></a>
 <a id="operational-notes-operational-notes1"></a>
