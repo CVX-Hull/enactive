@@ -216,8 +216,9 @@ declared classes, recorded as `provider-retry.retry_class`, are:
   is an error object or `[DONE]`, or which ends or fails in transport before any
   `data:` event. The host reads it before anything reaches the SDK, until the first
   event or until about 64 KiB (checked per chunk). Keep-alive comments are skipped;
-  once a normal event has been read the stream is replayed unchanged, so a later
-  error stays terminal. Abort and timeout cancel a stalled read, as for refusal bodies.
+  once a normal event has been read the stream is replayed unchanged to the SDK,
+  where only bounded `mid-stream-error` gateway failures below remain eligible for
+  recovery. Abort and timeout cancel a stalled read, as for refusal bodies.
   The host cancels each failed stream start and records a refusal before deciding
   whether to retry. Upstream failures, temporary rate limits and unclassified
   failures without a terminal signal are eligible. Moderation, authorization,

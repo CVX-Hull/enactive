@@ -168,6 +168,33 @@ test('split CRLF delimiter at final CR|LF boundary and same-event finish_reason:
     assert.equal(firstComplete.usage_available,true);
     assert.equal(firstComplete.reported_cost_usd,'0.12');
   });
+  await t.test('empty-event-record-before-502',async sub=>{
+    const delta = JSON.stringify({id:'chatcmpl-ev',choices:[{index:0,delta:{role:'assistant',content:'partial'},finish_reason:null}]});
+    const errChunk = JSON.stringify({error:{code:502,type:'provider_unavailable',message:'fixture-key after empty event'}});
+    const observed=await scenario(sub,[new Response(`data: ${delta}\n\nevent:\n\ndata: ${errChunk}\n\n`,
+      {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}}),reply()]);
+    assertRetry(observed,{ok:true,attempts:2,classes:['mid-stream-error']});
+  });
+  await t.test('reasoning-details-only-output-qualifies',async sub=>{
+    const delta = JSON.stringify({id:'chatcmpl-rd',choices:[{index:0,delta:{role:'assistant',
+      reasoning_details:[{type:'reasoning.text',text:'thinking step'}]},finish_reason:null}]});
+    const errChunk = JSON.stringify({error:{code:502,type:'provider_unavailable',message:'fixture-key reasoning details'}});
+    const observed=await scenario(sub,[new Response(`data: ${delta}\n\ndata: ${errChunk}\n\n`,
+      {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}}),reply()]);
+    assertRetry(observed,{ok:true,attempts:2,classes:['mid-stream-error']});
+    const firstComplete=observed.events.find(e=>e.type==='response-complete');
+    assert.ok(firstComplete.response_progress.reasoning_bytes > 0);
+  });
+  await t.test('string-optional-usage-count-rejects-usage-but-keeps-reported-cost',async sub=>{
+    const observed=await scenario(sub,[midStreamError(undefined,{},{usage:{
+      prompt_tokens:26,completion_tokens:10,prompt_tokens_details:{cached_tokens:'11'},cost:0.25,
+    }}),reply()]);
+    assertRetry(observed,{ok:true,attempts:2,classes:['mid-stream-error']});
+    const firstComplete=observed.events.find(e=>e.type==='response-complete');
+    assert.equal(firstComplete.usage_available,false);
+    assert.equal(firstComplete.usage,null);
+    assert.equal(firstComplete.reported_cost_usd,'0.25');
+  });
 });
 
 test('mid-stream 502/503/504 retries are capped at two per logical request',async t=>{
@@ -194,6 +221,24 @@ test('terminal, overriding-code, refusal-delta, role-only, unconsumed, oversized
   const malformedThen502 = () => new Response(
     `data: ${delta}\n\ndata: {malformed-json\n\ndata: ${ok502}\n\n`,
     {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  const piDeltaThrowThen502 = () => {
+    const badDelta = JSON.stringify({id:'chatcmpl-mid',choices:[{index:0,delta:{tool_calls:{}},finish_reason:null}]});
+    return new Response(`data: ${delta}\n\ndata: ${badDelta}\n\ndata: ${ok502}\n\n`,
+      {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  };
+  const splitDataPrefixOversized500Then502 = () => {
+    const big500 = JSON.stringify({error:{code:500,message:`fixture-key ${'x'.repeat(17000)}`}});
+    return chunkedSse([`data: ${delta}\n\nd`, `ata: ${big500}\n\ndata: ${ok502}\n\n`]);
+  };
+  const bomMalformedThen502 = () => new Response(
+    `data: ${delta}\n\n\uFEFFdata: {malformed-bom\n\ndata: ${ok502}\n\n`,
+    {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  const combinedEventNameAndDataOver16KiB = () => {
+    const bigName = 'e'.repeat(9000);
+    const big502 = JSON.stringify({error:{code:502,type:'provider_unavailable',message:`fixture-key ${'x'.repeat(9000)}`},usage:{prompt_tokens:10,completion_tokens:2,cost:0.99}});
+    return new Response(`data: ${delta}\n\nevent: ${bigName}\ndata: ${big502}\n\n`,
+      {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+  };
   const afterDone = () => new Response(
     `data: ${delta}\n\ndata: [DONE]\n\ndata: ${ok502}\n\n`,
     {status:200,headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
@@ -218,6 +263,9 @@ test('terminal, overriding-code, refusal-delta, role-only, unconsumed, oversized
     ['500',()=>midStreamError({code:500,message:'fixture-key internal'}),false],
     ['500-with-provider-unavailable',()=>midStreamError({code:500,type:'provider_unavailable',message:'fixture-key 500'}),false],
     ['429-with-provider-unavailable',()=>midStreamError({code:429,type:'provider_unavailable',message:'fixture-key 429'}),false],
+    ['502-with-status-500',()=>midStreamError({code:502,status:500,type:'provider_unavailable',message:'fixture-key 500'}),false],
+    ['502-with-provider-code-500',()=>midStreamError({code:502,type:'provider_unavailable',metadata:{provider_code:500},message:'fixture-key 500'}),false],
+    ['provider-unavailable-with-raw-status-500',()=>midStreamError({type:'provider_unavailable',metadata:{raw:JSON.stringify({status:500})},message:'fixture-key 500'}),false],
     ['credits-or-limit-without-credit-wording',()=>midStreamError({code:502,type:'provider_unavailable',metadata:{limit_source:'custom_rpm_limit'},message:'fixture-key limit'}),false],
     ['400',()=>midStreamError({code:400,type:'invalid_request_error',message:'fixture-key bad'}),false],
     ['auth',()=>midStreamError({code:401,type:'authentication_error',message:'fixture-key auth'}),false],
@@ -227,6 +275,10 @@ test('terminal, overriding-code, refusal-delta, role-only, unconsumed, oversized
     ['post-finish',afterFinish,false],
     ['same-event-finish-stop',sameEventStop,false],
     ['malformed-before-502',malformedThen502,true],
+    ['pi-delta-throw-before-502',piDeltaThrowThen502,true],
+    ['split-data-prefix-oversized-500-before-502',splitDataPrefixOversized500Then502,true],
+    ['bom-malformed-before-502',bomMalformedThen502,true],
+    ['combined-event-name-and-data-over-16kib',combinedEventNameAndDataOver16KiB,true],
     ['after-done',afterDone,true],
     ['refusal-delta',refusalDeltaThen502,false],
     ['role-only-delta',roleOnlyThen502,false],

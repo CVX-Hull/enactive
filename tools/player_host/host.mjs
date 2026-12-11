@@ -605,7 +605,7 @@ function refusalDiagnostic(error, secret) {
       provider_error_code:identifier(metadata?.provider_code ?? rawError?.code ?? structuredRaw?.code),
       limit_source:identifier(metadata?.limit_source), reason:identifier(metadata?.reason)},
     terminal:invalidRequest || terminalStatus || ['auth', 'moderation'].includes(refusalClass),
-    creditLimit, rateLimit, details,
+    creditLimit, rateLimit, details, codes,
   };
 }
 
@@ -763,46 +763,77 @@ async function peekFirstEvent(response, signal, extractCost) {
 }
 
 // Tap an already-opened SSE response stream without buffering the whole stream or
-// altering bytes forwarded to the SDK. OpenAI's SDK throws on inline error events
-// before yielding chunks to onProviderStreamEvent, so this captures bounded inline
-// JSON error payloads (<= 16 KiB per line and per SSE event) in exact wire order
-// and binds any candidate error event to the count of preceding SDK-yielded events.
+// altering bytes forwarded to the SDK. Pull-slicing one SSE event per read (with
+// highWaterMark: 0) keeps the scanner synchronized with SDK/Pi consumption so an
+// event after a parser or delta-processing failure is never scanned. Byte-level
+// line framing and per-line UTF-8 decoding match openai/internal/decoders/line.mjs
+// (including immediate CR handling across split CRLF and per-line BOM stripping),
+// while enforcing a strict 16 KiB bound on both retained line and combined event state.
 function observeMidStreamErrors(response, onError) {
   if (!response.body) return response;
-  let pending = '', pendingBytes = 0, lineOversized = false, lineKind = null;
+  const reader = response.body.getReader();
+  const utf8 = new TextDecoder();
+  let stash = null;
+  let slicePrevEndedLine = false, sliceTailCr = false;
+
+  let lineChunks = [], lineBytes = 0, lineOversized = false, linePrefix = new Uint8Array(0);
   let skipLeadingLf = false;
-  let eventName = null, hasData = false, dataLines = [], eventBytes = 0, oversized = false;
+  let eventName = '', eventNameBytes = 0, eventOversized = false, hasData = false, dataLines = [], dataBytes = 0, oversized = false;
   let ended = false, precedingEvents = 0, sawFinish = false, sawRefusalDelta = false;
-  const decoder = new TextDecoder();
-  const classifyPrefix = sample => {
-    if (!sample) return null;
+
+  const concatBytes = chunks => {
+    if (chunks.length === 0) return new Uint8Array(0);
+    if (chunks.length === 1) return chunks[0];
+    let total = 0;
+    for (const part of chunks) total += part.byteLength;
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const part of chunks) { out.set(part, offset); offset += part.byteLength; }
+    return out;
+  };
+  const appendPrefix = slice => {
+    if (linePrefix.byteLength >= 24 || slice.byteLength === 0) return;
+    const take = Math.min(24 - linePrefix.byteLength, slice.byteLength);
+    const next = new Uint8Array(linePrefix.byteLength + take);
+    next.set(linePrefix, 0);
+    next.set(slice.subarray(0, take), linePrefix.byteLength);
+    linePrefix = next;
+  };
+  const classifyPrefix = () => {
+    const sample = utf8.decode(linePrefix);
+    if (!sample) return 'other';
     if (sample.startsWith(':')) return 'comment';
     if (/^data(?::|$)/.test(sample)) return 'data';
     if (/^event(?::|$)/.test(sample)) return 'event';
     return 'other';
   };
-  const markOversizedLine = sample => {
-    lineKind ??= classifyPrefix(sample);
+  const markOversizedLine = () => {
+    const kind = classifyPrefix();
     lineOversized = true;
-    pending = '';
-    pendingBytes = 0;
-    if (lineKind !== 'comment') {
+    lineChunks = [];
+    lineBytes = 0;
+    if (kind !== 'comment') {
       oversized = true;
+      eventName = '';
+      eventNameBytes = 0;
       dataLines = [];
-      eventBytes = 0;
-      if (lineKind === 'data') hasData = true;
-      else if (lineKind === 'event' && eventName === null) eventName = '';
+      dataBytes = 0;
+      if (kind === 'data') hasData = true;
+      else if (kind === 'event') eventOversized = true;
     }
   };
   const resetEvent = () => {
-    eventName = null;
+    eventName = '';
+    eventNameBytes = 0;
+    eventOversized = false;
     hasData = false;
     dataLines = [];
-    eventBytes = 0;
+    dataBytes = 0;
     oversized = false;
   };
   const flushEvent = () => {
-    if (ended || (eventName === null && !hasData)) {
+    // Matches openai/core/streaming.mjs SSEDecoder.decode: ignore empty records with no event name and no data.
+    if (ended || (!eventName && !eventOversized && !hasData)) {
       resetEvent();
       return;
     }
@@ -827,7 +858,7 @@ function observeMidStreamErrors(response, onError) {
       ended = true;
       return;
     }
-    if (name !== null && name.startsWith('thread.')) {
+    if (name && name.startsWith('thread.')) {
       precedingEvents++;
       return;
     }
@@ -839,6 +870,7 @@ function observeMidStreamErrors(response, onError) {
       const rawErr = name === 'error' ? (parsed?.error ?? parsed) : parsed.error;
       onError({
         error:object(rawErr) ? rawErr : {message:String(rawErr)},
+        rawError:rawErr,
         rawEvent:object(parsed) ? parsed : null,
         afterFinish:sawFinish || sameEventCompletionFinish,
         sawRefusal:sawRefusalDelta || sameEventRefusal,
@@ -861,130 +893,201 @@ function observeMidStreamErrors(response, onError) {
     const raw = colon < 0 ? '' : line.slice(colon + 1);
     const value = raw.startsWith(' ') ? raw.slice(1) : raw;
     if (field === 'event') {
-      eventName = oversized ? '' : value;
+      if (oversized) { if (value) eventOversized = true; return; }
+      const nextNameBytes = Buffer.byteLength(value);
+      if (nextNameBytes + dataBytes > PROVIDER_ERROR_LIMIT_BYTES) {
+        oversized = true;
+        eventName = '';
+        eventNameBytes = 0;
+        dataLines = [];
+        dataBytes = 0;
+        if (value) eventOversized = true;
+      } else {
+        eventName = value;
+        eventNameBytes = nextNameBytes;
+      }
     } else if (field === 'data') {
       hasData = true;
       if (oversized) return;
       const sepBytes = dataLines.length > 0 ? 1 : 0;
       const added = sepBytes + Buffer.byteLength(value);
-      if (eventBytes + added > PROVIDER_ERROR_LIMIT_BYTES) {
+      if (eventNameBytes + dataBytes + added > PROVIDER_ERROR_LIMIT_BYTES) {
         oversized = true;
+        eventName = '';
+        eventNameBytes = 0;
         dataLines = [];
-        eventBytes = 0;
+        dataBytes = 0;
       } else {
-        eventBytes += added;
+        dataBytes += added;
         dataLines.push(value);
       }
     }
   };
-  const feed = (chunkText, final = false) => {
+  const feedBytes = (bytes, final = false) => {
     if (ended) return;
     let pos = 0;
-    const len = chunkText.length;
+    const len = bytes.byteLength;
     if (len > 0) {
-      if (skipLeadingLf && chunkText.charCodeAt(0) === 10) pos = 1;
+      if (skipLeadingLf && bytes[0] === 0x0a) pos = 1;
       skipLeadingLf = false;
     }
     while (pos < len && !ended) {
       let nl = -1;
       for (let i = pos; i < len; i++) {
-        const ch = chunkText.charCodeAt(i);
-        if (ch === 10 || ch === 13) { nl = i; break; }
+        const b = bytes[i];
+        if (b === 0x0a || b === 0x0d) { nl = i; break; }
       }
       if (nl < 0) {
+        const frag = bytes.subarray(pos);
+        appendPrefix(frag);
         if (!lineOversized) {
-          const fragLen = len - pos;
-          if (pendingBytes + fragLen > PROVIDER_ERROR_LIMIT_BYTES) {
-            markOversizedLine(pending || chunkText.slice(pos, pos + 16));
-          } else {
-            const frag = chunkText.slice(pos);
-            const fragBytes = Buffer.byteLength(frag);
-            if (pendingBytes + fragBytes > PROVIDER_ERROR_LIMIT_BYTES) {
-              markOversizedLine(pending || frag.slice(0, 16));
-            } else {
-              pending += frag;
-              pendingBytes += fragBytes;
-            }
-          }
+          if (lineBytes + frag.byteLength > PROVIDER_ERROR_LIMIT_BYTES) markOversizedLine();
+          else if (frag.byteLength > 0) { lineChunks.push(frag); lineBytes += frag.byteLength; }
         }
         break;
       }
-      const segLen = nl - pos;
+      const seg = bytes.subarray(pos, nl);
       let nextPos = nl + 1;
-      if (chunkText.charCodeAt(nl) === 13) {
-        if (nextPos < len && chunkText.charCodeAt(nextPos) === 10) nextPos++;
+      if (bytes[nl] === 0x0d) {
+        if (nextPos < len && bytes[nextPos] === 0x0a) nextPos++;
         else if (nextPos === len && !final) skipLeadingLf = true;
       }
+      pos = nextPos;
+      appendPrefix(seg);
       if (lineOversized) {
         lineOversized = false;
-        lineKind = null;
-        pending = '';
-        pendingBytes = 0;
-        pos = nextPos;
+        linePrefix = new Uint8Array(0);
+        lineChunks = [];
+        lineBytes = 0;
         continue;
       }
-      if (pendingBytes + segLen > PROVIDER_ERROR_LIMIT_BYTES) {
-        markOversizedLine(pending || chunkText.slice(pos, Math.min(nl, pos + 16)));
+      if (lineBytes + seg.byteLength > PROVIDER_ERROR_LIMIT_BYTES) {
+        markOversizedLine();
         lineOversized = false;
-        lineKind = null;
-        pos = nextPos;
+        linePrefix = new Uint8Array(0);
         continue;
       }
-      const seg = chunkText.slice(pos, nl);
-      pos = nextPos;
-      const segBytes = Buffer.byteLength(seg);
-      if (pendingBytes + segBytes > PROVIDER_ERROR_LIMIT_BYTES) {
-        markOversizedLine(pending || seg.slice(0, 16));
-        lineOversized = false;
-        lineKind = null;
-        continue;
-      }
-      const line = pending ? pending + seg : seg;
-      pending = '';
-      pendingBytes = 0;
+      if (seg.byteLength > 0) { lineChunks.push(seg); lineBytes += seg.byteLength; }
+      const line = utf8.decode(concatBytes(lineChunks));
+      lineChunks = [];
+      lineBytes = 0;
+      linePrefix = new Uint8Array(0);
       processLine(line);
     }
     if (final && !ended) {
       if (lineOversized) {
         lineOversized = false;
-        lineKind = null;
-        pending = '';
-        pendingBytes = 0;
-      } else if (pending) {
-        const line = pending;
-        pending = '';
-        pendingBytes = 0;
+        linePrefix = new Uint8Array(0);
+        lineChunks = [];
+        lineBytes = 0;
+      } else if (lineBytes > 0) {
+        const line = utf8.decode(concatBytes(lineChunks));
+        lineChunks = [];
+        lineBytes = 0;
+        linePrefix = new Uint8Array(0);
         processLine(line);
       }
       flushEvent();
     }
   };
-  const tapped = response.body.pipeThrough(new TransformStream({
-    transform(chunk, controller) {
-      feed(decoder.decode(chunk, {stream:true}));
-      controller.enqueue(chunk);
+  const takeOneEventSlice = buf => {
+    let i = 0;
+    const len = buf.byteLength;
+    if (len > 0) {
+      if (sliceTailCr && buf[0] === 0x0a) i = 1;
+      sliceTailCr = false;
+    }
+    while (i < len) {
+      const b = buf[i];
+      if (b === 0x0a) {
+        if (slicePrevEndedLine) { slicePrevEndedLine = false; return i + 1; }
+        slicePrevEndedLine = true;
+        i++;
+      } else if (b === 0x0d) {
+        if (i + 1 < len && buf[i + 1] === 0x0a) {
+          if (slicePrevEndedLine) { slicePrevEndedLine = false; return i + 2; }
+          slicePrevEndedLine = true;
+          i += 2;
+        } else {
+          const atEnd = i + 1 === len;
+          if (slicePrevEndedLine) { slicePrevEndedLine = false; sliceTailCr = atEnd; return i + 1; }
+          slicePrevEndedLine = true;
+          sliceTailCr = atEnd;
+          i++;
+        }
+      } else {
+        slicePrevEndedLine = false;
+        i++;
+      }
+    }
+    return len;
+  };
+  const tapped = new ReadableStream({
+    async pull(controller) {
+      let chunk;
+      if (stash && stash.byteLength > 0) {
+        chunk = stash;
+        stash = null;
+      } else {
+        const step = await reader.read();
+        if (step.done) {
+          feedBytes(new Uint8Array(0), true);
+          controller.close();
+          return;
+        }
+        chunk = step.value instanceof Uint8Array ? step.value : new Uint8Array(step.value);
+      }
+      const cut = takeOneEventSlice(chunk);
+      const emit = cut < chunk.byteLength ? chunk.subarray(0, cut) : chunk;
+      if (cut < chunk.byteLength) stash = chunk.subarray(cut);
+      feedBytes(emit, false);
+      controller.enqueue(emit);
     },
-    flush() {
-      feed(decoder.decode(), true);
+    cancel(reason) {
+      stash = null;
+      return reader.cancel(reason);
     },
-  }));
+  }, {highWaterMark:0});
   return new Response(tapped, {status:response.status, statusText:response.statusText, headers:response.headers});
 }
 
+function expectedSdkErrorMessage(rawErr) {
+  const msg = rawErr?.message
+    ? (typeof rawErr.message === 'string' ? rawErr.message : JSON.stringify(rawErr.message))
+    : (rawErr ? JSON.stringify(rawErr) : undefined);
+  let out = msg || '(no status code or body)';
+  const rawMetadata = rawErr?.metadata?.raw;
+  if (rawMetadata && !out.includes(String(rawMetadata))) out += `\n${rawMetadata}`;
+  return out;
+}
+
+function validTokenCount(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
 function normalizeStreamUsage(rawUsage, model) {
-  const promptTokens = rawUsage.prompt_tokens || 0;
-  const cacheReadTokens = rawUsage.prompt_tokens_details?.cached_tokens
-    ?? rawUsage.prompt_cache_hit_tokens ?? rawUsage.cached_tokens ?? 0;
-  const cacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens || 0;
-  const input = Math.max(0, promptTokens - cacheReadTokens - cacheWriteTokens);
-  const output = rawUsage.completion_tokens || 0;
+  if (!object(rawUsage) || !validTokenCount(rawUsage.prompt_tokens) || !validTokenCount(rawUsage.completion_tokens)) return null;
+  const rawCacheRead = rawUsage.prompt_tokens_details?.cached_tokens
+    ?? rawUsage.prompt_cache_hit_tokens ?? rawUsage.cached_tokens;
+  const rawCacheWrite = rawUsage.prompt_tokens_details?.cache_write_tokens;
+  const rawReasoning = rawUsage.completion_tokens_details?.reasoning_tokens;
+  if ((rawCacheRead != null && !validTokenCount(rawCacheRead))
+      || (rawCacheWrite != null && !validTokenCount(rawCacheWrite))
+      || (rawReasoning != null && !validTokenCount(rawReasoning))) {
+    return null;
+  }
+  const promptTokens = rawUsage.prompt_tokens;
+  const cacheRead = rawCacheRead ?? 0;
+  const cacheWrite = rawCacheWrite ?? 0;
+  const input = Math.max(0, promptTokens - cacheRead - cacheWrite);
+  const output = rawUsage.completion_tokens;
   const usage = {
     input,
     output,
-    cacheRead:cacheReadTokens,
-    cacheWrite:cacheWriteTokens,
-    reasoning:rawUsage.completion_tokens_details?.reasoning_tokens || 0,
-    totalTokens:input + output + cacheReadTokens + cacheWriteTokens,
+    cacheRead,
+    cacheWrite,
+    reasoning:rawReasoning ?? 0,
+    totalTokens:input + output + cacheRead + cacheWrite,
     cost:{input:0, output:0, cacheRead:0, cacheWrite:0, total:0},
   };
   calculateCost(model, usage);
@@ -995,15 +1098,18 @@ function isRetryableMidStreamGatewayError(error, refusal) {
   if (!object(error)) return false;
   if (refusal.terminal || refusal.creditLimit || refusal.rateLimit) return false;
   if (refusal.diagnostic.refusal_class === 'credits-or-limit') return false;
-  const explicitCode = error.code ?? error.status ?? error.status_code;
-  if (explicitCode != null && explicitCode !== '') {
-    return SERVER_RETRY_STATUSES.includes(Number(explicitCode));
+  let sawGatewayCode = false;
+  for (const code of refusal.codes ?? []) {
+    const trimmed = typeof code === 'string' ? code.trim() : code;
+    if (trimmed === '') continue;
+    if (typeof trimmed === 'number' || /^\d+$/.test(trimmed)) {
+      if (!SERVER_RETRY_STATUSES.includes(Number(trimmed))) return false;
+      sawGatewayCode = true;
+    } else if (trimmed !== 'provider_unavailable') {
+      return false;
+    }
   }
-  const providerCode = refusal.diagnostic.provider_error_code;
-  if (providerCode != null && /^\d{3}$/.test(providerCode) && !SERVER_RETRY_STATUSES.includes(Number(providerCode))) {
-    return false;
-  }
-  return refusal.diagnostic.error_type === 'provider_unavailable';
+  return sawGatewayCode || refusal.diagnostic.error_type === 'provider_unavailable';
 }
 
 /** The parsed body of one serialized provider attempt, or a HostError naming why it must not be sent: a body
@@ -2462,7 +2568,15 @@ export async function runHost(options) {
             const bytes = value => typeof value === 'string' ? Buffer.byteLength(value) : 0;
             const contentBytes = bytes(delta?.content);
             const reasoning = [delta?.reasoning_content, delta?.reasoning, delta?.reasoning_text].find(text);
-            const reasoningBytes = bytes(reasoning);
+            const reasoningDetailBytes = (Array.isArray(delta?.reasoning_details) ? delta.reasoning_details : [])
+              .reduce((total, detail) => {
+                if (!object(detail)) return total;
+                if (detail.type === 'reasoning.text') return total + bytes(detail.text);
+                if (detail.type === 'reasoning.summary') return total + bytes(detail.summary);
+                if (detail.type === 'reasoning.encrypted') return total + bytes(detail.data);
+                return total;
+              }, 0);
+            const reasoningBytes = bytes(reasoning) || reasoningDetailBytes;
             const toolBytes = (Array.isArray(delta?.tool_calls) ? delta.tool_calls : [])
               .reduce((total, call) => total + bytes(call?.function?.arguments), 0);
             responseProgress.content_bytes += contentBytes;
@@ -2553,12 +2667,13 @@ export async function runHost(options) {
             }
             if (!fatal && terminal.type === 'error' && midStreamErrorRecord !== null
                 && responseProgress.provider_events === midStreamErrorRecord.expectedProviderEvents
+                && terminal.error.errorMessage === expectedSdkErrorMessage(midStreamErrorRecord.rawError)
                 && !streamOptions.signal?.aborted) {
               if (midStreamErrorRecord.rawEvent) {
                 requestReportedCost = profile.extractCost(requestReportedCost, midStreamErrorRecord.rawEvent);
-                const errorUsage = streamUsage(midStreamErrorRecord.rawEvent);
-                if (Number.isFinite(errorUsage?.prompt_tokens) && Number.isFinite(errorUsage?.completion_tokens)) {
-                  terminal.error.usage = normalizeStreamUsage(errorUsage, model);
+                const normalizedUsage = normalizeStreamUsage(streamUsage(midStreamErrorRecord.rawEvent), model);
+                if (normalizedUsage !== null) {
+                  terminal.error.usage = normalizedUsage;
                   requestUsageAvailable = true;
                 }
               }
