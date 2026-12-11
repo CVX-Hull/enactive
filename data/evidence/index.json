@@ -1894,6 +1894,34 @@
       },
       "visibility": "private"
     },
+    "post-1285-multi-day-validation-1304-r2-3983f527-campaign": {
+      "availability": "present",
+      "bytes": 1984265,
+      "cited_by": [
+        "docs/acceptance/2026-12-10-post-1285-attempt2-provider-error-and-retry-fix-1304.md"
+      ],
+      "files": 149,
+      "manifest_sha256": "0d10404939a8b166fb1c01111fd68826d51919a1e5a78da3914c5261e5a012a4",
+      "note": "Failed #1304 Stage 2 Option A Attempt 2 campaign bundle (3983f527, revoked auth-1304-r2 ledger $0.7584426 tracked / zero rollover, curator v0..v1 12 facts, lineage-head/3, s01-early spectator-probe/1 ok: true, staging dev-run/4 ledger, Cainsville save)",
+      "sources": {
+        ".": ".runtime/staging-1304-r2-3983f527@3983f527"
+      },
+      "visibility": "private"
+    },
+    "post-1285-multi-day-validation-1304-r2-3983f527-s01": {
+      "availability": "present",
+      "bytes": 12412972,
+      "cited_by": [
+        "docs/acceptance/2026-12-10-post-1285-attempt2-provider-error-and-retry-fix-1304.md"
+      ],
+      "files": 163,
+      "manifest_sha256": "4ba62f09105574ac1ea14b69d169f6ead29455dddc62af0fd9938ede9ef689e6",
+      "note": "Failed #1304 Stage 2 Option A Attempt 2 Session 1 (e8a45fae, 3983f527, Morgan Hale / Cainsville, halted at request-109 on unretried OpenRouter HTTP 200 mid-stream SSE 502 provider_unavailable, outcome incomplete / failed_post_actor, Stop Rules 2 & 4, $0.7584426 tracked on revoked auth-1304-r2)",
+      "sources": {
+        ".": ".runtime/computer-sessions/post-1285-multi-day-validation-1304-r2-s01@3983f527"
+      },
+      "visibility": "private"
+    },
     "post-adoption-backlog-grooming": {
       "availability": "present",
       "bytes": 3859687,

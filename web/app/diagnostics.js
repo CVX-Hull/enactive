@@ -183,7 +183,7 @@ function HostDiagnostics({data}) {
       {title: 'Event', render: r => (r.event === 'provider-refusal' ? 'Provider refusal' : 'Context cut overflow')}, {title: 'Request', render: r => html`<span class="mono">${r.request_id}</span>`},
       {title: 'Detail', wrap: true, render: r => (r.event === 'provider-refusal'
         ? [r.status === null ? null : `HTTP ${r.status}`, r.refusal_class && label(r.refusal_class), r.provider_name, r.error_code || r.provider_error_code, r.limit_source && `limit ${r.limit_source}`, r.reason && label(r.reason),
-          r.stream_start_error ? 'stream start' : null].filter(Boolean).join(' · ') || 'no detail recorded'
+          r.stream_start_error ? 'stream start' : r.mid_stream_error ? 'mid-stream' : null].filter(Boolean).join(' · ') || 'no detail recorded'
         : `${r.from_version ?? '?'} → ${r.to_version ?? '?'} · ${r.omitted_count === null ? 'omitted count unrecorded' : `${count(r.omitted_count)} omitted`}${r.read_id_count === null ? '' : ` · ${plural(r.read_id_count, 'read ID')}`}`)}]}
       rows=${rows} onPick=${(i, r) => { if (r.seq !== null) jumpToSeq(r.seq); }} />
     ${data.host_diagnostics_omitted ? html`<p class="note">${count(data.host_diagnostics_omitted)} earlier events are not listed.</p>` : null}<//>`;

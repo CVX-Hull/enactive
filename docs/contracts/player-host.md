@@ -88,9 +88,16 @@ available. [Spend](#spend) defines admission and settlement.
 A logical foreground request can make up to four pre-output HTTP attempts.
 The initial attempt and up to three shared retries use the same declared endpoint order.
 Once per actor, an initial HTTP 200 stream may reach its request deadline after
-producing content, reasoning or tool arguments and before a provider finish reason. After aborting and accounting for that attempt, the adapter may
-make one inference with a fresh request deadline from the identical serialized
-context. Only a completed reply reaches the agent or its tools. The broker admits
+producing content, reasoning or tool arguments and before a provider finish reason.
+Up to twice per logical request, an HTTP 200 stream that already produced
+content, reasoning or tool arguments may also emit a classified inline gateway
+error (`502`, `503`, `504`, or `provider_unavailable` without overriding
+explicit codes, completion finish reasons, refusal deltas, or limit/terminal
+classifications) before completion. After aborting or receiving that terminal
+stream error and accounting for the failed attempt (including normalized usage
+and reported cost when carried on the classified terminal error event), the
+adapter may make a fresh inference with a new request deadline from the
+identical serialized context. Only a completed reply reaches the agent or its tools. The broker admits
 the next attempt against the same spend envelope and reserve.
 A prior computer stop, unconfirmed computer operation, pending handoff, accepted
 ending control, cancellation or host timeout prevents recovery. The custodian

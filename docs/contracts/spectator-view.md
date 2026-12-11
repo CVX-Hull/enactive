@@ -400,7 +400,8 @@ commits in actor and trace order, with
 `actor`, `line`, `wall` and `working_state_events_omitted` for the count left out.
 `host_diagnostics` lists up to the last 1,000 recorded `provider-refusal` and
 `context-cut-overflow` events in actor and trace order (bounded to identifiers,
-allowlisted classes and counts, with `actor`, `line`, `wall`, `seq` and no body,
+allowlisted classes, refusal phase flags `stream_start_error` and
+`mid_stream_error`, and counts, with `actor`, `line`, `wall`, `seq` and no body,
 message or id list), with `host_diagnostics_omitted` for the count left out.
 `spend` carries the player reported amount and unpriced count
 (`player_reported_usd`), the limit and
