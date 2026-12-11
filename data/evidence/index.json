@@ -1862,6 +1862,38 @@
       },
       "visibility": "private"
     },
+    "post-1285-multi-day-validation-1304-20ab673f-campaign": {
+      "availability": "present",
+      "bytes": 4815170,
+      "cited_by": [
+        "docs/acceptance/2026-12-10-post-1285-multi-day-validation-20ab673f-1304.md"
+      ],
+      "files": 207,
+      "manifest_sha256": "52462aed67ed775d9e6fb3c0ebd80079dcba044f8e219822522359e696f80316",
+      "note": "#1304 Stage 2 Option A Attempt 1 campaign bundle (revoked auth-1304, curator-knowledge/7 store v0..v13 with 6 organic articles, lineage-head/3, s01-early & s01-mid live spectator-probe/1, staging ledger, run-metrics/2, 5-cdda-3.sqlite3, trace-projection-check.json, briefing-replay-check.json, spectator-parity-check.json, Alamosa save/graveyard/memorial)",
+      "sources": {
+        "auth-1304": ".runtime/spend-authorizations/auth-1304@20ab673f",
+        "knowledge": ".runtime/knowledge/post-1285-multi-day-validation-1304@20ab673f",
+        "lineage": ".runtime/lineages/91e746247e6ed5cb3db6cd508f9fb3de@20ab673f",
+        "spectator-probes": ".runtime/spectator-probes-1304-20ab673f@20ab673f",
+        "staging": ".runtime/staging-1304-20ab673f@20ab673f"
+      },
+      "visibility": "private"
+    },
+    "post-1285-multi-day-validation-1304-20ab673f-s01": {
+      "availability": "present",
+      "bytes": 63837507,
+      "cited_by": [
+        "docs/acceptance/2026-12-10-post-1285-multi-day-validation-20ab673f-1304.md"
+      ],
+      "files": 485,
+      "manifest_sha256": "d59008ad794e3c96f525a3ab560c11346b7c55143ba92529850dcda4273115e3",
+      "note": "#1304 Stage 2 Option A Attempt 1 Session 1 (eb66f9e2, Elias Reed / Alamosa, Stop Rule 3 character death at Spring day 61 10:18:28 AM, 2.308 h, 409 turns, 376 decisions, 9 cuts, v0..v13 curator with 6 organic articles, $2.7303812 total locally settled)",
+      "sources": {
+        ".": ".runtime/computer-sessions/post-1285-multi-day-validation-1304-s01@20ab673f"
+      },
+      "visibility": "private"
+    },
     "post-adoption-backlog-grooming": {
       "availability": "present",
       "bytes": 3859687,
