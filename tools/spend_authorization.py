@@ -187,6 +187,30 @@ class Ledger:
             with db:
                 yield db
 
+    @contextmanager
+    def _read_connection(self, *, timeout: float | None = None):
+        """Read-only WAL snapshot connection without taking a SQLite write lock."""
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        busy_ms = 5000 if timeout is None else max(1, int(max(0.0, timeout) * 1000))
+        with closing(sqlite3.connect(self.path, isolation_level=None,
+                                     timeout=busy_ms / 1000.0)) as db:
+            db.row_factory = sqlite3.Row
+            if deadline is not None:
+                db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+            db.execute(f'PRAGMA busy_timeout = {busy_ms}')
+            if db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
+                raise ValueError('Spend authorization requires SQLite WAL')
+            if db.execute('PRAGMA user_version').fetchone()[0] != USER_VERSION:
+                raise ValueError(f'Unsupported spend ledger version; expected {SCHEMA}')
+            db.execute('BEGIN DEFERRED')
+            try:
+                yield db
+            finally:
+                try:
+                    db.execute('ROLLBACK')
+                except sqlite3.Error:
+                    pass
+
     @property
     def envelope_id(self) -> str:
         if self._envelope_id is None:
@@ -418,14 +442,21 @@ class Ledger:
         with self._transaction() as db:
             return self._breaker_status(self._breaker_row(db, route_key, now), now)
 
+    def dispatch_refusal(self, *, now: float | None = None, timeout: float = 5.0) -> tuple[str, str] | None:
+        """Check envelope revocation or expiry on a read snapshot without taking a write lock."""
+        now = time.time() if now is None else now
+        with self._read_connection(timeout=timeout) as db:
+            return self._dispatch_refusal(self._envelope(db), now)
+
     def session_live_holds(self, session: str, *, lanes: tuple[str, ...] | None = None, timeout: float = 5.0) -> list[dict]:
-        """Return currently live holds for one session (optionally filtered by lanes) without scanning all history."""
-        with self._transaction(timeout=timeout) as db:
+        """Return currently live holds for one session (optionally filtered by lanes) on a WAL read snapshot."""
+        if lanes is not None and not lanes:
+            return []
+        with self._read_connection(timeout=timeout) as db:
+            envelope_id = self._envelope_id or self._envelope(db)['id']
             sql = "SELECT * FROM holds WHERE envelope_id = ? AND session = ? AND state IN ('held', 'dispatched')"
-            params: list[object] = [self.envelope_id, session]
+            params: list[object] = [envelope_id, session]
             if lanes is not None:
-                if not lanes:
-                    return []
                 placeholders = ', '.join('?' for _ in lanes)
                 sql += f' AND lane IN ({placeholders})'
                 params.extend(lanes)

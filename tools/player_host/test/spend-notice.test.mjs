@@ -177,3 +177,44 @@ test('503 rate-breaker-open with dispatched=1 is never treated as a free admissi
   assert.deepEqual([result.ok, result.reason, payloads.length], [false, 'rate-breaker-open', 1]);
   assert.ok(!events.some(event => event.type === 'provider-retry'));
 });
+
+test('pre-dispatch 503 rate-breaker-open preserves incomplete-stream recovery for the first dispatched stream', async t => {
+  const refused = brokerRefusal('rate-breaker-open', 503);
+  refused.headers.set('X-Enactive-Broker-Dispatched', '0');
+  refused.headers.set('retry-after-ms', '10');
+  const stalledStream = init => new Response(new ReadableStream({
+    start(controller) {
+      const encoder = new TextEncoder();
+      controller.enqueue(encoder.encode('data: {"id":"gen-1","model":"x","choices":[{"index":0,"delta":{"content":"partial"}}]}\n\n'));
+      init.signal.addEventListener('abort', () => {
+        try { controller.error(new DOMException('aborted', 'AbortError')); } catch {}
+      }, {once:true});
+    },
+  }), {status:200, headers:{'content-type':'text/event-stream'}});
+  const {events, result, bodies} = await scenario(t, [refused, stalledStream, reply()], {
+    configuration: route({request_timeout_seconds: 0.12}),
+    maxAdmissionWaitMs: 1000,
+  });
+  assert.deepEqual([result.ok, result.reason, result.requests], [true, 'task_complete', 3]);
+  assert.equal(bodies.length, 3);
+  assert.equal(bodies[0], bodies[1]);
+  assert.equal(bodies[1], bodies[2]);
+  assert.deepEqual(
+    events.filter(event => event.type === 'provider-retry' && event.stage === 'eligible').map(event => event.retry_class),
+    ['broker-transient-wait', 'incomplete-stream-timeout'],
+  );
+});
+
+test('zero-delay pre-dispatch 503 refusals stop at exactly 8 pre-dispatch attempts (7 retries)', async t => {
+  const makeRefusal = () => {
+    const response = brokerRefusal('rate-breaker-open', 503);
+    response.headers.set('X-Enactive-Broker-Dispatched', '0');
+    response.headers.set('retry-after-ms', '0');
+    return response;
+  };
+  const {events, result, payloads} = await scenario(t, Array.from({length: 12}, makeRefusal), {
+    maxAdmissionWaitMs: 10_000,
+  });
+  assert.deepEqual([result.ok, result.reason, result.requests, payloads.length], [false, 'rate-breaker-open', 8, 8]);
+  assert.equal(events.filter(event => event.type === 'provider-retry' && event.stage === 'eligible').length, 7);
+});

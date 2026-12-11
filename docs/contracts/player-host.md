@@ -187,8 +187,9 @@ probe even if the local client disconnects immediately afterward. Transient
 admission refusals (`rate-breaker-open` and `concurrency-limit`) return
 HTTP 503 with `Retry-After` and `X-Enactive-Broker-Dispatched: 0`, keeping hard
 policy refusals on HTTP 402; the player host waits locally outside its
-per-inference timer (up to 360 s across at most 8 pre-dispatch attempts,
-interruptible immediately by orderly stop or cancellation) so brief outages
+per-inference timer (up to 8 pre-dispatch attempts / 7 retries within 360 s of
+elapsed recovery time, interruptible immediately by orderly stop or
+cancellation) so brief outages
 recover inside the same warm actor without losing prompt cache. On non-Pause
 closeout, the supervisor closes new background admission (`402 broker-closing`)
 and waits up to 20 s for already-dispatched `curator` and `sleep` holds to

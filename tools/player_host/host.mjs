@@ -2337,7 +2337,7 @@ export async function runHost(options) {
           const profile = providerProfile(model);
           let requestSignal, recoverableResponse = false, stalled = false, originalDigest;
           let midStreamRetries = 0, midStreamRecovering = false, midStreamErrorRecord = null;
-          let brokerTransientRefusal = null, brokerTransientAttempts = 0, brokerTransientWaitMs = 0, brokerTransientRecovering = false;
+          let brokerTransientRefusal = null, brokerTransientAttempts = 0, brokerTransientStartedAt = null, brokerTransientRecovering = false;
           let finishedBeforeError = false, sawRefusalDelta = false, streamResponseStatus = null, streamResponseHeaders = null;
           const backendModels = new Set(), observedServiceTiers = new Set();
           let logicalRequestId = `request-${requests + 1}`;
@@ -2369,7 +2369,7 @@ export async function runHost(options) {
             preOutputRetries = 0;
             midStreamRetries = 0;
             brokerTransientAttempts = 0;
-            brokerTransientWaitMs = 0;
+            brokerTransientStartedAt = null;
             previousRequestId = undefined;
             originalDigest = undefined;
             retryQueued = recoverableResponse = stalled = midStreamRecovering = brokerTransientRecovering = superseded = false;
@@ -2629,7 +2629,7 @@ export async function runHost(options) {
             streamStarted = performance.now();
             requestSignal = AbortSignal.any([streamOptions.signal, stopped.signal, deadline.signal].filter(Boolean));
             requestTimer = setTimeout(() => {
-              if (attempts === 1 && recoverableResponse && responseProgress?.last_field_delta_ms != null
+              if (attempts - brokerTransientAttempts === 1 && recoverableResponse && responseProgress?.last_field_delta_ms != null
                   && streamRecoveryAvailable && !pendingHandoff && !control && !requestSignal.aborted) {
                 stalled = true;
                 deadline.abort();
@@ -2672,15 +2672,16 @@ export async function runHost(options) {
                 continue;
               }
               brokerTransientAttempts++;
+              brokerTransientStartedAt ??= performance.now();
               const defaultWait = transient.code === 'rate-breaker-open' ? 60_000
                 : transient.code === 'concurrency-limit' ? 2_000
                 : Math.min(15_000, Math.round(1000 * 2 ** (brokerTransientAttempts - 1) * (1 - Math.random() * 0.25)));
               const waitMs = Number.isFinite(transient.retryAfterMs) ? Math.max(0, transient.retryAfterMs) : defaultWait;
-              if (brokerTransientAttempts > MAX_TRANSIENT_BROKER_ATTEMPTS
-                  || brokerTransientWaitMs + waitMs > maxAdmissionWaitMs) {
+              const elapsedMs = performance.now() - brokerTransientStartedAt;
+              if (brokerTransientAttempts >= MAX_TRANSIENT_BROKER_ATTEMPTS
+                  || elapsedMs + waitMs > maxAdmissionWaitMs) {
                 throw new HostError(transient.code);
               }
-              brokerTransientWaitMs += waitMs;
               previousRequestId = previous;
               brokerTransientRecovering = true;
               emit('provider-retry', {stage:'eligible', request_id:previous, retry_class:'broker-transient-wait',

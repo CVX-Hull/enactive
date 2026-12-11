@@ -235,8 +235,9 @@ declared classes, recorded as `provider-retry.retry_class`, are:
   including `openrouter_credits`, a missing or mismatched source or reason, or a
   missing, empty or unparseable `Retry-After`, is terminal.
 
-- `broker-transient-wait`: up to 8 pre-dispatch attempts and 360 seconds total per
-  logical request, when the local spend broker returns a verified pre-dispatch
+- `broker-transient-wait`: up to 8 pre-dispatch attempts (7 retries) within
+  360 seconds of elapsed recovery time per logical request, when the local spend
+  broker returns a verified pre-dispatch
   `5xx` transient refusal (`X-Enactive-Broker-Dispatched: 0` on HTTP `503`
   `rate-breaker-open` or `concurrency-limit`, `504` `upstream-stall`, or `502`
   `upstream-failed`). The host settles that unsent attempt at `$0`

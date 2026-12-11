@@ -851,6 +851,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         except (OSError, ValueError) as exc:
             reason = reason or f'Native cleanup failed: {str(exc)[:240]}'
         if broker is not None and not teardown_started.is_set() and not arbiter.won() and not interrupted.is_set():
+            import sqlite3
             try:
                 if hasattr(broker, 'close_background_admission'):
                     broker.close_background_admission()
@@ -861,14 +862,20 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                         remaining = quiesce_deadline - clock.monotonic()
                         if remaining <= 0:
                             break
-                        if not broker.ledger.session_live_holds(
-                                profile['session'], lanes=('curator', 'sleep'), timeout=min(1.0, remaining)):
+                        try:
+                            live = broker.ledger.session_live_holds(
+                                profile['session'], lanes=('curator', 'sleep'), timeout=min(1.0, remaining))
+                        except sqlite3.OperationalError:
+                            teardown_started.wait(min(0.05, max(0.0, quiesce_deadline - clock.monotonic())))
+                            continue
+                        if not live:
                             break
                         teardown_started.wait(min(0.05, max(0.0, quiesce_deadline - clock.monotonic())))
                 if interrupted.is_set() and not arbiter.won():
                     arbiter.request(UNSPECIFIED)
-            except Exception:
-                pass  # Best-effort background quiescence must never block teardown or Pause
+            except Exception as exc:
+                print(f'campaign_supervision: background quiescence ended early: {type(exc).__name__}: {exc}',
+                      file=sys.stderr, flush=True)
         try:
             _terminate(runner)
             _reap(runner, grace=2)

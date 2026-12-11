@@ -999,6 +999,148 @@ def test_close_background_admission_refuses_new_background_requests_without_abor
     assert [(row['state'], row['settled_usd']) for row in holds(ledger)] == [('settled', '0.0007')]
 
 
+def test_happy_eyeballs_failed_candidate_before_winner_in_same_select_never_double_closes(stack, monkeypatch):
+    import errno
+    import select as select_mod
+
+    upstream = Upstream(cost=Decimal('0.0001'))
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(happy_eyeballs_delay=0.0, header_timeout=3))
+    real_getaddrinfo = socket.getaddrinfo
+    real_socket = socket.socket
+    real_select = select_mod.select
+    failed_close_count = 0
+
+    class FailingCandidateSocket:
+        def __init__(self):
+            self._inner = real_socket(socket.AF_INET, socket.SOCK_STREAM)
+            self._closed = False
+
+        def setblocking(self, flag):
+            self._inner.setblocking(flag)
+
+        def connect_ex(self, _sockaddr):
+            return errno.EINPROGRESS
+
+        def fileno(self):
+            return self._inner.fileno()
+
+        def getsockopt(self, _level, _optname):
+            return errno.ECONNREFUSED
+
+        def close(self):
+            nonlocal failed_close_count
+            failed_close_count += 1
+            if self._closed:
+                raise OSError(errno.EBADF, 'double close')
+            self._closed = True
+            self._inner.close()
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if port == upstream.server.server_port:
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::1', port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('127.0.0.1', port)),
+            ]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def fake_socket(family, socktype, proto=0, fileno=None):
+        if fileno is None and family == socket.AF_INET6:
+            return FailingCandidateSocket()
+        return real_socket(family, socktype, proto, fileno=fileno)
+
+    def fake_select(rlist, wlist, xlist, timeout=None):
+        if len(wlist) == 2:
+            # Force both the failed candidate and the connected winner ready in the same select() return.
+            _, ready_w, _ = real_select([], [wlist[1]], [], 2.0)
+            return [], [wlist[0], *ready_w], []
+        return real_select(rlist, wlist, xlist, timeout)
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    monkeypatch.setattr(socket, 'socket', fake_socket)
+    monkeypatch.setattr(select_mod, 'select', fake_select)
+    status, _, data = post(broker, broker.issue_token('player', SESSION))
+    assert status == 200 and b'[DONE]' in data
+    assert failed_close_count == 1
+    assert len(broker._active_upstreams) == 0
+
+
+def test_close_background_admission_during_http_request_blocks_dispatch(stack, monkeypatch):
+    upstream = Upstream(cost=Decimal('0.0001'))
+    ledger, broker, _ = stack(upstream)
+    original_http_request = broker._http_request
+
+    def close_during_build(job):
+        broker.close_background_admission()
+        return original_http_request(job)
+
+    monkeypatch.setattr(broker, '_http_request', close_during_build)
+    status, headers, data = post(broker, broker.issue_token('curator', 'c-session'))
+    assert status == 402 and refusal_code(headers, data) == 'broker-closing'
+    assert headers[DISPATCHED_HEADER.lower()] == '0'
+    assert len(upstream.seen) == 0
+    assert [(row['state'], row['settled_usd']) for row in holds(ledger)] == [('released', '0')]
+
+
+def test_content_length_complete_response_resets_breaker_even_when_client_drops_during_final_flush(stack, monkeypatch):
+    upstream = Upstream(cost=Decimal('0.0001'))
+    ledger, broker, _ = stack(upstream)
+    key = 'router:player'
+    now = time.time()
+    for n in range(3):
+        ledger.rate_breaker_record(key, f'failure-{n}', False, now=now - 1)
+    end_cooldown(ledger)
+    assert ledger.rate_breaker_status(key)['state'] == 'half_open'
+    original_write = broker._write_chunk
+
+    def fail_final_client_write(handler, job, pending):
+        original_write(handler, job, pending)
+        raise BrokenPipeError('client left during final flush')
+
+    monkeypatch.setattr(broker, '_write_chunk', fail_final_client_write)
+    cap = broker.issue_token('player', SESSION)
+    try:
+        post(broker, cap)
+    except (OSError, http.client.HTTPException):
+        pass
+    wait_for(lambda: ledger.status()['active_holds'] == '0')
+    assert ledger.rate_breaker_status(key) == dict(state='closed', failures=0, open_until_wall=None)
+    (row,) = holds(ledger)
+    assert row['state'] == 'settled' and row['settled_usd'] == '0.0001'
+    assert 'aborted' not in json.loads(row['diagnostic_json'])
+
+
+def test_failed_resolver_thread_start_rolls_back_slot_and_releases_hold(stack, monkeypatch):
+    upstream = Upstream(cost=Decimal('0.0001'))
+    ledger, broker, route = stack(upstream)
+    original_start = threading.Thread.start
+
+    def fail_resolve_thread(self):
+        if self._target is not None and self._target.__name__ == 'resolve':
+            raise RuntimeError('cannot start thread')
+        return original_start(self)
+
+    monkeypatch.setattr(threading.Thread, 'start', fail_resolve_thread)
+    status, headers, data = post(broker, broker.issue_token('player', SESSION))
+    assert status == 502 and refusal_code(headers, data) == 'upstream-failed'
+    assert headers[DISPATCHED_HEADER.lower()] == '0'
+    assert broker._resolve_inflight.get((route.host, route.port), 0) == 0
+    assert (route.host, route.port) not in broker._resolutions
+    assert [(row['state'], row['settled_usd']) for row in holds(ledger)] == [('released', '0')]
+
+
+def test_revoked_envelope_returns_402_even_when_breaker_is_open(stack):
+    upstream = Upstream(cost=Decimal('0.0001'))
+    ledger, broker, _ = stack(upstream)
+    now = time.time()
+    for n in range(3):
+        ledger.rate_breaker_record('router:player', f'failure-{n}', False, now=now - 1)
+    assert ledger.rate_breaker_status('router:player')['state'] == 'open'
+    ledger.revoke()
+    status, headers, data = post(broker, broker.issue_token('player', SESSION))
+    assert status == 402 and refusal_code(headers, data) == 'envelope-revoked'
+    assert headers[DISPATCHED_HEADER.lower()] == '0'
+
+
 def test_a_blocked_dns_lookup_cannot_run_past_the_request_deadline(stack, monkeypatch):
     upstream = Upstream()
     ledger, broker, _ = stack(upstream, route_kwargs=dict(absolute_timeout=0.25))

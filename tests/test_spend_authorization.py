@@ -397,3 +397,17 @@ def test_rate_breaker_admit_reports_transactional_retry_after_and_session_live_h
     assert {row['hold_id'] for row in ledger.session_live_holds('s2', lanes=('curator',))} == {other.hold_id}
     ledger.settle_hold(c_hold.hold_id, Decimal('0.01'))
     assert ledger.session_live_holds('s1', lanes=('curator', 'sleep')) == []
+
+
+def test_session_live_holds_reads_under_concurrent_sqlite_writer_lock(tmp_path):
+    ledger = make(tmp_path)
+    c_hold = hold(ledger, 'curator', session='s1')
+    writer = sqlite3.connect(ledger.path, isolation_level=None)
+    try:
+        writer.execute('BEGIN IMMEDIATE')
+        live = ledger.session_live_holds('s1', lanes=('curator', 'sleep'), timeout=0.2)
+        assert [row['hold_id'] for row in live] == [c_hold.hold_id]
+        assert ledger.dispatch_refusal(timeout=0.2) is None
+    finally:
+        writer.execute('ROLLBACK')
+        writer.close()
