@@ -2699,7 +2699,13 @@ export async function runHost(options) {
               if (fatal || stopped.signal.aborted || streamOptions.signal?.aborted) {
                 return failureStream(model, fatal ?? 'cancelled');
               }
-              if (controlSupersedes(requestControlId)) addAcceptedControl();
+              if (controlSupersedes(requestControlId)) {
+                addAcceptedControl();
+                continue;
+              }
+              if (performance.now() - brokerTransientStartedAt > maxAdmissionWaitMs) {
+                throw new HostError(transient.code);
+              }
               continue;
             }
             if (!fatal && (superseded || (retryQueued && control && requestControlId !== control.id))) {

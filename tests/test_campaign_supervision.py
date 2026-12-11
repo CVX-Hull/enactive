@@ -143,8 +143,13 @@ def supervised(run, profile, lineage, broker, caps, monkeypatch, root):
 
 
 def stand_in_broker(holds=()):
-    return SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
-                           ledger=SimpleNamespace(status=lambda timeout=None: dict(holds=list(holds))))
+    return SimpleNamespace(
+        revoke_all=Mock(), shutdown=Mock(), close_background_admission=Mock(return_value=True),
+        _thread=SimpleNamespace(is_alive=lambda: True),
+        ledger=SimpleNamespace(
+            status=lambda timeout=None: dict(holds=list(holds)),
+            session_live_holds=lambda session, lanes=None, timeout=None: [],
+        ))
 
 
 def _wire_fixture(tmp_path):
@@ -403,8 +408,13 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
     digest = file_sha256(run / 'manifest.json')
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
     caps = CAPS | {'curator': CAPS['player'], 'sleep': CAPS['player']}
-    broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
-                             ledger=SimpleNamespace(status=lambda timeout=None: dict(holds=[])))
+    broker = SimpleNamespace(
+        revoke_all=Mock(), shutdown=Mock(), close_background_admission=Mock(return_value=True),
+        _thread=SimpleNamespace(is_alive=lambda: True),
+        ledger=SimpleNamespace(
+            status=lambda timeout=None: dict(holds=[]),
+            session_live_holds=lambda session, lanes=None, timeout=None: [],
+        ))
     addr_ready, child_sealed, relay_failed = [threading.Event() for _ in range(3)]
     children = {}
     finishing = phase in ('clean', 'clean-fsync-failure', 'clean-game-lock-contention')

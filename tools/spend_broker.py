@@ -445,10 +445,21 @@ class SpendBroker:
             for handle in self._active_upstreams:
                 self._cancel(handle)
 
-    def close_background_admission(self) -> None:
-        """Stop new curator/sleep requests from dispatching while allowing already-dispatched streams to settle."""
-        with self._background_gate:
-            self._background_closed = True
+    def close_background_admission(self, *, deadline: float | None = None, cancelled=None) -> bool:
+        """Fence new curator/sleep dispatches immediately and wait boundedly for any in-flight transition."""
+        self._background_closed = True
+        while True:
+            if cancelled is not None and cancelled():
+                return False
+            wait = 0.05 if deadline is None else min(0.05, deadline - time.monotonic())
+            if wait <= 0:
+                if self._background_gate.acquire(blocking=False):
+                    self._background_gate.release()
+                    return True
+                return False
+            if self._background_gate.acquire(timeout=wait):
+                self._background_gate.release()
+                return True
 
     def open_admission(self) -> None:
         """Allow capability requests to proceed once pre-admission readiness has committed."""
@@ -568,16 +579,15 @@ class SpendBroker:
         if self._background_refused(capability):
             self._refuse(handler, job, 402, 'broker-closing', 'Background admission is closed for shutdown')
             return
-        if (refused := ledger.dispatch_refusal()) is not None:
-            self._refuse(handler, job, 402, refused[0], refused[1])
-            return
         expires_wall = time.time() + (job.deadline - time.monotonic())
         attempt_id = secrets.token_hex(16)
         admitted = ledger.rate_breaker_admit(job.route_key, attempt_id, expires_wall, self.instance_id)
         if not admitted:
-            retry_after = getattr(admitted, 'retry_after_seconds', None)
-            self._refuse(handler, job, 503, 'rate-breaker-open', 'The route failure-loop breaker is open',
-                         retry_after=retry_after)
+            if admitted.code != 'rate-breaker-open':
+                self._refuse(handler, job, 402, admitted.code, admitted.message)
+                return
+            self._refuse(handler, job, 503, admitted.code, admitted.message,
+                         retry_after=admitted.retry_after_seconds)
             return
         try:
             finish_up = False
@@ -1031,6 +1041,8 @@ class SpendBroker:
         if response.status == 429 or response.status >= 500:
             record_failure()
         while True:
+            if response.isclosed() or (not response.chunked and response.length == 0):
+                break
             io_.deadline = min(last + route.semantic_idle_timeout, job.deadline)
             io_.check()
             try:

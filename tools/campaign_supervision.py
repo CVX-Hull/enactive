@@ -853,24 +853,27 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         if broker is not None and not teardown_started.is_set() and not arbiter.won() and not interrupted.is_set():
             import sqlite3
             try:
-                if hasattr(broker, 'close_background_admission'):
-                    broker.close_background_admission()
-                if hasattr(broker.ledger, 'session_live_holds'):
-                    quiesce_deadline = clock.monotonic() + background_quiesce_seconds
-                    while (not teardown_started.is_set() and not arbiter.won()
-                           and not interrupted.is_set() and clock.monotonic() < quiesce_deadline):
-                        remaining = quiesce_deadline - clock.monotonic()
-                        if remaining <= 0:
-                            break
-                        try:
-                            live = broker.ledger.session_live_holds(
-                                profile['session'], lanes=('curator', 'sleep'), timeout=min(1.0, remaining))
-                        except sqlite3.OperationalError:
+                quiesce_deadline = clock.monotonic() + background_quiesce_seconds
+                closed = broker.close_background_admission(
+                    deadline=quiesce_deadline,
+                    cancelled=lambda: teardown_started.is_set() or arbiter.won() or interrupted.is_set(),
+                )
+                while (closed and not teardown_started.is_set() and not arbiter.won()
+                       and not interrupted.is_set() and clock.monotonic() < quiesce_deadline):
+                    remaining = quiesce_deadline - clock.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        live = broker.ledger.session_live_holds(
+                            profile['session'], lanes=('curator', 'sleep'), timeout=min(1.0, remaining))
+                    except sqlite3.OperationalError as exc:
+                        if any(token in str(exc).lower() for token in ('locked', 'busy', 'interrupted')):
                             teardown_started.wait(min(0.05, max(0.0, quiesce_deadline - clock.monotonic())))
                             continue
-                        if not live:
-                            break
-                        teardown_started.wait(min(0.05, max(0.0, quiesce_deadline - clock.monotonic())))
+                        raise
+                    if not live:
+                        break
+                    teardown_started.wait(min(0.05, max(0.0, quiesce_deadline - clock.monotonic())))
                 if interrupted.is_set() and not arbiter.won():
                     arbiter.request(UNSPECIFIED)
             except Exception as exc:

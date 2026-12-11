@@ -1141,6 +1141,48 @@ def test_revoked_envelope_returns_402_even_when_breaker_is_open(stack):
     assert headers[DISPATCHED_HEADER.lower()] == '0'
 
 
+def test_close_background_admission_respects_deadline_when_gate_is_contended(stack):
+    upstream = Upstream(cost=Decimal('0.0001'))
+    _, broker, _ = stack(upstream)
+    with broker._background_gate:
+        t0 = time.monotonic()
+        closed = broker.close_background_admission(deadline=t0 + 0.08)
+        elapsed = time.monotonic() - t0
+    assert closed is False and broker._background_closed is True and elapsed < 0.5
+
+
+def test_zero_length_401_resets_half_open_breaker_even_when_client_drops_after_headers(stack, monkeypatch):
+    def script(handler, _number):
+        handler.send_response(401)
+        handler.send_header('Content-Type', 'application/json')
+        handler.send_header('Content-Length', '0')
+        handler.end_headers()
+
+    upstream = Upstream(script)
+    ledger, broker, _ = stack(upstream)
+    key = 'router:player'
+    now = time.time()
+    for n in range(3):
+        ledger.rate_breaker_record(key, f'failure-{n}', False, now=now - 1)
+    end_cooldown(ledger)
+    assert ledger.rate_breaker_status(key)['state'] == 'half_open'
+    original_begin = broker._begin_response
+
+    def drop_client_on_headers(handler, job, attempt, response):
+        original_begin(handler, job, attempt, response)
+        raise BrokenPipeError('client left on 401 headers')
+
+    monkeypatch.setattr(broker, '_begin_response', drop_client_on_headers)
+    try:
+        post(broker, broker.issue_token('player', SESSION))
+    except (OSError, http.client.HTTPException):
+        pass
+    wait_for(lambda: ledger.status()['active_holds'] == '0')
+    assert ledger.rate_breaker_status(key) == dict(state='closed', failures=0, open_until_wall=None)
+    (row,) = holds(ledger)
+    assert 'aborted' not in json.loads(row['diagnostic_json'])
+
+
 def test_a_blocked_dns_lookup_cannot_run_past_the_request_deadline(stack, monkeypatch):
     upstream = Upstream()
     ledger, broker, _ = stack(upstream, route_kwargs=dict(absolute_timeout=0.25))

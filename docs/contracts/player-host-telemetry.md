@@ -160,11 +160,12 @@ bytes or data URLs, so the bodies stay unrecoverable from telemetry.
 ### Accounting
 
 The CLI exits nonzero on a final report write failure. No event follows `settled`.
-On a broker refusal, `X-Enactive-Broker-Dispatched: 0` confirms that the single
-hold for the HTTP request ended `released` at `$0` (the broker never hides a
-second upstream POST behind one host request; pre-dispatch multi-address connect
-fallback stays inside that single hold). A connection or TLS handshake may have
-started. The header is `1` once upstream request bytes may have been sent.
+On a broker refusal, `X-Enactive-Broker-Dispatched: 0` confirms that no upstream
+request bytes were sent and that any hold created for the HTTP request ended
+`released` at `$0` (the broker never hides a second upstream POST behind one
+host request; pre-dispatch multi-address connect fallback stays inside that
+single hold). A connection or TLS handshake may have started. The header is `1`
+once upstream request bytes may have been sent.
 The host records `upstream_dispatched:false`, `cost_source:"pre-dispatch-refusal"`
 and `reported_cost_usd:"0"`. Readers require all three fields for verified zero.
 The refusal counts as an observed attempt and leaves the spend subtotal and usage

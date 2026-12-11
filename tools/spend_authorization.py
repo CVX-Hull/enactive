@@ -21,6 +21,7 @@ import re
 import secrets
 import sqlite3
 import time
+from urllib.parse import quote
 
 from harness.jsonio import canonical, strict_loads
 from harness.money import format_usd, parse_usd
@@ -103,6 +104,8 @@ class HoldDecision:
 class BreakerDecision:
     admitted: bool
     retry_after_seconds: int | None = None
+    code: str | None = None
+    message: str | None = None
 
     def __bool__(self) -> bool:
         return self.admitted
@@ -192,7 +195,8 @@ class Ledger:
         """Read-only WAL snapshot connection without taking a SQLite write lock."""
         deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
         busy_ms = 5000 if timeout is None else max(1, int(max(0.0, timeout) * 1000))
-        with closing(sqlite3.connect(self.path, isolation_level=None,
+        uri = f'file:{quote(str(self.path), safe="/")}?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, isolation_level=None,
                                      timeout=busy_ms / 1000.0)) as db:
             db.row_factory = sqlite3.Row
             if deadline is not None:
@@ -442,12 +446,6 @@ class Ledger:
         with self._transaction() as db:
             return self._breaker_status(self._breaker_row(db, route_key, now), now)
 
-    def dispatch_refusal(self, *, now: float | None = None, timeout: float = 5.0) -> tuple[str, str] | None:
-        """Check envelope revocation or expiry on a read snapshot without taking a write lock."""
-        now = time.time() if now is None else now
-        with self._read_connection(timeout=timeout) as db:
-            return self._dispatch_refusal(self._envelope(db), now)
-
     def session_live_holds(self, session: str, *, lanes: tuple[str, ...] | None = None, timeout: float = 5.0) -> list[dict]:
         """Return currently live holds for one session (optionally filtered by lanes) on a WAL read snapshot."""
         if lanes is not None and not lanes:
@@ -465,17 +463,21 @@ class Ledger:
 
     def rate_breaker_admit(self, route_key: str, attempt_id: str, expires_wall: float,
                            broker_instance_id: str, *, now: float | None = None) -> BreakerDecision:
-        """A half-open probe owns its slot through its deadline or explicit completion."""
+        """Atomically verify envelope standing and admit a closed-route request or one half-open probe."""
         with self._transaction() as db:
             now = time.time() if now is None else now
+            if (refused := self._dispatch_refusal(self._envelope(db), now)) is not None:
+                return BreakerDecision(False, None, refused[0], refused[1])
             state = self._breaker_row(db, route_key, now)
             label = self._breaker_status(state, now)['state']
             if label == 'closed':
                 return BreakerDecision(True)
             if label == 'open':
-                return BreakerDecision(False, max(1, math.ceil(state['open_until_wall'] - now)))
+                return BreakerDecision(False, max(1, math.ceil(state['open_until_wall'] - now)),
+                                       'rate-breaker-open', 'The route failure-loop breaker is open')
             if state['probe_attempt_id'] and state['probe_expires_wall'] > now:
-                return BreakerDecision(False, min(10, max(1, math.ceil(state['probe_expires_wall'] - now))))
+                return BreakerDecision(False, min(10, max(1, math.ceil(state['probe_expires_wall'] - now))),
+                                       'rate-breaker-open', 'The route failure-loop breaker is open')
             state.update(probe_attempt_id=attempt_id, probe_expires_wall=expires_wall,
                          probe_broker_instance_id=broker_instance_id)
             self._store_breaker(db, state)
