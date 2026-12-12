@@ -6,7 +6,7 @@ status: active
 
 # Player host contract
 
-`player-host/17` is the current boundary between the
+`player-host/18` is the current boundary between the
 [campaign driver](../../tools/campaign_player.py) and the program hosting a
 deciding player. The host owns the model/tool loop, player context and ephemeral
 [working state](#working-state). The finite test driver owns original limits, process-group
@@ -56,7 +56,7 @@ zero requires successful settlement, owned MCP closure and any final-file write.
 
 ## Route envelope
 
-The closed route has `schema:"player-host/17"`, `model`, `broker_url`,
+The closed route has `schema:"player-host/18"`, `model`, `broker_url`,
 `max_context_images`, `context_image_block`, `context_reserve_tokens`,
 `context_cut`, `request_timeout_seconds`, `service_tier` and `endpoint_costs`.
 It names a single player lane. The adapter validates the URL
@@ -206,12 +206,12 @@ pre-dispatch refusals count.
 
 ### Delivered knowledge
 
-Every `campaign-run/19` package carries `delivered-knowledge.json` (`delivered-knowledge/6`),
-`source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/3`),
+Every `campaign-run/19` package carries `delivered-knowledge.json` (`delivered-knowledge/7`),
+`source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/4`),
 including empty files of those formats when no prior knowledge, ancestor frames or plan exist.
 `private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/8`).
 
-`delivered-knowledge/6` has exactly `schema`, `version`, `commit`, `repository_id`,
+`delivered-knowledge/7` has exactly `schema`, `version`, `commit`, `repository_id`,
 `coverage`, `frame_clocks`, `articles`, `facts`, `history` and `archive`. `commit` is the 40-hexadecimal commit of
 the published version's tag. `repository_id` is the commit of the repository's first
 version `v0`, which every later version of that repository shares. The exporter writes
@@ -243,10 +243,16 @@ other:
   `unverified_branch`, `links`, `backlinks`, `shadowed_by`,
   `contradicted_by`, `cited_by_articles`, `citation_source_ids` and `seen`, with
   optional `subject`, `when` (string), `state_key`, `anchor`, `anchor_display`, and `depiction_source_id`.
-- `history` holds exactly `{replaced, ended, retracted}`. Each `replaced` value has
+- `history` holds exactly `{replaced, ended, retracted, retirement_evidence_candidates}`. Each `replaced` value has
   `reason` (`restated`, `narrowed`, `corrected` or `changed`), sorted public terminal
   IDs in `by` and the producer-verified `premise` (`ok`, `uncertain` or `stale`).
-  Delivered `stale_citations` lists only eligible historical record IDs.
+  `retirement_evidence_candidates` is keyed strictly by IDs in `history.ended` and maps
+  each qualifying ended fact ID to sorted distinct current public fact IDs that share an
+  explicit citation with `retired.events[*].end_citations` (advisory candidate completion
+  evidence, explicitly distinct from certified `superseded_by` successors).
+  Delivered `stale_citations` lists only eligible historical record IDs, resolving stored
+  lapsed `state_key`s to terminal disclosed public history IDs while preserving
+  withholding, branch and scope boundaries.
 - `archive` is exactly `{records:[...]}`, ordered by original ID and disjoint from the
   current IDs and revisions. Rows keep the eligible original fact or article body, blinded
   position and scope, disposition, public current successor IDs and optional provenance via
@@ -270,7 +276,7 @@ package's declared context map), `delivered_sha256` (the SHA-256 of the delivere
 and `excluded_unknown_axis` (count of candidate records excluded because a scope axis
 was absent from `context`). The delivered knowledge is the one player-visible input
 whose contents depend on [operator labels and context](../operations/campaign-run.md#operator-labels).
-Preflight requires the private file to be `delivered-knowledge/6` and checks that
+Preflight requires the private file to be `delivered-knowledge/7` and checks that
 `selection` has those six keys and matches `labels.world`, `labels.lineage`, `context`
 and the verified digest of `delivered-knowledge.json`.
 The delivered file carries the selected content without the selection object.
@@ -294,10 +300,10 @@ omissions within each counting domain.
 | Tier | Placement and selection |
 | --- | --- |
 | System, tools and mission objective | Stable prefix. The mission text stays outside retrieval ranking. |
-| Memory Map | Allow 1,200 characters for envelope, map and overflow routing. Count game-wide and world-bound topics separately, and distinguish unlisted articles, standalone facts and filed facts. A citation alone does not list a fact. |
-| Working state | Reserve 4,000 characters for the situation, the active and parked items with their recheck cues and per-ref premise status, and `recent_closed`. Preserve item IDs and the revision in the bounded view. |
-| World Situation | Protect at least 800 characters with a 6,500-character target. Admit resolved Board pins first and exception flags second, subject to the shared caps and available characters. Admit at most eight additional standalone `state_key` rows, ranked by Board text and resolved refs using `bm25_1hop`. Break score ties world-bound before game-wide, then newest first. Give routine world-bound rows at most another 800 characters. Use ID-only rows and explicit overflow when prose cannot fit. |
-| Tactical Working Set | Fill remaining space with leads and standalone index rows. Under pressure use deterministic `bm25_1hop` with current plan refs, stopword-filtered item text and cues, recent validated intents and current read IDs. Clip row text to 240 characters and deduplicate overflow IDs. |
+| Memory Map | Allow 1,200 characters for envelope, map and overflow routing. Count game-wide and world-bound topics separately (up to 12 ranked topics per scope, with deterministic orphan access when `part_of` edges are absent), and distinguish unlisted articles, standalone facts and filed facts. A citation alone does not list a fact. |
+| Working state | Reserve 4,000 characters for `aim`, `situation`, provisional `episode`, active and parked items with their `ready_when`, `parked_cuts`, `progress` and per-ref premise status, and `recent_closed`. Clip `aim`/`episode` prose before dropping item IDs, readiness, premise status or the revision. |
+| Stale premises & World Situation | Protect at least 800 characters with a 6,500-character target. Group non-pinned `needs_review` records with `stale_citations` under `stale_premises` (showing the failed premise, disposition, and any `superseded_by` or `candidate_evidence` IDs) rather than emitting full-prose stale rows, and promote non-article `superseded_by` / `candidate_evidence` rows ahead of routine states. In `world_situation`, admit resolved Board pins first, remaining exception flags second, promoted completion/superseding evidence third, and up to eight additional standalone `state_key` rows fourth, ranked deterministically by Board text and resolved refs using `bm25_1hop`. Break score ties world-bound before game-wide, then newest first. Give routine world-bound rows at most another 800 characters. Use ID-only rows and explicit overflow when prose cannot fit. |
+| Handbook & Tactical Working Set | Emit a mechanical 1-level flat `part_of` article-hub directory (`handbook`, up to 8 hubs, no manual pinned-index pocket) and fill remaining space with `leads` and standalone `index` rows. Under pressure use deterministic `bm25_1hop` with current plan refs, stopword-filtered item text, `ready_when` and `aim` (excluding `episode`), recent validated intents and current read IDs. Clip row text to 240 characters and deduplicate overflow IDs. |
 | Append-only tail deltas | Coalesce substantive changes and suppress empty updates. At a cut, give corrections first use of flexible space while preserving protected tiers. |
 
 Optional World Situation standalone rows leave 12 of the 24 standalone slots
@@ -325,14 +331,23 @@ The host checks the exact serialized byte count before fetch and stops with
 
 ### Working state
 
-The host owns `player-working-state/3`, the player's only strategic memory. The closed
-state holds `schema`, `cut_count`, `revision`, `next_id`, `situation`, `items` and
+The host owns `player-working-state/4`, the player's only strategic memory. The closed
+state holds `schema`, `cut_count`, `revision`, `next_id`, `aim`, `situation`, `episode`, `items` and
 `recent_closed`, and its compact serialization stays within 16,384 UTF-8 bytes.
 
+- `aim` is nullable player-authored prose of up to 320 UTF-8 bytes for the overarching objective.
+  It survives cuts and lifecycle summaries unchanged (only explicit `update_plan` edits or `null` clear it).
 - `situation` is prose of up to 1,200 UTF-8 bytes for the current tactical context.
-- `items` holds zero to six rows. The host assigns each `id` (`p<N>`), never reuses
+- `episode` is a nullable player-owned provisional working slot (`null` or `{text, cut_age}` where
+  `text` is 1–320 UTF-8 bytes and `cut_age` is `0` or `1`). An applied cut advances `cut_age`
+  from `0` to `1` and clears age `1`; changing the active item, omitting `episode` or passing
+  `episode: null` in `update_plan`, or terminating via handoff/finish clears it.
+- `items` holds zero to six flat rows (no nested projects or hierarchy). The host assigns each `id` (`p<N>`), never reuses
   one and keeps rows in ID order. Each row has `text` (1–160 bytes), `status`
-  (`active` or `parked`, at most one `active`), `ready_when`, `parked_at_cut` and up to
+  (`active` or `parked`, at most one `active`), `ready_when`, `parked_at_cut`, host-owned `progress`
+  (`{decisions, rewrites, cuts}`, non-negative integers never accepted from `update_plan` input,
+  persisted at commits with live in-memory accrued delta surfaced in mid-window tail notices without
+  mutating earlier prefix messages), and up to
   six `refs`. `ready_when` is a status-neutral, advisory, observable readiness condition
   (nonblank, 1–160 bytes): a `parked` row requires one, and an `active` row holds one or
   null. `parked_at_cut` is host-written: the `cut_count` at which the row was last parked
@@ -344,14 +359,19 @@ state holds `schema`, `cut_count`, `revision`, `next_id`, `situation`, `items` a
 - `revision` increases by one on every commit. `cut_count` counts applied cuts.
 
 **`update_plan`.** The foreground player is the single writer. One call replaces the
-authored fields `{intent, situation, items, closed?, reaffirm_refs?}`. The player updates
+authored fields `{intent, aim?, situation, episode?, items, closed?, reaffirm_refs?}`. Omitting
+`aim` preserves the current `aim` (`aim: null` clears it); omitting `episode` or passing
+`episode: null` clears `episode`. The player updates
 when a goal, premise or readiness condition changes and continues normal play when
 the plan still captures the work. A kept row echoes
 its `id`; a new row omits it. A kept row that omits `ready_when` retains its prior value,
 and an explicit `null` clears it on an `active` row; the host checks a `parked` row's
 readiness after that retention, so a new `parked` row without a nonblank `ready_when` is
-rejected. `parked_at_cut` is not an input: a row kept `parked` keeps its anchor, and a row
-that becomes `parked` (or is new and `parked`) is anchored at the current `cut_count`.
+rejected. `parked_at_cut` and `progress` are host-owned and never inputs: a row kept `parked` keeps its anchor, and a row
+that becomes `parked` (or is new and `parked`) is anchored at the current `cut_count`;
+an existing row retains its accumulated `progress` (`rewrites` increments when its `text` changes,
+`decisions` accumulates completed `computer_input` decisions while active, and `cuts` increments
+on applied cuts while active).
 Activating a row clears its anchor, and cuts, handoffs and Clean Resume never change it. `closed` lists `{id, status}` with `done` or `dropped` for
 rows the player completes or abandons. A prior row neither kept nor closed becomes
 `omitted`, which the result echoes so an accidental omission never reads as completion.
@@ -390,12 +410,18 @@ and repeat only when the underlying condition changes. Earlier messages never ch
 The kinds are `premise-degraded`, `parked-recheck`, `resume-degraded` (carried refs
 degraded on opening, excluding verified-provenance `source_id` pins), `stall-detected` (three consecutive identical tool errors or
 `computer_input` calls leaving the capture unchanged), `pre-cut-watermark`,
-`context-capacity` and the stop notice. `pre-cut-watermark` fires once per segment
-before a cut triggers, at 80% of `high_mark` or of the image peak, when `items` is empty
-or no plan update has followed twelve successful decisions. It announces a routine
-cut, asks the actor to review `parked_cuts`, close stale parked rows and verify `ready_when`
-before activating a parked row, to update the plan when a goal, premise or readiness
+`strategic-review`, `recurrence-cue`, `context-capacity` and the stop notice.
+`pre-cut-watermark` fires at most once per segment before a cut triggers, gated on
+post-briefing token growth reaching 80% of `high_mark` (decoupled from `image_peak`).
+It announces a routine cut, surfaces live accrued progress, asks the actor to review `parked_cuts`
+and `ready_when`, to update the plan when a goal, premise or readiness
 condition has changed, and to continue normal play when the plan still captures the work.
+`strategic-review` is an event-driven advisory notice decoupled from `image_peak` that fires
+when no item is `active` after a cut, active-item completion/closure, or when parked items or
+`aim` exist without an active item. `recurrence-cue` is a strictly advisory, non-blocking,
+game-neutral multi-action cycle recurrence notice (excluding single-repeated-key travel runs,
+with per-segment cooldown) that reports repeated input shapes and live accrued progress so the
+actor can check observed progress and decide whether to change course.
 `context-capacity` is the sole capacity-based handoff signal. A request that crosses a
 threshold directly cuts without a stale warning. Cuts, handoffs and clean Resume fold
 the latest plan into the opening briefing. The briefing and tool-result plan view omit
@@ -407,7 +433,7 @@ game state and open work (up to 1,200 bytes, blank allowed), `intent` and no ite
 The summary suffices for working-state continuity when no item needs editing.
 Mechanical closeout, end-of-stream and delivery status belong in the finish `report`
 and operation records. The host writes `summary` into
-`situation` as a `handoff` or `finish` commit, so prose continuity survives even with
+`situation`, leaves `aim` unchanged, clears `episode` and flushes accrued `progress` as a `handoff` or `finish` commit, so prose continuity survives even with
 empty `items`; if a `summary` within 1,200 bytes would push the combined canonical state
 over the 16,384-byte cap, the host refuses locally with `working-state-capacity` without
 mutating state so the actor can retry with a shorter `summary`. The finish `report` stays operator-facing. The host persists the pending
@@ -434,9 +460,10 @@ Curator snapshots and projections exclude the
 directory, `update_plan` and plan notices. Evidence readers report its absence in older
 runs as `not recorded`. See the [telemetry binding](player-host-telemetry.md#working-state-commit-evidence).
 
-**Retrieval seeds.** `boardSeeds()` takes the `fact_id` and `state_key` ref IDs of the
-rows, the active row first, and the stopword-filtered text of every row's `text` and each
-`parked` row's `ready_when`; with no rows it uses `situation`.
+**Retrieval seeds.** `boardSeeds()` takes the earned `fact_id` and `state_key` ref IDs of the
+rows (never `source_id`), the active row first, and `text` from the stopword-filtered text of every
+row's `text`, each `parked` row's `ready_when`, and `aim` (falling back to `situation` when those
+are empty, and always excluding ephemeral `episode`).
 
 A premise status prompts rechecking and cannot drop a row or authorize an action.
 `fact_id` pins and value-stamped `state_key` pins
@@ -483,8 +510,8 @@ say when a package may set the field.
 
 | Step | Owner | Rule |
 | --- | --- | --- |
-| Export | [Curator runner](../components/curator.md#delivery-to-a-running-actor) | After a poll in which it confirmed a version, it writes that version as `delivered-knowledge/6` for the package's world, lineage and context to `RUN/curator-runner/delivered/vN.json`, whole (temporary name, sync, rename). It exports a confirmed publication only, never a restore, and only above the last version it exported. |
-| Adoption | [Driver](../../tools/campaign_player.py) | A thread of its own looks at `RUN/curator-runner/delivered` every tenth of a second, so no read there delays the driver's deadline checks, settlement or handoff. It takes the highest `vN.json` above the version it holds that is `delivered-knowledge/6`, names version `vN` and has the `repository_id` of the version held (any repository after the empty file). For a running actor it copies the bytes to `actors/NNN/knowledge/vN.json`, writes the update list with one more line to a temporary file, synced, and renames it over `actors/NNN/knowledge-updates.jsonl`; only then does the application serve the version and the driver hold it. A version prepared for an actor that has since stopped is decided again. A version that does not verify or cannot be written is reported on the custodian's stderr and never tried again; the list, the application and the next actor stay on the version held. |
+| Export | [Curator runner](../components/curator.md#delivery-to-a-running-actor) | After a poll in which it confirmed a version, it writes that version as `delivered-knowledge/7` for the package's world, lineage and context to `RUN/curator-runner/delivered/vN.json`, whole (temporary name, sync, rename). It exports a confirmed publication only, never a restore, and only above the last version it exported. |
+| Adoption | [Driver](../../tools/campaign_player.py) | A thread of its own looks at `RUN/curator-runner/delivered` every tenth of a second, so no read there delays the driver's deadline checks, settlement or handoff. It takes the highest `vN.json` above the version it holds that is `delivered-knowledge/7`, names version `vN` and has the `repository_id` of the version held (any repository after the empty file). For a running actor it copies the bytes to `actors/NNN/knowledge/vN.json`, writes the update list with one more line to a temporary file, synced, and renames it over `actors/NNN/knowledge-updates.jsonl`; only then does the application serve the version and the driver hold it. A version prepared for an actor that has since stopped is decided again. A version that does not verify or cannot be written is reported on the custodian's stderr and never tried again; the list, the application and the next actor stay on the version held. |
 | Reads | Application | `player_knowledge_read` and `player_knowledge_query` answer from the adopted version as `player-knowledge/5` from then on (full records on read with `state_key` and exact-title-first casefolded fallback; compact hits on query with zero-hit fuzzy fallback). Each result names its `version`. |
 | Delivery | Host | A refresh beside play, at start, every second and after each player response, reads the whole unread lines of `--knowledge-updates` and their files in an isolated helper (bounded per read so one stalled file never blocks later updates or CLI exit) and stages verified candidates above its own. Building a player request reads no file: it adopts the newest staged candidate that fits within context capacity, if any, so a stalled read never delays a request. |
 | Successor | Driver | A successor's `delivered-knowledge.json` is the latest version adopted in the run, taken from memory, or the package's file when none was. Its update list starts empty. |
@@ -497,7 +524,7 @@ of that file and its `coverage` stamp.
 The host verifies a knowledge entry before it adopts it: the line is a closed entry; the
 version number is above the adopted one; `repository_id` is the adopted version's,
 unless that is the empty file; the file's SHA-256 is the entry's; the file is
-`delivered-knowledge/6` in its closed form; and its `version`, `commit`,
+`delivered-knowledge/7` in its closed form; and its `version`, `commit`,
 `repository_id` and `coverage` are the entry's. It tries unread entries newest first
 and stages every candidate that verifies, deciding each on its own, so one malformed
 or oversized entry never hides an older valid one. When the next request is built,

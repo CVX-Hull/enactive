@@ -57,7 +57,7 @@ CUT_OUTCOMES = {'cut': 'applied', 'held-back': 'held_back', 'applied': 'applied'
 CUT_RESULTS = ('target', 'best_effort', 'rescue')
 CUT_DETAIL_FIELDS = ('cut_result', 'cumulative_removed_turns', 'briefing_tokens', 'source_ids_count', 'uncovered_turns')
 TAIL_NOTICE_KINDS = ('context-capacity', 'orderly_stop', 'premise-degraded', 'parked-recheck', 'resume-degraded',
-                     'stall-detected', 'pre-cut-watermark')
+                     'stall-detected', 'pre-cut-watermark', 'strategic-review', 'recurrence-cue')
 
 
 def count(value: object) -> int | None:
@@ -265,6 +265,24 @@ def briefing_rows(data, article_ids, name):
     return world + [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else world
 
 
+def briefing_printed_counts(f):
+    printed = f.get('printed')
+    if f.get('kind') != 'briefing' or not isinstance(printed, dict):
+        return None
+
+    def ids(value):
+        return sum(isinstance(identity, str) for identity in value) if isinstance(value, list) else 0
+
+    articles, pointers, groups = (printed.get(key) for key in ('article_fact_ids', 'read_ids', 'stale_premises'))
+    groups = [group for group in groups if isinstance(group, dict)] if isinstance(groups, list) else []
+    pointers = pointers if isinstance(pointers, dict) else {}
+    return dict({key: ids(printed.get(key)) for key in ('world', 'world_compact', 'leads', 'index')},
+        article_fact_ids=sum(map(ids, articles.values())) if isinstance(articles, dict) else 0,
+        read_ids_world=ids(pointers.get('world')), read_ids_tactical=ids(pointers.get('tactical')),
+        handbook=ids(printed.get('handbook')), stale_premises=len(groups),
+        stale_dependents=sum(ids(group.get('dependent_ids')) for group in groups))
+
+
 def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requests=None):
     delta = _delivery_delta(f)
     changes = delta.get('changes_since') if isinstance(delta.get('changes_since'), dict) else delta
@@ -307,11 +325,20 @@ def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requ
         return len(ids) if isinstance(ids, list) else None
 
     leads, index = entries('leads', 'article_ids', 'lead'), entries('index', 'index_ids', 'index')
+    printed = briefing_printed_counts(f)
+    if printed is not None:
+        leads, index = printed['leads'], printed['index']
     words = [f"{n} {key.replace('_', ' ')}" for key, n in (delta_counts or {}).items() if n] if modern else []
     if omitted:
         words.append(f'{omitted} omitted')
     if f.get('kind') == 'briefing' and kind in ('opening_briefing', 'post_cut_briefing'):
-        words = [f'{n} {label}' for n, label in ((leads, 'leads'), (index, 'index entries')) if n is not None] + words
+        briefing = [f'{n} {label}' for n, label in ((leads, 'leads'), (index, 'index entries')) if n is not None]
+        if printed is not None:
+            labels = {'world': 'world facts', 'world_compact': 'compact world facts', 'article_fact_ids': 'article facts',
+                      'read_ids_world': 'world read pointers', 'read_ids_tactical': 'tactical read pointers',
+                      'handbook': 'handbook hubs', 'stale_premises': 'stale premises', 'stale_dependents': 'stale dependents'}
+            briefing.extend(f'{printed[key]} {label}' for key, label in labels.items() if printed[key])
+        words = briefing + words
     reason = identifier(f.get('reason'), LABEL_LIMIT)
     fallback = {'opening_briefing': 'Opening briefing', 'post_cut_briefing': 'Post-cut briefing',
                 'empty_suppressed': 'No substantive changes', 'refused': 'Delivery refused',
@@ -321,7 +348,8 @@ def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requ
         receiving_player_request_id=identifier(f.get('receiving_player_request_id')),
         knowledge_version=identifier(f.get('version'), LABEL_LIMIT), previous_version=identifier(f.get('previous_version'), LABEL_LIMIT),
         covered_step=count(coverage.get('last_step')), delta_counts=delta_counts, delta_preview=_preview(changes, buckets),
-        leads_count=leads, index_count=index, overflow_omitted_count=omitted if omitted is not None else 0 if parsed else None,
+        leads_count=leads, index_count=index, printed_counts=printed,
+        overflow_omitted_count=omitted if omitted is not None else 0 if parsed else None,
         summary=' · '.join(words) if words else out.get('summary') or fallback[kind])
 
 
@@ -360,7 +388,7 @@ def update_fields(f: dict, stated: dict) -> dict:
 
 COMMIT_CAUSES = ('update_plan', 'cut', 'handoff', 'finish')
 #: The tail-notice kinds about the working plan; the feed shows them beside the plan's commits.
-PLAN_NOTICE_KINDS = ('premise-degraded', 'parked-recheck', 'resume-degraded', 'stall-detected', 'pre-cut-watermark')
+PLAN_NOTICE_KINDS = TAIL_NOTICE_KINDS[2:]
 MAX_STATE_BYTES = 16_384
 SITUATION_MAX_BYTES = 1200
 ITEM_TEXT_MAX_BYTES = 160
@@ -406,12 +434,14 @@ def valid_state(state):
     rows = (*state['items'], *state['recent_closed'])
     ids = [row['id'] for row in rows]
     texts = [row['text'] for row in rows] + [item['ready_when'] for item in state['items'] if item['ready_when'] is not None]
+    continuity = (state['aim'], state['episode']['text'] if state['episode'] is not None else None)
     if not all(item['ready_when'] is not None and type(item['parked_at_cut']) is int
                and 0 <= item['parked_at_cut'] <= state['cut_count'] if item['status'] == 'parked'
                else item['parked_at_cut'] is None for item in state['items']):
         return False
     if not (len(ids) == len(set(ids)) and all(_ordinal(identity) < state['next_id'] for identity in ids)
             and state['cut_count'] <= state['revision'] and len(state['situation'].encode()) <= SITUATION_MAX_BYTES
+            and all(text is None or len(text.encode()) <= 320 for text in continuity)
             and sum(item['status'] == 'active' for item in state['items']) <= 1
             and all(text.strip() and len(text.encode()) <= ITEM_TEXT_MAX_BYTES for text in texts)):
         return False

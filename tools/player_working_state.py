@@ -16,7 +16,8 @@ _VALIDATOR = Draft202012Validator(_SCHEMA)
 
 
 def empty_working_state() -> dict:
-    return dict(schema=SCHEMA, cut_count=0, revision=0, next_id=1, situation='', items=[], recent_closed=[])
+    return dict(schema=SCHEMA, cut_count=0, revision=0, next_id=1, aim=None, situation='', episode=None,
+                items=[], recent_closed=[])
 
 
 def _ordered(value, schema):
@@ -52,9 +53,11 @@ def _bounded_text(text):
 
 def _semantics(state):
     items, recent = state['items'], state['recent_closed']
+    continuity = (state['aim'], state['episode']['text'] if state['episode'] is not None else None)
     ids = [row['id'] for row in (*items, *recent)]
     if (len(ids) != len(set(ids)) or any(_ordinal(identity) >= state['next_id'] for identity in ids)
             or state['cut_count'] > state['revision'] or _byte_length(state['situation']) > SITUATION_MAX_BYTES
+            or any(text is not None and _byte_length(text) > 320 for text in continuity)
             or any(older['cut_age'] < newer['cut_age'] for newer, older in zip(recent, recent[1:]))
             or sum(item['status'] == 'active' for item in items) > 1
             or any(not _bounded_text(row['text']) for row in (*items, *recent))):

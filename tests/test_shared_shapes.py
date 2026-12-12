@@ -1,5 +1,5 @@
 """Wave 2 shared-shape validation (`curator-fact/8`, `curator-submission/5`,
-`delivered-knowledge/6` fixtures, and synthetic two-world/two-lineage repositories).
+`delivered-knowledge/7` fixtures, and synthetic two-world/two-lineage repositories).
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from tests.synthetic_knowledge_repo import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMAS = REPO_ROOT / 'schemas'
-FIXTURES = REPO_ROOT / 'tests' / 'fixtures' / 'delivered-knowledge-6'
+FIXTURES = REPO_ROOT / 'tests' / 'fixtures' / 'delivered-knowledge-7'
 
 SID1 = session_hex(1)
 SID2 = session_hex(2)
@@ -46,6 +46,7 @@ EXPECTED_VALID_FIXTURES = {
     'integral-json-number.json',
     'max-safe-integer-version.json',
     'minimal.json',
+    'retirement-evidence-and-stale-premise.json',
     'standalone-facts-only.json',
     'wave2-full-delivery.json',
     'wave2-historical-article.json',
@@ -64,6 +65,7 @@ EXPECTED_INVALID_FIXTURES = {
     'article-cites-missing-fact.json',
     'article-raw-world-label.json',
     'empty-version-with-records.json',
+    'empty-with-retirement-evidence.json',
     'extra-top-level-key.json',
     'fractional-step.json',
     'fractional-order.json',
@@ -78,10 +80,21 @@ EXPECTED_INVALID_FIXTURES = {
     'link-outside-public-set.json',
     'malformed-citation-source-id.json',
     'missing-history.json',
+    'missing-retirement-evidence.json',
     'old-schema-v3.json',
     'raw-session-name-in-coverage.json',
     'raw-session-name-in-last-confirmed.json',
+    'retirement-evidence-duplicate.json',
+    'retirement-evidence-empty-list.json',
+    'retirement-evidence-key-current.json',
+    'retirement-evidence-key-outside-ended.json',
+    'retirement-evidence-key-replaced.json',
+    'retirement-evidence-key-retracted.json',
+    'retirement-evidence-target-article.json',
+    'retirement-evidence-target-missing.json',
+    'retirement-evidence-unsorted.json',
     'self-link.json',
+    'stale-citation-is-state-key.json',
     'stale-citation-outside-history.json',
     'terminal-newline-version.json',
     'unbound-with-branch-relation.json',
@@ -799,14 +812,15 @@ def test_clock_label_astral_code_point_length_parity():
 def test_board_schema_and_canonical_bytes_match_the_host():
     from tools.player_working_state import empty_working_state, serialize_working_state, working_state_sha256
 
-    board = dict(empty_working_state(), cut_count=2, revision=3, next_id=2, situation='Check rain at camp 🌧',
+    board = dict(empty_working_state(), cut_count=2, revision=3, next_id=2, aim='Survive the week',
+                 situation='Check rain at camp 🌧', episode=dict(text='Holding canteen.', cut_age=0),
                  items=[dict(id='p1', text='Check the crossing', status='parked', ready_when='The water recedes',
-                             parked_at_cut=1, refs=[])])
+                             parked_at_cut=1, progress=dict(decisions=2, rewrites=1, cuts=1), refs=[])])
     validator = _load_validator('player-working-state.schema.json')
     validator.validate(board)
-    assert board['schema'] == 'player-working-state/3'
+    assert board['schema'] == 'player-working-state/4'
     assert not validator.is_valid(dict(board, threads=[]))
-    assert not validator.is_valid(dict(board, schema='player-working-state/2'))
+    assert not validator.is_valid(dict(board, schema='player-working-state/3'))
     commit = dict(session='a' * 32, actor='actor-10', ordinal=3, parent_sha256='d' * 64, cause='finish',
                   request_id='request-1', tool_call_id='tool-1', state_sha256=working_state_sha256(board), state=board)
     commit_validator = Draft202012Validator(dict(validator.schema, **{'$ref': '#/$defs/commit'}))

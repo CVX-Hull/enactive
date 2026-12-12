@@ -228,7 +228,7 @@ def _delivery(mark, steps):
     fields = mark.fields
     return dict(actor=mark.actor, seq=None if near is None else near.seq, **{key: fields[key] for key in
         ('kind', 'delivery_kind', 'outcome', 'request_id', 'knowledge_version', 'previous_version', 'delta_counts',
-         'delta_preview', 'leads_count', 'index_count', 'summary')})
+         'delta_preview', 'leads_count', 'index_count', 'printed_counts', 'summary')})
 
 
 def _delivered(item):

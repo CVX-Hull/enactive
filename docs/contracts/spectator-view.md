@@ -75,10 +75,10 @@ mid-run fail-isolation does not weaken either: once play is live, a viewer failu
 <a id="spectator-view-api-spectator-view5"></a>
 <a id="spectator-view-api-spectator-view6"></a>
 
-## Spectator view API (`spectator-view/11`)
+## Spectator view API (`spectator-view/12`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/11"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/12"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -144,7 +144,7 @@ digest is available. Missing events remain unavailable.
 
 ### Working-state snapshots
 
-The snapshot route reads canonical `player-working-state/3` bytes in the current
+The snapshot route reads canonical `player-working-state/4` bytes in the current
 run format. `available` indicates a supported run manifest. `snapshots` lists
 only readable, schema-valid states whose bytes match the recorded SHA-256. For
 the admission opening and actor openings, the binding is the run manifest or
@@ -155,12 +155,12 @@ optional newline and reject symlinks.
 Each snapshot has `source` (`opening`, `actor-opening`, `commit` or `actor-final`),
 the actor and its ordinal when applicable, `sealed_at`, a
 `wall_time` when the trace recorded one, `commit` (null except for a `commit`
-snapshot), `schema`, `revision`, `cut_count`, `situation`, flat `items`, `recent_closed` and the
+snapshot), `schema`, `revision`, `cut_count`, `aim`, `situation`, `episode`, flat `items`, `recent_closed` and the
 `working_state_sha256` of the original bytes. Each item has `id`, `text`, `status`
 (`active` or `parked`), `ready_when` (required on a `parked` item, nullable on an
 `active` one), the persisted `parked_at_cut` anchor (null on an `active` item), the
 derived `parked_cuts` (`cut_count - parked_at_cut` on every `parked` item, including `0`;
-null on an `active` item) and its typed `refs`, each with the premise status evaluated
+null on an `active` item), host-owned `progress: {decisions, rewrites, cuts}`, and its typed `refs`, each with the premise status evaluated
 against the knowledge the actor held at that time. A state whose `parked` item lacks
 `ready_when` or has an anchor above `cut_count`, whose `active` item has an anchor, or
 that carries any other field is invalid and withheld. Cut commits use the applied cut event's `knowledge_version`. Actor openings
@@ -168,11 +168,11 @@ use the actor's digest-bound frozen `delivered-knowledge.json`. Free text passes
 viewer's host-path withholding. `diff_from_previous` identifies the earlier
 snapshot with different bytes by `from_index` and lists added, removed (with
 `closed_as`) and changed items with the changed persisted fields, plus newly closed rows.
-`situation_changed` indicates a situation text change. Copies with the same digest keep their individual source
+`aim_changed`, `situation_changed`, and `episode_changed` indicate prose/slot changes. Copies with the same digest keep their individual source
 labels. The comparison never reconstructs content: it compares persisted fields only, so a
-cut compared to its immediate predecessor changes no item, while a re-park's new `parked_at_cut`
+cut compared to its immediate predecessor changes no item (except when active-item `progress.cuts` increments), while a re-park's new `parked_at_cut`
 is a changed field (across omitted pages, `diff_from_previous` compares against the
-earlier surviving snapshot named by `from_index`). Watch renders each item's `ready_when` and each `parked` item's
+earlier surviving snapshot named by `from_index`). Watch renders `aim`, `episode` (with `cut_age`), each item's `ready_when`, host-owned `progress` counters, and each `parked` item's
 `parked_cuts` (`0 cuts parked`, `1 cut parked`, …).
 
 A `commit` snapshot reads a session-level `working-state-commits/v<N>.json`
@@ -271,8 +271,8 @@ directories are the operator's choice.
   and `rescue`). The latest cut includes the four result and count fields listed in
   [Story feed](#story-feed). `tail_notices.count` counts notice events and `by_kind`
   counts each recorded occurrence of `context-capacity`, `orderly_stop`,
-  `premise-degraded`, `parked-recheck`, `resume-degraded`, `stall-detected` and
-  `pre-cut-watermark`, including repeated kinds in one event. Traces without reserve or
+  `premise-degraded`, `parked-recheck`, `resume-degraded`, `stall-detected`,
+  `pre-cut-watermark`, `strategic-review` and `recurrence-cue`, including repeated kinds in one event. Traces without reserve or
   tail-notice events have zero counts.
   `token_summary` has the latest, median (`p50_prompt_tokens`) and largest prompt of the
   player's own requests. `cache_hit_share` covers every response with usage.
@@ -367,7 +367,7 @@ request number; neither replaces the other.
 | `step` | `tool`, `intent` (`intent_source` is `player_claim`), `keys`, `status` (`ok`, `error`, `refused` or `pending`), `latency_ms`, `arguments_preview`, the request's `reported_provider`, `reported_cost_usd` and token counts, the identifiers, and `result` (mechanical status, reason and receipt dispositions). One request may issue several calls, each carrying the request's cost |
 | `context_cut` | Applied cuts with `outcome: "applied"`, `triggers`, `knowledge_version`, tokens and images before and after, `removed_turns`, `uncovered_turns` and `reason`. They can also record `cut_result` (`target`, `best_effort`, `rescue`), `cumulative_removed_turns`, `briefing_tokens` and `source_ids_count`. Unrecorded values are null. |
 | `coverage_wait` | A span opens on a held-back cut. A repeated reason and covered-operation edge extends the same wait. A different edge, an applied cut, actor settlement, a handoff to a successor actor or the end of the last actor's trace closes the observed span (`ended_by` is `superseded`, `cut`, `settled`, `handoff` or `trace_end`). It remains `active` only at `trace_end`. Fields include `start_request_id`, `end_request_id`, `duration_seconds`, `requests` and `peak_tokens`. |
-| `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, and recorded delta counts and preview. |
+| `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, typed `printed_counts` (`world`, `world_compact`, `leads`, `index`, `handbook`, `stale_premises`, `read_ids`) on briefings, and recorded delta counts and preview. |
 | `working_state` | `event` identifies a plan commit (`update_plan`, `cut`, `handoff` or `finish` cause), tail notice, handoff or finish. A commit includes its `ordinal` and digests. |
 | `finding` | `finding_kind` (`stall`, `death`, `custody_stop`, `handoff` or `run_end`), `seq_end`, `source`, `payload` |
 
@@ -540,7 +540,7 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
   `hash_mismatch`. Entries are served only after the actor's version-matched
   `frozen.json` names this actor/session and its `delivered-knowledge.json` digest
   matches. Current `campaign-run/19` uses `player-host-inputs/8` with
-  `delivered-knowledge/6`.
+  `delivered-knowledge/7`.
   Missing/mismatched bytes are never presented as the frozen contents.
   The snapshot is the version the actor started with, never one adopted during play.
   Typed snapshots expose only public article/fact fields (including

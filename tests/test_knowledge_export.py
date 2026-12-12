@@ -7,14 +7,14 @@ import pytest
 
 from tools.knowledge_export import _validate_delivery, draw, empty, export, main, units
 
-DELIVERY_FIXTURES = Path(__file__).parent / 'fixtures' / 'delivered-knowledge-6'
+DELIVERY_FIXTURES = Path(__file__).parent / 'fixtures' / 'delivered-knowledge-7'
 
 
 def test_exporter_rejects_every_invalid_delivery_fixture():
     from tools.knowledge_export import filter_delivery
 
     fixtures = sorted((DELIVERY_FIXTURES / 'invalid').glob('*.json'))
-    assert len(fixtures) == 45
+    assert len(fixtures) == 57
     _, selection = draw(empty(), None)
     for path in fixtures:
         document = json.loads(path.read_bytes())
@@ -146,7 +146,7 @@ def test_empty_is_the_same_required_file_shape_and_old_formats_are_refused(tmp_p
     with pytest.raises(FileExistsError):export(tmp_path,empty())
     path=tmp_path/'old.json';path.write_text(json.dumps(dict(empty(),schema='delivered-knowledge/0')))
     with pytest.raises(ValueError):read_delivery(path)
-    with pytest.raises(ValueError, match='expected delivered-knowledge/6'):
+    with pytest.raises(ValueError, match='expected delivered-knowledge/7'):
         draw(dict(empty(), schema='delivered-knowledge/4'), None)
 
 
@@ -400,7 +400,7 @@ def test_no_delivered_reference_leaves_the_public_sets(tmp_path, two_worlds):
             assert {link['source'] for link in record['backlinks']} <= public
             assert set(record['stale_citations']) <= public_history
         if seed is not None:
-            assert history == {'replaced': {}, 'ended': [], 'retracted': []}
+            assert history == {'replaced': {}, 'ended': [], 'retracted': [], 'retirement_evidence_candidates': {}}
         else:
             assert history['replaced']['broad-shelter-loot'] == dict(reason='narrowed', by=['alpha-shelter-loot'], premise='uncertain')
             assert history['replaced']['boil-water-old'] == dict(reason='restated', by=['boil-water-final'], premise='uncertain')
@@ -1019,7 +1019,7 @@ def test_wave2_full_and_seeded_delivery_match_frozen_goldens(tmp_path, monkeypat
 
     root = Path(__file__).resolve().parents[1]
     validator = Draft202012Validator(json.loads((root/'schemas/delivered-knowledge.schema.json').read_bytes()))
-    golden = root/'tests/fixtures/delivered-knowledge-6/valid'
+    golden = root/'tests/fixtures/delivered-knowledge-7/valid'
     for document, name in [(full, 'wave2-full-delivery.json'), (seeded, 'wave2-seeded-withholding.json')]:
         expected = json.loads((golden/name).read_bytes())
         validator.validate(document)
@@ -1029,6 +1029,49 @@ def test_wave2_full_and_seeded_delivery_match_frozen_goldens(tmp_path, monkeypat
         assert dict(document, **stamps) == expected
         assert all(identity not in json.dumps(document) for identity in hidden)
     assert ke.draw(full, seed)[0] == seeded
+
+
+def test_stale_state_key_resolves_to_terminal_history_and_shared_end_evidence(tmp_path):
+    from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder
+    from tools.knowledge_export import published
+
+    builder = SyntheticKnowledgeBuilder(tmp_path / 'repository')
+    session, name = '1' * 32, 'work-session'
+    builder.add_session(session, name, world='example-world', lineage='main')
+    start, update, end = [builder.add_frame(session, step, step) for step in (1, 2, 3)]
+
+    def make(identity, source, **fields):
+        return builder.make_fact(fact_id=identity, text=f'Observed {identity.replace("-", " ")}.',
+                                 citations=[source], published_in=builder.next_version(),
+                                 session='curator', bind_world=True, **fields)
+
+    key = dict(statement_kind='state', state_key='pending-work')
+    builder.records.append(make('work-accepted', start, **key))
+    builder.commit_version(coverage_session=name, last_step=1)
+    builder.supersede_fact(['work-accepted'], make('work-in-progress', update, **key), reason_kind='changed')
+    builder.records.append(make('work-dependent', update, links=[dict(rel='depends_on', target='pending-work')]))
+    builder.commit_version(coverage_session=name, last_step=2)
+    builder.retire_fact_ended('work-in-progress', reason='The work ended.', end='transition',
+                              end_citations=[end], published_in=builder.next_version(), session='curator')
+    builder.records.extend([
+        make('work-completed', end, statement_kind='outcome'),
+        make('completion-dialogue', end),
+        make('out-of-scope-evidence', end, scope_axes={'ruleset': 'other'}),
+        make('earlier-evidence', update),
+    ])
+    version = builder.commit_version(coverage_session=name, last_step=3)
+    target = dict(world='example-world', lineage='main', context={'ruleset': 'standard'})
+    full = published(builder.path, version, **target)
+    assert public_row(full, 'work-dependent')['stale_citations'] == ['work-in-progress']
+    assert 'work-accepted' in full['history']['ended']
+    assert full['history']['retirement_evidence_candidates'] == {
+        'work-in-progress': ['completion-dialogue', 'work-completed'],
+    }
+    package = tmp_path / 'withholding'
+    export(package, builder.path, 0, version=version, **target)
+    withheld = read_delivery(package / 'delivered-knowledge.json')
+    assert withheld['history']['retirement_evidence_candidates'] == {}
+    assert all(not fact['stale_citations'] for fact in withheld['facts'])
 
 
 def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
@@ -1097,7 +1140,7 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
     assert private_source.upper() not in json.dumps(doc)
     unknown = ke.published(builder.path, version, world=world)
     assert unknown['archive']['records'] == []
-    assert unknown['history'] == {'replaced': {}, 'ended': [], 'retracted': []}
+    assert unknown['history'] == {'replaced': {}, 'ended': [], 'retracted': [], 'retirement_evidence_candidates': {}}
 
 
 def test_withholding_hides_conflicting_peer_and_history_in_both_projection_paths(tmp_path):
@@ -1144,7 +1187,7 @@ def test_withholding_hides_conflicting_peer_and_history_in_both_projection_paths
         filtered = ke.filter_delivery(full, selection)
         for delivery in (emitted, filtered):
             assert delivery['archive'] == {'records': []}
-            assert delivery['history'] == {'replaced': {}, 'ended': [], 'retracted': []}
+            assert delivery['history'] == {'replaced': {}, 'ended': [], 'retracted': [], 'retirement_evidence_candidates': {}}
             assert public_row(delivery, 'cache-note')['anchor_display'] == 'cache key'
             hidden = wanted | {'old-reading', 'Sensitive prior name'}
             assert all(identity not in json.dumps(delivery) for identity in hidden)

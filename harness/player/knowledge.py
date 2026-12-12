@@ -39,7 +39,7 @@ READ_BY = ('any', 'id', *HISTORY_BY)
 HISTORY_ROW_BYTES = 30_720
 HISTORY_RESULT_BYTES = 32_768
 HISTORY_LIMIT = 10
-EMPTY_HISTORY = {'replaced': {}, 'ended': [], 'retracted': []}
+EMPTY_HISTORY = {'replaced': {}, 'ended': [], 'retracted': [], 'retirement_evidence_candidates': {}}
 
 
 def empty() -> dict:
@@ -285,8 +285,15 @@ def _history(value: object, articles: set[str], facts: set[str], revisions: dict
     public = articles | facts
     if not isinstance(replaced, dict) or not _distinct(ended, _identifier) or not _distinct(retracted, _identifier):
         return False
-    gone = set(ended) | set(retracted)
-    if set(ended) & set(retracted) or gone & public:
+    ended_ids = set(ended)
+    gone = ended_ids | set(retracted)
+    if ended_ids.intersection(retracted) or gone & public:
+        return False
+    candidates = value['retirement_evidence_candidates']
+    if not isinstance(candidates, dict) or any(
+        key not in ended_ids or not _distinct(ids, facts, nonempty=True) or ids != sorted(ids)
+        for key, ids in candidates.items()
+    ):
         return False
     for key, entry in replaced.items():
         if (not isinstance(key, str) or key in public or key in gone or not isinstance(entry, dict)

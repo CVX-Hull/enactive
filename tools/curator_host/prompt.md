@@ -120,6 +120,11 @@ knowledge and transitions changed world state from its trace window. A `hygiene`
 follows `grooming.md` and starts from the brief's worklists. There is no hard cap on
 the store.
 
+When writing or grooming related articles, point each member article to an existing
+topical hub with a `part_of` link. Use one level of members under the hub. Keep the
+hub's own claims supported by cited facts and let the briefing derive the directory
+from those links.
+
 ## Authoring and decontextualization rules
 
 Write facts so they read accurately many turns later without the ingestion window:

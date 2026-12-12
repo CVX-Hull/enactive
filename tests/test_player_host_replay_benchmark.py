@@ -231,8 +231,8 @@ def test_recorded_briefings_read_delivered_v17_rows(tmp_path, capsys):
                    index=[dict(id='index-row')], memory_map=dict(unlisted=dict(articles=2)))
     text = 'BEGIN 😀\n' + json.dumps(payload) + '\nEND'
     delivered = dict(type='knowledge-delivery', kind='briefing', outcome='delivered',
-                     delivered_knowledge_schema='delivered-knowledge/6', version='v4', text=text)
-    rows = [dict(type='host-start', schema='player-host/17', telemetry_version=17),
+                     delivered_knowledge_schema='delivered-knowledge/7', version='v4', text=text)
+    rows = [dict(type='host-start', schema='player-host/18', telemetry_version=18),
             dict(delivered, outcome='unsent'), delivered]
     path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
     assert replay.main(['--recorded-briefings', str(path)]) == 0
@@ -375,8 +375,8 @@ def test_current_briefing_replay_checks_sealed_publications():
         assert metrics['maxChars'] <= 24_000
     opening = versions['1084']['latestOpening']
     assert opening['version'] == 'v30'
-    # 1 pin + 7 needs_review flags take 8 slots; the 12-slot World Situation limit admits 4 more states (5 total)
-    # and 4 additional state rows surface via Tactical BM25 (9 total).
-    assert opening['worldStateProse'] == 5
-    assert opening['stateProse'] == 9
+    # Stale dependents move into stale_premises, freeing World Situation slots so 11 state rows
+    # get full World Situation prose (14 total with Tactical BM25) and zero ID-only rows.
+    assert opening['worldStateProse'] == 11
+    assert opening['stateProse'] == 14
     assert opening['worldIdOnly'] == 0

@@ -1,4 +1,4 @@
-"""Verified lifecycle snapshots, commits and comparisons of the recorded `player-working-state/3` plan.
+"""Verified lifecycle snapshots, commits and comparisons of the recorded `player-working-state/4` plan.
 
 Each snapshot's typed references carry the premise (`ok`, `uncertain` or `stale`) the player host's evaluator gives them
 against the delivered knowledge the run had adopted when the snapshot was recorded: the same rules over the same
@@ -25,7 +25,7 @@ from .telemetry import (COMMIT_CAUSES, MAX_STATE_BYTES, _document, actor_input_b
                         bound_working_state, digest, read, valid_state, working_state_input)
 
 PREMISES = ('ok', 'uncertain', 'stale')
-ITEM_FIELDS = ('id', 'text', 'status', 'ready_when', 'parked_at_cut', 'refs')
+ITEM_FIELDS = ('id', 'text', 'status', 'ready_when', 'parked_at_cut', 'progress', 'refs')
 _VALUE_FIELDS = ('statement_kind', 'text', 'subject', 'when', 'state_key', 'anchor', 'scope', 'citation_source_ids')
 
 
@@ -117,8 +117,7 @@ def _persisted(item):
 
 
 def _item(item, premises, cut_count):
-    """A persisted item with its refs' premises and, when parked, its derived age in context cuts (`parked_cuts`, which
-    `_diff` ignores, so a pure context cut leaves the item unchanged while a re-park's new anchor shows)."""
+    """A persisted item with evaluated premises and its derived age if parked."""
     refs = []
     for ref in item['refs']:
         try:
@@ -148,6 +147,7 @@ def _diff(before, after):
             prior = stored(old[key])
             changed.append(dict(named(item), fields=[field for field, value in stored(item).items() if value != prior[field]]))
     return dict(situation_changed=before['situation'] != after['situation'],
+        aim_changed=before['aim'] != after['aim'], episode_changed=before['episode'] != after['episode'],
         added=[named(item) for key, item in new.items() if key not in old],
         removed=[dict(named(item), closed_as=closed[key]['closed_as'] if key in closed else None)
                  for key, item in old.items() if key not in new],
@@ -518,7 +518,8 @@ def _append(items, state, source, *, adopted, actor=None, actor_index=None, seal
         return
     version, premises = adopted
     item = dict(source=source, actor=actor, actor_index=actor_index, sealed_at=sealed_at, commit=commit, wall_time=wall_time,
-        **{key: state[key] for key in ('schema', 'revision', 'cut_count', 'situation', 'working_state_sha256')},
+        **{key: state[key] for key in ('schema', 'revision', 'cut_count', 'aim', 'situation', 'episode',
+                                       'working_state_sha256')},
         items=[_item(row, premises, state['cut_count']) for row in state['items']],
         recent_closed=[dict(row) for row in state['recent_closed']],
         premise_knowledge_version=version if premises is not None else None)

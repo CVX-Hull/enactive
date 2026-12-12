@@ -5,7 +5,7 @@ import {store, set, framePath, selectedRun, setCursorIndex, setCursorSeq, cursor
   recordedPage, runPath, useView, memoryHref, windowAtHead, windowHasEarlier} from './data.js';
 import {findingText, vitalBadges} from './supervise.js';
 import {Inspector} from './inspector.js';
-import {CommitHistory, PlanReader, BriefingText, premiseCounts, snapshotAt} from './records.js';
+import {CommitHistory, PlanReader, BriefingText, PrintedCounts, premiseCounts, snapshotAt} from './records.js';
 import {isAlertEntry, isReadTool, isKnowledgeTool, toolLabel, cutTone, uncoveredCut, deliveryWord, deliveryTone, deltaChips,
   versionAt, actorNumbers, sourceReadText, hasWorkingState, workingStateAt, workingStateText,
   workingStateLabel, commitCauseText, commitCausesText, noticeKindsText} from './continuity.js';
@@ -462,7 +462,7 @@ function CutBriefing({entry}) {
   return html`<section class="cut-briefing" id=${`briefing-${entry.id}`} aria-label="Post-cut briefing">
     <h3>Post-cut briefing${b.knowledge_version ? ` · ${b.knowledge_version}` : ''}</h3>
     ${!data ? html`<${Waiting} store=${store} what="the briefing" error=${error} />`
-    : delivery?.leads?.length || delivery?.index?.length ? html`<${BriefingText} delivery=${delivery} />
+    : delivery?.printed_counts || delivery?.leads?.length || delivery?.index?.length ? html`<${BriefingText} delivery=${delivery} />
       ${delivery.leads_omitted || delivery.index_omitted ? html`<p class="note">${plural((delivery.leads_omitted || 0) + (delivery.index_omitted || 0), 'briefing row')} omitted.</p>` : null}`
     : html`<p class="note">${delivery?.leads || delivery?.index ? 'The recorded briefing contains no leads or index entries.' : 'No briefing text is recorded for this cut.'}</p>`}</section>`;
 }
@@ -477,7 +477,9 @@ function DeliveryCard({entry}) {
   const chips = deltaChips(entry.delta_counts);
   const preview = entry.delta_preview || [];
   return html`<span class="mtitle"><span class=${`dkind ${deliveryTone(entry.delivery_kind)}`}>${deliveryWord(entry.delivery_kind)}</span>${entry.knowledge_version ? ` ${entry.knowledge_version}` : ''}${entry.previous_version ? html`<span class="note"> after ${entry.previous_version}</span>` : null}</span>
-    <span class="num">${entry.delivery_kind === 'refused' || entry.delivery_kind === 'undelivered' ? label(entry.reason || entry.summary || 'reason unrecorded') : entry.summary || 'what changed is not recorded'}</span>
+    ${!entry.printed_counts || entry.delivery_kind === 'refused' || entry.delivery_kind === 'undelivered'
+      ? html`<span class="num">${entry.reason ? label(entry.reason) : entry.summary || 'What changed is unavailable.'}</span>` : null}
+    ${entry.printed_counts ? html`<${PrintedCounts} counts=${entry.printed_counts} />` : null}
     ${chips.length ? html`<span class="chips">${chips.map(c => html`<span class="tag delta" data-bucket=${c.bucket}>${c.text}</span>`)}</span>` : null}
     ${preview.length ? html`<span class="meta">${preview.slice(0, 2).map(p => `${label(p.bucket)}: ${p.text || p.title || p.subject || p.id}`).join(' · ')}${preview.length > 2 ? ` · +${preview.length - 2}` : ''}</span>` : null}
     <span class="meta num">${entry.covered_step !== null && entry.covered_step !== undefined ? `covers through step ${entry.covered_step}` : 'coverage unrecorded'}</span>`;

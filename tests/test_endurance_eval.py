@@ -42,7 +42,7 @@ class Campaign:
 
     def event(self, actor, **event):
         if actor not in self.traces:
-            self.traces[actor] = [dict(type='host-start', schema='player-host/17', telemetry_version=17,
+            self.traces[actor] = [dict(type='host-start', schema='player-host/18', telemetry_version=18,
                                        session=self.session, actor_id=actor)]
         self.traces[actor].append(event)
 
@@ -85,9 +85,12 @@ class Campaign:
             index=[dict(id=fid, kind='fact') for fid in index],
         )
         text = f'[curated-memory-briefing]\n{json.dumps(payload)}\n[/curated-memory-briefing]'
+        printed = dict(world=[row['id'] for row in world_rows if row['kind'] == 'fact'],
+                       world_compact=[], leads=list(articles), index=list(index), article_fact_ids=article_facts,
+                       read_ids=dict(world=[], tactical=[]), handbook=[], stale_premises=[])
         self.event(actor, type='knowledge-delivery', kind='briefing', receiving_player_request_id=request,
-                   outcome=outcome, version=version, delivered_knowledge_schema='delivered-knowledge/6',
-                   index_ids=list(index), fact_ids=list(facts), article_ids=list(articles), text=text)
+                   outcome=outcome, version=version, delivered_knowledge_schema='delivered-knowledge/7',
+                   printed=printed, text=text)
 
     def commit(self, actor, request, state, *, parent=None, cause='update_plan', wall_time=None):
         record = dict(session=self.session, actor=actor, ordinal=state['revision'], parent_sha256=parent,
@@ -192,7 +195,7 @@ def test_briefing_overflow_distinguishes_query_article_ref_and_unseen_facts(tmp_
     # Listed article cites 4 facts; host article rows display only the first 3 inline, leaving ids[27] omitted.
     articles = [dict(id='article-a', scope={'world': None}, lifecycle_state='active',
                      body=[dict(facts=[ids[24], ids[25], ids[26], ids[27]])])]
-    opening = dict(schema='delivered-knowledge/6', version='v1', repository_id=REPOSITORY, commit='a' * 40,
+    opening = dict(schema='delivered-knowledge/7', version='v1', repository_id=REPOSITORY, commit='a' * 40,
                    facts=facts, articles=articles)
     write(campaign.path/'delivered-knowledge.json', opening)
     campaign.turn(actor, 'request-1')
@@ -238,7 +241,12 @@ def test_recorded_briefing_counts_direct_filed_rows_and_only_printed_citations()
                    index=[dict(id='standalone', kind='fact')])
     event = dict(text=f'BEGIN\n{json.dumps(payload)}\nEND', index_ids=['standalone'],
                  fact_ids=['filed', 'inline', 'not-printed'])
-    assert endurance_eval._briefing_shown_ids(event, None) == {'filed', 'inline', 'standalone'}
+    assert endurance_eval._briefing_shown_ids(event, archived=True) == {'filed', 'inline', 'standalone'}
+    printed = dict(world=['filed'], world_compact=['compact'], leads=['listed'], index=['standalone'],
+                   article_fact_ids={'listed': ['inline']}, read_ids=dict(world=['pointer'], tactical=['tactical']),
+                   handbook=['hub'], stale_premises=[dict(premise_id='stale', dependent_ids=['dependent'])])
+    assert endurance_eval._briefing_shown_ids(dict(printed=printed, **event)) == {'filed', 'inline', 'standalone'}
+
 
 
 def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_path):
@@ -247,8 +255,8 @@ def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_
     actor = 'actor-1'
     source = f'{first.session}-1'
     item = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the status light turns green.',
-                parked_at_cut=0, refs=[dict(kind='source_id', id=source)])
-    active = dict(id='p2', text='Inspect the nearby entrance.', status='active', ready_when=None, parked_at_cut=None, refs=[])
+                parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[dict(kind='source_id', id=source)])
+    active = dict(id='p2', text='Inspect the nearby entrance.', status='active', ready_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     initial = empty_working_state()
     parked = dict(initial, revision=1, next_id=3, items=[item, active])
     resumed = dict(parked, revision=2, items=[dict(item, status='active', parked_at_cut=None)],
@@ -290,7 +298,7 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
     campaign = Campaign(tmp_path/'admission')
     actor = 'actor-1'
     parked = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the light turns green.',
-                  parked_at_cut=0, refs=[])
+                  parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     closed = dict(id='p2', text='Inspect the panel.', closed_as='done', cut_age=0)
     initial = dict(empty_working_state(), revision=1, next_id=3, situation='At the panel.',
                    items=[parked], recent_closed=[closed])
@@ -345,7 +353,7 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
 def test_intra_session_actor_handoff_carries_and_recovers(tmp_path):
     campaign = Campaign(tmp_path/'admission')
     item = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the light turns green.',
-                parked_at_cut=0, refs=[])
+                parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
     resumed = dict(initial, revision=2, items=[dict(item, status='active', parked_at_cut=None)])
     campaign.board('working-state.json', initial)
@@ -371,7 +379,7 @@ def test_intra_session_actor_handoff_carries_and_recovers(tmp_path):
 def test_readiness_only_edit_does_not_count_as_carry_progress(tmp_path):
     campaign = Campaign(tmp_path/'admission')
     actor = 'actor-1'
-    item = dict(id='p1', text='Open the access panel.', status='active', ready_when=None, parked_at_cut=None, refs=[])
+    item = dict(id='p1', text='Open the access panel.', status='active', ready_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
     cut = dict(initial, revision=2, cut_count=1)
     advised = dict(item, ready_when='When the light turns green.')
@@ -403,6 +411,7 @@ def test_inherited_source_premises_use_authoritative_local_rows_at_observation(t
         db.execute("UPDATE sources SET state='evicted', created_wall=1000, metadata=? WHERE id=?",
                    (json.dumps(dict(state='retained', created_wall=1)), evicted))
     item = dict(id='p1', text='Inspect the panel.', status='active', ready_when=None, parked_at_cut=None,
+                progress=dict(decisions=0, rewrites=0, cuts=0),
                 refs=[dict(kind='source_id', id=identity) for identity in (retained, evicted, future, missing)])
     initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
     campaign.board('working-state.json', initial)

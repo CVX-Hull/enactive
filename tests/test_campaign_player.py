@@ -20,7 +20,7 @@ from tools.configure_player_tools import configuration
 from tools.player_working_state import empty_working_state, serialize_working_state
 
 
-START=dict(type='host-start',telemetry_version=17,schema='player-host/17')
+START=dict(type='host-start',telemetry_version=18,schema='player-host/18')
 
 
 def test_fresh_actor_prompts_scope_custody_without_rewriting_package(tmp_path):
@@ -300,9 +300,9 @@ def published(number,*,repository='d'*40,**change):
             scope=dict(game='example'),branch_relation=None,lifecycle_state='active',needs_review=False,stale_citations=[],
             unverified_branch=False,links=[],backlinks=[],shadowed_by=[],contradicted_by=[],
             cited_by_articles=[],citation_source_ids=[f"{'b'*32}-{n}"],seen=dict(session='s01',actor='actor-1',step=n,order=[1,1,n]))
-    return dict(schema='delivered-knowledge/6',version=f'v{number}',commit=f'{number:040x}',repository_id=repository,
+    return dict(schema='delivered-knowledge/7',version=f'v{number}',commit=f'{number:040x}',repository_id=repository,
         coverage=dict(schema='curator-coverage/2',session='s01',actor='actor-1',last_step=number),frame_clocks={},articles=[],
-        archive={'records': []},facts=[fact(n) for n in range(1,number+1)],history=dict(replaced={},ended=[],retracted=[]),**change)
+        archive={'records': []},facts=[fact(n) for n in range(1,number+1)],history=dict(replaced={},ended=[],retracted=[],retirement_evidence_candidates={}),**change)
 
 
 def live_case(tmp_path,package=None):

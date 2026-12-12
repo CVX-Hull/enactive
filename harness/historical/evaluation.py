@@ -27,12 +27,15 @@ from harness.evaluation.core.sources import (
     _bound_knowledge, _connect_readonly, _iter_host, _manifest_document,
     _optional_json, _read_frozen_bytes, _read_run, read_json_file,
 )
-from harness.jsonio import canonical
+from harness.jsonio import canonical, strict_loads
+from harness.trace import snapshot
 from harness.trace.projection import valid_context
+from harness.trace.stores import sealed
 from harness.watch_terminal import verify_watch_terminal_on_disk
 
 from .archive import (
-    AGENDA_MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS, BOUND_TERMINAL_SCHEMA,
+    AGENDA_MANIFEST_SCHEMA, ATTEMPT_FOUR_MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS,
+    BOUND_TERMINAL_SCHEMA,
     HISTORICAL_DELIVERY_TELEMETRY, JOURNAL_MANIFEST_SCHEMAS, MANIFEST_SCHEMAS,
     ArchiveSession, accepted_versions, archive_entry,
 )
@@ -231,9 +234,37 @@ def run_archive_entry(run_dir: Path, *, index: Path | None = None) -> ArchiveSes
     if not (run_dir / 'manifest.json').exists():
         return None
     _, manifest = _manifest_document(run_dir)
-    if manifest.get('schema') == MANIFEST_SCHEMA:
+    if manifest.get('schema') == MANIFEST_SCHEMA and archive_entry(manifest, index=index) is None:
         return None
     return _historical_manifest(run_dir, index)[1]
+
+
+def briefing_shown_ids(event):
+    """Read the archived redacted briefing's rows and inline article fact IDs."""
+    if 'text' not in event:
+        raise ValueError('delivered briefing event is missing its redacted text envelope')
+    payload = strict_loads(event['text'].split('\n', 2)[1])
+    rows = [*payload['world_situation']['rows'], *payload['leads'], *payload['index']]
+    return ({row['id'] for row in rows if row['kind'] == 'fact'}
+            | {identity for row in rows for identity in row.get('fact_ids', [])})
+
+
+def _sealed_operations(run_dir, *, after_seq=None, settled_only=True):
+    """Read the cutover archive's sealed current-format store without live sidecars."""
+    cursor = after_seq or 0
+    operations = []
+    with sealed(run_dir / snapshot.STORE) as db:
+        while True:
+            page = snapshot._read_transaction(db, cursor, 0, snapshot.DEFAULT_OP_PAGE_LIMIT, 1)
+            if (page is None or page['version'] != snapshot.STORE_USER_VERSION
+                    or loads(page['metadata']['schema'], str(run_dir)) != snapshot.STORE_SCHEMA
+                    or page['state']['sealed'] != 1):
+                raise EvaluationError(f'{run_dir}: expected a sealed {snapshot.STORE_SCHEMA} store')
+            indexed = {row['id']: row for row in page['sources']}
+            operations.extend(sources._operation(run_dir, row, indexed) for row in page['operations'])
+            if not page['operations']:
+                return page['state']['session'], operations
+            cursor = page['operations'][-1]['seq']
 
 
 def iter_historical_host(path: Path, actor_hint: str, entry: ArchiveSession | None, *,
@@ -455,17 +486,19 @@ def _read_historical_inputs(run_dir, *, index, **kwargs):
     manifest, entry = _historical_manifest(run_dir, index)
     schema = manifest['schema']
     pinned = schema in (AGENDA_MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA)
+    cutover_archive = schema == ATTEMPT_FOUR_MANIFEST_SCHEMA
     journal = schema in JOURNAL_MANIFEST_SCHEMAS
     return _read_run(run_dir, manifest,
         host_reader=partial(read_historical_host, entry=entry),
         end_reader=lambda actors: read_historical_end_facts(run_dir, manifest, entry=entry,
                                                            archived_actors=actors if pinned else None),
-        carry_reader=sources.read_carry if journal else read_historical_carry,
-        memory_reader=read_historical_journal if journal else read_historical_memory,
-        operations_reader=read_operations,
-        actor_directories=lambda directory: sorted(p.name for p in (directory/'actors').iterdir() if p.is_dir())
-            if (directory/'actors').is_dir() else (),
-        actor_inputs=partial(_archive_actor_inputs, entry=entry) if pinned else None,
+        carry_reader=sources.read_carry if journal or cutover_archive else read_historical_carry,
+        memory_reader=(sources.read_player_store if cutover_archive else
+                       read_historical_journal if journal else read_historical_memory),
+        operations_reader=_sealed_operations if cutover_archive else read_operations,
+        actor_directories=sources.list_actor_dirs if cutover_archive else lambda directory:
+            sorted(p.name for p in (directory/'actors').iterdir() if p.is_dir()) if (directory/'actors').is_dir() else (),
+        actor_inputs=partial(_archive_actor_inputs, entry=entry) if pinned or cutover_archive else None,
         **kwargs), entry
 
 
@@ -492,7 +525,7 @@ def _opening_knowledge(run_dir, manifest, entry):
     expected = files.get('delivered-knowledge.json') if isinstance(files, dict) else None
     if schema is None or not isinstance(expected, str):
         return None, None
-    strict = manifest['schema'] in (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA)
+    strict = manifest['schema'] in (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA, ATTEMPT_FOUR_MANIFEST_SCHEMA)
     value = _bound_knowledge(run_dir, expected, schema, strict=strict, validate=_delivery_validator(schema))
     if value is None:
         return None, None
@@ -644,12 +677,16 @@ def evaluate_historical(run_dir, binding, root, memory_store=None, replace=False
     inputs, entry = _read_historical_inputs(run_dir, index=index, memory_path=memory_store)
     if labels is None:
         labels = entry.labels if entry.labels is not None else (dict(arm=arm) if arm is not None else None)
+    interpretation = {}
+    if inputs.manifest['schema'] != ATTEMPT_FOUR_MANIFEST_SCHEMA:
+        interpretation = dict(
+            build_host_facts=historical_host_facts,
+            extra_event_deriver=partial(_retired_tool_events, memory=inputs.memory),
+            extend_metrics=partial(_extend_metrics, inputs=inputs),
+            extend_facts=partial(_extend_facts, manifest=inputs.manifest, labels=labels, inputs=inputs))
     return _evaluate_inputs(inputs, binding, root, memory_store, replace, None, arm=arm or (labels or {}).get('arm'),
         external=external, created_wall=created_wall, state='final',
-        opening_knowledge=_opening_knowledge(run_dir, inputs.manifest, entry),
-        build_host_facts=historical_host_facts, extra_event_deriver=partial(_retired_tool_events, memory=inputs.memory),
-        extend_metrics=partial(_extend_metrics, inputs=inputs),
-        extend_facts=partial(_extend_facts, manifest=inputs.manifest, labels=labels, inputs=inputs))
+        opening_knowledge=_opening_knowledge(run_dir, inputs.manifest, entry), **interpretation)
 
 
 REFLECTION_DIAGNOSTIC_CODES = ("tool_output", "oversized_output", "incomplete_stop", "json_syntax", "wire_shape",

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseDeliveredKnowledgeJson, compareSightingOrder } from '../knowledge.mjs';
 import { reportedCostUsd, validateConfiguration } from '../host.mjs';
-import { emptyKnowledge, fact, model, route } from './host-scenario.mjs';
+import { emptyKnowledge } from './delivery-scenario.mjs';
+import { fact, model, route } from './host-scenario.mjs';
 
 test('capability URLs require an explicit loopback port and exact capability path', () => {
   const token = 'a'.repeat(64);
@@ -28,7 +29,7 @@ test('reported USD accepts finite non-negative JSON numbers only and writes plai
 
 test('sighting order is numeric and rejects fractional, exponent and unsafe JSON literals', () => {
   assert.ok(compareSightingOrder([1, 10, 1], [1, 2, 999]) > 0);
-  const value = {...emptyKnowledge(), schema:'delivered-knowledge/6', version:'v1',
+  const value = {...emptyKnowledge(), version:'v1',
     commit:'a'.repeat(40), repository_id:'b'.repeat(40), facts:[fact('fact-a', {
       seen:{session:'s01', actor:'actor-10', step:1, order:[1, 10, 1]},
     })]};

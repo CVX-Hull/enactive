@@ -8,10 +8,10 @@ import { appendFile, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import { deliveryScenario, knowledge, listUpdate, publishUpdateBatch } from './delivery-scenario.mjs';
+import { deliveryScenario, emptyKnowledge as empty, knowledge, listUpdate, publishUpdateBatch } from './delivery-scenario.mjs';
 import { updateDelivery, updateEntry, validateKnowledge } from '../knowledge.mjs';
 import { INPUT_LIMIT_BYTES } from '../host.mjs';
-import { article, emptyKnowledge as empty, fact, position, realDelay, reply } from './host-scenario.mjs';
+import { article, fact, position, realDelay, reply } from './host-scenario.mjs';
 
 const input = () => reply(null,[['computer_input',{actions:[{type:'key',key:'x',modifiers:[]}]}]]);
 const messageText = m => typeof m.content === 'string' ? m.content : (m.content ?? []).filter(p => p.type === 'text').map(p => p.text).join('');
@@ -26,7 +26,8 @@ function newer(change = {}) {
     body:[{text:'Third claim.',facts:['fact-c']}],last_confirmed:position(4)}));
   value.facts = [...value.facts.filter(f => f.id !== 'fact-alone'),
     fact('fact-c',{text:'Third claim.',cited_by_articles:['article-c'],seen:position(4)})];
-  value.history = {replaced:{'article-b@v2':{reason:'restated',by:['article-b'],premise:'uncertain'}},ended:['fact-alone'],retracted:[]};
+  value.history.replaced['article-b@v2'] = {reason:'restated',by:['article-b'],premise:'uncertain'};
+  value.history.ended.push('fact-alone');
   return Object.assign(value,change);
 }
 
@@ -75,7 +76,7 @@ test('a listed newer version reaches the next request as its own delimited messa
   assert.deepEqual([update.type,update.outcome,update.version,update.previous_version,update.receiving_player_request_id],
     ['knowledge-delivery','delivered','v3','v2','request-2']);
   assert.deepEqual(update.coverage,value.coverage);
-  assert.deepEqual([update.delivered_knowledge_schema,update.grants_authority],['delivered-knowledge/6',false]);
+  assert.deepEqual([update.delivered_knowledge_schema,update.grants_authority],['delivered-knowledge/7',false]);
   const [header, json, footer] = update.text.split('\n');
   assert.match(header, /^BEGIN FALLIBLE KNOWLEDGE UPDATE \(v3\)/);
   assert.equal(footer, 'END FALLIBLE KNOWLEDGE UPDATE (v3)');
@@ -271,14 +272,14 @@ test('without the update list a host never looks for one',async t => {
   assert.deepEqual(updates(events),[]);
 });
 
-test('delivered-knowledge/6 names its commit and repository, and the entry and message forms are closed',() => {
+test('delivered-knowledge/7 names its commit and repository, and the entry and message forms are closed',() => {
   const value = knowledge();
   assert.equal(validateKnowledge(value),value);
   assert.equal(validateKnowledge(empty()).version,null);
-  for (const change of [{schema:'delivered-knowledge/3'},{commit:null},{repository_id:null},{commit:'C'.repeat(40)},{repository_id:'d'.repeat(39)},
+  for (const change of [{schema:'delivered-knowledge/6'},{commit:null},{repository_id:null},{commit:'C'.repeat(40)},{repository_id:'d'.repeat(39)},
     {version:'2'},{version:null},{world:'farm'},{history:{replaced:{},ended:[]}}])
     assert.throws(() => validateKnowledge({...knowledge(),...change}),JSON.stringify(change));
-  for (const change of [{commit:'c'.repeat(40)},{repository_id:'d'.repeat(40)},{history:{replaced:{},ended:['gone'],retracted:[]}}])
+  for (const change of [{commit:'c'.repeat(40)},{repository_id:'d'.repeat(40)},{history:{...empty().history,ended:['gone']}}])
     assert.throws(() => validateKnowledge({...empty(),...change}));
   { const {history,...withoutHistory} = knowledge(); assert.ok(history); assert.throws(() => validateKnowledge(withoutHistory)); }
   // The public article, fact and coverage forms are closed and typed; sessions are aliased.

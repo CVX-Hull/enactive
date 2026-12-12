@@ -38,6 +38,18 @@
         "run_ending": "campaign-watch-terminal/4"
       }
     },
+    "0d9d75a35ff8e906c12d6b9390a2df9d": {
+      "run": "post-1285-multi-day-validation-1304-r4-aa0683c3-s02",
+      "study": "post-1285-multi-day-validation-1304-r4-aa0683c3-s02",
+      "versions": {
+        "driver": "player-driver/11",
+        "host": "player-host/17",
+        "host_telemetry": 17,
+        "manifest": "campaign-run/19",
+        "receipt": "campaign-receipt/11",
+        "run_ending": "campaign-watch-terminal/5"
+      }
+    },
     "1036c78602215c65e4bf5f89c734d0da": {
       "run": "withholding-study-651-19",
       "study": "withholding-study-651",
@@ -1469,6 +1481,18 @@
         "run_ending": "campaign-watch-terminal/3"
       }
     },
+    "ac45f245ee42706134898f2863606d9a": {
+      "run": "post-1285-multi-day-validation-1304-r4-aa0683c3-s01",
+      "study": "post-1285-multi-day-validation-1304-r4-aa0683c3-s01",
+      "versions": {
+        "driver": "player-driver/11",
+        "host": "player-host/17",
+        "host_telemetry": 17,
+        "manifest": "campaign-run/19",
+        "receipt": "campaign-receipt/11",
+        "run_ending": "campaign-watch-terminal/5"
+      }
+    },
     "ac835d279766f8b31f3b3ab162236c32": {
       "run": "withholding-study-651-28",
       "study": "withholding-study-651",
@@ -1924,6 +1948,18 @@
         "manifest": "campaign-run/5",
         "receipt": "campaign-receipt/3",
         "run_ending": "campaign-watch-terminal/3"
+      }
+    },
+    "d7e478906b311ecd6043aa1784bb2f28": {
+      "run": "post-1285-multi-day-validation-1304-r4-aa0683c3-s03",
+      "study": "post-1285-multi-day-validation-1304-r4-aa0683c3-s03",
+      "versions": {
+        "driver": "player-driver/11",
+        "host": "player-host/17",
+        "host_telemetry": 17,
+        "manifest": "campaign-run/19",
+        "receipt": "campaign-receipt/11",
+        "run_ending": "campaign-watch-terminal/5"
       }
     },
     "dbd9e346086397fa5100c6718563ac60": {

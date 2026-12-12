@@ -30,7 +30,7 @@ Its manifest binds the exact clean source commit and SHA256 of eight required in
 other than `delivered-knowledge.json` are each at most 1 MiB. Create the knowledge file in the
 [export step](#freeze-delivered-knowledge), including for empty knowledge, alongside the
 frozen same-lineage `player-source-index/2` (`source-index.json`) and starting
-`player-working-state/3` (`working-state.json`, empty when starting fresh).
+`player-working-state/4` (`working-state.json`, empty when starting fresh).
 It also freezes native executable/adapter bytes, bounded initial target files,
 shared-lock path, explicit `player-journal/2` store (`player_store`), player host argv, effort,
 loopback port, the per-operation `operation_bounds`, the `recovery` rate breakers, the
@@ -52,7 +52,7 @@ and normal input configuration. The target receives only the permitted environme
 and inherited mechanical descriptors, not provider credentials.
 The custodian creates `.runtime/logs/` before launch for the prepared wrapper's log.
 
-`route.json` uses current `player-host/17` with text/image input and explicit
+`route.json` uses current `player-host/18` with text/image input and explicit
 provider/effort/price metadata and image peak and block, chosen against the
 provider's image limit (background LLM recall is retired). Set `endpoint_costs` for
 the player as specified by the [route envelope](../contracts/player-host.md#route-envelope). Set
@@ -189,9 +189,9 @@ and blinds all raw world and lineage labels before drawing units. `--empty --pac
 coverage and takes the same selection options. Then run
 `python -m tools.source_index --package DIR [--world WORLD --lineage LINEAGE] [--extra-run PRIOR_RUN ...] [--prior-working-state FILE]`
 to freeze `source-index.json` (`player-source-index/2`). The command also writes
-`working-state.json`: an empty `player-working-state/3` when `--prior-working-state` is
+`working-state.json`: an empty `player-working-state/4` when `--prior-working-state` is
 omitted (a fresh lineage, or a parent checkpoint whose `board_tip` is null), or a bare
-`player-working-state/3` JSON file passed through `--prior-working-state` when the parent
+`player-working-state/4` JSON file passed through `--prior-working-state` when the parent
 checkpoint's `board_tip` is non-null. Verify `.runtime/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`
 with `tools.player_working_state.read_board_commit(path, session=envelope['session'], tip=board_tip)`
 (the same binding the custodian uses, including when closeout carried an earlier session's commit
@@ -227,7 +227,7 @@ fit within context capacity (suppressing empty updates and refusing oversized on
 context capacity), and any successor starts from the driver's latest adopted version. The
 [host contract](../contracts/player-host.md#a-newer-version-during-play) specifies
 adoption, verification and the message the player receives.
-Live delivery also sends the runner's verified coverage to the actor. On `player-host/17`
+Live delivery also sends the runner's verified coverage to the actor. On `player-host/18`
 with context cuts enabled, the host prefers curator-covered turns at `high_mark` /
 `image_peak` and activates a bounded deterministic uncovered-cut fallback above the
 derived Tier-2 pressure ceiling or on strict hard-fit rescue without advancing
@@ -566,7 +566,7 @@ wins; terminal or Pause evidence refuses it). Launch claims follow three distinc
    plan forward), write its bare working state via
    `serialize_working_state(...)` (passing the commit envelope itself fails validation), and
    pass that bare working state file to `tools.source_index --prior-working-state`; if `board_tip`
-   is null, omit `--prior-working-state` so an empty `player-working-state/3` is written.
+   is null, omit `--prior-working-state` so an empty `player-working-state/4` is written. Pre-cutover `player-working-state/3` checkpoints are refused cleanly without conversion; start a fresh lineage after a working-state schema cutover.
 2. `tools/campaign_package.freeze_manifest` writes `manifest.json` (generating its own fresh
    `lineage.claim_id`) and `lineage-config/2` without acquiring a launch claim; multiple candidate
    packages may be prepared against the same parent checkpoint.

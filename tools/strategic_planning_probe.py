@@ -155,7 +155,7 @@ def arms_for(window: dict[str, Any]) -> tuple[str, ...]:
 
 
 def _state(situation: str, items: list[dict[str, Any]], closed: list[dict[str, Any]] | None = None, *,
-           cut_count: int = 0) -> dict[str, Any]:
+           cut_count: int = 0, aim: str | None = None, episode: dict | None = None) -> dict[str, Any]:
     closed = closed or []
     if type(cut_count) is not int or not 0 <= cut_count < 2**53:
         raise ProbeError('cut_count must be a nonnegative safe integer')
@@ -166,11 +166,19 @@ def _state(situation: str, items: list[dict[str, Any]], closed: list[dict[str, A
         raise ProbeError('flat state exceeds the item, active or recent_closed cap')
     if _bytes(situation) > MAX_SITUATION_BYTES:
         raise ProbeError('situation exceeds 1,200 bytes')
+    def continuity_text(text):
+        return isinstance(text, str) and bool(text.strip()) and _bytes(text) <= 320
+
+    if aim is not None and not continuity_text(aim):
+        raise ProbeError('aim needs nonblank text of at most 320 UTF-8 bytes')
+    if episode is not None and (not isinstance(episode, dict) or set(episode) != {'text', 'cut_age'}
+            or not continuity_text(episode['text']) or type(episode['cut_age']) is not int or episode['cut_age'] not in (0, 1)):
+        raise ProbeError('episode needs bounded text and a cut_age of 0 or 1')
     rows = []
     allocated = {row['id'] for row in [*items, *closed] if 'id' in row}
     available_ids = (f'p{index}' for index in range(1, len(allocated) + len(items) + 1) if f'p{index}' not in allocated)
     for item in items:
-        if item.keys() - {'id', 'text', 'status', 'ready_when', 'parked_at_cut', 'refs'}:
+        if item.keys() - {'id', 'text', 'status', 'ready_when', 'parked_at_cut', 'progress', 'refs'}:
             raise ProbeError('unknown opening plan item field')
         status = item.get('status')
         if (status not in ('active', 'parked') or not isinstance(item.get('text'), str)
@@ -190,9 +198,13 @@ def _state(situation: str, items: list[dict[str, Any]], closed: list[dict[str, A
         if len(refs) > MAX_REFS:
             raise ProbeError('an item holds at most six refs')
         identity = item['id'] if 'id' in item else next(available_ids)
+        progress = item.get('progress', dict(decisions=0, rewrites=0, cuts=0))
+        if (not isinstance(progress, dict) or set(progress) != {'decisions', 'rewrites', 'cuts'}
+                or any(type(count) is not int or not 0 <= count < 2**53 for count in progress.values())):
+            raise ProbeError('progress requires unsigned decision, rewrite and cut counters')
         rows.append(dict(id=identity, text=item['text'], status=status, ready_when=ready,
-                         parked_at_cut=anchor, refs=refs))
-    return dict(cut_count=cut_count, situation=situation, items=rows, recent_closed=list(closed))
+                         parked_at_cut=anchor, progress=progress, refs=refs))
+    return dict(cut_count=cut_count, aim=aim, situation=situation, episode=episode, items=rows, recent_closed=list(closed))
 
 
 def build_working_state(arm: str, window: dict[str, Any]) -> dict[str, Any]:
@@ -211,7 +223,7 @@ def build_working_state(arm: str, window: dict[str, Any]) -> dict[str, Any]:
     if arm == 'flat_1a_prime':
         plan = window.get('plan', {})
         return _state(plan.get('situation', ''), plan.get('items', []), plan.get('recent_closed'),
-                      cut_count=plan.get('cut_count', 0))
+                      cut_count=plan.get('cut_count', 0), aim=plan.get('aim'), episode=plan.get('episode'))
     if arm == 'multi_front_1b':
         fronts = window['fronts']
         items = [dict(text=text, status=band) for band in ('active', 'queued', 'blocked')
@@ -225,7 +237,7 @@ def build_working_state(arm: str, window: dict[str, Any]) -> dict[str, Any]:
     # Successor arms: the committed items may be empty or stale; only the floor carries the summary.
     plan = window.get('handoff_plan', {})
     situation = window.get('handoff_summary', '') if arm == 'handoff_summary_floor' else ''
-    return _state(_clip(situation, MAX_SITUATION_BYTES), plan.get('items', []), cut_count=plan.get('cut_count', 0))
+    return _state(_clip(situation, MAX_SITUATION_BYTES), plan.get('items', []), cut_count=plan.get('cut_count', 0), aim=plan.get('aim'), episode=plan.get('episode'))
 
 
 def _strip_prefix_plan(value):

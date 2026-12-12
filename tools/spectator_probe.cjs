@@ -131,7 +131,8 @@ function sleepMatchesRendered(apiSleep, rendered) {
 
 async function inspectRenderedWorkingState(page, summary, workingState, events) {
   const plan = workingState.snapshots.at(-1);
-  const expectedItems = (plan?.items ?? []).map(item => [item.id, item.status, item.text, item.ready_when || null]);
+  const expectedItems = (plan?.items ?? []).map(item => [item.id, item.status, item.text, item.ready_when || null,
+    ...['decisions', 'rewrites', 'cuts'].map(key => String(item.progress[key]))]);
   expectedItems.sort((a, b) => Number(b[1] === 'active') - Number(a[1] === 'active'));
   const expectedEvents = events.items.map(event => [event.event, event.cause, event.actor,
     event.request_id ?? 'Not recorded', String(event.revision), event.tool_call_id ?? 'Not recorded',
@@ -151,10 +152,16 @@ async function inspectRenderedWorkingState(page, summary, workingState, events) 
       active: text('#watch-plan-active')?.trim() ?? null,
       degraded: text('[data-plan-degraded]')?.trim() ?? null,
       sha: text('[data-plan-sha]'),
-      situation: text('.plan-situation'),
+      aim: text('[data-plan-aim]'),
+      situation: text('[data-plan-situation]'),
+      episode: text('[data-plan-episode]') === null ? null : {
+        text: text('[data-plan-episode]'),
+        cut_age: Number(dock.querySelector('[data-plan-episode]').dataset.cutAge),
+      },
       items: [...(dock?.querySelectorAll('[data-plan-item]') ?? [])].map(row => [
         row.dataset.planItem, row.dataset.status, row.querySelector('.plan-text')?.textContent,
         row.querySelector('[data-plan-ready]')?.textContent ?? null,
+        ...['decisions', 'rewrites', 'cuts'].map(key => row.querySelector(`[data-plan-progress] [data-${key}]`)?.textContent),
       ]),
       events: [...(dock?.querySelectorAll('[data-plan-event]') ?? [])].map(row => [
         row.dataset.planEvent, row.dataset.cause, ...Array.from(row.querySelectorAll('dd'), cell => cell.textContent),
@@ -168,6 +175,8 @@ async function inspectRenderedWorkingState(page, summary, workingState, events) 
     dock_matches_api: rendered.dock === Boolean(summary.working_state) && active === expectedActive,
     snapshot_matches_api: rendered.sha === (plan?.working_state_sha256 ?? null)
       && rendered.situation === (plan ? plan.situation || 'No situation recorded.' : null)
+      && rendered.aim === (plan?.aim ?? null)
+      && isDeepStrictEqual(rendered.episode, plan?.episode ?? null)
       && isDeepStrictEqual(rendered.items, expectedItems),
     commits_match_api: isDeepStrictEqual(rendered.events, expectedEvents),
     plan_items_checked: rendered.items.length,

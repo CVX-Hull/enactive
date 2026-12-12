@@ -290,7 +290,7 @@ details.disclosure > summary::before { content: "▸"; color: var(--muted); } de
 .plan-reader, .plan-snapshot, .plan-history { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .plan-select, .plan-pages { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
 .plan-select select { min-width: 0; max-width: 100%; }
-.plan-situation { white-space: pre-wrap; }
+.plan-aim, .plan-situation, .plan-episode { white-space: pre-wrap; }
 .plan-items, .plan-closed { list-style: none; margin: 0; padding: 0; }
 .plan-refs, .plan-diff ul { margin: 0; padding-inline-start: 16px; }
 .plan-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }

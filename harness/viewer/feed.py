@@ -192,7 +192,7 @@ def from_host(host: HostProjection, steps: Steps, keys: dict[int, list[str]]) ->
         delivery_id = entry_id(trace_anchor(mark.actor_index, mark.line))
         joined_cut_id = entry_id(trace_anchor(cut.actor_index, cut.line)) if joined else None
         if joined:
-            briefing = {name: mark.fields[name] for name in ('knowledge_version', 'leads_count', 'index_count', 'delta_counts', 'summary')}
+            briefing = {name: mark.fields[name] for name in ('knowledge_version', 'leads_count', 'index_count', 'printed_counts', 'delta_counts', 'summary')}
             briefings.setdefault(joined_cut_id, dict(briefing, delivery_id=delivery_id, delivery_line=mark.line,
                 request_id=mark.fields['receiving_player_request_id'],
                 briefing_tokens=cut.fields['briefing_tokens'], source_ids_count=cut.fields['source_ids_count']))

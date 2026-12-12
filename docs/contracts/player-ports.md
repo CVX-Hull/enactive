@@ -77,7 +77,7 @@ delivered knowledge (`citation_source_ids` / `depiction_source_id`) or the verif
 - When `status` is `available`: `source` (`computer-source/1`), blinded `origin`
   (`{admission, actor, step}` where `admission` is `"current"` or a session alias `s01`…
   with zero raw world/lineage labels), `clickable` (`true` on current-session frames,
-  `false` on ancestor frames) and optional `clock_label` from `delivered-knowledge/6`.
+  `false` on ancestor frames) and optional `clock_label` from `delivered-knowledge/7`.
 - When `status` is `unavailable`: closed `reason` (`unknown-or-out-of-scope`, `missing`,
   `integrity-failed` or `image-limit`). Ancestor I/O, missing-file, symlink, size-limit or
   digest failures return a clean `unavailable` result and never trip `runtime.stop`.
@@ -95,7 +95,7 @@ validate the metadata; only semantic arguments reach the mechanical runtime.
 
 The read arguments are `{id_or_title,intent,?by,?cites}`. The default `any` and
 existing `id` resolve current records and public redirects. Explicit history reads
-use only the eligible `delivered-knowledge/6` archive:
+use only the eligible `delivered-knowledge/7` archive:
 
 | `by` | Meaning of `id_or_title` |
 | --- | --- |

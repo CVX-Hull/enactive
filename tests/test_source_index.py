@@ -201,6 +201,7 @@ def test_cli_freezes_board_and_evicted_pins_are_provenance_not_retrieval(tmp_pat
     run = _make_closed_run(tmp_path, 'ancestor')
     evicted = SESSION + '-2'
     item = dict(id='p1', text='Check camp', status='parked', ready_when='When the path clears', parked_at_cut=1,
+                progress=dict(decisions=0, rewrites=0, cuts=0),
                 refs=[dict(kind='source_id', id=identity) for identity in (ID, evicted)])
     board = dict(empty_working_state(), revision=6, cut_count=3, next_id=2, items=[item])
     board_bytes = serialize_working_state(board)
@@ -227,7 +228,7 @@ def test_cli_freezes_board_and_evicted_pins_are_provenance_not_retrieval(tmp_pat
 
 def test_freezing_resume_rejects_retired_working_state_bytes(tmp_path):
     prior = tmp_path / 'working-state-final.json'
-    prior.write_bytes(serialize_working_state(empty_working_state()).replace(b'/3"', b'/2"'))
+    prior.write_bytes(serialize_working_state(empty_working_state()).replace(b'/4"', b'/3"'))
     package = tmp_path / 'successor'
     with pytest.raises(ValueError, match='invalid-working-state'):
         write_package_continuity(package, root=tmp_path, prior_working_state=prior)

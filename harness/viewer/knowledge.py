@@ -12,7 +12,7 @@ from harness.evaluation.core.records import EvaluationError, loads
 from harness.evaluation.core.sources import CURRENT_INPUTS, MANIFEST_SCHEMA, background_requests, read_manifest, read_operations
 from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError
 from .curator import read_rooted
-from .telemetry import actor_working_state, briefing_rows, working_state_event
+from .telemetry import actor_working_state, briefing_printed_counts, briefing_rows, working_state_event
 from . import frame, views
 
 #: A delivered position names only an opaque session alias, and a citation only a frame `<session>-<n>`.
@@ -376,6 +376,8 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
                           'receiving_player_request_id'))
         item.update(type=event.type, line=event.line)
         update = f.get('kind') == 'update'
+        if (printed := briefing_printed_counts(f)) is not None:
+            item['printed_counts'] = printed
         for name in ('article_ids', 'fact_ids', 'index_ids', *(('removed_ids',) if update else ())):
             add_ids(item, name, f.get(name))
         if update:

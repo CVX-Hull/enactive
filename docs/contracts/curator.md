@@ -155,7 +155,7 @@ govern the fields.
 | `seen`, `valid_from`, `valid_to` | software | Sighting and end positions (`valid_to` is null until an `ended` retirement or single-timeline `changed` supersession sets it) |
 | `lineages` | software | Lineages observed on cited frames (world-bound facts only) |
 | `lifecycle_state` | software | `active`, `contested`, `superseded`, `retracted` or `ended` |
-| `stale_citations`, `needs_review` | software | Fixed-point review flags propagated over two-strength `depends_on` and citations (stored `stale_citations` may record a lapsed `state_key`; delivered `stale_citations` names history record IDs only while `needs_review` still propagates) |
+| `stale_citations`, `needs_review` | software | Fixed-point review flags propagated over two-strength `depends_on` and citations (stored `stale_citations` may record a lapsed `state_key`; `delivered-knowledge/7` resolves stale `state_key`s to terminal disclosed public history IDs while keeping delivered `stale_citations` to history record IDs only and propagating `needs_review`) |
 | `published_in`, `session` | software | Version and curator session that published it |
 | `retagged` | software | Optional list of `{from, to, version}` tag reassignments |
 | `superseded_by` + `superseded_reason` or `retired` | software | Replacement ID list and `superseded_reason` (`restated`, `narrowed`, `corrected`, `changed`; lifecycle is `superseded`, `retracted`, or `ended` for `changed`), or retirement record (`wrong` or `ended` events); mutually exclusive except per-lineage `ended` forks combining `changed` and `retired.events` with `valid_to: null` |
@@ -902,7 +902,10 @@ Proxy shutdown and unsettled accounting are separate
 ## Delivery boundary
 
 The exporter selects current records for the package's world, lineage and context.
-`delivered-knowledge/6` carries public history redirects, terminal dispositions and
+`delivered-knowledge/7` carries public history redirects, terminal dispositions, derived
+`history.retirement_evidence_candidates` (current public fact IDs sharing a citation with
+an `ended` fact's `retired.events[*].end_citations`, explicitly distinct from certified
+`superseded_by` successors), resolved stale `state_key` history IDs, and
 a separate archive of eligible older bodies. It blinds raw world, lineage and session
 labels. An old ID, old body, old source and current terminal pointer each have their
 own eligibility check. Historical bodies require known surviving ancestry and fit a
@@ -931,7 +934,7 @@ A change to a format here migrates its readers and writers in the same change
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes and `provider-error` exit `75` |
 | `tools/curator_host/runtime.py`, `shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, `operational-notes/2`, `sleep-consolidation/2` summaries and offline Wake error-token density |
 | `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/5` and `curator-fact/8` shapes to the curator (including interleaved `hygiene`) |
-| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/6`, `campaign-run/19`, `lineage-head/3` `operational_notes` pins and Wake-boundary fenced prompt rendering |
-| `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/6` validation, `player-knowledge/5` reads and compact query hits, ranking and projections |
+| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/19`, `lineage-head/3` `operational_notes` pins and Wake-boundary fenced prompt rendering |
+| `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/7` validation, `player-knowledge/5` reads and compact query hits, flat `part_of` article hubs, stale-premise grouping, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
-| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/11`) and delivered snapshots |
+| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/12`) and delivered snapshots |

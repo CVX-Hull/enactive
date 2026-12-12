@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Replay the image projections of current (player-host/17, telemetry 17) and sealed historical (player-host/13 and
-/14) runs without a provider or the game. A run is read as the kind its manifest says: a current run's actors
+"""Replay the image projections of current (player-host/18, telemetry 18) and sealed historical (player-host/13, /14
+and /17) runs without a provider or the game. A run is read as the kind its manifest says: a current run's actors
 `actor-<N>` in numeric order, a sealed run through `harness/historical/`; one command never mixes the two kinds.
 `--schedule FILE` (`curator-coverage-schedule/2` for a current run, `/1` for a sealed one; one run) replays each
 request's covered prefix from the recorded curator coverage to project each recorded cut, its uncovered-cut fallback
@@ -414,7 +414,7 @@ class ActorTrace:
     route: dict
     manifests: dict
     completions: dict
-    archived: bool = False
+    legacy_accounting: bool = False
     coverage: list[int] | None = None  # covered turns at each foreground request, from a recorded schedule
 
     @property
@@ -514,7 +514,7 @@ def read_actor(path, route, archive):
         if host[key] != route[key]:
             raise ValueError(f'host-start and route disagree on {key}')
     telemetry = host['telemetry_version']
-    if sealed and telemetry not in (13, 14):
+    if sealed and telemetry not in (13, 14, 17):
         raise ValueError(f'unsupported manifest replay from sealed telemetry {telemetry}')
     if not sealed and (host['schema'], telemetry) != (HOST_SCHEMA, HOST_TELEMETRY):
         raise ValueError(f'unsupported manifest replay: expected {HOST_SCHEMA} telemetry {HOST_TELEMETRY}')
@@ -523,7 +523,7 @@ def read_actor(path, route, archive):
     expected = {key for key, event in starts.items() if (event.purpose or attempt_purpose(event.fields)) == 'player'}
     if not expected or expected != manifests.keys():
         raise ValueError('foreground request starts and exact manifests differ')
-    return ActorTrace(events, route, manifests, indexed(events, 'response-complete'), archived=sealed)
+    return ActorTrace(events, route, manifests, indexed(events, 'response-complete'), legacy_accounting=telemetry in (13, 14))
 
 
 def scheduled_cut(route, context, cut, briefing_tokens, turn, covered):
@@ -573,7 +573,7 @@ def analyze_actor(actor, calibration, *, coordinated=False):
     notices = indexed(events, 'tail-notice')
     refusals = indexed(events, 'broker-refusal')
     telemetry = events[0].fields['telemetry_version']
-    spend, observed_totals = response_accounting(events, starts, events[-1].fields, actor.archived)
+    spend, observed_totals = response_accounting(events, starts, events[-1].fields, actor.legacy_accounting)
 
     policies = new_policies(route, coordinated)
     content = defaultdict(list)
@@ -581,7 +581,7 @@ def analyze_actor(actor, calibration, *, coordinated=False):
     previous, previous_sent, previous_omitted = [], set(), set()
     previous_id, previous_logical = None, None
     archive_replay = None
-    if actor.archived:
+    if actor.legacy_accounting:
         from harness.historical.replay import BackgroundReplay
         archive_replay = BackgroundReplay()
     plan_updates = 0
@@ -784,7 +784,7 @@ def totals_for(actors):
     result = {}
     total_spend = sum(amount for kind, amount in spend.items() if kind != 'responses_without_reported_cost')
     percent_key, total_key = 'percent_reported_spend_saved', 'reported_spend_usd'
-    if any(actor['telemetry_version'] != HOST_TELEMETRY for actor in actors):
+    if any(actor['telemetry_version'] in (13, 14) for actor in actors):
         from harness.historical.replay import ARCHIVE_SPEND_KEYS
         percent_key, total_key = ARCHIVE_SPEND_KEYS
     for name, row in policies.items():

@@ -14,6 +14,10 @@ import sys
 
 from harness.contracts import CAMPAIGN_RECEIPT, DELIVERED_KNOWLEDGE, PLAYER_HOST_INPUTS, PLAYER_KNOWLEDGE
 from harness.evaluation.core import records, sources
+from harness.historical import (iter_historical_host, read_historical_knowledge, read_historical_manifest,
+                                read_historical_plans, run_archive_entry)
+from harness.historical.archive import ArchiveSession
+from harness.historical.evaluation import briefing_shown_ids as archived_briefing_shown_ids
 from harness.jsonio import canonical, strict_loads
 from harness.trace.projection import _result, _result_values
 from harness.trace.stores import sealed
@@ -145,6 +149,8 @@ class Admission:
     opening_walls: dict = field(default_factory=dict)
     replay: dict = field(default_factory=dict)
     exposure: dict = field(default_factory=dict)
+    archive: ArchiveSession | None = None
+    archived_plans: dict = field(default_factory=dict)
 
     @property
     def session(self):
@@ -153,6 +159,12 @@ class Admission:
     @property
     def resumed(self):
         return (self.manifest.get('lineage') or {}).get('parent_checkpoint_sha256') is not None
+
+    def actor_traces(self):
+        if self.archive is None:
+            return sleep.sealed_actor_traces(self.run, self.session)
+        traces = {path.parent.name: path for path in (self.run/'actors').glob('*/host.jsonl')}
+        return dict(sorted(traces.items(), key=lambda pair: actor_id_ordinal(pair[0])))
 
     def ingest_page(self, page):
         self.operations.update((op['id'], op) for op in page['operations'])
@@ -186,13 +198,13 @@ def _turns(admissions):
     epoch = 0
     for admission in admissions:
         context_cuts, handoffs, turns_before = 0, 0, len(turns)
-        traces = sleep.sealed_actor_traces(admission.run, admission.session)
+        traces = admission.actor_traces()
         admission.actors.update(traces)
         for actor, path in traces.items():
             epoch += 1
             requests, cuts, pending = {}, set(), defaultdict(list)
             turn = None
-            for entry in sources.iter_host(path, actor, session=admission.session, partial_tail=True):
+            for entry in iter_historical_host(path, actor, admission.archive, session=admission.session, partial_tail=True):
                 line, event, kind = entry.line, entry.fields, entry.type
                 if entry.wall is not None:
                     event = dict(event, _wall=entry.wall)
@@ -388,13 +400,15 @@ class Knowledge:
             for path in sorted(directory.glob('v*.json')):
                 self.external[path.stem].append(path)
             if (directory/'delivered-knowledge.json').is_file():
-                snapshot = self.load(directory/'delivered-knowledge.json')
+                snapshot = _json(directory/'delivered-knowledge.json')
                 self.external[snapshot['version']].append(directory/'delivered-knowledge.json')
 
-    def load(self, path):
+    def load(self, path, schema=DELIVERED_KNOWLEDGE):
         if path not in self.cache:
-            self.cache[path] = _json(path, DELIVERED_KNOWLEDGE)
-        return self.cache[path]
+            self.cache[path] = _json(path)
+        if self.cache[path].get('schema') == schema:
+            return self.cache[path]
+        raise ValueError(f'{path}: expected {schema}')
 
     def for_actor(self, admission, actor):
         identity = admission.session, actor
@@ -403,14 +417,17 @@ class Knowledge:
         return self.actors[identity]
 
     def _actor_snapshots(self, admission, actor):
+        archive = admission.archive
+        frozen_schema, delivery_schema = archive.combination.inputs[:2] if archive else (PLAYER_HOST_INPUTS, DELIVERED_KNOWLEDGE)
         actor_dir = admission.run/'actors'/actor
         initial = next((path for path in (actor_dir/'delivered-knowledge.json',
                                           admission.run/'delivered-knowledge.json') if path.is_file()), None)
         frozen = actor_dir/'frozen.json'
-        package = _json(frozen, PLAYER_HOST_INPUTS) if frozen.is_file() else admission.manifest
+        package = _json(frozen, frozen_schema) if frozen.is_file() else admission.manifest
         known_digest = package.get('files', {}).get('delivered-knowledge.json')
-        start = (sources.read_bound_knowledge(initial.parent, known_digest, DELIVERED_KNOWLEDGE, strict=True)
-                 if initial and known_digest else self.load(initial) if initial else None)
+        reader = read_historical_knowledge if archive else sources.read_bound_knowledge
+        start = (reader(initial.parent, known_digest, delivery_schema, strict=True)
+                 if initial and known_digest else self.load(initial, delivery_schema) if initial else None)
         entries = {}
         local = {}
         if start:
@@ -437,7 +454,7 @@ class Knowledge:
                         raise ValueError(f'{path}: snapshot differs from the recorded digest')
                     snapshot = strict_loads(raw)
                     if (snapshot.get('schema'), snapshot.get('version'), snapshot.get('repository_id'),
-                            snapshot.get('commit')) != (DELIVERED_KNOWLEDGE, version,
+                            snapshot.get('commit')) != (delivery_schema, version,
                                                         entry.get('repository_id'), entry.get('commit')):
                         raise ValueError(f'{path}: snapshot differs from the adoption entry')
                     local[version] = snapshot
@@ -448,7 +465,7 @@ class Knowledge:
             entry = entries.get(version)
             matches = []
             for path in self.external[version]:
-                snapshot = self.load(path)
+                snapshot = self.load(path, delivery_schema)
                 if repository is None or snapshot['repository_id'] != repository or snapshot['version'] != version:
                     continue
                 if entry is not None and (snapshot['commit'] != entry['commit']
@@ -510,6 +527,8 @@ def _committed_state(admission, actor, event, previous_tip):
     if type(ordinal) is not int or ordinal < 1:
         raise ValueError('Working-state trace commit ordinal must be positive')
     tip = {key: event[key] for key in ('ordinal', 'commit_sha256', 'state_sha256')}
+    if admission.archive:
+        return admission.archived_plans['commit', ordinal].state
     path = admission.run/'working-state-commits'/f'v{ordinal}.json'
     if not path.exists():
         path = admission.run/'actors'/actor/'working-state-commits'/f'v{ordinal}.json'
@@ -639,7 +658,7 @@ class BoardLifecycle:
             anchor = item['parked_at_cut']
             rows.append(dict(id=identity, status=item['status'], ready_when=item['ready_when'],
                              parked_at_cut=anchor, parked_cuts=None if anchor is None else state['cut_count'] - anchor,
-                             refs=refs))
+                             progress=item.get('progress'), refs=refs))
         if cause == 'update_plan':
             closed = {row['id']: row['closed_as'] for row in state['recent_closed']}
             for identity, record in list(self.pending.items()):
@@ -659,7 +678,8 @@ class BoardLifecycle:
                     record['recovery'] = dict(kind=recovery, at=point)
                     self.pending.pop(identity, None)
         if cause != 'final' or state != self.state:
-            self.snapshots.append(dict(at=point, cause=cause, revision=state['revision'], items=rows))
+            self.snapshots.append(dict(at=point, cause=cause, revision=state['revision'], aim=state.get('aim'),
+                                       episode=state.get('episode'), items=rows))
         self.state = state
         return earned
 
@@ -668,27 +688,35 @@ class BoardLifecycle:
         self.previous_final, self.previous_point = final, point
 
 
-def _briefing_shown_ids(event, snapshot=None):
-    """Fact IDs printed in a current delivered briefing envelope (fact rows and inline article fact_ids)."""
-    if 'text' not in event:
-        raise ValueError('delivered briefing event is missing its redacted text envelope')
-    # The delivery envelope preserves displayed rows, including compact world rows
-    # without citations and directly printed filed facts outside the standalone index.
-    payload = strict_loads(event['text'].split('\n', 2)[1])
-    rows = [*payload['world_situation']['rows'], *payload['leads'], *payload['index']]
-    return ({row['id'] for row in rows if row['kind'] == 'fact'}
-            | {identity for row in rows for identity in row.get('fact_ids', [])})
+def _briefing_shown_ids(event, *, archived=False):
+    """Full-prose fact exposure from the fitted briefing."""
+    if archived:
+        return archived_briefing_shown_ids(event)
+    printed = event.get('printed')
+    if not isinstance(printed, dict):
+        raise ValueError('delivered briefing is missing typed printed IDs')
+    return set(printed['world']) | set(printed['index']) | {
+        identity for ids in printed['article_fact_ids'].values() for identity in ids}
 
 
 def _briefing_row(turn, line, event, snapshot, opening, shown):
+    printed = event.get('printed')
+    counts = None
+    if printed is not None:
+        counts = {key: len(printed[key]) for key in ('world', 'world_compact', 'leads', 'index', 'handbook', 'stale_premises')}
+        counts.update(article_fact_ids=sum(map(len, printed['article_fact_ids'].values())),
+                      read_ids_world=len(printed['read_ids']['world']),
+                      read_ids_tactical=len(printed['read_ids']['tactical']),
+                      stale_dependents=sum(len(group['dependent_ids']) for group in printed['stale_premises']))
     row = dict(at=turn.where(line), boundary='opening' if opening else 'cut', version=event.get('version'),
                snapshot_available=snapshot is not None,
                repository_id=snapshot['repository_id'] if snapshot else None, standalone_fact_limit=FACT_LIMIT,
-               shown_standalone_facts=len(event.get('index_ids', [])), omissions=[])
+               shown_standalone_facts=counts['index'] if counts is not None else len(event.get('index_ids', [])),
+               printed_counts=counts, omissions=[])
     if snapshot is None:
         return row
     articles = _world_articles(snapshot)
-    listed = set(event.get('article_ids', []))
+    listed = set(event.get('article_ids', [])) if printed is None else set(printed['leads'])
     for identity, fact in sorted(_world_facts(snapshot).items()):
         if identity in shown:
             continue
@@ -710,9 +738,12 @@ def _knowledge_and_board(admissions, turns, knowledge):
             actor_turns = admission.traces.get(actor, [])
             actor_dir = admission.run/'actors'/actor
             start, find = knowledge.for_actor(admission, actor)
-            initial = _board_state(actor_dir/'working-state.json')
-            if initial is None and actor_id_ordinal(actor) == 1:
-                initial = _board_state(admission.run/'working-state.json')
+            if admission.archive:
+                initial = admission.archived_plans['actor-opening', actor].state
+            else:
+                initial = _board_state(actor_dir/'working-state.json')
+                if initial is None and actor_id_ordinal(actor) == 1:
+                    initial = _board_state(admission.run/'working-state.json')
             same_admission = board.previous_point is not None and board.previous_point['session'] == admission.session
             actor_point = dict(session=admission.session, actor=actor, request_id=None)
             local_sources = admission.sources
@@ -743,7 +774,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
                         if snapshot is not None:
                             repository = snapshot['repository_id']
                         if event.get('kind') == 'briefing':
-                            shown = _briefing_shown_ids(event, snapshot)
+                            shown = _briefing_shown_ids(event, archived=admission.archive is not None)
                             row = _briefing_row(turn, line, event, snapshot, opening, shown)
                             briefings.append(((turn.index, line), turn.epoch, row))
                             for identity in shown:
@@ -751,7 +782,8 @@ def _knowledge_and_board(admissions, turns, knowledge):
                             opening = False
                     elif kind == 'tail-notice':
                         notices.extend(dict(at=point, kind=name) for name in event.get('kinds', [])
-                                       if name in {'parked-recheck', 'premise-degraded', 'resume-degraded'})
+                                       if name in {'parked-recheck', 'premise-degraded', 'resume-degraded',
+                                                   'strategic-review', 'recurrence-cue', 'pre-cut-watermark'})
                     elif kind in {'handoff', 'player-finish'}:
                         final_digest = event.get('working_state_sha256')
                         final_wall = event.get('_wall')
@@ -777,9 +809,13 @@ def _knowledge_and_board(admissions, turns, knowledge):
                     for identity, method, article in _knowledge_evidence(event, snapshot):
                         discoveries[repository, identity].append(((turn.index, line), dict(at=point, method=method,
                                                                              article_id=article)))
-            final = _board_state(actor_dir/'working-state-final.json')
-            if final is not None and final_digest and working_state_sha256(final) != final_digest:
-                raise ValueError(f'{actor_dir}: final working state differs from the lifecycle event')
+            if admission.archive:
+                archived_final = admission.archived_plans.get(('actor-final', actor))
+                final = archived_final.state if archived_final else None
+            else:
+                final = _board_state(actor_dir/'working-state-final.json')
+                if final is not None and final_digest and working_state_sha256(final) != final_digest:
+                    raise ValueError(f'{actor_dir}: final working state differs from the lifecycle event')
             board.end_actor(final, actor_point, snapshot, local_sources, final_wall)
 
     epoch_last = {}
@@ -819,7 +855,11 @@ def _knowledge_and_board(admissions, turns, knowledge):
 
 def _omission_summary(briefings, distinct_discovery_events):
     omissions = [row for briefing in briefings for row in briefing['omissions']]
+    counts = Counter()
+    for briefing in briefings:
+        counts.update(briefing['printed_counts'] or {})
     return dict(briefings=briefings, missing_snapshots=sum(not row['snapshot_available'] for row in briefings),
+                printed_counts=dict(counts) if counts else None,
                 omission_instances=len(omissions), distinct_omitted_facts=len({r['fact_id'] for r in omissions}),
                 discovered=sum(row['discovery'] is not None for row in omissions),
                 distinct_discovery_events=distinct_discovery_events,
@@ -888,11 +928,17 @@ def evaluate(paths, *, campaign_dir=None, lineage_dir=None, knowledge_dir=None, 
     input_paths = set()
     for path in paths:
         run, manifest = sleep.closed_campaign(path)
+        archive = run_archive_entry(run)
+        plans = {}
+        if archive:
+            manifest = read_historical_manifest(run)
+            plans = {(plan.source, plan.commit['ordinal'] if plan.commit else plan.actor): plan
+                     for plan in read_historical_plans(run)}
         receipt_path = run/'receipt.json'
         receipt = _json(receipt_path, CAMPAIGN_RECEIPT) if receipt_path.exists() else {}
         if receipt and receipt['session'] != manifest['session']:
             raise ValueError(f'{receipt_path}: receipt belongs to another session')
-        admissions.append(Admission(run, manifest, receipt))
+        admissions.append(Admission(run, manifest, receipt, archive=archive, archived_plans=plans))
         input_paths.add(manifest['session'])
     if not admissions or len(admissions) != len(input_paths):
         raise ValueError('Provide one or more distinct sessions in admission order')
@@ -905,7 +951,19 @@ def evaluate(paths, *, campaign_dir=None, lineage_dir=None, knowledge_dir=None, 
     metrics = _game_metrics(campaign_dir, metric_paths, input_paths)
     knowledge = Knowledge(knowledge_dir)
     for admission in admissions:
-        admission.replay = sleep.shadow_replay(admission.run, settings=sleep_model.ModelSettings(model),
+        if admission.archive:
+            if seed_path is not None or candidate is not None:
+                raise ValueError('Sleep proposal replay requires a current session')
+            for page in sleep.sealed_wake_pages(admission.run, admission.session):
+                admission.ingest_page(page)
+            wake = wake_metrics.new_state()
+            wake_metrics.advance(wake, admission.actor_traces())
+            admission.replay = dict(status='archived-wake-counts', spend_usd='0', segments=[],
+                                    wake_foreground_tokens=wake['tokens'], wake_foreground_responses=wake['attempts'],
+                                    wake_usage_complete=wake['complete'],
+                                    rsi_tax_budget_tokens=wake_metrics.rsi_budget(wake['tokens']))
+        else:
+            admission.replay = sleep.shadow_replay(admission.run, settings=sleep_model.ModelSettings(model),
                                                lineage_dir=lineage_dir, seed_path=seed_path, candidate=candidate,
                                                _on_page=admission.ingest_page)
     turns = _turns(admissions)

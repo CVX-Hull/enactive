@@ -10,13 +10,16 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { crc32, deflateSync } from 'node:zlib';
 import { McpClient } from '@earendil-works/pi-mcp';
-import { plan, item } from './plan-fixture.mjs';
+import { plan, item as legacyItem } from './plan-fixture.mjs';
 import { contextTokens, runHost, validateConfiguration } from '../host.mjs';
 import { serializeWorkingState, workingStateSchema } from '../working-state.mjs';
 import { compactSourceIds, coverageEntry, cutBriefing, cutMarker, substantiveDelta, CUT_DELTA_CHARS, CUT_BRIEFING_ARTICLES, CUT_BRIEFING_CHARS,
   CUT_BRIEFING_FACTS, CUT_BRIEFING_SNIPPET_CHARS, validateKnowledge } from '../knowledge.mjs';
 import { contest, knowledge, listUpdate } from './delivery-scenario.mjs';
-import { actorId, article, fact, model, png, position, realDelay, reply, route, scenario, sessionId, usageRecord } from './host-scenario.mjs';
+import { actorId, article, fact, model, png, position, realDelay, reply, route as fixtureRoute, scenario, sessionId, usageRecord } from './host-scenario.mjs';
+const route = () => ({...fixtureRoute(), schema:'player-host/18'});
+
+const item = (ordinal, fields = {}) => legacyItem(ordinal, {progress:{decisions:0, rewrites:0, cuts:0}, ...fields});
 
 const boardIn = payload => JSON.parse(messageText(payload.messages[1]).split('BEGIN FALLIBLE KNOWLEDGE')[1].split('\n')[1]).working_state;
 const tokenCut = {high_mark:60_000, low_mark:2_600, min_free:1};
@@ -273,7 +276,7 @@ test('a high-mark cut delivers a bounded briefing, clears stale usage and warnin
     return observe(n, 1, [3, 4].includes(n) ? 95_000 : n === 5 ? 12_345 : 16);
   }, {contextCut:tokenCut, maxImages:12});
   const start = events.find(event => event.type === 'host-start');
-  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/17', 17, tokenCut]);
+  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/18', 18, tokenCut]);
   assert.ok(start.unsupported_features.includes('compaction'));
   const [held, cut] = cutEvents(events);
   assert.equal(cutEvents(events).length, 2);
@@ -300,7 +303,7 @@ test('a high-mark cut delivers a bounded briefing, clears stale usage and warnin
     source_ids:['1..3'], recent_intents:['State the fixture action']});
   assert.equal(marker[2], 'END CONTEXT CUT');
   const briefings = events.filter(event => event.type === 'knowledge-delivery' && event.kind === 'briefing');
-  assert.deepEqual(briefings.map(event => [event.receiving_player_request_id, event.article_ids, event.index_ids]),
+  assert.deepEqual(briefings.map(event => [event.receiving_player_request_id, event.printed.leads, event.printed.index]),
     [['request-1', ['article-b', 'article-a'], ['fact-alone']], ['request-5', ['article-b', 'article-a'], ['fact-alone']]]);
   const briefing = briefings.at(-1);
   const data = JSON.parse(briefing.text.split('\n')[1]);
@@ -391,11 +394,11 @@ test('a cut briefing is bounded: recent articles as leads and recent standalone 
   const small = cutBriefing(store(CUT_BRIEFING_FACTS + 5));
   const data = JSON.parse(small.text.split('\n')[1]);
   const kept = [2, 1, 0, ...Array.from({length:CUT_BRIEFING_ARTICLES - 3}, (_, n) => CUT_BRIEFING_ARTICLES + 2 - n)].map(n => `article-${n}`);
-  assert.deepEqual([small.kind, small.article_ids, data.leads.map(lead => lead.id)],
+  assert.deepEqual([small.kind, small.printed.leads, data.leads.map(lead => lead.id)],
     ['briefing', kept, kept]);
   assert.deepEqual(data.leads[0], {id:'article-2', kind:'article', title:'Article 2', lead:'Lead 2. More detail.', fact_ids:['filed-2']});
   const recent = Array.from({length:CUT_BRIEFING_FACTS}, (_, n) => `fact-${CUT_BRIEFING_FACTS + 4 - n}`);
-  assert.deepEqual([small.index_ids, data.index[0], data.unlisted_entries],
+  assert.deepEqual([small.printed.index, data.index[0], data.unlisted_entries],
     [recent, {id:'fact-28', kind:'fact', title:'Fact 28', index:'Standalone claim 28'}, 3 + 5]);
   const large = cutBriefing(store(5_000));
   assert.equal(JSON.parse(large.text.split('\n')[1]).unlisted_entries, 3 + 5_000 - CUT_BRIEFING_FACTS);
@@ -425,14 +428,14 @@ test('a cut briefing stays within its serialized size cap however long the entri
   assert.equal(listed.length, CUT_BRIEFING_FACTS);
   assert.deepEqual(listed, Array.from({length:listed.length}, (_, n) => `fact-${29 - n}`));
   assert.equal(data.unlisted_entries, 5 + 30 - data.leads.length - listed.length);
-  assert.deepEqual([bounded.article_ids, bounded.index_ids], [data.leads.map(lead => lead.id), listed]);
+  assert.deepEqual([bounded.printed.leads, bounded.printed.index], [data.leads.map(lead => lead.id), listed]);
 
   // Edge cases: an empty store and a store whose only article needs clipping are bounded too.
   const empty = cutBriefing({...knowledge(), articles:[], facts:[]});
   assert.deepEqual([payload(empty).leads, payload(empty).index, payload(empty).unlisted_entries], [[], [], 0]);
   const lone = cutBriefing({...knowledge(), articles:[articles[4]], facts:[filed[4]]});
   assert.ok(size(lone) <= CUT_BRIEFING_CHARS);
-  assert.deepEqual([lone.article_ids, payload(lone).unlisted_entries], [['article-4'], 0]);
+  assert.deepEqual([lone.printed.leads, payload(lone).unlisted_entries], [['article-4'], 0]);
   assert.ok(payload(lone).leads[0].title.endsWith('…'));
   const single = cutBriefing({...knowledge(), articles:[articles[0]], facts:[filed[0]]});
   assert.deepEqual([payload(single).leads.map(lead => lead.lead.length), payload(single).unlisted_entries],
@@ -1026,14 +1029,14 @@ test('repeated uncovered cuts track partial then full catch-up including read-on
 
 test('uncovered best-effort retains the largest fitting reducing prefix even when a longer prefix grows tokens', async t => {
   // With maxImages=3, block=3, T1=1 img, T2=1 img, T3=2 imgs + unknown op (fencing allCuttable to [T1, T2]),
-  // T4=1 img (protected=1): at request-5, uncut (5 imgs) omits 3 -> 2 sent (before-briefing > uncoveredHighMark 4,484);
+  // T4=1 img (protected=1): at request-5, uncut (5 imgs) omits 3 -> 2 sent (before-briefing > uncoveredHighMark 4,567);
   // k=1 (4 imgs) omits 3 -> 1 sent (reduces!); k=2 (3 imgs, full prefix) omits 0 -> 3 sent (grows ~+1k!).
   // Uncovered best_effort must select k=1 instead of holding.
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-nonmono-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
   const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
-  const configuration = {...route(), context_cut:{high_mark:2_690, low_mark:1, min_free:1}, max_context_images:3, context_image_block:3};
+  const configuration = {...route(), context_cut:{high_mark:2_740, low_mark:1, min_free:1}, max_context_images:3, context_image_block:3};
   let calls = 0;
   t.mock.method(McpClient.prototype, 'connect', async () => {});
   t.mock.method(McpClient.prototype, 'close', async () => {});

@@ -62,7 +62,7 @@ class LiveKnowledge:
     """Newer delivered-knowledge versions for the actors of one run (`live_knowledge_updates`).
 
     The curator runner leaves each confirmed version whole as `vN.json` in `source`. `poll` adopts the
-    highest one above the current version that is `delivered-knowledge/6`, names version `vN` and comes
+    highest one above the current version that is `delivered-knowledge/7`, names version `vN` and comes
     from the repository of the version already held (any repository after the empty file). For the
     running actor (`begin`) it copies the file to `knowledge/vN.json` in the actor's directory, publishes
     the actor's update list with one more `knowledge-update-entry/1` line and has the application serve the
@@ -397,7 +397,7 @@ class HostEvents:
             if not self.started and kind != 'host-start' and not (kind == 'settled' and value.get('ok') is False):
                 raise ControlError('Host event lacks current origin')
             if kind=='host-start':
-                if (self.started or type(value.get('telemetry_version')) is not int or value['telemetry_version']!=17
+                if (self.started or type(value.get('telemetry_version')) is not int or value['telemetry_version']!=18
                         or value.get('schema')!=HOST_SCHEMA or 'reflection' in value):raise ControlError('Unsupported/repeated current host trace')
                 self.started=True
             elif kind in ('tool-start','tool-result'):
