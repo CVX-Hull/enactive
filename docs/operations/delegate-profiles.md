@@ -17,7 +17,7 @@ kind of work.
 
 | Question about the task | What the lead can rely on |
 | --- | --- |
-| How much design or risk does the worker take on? | The only matched comparisons cover one bounded code leaf and one prose leaf. No delegated worker has a recorded result on a brief with open design. |
+| How much design or risk does the worker take on? | Matched comparisons cover one bounded code leaf (`#834`), one prose leaf (`#811`), and one hard cross-boundary leaf (`#1315`, `gpt-6.2-sol` High preferred blind over `gpt-6.3-astra` High). No delegated worker has a recorded result on a brief with open design. |
 | Does the task need network access, the whole suite, a commit or an enforced read-only review? | The configured delegate starts request automatic mode on all three coding agents (observed through Codex CLI `0.172.0`, Claude Code `2.1.332` and Antigravity CLI `1.5.21`–`1.5.23`; on Antigravity CLI `1.5.20`, `--mode auto` warned that auto mode is unavailable for this account and fell back to default mode), so no start enforces read-only access, and a worker can run checks and commit through the hook. The call's post-run check reports unexpected edits ([starts](coding-agents.md#starting-a-delegate-on-any-coding-agent)). Earlier Codex and Antigravity evidence below came from starts that used sandboxes, permission limits or a no-command note and is not re-measured. |
 | Does the task need a game frame read? | The reviewer starts on Claude Opus 5.5, GPT-6.2 Sol, GPT-6.2 Astra and Gemini 4 Carbon ([probes](../acceptance/2026-11-25-delegate-start-probes.md#frame-reading)) and on Gemini 4 Neon ([later start](../acceptance/2026-11-26-run-evidence-diagnosis.md#frame-reading-on-gemini-4-neon)) read text and a highlighted button from a retained frame correctly. So does every smaller model started on the same frames, in 9 to 52 seconds: Claude Fable 5.2, Sonnet 5.5 and Haiku 5.5, GPT-6.1 Terra, GPT-6 Luna at High and Low, and Gemini 4 Hydrogen, Gemini 4 Argon and Gemini 3.8 Flash. GPT-OSS 120B reports no tool that renders an image, and Claude Opus 5.5 through Antigravity returns no answers ([across tiers](../acceptance/2026-11-26-diagnosis-and-frame-reading-across-model-tiers.md#frame-reading)). Comparing two frames and reading a map are untested for a reviewer start. |
 | Does the task only need a location? | On fourteen lookups with answers fixed from the tree, Claude Haiku 5.5, Claude Sonnet 5.5, GPT-6.1 Terra, GPT-6 Luna at High and GPT-6.2 Sol at Extra-high each answer all fourteen in 17 to 32 seconds. No configuration states a wrong location. GPT-6 Luna at Low and Gemini 4 Neon and Hydrogen at High report one class in a test file as not found, and the two Gemini starts take 355 and 509 seconds. Gemini 3.8 Flash at Low reports six existing things as not found, Flash at High does not finish in 900 seconds, and GPT-OSS 120B answers nothing ([lookup set](../acceptance/2026-11-26-locator-lookups-across-model-tiers.md)). |
@@ -33,10 +33,12 @@ kind of work.
 
 ## Codex
 
-Recorded selectors include `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra` and
+Recorded selectors include `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra` and
 `gpt-6-luna`. Efforts range from `low` to `xhigh`. The
 [selector measurements](../acceptance/2026-11-19-coding-agent-model-evidence.md#measured-here)
-cover these four selectors and leave the full model list unknown.
+cover the earlier four selectors, and the
+[GPT-6.3 Astra calibration](../acceptance/2026-12-12-gpt-6-3-astra-engineering-calibration-1322.md)
+adds local evidence for `gpt-6.3-astra` on `codex-cli 0.177.1`.
 
 | Role and configuration | What the evidence supports |
 | --- | --- |
@@ -45,6 +47,9 @@ cover these four selectors and leave the full model list unknown.
 | Worker, GPT-6.2 Sol at Medium | 50 attempts: bounded implementation (46), acceptance/design records (3) and prose (1). All 50 handed back: 43 passed (35 without repair, 11 repairs total), 4 failed and 3 have no recorded acceptance; 45 merged and 5 discarded. Native Codex worker default for bounded check-backed work. |
 | Worker, GPT-6.2 Sol at Low | 5 attempts (bounded implementation 4, Python tooling 1): all handed back, passed with 0 repairs and merged. Supported for check-backed bounded work alongside `Userspace` `M21` outside-repo evidence (30/30). |
 | Worker, GPT-6.2 Astra at Extra-high, High and Medium | 3 attempts (1 Extra-high prose, 1 High prose, 1 Medium Python tooling on `#914`). All 3 handed back and passed without repair; Extra-high dropped two citations the lead restored, and High recorded one false report (`#873`, unbriefed edit reverted by the lead). |
+| Worker, GPT-6.3 Astra at High | 1 matched hard cross-boundary leaf (`#1315` vs GPT-6.2 Sol High, `codex-cli 0.177.1`): handed back in 735 s and passed focused acceptance checks with 0 repairs, but rated `not_preferred` blind and discarded because one requirement was a behavioral no-op and a retry edit widened an inline gateway boundary. |
+| Reviewer, GPT-6.3 Astra at Extra-high, High and Medium | 36 calibration reviews (`#1322`, `codex-cli 0.177.1`), all handed back with zero fabricated quotes (`215/215` quotes verified in tree): 9 Extra-high recall reviews (`8/16` both judges, `9/16` either, `3/6` code, `3,182 s`), 9 High recall reviews (`7/16` both, `8/16` either, `3/6` code, `1,626 s`), plus 9 Medium (`194 s`) and 9 High (`230 s`) hand-back verifications in the strongest group (`3/3` false caught, `3/3` plain accepted). |
+| Explorer, GPT-6.3 Astra at High and Medium | 17 explorations (`codex-cli 0.177.1`), all handed back: 1 clean-context architectural critique (`#1325`, High, `325 s`, used) plus 8 High (`140 s`) and 8 Medium (`140 s`) run-evidence diagnosis replays (`6/8` full cause, `2/8` failing step only, `0` wrong). |
 | Reviewer, GPT-6.2 Sol at Extra-high | 55 reviews (28 code, 26 document, 1 frame reading). All 55 handed back, yielding 275 confirmed and 2 rejected findings (142 confirmed, 1 rejected on code reviews). |
 | Reviewer, GPT-6.2 Sol at High and Medium | 115 reviews at High (102 document, 13 code): 114 handed back with 444 confirmed and 1 rejected findings (60 confirmed, 0 rejected on code reviews); 1 timed out at 600 s (`#387`). 2 reviews at Medium (1 document, 1 code), both handed back with 4 confirmed and 0 rejected findings. |
 | Reviewer, GPT-6.2 Astra at High | 87 reviews across documents (54), code (32) and run ledgers (1). 86 handed back, yielding 370 confirmed and 5 rejected findings (121 confirmed, 0 rejected on code reviews); 1 timed out at 480 s (`#387`). |
