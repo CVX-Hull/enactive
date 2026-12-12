@@ -11,7 +11,7 @@ const venvPython = path.join(ROOT, '.venv', 'bin', 'python');
 const SHOTS = process.env.SPECTATOR_SHOTS;
 
 async function startFixture() {
-  const python = process.env.PYTHON || (fs.existsSync(venvPython) ? venvPython : 'python3');
+  const python = process.env.ENACTIVE_TEST_PYTHON || process.env.PYTHON || (fs.existsSync(venvPython) ? venvPython : 'python3');
   const child = spawn(python, ['-m', 'tests.fixtures.spectator.real_stack'],
     {cwd: ROOT, stdio: ['pipe', 'pipe', 'inherit']});
   const lines = readline.createInterface({input: child.stdout});

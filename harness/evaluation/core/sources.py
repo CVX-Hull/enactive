@@ -529,7 +529,7 @@ def read_player_store(path: Path) -> MemoryFacts:
     try:
         data = read_connection(connection, path)
     except (sqlite3.Error, StoreError) as exc:
-        raise EvaluationError(f'{path}: cannot read player-journal/2 ({exc})') from exc
+        raise EvaluationError(f'{path}: cannot read {JOURNAL_SCHEMA} ({exc})') from exc
     finally:
         connection.close()
     return MemoryFacts(path, {}, data['schema'], hints=tuple(data['hints']), calls=tuple(data['calls']))

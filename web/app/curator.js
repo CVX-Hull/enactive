@@ -3,7 +3,7 @@
 // verdicts and drafts.
 import {html, useEffect, useRef, useState, Panel, Pv, Waiting, Insufficient, Disclosure, Table, count, label, plural, pct, secs, usd2, bytes} from './ui.js';
 import {store, runPath, useView} from './data.js';
-import {RunnerDetail, RUNNER_STATES, RUNNER_STATUS, known} from './records.js';
+import {EditorialSummary, resolutionText, RunnerDetail, RUNNER_STATES, RUNNER_STATUS, known} from './records.js';
 
 const KINDS = {admission: 'Window', hygiene: 'Hygiene'};
 const isNumber = v => typeof v === 'number' && Number.isFinite(v);
@@ -161,6 +161,7 @@ function SessionDrawer({run, id, close, awaitSummary}) {
         ? html`<ul class="plain">${DRAFT_ACTIONS.flatMap(k => (s.drafts[k] || []).map(d => html`<li class="wrapany"><b>${label(k)}</b>
           ${` · ${typeof d === 'string' ? d : d?.id || d?.draft_id || 'Draft ID not recorded'}`}${d?.reason ? ` · ${label(d.reason)}` : ''}</li>`))}</ul>`
         : html`<p class="note">No draft activity recorded.</p>`}</section>
+      <${EditorialSummary} resolutions=${s.hint_resolutions} delayed=${s.delayed_outcomes} />
       <section id="cur-broker"><h3>Broker refusals</h3>${s.broker_refusals?.length
         ? html`<p class="wrapany">${s.broker_refusals.map(label).join(' · ')}</p>` : html`<p class="note">No broker refusal recorded.</p>`}</section>
       ${s.response_errors?.length ? html`<section><h3>Response errors</h3><ul class="plain">${s.response_errors.map(error => html`<li class="wrapany">${responseErrorText(error)}</li>`)}</ul></section>` : null}`}</div></aside>`;
@@ -181,6 +182,28 @@ function GateRows({gates, drafts, sessionVerdicts, sessionDrafts}) {
         : html`<${Insufficient}>${drafts.source_status === 'not_configured'
           ? `Session summaries record ${DRAFT_ACTIONS.map(k => `${count(sessionDrafts[k])} ${k}`).join(', ')}. Open a session for its drafts.`
           : 'No configured draft names a session of this run.'}<//>`}<//>`;
+}
+
+function EditorialPanel({resolutions, queue}) {
+  const statuses = ['open', 'resolved', 'dismissed', 'expired'];
+  return html`<${Panel} span="s12">
+    <section data-hint-resolution-source=${resolutions.source_status}>
+      <h3>Hint resolutions</h3>
+      <p>${Object.entries(resolutions.counts).map(([status, n]) => html`<span data-hint-outcome-count=${status}>${n} ${status}</span> `)}</p>
+      ${resolutions.items.map(row => html`<p class="wrapany" data-hint-resolution-row=${row.hint_id} data-outcome=${row.outcome}
+        data-version=${row.publication_version ?? ''} data-fact-ids=${JSON.stringify(row.fact_ids)} data-about=${JSON.stringify(row.about)}>${row.hint_id} · ${resolutionText(row)}${row.about.length ? ` · about ${row.about.join(', ')}` : ''}</p>`)}
+      ${resolutions.omitted ? html`<p class="note">${resolutions.omitted} rows omitted.</p>` : null}
+      ${resolutions.source_status === 'available' || resolutions.source_status === 'session_summaries' ? null : html`<p>No hint resolution record available.</p>`}
+    </section>
+    <section data-delayed-outcome-source=${queue.source_status}>
+      <h3>Delayed outcomes</h3>
+      <p>${statuses.map(status => html`<span data-delayed-outcome-count=${status}>${queue[`${status}_count`] ?? '—'} ${status}</span> `)}</p>
+      ${queue.items.map(row => html`<p class="wrapany" data-delayed-outcome-row=${row.question_id} data-hint-id=${row.hint_id}
+        data-status=${row.status} data-age=${row.windows_elapsed} data-fact-id=${row.resolved_by_fact_id ?? ''}
+        data-version=${row.resolved_in_version ?? ''} data-citations=${JSON.stringify(row.resolved_citations)}>${row.question_text} · ${row.status} · ${plural(row.windows_elapsed, 'window')}${row.resolved_by_fact_id ? ` · ${row.resolved_by_fact_id} · ${row.resolved_in_version} · ${row.resolved_citations.join(', ')}` : ''}</p>`)}
+      ${queue.omitted ? html`<p class="note">${queue.omitted} rows omitted.</p>` : null}
+      ${queue.source_status === 'available' || queue.source_status === 'session_summaries' ? null : html`<p>No delayed outcome queue available.</p>`}
+    </section><//>`;
 }
 
 export function CuratorTab({csess}) {
@@ -207,6 +230,8 @@ export function CuratorTab({csess}) {
         ${csess ? html`<${SessionDrawer} run=${run} id=${csess} close=${close} awaitSummary=${awaitSummary} key=${csess} />` : null}</div><//>`}
     <${Disclosure} id="cur-wal" title="Runner status" note="the curator runner's bounded status, read without a lock">${() => html`<${Panel} span="s12">
       <details class="runnerbox"><summary>Every runner status figure</summary><${RunnerDetail} data=${runner} /></details><//>`}<//>
+    <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`${gateNote} · ${draftNote}`}>${() => html`<${GateRows} gates=${gates} drafts=${drafts} sessionVerdicts=${sessionVerdicts} sessionDrafts=${sessionDrafts} />`}<//>
     <${Disclosure} id="cur-sleep" title="Sleep consolidation" note="after the Wake range closes, outside its packages">${() => html`<${Panel} span="s12"><${SleepReceipt} sleep=${data.sleep_consolidation} /><//>`}<//>
-    <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`${gateNote} · ${draftNote}`}>${() => html`<${GateRows} gates=${gates} drafts=${drafts} sessionVerdicts=${sessionVerdicts} sessionDrafts=${sessionDrafts} />`}<//></section>`;
+    <${Disclosure} id="cur-hints" title="Hint resolutions & delayed outcomes">${() => html`<${EditorialPanel} resolutions=${data.hint_resolutions} queue=${data.delayed_outcomes} />`}<//>
+    </section>`;
 }

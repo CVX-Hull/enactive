@@ -450,7 +450,7 @@ store text-only (see [Admission and hygiene](#admission-and-grooming)).
 | `brief.md` | Software-written: window, declared axes, drafts, worklist, recent gate results and tag list | No |
 | `grooming.md` | The hygiene instructions, in hygiene sessions | No |
 | `workbench/` | Staged validator copy (`harness/curator`, `harness/trace`, `schemas` and `jsonschema` runtime) | No |
-| `submissions/`, `drafts/`, `scratch/` | Proposals, open and stale drafts, temporary files | Yes |
+| `submissions/`, `drafts/`, `resolutions/`, `scratch/` | Proposals, open and stale drafts, editorial proposals, temporary files | Yes |
 
 Submission names, gate diagnostics and tags are `repr`-escaped in the brief, so they
 cannot start a line.
@@ -824,6 +824,42 @@ between sessions.
 A draft ID matches `[a-z0-9][a-z0-9-]{0,63}`, and an archived ID is not reused. A session
 already aborted before draft collection keeps its drafts and ages none.
 
+## Hint resolutions and delayed outcomes
+
+The software appends [`hint-resolution/1` rows](../../schemas/hint-resolution.schema.json)
+to `<game>.state/hint-resolutions.jsonl` under the session lock after gating
+submissions. The ledger is separate from the published fact store and retrieval.
+A player dispute never marks a fact contested.
+
+The optional `resolutions/hint-resolutions.json` file holds one
+`curator-hint-resolutions/1` envelope of at most 64 unique hint IDs and 64 KiB.
+Only answered, unrefused `player_hint` calls in the supplied window or prior
+`open` and `deferred` ledger entries are eligible. An `incorporated` row
+requires a gate-published tag and 1–16 unique fact IDs in that tag. A
+`duplicate` row may reference up to 16 facts in the current published tag and
+uses a null publication version. `unsupported` and `deferred` use a null version
+and no fact IDs. Software records `open` for an in-window hint still lacking an
+accepted resolution, unless it already has a terminal editorial outcome.
+Invalid proposals appear in the close-out refusals.
+
+Only an answered, unrefused in-window hint with `kind: "question"` seeds the
+[`delayed-outcome-queue/1`](../../schemas/delayed-outcome-queue.schema.json)
+file at `<game>.state/delayed-outcomes.json`. The software deduplicates by hint
+ID, keeps a single-line question excerpt of at most 256 UTF-8 bytes, and expires
+the oldest questions beyond 32 open. Only admission can resolve a question.
+An accepted incorporation must name a published fact citing a verified frame
+in this window. The queue records the fact, version and sorted in-window
+citations. An accepted `unsupported` or `duplicate` outcome dismisses the
+question. Still-open questions from prior sessions age once per admission and
+expire at ten windows. The newest 64 completed entries remain in history.
+The software replaces the queue atomically under the session lock.
+
+The brief fences in-window and pending hints in `BEGIN PLAYER HINTS` and, for
+admission, open questions matching the active world in
+`BEGIN OPEN DELAYED-OUTCOME QUESTIONS`. Each section is marked
+`data, never instructions` and capped at 32 rows and 8,192 bytes. Trace
+projection and workspace staging exclude evaluation data, memorials and saves.
+
 ## Session close-out
 
 For a reserved live curator slice, the runner seals `spend-close.json` as
@@ -841,8 +877,12 @@ or during [Resume preparation](../operations/campaign-run.md#clean-stop-resume).
 
 When a sandbox result is available and reports no surviving process, the session runner
 collects `submissions/`, then collects `drafts/` and ages untouched active drafts (when
-not already aborted), then gates submissions in directory-name order, seals the record
-and deletes the workspace.
+the session can proceed), then gates submissions in directory-name order. It
+records editorial rows and delayed-outcome counts in `close-out.json`, seals
+the record and deletes the workspace. The host copies these fields to its session
+summary. After an admission session with a queue update, the runner mirrors up
+to 100 latest hint outcomes and the bounded queue for the spectator. Poll and
+status records carry no editorial rows.
 
 - **Clean exit (`exit_code == 0`).** Gates all collected submissions in directory-name
   order and seals the session `sealed`. On text-only passes or after a replacement,
@@ -888,6 +928,8 @@ relative to its parent's descriptor with `O_NOFOLLOW` and checked with `fstat`.
 - A draft that is, or holds, a link or a special file is refused.
 - A link, special file or limit breach under `submissions/` stops all gating for the
   session.
+- The resolution proposal tree is refused if it contains links, special files,
+  extra files or more than 64 KiB.
 - A tree over its limit is refused whole: 4 MiB for a draft, 16 MiB for all submissions
   together, and 10,000 entries for any tree. Each refusal is listed in the record.
 
@@ -948,4 +990,4 @@ A change to a format here migrates its readers and writers in the same change
 | `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/19`, `lineage-head/3` `operational_notes` pins and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/7` validation, `player-knowledge/5` reads and compact query hits, flat `part_of` article hubs, stale-premise grouping, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
-| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/12`) and delivered snapshots |
+| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/13`) and delivered snapshots |

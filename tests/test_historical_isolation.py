@@ -490,15 +490,25 @@ def test_the_historical_working_state_reader_reads_indexed_v2_plans_only(tmp_pat
     assert hashlib.sha256((run / 'working-state.json').read_bytes()).hexdigest() == plans[0].sha256
 
 
-def test_bound_historical_ending_requires_terminal_and_verifies_driver_ref(tmp_path, monkeypatch):
+def test_bound_historical_ending_requires_terminal_and_verifies_driver_ref(tmp_path, monkeypatch, sealed_digest_journal):
     import hashlib
 
     from harness import historical
     from harness.evaluation.core.sources import EvaluationError
+    from tests.test_evaluation_core import F, Run
 
     run = v2_session(tmp_path, monkeypatch)
     manifest = json.loads((run / 'manifest.json').read_bytes())
     manifest['lineage'] = dict(claim_id='c' * 32)
+    manifest['player_store'] = str(sealed_digest_journal)
+    stored = Run(run, session=manifest['session'])
+    actor = stored.actor()
+    stored.step(actor, 'observe', [], F('in_play', 3600))
+    stored.store.seal_and_close()
+    events = stored.host[actor]
+    events[0].update(schema=V2_VERSIONS['host'], telemetry_version=V2_VERSIONS['host_telemetry'])
+    (run / 'actors' / actor / 'host.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
+    stored.context(actor, [])
     (run / 'manifest.json').write_text(json.dumps(manifest))
     manifest_sha = hashlib.sha256((run / 'manifest.json').read_bytes()).hexdigest()
     # Missing watch-terminal.json is refused for a sealed campaign-run/18 session.
@@ -533,6 +543,9 @@ def test_bound_historical_ending_requires_terminal_and_verifies_driver_ref(tmp_p
     write_ending()
     facts = historical.read_historical_end_facts(run, manifest)
     assert facts.outcome == 'completed'
+    inputs = historical.read_historical_run(run)
+    assert inputs.actors == (actor,) and len(inputs.operations) == 1
+    assert inputs.memory.hints[0]['id'] == 'h1'
 
     # Tampered driver.json bytes are refused.
     (run / 'driver.json').write_bytes(json.dumps(dict(driver_doc, outcome='aborted')).encode())
@@ -615,3 +628,57 @@ def test_attempt_four_current_manifest_dispatches_into_archive(tmp_path):
     assert read_historical_manifest(tmp_path) == manifest
     path.write_text(json.dumps(dict(manifest, session='a' * 32)))
     assert run_archive_entry(tmp_path) is None
+
+
+@pytest.fixture
+def sealed_digest_journal(tmp_path):
+    import sqlite3
+
+    from harness.historical import journal
+    from tests.test_trace_projection import make_journal
+
+    path = tmp_path / 'sealed-journal'
+    make_journal(path)
+    with sqlite3.connect(path) as db:
+        hint = json.loads(db.execute('SELECT document FROM hints').fetchone()[0])
+        del hint['about'], hint['kind']
+        hint['schema'] = 'player-hint/1'
+        db.execute('UPDATE hints SET document = ?', (json.dumps(hint),))
+        db.execute('UPDATE metadata SET schema = ?', (journal.SCHEMA_V2,))
+        db.execute('PRAGMA user_version=2')
+    return path
+
+
+def test_sealed_digest_journal_decodes_only_through_historical_reader(sealed_digest_journal):
+    import sqlite3
+
+    from harness.contracts import PLAYER_JOURNAL
+    from harness.evaluation.core.sources import EvaluationError, read_player_store
+    from harness.historical import journal
+    from harness.historical.evaluation import read_historical_journal_v2
+    from harness.player.contracts import PlayerError
+    from harness.player.journal import Journal
+    from harness.trace import journal_reader
+
+    path = sealed_digest_journal
+    sealed_bytes = path.read_bytes()
+    data = journal.read_v2(path)
+    hint, = data['hints']
+    assert hint['schema'] == 'player-hint/1' and hint['id'] == 'h1'
+    assert data['sources'][0]['source_id'] == 's1'
+    assert read_historical_journal_v2(path).hints == (hint,)
+    with pytest.raises(journal.StoreError, match='expected player-journal/1'):
+        journal.read(path)
+    with pytest.raises(PlayerError, match='Unsupported player store'):
+        Journal(path)
+    with pytest.raises(EvaluationError, match='player-journal/3'):
+        read_player_store(path)
+    assert path.read_bytes() == sealed_bytes
+
+    with sqlite3.connect(path) as db:
+        db.execute('UPDATE metadata SET schema = ?', (PLAYER_JOURNAL,))
+        db.execute('PRAGMA user_version=3')
+    with pytest.raises(journal_reader.StoreError, match='unsupported schema'):
+        journal_reader.read(path)
+    with pytest.raises(journal.StoreError, match='expected player-journal/2'):
+        journal.read_v2(path)

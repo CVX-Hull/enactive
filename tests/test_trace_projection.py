@@ -639,18 +639,18 @@ def test_current_public_arguments_are_allowlisted():
 def make_journal(path):
     db = sqlite3.connect(path)
     db.executescript("""
-        PRAGMA user_version=2;
+        PRAGMA user_version=3;
         CREATE TABLE metadata(schema TEXT NOT NULL);
         CREATE TABLE sources(source_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
         CREATE TABLE calls(id TEXT PRIMARY KEY, actor TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL);
         CREATE TABLE hints(id TEXT PRIMARY KEY REFERENCES calls(id), document TEXT NOT NULL);
-        INSERT INTO metadata VALUES ('player-journal/2');
+        INSERT INTO metadata VALUES ('player-journal/3');
     """)
     db.execute('INSERT INTO sources VALUES(?,?)', ('s1', hashlib.sha256(b'private png').hexdigest()))
     args = dict(text='out-of-window journal sentinel', source_ids=['s1'], intent='remember', cites=[], reasoning='private')
     db.execute('INSERT INTO calls VALUES(?,?,?,?)', ('h1', 'actor', 'player_hint', json.dumps(args)))
-    hint = dict(schema='player-hint/1', id='h1', actor_id='actor', created_wall=1, text=args['text'],
-                source_ids=['s1'], intent='remember', cites=[], reasoning='private')
+    hint = dict(schema='player-hint/2', id='h1', actor_id='actor', created_wall=1, text=args['text'],
+                source_ids=['s1'], about=['cabinet'], kind='lesson', intent='remember', cites=[])
     db.execute('INSERT INTO hints VALUES(?,?)', ('h1', json.dumps(hint)))
     db.commit()
     db.close()
@@ -884,8 +884,8 @@ def test_short_private_notes_are_redacted_from_every_nested_prose_field(tmp_path
     with closing(sqlite3.connect(journal)) as db:
         args = dict(text=f'{SHORT_NOTE}, then wait', source_ids=['s1'], intent='remember', cites=[])
         db.execute('INSERT INTO calls VALUES(?,?,?,?)', ('h2', 'actor', 'player_hint', json.dumps(args)))
-        db.execute('INSERT INTO hints VALUES(?,?)', ('h2', json.dumps(dict(schema='player-hint/1', id='h2', actor_id='actor',
-                   created_wall=2, text=args['text'], source_ids=['s1'], intent=SHORT_NOTE, cites=[]))))
+        db.execute('INSERT INTO hints VALUES(?,?)', ('h2', json.dumps(dict(schema='player-hint/2', id='h2', actor_id='actor',
+                   created_wall=2, text=args['text'], source_ids=['s1'], about=[], kind=None, intent=SHORT_NOTE, cites=[]))))
         db.commit()
     out = tmp_path/'trace'
     project([session], out, journal=journal)

@@ -1,0 +1,314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Curator hint resolution ledger rows and proposals",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/row"
+    },
+    {
+      "$ref": "#/$defs/proposals"
+    }
+  ],
+  "$defs": {
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "hint_id",
+        "about",
+        "publication_version",
+        "fact_ids",
+        "outcome",
+        "session_id",
+        "recorded_wall"
+      ],
+      "properties": {
+        "schema": {
+          "const": "hint-resolution/1"
+        },
+        "hint_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\r\\n]+$"
+        },
+        "about": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+            "not": {
+              "pattern": "\\n"
+            }
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "publication_version": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^v[1-9][0-9]*$",
+              "not": {
+                "pattern": "\\n"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fact_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+            "not": {
+              "pattern": "\\n"
+            }
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "outcome": {
+          "enum": [
+            "incorporated",
+            "unsupported",
+            "duplicate",
+            "deferred",
+            "open"
+          ]
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\r\\n]+$"
+        },
+        "recorded_wall": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "incorporated"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "publication_version": {
+                "type": "string",
+                "pattern": "^v[1-9][0-9]*$",
+                "not": {
+                  "pattern": "\\n"
+                }
+              },
+              "fact_ids": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "duplicate",
+                  "unsupported",
+                  "deferred",
+                  "open"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "publication_version": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "unsupported",
+                  "deferred",
+                  "open"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fact_ids": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "proposals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "resolutions"
+      ],
+      "properties": {
+        "schema": {
+          "const": "curator-hint-resolutions/1"
+        },
+        "resolutions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/proposal"
+          },
+          "maxItems": 64,
+          "uniqueItems": true
+        }
+      }
+    },
+    "proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hint_id",
+        "about",
+        "publication_version",
+        "fact_ids",
+        "outcome"
+      ],
+      "properties": {
+        "hint_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\r\\n]+$"
+        },
+        "about": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+            "not": {
+              "pattern": "\\n"
+            }
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "publication_version": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^v[1-9][0-9]*$",
+              "not": {
+                "pattern": "\\n"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fact_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+            "not": {
+              "pattern": "\\n"
+            }
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "outcome": {
+          "enum": [
+            "incorporated",
+            "unsupported",
+            "duplicate",
+            "deferred"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "incorporated"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "publication_version": {
+                "type": "string",
+                "pattern": "^v[1-9][0-9]*$",
+                "not": {
+                  "pattern": "\\n"
+                }
+              },
+              "fact_ids": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "duplicate",
+                  "unsupported",
+                  "deferred",
+                  "open"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "publication_version": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "unsupported",
+                  "deferred",
+                  "open"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fact_ids": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

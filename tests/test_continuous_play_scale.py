@@ -429,7 +429,7 @@ def test_opportunistic_checkpoints_never_trip_the_busy_timeout_under_readers_and
     METRICS['wal_checkpoint_slowest_ms'] = round(slowest * 1000, 2)
 
 
-# ---- checkpoint 4: oldest-unpinned eviction, pin atomicity, ENOENT recheck and player-journal/2 --------
+# ---- checkpoint 4: oldest-unpinned eviction, pin atomicity, ENOENT recheck and player-journal/3 --------
 
 
 def test_disk_pressure_eviction_keeps_every_pin_class_and_recent_frames_and_asks_to_finish_up(tmp_path):
@@ -470,12 +470,12 @@ def test_disk_pressure_eviction_keeps_every_pin_class_and_recent_frames_and_asks
     assert snapshot.read_frame(directory, frames[0]).state == 'evicted'
     (directory / 'sources' / f'{frames[7]}.png').unlink()
     assert snapshot.read_frame(directory, frames[7]).state == 'missing'
-    # player-journal/2 refers to retained sources without copying pixels, and says `evicted` distinctly.
+    # player-journal/3 refers to retained sources without copying pixels, and says `evicted` distinctly.
     assert journal.read_source(frames[1], store.read_source_bytes)[0] == 'retained'
     assert journal.read_source(frames[0], store.read_source_bytes)[0] == 'evicted'
     journal.close()
     with sqlite3.connect(journal_dir / 'player.sqlite3') as db:
-        assert db.execute('SELECT schema FROM metadata').fetchone() == ('player-journal/2',)
+        assert db.execute('SELECT schema FROM metadata').fetchone() == ('player-journal/3',)
         assert [column[1] for column in db.execute('PRAGMA table_info(sources)')] == ['source_id', 'sha256']
     assert not list(journal_dir.rglob('*.png'))
     store.close()

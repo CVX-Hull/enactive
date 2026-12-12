@@ -27,7 +27,7 @@ from harness.computer.channel import NativeChannel
 from harness.computer.protocol import decode_json, encode_packet, wire_header
 from harness.computer.runtime import ComputerRuntime
 from harness.contracts import (CAMPAIGN_RECEIPT, CAMPAIGN_RUN, COMPUTER_START, COMPUTER_TARGET, CURATOR_COVERAGE, CURATOR_GATE,
-                               DELIVERED_KNOWLEDGE, PLAYER_HOST, PLAYER_HOST_INPUTS)
+                               DELAYED_OUTCOME_QUEUE, DELIVERED_KNOWLEDGE, HINT_RESOLUTION, PLAYER_HOST, PLAYER_HOST_INPUTS)
 from harness.curator.runner import LiveReader, Runner
 from harness.evaluation.core.pipeline import evaluate
 from harness.evaluation.core.records import EventRow, RecordWriter, StepRow, record_path
@@ -49,6 +49,9 @@ from tools.lineage_head import Lineage, lineage_key
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = 'f' * 40
 ACTOR = 'actor-1'
+HINT_ID = 'water-question'
+HINT_ARGS = dict(text='Does the stream stay accessible after the rain?', about=['water-location'],
+                 kind='question', intent='Track later access')
 XSS = '<img src=x onerror="window.__xss=1">'
 SESSIONS = dict(live=SESSION, complete='b' * 32, receipt='c' * 32, partial='d' * 32,
                 unfinished='e' * 32, scale='f' * 32, hostile='9' * 32)
@@ -243,7 +246,7 @@ class LiveRun:
         lineage = dict(CLAIM, key=lineage_key(run_labels['world'], run_labels['lineage']))
         self.manifest = dict(schema=CAMPAIGN_RUN, session=SESSION, source_commit=SOURCE,
                              labels=run_labels, context={}, lineage=lineage, spend_limit_usd='5.00',
-                             files={plan.name: digest(plan)})
+                             files={plan.name: digest(plan)}, player_store=str(directory / 'player.sqlite3'))
         atomic_sidecar(directory / 'manifest.json', self.manifest)
         opening = opening_delivery(directory, SESSION)
         delivery = directory / 'delivered-knowledge.json'
@@ -372,7 +375,6 @@ def curator_inputs(directory):
     session = root / 'sessions' / 'admission-live' / 'water-session' / 'summary.json'
     session.parent.mkdir(parents=True)
     summary = host_summary('curator-water', '0.006')
-    atomic_sidecar(session, summary)
     gate = root / 'gate.jsonl'
     verdict = dict(schema=CURATOR_GATE, operation='submission', operation_id='1' * 32,
                    status='published', base_version='v0', restored_from=None, version='v1',
@@ -389,7 +391,24 @@ def curator_inputs(directory):
         provenance=dict(seconds=1, peak_memory_bytes=512, peak_disk_bytes=512), retention={},
         lifecycle=dict(state='sealed', started_wall=stamp - 1, ended_wall=stamp, stopped=None,
                        returncode=0, survivors=[], errors=[], refused=[]))
-    atomic_sidecar(close_out, dict(manifest=manifest, verdicts=[verdict], drafts={}, published_after='v1'))
+    frame = f'{SESSION}-1'
+    editorial = [dict(schema=HINT_RESOLUTION, hint_id=HINT_ID, about=HINT_ARGS['about'],
+                      outcome='incorporated', publication_version='v1', fact_ids=['fact-water'],
+                      session_id='curator-water', recorded_wall=stamp)]
+    queue = dict(schema=DELAYED_OUTCOME_QUEUE, max_open=32, max_history=64, max_age_windows=10,
+                 open=[], history=[dict(question_id=HINT_ID, hint_id=HINT_ID, world=labels('live')['world'],
+                    about=HINT_ARGS['about'], question_text=HINT_ARGS['text'], source_ids=[frame],
+                    seeded_session='curator-water', windows_elapsed=0, status='resolved',
+                    resolved_session='curator-water', resolved_by_fact_id='fact-water',
+                    resolved_in_version='v1', resolved_citations=[frame])])
+    delayed = dict(open_count=0, resolved_count=1, dismissed_count=0, expired_count=0,
+                   seeded_in_session=1, resolved_in_session=1)
+    write_lines(root / 'hint-resolutions.jsonl', editorial)
+    atomic_sidecar(root / 'delayed-outcomes.json', queue)
+    summary.update(hint_resolutions=editorial, delayed_outcomes=delayed)
+    atomic_sidecar(session, summary)
+    atomic_sidecar(close_out, dict(manifest=manifest, verdicts=[verdict], drafts={}, published_after='v1',
+                                   hint_resolutions=editorial, delayed_outcomes=delayed))
     drafts = root / 'drafts'
     draft = draft_manifest('water-draft')
     draft['provenance']['sessions'] = ['curator-water']
@@ -573,6 +592,9 @@ def run_fixture():
                                                        seq=0, settled_through=0, storage=live.runtime.store.storage))
         memory = Journal(directory / 'player.sqlite3')
         stack.callback(memory.close)
+        memory.record_call(HINT_ID, ACTOR, 'player_hint', HINT_ARGS)
+        memory.hint(HINT_ID, ACTOR, HINT_ARGS['text'], [], HINT_ARGS['intent'], [],
+                    about=HINT_ARGS['about'], kind=HINT_ARGS['kind'])
         app = Application(live.runtime, memory, directory / 'contexts', knowledge=directory / 'delivered-knowledge.json')
         custodian = stack.enter_context(ExitStack())
         port, token = free_loopback_port(), 'a' * 64

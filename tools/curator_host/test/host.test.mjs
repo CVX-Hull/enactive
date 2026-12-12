@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as realDelay } from 'node:timers/promises';
 import { FLEX_DEFERRED_EXIT_CODE, PROVIDER_ERROR_EXIT_CODE, REQUEST_BODY_BUDGET_BYTES, SCHEMA, USD_PATTERN, budgetNote, instructionsFor, readingClosedAt, runCurator, validBrokerUrl, validUsd, validateConfiguration } from '../host.mjs';
-import { listDir, readFile as readTool, validateSubmission, viewFrame, writeFile as writeTool } from '../workspace-tools.mjs';
+import { WRITABLE_DIRECTORIES, listDir, readFile as readTool, validateSubmission, viewFrame, writeFile as writeTool } from '../workspace-tools.mjs';
 
 // The repository root, whose harness/curator validator and schemas the validation tests stage into workbench/.
 const REPOSITORY = fileURLToPath(new URL('../../..', import.meta.url));
@@ -1358,4 +1358,16 @@ test('one hygiene request writes and finishes the entire unvalidated prefix in d
     {path: first, sha256: await sha256(join(root, first))},
     {path: last, sha256: await sha256(join(root, last))},
   ]);
+});
+
+test('write_file and finish tool descriptions match WRITABLE_DIRECTORIES including resolutions/', async t => {
+  const replies = [sse([['finish', { summary: 'done' }]])];
+  const { payloads } = await session(t, replies);
+  const tools = Object.fromEntries(payloads[0].body.tools.map(tool => [tool.function.name, tool.function.description]));
+  for (const directory of WRITABLE_DIRECTORIES) {
+    assert.ok(tools.write_file.includes(`${directory}/`), `write_file description missing ${directory}/`);
+  }
+  for (const retained of WRITABLE_DIRECTORIES.filter(name => name !== 'scratch')) {
+    assert.ok(tools.finish.includes(`${retained}/`), `finish description missing ${retained}/`);
+  }
 });

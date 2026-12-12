@@ -1,6 +1,6 @@
 // Generated from harness/contracts.py — run: python -m harness.contracts --write
 export const CONTRACTS = Object.freeze({
-  "SPECTATOR_VIEW": "spectator-view/12",
+  "SPECTATOR_VIEW": "spectator-view/13",
   "COMPUTER_STATUS": "computer-status/3",
   "COMPUTER_SOURCE": "computer-source/1",
   "COMPUTER_PAUSE": "computer-pause/1",
@@ -20,9 +20,12 @@ export const CONTRACTS = Object.freeze({
   "DELIVERED_KNOWLEDGE": "delivered-knowledge/7",
   "PLAYER_KNOWLEDGE": "player-knowledge/5",
   "PLAYER_SOURCE_READ": "player-source-read/2",
-  "PLAYER_JOURNAL": "player-journal/2",
+  "PLAYER_JOURNAL": "player-journal/3",
   "PLAYER_WORKING_STATE": "player-working-state/4",
-  "PLAYER_HINT": "player-hint/1",
+  "PLAYER_HINT": "player-hint/2",
+  "HINT_RESOLUTION": "hint-resolution/1",
+  "CURATOR_HINT_RESOLUTIONS": "curator-hint-resolutions/1",
+  "DELAYED_OUTCOME_QUEUE": "delayed-outcome-queue/1",
   "PLAYER_SERVICE_RESULT": "player-service-result/2",
   "CURATOR_RUNNER_STATUS": "curator-runner-status/3",
   "CURATOR_RUNNER_POLL": "curator-runner-poll/2",
@@ -63,6 +66,9 @@ export const PLAYER_SOURCE_READ = CONTRACTS.PLAYER_SOURCE_READ;
 export const PLAYER_JOURNAL = CONTRACTS.PLAYER_JOURNAL;
 export const PLAYER_WORKING_STATE = CONTRACTS.PLAYER_WORKING_STATE;
 export const PLAYER_HINT = CONTRACTS.PLAYER_HINT;
+export const HINT_RESOLUTION = CONTRACTS.HINT_RESOLUTION;
+export const CURATOR_HINT_RESOLUTIONS = CONTRACTS.CURATOR_HINT_RESOLUTIONS;
+export const DELAYED_OUTCOME_QUEUE = CONTRACTS.DELAYED_OUTCOME_QUEUE;
 export const PLAYER_SERVICE_RESULT = CONTRACTS.PLAYER_SERVICE_RESULT;
 export const CURATOR_RUNNER_STATUS = CONTRACTS.CURATOR_RUNNER_STATUS;
 export const CURATOR_RUNNER_POLL = CONTRACTS.CURATOR_RUNNER_POLL;

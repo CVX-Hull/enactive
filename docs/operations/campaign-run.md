@@ -32,7 +32,7 @@ other than `delivered-knowledge.json` are each at most 1 MiB. Create the knowled
 frozen same-lineage `player-source-index/2` (`source-index.json`) and starting
 `player-working-state/4` (`working-state.json`, empty when starting fresh).
 It also freezes native executable/adapter bytes, bounded initial target files,
-shared-lock path, explicit `player-journal/2` store (`player_store`), player host argv, effort,
+shared-lock path, explicit `player-journal/3` store (`player_store`), player host argv, effort,
 loopback port, the per-operation `operation_bounds`, the `recovery` rate breakers, the
 [`storage`](#storage-and-recovery-bounds) policy, the `finish_up` grace, the `lineage` binding
 (`key`, `config_sha256`, `parent_checkpoint_sha256`, `claim_id`), the `authorization` reference

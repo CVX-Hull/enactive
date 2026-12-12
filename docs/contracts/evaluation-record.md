@@ -33,7 +33,7 @@ The evaluator reads one run directory read-only:
 - `manifest.json` (`campaign-run/19` or an indexed sealed archive tuple), including its operator labels and `context`;
 - `receipt.json` (`campaign-receipt/11`, with `player-driver/11`) and
   `watch-terminal.json` (`campaign-watch-terminal/5`), when recorded;
-- the run's `player-journal/2` public call and hint store.
+- the run's `player-journal/3` public call and hint store.
 
 Open SQLite read-only with a bounded busy timeout (`records.connect_readonly`, for run
 inputs and evaluation records alike). A store whose file and directory are writable (a live
@@ -433,11 +433,13 @@ final native EOF into an earlier provider failure.
   without writing to the sealed directory and reads it as a live ending is read. Their
   plans are `player-working-state/2`, which only `read_historical_plans` reads and
   validates (the run and actor openings, actor finals and commit records) against a
-  frozen copy of the `/2` schema; their `computer-session/2` stores are not read by the
-  historical run reader. The three indexed Attempt 4 (`aa0683c3`) endurance sessions
+  frozen copy of the `/2` schema; the historical run reader also reads their
+  `computer-session/2` stores and `player-journal/2` (`player-hint/1`) journals read-only
+  through `harness/historical/`. The three indexed Attempt 4 (`aa0683c3`) endurance sessions
   keep `campaign-run/19`, `campaign-receipt/11`, `player-driver/11`, `campaign-watch-terminal/5`,
   `player-host/17` (telemetry 17), `player-host-inputs/8`, `delivered-knowledge/6`,
-  `player-knowledge/5`, and `player-working-state/3` (read and validated only through
+  `player-knowledge/5`, `player-journal/2` (`player-hint/1`, read read-only through
+  `harness/historical/journal.py`), and `player-working-state/3` (read and validated only through
   `read_historical_plans` against a frozen copy of the `/3` schema). Mixed tuples are refused and absent fields remain
   unavailable. All historical archive decoding and reads of
   `data/evaluation/archive-sessions.json` are isolated behind the explicit read-only

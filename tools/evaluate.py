@@ -304,7 +304,7 @@ def main(argv: Sequence[str] | None = None, *, binding: Any = None,
     parser.add_argument('--binding', help='evaluate-run, evaluate-runs, evaluate-lineage: game binding name')
     parser.add_argument('--root', type=Path, help='evaluate-run, evaluate-runs, evaluate-lineage: evaluation record root, e.g. .runtime/evaluations')
     parser.add_argument('--historical', action='store_true', help='Read an indexed sealed historical run')
-    parser.add_argument('--memory', type=Path, help='evaluate-run: current player-journal/2 store if the manifest does not name it')
+    parser.add_argument('--memory', type=Path, help='evaluate-run: current player-journal/3 store if the manifest does not name it')
     parser.add_argument('--memory-dir', type=Path, help='evaluate-runs: directory of player-memory-<run>.sqlite3 stores')
     parser.add_argument('--replace', action='store_true', help='evaluate-run, evaluate-runs, evaluate-lineage: rewrite an existing record for these versions')
     parser.add_argument('--horizon', type=float, help='evaluate-compare: restricted mean horizon in game hours')

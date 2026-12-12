@@ -79,10 +79,12 @@ weaken either: once play is live, a viewer failure shows **viewer unavailable**
 <a id="spectator-view-api-spectator-view5"></a>
 <a id="spectator-view-api-spectator-view6"></a>
 
-## Spectator view API (`spectator-view/12`)
+<a id="spectator-view-api-spectator-view12"></a>
+
+## Spectator view API (`spectator-view/13`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/12"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/13"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -578,6 +580,11 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
 - `context` exposes exactness, part count and missing-kind markers through the
   existing request-context reader, without transcript text or reasoning.
   `journal_available: false` is distinct from a readable journal with zero hints.
+  Each hint carries `about` (up to 16 fact IDs or state keys) and nullable
+  `kind`. `hint_resolutions` lists up to 100 matching editorial outcomes from
+  the runner mirror or run session summaries. Editorial outcomes never grant
+  authority. Briefing and index rows expose their ID, kind and fact IDs in the
+  browser's structured row attributes as well as the delivery text.
 - Actor/request lists cap at 500; event/call/hint/finish lists cap at 100. Text fields
   cap at 1,024 characters; identifiers over 512 characters are omitted instead of
   truncated into false identities. Nested body/lead/index/receipt/source lists have
@@ -659,7 +666,8 @@ start at one and end no earlier than their first step.
 
 The session route returns `header` and `drafts` alongside the paged result `items`.
 The allowlisted header records inputs, pinned versions and digests, configured limits,
-terminal lifecycle, resource measurements and `published_after`; absent values are
+terminal lifecycle, resource measurements, `published_after` and bounded
+`hint_resolutions` and `delayed_outcomes`; absent values are
 unavailable. A USD cap is not measured spend, and wall timestamps do not represent
 game time or live custody. Identifiers and free text use bounded path-like omission;
 no host configuration, repository path or raw manifest is returned. `drafts: null`
@@ -758,6 +766,15 @@ when validation rejects current submission bytes or the gate rejects or cannot
 confirm a validated submission.
 The viewer withholds host paths.
 
+The `hint_resolutions` and `delayed_outcomes` projections read the run's
+`curator-runner/hint-resolutions.jsonl` and `curator-runner/delayed-outcomes.json`
+without a producer lock. Each reports `source_status`, `items`, `total` and
+`omitted`. The former counts each latest editorial outcome. The latter counts
+open questions and resolved, dismissed and expired entries in the retained
+history. Missing mirrors can fall back to bounded session summaries, which
+provide queue counts without queue rows. The `#cur-hints` disclosure shows
+both projections. Actor reports show the editorial outcome beside the hint.
+
 `gate_verdicts` selects configured `gate.jsonl` rows whose `session` belongs to
 this run. `drafts` selects drafts associated with those same session IDs through
 recorded session provenance, creation, last touch or promotion. The viewer takes
@@ -771,7 +788,7 @@ The full configured lineage sources are available at `/api/view/curator-sources/
 `GET /api/view/run/<run>/curator/session/<session_id>` accepts the recorded session
 ID, `<group>:<label>` or a session label within the run. It returns `session` with
 bounded tokens, tool calls, sandbox disposition, errors, refusals, verdicts, draft
-events, the spend broker's recorded `broker_refusals` codes and the same tier and
+events, the session's editorial rows and delayed-outcome counts, the spend broker's recorded `broker_refusals` codes and the same tier and
 escalation fields as the list, all from that session's `summary.json`.
 The drawer shows recorded draft identifiers and
 links published verdict versions to Memory. `session.response_errors` contains the

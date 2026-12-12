@@ -24,7 +24,7 @@ Layout written under `out`:
   <session>/<actor>/guide.txt            the working guide it was given
   <session>/<actor>/final.txt            its final report, when one exists
   <session>/handoffs/<context_id>.json   sealed handoff packets
-  journal.json                           sealed player-journal/2 public data, without image bytes
+  journal.json                           sealed player-journal/3 public data, without image bytes
 
 The manifest records which optional journal was included and what the projection drops.
 
@@ -44,6 +44,7 @@ projected: its step carries `frame: null` and `frame_state` `evicted` or `missin
 """
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 import hashlib
 import json
 from pathlib import Path
@@ -87,14 +88,15 @@ TOOL_ARGUMENTS = {
     'computer_result': ('operation_id',),
     'computer_stop': (),
     'player_source': ('source_id',),
-    'player_hint': ('text', 'source_ids'),
+    'player_hint': ('text', 'source_ids', 'about', 'kind'),
     'player_result': ('operation_id',),
     'player_handoff': ('ids',),
     'player_knowledge_read': ('id_or_title', 'by'),
     'player_knowledge_query': ('query',),
 }
 RESULT_FIELDS = ('schema', 'operation_id', 'kind', 'status', 'reason', 'id', 'error', 'submission')
-NEVER = ('actor.json', 'route.json', 'mcp.json', 'mcp-template.json', 'host-process.json', 'frozen.json',
+EXCLUDED_EVIDENCE = ('memorial*', 'save*', '*.sav', 'evaluation*', 'evaluations/', 'harness/evaluation/**')
+NEVER = (*EXCLUDED_EVIDENCE, 'actor.json', 'route.json', 'mcp.json', 'mcp-template.json', 'host-process.json', 'frozen.json',
          'working-state.json', 'working-state-final.json',
          'working-state-provenance.json', 'working-state-commits', 'source-index.json',
          'driver-receipt.json', 'host-stderr.log', 'host.jsonl (raw)', 'custodian-*', 'native-*', 'viewer-*',
@@ -105,6 +107,11 @@ DROPPED = ('host request and response telemetry', 'contents returned by player_r
 KEY_PATTERN = re.compile(rb'sk-[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9._-]{16,}')
 SECRET_FILES = ('actor.json', 'route.json', 'mcp.json', 'mcp-template.json', 'host-process.json')
 GRANTS_NOTHING = ('actor_id', 'session', 'schema')
+
+
+def excluded_evidence(path: Path) -> bool:
+    return any(fnmatchcase(part.lower(), pattern) for part in path.parts
+               for pattern in EXCLUDED_EVIDENCE if '/' not in pattern)
 
 
 def _pick(value: dict, fields) -> dict:
@@ -533,7 +540,10 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, priv
     replacement = _notes_replacement(all_notes_pattern)
 
     def record_file(path: Path):
-        hashes[str(path.relative_to(out))] = hashlib.sha256(path.read_bytes()).hexdigest()
+        relative = path.relative_to(out)
+        if excluded_evidence(relative):
+            raise ProjectionError(f'excluded evidence in projection: {relative}')
+        hashes[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
 
     if len({s.name for s in sessions}) != len(sessions):
         raise ProjectionError('Two sessions share a name')

@@ -19,7 +19,7 @@ review_trigger: "The owner decides whether to take up the programs line, a progr
 Terms follow the [glossary](../glossary.md). This brief refines the interface handoff named in [ADR 009](../decisions/009-curated-player.md#interface-milestones-and-acceptance-ownership) and [programs and monitor](programs-and-monitor.md) against the active contracts:
 
 - [Computer-control contract](../contracts/computer-control.md) (`computer-request/4`, `computer-receipt/2`, one input sender, permanent Pause, and permanent input stop on partial or unknown delivery).
-- [Player ports contract](../contracts/player-ports.md) (`player-journal/2`, `player-computer-result/2`, `player-knowledge/5`, `player-source-read/2`, required `intent`, optional `cites`, no hidden countdown exposure).
+- [Player ports contract](../contracts/player-ports.md) (`player-journal/3`, `player-hint/2`, `player-computer-result/2`, `player-knowledge/5`, `player-source-read/2`, required `intent`, optional `cites`, no hidden countdown exposure).
 - [Player host contract](../contracts/player-host.md) (`player-host/18`, `delivered-knowledge/7`, `player-working-state/4`, `player-source-index/2`, pinned immutable run packages).
 - [Curator contract](../contracts/curator.md) (`curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `curator-coverage/2`).
 

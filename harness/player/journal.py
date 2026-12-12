@@ -7,9 +7,9 @@ from pathlib import Path
 import sqlite3
 import time
 from harness.computer.protocol import MAX_FRAME_BYTES, source as validate_source
-from harness.contracts import PLAYER_HINT, PLAYER_JOURNAL, PLAYER_SERVICE_RESULT
+from harness.contracts import PLAYER_HINT, PLAYER_HINT_FIELDS, PLAYER_JOURNAL, PLAYER_SERVICE_RESULT
 from harness.watch_terminal import actor_id_ordinal
-from .contracts import PlayerError, canonical, identity, json_object, references
+from .contracts import PlayerError, canonical, hint_about, hint_kind, identity, json_object, references
 
 
 SourceLookup = Callable[[str], tuple[str, dict | None, bytes | None]]
@@ -29,8 +29,8 @@ class Journal:
                     self._db.execute('CREATE TABLE sources (source_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL)')
                     self._db.execute('CREATE TABLE calls (id TEXT PRIMARY KEY, actor TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL)')
                     self._db.execute('CREATE TABLE hints (id TEXT PRIMARY KEY REFERENCES calls(id), document TEXT NOT NULL)')
-                    self._db.execute('PRAGMA user_version=2')
-            elif version != 2 or tables != {'metadata', 'sources', 'calls', 'hints'}:
+                    self._db.execute('PRAGMA user_version=3')
+            elif version != 3 or tables != {'metadata', 'sources', 'calls', 'hints'}:
                 raise PlayerError(f'Unsupported player store; select a current {PLAYER_JOURNAL} store')
             if self._db.execute('SELECT schema FROM metadata').fetchall() != [(PLAYER_JOURNAL,)]:
                 raise PlayerError('Unsupported player store version')
@@ -116,26 +116,40 @@ class Journal:
         return [dict(id=i, actor_id=a, tool=t, arguments=json_object(v)) for i,a,t,v in
                 self._db.execute('SELECT id,actor,tool,args FROM calls ORDER BY rowid')]
 
+    @staticmethod
+    def _hint_document(document):
+        value = json_object(document)
+        if set(value) != set(PLAYER_HINT_FIELDS) or value['schema'] != PLAYER_HINT:
+            raise PlayerError('Unsupported hint document')
+        hint_about(value['about'])
+        if value['kind'] is not None:
+            hint_kind(value['kind'])
+        return value
+
     def hints(self):
-        return [json_object(row[0]) for row in self._db.execute('SELECT document FROM hints ORDER BY rowid')]
+        return [self._hint_document(row[0]) for row in self._db.execute('SELECT document FROM hints ORDER BY rowid')]
 
     def hint_exists(self, request_id, actor_id):
         return self._db.execute('SELECT 1 FROM hints JOIN calls USING(id) WHERE id=? AND actor=?',
                                 (request_id,actor_id)).fetchone() is not None
 
-    def hint(self, request_id, actor_id, text, source_ids, intent, cites):
+    def hint(self, request_id, actor_id, text, source_ids, intent, cites, *, about=(), kind=None):
         if type(text) is not str or not 1 <= len(text) <= 8192:
             raise PlayerError('Hint text must be 1..8192 characters')
         references(source_ids)
+        about = hint_about([] if type(about) is tuple and not about else about)
+        if kind is not None:
+            hint_kind(kind)
         with self._transaction():
             row = self._db.execute('SELECT document FROM hints WHERE id=?', (request_id,)).fetchone()
             if row:
-                return json_object(row[0])
+                return self._hint_document(row[0])
             for ref in source_ids:
                 if self._source_digest(ref) is None:
                     raise PlayerError(f'Missing sources reference: {ref}')
             value = dict(schema=PLAYER_HINT, id=request_id, actor_id=actor_id,
-                         created_wall=time.time(), text=text, source_ids=source_ids, intent=intent, cites=cites)
+                         created_wall=time.time(), text=text, source_ids=source_ids, about=about, kind=kind,
+                         intent=intent, cites=cites)
             self._db.execute('INSERT INTO hints VALUES (?,?)', (request_id, canonical(value)))
             return value
 
@@ -146,4 +160,4 @@ class Journal:
         if row is None:
             raise PlayerError('Unknown original player-service operation')
         return dict(schema=PLAYER_SERVICE_RESULT, operation_id=request_id, actor_id=actor_id,
-                    kind='player_hint', status='completed', value=json_object(row[0]), grants_authority=False)
+                    kind='player_hint', status='completed', value=self._hint_document(row[0]), grants_authority=False)

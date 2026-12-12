@@ -18,11 +18,17 @@ def test_hint_identity_sources_collection_and_conflicts(tmp_path):
         frame, _ = runtime.observe(actor['actor_id'])
         source_id = frame['source']['source_id']
         request_id = uuid.uuid4().hex
-        args = dict(text='A fallible hint', source_ids=[source_id], intent='record observation', cites=['citation'])
+        args = dict(text='A fallible hint', source_ids=[source_id], about=['stream-location'], kind='question', intent='record observation', cites=['citation'])
         first, _ = app.call(actor['token'], 'player_hint', args, request_id)
         assert app.call(actor['token'], 'player_hint', args, request_id)[0] == first
         assert journal.read_source(source_id, runtime.store.read_source_bytes)[2] == channel.png
         assert journal.hints() == [first] and first['id'] == request_id
+        assert first['about'] == ['stream-location'] and first['kind'] == 'question'
+        for invalid in (dict(kind=None), dict(kind='prediction'), dict(about=['id', 'id']),
+                        dict(about=['a' * 65]), dict(about=['malformed_id']), dict(about='id'),
+                        dict(about=[f'key-{i}' for i in range(17)])):
+            with pytest.raises(PlayerError, match='Hint (kind|about)'):
+                app.call(actor['token'], 'player_hint', dict(args, **invalid), uuid.uuid4().hex)
         result, _ = app.call(actor['token'], 'player_result', dict(operation_id=request_id, intent='collect'), uuid.uuid4().hex)
         assert result == dict(schema='player-service-result/2', operation_id=request_id, actor_id=actor['actor_id'], kind='player_hint', status='completed', value=first, grants_authority=False)
         with pytest.raises(PlayerError, match='conflicts'):

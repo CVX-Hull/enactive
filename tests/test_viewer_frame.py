@@ -574,7 +574,7 @@ def test_curator_session_receipts_and_failures(tmp_path):
                                    survivors=[], errors=['private /secret'], refused=[]),
                     provenance=dict(repository='/secret/repo', seconds=1.0, peak_memory_bytes=5, peak_disk_bytes=6), retention={})
     report = dict(created=['draft-1'], renewed=[], aged=[], stale=[], abandoned=[], refused=[dict(id='/secret', reason='bad /secret')])
-    receipt = dict(manifest=manifest, verdicts=[curator_row(), curator_row(status='unknown', version=None)], drafts=report, published_after='v2')
+    receipt = dict(manifest=manifest, verdicts=[curator_row(), curator_row(status='unknown', version=None)], drafts=report, published_after='v2', hint_resolutions=[], delayed_outcomes=None)
     client = TestClient(create_app(Catalog(tmp_path / 'root'), frame_sources=FrameSources(curator_sessions=(('receipt', path),))))
     url = '/api/view/curator-sources/session?source=receipt&limit=1'
     assert client.get('/api/view/curator-sources/session-sources').json()['items'] == [{'label': 'receipt'}]
@@ -647,7 +647,7 @@ def test_curator_session_hygiene_metadata_validation_and_bounds(tmp_path):
                                    survivors=[42], errors=[], refused=[]),
                     provenance=dict(seconds=1, peak_memory_bytes=5, peak_disk_bytes=6), retention={})
     report = dict(created=[], renewed=[], aged=[], stale=[], abandoned=[], refused=[])
-    receipt = dict(manifest=manifest, verdicts=[curator_row(status='unknown', version=None)], drafts=report, published_after=None)
+    receipt = dict(manifest=manifest, verdicts=[curator_row(status='unknown', version=None)], drafts=report, published_after=None, hint_resolutions=[], delayed_outcomes=None)
     client = TestClient(create_app(Catalog(tmp_path / 'root'), frame_sources=FrameSources(curator_sessions=(('groom', path),))))
     url = '/api/view/curator-sources/session?source=groom'
     def get():

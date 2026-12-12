@@ -648,7 +648,7 @@ def test_terra_flex_provider_can_be_overridden(tmp_path, override, provider):
 
 SUMMARY_FIELDS = {'window', 'coverage', 'schema', 'kind', 'arm', 'model', 'effort', 'lineage', 'trace_session', 'memory', 'started_wall',
                   'run_state', 'wall_seconds', 'session_id', 'record', 'session_state',
-                  'sandbox', 'errors', 'refused', 'submissions', 'accepted', 'rejected', 'unresolved', 'verdicts', 'drafts', 'published_after',
+                  'sandbox', 'errors', 'refused', 'submissions', 'accepted', 'rejected', 'unresolved', 'verdicts', 'drafts', 'published_after', 'hint_resolutions', 'delayed_outcomes',
                   'requests', 'time_to_first_request_seconds', 'first_request_prompt_tokens', 'requested_service_tier', 'applied_service_tiers',
                   'tokens', 'host_reported_cost_usd', 'host_cost_complete', 'escalation_reason',
                   'tool_calls', 'host_end', 'model_status', 'broker_refusals', 'published_before', 'session_kind'}

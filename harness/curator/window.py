@@ -27,7 +27,9 @@ from pathlib import Path
 import re
 import shutil
 
-from harness.trace.manifest import require_current
+from harness.contracts import valid_hint_about, valid_hint_kind
+from harness.trace.manifest import read as read_manifest, require_current
+from harness.trace.projection import excluded_evidence
 from harness.watch_terminal import actor_id_ordinal
 
 from .gate import COVERAGE
@@ -117,12 +119,23 @@ def _owners(calls: list[dict], seq_of: dict[str, int], last: int) -> list[int]:
     return owners
 
 
+def require_public_trace(out: Path, manifest: dict) -> None:
+    require_current(manifest)
+    if out.is_symlink() or any(path.is_symlink() or excluded_evidence(path.relative_to(out))
+                               for path in out.rglob('*')):
+        raise WindowError('excluded evidence in trace workspace')
+    on_disk = read_manifest(out)
+    paths = (Path(name) for files in (manifest['files'], on_disk['files']) for name in files)
+    if any(path.is_absolute() or '..' in path.parts or excluded_evidence(path) for path in paths):
+        raise WindowError('excluded evidence in trace manifest')
+
+
 def restrict(out: Path, manifest: dict, window: Window) -> dict:
     """Narrow the projection in `out` to `window` in place; return the rewritten manifest."""
-    require_current(manifest)
+    out = Path(out)
+    require_public_trace(out, manifest)
     if window.full:
         return manifest
-    out = Path(out)
     sessions = manifest['sessions']
     if [s['name'] for s in sessions] != [window.session]:
         raise WindowError(f'a window needs exactly the one session it names, {window.session!r}')
@@ -180,13 +193,8 @@ class FramePositions(dict[str, dict]):
         self.sessions = sessions
 
 
-def hint_sources(out: Path, manifest: dict, frames: dict[str, dict]) -> list[str]:
-    """The ids in `frames` that the trace's answered, unrefused `player_hint` calls cite, each once.
-
-    Every call's first cited frame comes before any call's second, so one hint with many sources
-    does not crowd out the others.
-    """
-    cited = []
+def _answered_hints(out: Path, manifest: dict):
+    """Read only answered, visibly successful hint calls from the selected trace."""
     for session in manifest.get('sessions', ()):
         if not isinstance(session, dict) or not isinstance(session.get('name'), str):
             continue
@@ -205,13 +213,47 @@ def hint_sources(out: Path, manifest: dict, frames: dict[str, dict]) -> list[str
                     continue
                 outcome = call.get('outcome')
                 if (not isinstance(outcome, dict) or outcome.get('error')
-                        or outcome.get('refused') or outcome.get('unfinished')):
+                        or outcome.get('refused') or outcome.get('unfinished')
+                        or outcome.get('schema') == 'player-transport/1'
+                        or outcome.get('status') not in (None, 'completed')):
                     continue
                 arguments = call.get('arguments')
-                sources = arguments.get('source_ids') if isinstance(arguments, dict) else None
-                if not isinstance(sources, list):
-                    continue
-                cited.append([source for source in sources if isinstance(source, str) and source in frames])
+                if isinstance(arguments, dict):
+                    yield outcome, arguments
+
+
+def window_hints(out: Path, manifest: dict) -> list[dict]:
+    """Public reports eligible for editorial resolution in this trace window."""
+    hints = {}
+    for outcome, arguments in _answered_hints(out, manifest):
+        hint_id = outcome.get('id')
+        if hint_id is None and outcome.get('status') == 'completed':
+            hint_id = outcome.get('operation_id')
+        text, intent = arguments.get('text'), arguments.get('intent')
+        about, kind = arguments.get('about', []), arguments.get('kind')
+        source_ids, cites = arguments.get('source_ids', []), arguments.get('cites', [])
+        if (type(hint_id) is not str or not 1 <= len(hint_id) <= 128 or len(hint_id.splitlines()) != 1
+                or '\n' in hint_id or '\r' in hint_id
+                or type(text) is not str or not 1 <= len(text) <= 8192 or not valid_hint_about(about)
+                or ('kind' in arguments and not valid_hint_kind(kind))
+                or not _hint_references(source_ids) or not _hint_references(cites)):
+            continue
+        hints.setdefault(hint_id, dict(hint_id=hint_id, text=text, source_ids=source_ids, about=about,
+                                       kind=kind, intent=intent, cites=cites))
+    return list(hints.values())
+
+
+def _hint_references(value: object) -> bool:
+    return (type(value) is list and len(value) <= 16
+            and all(type(item) is str and 1 <= len(item) <= 128 for item in value)
+            and len(set(value)) == len(value))
+
+
+def hint_sources(out: Path, manifest: dict, frames: dict[str, dict]) -> list[str]:
+    """Verified cited frames, taking each hint's first source before any hint's second."""
+    cited = [[source for source in sources if isinstance(source, str) and source in frames]
+             for _, arguments in _answered_hints(out, manifest)
+             if isinstance(sources := arguments.get('source_ids'), list)]
     return list(dict.fromkeys(source for turn in zip_longest(*cited) for source in turn if source is not None))
 
 

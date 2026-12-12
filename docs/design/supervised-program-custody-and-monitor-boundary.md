@@ -29,7 +29,7 @@ review_trigger: "The owner decides on #177 Go/No-Go, opens a coordinated #465-#4
 
 ## 1. Directly verified codebase & sealed-run measurements (snapshot `1b0abfb4`)
 
-The code citations and schema versions in this section are a dated snapshot of `1b0abfb4`; `main` has since moved to `player-working-state/4`, `player-host/18` and `spectator-view/12` (Continuity Cutover, PR `#1340`). Re-verify line references at the cutover.
+The code citations and schema versions in this section are a dated snapshot of `1b0abfb4`; `main` has since moved to `player-working-state/4`, `player-host/18`, `player-journal/3`, `player-hint/2`, and `spectator-view/13` (Continuity Cutover PR `#1340` and Wave 4B `#1327`). Re-verify line references at the cutover.
 
 ### 1.1 Current locking, Pause, tool timeouts, frame issuance, and live trace coverage
 
