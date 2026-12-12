@@ -42,9 +42,15 @@ def latest_resolutions(state: Path) -> dict[str, dict]:
     try:
         with (state / LEDGER).open('rb') as stream:
             validator = _validator('hint-resolution', 'row')
-            for line in stream:
+            lines = stream.readlines()
+            for index, line in enumerate(lines):
+                if not line.endswith(b'\n'):
+                    if index == len(lines) - 1:
+                        # Ignore a single trailing unterminated partial line from a crash mid-append.
+                        break
+                    raise ValueError('Invalid hint resolution ledger row')
                 row = strict_loads(line)
-                if not line.endswith(b'\n') or not validator.is_valid(row):
+                if not validator.is_valid(row):
                     raise ValueError('Invalid hint resolution ledger row')
                 rows.pop(row['hint_id'], None)
                 rows[row['hint_id']] = row
@@ -107,10 +113,12 @@ def collect(directory: Path, refused: list[str]) -> list[dict]:
 
 
 def resolve(repo: Repository, session_id: str, hints: tuple[dict, ...], proposals: list[dict],
-            prior: dict[str, dict], refused: list[str]) -> tuple[list[dict], dict[str, dict]]:
+            prior: dict[str, dict], refused: list[str], *,
+            open_questions: dict[str, dict] | None = None) -> tuple[list[dict], dict[str, dict]]:
     """Validate editorial proposals against published facts and synthesize open rows."""
     current = {hint['hint_id']: hint for hint in hints}
-    known = current.keys() | {hint_id for hint_id, row in prior.items() if row['outcome'] in PENDING}
+    queued = open_questions or {}
+    known = current.keys() | {hint_id for hint_id, row in prior.items() if row['outcome'] in PENDING} | queued.keys()
     duplicates = Counter(item['hint_id'] for item in proposals if type(item) is dict
                          and type(item.get('hint_id')) is str)
     accepted = {}
@@ -130,6 +138,11 @@ def resolve(repo: Repository, session_id: str, hints: tuple[dict, ...], proposal
                 raise ValueError('duplicate hint ID')
             if hint_id not in known:
                 raise ValueError('hint was neither answered in the window nor pending in the ledger')
+            expected_about = (current[hint_id]['about'] if hint_id in current
+                              else queued[hint_id]['about'] if hint_id in queued
+                              else prior[hint_id]['about'])
+            if item['about'] != expected_about:
+                raise ValueError('about must match the player hint')
             if outcome == 'incorporated':
                 if published_versions is None:
                     published_versions = {row['version'] for row in gate_journal(repo) if row['status'] == 'published'}
@@ -149,8 +162,7 @@ def resolve(repo: Repository, session_id: str, hints: tuple[dict, ...], proposal
         except ValueError as exc:
             refused.append(f'resolutions: {hint_id!r}: {exc}')
     for hint_id, hint in current.items():
-        existing = prior.get(hint_id)
-        if hint_id not in accepted and (existing is None or existing['outcome'] in PENDING):
+        if hint_id not in accepted and hint_id not in prior:
             accepted[hint_id] = dict(stamp, hint_id=hint_id, about=hint['about'],
                                      outcome='open', publication_version=None, fact_ids=[])
     return list(accepted.values()), cited_facts
@@ -160,6 +172,8 @@ def append(state: Path, rows: list[dict]) -> None:
     if rows:
         with (state / LEDGER).open('a', encoding='utf-8') as stream:
             stream.write(''.join(canonical(row) + '\n' for row in rows))
+            stream.flush()
+            os.fsync(stream.fileno())
 
 
 def _question(hint: dict, world: str | None, session_id: str) -> dict | None:
@@ -175,7 +189,8 @@ def _question(hint: dict, world: str | None, session_id: str) -> dict | None:
 
 
 def advance(queue: dict, session_id: str, session_kind: str, hints: Sequence[dict], worlds: dict[str, str | None],
-            prior: dict[str, dict], resolutions: list[dict], facts: dict[str, dict], window_frames: set[str]) -> tuple[dict, dict]:
+            prior: dict[str, dict], resolutions: list[dict], facts: dict[str, dict], window_frames: set[str], *,
+            active_world: str | None = None, age: bool = True) -> tuple[dict, dict]:
     """Advance only questions sourced from answered player calls."""
     opened, history = queue['open'], queue['history']
     terminal_prior = {hint_id for hint_id, row in prior.items() if row['outcome'] not in PENDING}
@@ -190,6 +205,7 @@ def advance(queue: dict, session_id: str, session_kind: str, hints: Sequence[dic
                 seen.add(hint_id)
     by_hint = {row['hint_id']: row for row in resolutions}
     pending, completed = [], []
+    verified_world = active_world if isinstance(active_world, str) and active_world else None
     for row in opened + seeded:
         hint_id = row['hint_id']
         resolution = by_hint.get(hint_id, {})
@@ -198,16 +214,17 @@ def advance(queue: dict, session_id: str, session_kind: str, hints: Sequence[dic
             completed.append(dict(row, status='dismissed', resolved_session=session_id))
             continue
         if session_kind == 'admission':
-            cited = [(fid, sorted(window_frames.intersection(fact['citations'])))
-                     for fid, fact in facts.get(hint_id, {}).items()]
-            match = next(((fid, frames) for fid, frames in cited if frames), None)
-            if match is not None:
-                fact_id, citations = match
-                completed.append(dict(row, status='resolved', resolved_session=session_id,
-                                      resolved_by_fact_id=fact_id, resolved_in_version=resolution['publication_version'],
-                                      resolved_citations=citations))
-                continue
-            if row['seeded_session'] != session_id:
+            if verified_world is not None and row['world'] == verified_world:
+                cited = [(fid, sorted(window_frames.intersection(fact['citations'])))
+                         for fid, fact in facts.get(hint_id, {}).items()]
+                match = next(((fid, frames) for fid, frames in cited if frames), None)
+                if match is not None:
+                    fact_id, citations = match
+                    completed.append(dict(row, status='resolved', resolved_session=session_id,
+                                          resolved_by_fact_id=fact_id, resolved_in_version=resolution['publication_version'],
+                                          resolved_citations=citations))
+                    continue
+            if age and row['seeded_session'] != session_id:
                 row = dict(row, windows_elapsed=row['windows_elapsed'] + 1)
                 if row['windows_elapsed'] >= MAX_AGE_WINDOWS:
                     completed.append(dict(row, status='expired', resolved_session=session_id))

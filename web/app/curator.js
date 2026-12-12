@@ -227,10 +227,10 @@ export function CuratorTab({csess}) {
     <div class="kpis three s12"><${RunnerCard} runner=${runner} /><${SpendCard} spend=${data.spend} /><${HygieneCard} spend=${data.spend} sessions=${data.sessions} runner=${runner} /></div>
     <${Panel} title="Sessions" note=${`${plural(data.sessions.length, 'session')} · window and hygiene · open one for its detail`} span="s12" className="sessions">
       <div class="sessionswrap"><${SessionsTable} sessions=${data.sessions} selected=${csess} open=${open} omitted=${data.sessions_omitted} awaitSummary=${awaitSummary} />
-        ${csess ? html`<${SessionDrawer} run=${run} id=${csess} close=${close} awaitSummary=${awaitSummary} key=${csess} />` : null}</div><//>
+        ${csess ? html`<${SessionDrawer} run=${run} id=${csess} close=${close} awaitSummary=${awaitSummary} key=${csess} />` : null}</div><//>`}
     <${Disclosure} id="cur-wal" title="Runner status" note="the curator runner's bounded status, read without a lock">${() => html`<${Panel} span="s12">
       <details class="runnerbox"><summary>Every runner status figure</summary><${RunnerDetail} data=${runner} /></details><//>`}<//>
-    <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`${gateNote} · ${draftNote}`}>${() => html`<${GateRows} gates=${gates} drafts=${drafts} sessionVerdicts=${sessionVerdicts} sessionDrafts=${sessionDrafts} />`}<//>`}
+    <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`${gateNote} · ${draftNote}`}>${() => html`<${GateRows} gates=${gates} drafts=${drafts} sessionVerdicts=${sessionVerdicts} sessionDrafts=${sessionDrafts} />`}<//>
     <${Disclosure} id="cur-sleep" title="Sleep consolidation" note="after the Wake range closes, outside its packages">${() => html`<${Panel} span="s12"><${SleepReceipt} sleep=${data.sleep_consolidation} /><//>`}<//>
     <${Disclosure} id="cur-hints" title="Hint resolutions & delayed outcomes">${() => html`<${EditorialPanel} resolutions=${data.hint_resolutions} queue=${data.delayed_outcomes} />`}<//>
     </section>`;

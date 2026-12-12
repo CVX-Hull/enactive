@@ -281,7 +281,11 @@ replayed only over a run of its own kind. FILE lies outside RUN.
 
 The [projector](../../harness/trace/projection.py) writes `trace-projection/4`.
 The manifest lists SHA-256 digests of the projected payload files, the exclusions
-and one entry per session. Each entry has a unique directory `name` and unique
+and one entry per session. Projection, trace restriction, grooming-brief staging,
+and draft checkout/collection mechanically refuse excluded non-player-visible
+evidence paths (`memorial*`, `save*`, `*.sav`, `evaluation*`, `evaluations/`,
+`harness/evaluation/**`, matched case-insensitively on workspace-relative path
+components). Each entry has a unique directory `name` and unique
 sealed `session_id`, actor and handoff lists, nullable `world` and `lineage`
 labels, the `parent_checkpoint_sha256` of the lineage binding, the run-wide `context` axes and
 the `label_check` and `label_error` diagnostics.

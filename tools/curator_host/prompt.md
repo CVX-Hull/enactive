@@ -295,6 +295,10 @@ window or a pending hint in the brief.
 
 - `incorporated` gives a gate-published version and one to sixteen fact IDs in
   that version. Choose the version and IDs the gate can independently verify.
+  Accepted submissions in this session publish sequentially after the brief's
+  `vN` in directory-name order (`v{N+1}`, `v{N+2}`, …), so an `incorporated`
+  row referencing a fact from this session's `k`-th accepted submission names
+  `v{N+k}`.
 - `duplicate` uses a null version and can list up to sixteen fact IDs already in
   the published store.
 - `unsupported` and `deferred` use a null version and an empty fact list. Use

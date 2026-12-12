@@ -434,6 +434,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
     drafts = before = None
     player_hints = {}
     worlds = {}
+    active_world: str | None = None
     try:
         repo.ensure()
         (repo.state/'workspaces').mkdir(exist_ok=True)
@@ -508,8 +509,9 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         pending = [row for hid, row in reversed(hint_resolutions.latest_resolutions(repo.state).items())
                    if hid not in player_hints and row['outcome'] in hint_resolutions.PENDING]
         world = active_labels.get('world') if active_labels.get('label_check') is None else None
-        questions = ([row for row in hint_resolutions.read_queue(repo.state)['open'] if row['world'] == world]
-                     if session_kind == 'admission' and isinstance(world, str) and world else [])
+        active_world = world if isinstance(world, str) and world else None
+        questions = ([row for row in hint_resolutions.read_queue(repo.state)['open'] if row['world'] == active_world]
+                     if session_kind == 'admission' and active_world is not None else [])
         hinted = (hint_sources(workspace/'trace', trace_manifest, window_frames)
                   if trace_manifest.get('window') else [])
         (workspace/'brief.md').write_text(brief(repo, version, trace_manifest, open_drafts, session_kind,
@@ -519,7 +521,14 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         if session_kind == 'hygiene':
             if config.grooming_brief is None:
                 raise SessionError(f'{session_kind} needs a configured grooming brief')
-            if any(excluded_evidence(path) for path in (config.grooming_brief, config.grooming_brief.resolve())):
+            repo_root = Path(__file__).resolve().parents[2]
+            brief_paths = [Path(config.grooming_brief.name)]
+            resolved_brief = config.grooming_brief.resolve()
+            if not config.grooming_brief.is_absolute():
+                brief_paths.append(config.grooming_brief)
+            elif resolved_brief.is_relative_to(repo_root):
+                brief_paths.append(resolved_brief.relative_to(repo_root))
+            if any(excluded_evidence(path) for path in brief_paths):
                 raise SessionError('excluded evidence in grooming brief')
             shutil.copyfile(config.grooming_brief, workspace/'grooming.md')
         if (config.expected_brief_sha256 is not None
@@ -564,7 +573,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
                       if note.startswith('Sandbox cleanup failed: '))
         try:
             _close_out(repo, session_id, record_dir, workspace, manifest, result, errors, window_frames,
-                       coverage, drafts, before, session_kind, tuple(player_hints.values()), worlds)
+                       coverage, drafts, before, session_kind, tuple(player_hints.values()), worlds, active_world)
         except Exception as exc:  # noqa: BLE001 - the original interruption must remain primary
             interrupt.add_note(f'Interrupted close-out failed: {type(exc).__name__}')
             try:
@@ -575,7 +584,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
     except Exception as exc:  # noqa: BLE001 - every failure is sealed into the record
         errors.append(f'session: {_error(exc)}')
     return _close_out(repo, session_id, record_dir, workspace, manifest, result, errors, window_frames,
-                       coverage, drafts, before, session_kind, tuple(player_hints.values()), worlds)
+                       coverage, drafts, before, session_kind, tuple(player_hints.values()), worlds, active_world)
 
 
 def _host_events(record_dir: Path):
@@ -622,7 +631,8 @@ def _validated_prefix(record_dir: Path, submissions: list[Path]) -> tuple[int, b
 
 
 def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors, window_frames,
-               coverage, drafts, before, session_kind='admission', player_hints=(), worlds=None) -> dict:
+               coverage, drafts, before, session_kind='admission', player_hints=(), worlds=None,
+               active_world=None) -> dict:
     """Keep what is safe to keep, gate it after a clean exit, and seal the record."""
     survivors = list(result.survivors) if result is not None else None
     if survivors:
@@ -710,14 +720,19 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
             if not errors and _plain_directory(workspace/'resolutions'):
                 proposals = hint_resolutions.collect(workspace/'resolutions', refused)
             prior = hint_resolutions.latest_resolutions(repo.state)
-            rows, facts = hint_resolutions.resolve(repo, session_id, player_hints, proposals, prior, refused)
+            current_queue = hint_resolutions.read_queue(repo.state)
+            open_questions = {row['hint_id']: row for row in current_queue['open']}
+            rows, facts = hint_resolutions.resolve(repo, session_id, player_hints, proposals, prior, refused,
+                                                   open_questions=open_questions)
             queue, summary = hint_resolutions.advance(
-                hint_resolutions.read_queue(repo.state), session_id, session_kind, player_hints,
-                worlds or {}, prior, rows, facts, set(window_frames))
-            hint_resolutions.write_queue(repo.state, queue)
-            delayed = summary
+                current_queue, session_id, session_kind, player_hints,
+                worlds or {}, prior, rows, facts, set(window_frames),
+                active_world=active_world, age=not prefix_closeout)
+            hint_resolutions.validate_queue(queue)
             hint_resolutions.append(repo.state, rows)
             editorial_rows = rows
+            hint_resolutions.write_queue(repo.state, queue)
+            delayed = summary
         except (OSError, ValueError, RecursionError) as exc:
             errors.append(f'close-out: editorial state: {_error(exc)}')
     try:

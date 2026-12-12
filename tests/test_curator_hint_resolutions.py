@@ -13,7 +13,7 @@ from harness.curator.containers import Drafts, UnsafeTree
 from harness.curator.check import FACT, SUBMISSION
 from harness.curator.gate import COVERAGE, gate
 from harness.curator.knowledge import Repository
-from harness.curator.session import _close_out
+from harness.curator.session import FLEX_DEFERRED_EXIT_CODE, _close_out
 from harness.curator.window import window_hints
 from harness.trace.manifest import SCHEMA as TRACE_MANIFEST_SCHEMA
 
@@ -179,15 +179,103 @@ def test_resolve_enforces_gate_accepted_publication_and_in_window_citations(tmp_
     assert rows[0]['outcome'] == 'incorporated' and rows[0]['publication_version'] == version
     assert 'f1' in facts['h1']
 
-    # Only in-window frame citations resolve a delayed question.
+    # Only in-window frame citations in the matching verified world resolve a delayed question.
     queue, _ = hint_resolutions.advance(
         hint_resolutions.read_queue(tmp_path), 's2', 'admission',
-        hints, {'h1': 'w1'}, {}, rows, facts, {f"{'0' * 32}-99"})
+        hints, {'h1': 'w1'}, {}, rows, facts, {f"{'0' * 32}-99"}, active_world='w1')
     assert len(queue['open']) == 1 and queue['history'] == []
+    # A different world (M3) or unverified world=None cannot resolve a w1 question even with in-window frames.
+    queue_wrong_world, _ = hint_resolutions.advance(
+        queue, 's2-other', 'admission', [], {}, {}, rows, facts, {frame}, active_world='w2')
+    assert len(queue_wrong_world['open']) == 1 and queue_wrong_world['history'] == []
+    queue_unverified, _ = hint_resolutions.advance(
+        queue, 's2-none', 'admission', [], {}, {}, rows, facts, {frame}, active_world=None)
+    assert len(queue_unverified['open']) == 1 and queue_unverified['history'] == []
     queue, _ = hint_resolutions.advance(
         hint_resolutions.read_queue(tmp_path), 's2', 'admission',
-        hints, {'h1': 'w1'}, {}, rows, facts, {frame})
+        hints, {'h1': 'w1'}, {}, rows, facts, {frame}, active_world='w1')
     assert queue['open'] == []
     assert queue['history'][0]['status'] == 'resolved'
     assert queue['history'][0]['resolved_citations'] == [frame]
     assert CURATOR_HINT_RESOLUTIONS == 'curator-hint-resolutions/1'
+
+
+def test_prefix_closeout_does_not_age_delayed_questions(tmp_path):
+    repo = Repository(tmp_path / 'knowledge', 'testgame')
+    repo.ensure()
+    repo.state.mkdir(parents=True, exist_ok=True)
+    seeded, _ = hint_resolutions.advance(
+        hint_resolutions.read_queue(repo.state), 'prior-session', 'admission',
+        [dict(hint_id='q-old', text='Did rain stop?', kind='question', source_ids=[], about=[])],
+        {'q-old': 'w1'}, {}, [], {}, set(), active_world='w1')
+    hint_resolutions.write_queue(repo.state, seeded)
+
+    for index in range(10):
+        record_dir = tmp_path / f'record-{index}'
+        record_dir.mkdir()
+        workspace = tmp_path / f'workspace-{index}'
+        for name in ('submissions', 'drafts', 'resolutions', 'scratch'):
+            (workspace / name).mkdir(parents=True)
+        manifest = dict(
+            schema='container-manifest/1', id=f'flex-{index}', kind='curator-session', owner_role='curator',
+            inputs={}, pinned={}, budgets=dict(wall_seconds=60, memory_bytes=1024, disk_bytes=1024),
+            lifecycle=dict(state='active', started_wall=1.0), provenance={}, retention=dict(policy='keep'))
+        deferred = SimpleNamespace(returncode=FLEX_DEFERRED_EXIT_CODE, stopped=None, survivors=(),
+                                   peak_memory_bytes=0, peak_disk_bytes=0, seconds=0.1)
+        record = _close_out(
+            repo, f'flex-{index}', record_dir, workspace, manifest, deferred, [], {},
+            dict(schema=COVERAGE, session='s1', actor='actor-1', last_step=1), None, {}, 'admission',
+            (), {}, 'w1')
+        assert record['manifest']['lifecycle']['state'] == 'sealed'
+    after = hint_resolutions.read_queue(repo.state)
+    assert len(after['open']) == 1 and after['open'][0]['windows_elapsed'] == 0
+    assert after['history'] == []
+
+
+def test_open_question_remains_resolvable_after_prior_incorporation_and_preserves_deferred_and_about(tmp_path):
+    repo = Repository(tmp_path / 'knowledge', 'testgame')
+    repo.ensure()
+    repo.state.mkdir(parents=True, exist_ok=True)
+    frame = f"{'0' * 32}-1"
+    version = _publish_fact(repo, tmp_path, 'f1', frame)
+    hint = dict(hint_id='q-1', text='Was the cellar dry?', kind='question', source_ids=[], about=['cellar'])
+
+    # m5: curator cannot rewrite about.
+    refused: list[str] = []
+    bad_about = [dict(hint_id='q-1', about=['other-key'], outcome='deferred',
+                      publication_version=None, fact_ids=[])]
+    rows, _ = hint_resolutions.resolve(repo, 's1', (hint,), bad_about, {}, refused)
+    assert any('about must match' in msg for msg in refused)
+    assert rows[0]['outcome'] == 'open' and rows[0]['about'] == ['cellar']
+
+    # m4: explicit deferred is not reset to open on re-encounter.
+    prior_deferred = {'q-1': dict(schema=HINT_RESOLUTION, hint_id='q-1', about=['cellar'], outcome='deferred',
+                                  publication_version=None, fact_ids=[], session_id='s1', recorded_wall=1.0)}
+    rows_reseen, _ = hint_resolutions.resolve(repo, 's2', (hint,), [], prior_deferred, [])
+    assert rows_reseen == []
+
+    # M2: an open queue question stays resolvable even if prior ledger already recorded incorporated.
+    prior_inc = {'q-1': dict(schema=HINT_RESOLUTION, hint_id='q-1', about=['cellar'], outcome='incorporated',
+                             publication_version=version, fact_ids=['f1'], session_id='hyg-1', recorded_wall=2.0)}
+    queue, _ = hint_resolutions.advance(
+        hint_resolutions.read_queue(repo.state), 's1', 'admission',
+        [hint], {'q-1': 'w1'}, {}, [], {}, set(), active_world='w1')
+    open_questions = {row['hint_id']: row for row in queue['open']}
+    refused.clear()
+    proposals = [dict(hint_id='q-1', about=['cellar'], outcome='incorporated',
+                      publication_version=version, fact_ids=['f1'])]
+    rows2, facts2 = hint_resolutions.resolve(repo, 's3', (), proposals, prior_inc, refused,
+                                             open_questions=open_questions)
+    assert refused == []
+    assert rows2[0]['outcome'] == 'incorporated'
+    resolved_queue, _ = hint_resolutions.advance(
+        queue, 's3', 'admission', (), {}, prior_inc, rows2, facts2, {frame}, active_world='w1')
+    assert resolved_queue['open'] == []
+    assert resolved_queue['history'][0]['status'] == 'resolved'
+
+    # m1: torn trailing line without newline is ignored cleanly on read.
+    hint_resolutions.append(repo.state, rows2)
+    with (repo.state / hint_resolutions.LEDGER).open('ab') as stream:
+        stream.write(b'{"truncated": true')
+    loaded = hint_resolutions.latest_resolutions(repo.state)
+    assert loaded['q-1']['outcome'] == 'incorporated'
