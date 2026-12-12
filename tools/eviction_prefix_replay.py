@@ -4,20 +4,25 @@
 `actor-<N>` in numeric order, a sealed run through `harness/historical/`; one command never mixes the two kinds.
 `--schedule FILE` (`curator-coverage-schedule/2` for a current run, `/1` for a sealed one; one run) replays each
 request's covered prefix from the recorded curator coverage to project each recorded cut, its uncovered-cut fallback
-and the request's headroom."""
+and the request's headroom. `--coordinated` compares fixed-cap, fixed-stride image policies using the
+host's recorded covered cuts as boundaries. `--wire-transcoding` benchmarks the tracked sealed source
+PNGs and projects their encoded sizes onto the observed requests."""
 from __future__ import annotations
 
 import argparse
+from base64 import b64encode
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from hashlib import sha256
+from io import BytesIO
 from itertools import takewhile
 from math import ceil
 import json
 from pathlib import Path
 from statistics import median, median_low
 import sys
+from time import perf_counter_ns
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -39,6 +44,10 @@ LARGE_WRITE = 30_000
 IMAGE_HEADER = 'Attached image(s) from tool result:'
 RATE_FIELDS = ('input', 'output', 'cacheRead', 'cacheWrite')
 HOST_CHARS_PER_TOKEN = Decimal('3.5')
+DEFAULT_PAYLOAD_LIMIT = 20 << 20
+WIRE_ENVELOPE_MARGIN = 64 << 10
+PROJECTION_PAYLOAD_LIMIT = DEFAULT_PAYLOAD_LIMIT - WIRE_ENVELOPE_MARGIN
+WIRE_BYTES_CUT_WATERMARK = DEFAULT_PAYLOAD_LIMIT * 85 // 100
 
 
 def text_part(role, kind, text):
@@ -217,6 +226,25 @@ def projection_size(parts):
             sum(part['bytes'] for part in parts if part['kind'] != 'image'))
 
 
+def base64_size(size):
+    return 4 * ((size + 2) // 3)
+
+
+def payload_upper_estimate(payload_bytes, images, omitted):
+    """Estimate changed request size from the logged JSON body, padding changed envelopes."""
+    for image in images:
+        was_sent = image['state'] == 'sent'
+        now_sent = image_key(image) not in omitted
+        if was_sent == now_sent:
+            continue
+        encoded = base64_size(image['bytes'])
+        # Restoring an image removes its omission marker and can add an image
+        # envelope and batch wrapper. Omitting it can add JSON-escaped marker text.
+        payload_bytes += (encoded + 256 if now_sent else
+                          6 * len(marker(image).encode()) + 256 - encoded)
+    return payload_bytes
+
+
 def prompt_size(usage):
     return usage['input'] + usage['cacheRead'] + usage['cacheWrite']
 
@@ -257,17 +285,33 @@ class Projection:
     peak: int
     block: int
     pin: int = 0
+    covered_boundaries: bool = False
     totals: Counter = field(default_factory=Counter)
     previous: list[dict] | None = None
     previous_cached: int | None = None
     sent: set = field(default_factory=set)
+    omitted: set = field(default_factory=set)
     prompt_delta: int = 0
 
     def evaluate(self, *, route, blocks, images, observed_size, projection, context, cut,
-                 briefing_tokens, usage, rates, calibration):
+                 briefing_tokens, usage, rates, calibration, payload_bytes, omission_increase):
         count = len(images)
         protected = projection['protected_images']
-        indices, blocked = image_projection(count, protected, self.peak, self.block, self.pin)
+        cut_applied = bool(cut and cut['outcome'] == 'cut')
+        uncovered_turns = cut.get('uncovered_turns') if cut_applied else 0
+        covered_cut = cut_applied and uncovered_turns == 0
+        if self.covered_boundaries:
+            if covered_cut:
+                indices, blocked = image_projection(count, protected, route['max_context_images'],
+                                                    route['context_image_block'])
+            else:
+                held, eligible = [], []
+                for i, image in enumerate(images[:count - protected]):
+                    (held if image_key(image) in self.omitted else eligible).append(i)
+                stride, blocked = image_projection(count - len(held), protected, self.peak, self.block)
+                indices = [*held, *eligible[:len(stride)]]
+        else:
+            indices, blocked = image_projection(count, protected, self.peak, self.block, self.pin)
         omitted = {image_key(images[i]) for i in indices}
         parts = render(blocks, omitted)
         image_keys = list(map(image_key, images))
@@ -288,10 +332,12 @@ class Projection:
         estimate = max(0, heuristic, usage_estimate)
         input_limit = route['model']['contextWindow'] - route['model']['maxTokens']
         cfg = route.get('context_cut')
-        cut_applied = bool(cut and cut['outcome'] == 'cut')
         totals = self.totals
+        pure_append = (None if self.previous is None else common_prefix(self.previous, parts) == len(self.previous))
         totals['requests'] += 1
         totals['eviction_rewrites'] += bool(self.sent & omitted)
+        totals['mid_window_eviction_rewrites'] += bool(self.sent & omitted) and not covered_cut
+        totals['prefix_rewrites'] += pure_append is False
         if omitted:
             totals['min_after_omission'] = min(totals.get('min_after_omission', len(sent)), len(sent))
         totals['retained_image_sum'] += len(sent)
@@ -305,15 +351,21 @@ class Projection:
         totals['requests_missing_recent'] += bool(missing_recent)
         totals['hard_limit_failures'] += estimate >= input_limit
         totals['max_estimated_input_tokens'] = max(totals['max_estimated_input_tokens'], estimate)
+        if payload_bytes is not None:
+            body_estimate = payload_upper_estimate(payload_bytes, images, omitted)
+            totals['payload_limit_failures'] += body_estimate > DEFAULT_PAYLOAD_LIMIT
+            totals['projection_limit_failures'] += body_estimate > PROJECTION_PAYLOAD_LIMIT
+            totals['above_wire_bytes_watermark'] += body_estimate >= WIRE_BYTES_CUT_WATERMARK
+            totals['max_estimated_payload_bytes'] = max(totals['max_estimated_payload_bytes'], body_estimate)
         if cfg:
             totals['above_high_mark'] += estimate - briefing_tokens > cfg['high_mark']
             totals['cuts_above_low_mark'] += cut_applied and estimate - briefing_tokens > cfg['low_mark']
             totals['cuts_above_image_target'] += cut_applied and count > self.peak - self.block
         totals['applied_cuts'] += cut_applied
+        totals['cuts_without_coverage_count'] += uncovered_turns is None
+        totals['uncovered_turns_lost'] += uncovered_turns or 0
         previous_cached = None
         if usage is not None:
-            pure_append = (None if self.previous is None else
-                           common_prefix(self.previous, parts) == len(self.previous))
             write, uncached, read = estimate_usage(
                 usage, image_delta, text_delta, calibration,
                 pure_append=pure_append, previous_cached=self.previous_cached)
@@ -322,23 +374,34 @@ class Projection:
                 totals['usage_mismatches'] += (write, uncached, read) != (
                     usage['cacheWrite'], usage['input'], usage['cacheRead'])
             totals['write_tokens_saved'] += usage['cacheWrite'] - write
-            totals['usd_saved'] += (charge(usage['cacheWrite'] - write, rates['cacheWrite'])
-                                    + charge(usage['input'] - uncached, rates['input'])
+            write_usd_saved = charge(usage['cacheWrite'] - write, rates['cacheWrite'])
+            totals['write_usd_saved'] += write_usd_saved
+            if omission_increase:
+                totals['omission_group_write_tokens_saved'] += usage['cacheWrite'] - write
+                totals['omission_group_write_usd_saved'] += write_usd_saved
+            totals['usd_saved'] += (write_usd_saved + charge(usage['input'] - uncached, rates['input'])
                                     + charge(usage['cacheRead'] - read, rates['cacheRead']))
         self.previous, self.previous_cached = parts, previous_cached
         self.sent, self.prompt_delta = sent, prompt_delta
+        self.omitted = omitted
         return parts, indices, blocked
 
 
-def new_policies(route):
+def new_policies(route, coordinated=False):
     peak, block = route['max_context_images'], route['context_image_block']
-    return [
+    policies = [
         Projection('baseline', peak, block),
         Projection('modest-stride', peak, min(peak, block + max(1, (peak - block + 3) // 4))),
         Projection('larger-stride', peak, peak),
         Projection('cut-aligned', peak + block, block),
         Projection('head-pinned', peak, block, max(1, block // 4)),
     ]
+    if coordinated:
+        policies.extend(Projection(name, peak + stride, stride, covered_boundaries=True)
+                        for name, stride in (('covered-cut-one-block', block),
+                                             ('covered-cut-two-blocks', 2 * block),
+                                             ('covered-cut-three-blocks', 3 * block)))
+    return policies
 
 
 def indexed(events, kind):
@@ -482,16 +545,37 @@ def scheduled_cut(route, context, cut, briefing_tokens, turn, covered):
     return row
 
 
-def analyze_actor(actor, calibration):
+def orderly_stop_context(request_id, previous_id, logical, previous_logical, manifest, notices, refusals,
+                         projections, estimates):
+    """The accepted stop control appends text to the refused attempt's already-projected context."""
+    notice = notices.get(request_id)
+    refusal = refusals.get(previous_id)
+    appended = manifest['parts'][manifest['reused_prefix_parts']:]
+    if (logical == request_id and appended and notice and 'orderly_stop' in notice.fields['kinds']
+            and refusal and refusal.fields['status'] == 402 and refusal.fields['code'] == 'spend-reserve-reached'
+            and previous_logical in projections and previous_logical in estimates
+            and all(part['role'] == 'user' and part['kind'] == 'text' for part in appended)):
+        before = estimates[previous_logical].fields
+        # The notice's own estimate was taken before serialization of the notice.
+        added = ceil(sum(part['bytes'] for part in appended) / HOST_CHARS_PER_TOKEN)
+        context = dict(before, tokens=max(before['tokens'], notice.fields['tokens']) + added,
+                       heuristic_tokens=before['heuristic_tokens'] + added)
+        return projections[previous_logical].fields, context
+    raise ValueError(f'{request_id}: missing logical projection or context estimate')
+
+
+def analyze_actor(actor, calibration, *, coordinated=False):
     events, route, manifests, completions = actor.events, actor.route, actor.manifests, actor.completions
     starts = indexed(events, 'request-start')
     recorded_projections = indexed(events, 'context-image-projection')
     estimates = indexed(events, 'context-estimate')
     cuts = indexed(events, 'context-cut')
+    notices = indexed(events, 'tail-notice')
+    refusals = indexed(events, 'broker-refusal')
     telemetry = events[0].fields['telemetry_version']
     spend, observed_totals = response_accounting(events, starts, events[-1].fields, actor.archived)
 
-    policies = new_policies(route)
+    policies = new_policies(route, coordinated)
     content = defaultdict(list)
     rows = []
     previous, previous_sent, previous_omitted = [], set(), set()
@@ -527,21 +611,26 @@ def analyze_actor(actor, calibration):
 
         start = starts[request_id].fields
         logical = start.get('logical_request_id', request_id)
-        if logical not in recorded_projections or logical not in estimates:
+        manifest = manifests[request_id]
+        observed = [{k: v for k, v in part.items() if k != 'index'} for part in manifest['parts']]
+        reuse = manifest['reused_prefix_parts']
+        if manifest['base_request_id'] != previous_id or reuse != common_prefix(previous, observed):
+            raise ValueError(f'{request_id}: manifest is not the longest prefix against the previous attempt')
+        if logical not in recorded_projections and logical not in estimates and reuse == len(previous):
+            projection, context = orderly_stop_context(request_id, previous_id, logical, previous_logical, manifest,
+                                                       notices, refusals, recorded_projections, estimates)
+            observed_totals['orderly_stop_projection_carries'] += 1
+        elif logical in recorded_projections and logical in estimates:
+            projection = recorded_projections[logical].fields
+            context = estimates[logical].fields
+        else:
             raise ValueError(f'{request_id}: missing logical projection or context estimate')
-        projection = recorded_projections[logical].fields
-        context = estimates[logical].fields
         cut = cuts[logical].fields if logical in cuts else None
         retry = logical == previous_logical
         turn = turn_of.setdefault(logical, len(turn_of))
         cut_applied = bool(cut and cut['outcome'] == 'cut' and not retry)
         if cut_applied:
             briefing_tokens = cut['briefing_tokens']
-        manifest = manifests[request_id]
-        observed = [{k: v for k, v in part.items() if k != 'index'} for part in manifest['parts']]
-        reuse = manifest['reused_prefix_parts']
-        if manifest['base_request_id'] != previous_id or reuse != common_prefix(previous, observed):
-            raise ValueError(f'{request_id}: manifest is not the longest prefix against the previous attempt')
         blocks, images = decode_projection(observed, content)
         omitted = {image_key(p) for p in images if p['state'] == 'omitted'}
         sent = {image_key(p) for p in images if p['state'] == 'sent'}
@@ -559,14 +648,21 @@ def analyze_actor(actor, calibration):
         rates = rates_for(route, response) if usage is not None else None
         if usage is not None:
             observed_totals['foreground_cache_write_tokens'] += usage['cacheWrite']
+            observed_totals['foreground_cache_write_usd'] += charge(usage['cacheWrite'], rates['cacheWrite'])
         else:
             observed_totals['missing_foreground_usage'] += 1
         observed_size = projection_size(observed)
+        omission_increase = not cut_applied and len(omitted) > len(previous_omitted)
+        if omission_increase and usage is not None:
+            observed_totals['omission_group_requests'] += 1
+            observed_totals['omission_group_cache_write_tokens'] += usage['cacheWrite']
+            observed_totals['omission_group_cache_write_usd'] += charge(usage['cacheWrite'], rates['cacheWrite'])
         for policy in policies:
             parts, indices, blocked = policy.evaluate(
                 route=route, blocks=blocks, images=images, observed_size=observed_size,
                 projection=projection, context=context, cut=cut if not retry else None,
-                briefing_tokens=briefing_tokens, usage=usage, rates=rates, calibration=calibration)
+                briefing_tokens=briefing_tokens, usage=usage, rates=rates, calibration=calibration,
+                payload_bytes=start.get('payload_bytes'), omission_increase=omission_increase)
             if policy.name == 'baseline':
                 if parts != observed or blocked != projection['blocked']:
                     diff = common_prefix(parts, observed)
@@ -737,7 +833,7 @@ def read_run_traces(run, schedule=None):
     return actors, replayed
 
 
-def read_runs(paths, details, schedule=None):
+def read_runs(paths, details, schedule=None, *, coordinated=False):
     if schedule is not None and len(paths) != 1:
         raise ValueError(f'a schedule is replayed over exactly one run; {len(paths)} were given')
     kinds = {run_archive_entry(path) is not None for path in paths}
@@ -760,7 +856,7 @@ def read_runs(paths, details, schedule=None):
         for directory, actor in actors.items():
             calibration = calibrations[actor.billing_group]
             try:
-                result = analyze_actor(actor, calibration)
+                result = analyze_actor(actor, calibration, coordinated=coordinated)
             except (EvaluationError, KeyError, OSError, TypeError, ValueError) as error:
                 raise ValueError(f'{directory}: {error}') from error
             result['billing_calibration'] = asdict(calibration)
@@ -779,15 +875,171 @@ def read_runs(paths, details, schedule=None):
                 billing_calibrations=[asdict(calibration) for calibration in calibrations.values()])
 
 
+def encode_palette_png(frame, colors, opaque):
+    """Use the exact straight RGBA palette, including RGB beneath alpha zero."""
+    from PIL import Image
+
+    if colors is None:
+        encoded = frame.convert('RGB') if opaque else frame
+    else:
+        palette = sorted(color for _, color in colors)
+        indexes = dict(zip(palette, range(len(palette))))
+        rgba = iter(frame.tobytes())
+        pixels = bytes(indexes[color] for color in zip(rgba, rgba, rgba, rgba))
+        encoded = Image.frombytes('P', frame.size, pixels)
+        encoded.putpalette(bytes(channel for color in palette for channel in color), 'RGBA')
+    buffer = BytesIO()
+    encoded.save(buffer, format='PNG', compress_level=6)
+    return buffer.getvalue()
+
+
+def serialize_image(raw, media_type):
+    url = f'data:{media_type};base64,' + b64encode(raw).decode('ascii')
+    return json.dumps(dict(type='image_url', image_url=dict(url=url)), separators=(',', ':')).encode('ascii')
+
+
+def benchmark_frame(raw, timings):
+    from PIL import Image
+
+    with Image.open(BytesIO(raw), formats=['PNG']) as original:
+        if original.mode not in ('RGB', 'RGBA'):
+            raise ValueError(f'expected 8-bit RGB/RGBA source, got {original.mode}')
+        original.load()
+        frame = original.convert('RGBA')
+    expected = frame.tobytes()
+    alpha_zero = frame.getchannel('A').histogram()[0]
+    sizes = {}
+    for variant, media_type in (('raw_png', 'image/png'), ('palette_png', 'image/png'),
+                                ('palette_or_original_png', 'image/png'), ('lossless_webp', 'image/webp')):
+        start = perf_counter_ns()
+        encoded = raw
+        indexed = False
+        if variant == 'palette_png':
+            colors = frame.getcolors(256)
+            encoded = encode_palette_png(frame, colors, frame.getextrema()[3] == (255, 255))
+            indexed = colors is not None
+        elif variant == 'palette_or_original_png':
+            colors = frame.getcolors(256)
+            if colors is not None:
+                encoded = encode_palette_png(frame, colors, frame.getextrema()[3] == (255, 255))
+                indexed = True
+        elif variant == 'lossless_webp':
+            buffer = BytesIO()
+            frame.save(buffer, format='WEBP', lossless=True, exact=True, method=0)
+            encoded = buffer.getvalue()
+        wire = serialize_image(encoded, media_type)
+        timings[variant].append(perf_counter_ns() - start)
+        with Image.open(BytesIO(encoded)) as decoded:
+            if decoded.size != frame.size or decoded.convert('RGBA').tobytes() != expected:
+                raise ValueError(f'{variant}: decoded dimensions or RGBA bytes differ')
+        sizes[variant] = (len(encoded), base64_size(len(encoded)), len(wire),
+                          sha256(encoded).hexdigest(), indexed)
+    return sizes, alpha_zero
+
+
+def benchmark_wire(paths, manifests_dir):
+    """Measure every sealed source file and weight each encoded size by observed foreground sends."""
+    from PIL import __version__ as pillow_version, features
+
+    if not features.check('webp'):
+        raise ValueError('Pillow lacks WebP support')
+    timings = defaultdict(list)
+    variants = defaultdict(Counter)
+    output_digests = defaultdict(sha256)
+    encodings = {}
+    frames = Counter()
+    requests = Counter()
+    sends = Counter()
+    for run in paths:
+        seal = manifests_dir / f'{run_name(run)}.sha256'
+        for line in seal.read_text().splitlines():
+            digest, relative = line.split('  ', 1)
+            path = Path(relative)
+            if path.parent != Path('sources') or path.suffix != '.png':
+                continue
+            raw = (run / path).read_bytes()
+            if sha256(raw).hexdigest() != digest:
+                raise ValueError(f'{run / path}: sealed source SHA-256 differs')
+            try:
+                sizes, alpha_zero = benchmark_frame(raw, timings)
+            except ValueError as error:
+                raise ValueError(f'{run / path}: {error}') from error
+            frames['files'] += 1
+            frames['with_alpha_zero'] += bool(alpha_zero)
+            frames['alpha_zero_pixels'] += alpha_zero
+            if digest in encodings and encodings[digest] != sizes:
+                raise ValueError(f'{run / path}: encoding changed for identical input')
+            encodings[digest] = sizes
+            for variant, (raw_size, base64_size, wire_size, wire_hash, used_palette) in sizes.items():
+                row = variants[variant]
+                row.update(raw_bytes=raw_size, base64_bytes=base64_size, serialized_image_bytes=wire_size,
+                           pixel_identical=1, alpha_zero_pixel_identical=bool(alpha_zero), indexed=used_palette)
+                if used_palette:
+                    row.update(indexed_original_raw_bytes=len(raw), indexed_encoded_raw_bytes=raw_size)
+                output_digests[variant].update(bytes.fromhex(wire_hash))
+
+        actors, _ = read_run_traces(run)
+        for actor in actors.values():
+            starts = indexed(actor.events, 'request-start')
+            for request_id, manifest in actor.manifests.items():
+                sent = [part for part in manifest['parts'] if part.get('state') == 'sent']
+                start = starts[request_id].fields
+                raw_size = sum(part['bytes'] for part in sent)
+                if (len(sent), raw_size) != (start['image_parts'], start['image_bytes']):
+                    raise ValueError(f'{run}: {request_id}: manifest image bytes differ from logged request')
+                requests.update(count=1, logged_body_bytes=start['payload_bytes'],
+                                raw_image_bytes=raw_size, image_parts=len(sent))
+                sends.update((part['sha256'], part['bytes']) for part in sent)
+
+    if not frames['files'] or not requests['count']:
+        raise ValueError('wire benchmark needs sealed source PNGs and foreground requests')
+    missing = Counter()
+    for (digest, raw_size), count in sends.items():
+        if digest not in encodings:
+            missing.update(parts=count, distinct_digests=1)
+            sizes = {variant: (raw_size, base64_size(raw_size), 0, None, False) for variant in variants}
+        else:
+            sizes = encodings[digest]
+            if sizes['raw_png'][0] != raw_size:
+                raise ValueError(f'{digest}: sealed source length differs from manifest')
+        for variant, (size, base64_size, _, _, _) in sizes.items():
+            variants[variant].update(request_raw_image_bytes=size * count, request_base64_bytes=base64_size * count)
+
+    baseline = variants['raw_png']
+    for variant, row in variants.items():
+        mime_delta = len('image/webp') - len('image/png') if variant == 'lossless_webp' else 0
+        row['projected_body_bytes'] = (requests['logged_body_bytes'] - baseline['request_base64_bytes']
+                                      + row['request_base64_bytes']
+                                      + mime_delta * (requests['image_parts'] - missing['parts']))
+        row['body_reduction_percent'] = round(
+            100 * Decimal(requests['logged_body_bytes'] - row['projected_body_bytes'])
+            / requests['logged_body_bytes'], 6)
+        row['raw_reduction_percent'] = round(100 * Decimal(baseline['raw_bytes'] - row['raw_bytes'])
+                                              / baseline['raw_bytes'], 6)
+        ns = sorted(timings[variant])
+        row['encode_and_serialize_ms'] = dict(median=median(ns) / 1e6, p95=ns[ceil(len(ns) * .95) - 1] / 1e6,
+                                              total=sum(ns) / 1e6)
+        row['encoded_digest_sequence_sha256'] = output_digests[variant].hexdigest()
+    return dict(pillow=pillow_version, webp=features.version('webp'), frames=frames, requests=requests,
+                unchanged_unmatched_images=missing, variants=variants, provider_ttfb='unmeasured offline')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('runs', metavar='RUN_DIR', nargs='+', type=Path)
     parser.add_argument('--details', action='store_true', help='also emit every foreground attempt and its exact manifest diff')
     parser.add_argument('--schedule', type=Path, help='a curator-coverage-schedule file (/2 current, /1 sealed) replayed over the one run')
+    parser.add_argument('--coordinated', action='store_true', help='compare fixed image strides between recorded covered cuts')
+    parser.add_argument('--wire-transcoding', action='store_true', help='benchmark lossless wire encoding of sealed PNGs')
+    parser.add_argument('--evidence-manifests', type=Path, default=Path(__file__).resolve().parents[1] / 'data/evidence',
+                        help='tracked digest files for --wire-transcoding')
     args = parser.parse_args(argv)
+    if args.wire_transcoding and (args.schedule or args.details or args.coordinated):
+        parser.error('--wire-transcoding is separate from --schedule, --details and --coordinated')
     try:
         schedule = None if args.schedule is None else json.loads(args.schedule.read_text())
-        output = read_runs(args.runs, args.details, schedule)
+        output = (benchmark_wire(args.runs, args.evidence_manifests) if args.wire_transcoding else
+                  read_runs(args.runs, args.details, schedule, coordinated=args.coordinated))
     except (EvaluationError, OSError, ValueError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
     print(json.dumps(output, indent=2, sort_keys=True,

@@ -364,15 +364,30 @@ its poll time is `ended_wall` with the prefix under `coverage`, and a newly obse
 applies at the preceding row's time (its own row's for the first). A schedule is replayed
 only over a run of its own kind and a mixed pair is refused.
 
-`python -m tools.eviction_prefix_replay RUN... [--details] [--schedule FILE]` replays the
-image projection and eviction policies over the recorded requests of current
+`python -m tools.eviction_prefix_replay RUN... [--details] [--schedule FILE] [--coordinated]`
+replays the image projection and eviction policies over the recorded requests of current
 (`player-host/17`, telemetry 17, an optional `campaign-run/19` manifest, actors in numeric
 `actor-<N>` order) or sealed historical (`player-host/13` and `/14`) runs, never mixed in one
-command. Costs are the provider-reported canonical USD of each response. With `--schedule`
+command. When a `broker-refusal` with status `402` and code `spend-reserve-reached` is
+followed by an exact-prefix append carrying a `tail-notice` with `orderly_stop`, the reader
+reuses the refused logical request's image projection and adds a text estimate to the
+recorded tail estimate; unrelated missing projections or estimates still fail. Response spend
+totals are the provider-reported canonical USD of each response, while candidate
+counterfactual savings (`*_usd_saved`) and foreground/omission-group cache-write totals
+(`*_cache_write_usd`) are computed from the route's recorded endpoint rates. With `--schedule`
 over exactly one run, each request's covered turns at its start give, for each recorded cut
 decision, `covered` when they reach the cut's `min_free`, `uncovered-fallback` when they do
 not but the recorded context is past the uncovered high mark, else `held-back`, and the
-request's headroom below the model's input limit.
+request's headroom below the model's input limit. With `--coordinated`, the replay also
+evaluates fixed-cap, fixed-stride policies that reset at recorded covered cuts and reports
+hard body-limit (`20 MiB`), projection-limit (`20 MiB - 64 KiB`), and `85%` `wire_bytes`
+cut-watermark crossings under fixed cut timing. Separate from replay flags,
+`python -m tools.eviction_prefix_replay --wire-transcoding [--evidence-manifests DIR] RUN...`
+verifies every sealed source PNG against its tracked SHA-256 manifest (default `data/evidence`),
+benchmarks lossless wire variants (original PNG, palette PNG with Pillow fallback,
+palette-or-original PNG, and lossless WebP `exact=True, method=0`) with full RGBA round-trip
+checks, and projects request-weighted serialized body sizes onto observed foreground requests
+while reporting provider TTFB as unmeasured offline.
 
 With `--recorded-deliveries`, `cut` reads `knowledge-delivery` events from each
 actor's `host.jsonl` and approximates tokens as `ceil(bytes / 4)` of the UTF-8 text.
