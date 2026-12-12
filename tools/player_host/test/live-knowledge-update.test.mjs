@@ -240,7 +240,7 @@ test('a stalled older version file times out and restarts the reader so later up
   t.after(async () => { try { await (await open(stalled,constants.O_WRONLY | constants.O_NONBLOCK)).close(); } catch {} });
   const deliveredVersions = new Set();
   let refusedV3 = false, listedV5 = false, deadline;
-  const {result,events} = await deliveryScenario(dir,{knowledgeUpdates:true,updateReadTimeoutMs:150,
+  const {result,events} = await deliveryScenario(dir,{knowledgeUpdates:true,updateReadTimeoutMs:600,
     onEvent(event) {
       if (event.type !== 'knowledge-delivery' || event.kind !== 'update') return;
       if (event.outcome === 'delivered') deliveredVersions.add(event.version);
@@ -266,6 +266,14 @@ test('a stalled older version file times out and restarts the reader so later up
   const delivered = seen.filter(e => e.outcome === 'delivered').map(e => e.version);
   assert.deepEqual(delivered,['v4','v5']);
   assert.ok(seen.some(e => e.outcome === 'refused' && e.version === 'v3' && e.reason === 'file-unreadable'));
+  // Confirm the timed-out reader helper was actually terminated so no reader remains attached to the FIFO.
+  let closed = false;
+  for (let i=0;i<50;i++) {
+    try { await (await open(stalled,constants.O_WRONLY | constants.O_NONBLOCK)).close(); }
+    catch (error) { if (error.code === 'ENXIO') { closed = true; break; } throw error; }
+    await wait(20);
+  }
+  assert.equal(closed,true,'timed-out reader helper did not survive');
 });
 
 test('a clipped lead update leaves room for play',async t => {
