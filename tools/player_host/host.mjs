@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { Agent } from '@earendil-works/pi-agent-core';
 import { Type, AssistantMessageEventStream, calculateCost, isRetryableAssistantError } from '@earendil-works/pi-ai';
@@ -46,6 +48,9 @@ const MCP_LIMIT_BYTES = 32 * 1_048_576;
 const UPDATE_POLL_MS = 1000;
 const UPDATE_READ_TIMEOUT_MS = 2000;
 const UPDATE_READER = fileURLToPath(new URL('./update-reader.mjs', import.meta.url));
+const IMAGE_WIRE = fileURLToPath(new URL('./image_wire.py', import.meta.url));
+const MIN_WIRE_TRANSCODE_BYTES = 1024;
+const IMAGE_WIRE_TIMEOUT_MS = 2000;
 const PROVIDER_ERROR_LIMIT_BYTES = 16_384;
 // The server delay cap matches the pinned helper's default.
 const MAX_RETRY_DELAY_MS = 60000;
@@ -236,87 +241,209 @@ function fetchBroker(fetch, capability, path, init, actorId, requestId) {
   return fetch(capability + path, {...init, headers, redirect:'error'});
 }
 
-/** How many of the oldest images the projection below omits from these messages, without copying them:
- * whole blocks beyond maxImages, never an image of the latest tool batch, none when that batch alone
- * exceeds maxImages (`blocked`). */
-export function imageOmission(messages, maxImages, block) {
+function imageSlots(messages) {
   const latestBatch = messages.findLastIndex(message => message.role === 'assistant'
     && message.content.some(part => part.type === 'toolCall'));
-  let images = 0, protectedImages = 0;
+  const slots = [];
   for (const [messageIndex, message] of messages.entries()) {
     if (!Array.isArray(message.content)) continue;
-    for (const part of message.content) if (part.type === 'image') {
-      images++;
-      if (latestBatch >= 0 && messageIndex >= latestBatch) protectedImages++;
+    let imageIndex = 0;
+    for (const [contentIndex, part] of message.content.entries()) if (part.type === 'image') {
+      slots.push({message, messageIndex, contentIndex, imageIndex:imageIndex++, part,
+        protected:latestBatch >= 0 && messageIndex >= latestBatch});
     }
   }
+  return slots;
+}
+
+function blockOmissions(active, protectedImages, peak, block) {
+  const overflow = Math.max(0, active - peak);
+  return Math.min(Math.ceil(overflow / block) * block, active - protectedImages);
+}
+
+/** Count omissions in whole blocks, protecting the latest tool batch. */
+export function imageOmission(messages, maxImages, block) {
+  const slots = imageSlots(messages);
+  const images = slots.length;
+  const protectedImages = slots.filter(slot => slot.protected).length;
   const blocked = protectedImages > maxImages;
-  const overflow = Math.max(0, images - maxImages);
-  // The protected latest batch is never omitted, even when a whole block would reach it.
-  const omitted = blocked ? 0 : Math.min(Math.ceil(overflow / block) * block, images - protectedImages);
+  const omitted = blocked ? 0 : blockOmissions(images, protectedImages, maxImages, block);
   return {images, protectedImages, blocked, omitted};
 }
 
-/** Request-only projection. Canonical messages stay intact; telemetry separately projects image references.
- * Count pressure omits whole blocks. Byte pressure omits additional oldest images until
- * the projection fits or only the protected batch remains. `sourceOf` gives the identity of one tool-result
- * message (keyed by that message, never by its tool call ID, which a later response may
- * reuse); an omission marker names it, so the player can read the frame again by source ID.
- * The marker is a function of the frame alone, so it stays byte-identical on every later request. */
+/** Request-only projection. A trial returns its own surviving omission set.
+ * The caller commits that set only for the selected plan. Wire images and
+ * omission markers both derive from canonical parts without modifying them. */
 export function projectImageContext(messages, maxImages, block, sourceOf = () => null,
-  maxPayloadBytes = DEFAULT_MAX_PAYLOAD_BYTES, fixedBytes = 0) {
+  maxPayloadBytes = DEFAULT_MAX_PAYLOAD_BYTES, fixedBytes = 0,
+  {heldOmitted, identityOf, wireOf = () => null, referenceOf = pngReference} = {}) {
   requireThat(Number.isSafeInteger(block) && block > 0 && block <= maxImages);
   const projected = structuredClone(messages);
-  const {protectedImages, blocked, omitted:omittedCount} = imageOmission(messages, maxImages, block);
-  const images = [], occurrences = new Map();
+  const images = imageSlots(messages);
+  const protectedImages = images.filter(image => image.protected).length;
+  const blocked = protectedImages > maxImages;
+  const omissions = [], omittedDetails = new Map(), nextHeld = new Set();
+  const occurrences = new Map(), resultOccurrences = new Map();
+  for (const message of messages) if (message.role === 'toolResult') {
+    const occurrence = occurrences.get(message.toolCallId) ?? 0;
+    resultOccurrences.set(message, occurrence);
+    occurrences.set(message.toolCallId, occurrence + 1);
+  }
+  const removable = [];
+  for (const image of images) {
+    image.key = identityOf?.(image.message, image.contentIndex);
+    image.toolCallId = image.message.toolCallId ?? null;
+    image.occurrence = resultOccurrences.get(image.message) ?? 0;
+    image.sourceId = sourceOf(image.message) ?? null;
+    if (!image.protected) {
+      if (heldOmitted?.has(image.key)) omit(image);
+      else removable.push(image);
+    }
+  }
+  const activeImages = images.length - omittedDetails.size;
+  const omittedCount = blocked ? 0 : blockOmissions(activeImages, protectedImages, maxImages, block);
+  for (const image of removable.slice(0, omittedCount)) omit(image);
+
+  for (const image of images) if (!omittedDetails.has(image)) {
+    const wire = wireOf(image.part);
+    if (wire) {
+      projected[image.messageIndex].content[image.contentIndex] = {...image.part, data:wire.data, mimeType:'image/webp'};
+      image.wire = wire;
+    }
+  }
   let projectedBytes = fixedBytes + 2 + Math.max(0, messages.length - 1);
-  for (const [messageIndex, message] of projected.entries()) {
-    let imageIndex = 0;
+  const imagePartBytes = part => part.data.length + Buffer.byteLength(JSON.stringify({...part, data:''}));
+  for (const message of projected) {
     if (!Array.isArray(message.content)) {
       projectedBytes += Buffer.byteLength(JSON.stringify(message));
       continue;
     }
-    const toolCallId = message.toolCallId ?? null;
-    // Which result with this tool call ID this is, so a reused ID still names its own message.
-    const occurrence = toolCallId === null ? 0 : occurrences.get(toolCallId) ?? 0;
-    if (toolCallId !== null && message.role === 'toolResult') occurrences.set(toolCallId, occurrence + 1);
-    const sourceId = sourceOf(messages[messageIndex]) ?? null;
-    const content = message.content.map((part, contentIndex) => {
+    const content = message.content.map(part => {
       if (part.type !== 'image') return part;
-      projectedBytes += Buffer.byteLength(part.data);
-      images.push({messageIndex, contentIndex, imageIndex:imageIndex++, toolCallId, occurrence, sourceId, part});
+      projectedBytes += part.data.length;
       return {...part, data:''};
     });
     projectedBytes += Buffer.byteLength(JSON.stringify({...message, content}));
   }
-  const omissions = [];
-  // Complete ordered record for the context manifest; the summary caps its preview.
-  const omittedDetails = new Map();
-  const removableImages = images.length - protectedImages;
   const projectionLimit = maxPayloadBytes > WIRE_ENVELOPE_MARGIN ? maxPayloadBytes - WIRE_ENVELOPE_MARGIN : maxPayloadBytes;
-  for (let index = 0; index < removableImages && (index < omittedCount || projectedBytes > projectionLimit); index++) {
-    const image = images[index];
-    const decoded = Buffer.from(image.part.data, 'base64');
-    const sha256 = createHash('sha256').update(decoded).digest('hex');
-    omittedDetails.set(image, {sha256, bytes:decoded.length});
-    const provenance = {tool_call_id:image.toolCallId, image_index:image.imageIndex, sha256};
-    const {sourceId} = image;
-    const marker = {type:'text',
-      text:`Historical pixels omitted from this request by frozen image policy; toolCallId=${image.toolCallId}; ${sourceId != null ? `source_id=${sourceId}; ` : ''}image_index=${image.imageIndex}; SHA256=${sha256}. Pixels were not reread; this marker grants no authority or source-read proof.${sourceId != null ? ` To see this frame again, read source_id ${sourceId} with player_source.` : ''}`};
-    projected[image.messageIndex].content[image.contentIndex] = marker;
-    projectedBytes += Buffer.byteLength(JSON.stringify(marker)) - Buffer.byteLength(image.part.data)
-      - Buffer.byteLength(JSON.stringify({...image.part, data:''}));
-    if (omissions.length < 16) omissions.push(provenance);
+  let bytePressure = false;
+  for (let index = omittedCount; index < removable.length && projectedBytes > projectionLimit; index++) {
+    const image = removable[index];
+    const part = projected[image.messageIndex].content[image.contentIndex];
+    projectedBytes += Buffer.byteLength(JSON.stringify(omit(image))) - imagePartBytes(part);
+    bytePressure = true;
   }
-  // `source_id` and `occurrence` attribute each image to its own canonical result for the manifest.
+
+  function omit(image) {
+    const {part, toolCallId, sourceId, imageIndex} = image;
+    const reference = referenceOf(part);
+    const {sha256} = reference;
+    omittedDetails.set(image, reference);
+    if (image.key !== undefined) nextHeld.add(image.key);
+    const marker = {type:'text',
+      text:`Historical pixels omitted from this request by frozen image policy; toolCallId=${toolCallId}; ${sourceId != null ? `source_id=${sourceId}; ` : ''}image_index=${imageIndex}; SHA256=${sha256}. Pixels were not reread; this marker grants no authority or source-read proof.${sourceId != null ? ` To see this frame again, read source_id ${sourceId} with player_source.` : ''}`};
+    projected[image.messageIndex].content[image.contentIndex] = marker;
+    return marker;
+  }
+
   const omitted = omittedDetails.size;
-  return {messages:projected, images:images.map(image => ({tool_call_id:image.toolCallId, image_index:image.imageIndex,
-    source_id:image.sourceId, occurrence:image.occurrence,
-    ...(omittedDetails.has(image) ? {omitted:true, ...omittedDetails.get(image)} : {omitted:false})})),
-    projectedBytes, bytePressure:omitted > omittedCount, countOmissions:omittedCount,
+  const manifestImages = images.map(image => {
+    const details = omittedDetails.get(image);
+    const identity = {tool_call_id:image.toolCallId, image_index:image.imageIndex,
+      source_id:image.sourceId, occurrence:image.occurrence};
+    if (details && omissions.length < 16) omissions.push({tool_call_id:image.toolCallId,
+      image_index:image.imageIndex, sha256:details.sha256});
+    return {...identity, ...(details ? {omitted:true, ...details} : image.wire
+      ? {omitted:false, source_bytes:image.wire.source_bytes, source_sha256:image.wire.source_sha256}
+      : {omitted:false})};
+  });
+  return {messages:projected, images:manifestImages, projectedBytes, bytePressure,
+    countOmissions:omittedCount, activeImages, heldOmitted:nextHeld,
     summary:{max_context_images:maxImages, context_image_block:block, input_images:images.length,
-    protected_images:protectedImages, retained_images:images.length - omitted,
-    omitted_images:omitted, blocked, omissions, omitted_provenance_entries:omitted - omissions.length}};
+      protected_images:protectedImages, retained_images:images.length - omitted,
+      omitted_images:omitted, blocked, omissions, omitted_provenance_entries:omitted - omissions.length}};
+}
+
+function pngReference(part) {
+  const decoded = Buffer.from(part.data, 'base64');
+  return {sha256:sha256Hex(decoded), bytes:decoded.length};
+}
+
+function createImageWire(mcp, encodeWireImage) {
+  const references = new WeakMap(), encodings = new Map();
+  let child, lines, pending, closed = false;
+  const env = {PATH:process.env.PATH ?? '/usr/bin:/bin', LANG:process.env.LANG ?? 'C.UTF-8'};
+  const close = () => {
+    closed = true;
+    pending?.(null);
+    if (!child) return;
+    lines?.close();
+    child.stdin.destroy();
+    child.stdout.destroy();
+    try { child.kill('SIGKILL'); } catch {}
+    child = null;
+  };
+  const start = () => {
+    let command = process.env.ENACTIVE_TEST_PYTHON;
+    let cwd = dirname(IMAGE_WIRE);
+    if (/^python(?:\d+(?:\.\d+)*)?$/.test(basename(mcp.command))) {
+      command = mcp.command;
+      cwd = mcp.cwd;
+    }
+    if (!command) {
+      command = resolve(cwd, '../../.venv/bin/python');
+      if (!existsSync(command)) {
+        const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+          {cwd, env, encoding:'utf8', timeout:1000, stdio:['ignore', 'pipe', 'ignore']}).trim();
+        command = resolve(common, '../.venv/bin/python');
+      }
+    }
+    child = spawn(command, ['-B', IMAGE_WIRE], {cwd, env, stdio:['pipe', 'pipe', 'ignore']});
+    child.on('error', close);
+    child.on('exit', close);
+    child.stdin.on('error', close);
+    child.stdout.on('error', close);
+    lines = createInterface({input:child.stdout, crlfDelay:Infinity});
+    lines.on('line', line => pending?.(line || null));
+  };
+  const encode = data => new Promise(resolve => {
+    const finish = result => {
+      if (pending !== finish) return;
+      clearTimeout(timer);
+      pending = null;
+      resolve(result);
+    };
+    const timer = setTimeout(close, IMAGE_WIRE_TIMEOUT_MS);
+    pending = finish;
+    try {
+      if (encodeWireImage) {
+        Promise.resolve(encodeWireImage(Buffer.from(data, 'base64'))).then(
+          result => finish(Buffer.isBuffer(result) ? result.toString('base64') : null), () => finish(null));
+      } else {
+        if (!child) start();
+        child.stdin.write(data + '\n');
+      }
+    } catch { close(); }
+  });
+  const referenceOf = part => {
+    if (!references.has(part)) references.set(part, pngReference(part));
+    return references.get(part);
+  };
+  return {
+    async warm(messages) {
+      for (const {part} of imageSlots(messages)) {
+        if (closed || part.mimeType !== 'image/png' || part.data.length < 4 * Math.ceil(MIN_WIRE_TRANSCODE_BYTES / 3)) continue;
+        const {sha256, bytes} = referenceOf(part);
+        if (bytes < MIN_WIRE_TRANSCODE_BYTES || encodings.has(sha256)) continue;
+        const data = await encode(part.data);
+        encodings.set(sha256, data && data.length + 1 < part.data.length
+          ? {data, source_bytes:bytes, source_sha256:sha256} : null);
+      }
+    },
+    wireOf:part => part.mimeType === 'image/png' ? encodings.get(references.get(part)?.sha256) : null,
+    referenceOf,
+    close,
+  };
 }
 
 export function validateMcpConfiguration(value) {
@@ -429,7 +556,9 @@ export function payloadManifestParts(payload, images = []) {
   const textPart = (role, kind, value, extra = {}) => parts.push({role, kind, bytes:Buffer.byteLength(value), sha256:sha256Hex(value), ...extra});
   const imagePart = (role, image) => parts.push({role, kind:'image', bytes:image.bytes, sha256:image.sha256,
     ...(image.tool_call_id != null ? {tool_call_id:image.tool_call_id, image_index:image.image_index} : {}),
-    ...(image.source_id != null ? {source_id:image.source_id} : {}), state:image.omitted ? 'omitted' : 'sent'});
+    ...(image.source_id != null ? {source_id:image.source_id} : {}), state:image.omitted ? 'omitted' : 'sent',
+    ...(image.source_sha256 !== undefined ? {media_type:'image/webp', source_bytes:image.source_bytes,
+      source_sha256:image.source_sha256} : {})});
   const emitOmitted = key => { for (const image of omitted.get(key) ?? []) imagePart('tool', image); omitted.delete(key); };
   for (const message of payload.messages ?? []) {
     const role = message.role === 'developer' ? 'system' : message.role;
@@ -447,7 +576,9 @@ export function payloadManifestParts(payload, images = []) {
         const attribution = attributed ? sentImages[sentSeen] : undefined;
         sentSeen++;
         imagePart(role, {tool_call_id:attribution?.tool_call_id, image_index:attribution?.image_index,
-          source_id:attribution?.source_id, omitted:false, bytes:bytes.length, sha256:sha256Hex(bytes)});
+          source_id:attribution?.source_id, omitted:false, bytes:bytes.length, sha256:sha256Hex(bytes),
+          ...(url.startsWith('data:image/webp;base64,') ? {source_bytes:attribution?.source_bytes,
+            source_sha256:attribution?.source_sha256} : {})});
       }
     }
     for (const call of message.tool_calls ?? []) {
@@ -1394,7 +1525,8 @@ export async function runHost(options) {
       : `Stall detected: ${STALL_REPEAT_LIMIT} consecutive computer_input calls left the capture unchanged. Reassess the situation or update the plan.`;
   };
   // The last request's count-driven omissions are independent of wire-byte pressure.
-  let briefing, currentBriefingTokens, cutState, cutRestored = false, projectedOmissions = 0;
+  let briefing, currentBriefingTokens, cutState, cutRestored = false;
+  let imageWire, heldOmitted = new Set();
   let cutDemand = [], heldCut;
   let unsentDeliveries = [];
   // The assistant message whose call is being dispatched, and the one whose input delivery became uncertain.
@@ -1615,6 +1747,7 @@ export async function runHost(options) {
   let closePromise;
   function close() {
     closing = true;
+    imageWire?.close();
     return closePromise ??= (async () => {
       try { if (client) await client.close(); else if (transport) await transport.close(); }
       catch { if (!fatal) { fatal = 'mcp-cleanup-failed'; emit('abort', {reason:fatal, request_id:requestId, response_progress:progressSnapshot()}); } }
@@ -1675,6 +1808,7 @@ export async function runHost(options) {
     requireThat(typeof maxAdmissionWaitMs === 'number' && Number.isFinite(maxAdmissionWaitMs)
       && maxAdmissionWaitMs >= 0 && maxAdmissionWaitMs <= DEFAULT_MAX_ADMISSION_WAIT_MS);
     const mcp = validateMcpConfiguration(options.mcpConfig);
+    imageWire = createImageWire(mcp, options.encodeWireImage);
     requireThat(identity(options.session) && validActorId(options.actorId) && options.control?.on
       && (options.pendingControlId === null || identity(options.pendingControlId)), 'invalid-control-binding');
     requireThat(typeof options.prompt === 'string' && typeof options.context === 'string', 'invalid-input');
@@ -2006,8 +2140,23 @@ export async function runHost(options) {
     const fixedBytes = Buffer.byteLength(JSON.stringify({systemPrompt, tools}));
     const byteWatermark = Math.floor(maxPayloadBytes * BYTE_CUT_WATERMARK_RATIO);
     const byteTarget = Math.floor(maxPayloadBytes * BYTE_CUT_TARGET_RATIO);
-    const project = messages => projectImageContext(messages, configuration.max_context_images,
-      configuration.context_image_block, sourceOf, maxPayloadBytes, fixedBytes);
+    const hardPeak = configuration.max_context_images;
+    const block = configuration.context_image_block;
+    const cutTriggerPeak = hardPeak > 2 * block ? hardPeak - block : hardPeak;
+    const cutImageTarget = cutTriggerPeak - block;
+    const imageIdentities = new WeakMap();
+    const identityOf = (message, index) => {
+      if (!imageIdentities.has(message)) imageIdentities.set(message, new Map());
+      const ids = imageIdentities.get(message);
+      if (!ids.has(index)) ids.set(index, Symbol());
+      return ids.get(index);
+    };
+    const project = (messages, freshCoveredCut) => projectImageContext(messages, hardPeak, block,
+      sourceOf, maxPayloadBytes, fixedBytes, {
+        identityOf:configuration.context_cut !== null ? identityOf : undefined,
+        heldOmitted:freshCoveredCut ? undefined : heldOmitted,
+        wireOf:imageWire.wireOf, referenceOf:imageWire.referenceOf,
+      });
     const fits = (tokens, outputTokens = model.maxTokens) => tokens + outputTokens < model.contextWindow;
     const baseContext = (validated, state, notices) => {
       if (!state) {
@@ -2094,7 +2243,9 @@ export async function runHost(options) {
       }
       if (control && controlAt === undefined) notices.push({at, message:controlMessage});
       const raw = baseContext(validated, state, notices);
-      let projection = project(raw);
+      const freshCoveredCut = Boolean(fresh && state.uncoveredTurns === 0);
+      let projection = project(raw, freshCoveredCut);
+      let bytePressure = projection.bytePressure;
       const priorSteps = {...noticeSteps};
       if (fresh) {
         delete priorSteps['context-capacity'];
@@ -2108,7 +2259,8 @@ export async function runHost(options) {
         notices.push(tail);
         const withTailBytes = projection.projectedBytes + 1 + Buffer.byteLength(JSON.stringify(tail.message));
         if (withTailBytes > maxPayloadBytes && projection.summary.retained_images > projection.summary.protected_images) {
-          projection = project([...raw, tail.message]);
+          projection = project([...raw, tail.message], freshCoveredCut);
+          bytePressure ||= projection.bytePressure;
         }
         else {
           projection.messages.push(tail.message);
@@ -2116,7 +2268,7 @@ export async function runHost(options) {
         }
       }
       const estimate = contextTokens(projection.messages);
-      return {projection, estimate, notices, steps, priorSteps, tail, deliveries, suppressed, state,
+      return {projection, estimate, notices, steps, priorSteps, tail, deliveries, suppressed, state, bytePressure,
         controlId:control && raw.includes(controlMessage) ? control.id : undefined,
         fits:fits(estimate.tokens), briefingTokens:fresh ? state.briefingTokens : currentBriefingTokens};
     };
@@ -2131,8 +2283,8 @@ export async function runHost(options) {
       const before = original.estimate.tokens, images = original.projection.summary.input_images;
       const demand = [...cutDemand];
       const pressure = [before - currentBriefingTokens > cfg.high_mark && 'high_mark',
-        original.projection.countOmissions > projectedOmissions && 'image_peak',
-        (original.projection.bytePressure || original.projection.projectedBytes >= byteWatermark) && 'wire_bytes'].filter(Boolean);
+        original.projection.activeImages > cutTriggerPeak && 'image_peak',
+        (original.bytePressure || original.projection.projectedBytes >= byteWatermark) && 'wire_bytes'].filter(Boolean);
       for (const trigger of pressure) if (!demand.includes(trigger)) demand.push(trigger);
       if (!demand.length && original.fits) return {plan:original, demand};
       let coveredVersion = -1, effectiveCoveredOp = null;
@@ -2180,7 +2332,6 @@ export async function runHost(options) {
           update && representsUpdate(update.delta, changesSince, fresh.text) ? [update] : []));
         const promptMessage = userMessage(options.prompt + '\n\n' + fresh.text);
         const alreadyRemoved = cutState?.removedTurns ?? 0;
-        const imageTarget = configuration.max_context_images - configuration.context_image_block;
         const searchPrefix = (candidateTurns, {normalStartK, rescueStartK, allowTarget, allowBestEffort, bestEffortAny = false, allowRescue}) => {
           const sourceIds = new Set(cutState?.sourceIds);
           const recentIntents = new Set(cutState?.recentIntents);
@@ -2221,8 +2372,8 @@ export async function runHost(options) {
                 && plan.projection.projectedBytes < original.projection.projectedBytes);
             if (evaluateNormal) {
               const meetsTargets = plan.estimate.tokens - briefingTokens <= cfg.low_mark
-                && plan.projection.summary.input_images <= imageTarget
-                && (!demand.includes('wire_bytes') || (!plan.projection.bytePressure && plan.projection.projectedBytes <= byteTarget));
+                && plan.projection.summary.input_images <= cutImageTarget
+                && (!demand.includes('wire_bytes') || (!plan.bytePressure && plan.projection.projectedBytes <= byteTarget));
               if (allowTarget && meetsTargets && plan.fits) result ??= plan;
               if (allowBestEffort && !result && plan.fits && reduces
                   && (bestEffortAny || k === candidateTurns.length)) {
@@ -2268,17 +2419,19 @@ export async function runHost(options) {
         {...decision, outcome:'held-back', reason, available_turns:eligible, min_free:cfg.min_free}};
     };
     let canonicalLength;
-    const prepareRequest = messages => {
+    const prepareRequest = async messages => {
       foregroundBoundary ??= Promise.withResolvers();
       // Steering wakes Pi if the accepted command arrived during inference. The host places the
       // canonical control message itself, including when it supersedes a body still in backoff.
       const validated = messages.filter(message => message !== controlMessage);
       canonicalLength = validated.length;
+      const startedProjection = performance.now();
+      await imageWire.warm(validated.slice(cutState?.cutMessageIndex ?? 0));
+      if (fatal) return messages;
       for (const entry of pendingCoverageUpdates.splice(0)) {
         if (entry.restored) { cutRestored = true; cutDemand = []; heldCut = undefined; }
         else if (entry.actor_id === options.actorId) coveredByVersion.set(versionNumber(entry.version), entry.operation_id);
       }
-      const startedProjection = performance.now();
       const candidates = [...pendingKnowledgeUpdates.values()].sort((a, b) => b.entry.number - a.entry.number);
       pendingKnowledgeUpdates.clear();
       const previousVersion = knowledge.version;
@@ -2365,7 +2518,7 @@ export async function runHost(options) {
       pendingCutOverflow = choice.event?.outcome === 'cut' ? choice.cutOverflow : null;
       const {projection, estimate} = plan;
       contextImages = projection.images;
-      projectedOmissions = projection.countOmissions;
+      heldOmitted = projection.heldOmitted;
       emit('context-image-projection', {request_id:nextId, projection_ms:performance.now() - startedProjection, ...projection.summary});
       if (projection.summary.blocked) stop('context-image-limit');
       const {tokens, usageTokens, heuristicTokens} = estimate;
@@ -2382,7 +2535,7 @@ export async function runHost(options) {
       transformContext:async messages => {
         if (fatal) return messages;
         // Pi requires this hook never to throw/reject. Latch a stop before any fetch.
-        try { return prepareRequest(messages); }
+        try { return await prepareRequest(messages); }
         catch (error) {
           stop(error instanceof HostError ? error.reason : 'context-projection-failed');
           return messages;

@@ -5,7 +5,8 @@ and /17) runs without a provider or the game. A run is read as the kind its mani
 `--schedule FILE` (`curator-coverage-schedule/2` for a current run, `/1` for a sealed one; one run) replays each
 request's covered prefix from the recorded curator coverage to project each recorded cut, its uncovered-cut fallback
 and the request's headroom. `--coordinated` compares fixed-cap, fixed-stride image policies using the
-host's recorded covered cuts as boundaries. `--wire-transcoding` benchmarks the tracked sealed source
+host's recorded covered cuts as boundaries. Add `--wire-codec lossless_webp` to project the one-block
+candidate with the runtime codec. `--wire-transcoding` benchmarks the tracked sealed source
 PNGs and projects their encoded sizes onto the observed requests."""
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ from tools.memory_screen_checks import (  # noqa: E402
     check_schedule, read_lineage, schedule_coverage, turn_starts,
 )
 from tools.player_host_replay_benchmark import IMAGE_CHARS, chars, tokens  # noqa: E402
+from tools.player_host.image_wire import lossless_webp  # noqa: E402
 
 MILLION = Decimal(1_000_000)
 LARGE_WRITE = 30_000
@@ -59,11 +61,19 @@ IMAGE_HEADER_PART = text_part('user', 'text', IMAGE_HEADER)
 
 
 def image_key(part):
-    return tuple(part.get(key) for key in ('tool_call_id', 'image_index', 'sha256', 'source_id'))
+    return part.get('tool_call_id'), part.get('image_index'), source_digest(part), part.get('source_id')
 
 
 def image_ref(part):
-    return part['image_index'], part['sha256'], part['bytes']
+    return part['image_index'], source_digest(part), source_bytes(part)
+
+
+def source_digest(part):
+    return part.get('source_sha256', part['sha256'])
+
+
+def source_bytes(part):
+    return part.get('source_bytes', part['bytes'])
 
 
 def marker(part):
@@ -72,8 +82,28 @@ def marker(part):
     reread = f' To see this frame again, read source_id {source} with player_source.' if source is not None else ''
     return ('Historical pixels omitted from this request by frozen image policy; '
             f'toolCallId={part["tool_call_id"]}; {provenance}image_index={part["image_index"]}; '
-            f'SHA256={part["sha256"]}. Pixels were not reread; this marker grants no authority or source-read proof.'
+            f'SHA256={source_digest(part)}. Pixels were not reread; this marker grants no authority or source-read proof.'
             f'{reread}')
+
+
+def canonical_image(part):
+    if 'source_sha256' not in part:
+        return part
+    return dict({k: v for k, v in part.items() if k not in ('media_type', 'source_sha256', 'source_bytes')},
+                sha256=source_digest(part), bytes=source_bytes(part))
+
+
+def wire_image(part, encodings):
+    if encodings is None:
+        return part
+    projected = encodings.get(source_digest(part))
+    if projected is None:
+        return canonical_image(part)
+    original, size, digest = projected
+    if original != source_bytes(part):
+        raise ValueError(f'{source_digest(part)}: source image length differs from wire projection')
+    return dict(part, media_type='image/webp', bytes=size, sha256=digest,
+                source_bytes=original, source_sha256=source_digest(part))
 
 
 @dataclass
@@ -82,7 +112,7 @@ class Result:
     images: list[dict]
     content: list[dict]
 
-    def render(self, omitted):
+    def render(self, omitted, encodings=None):
         if not self.images:
             return [self.part], []
         by_index = {p['image_index']: p for p in self.images}
@@ -93,10 +123,10 @@ class Result:
             elif item['type'] == 'image_reference':
                 image = by_index[item['image_index']]
                 if image_key(image) in omitted:
-                    hidden.append(dict(image, role='tool', state='omitted'))
+                    hidden.append(dict(canonical_image(image), role='tool', state='omitted'))
                     texts.append(marker(image))
                 else:
-                    sent.append(dict(image, role='user', state='sent'))
+                    sent.append(dict(wire_image(image, encodings), role='user', state='sent'))
         body = '\n'.join(texts)
         if not body.strip():
             body = '(see attached image)' if sent else '(no tool output)'
@@ -108,10 +138,10 @@ class Result:
 class Batch:
     results: list[Result]
 
-    def render(self, omitted):
+    def render(self, omitted, encodings=None):
         parts, images = [], []
         for result in self.results:
-            body, sent = result.render(omitted)
+            body, sent = result.render(omitted, encodings)
             parts.extend(body)
             images.extend(sent)
         if images:
@@ -165,10 +195,10 @@ def decode_projection(parts, result_content):
     return blocks, images
 
 
-def render(blocks, omitted):
+def render(blocks, omitted, encodings=None):
     return [
         part for block in blocks
-        for part in (block.render(omitted) if isinstance(block, Batch) else (block,))
+        for part in (block.render(omitted, encodings) if isinstance(block, Batch) else (block,))
     ]
 
 
@@ -230,18 +260,22 @@ def base64_size(size):
     return 4 * ((size + 2) // 3)
 
 
-def payload_upper_estimate(payload_bytes, images, omitted):
+def payload_upper_estimate(payload_bytes, images, omitted, encodings=None):
     """Estimate changed request size from the logged JSON body, padding changed envelopes."""
     for image in images:
         was_sent = image['state'] == 'sent'
         now_sent = image_key(image) not in omitted
-        if was_sent == now_sent:
+        if was_sent == now_sent and (not now_sent or encodings is None):
             continue
-        encoded = base64_size(image['bytes'])
+        if was_sent:
+            payload_bytes -= base64_size(image['bytes']) + (image.get('media_type') == 'image/webp')
+        if now_sent:
+            projected = wire_image(image, encodings)
+            payload_bytes += base64_size(projected['bytes']) + (projected.get('media_type') == 'image/webp')
         # Restoring an image removes its omission marker and can add an image
         # envelope and batch wrapper. Omitting it can add JSON-escaped marker text.
-        payload_bytes += (encoded + 256 if now_sent else
-                          6 * len(marker(image).encode()) + 256 - encoded)
+        if was_sent != now_sent:
+            payload_bytes += 256 if now_sent else 6 * len(marker(image).encode()) + 256
     return payload_bytes
 
 
@@ -286,6 +320,7 @@ class Projection:
     block: int
     pin: int = 0
     covered_boundaries: bool = False
+    encodings: dict | None = None
     totals: Counter = field(default_factory=Counter)
     previous: list[dict] | None = None
     previous_cached: int | None = None
@@ -300,7 +335,10 @@ class Projection:
         cut_applied = bool(cut and cut['outcome'] == 'cut')
         uncovered_turns = cut.get('uncovered_turns') if cut_applied else 0
         covered_cut = cut_applied and uncovered_turns == 0
-        if self.covered_boundaries:
+        if self.name == 'baseline':
+            indices = [i for i, image in enumerate(images) if image['state'] == 'omitted']
+            blocked = protected > self.peak
+        elif self.covered_boundaries:
             if covered_cut:
                 indices, blocked = image_projection(count, protected, route['max_context_images'],
                                                     route['context_image_block'])
@@ -313,7 +351,7 @@ class Projection:
         else:
             indices, blocked = image_projection(count, protected, self.peak, self.block, self.pin)
         omitted = {image_key(images[i]) for i in indices}
-        parts = render(blocks, omitted)
+        parts = render(blocks, omitted, self.encodings)
         image_keys = list(map(image_key, images))
         sent = set(image_keys) - omitted
         recent = route['max_context_images'] - route['context_image_block']
@@ -352,7 +390,7 @@ class Projection:
         totals['hard_limit_failures'] += estimate >= input_limit
         totals['max_estimated_input_tokens'] = max(totals['max_estimated_input_tokens'], estimate)
         if payload_bytes is not None:
-            body_estimate = payload_upper_estimate(payload_bytes, images, omitted)
+            body_estimate = payload_upper_estimate(payload_bytes, images, omitted, self.encodings)
             totals['payload_limit_failures'] += body_estimate > DEFAULT_PAYLOAD_LIMIT
             totals['projection_limit_failures'] += body_estimate > PROJECTION_PAYLOAD_LIMIT
             totals['above_wire_bytes_watermark'] += body_estimate >= WIRE_BYTES_CUT_WATERMARK
@@ -387,7 +425,7 @@ class Projection:
         return parts, indices, blocked
 
 
-def new_policies(route, coordinated=False):
+def new_policies(route, coordinated=False, *, observed_encodings=None, wire_encodings=None):
     peak, block = route['max_context_images'], route['context_image_block']
     policies = [
         Projection('baseline', peak, block),
@@ -401,6 +439,11 @@ def new_policies(route, coordinated=False):
                         for name, stride in (('covered-cut-one-block', block),
                                              ('covered-cut-two-blocks', 2 * block),
                                              ('covered-cut-three-blocks', 3 * block)))
+    for policy in policies[1:]:
+        policy.encodings = observed_encodings
+    if wire_encodings is not None:
+        policies.append(Projection('covered-cut-one-block-lossless-webp', peak + block, block,
+                                   covered_boundaries=True, encodings=wire_encodings))
     return policies
 
 
@@ -564,7 +607,7 @@ def orderly_stop_context(request_id, previous_id, logical, previous_logical, man
     raise ValueError(f'{request_id}: missing logical projection or context estimate')
 
 
-def analyze_actor(actor, calibration, *, coordinated=False):
+def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None):
     events, route, manifests, completions = actor.events, actor.route, actor.manifests, actor.completions
     starts = indexed(events, 'request-start')
     recorded_projections = indexed(events, 'context-image-projection')
@@ -575,7 +618,15 @@ def analyze_actor(actor, calibration, *, coordinated=False):
     telemetry = events[0].fields['telemetry_version']
     spend, observed_totals = response_accounting(events, starts, events[-1].fields, actor.legacy_accounting)
 
-    policies = new_policies(route, coordinated)
+    observed_encodings = {}
+    for manifest in manifests.values():
+        for part in manifest['parts']:
+            if 'source_sha256' in part:
+                encoding = source_bytes(part), part['bytes'], part['sha256']
+                if observed_encodings.setdefault(source_digest(part), encoding) != encoding:
+                    raise ValueError('wire projection changed within one actor')
+    policies = new_policies(route, coordinated, observed_encodings=observed_encodings or None,
+                            wire_encodings=wire_encodings)
     content = defaultdict(list)
     rows = []
     previous, previous_sent, previous_omitted = [], set(), set()
@@ -668,7 +719,7 @@ def analyze_actor(actor, calibration, *, coordinated=False):
                     diff = common_prefix(parts, observed)
                     raise ValueError(f'{request_id}: baseline does not reproduce manifest at part {diff}')
                 actual_omissions = [dict(tool_call_id=images[i]['tool_call_id'],
-                                         image_index=images[i]['image_index'], sha256=images[i]['sha256'])
+                                         image_index=images[i]['image_index'], sha256=source_digest(images[i]))
                                     for i in indices]
                 preview = projection['omissions']
                 if actual_omissions[:16] != preview:
@@ -707,7 +758,7 @@ def analyze_actor(actor, calibration, *, coordinated=False):
                       previous_part_count=len(previous), part_count=len(observed), reused_prefix_parts=reuse,
                       first_change=first_change(previous, observed), evicted_images=len(evicted),
                       newly_omitted_images=len(introduced_omissions),
-                      evicted_image_bytes=sum(p['bytes'] for p in images if image_key(p) in evicted),
+                      evicted_image_bytes=sum(source_bytes(p) for p in images if image_key(p) in evicted),
                       retained_images=len(sent), omitted_images=len(omitted),
                       sent_image_delta=len(sent) - len(previous_sent),
                       plan_updates=plan_updates,
@@ -833,7 +884,7 @@ def read_run_traces(run, schedule=None):
     return actors, replayed
 
 
-def read_runs(paths, details, schedule=None, *, coordinated=False):
+def read_runs(paths, details, schedule=None, *, coordinated=False, wire_encodings=None):
     if schedule is not None and len(paths) != 1:
         raise ValueError(f'a schedule is replayed over exactly one run; {len(paths)} were given')
     kinds = {run_archive_entry(path) is not None for path in paths}
@@ -856,7 +907,7 @@ def read_runs(paths, details, schedule=None, *, coordinated=False):
         for directory, actor in actors.items():
             calibration = calibrations[actor.billing_group]
             try:
-                result = analyze_actor(actor, calibration, coordinated=coordinated)
+                result = analyze_actor(actor, calibration, coordinated=coordinated, wire_encodings=wire_encodings)
             except (EvaluationError, KeyError, OSError, TypeError, ValueError) as error:
                 raise ValueError(f'{directory}: {error}') from error
             result['billing_calibration'] = asdict(calibration)
@@ -937,6 +988,38 @@ def benchmark_frame(raw, timings):
     return sizes, alpha_zero
 
 
+def sealed_sources(run, manifests_dir):
+    seal = manifests_dir / f'{run_name(run)}.sha256'
+    for line in seal.read_text().splitlines():
+        digest, relative = line.split('  ', 1)
+        path = Path(relative)
+        if path.parent != Path('sources') or path.suffix != '.png':
+            continue
+        raw = (run / path).read_bytes()
+        if sha256(raw).hexdigest() != digest:
+            raise ValueError(f'{run / path}: sealed source SHA-256 differs')
+        yield digest, path, raw
+
+
+def lossless_wire_sizes(paths, manifests_dir):
+    from PIL import features
+
+    if not features.check('webp'):
+        raise ValueError('Pillow lacks WebP support')
+    encodings, seen = {}, set()
+    for run in paths:
+        for digest, _, raw in sealed_sources(run, manifests_dir):
+            if digest in seen:
+                continue
+            seen.add(digest)
+            encoded = lossless_webp(raw)
+            if encoded is not None:
+                encodings[digest] = len(raw), len(encoded), sha256(encoded).hexdigest()
+    if not seen:
+        raise ValueError('combined replay needs sealed source PNGs')
+    return encodings
+
+
 def benchmark_wire(paths, manifests_dir):
     """Measure every sealed source file and weight each encoded size by observed foreground sends."""
     from PIL import __version__ as pillow_version, features
@@ -949,17 +1032,10 @@ def benchmark_wire(paths, manifests_dir):
     encodings = {}
     frames = Counter()
     requests = Counter()
+    logged_data_bytes = 0
     sends = Counter()
     for run in paths:
-        seal = manifests_dir / f'{run_name(run)}.sha256'
-        for line in seal.read_text().splitlines():
-            digest, relative = line.split('  ', 1)
-            path = Path(relative)
-            if path.parent != Path('sources') or path.suffix != '.png':
-                continue
-            raw = (run / path).read_bytes()
-            if sha256(raw).hexdigest() != digest:
-                raise ValueError(f'{run / path}: sealed source SHA-256 differs')
+        for digest, path, raw in sealed_sources(run, manifests_dir):
             try:
                 sizes, alpha_zero = benchmark_frame(raw, timings)
             except ValueError as error:
@@ -970,9 +1046,9 @@ def benchmark_wire(paths, manifests_dir):
             if digest in encodings and encodings[digest] != sizes:
                 raise ValueError(f'{run / path}: encoding changed for identical input')
             encodings[digest] = sizes
-            for variant, (raw_size, base64_size, wire_size, wire_hash, used_palette) in sizes.items():
+            for variant, (raw_size, encoded_size, wire_size, wire_hash, used_palette) in sizes.items():
                 row = variants[variant]
-                row.update(raw_bytes=raw_size, base64_bytes=base64_size, serialized_image_bytes=wire_size,
+                row.update(raw_bytes=raw_size, base64_bytes=encoded_size, serialized_image_bytes=wire_size,
                            pixel_identical=1, alpha_zero_pixel_identical=bool(alpha_zero), indexed=used_palette)
                 if used_palette:
                     row.update(indexed_original_raw_bytes=len(raw), indexed_encoded_raw_bytes=raw_size)
@@ -989,7 +1065,9 @@ def benchmark_wire(paths, manifests_dir):
                     raise ValueError(f'{run}: {request_id}: manifest image bytes differ from logged request')
                 requests.update(count=1, logged_body_bytes=start['payload_bytes'],
                                 raw_image_bytes=raw_size, image_parts=len(sent))
-                sends.update((part['sha256'], part['bytes']) for part in sent)
+                logged_data_bytes += sum(base64_size(part['bytes']) + (part.get('media_type') == 'image/webp')
+                                         for part in sent)
+                sends.update((source_digest(part), source_bytes(part)) for part in sent)
 
     if not frames['files'] or not requests['count']:
         raise ValueError('wire benchmark needs sealed source PNGs and foreground requests')
@@ -1002,13 +1080,13 @@ def benchmark_wire(paths, manifests_dir):
             sizes = encodings[digest]
             if sizes['raw_png'][0] != raw_size:
                 raise ValueError(f'{digest}: sealed source length differs from manifest')
-        for variant, (size, base64_size, _, _, _) in sizes.items():
-            variants[variant].update(request_raw_image_bytes=size * count, request_base64_bytes=base64_size * count)
+        for variant, (size, encoded_size, _, _, _) in sizes.items():
+            variants[variant].update(request_raw_image_bytes=size * count, request_base64_bytes=encoded_size * count)
 
     baseline = variants['raw_png']
     for variant, row in variants.items():
         mime_delta = len('image/webp') - len('image/png') if variant == 'lossless_webp' else 0
-        row['projected_body_bytes'] = (requests['logged_body_bytes'] - baseline['request_base64_bytes']
+        row['projected_body_bytes'] = (requests['logged_body_bytes'] - logged_data_bytes
                                       + row['request_base64_bytes']
                                       + mime_delta * (requests['image_parts'] - missing['parts']))
         row['body_reduction_percent'] = round(
@@ -1030,16 +1108,20 @@ def main(argv=None):
     parser.add_argument('--details', action='store_true', help='also emit every foreground attempt and its exact manifest diff')
     parser.add_argument('--schedule', type=Path, help='a curator-coverage-schedule file (/2 current, /1 sealed) replayed over the one run')
     parser.add_argument('--coordinated', action='store_true', help='compare fixed image strides between recorded covered cuts')
+    parser.add_argument('--wire-codec', choices=['lossless_webp'], help='add a wire codec to the coordinated one-block candidate')
     parser.add_argument('--wire-transcoding', action='store_true', help='benchmark lossless wire encoding of sealed PNGs')
     parser.add_argument('--evidence-manifests', type=Path, default=Path(__file__).resolve().parents[1] / 'data/evidence',
-                        help='tracked digest files for --wire-transcoding')
+                        help='tracked digest files for wire encoding checks')
     args = parser.parse_args(argv)
     if args.wire_transcoding and (args.schedule or args.details or args.coordinated):
         parser.error('--wire-transcoding is separate from --schedule, --details and --coordinated')
+    if args.wire_codec and not args.coordinated:
+        parser.error('--wire-codec requires --coordinated')
     try:
         schedule = None if args.schedule is None else json.loads(args.schedule.read_text())
+        wire_encodings = lossless_wire_sizes(args.runs, args.evidence_manifests) if args.wire_codec else None
         output = (benchmark_wire(args.runs, args.evidence_manifests) if args.wire_transcoding else
-                  read_runs(args.runs, args.details, schedule, coordinated=args.coordinated))
+                  read_runs(args.runs, args.details, schedule, coordinated=args.coordinated, wire_encodings=wire_encodings))
     except (EvaluationError, OSError, ValueError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
     print(json.dumps(output, indent=2, sort_keys=True,

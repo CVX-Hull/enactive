@@ -22,6 +22,8 @@ from harness.curator import hygiene as curator_hygiene  # noqa: E402
 from harness.curator.gate import journal  # noqa: E402
 from harness.curator.knowledge import KnowledgeError, Repository, _git  # noqa: E402
 from harness.curator.runner import (  # noqa: E402
+    CUT_DEMAND_FILE,
+    CUT_DEMAND_TTL_SECONDS,
     FLEX_DEFERRED,
     FlexEscalation,
     SPEND_REFUSED,
@@ -48,7 +50,8 @@ from tools.curator_host import runtime as host_runtime  # noqa: E402
 
 CONFIG_SCHEMA = 'curator-runner-config/4'
 REQUIRED = {'schema', 'knowledge_root', 'arm'}
-SETTINGS = ('trigger_steps', 'ceiling_steps', 'poll_seconds', 'watch_seconds', 'op_page_limit', 'change_page_limit')
+SETTINGS = ('trigger_steps', 'ceiling_steps', 'poll_seconds', 'watch_seconds', 'op_page_limit', 'change_page_limit',
+            'demand_steps')
 OPTIONAL = {'service_tier', 'provider', 'flex_escalation', 'hygiene', 'upstream', 'prices', 'host', *SETTINGS}
 HOST = ('effort', 'max_requests', 'max_output_tokens', 'request_timeout_seconds', 'wall_seconds',
         'max_context_images')
@@ -423,6 +426,21 @@ class Delivery:
                     operation_id=end['operation'], version=f'v{number}', restored=False)
 
 
+def read_cut_demand(path: Path, session: str) -> bool:
+    try:
+        with path.open('rb') as stream:
+            raw = stream.read(513)
+        if len(raw) > 512:
+            return False
+        value = json.loads(raw)
+        if not isinstance(value, dict) or value.get('session') != session or value.get('cut_demand') is not True:
+            return False
+        refreshed = value.get('refreshed_at')
+        return type(refreshed) in (int, float) and 0 <= time.time() - refreshed < CUT_DEMAND_TTL_SECONDS
+    except (OSError, ValueError, OverflowError):
+        return False
+
+
 class DeliveringRunner(Runner):
     """The runner, with one look for a newly confirmed version to deliver after each poll that returned."""
 
@@ -483,7 +501,8 @@ def main(argv: list[str] | None = None) -> int:
             runner = DeliveringRunner(directory, run.name, snapshot=reader, stage=reader.stage, session_call=sessions,
                 hygiene_call=sessions.hygiene, hygiene_check=hygiene_check, hygiene_settings=config['hygiene'],
                 flex_escalation=config['flex_escalation'], look=TagLook(repo), settings=config['settings'],
-                run=run, deliver=deliver, drain_session=session)
+                run=run, deliver=deliver, drain_session=session,
+                cut_demand=lambda: read_cut_demand(directory / CUT_DEMAND_FILE, session))
         except (ConfigError, RunnerError, KnowledgeError, host_runtime.CuratorHostError, OSError, ValueError, KeyError, TypeError) as error:
             print(f'curator_runner: {error}', file=sys.stderr)
             return FAILED

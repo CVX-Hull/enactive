@@ -26,11 +26,13 @@ from harness.contracts import (
 )
 from harness.computer.protocol import ControlError,canonical,read_json
 from harness.curator.operational_notes import MAX_PERSISTED_BYTES, validate as validate_operational_notes
+from harness.curator.runner import CUT_DEMAND_FILE, CUT_DEMAND_TTL_SECONDS
 from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
 from harness.money import format_usd, parse_usd, verified_pre_dispatch_refusal
 from harness.watch_terminal import actor_id_ordinal
 from harness.jsonio import file_sha256,strict_loads
 from harness.player.knowledge import Knowledge,version_number
+from tools.campaign_package import RUNNER_DIRECTORY
 from tools.campaign_resume import atomic_sidecar, read_lineage_board_commit
 from tools.lineage_head import Lineage
 from tools.player_working_state import read_board_commit, serialize_working_state
@@ -318,6 +320,14 @@ def configured_estimate(amounts) -> float | None:
     return total if isfinite(total) else None
 
 
+def clear_cut_demand(path: Path) -> bool:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
 class HostEvents:
     """Reconcile reported charges and unpriced attempts with a complete host settlement."""
     def __init__(self,path: Path):
@@ -333,12 +343,35 @@ class HostEvents:
         self.successful_response=False
         self.commits=[]
         self.pre_dispatch_refusals=set()
+        self.cut_demand = False
+        self.cut_demand_published = False
+        self.cut_demand_refresh = 0.
         # A present key with value None has a finished attempt and unknown provider cost.
         self.costs={}
 
     def in_flight(self) -> bool:
         settling = self.settled is None and (self.handoff is not None or self.player_finish is not None)
         return bool(self.requests - self.costs.keys() or self.open_tools or self.tool_use_pending or settling)
+
+    def sync_cut_demand(self, path: Path, session: str, *, restored: bool) -> None:
+        if restored:
+            self.cut_demand = False
+        if not self.cut_demand:
+            if self.cut_demand_published:
+                self.cut_demand_published = not clear_cut_demand(path)
+            self.cut_demand_refresh = 0.
+            return
+        now = time.monotonic()
+        if now < self.cut_demand_refresh:
+            return
+        self.cut_demand_refresh = now + 1.
+        try:
+            if path.parent.is_dir():
+                atomic_sidecar(path, dict(session=session, cut_demand=True, refreshed_at=time.time()), replace=True)
+                self.cut_demand_published = True
+                self.cut_demand_refresh = now + CUT_DEMAND_TTL_SECONDS / 4
+        except OSError:
+            pass
 
     def counted_usd(self) -> Decimal:
         total = Decimal(0)
@@ -415,6 +448,8 @@ class HostEvents:
                 self.uncertain_input=True
             elif kind=='abort':
                 self.abort=value
+            elif kind=='context-cut' and value.get('outcome') in ('held-back', 'cut', 'restore'):
+                self.cut_demand = value['outcome'] == 'held-back'
             elif kind=='working-state-commit':
                 self.commits.append(value)
             elif kind=='request-start':
@@ -450,6 +485,7 @@ class HostEvents:
                 self.player_finish=value
             elif kind=='settled':
                 self.tool_use_pending=False
+                self.cut_demand = False
                 self.settled=value
         return True
 
@@ -665,6 +701,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
     actors.mkdir(mode=0o700)
     runtime = application.runtime
     live = LiveKnowledge(live_updates, directory / 'delivered-knowledge.json', session=session)
+    demand_hint = directory / RUNNER_DIRECTORY / CUT_DEMAND_FILE
     live.start(application)
     outcome, last_actor = 'incomplete', None
     actor_count = observed_attempts = unreported_attempts = consecutive_failures = 0
@@ -761,6 +798,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                         final_report_deadline = None
                         while child.poll() is None:
                             events.read()
+                            events.sync_cut_demand(demand_hint, session, restored=live.restored)
                             now = time.monotonic()
                             application.host = dict(index=index, model=route['model']['id'], provider=route['model']['provider'],
                                 observed_attempts=observed_attempts + len(events.requests),
@@ -784,6 +822,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                                         or (now >= final_report_deadline and not events.in_flight())):
                                     break
                             stopped.wait(.1)
+                    clear_cut_demand(demand_hint)
                     cleanup = record['cleanup'] = close_group(child)
                     record.update(events.finish())
                     if stopped.is_set():
@@ -849,6 +888,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                     runtime.stop('Actor orchestration failed')
                     record['orchestration_error'] = f'{type(exc).__name__}: {str(exc)[:500]}'
                 finally:
+                    clear_cut_demand(demand_hint)
                     live.end()
                     if 'cleanup' not in record:
                         record['cleanup'] = close_group(child) if child else dict(process_absent=True, group_absent=True)

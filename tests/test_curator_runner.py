@@ -22,7 +22,8 @@ from harness.curator.runner import (Coverage, FlexEscalation, HygieneSettings, L
 from harness.curator.window import Window
 from harness.trace.snapshot import BoundExceeded, ReadRefused, SnapshotError
 from harness.trace.stores import STORE_CLOSING_MARKER, write_drain_request
-from tools.curator_host.live_runner import _outcome
+from tools.campaign_player import HostEvents, clear_cut_demand
+from tools.curator_host.live_runner import _outcome, read_cut_demand
 
 RUN = 'run'
 SETTINGS = Settings(trigger_steps=20, ceiling_steps=40, poll_seconds=15, watch_seconds=60)
@@ -166,6 +167,58 @@ def test_an_ended_actors_tail_is_taken_however_few_and_the_window_never_spans_tw
     assert choose(reading(46, 30, actor=2), SETTINGS, RUN) == Window(RUN, 'actor-2', 46, 75)
     assert choose(reading(46, 3, actor=2), SETTINGS, RUN) is None  # an active actor below the trigger holds the cursor
     assert choose(reading(1, 0), SETTINGS, RUN) is None
+
+
+def test_cut_demand_threshold_is_bounded_by_the_regular_trigger_and_window_ceiling():
+    settings = Settings()
+    assert choose(reading(1, 19), settings, RUN, cut_demand=True) is None
+    assert choose(reading(1, 20), settings, RUN, cut_demand=True) == Window(RUN, 'actor-1', 1, 20)
+    assert choose(reading(1, 80), settings, RUN, cut_demand=True) == Window(RUN, 'actor-1', 1, 60)
+    assert choose(reading(41, 5, ended=True), settings, RUN, cut_demand=True) == Window(RUN, 'actor-1', 41, 45)
+    override = Settings(demand_steps=5)
+    assert choose(reading(1, 5), override, RUN, cut_demand=True) == Window(RUN, 'actor-1', 1, 5)
+    for invalid in (0, 41, True, 2.5):
+        with pytest.raises(ValueError, match='demand_steps'):
+            Settings(demand_steps=invalid)
+
+
+def test_cut_demand_sidecar_tracks_the_live_actor_and_rejects_stale_or_foreign_hints(tmp_path):
+    hint = tmp_path / 'curator-runner' / live.CUT_DEMAND_FILE
+    trace = tmp_path / 'host.jsonl'
+    trace.write_text(json.dumps(dict(type='host-start', schema='player-host/18', telemetry_version=18)) + '\n')
+    events = HostEvents(trace)
+
+    def emit(outcome):
+        with trace.open('a') as stream:
+            stream.write(json.dumps(dict(type='context-cut', outcome=outcome)) + '\n')
+        events.read()
+        events.sync_cut_demand(hint, RUN, restored=False)
+
+    try:
+        emit('held-back')
+        assert events.cut_demand and not hint.exists()
+        hint.parent.mkdir()
+        events.cut_demand_refresh = 0
+        events.sync_cut_demand(hint, RUN, restored=False)
+        assert read_cut_demand(hint, RUN)
+        assert not read_cut_demand(hint, 'foreign')
+        assert list(hint.parent.iterdir()) == [hint]
+        emit('cut')
+        assert not hint.exists()
+        emit('held-back')
+        assert read_cut_demand(hint, RUN)
+        events.sync_cut_demand(hint, RUN, restored=True)
+        assert not hint.exists()
+        emit('held-back')
+        assert read_cut_demand(hint, RUN)
+        hint.write_text(json.dumps(dict(session=RUN, cut_demand=True, refreshed_at=time.time() - 100)))
+        assert not read_cut_demand(hint, RUN)
+        hint.write_text('{"cut_demand":')
+        assert not read_cut_demand(hint, RUN)
+    finally:
+        events.close()
+        clear_cut_demand(hint)
+    assert not hint.exists()
 
 
 def test_the_real_cursor_walks_one_actor_after_the_other_in_op_seq(world):
@@ -631,6 +684,29 @@ def test_a_large_backlog_defers_hygiene_to_ingestion(world):
     world.play(1, 15)
     runner.poll()
     assert hygiene.calls == [] and status(world)['hygiene']['state'] == 'backlog' and status(world)['unexamined_ops'] == 15
+
+
+def test_live_cut_demand_beats_hygiene_and_callback_failure_leaves_normal_scheduling(world):
+    demand = False
+
+    def hint():
+        if not demand:
+            raise OSError('unreadable hint')
+        return demand
+
+    hygiene = Hygiene([TRIGGER])
+    runner = world.runner(cut_demand=hint, hygiene_call=hygiene, hygiene_check=hygiene.check,
+                          hygiene_settings=HygieneSettings(min_windows=1, max_unexamined_steps=10))
+    world.outcomes = ['accepted'] * 2
+    world.play(1, 20)
+    assert runner.poll()
+    world.play(1, 10)
+    assert runner.poll()
+    assert len(world.calls) == 1 and len(hygiene.calls) == 1
+    demand = True
+    assert runner.poll()
+    assert world.calls[-1] == Window(RUN, 'actor-1', 21, 30) and len(hygiene.calls) == 1
+    assert status(world)['hygiene']['state'] == 'ingestion-due'
 
 
 @pytest.mark.parametrize('stop', ['broker-revoked', 'cleanup-unconfirmed'])

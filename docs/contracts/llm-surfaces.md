@@ -47,7 +47,7 @@ sets the player guidance for key input, transition waits, stopping and plan upda
 
 ## Cache prefix and token estimates
 
-The serialized system message and tool table stay byte-identical across player requests, including cuts. Mid-segment notices and knowledge deltas append at the active tail. Previously sent content stays in place until a cut, handoff or Resume. The frozen image-retention policy can replace older pixels with stable provenance markers inside a segment.
+The serialized system message and tool table stay byte-identical across player requests, including cuts. Mid-segment notices and knowledge deltas append at the active tail. The [image policy](player-host.md#coverage-gated-context-cut) can replace older pixels with provenance markers at a count or byte eviction boundary. Held omissions keep their original PNG digest and stay in place through uncovered cuts when the turn survives. Retained pixels use the actor's cached, pixel-identical wire representation, so a coverage hold with room under the peak can append new observations without re-encoding or rewriting earlier parts.
 
 When provider usage reports prompt-side tokens for the active segment, the context estimate uses that usage plus the estimated trailing messages. Before prompt usage is available, including immediately after a cut or on completion-only usage, the host uses the text and image heuristic. Image eviction can make the prior anchor conservatively high for one request. Because a cut clears provider usage, cut reduction compares both projections on the same heuristic scale as well as against the pre-cut estimate. The resulting request still has to fit within the configured context window and completion budget, including reasoning when enabled.
 

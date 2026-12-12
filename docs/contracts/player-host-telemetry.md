@@ -141,12 +141,15 @@ text, then tool calls. Fields: `index`, `role` (`system`, `user`, `assistant` or
 | `reasoning` | the UTF-8 reasoning text returned to the provider | |
 | `tool_call` | the compact JSON of the tool call as serialized | `tool_call_id`, `tool` |
 | `tool_result_text` | the UTF-8 text of the tool message (with any omission marker) | `tool_call_id`, `tool` |
-| `image` | the decoded image bytes | `state`, `tool_call_id`, `image_index`, `source_id` |
+| `image` | decoded wire bytes for `sent`, original PNG bytes for `omitted` | `state`, `tool_call_id`, `image_index`, `source_id`; a transcoded send also includes `media_type`, `source_bytes`, `source_sha256` |
 
 An image has `state:"sent"` (a part of the payload) or `"omitted"` (replaced by the
 frozen omission marker inside its tool result's text; listed directly after that
-`tool_result_text`). Its `sha256` equals the `image_reference` digest in `tool-result` and
-the marker's `SHA256=`, and `bytes` is the decoded size. `tool_call_id`/`image_index`
+`tool_result_text`). For sent WebP, `media_type` is `image/webp`, and
+`source_bytes` and `source_sha256` match the original PNG `image_reference` in
+`tool-result`. For sent PNG and omitted images these additive fields are absent.
+An omission's `sha256` matches the original PNG digest printed in its marker.
+`request-start.image_bytes` sums decoded bytes of sent images. `tool_call_id`/`image_index`
 match `context-image-projection`'s `omissions`, whose preview stays capped at 16; the
 manifest lists every omitted image. `source_id` is present when the tool result has a
 frame: `source.source_id` of its structured operation record, or of its JSON text where

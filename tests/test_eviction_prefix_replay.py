@@ -18,7 +18,7 @@ from test_evaluation_memory_screen_checks import (  # noqa: F401  (`sealed_index
 from tools.memory_screen_checks import schedule_from_runner
 from tools.eviction_prefix_replay import (
     ActorTrace, BillingCalibration, benchmark_frame, benchmark_wire, calibrate_billing, common_prefix, estimate_usage, first_change,
-    image_projection, main, projection_size, rates_for, read_runs, transition_cost,
+    image_projection, lossless_wire_sizes, main, projection_size, rates_for, read_runs, transition_cost,
 )
 
 
@@ -66,7 +66,7 @@ def stamp(wall):
     return datetime.fromtimestamp(wall, timezone.utc).isoformat()
 
 
-def write_run(run, *, sealed=False, number=1, start=BASE):
+def write_run(run, *, sealed=False, number=1, start=BASE, wire=False):
     """One actor's trace of eight requests, the last a retry of the seventh. A current run's actor is `actor-<number>`,
     a sealed historical run's `00<number>`; each request's `computer_input` makes the operation named
     `<actor>-<request>`, and request n starts at `start + n`. Returns the operations' names, in order."""
@@ -122,9 +122,14 @@ def write_run(run, *, sealed=False, number=1, start=BASE):
             emit('context-image-projection', request_id=request_id, input_images=len(letters), protected_images=1,
                  retained_images=len(letters) - len(omitted), omitted_images=len(omitted), blocked=False, omissions=preview)
             emit('context-estimate', request_id=request_id, tokens=8500, heuristic_tokens=8500, usage_tokens=0)
-        emit('request-start', request_id=request_id, purpose='player', logical_request_id=logical,
-             wall_time=stamp(start + number))
         parts = parts_for(letters, omitted, cut=cut)
+        sent = [value for value in parts if value.get('state') == 'sent']
+        if wire:
+            for value in sent:
+                value.update(media_type='image/webp', source_sha256=value['sha256'], source_bytes=value['bytes'],
+                             bytes=20, sha256=sha256(('webp ' + value['tool_call_id']).encode()).hexdigest())
+        emit('request-start', request_id=request_id, purpose='player', logical_request_id=logical,
+             wall_time=stamp(start + number), image_parts=len(sent), image_bytes=sum(p['bytes'] for p in sent))
         # Freeze the delta fixture independently of the replay's prefix-diff function.
         reuse = 0
         for old, new in zip(previous, parts):
@@ -288,6 +293,32 @@ def test_payload_limit_and_wire_bytes_watermark_counters(tmp_path):
     assert baseline['payload_limit_failures'] == 0
 
 
+def test_wire_manifests_join_canonical_result_references_and_keep_exact_baseline(tmp_path):
+    write_run(tmp_path, wire=True)
+    report = read_runs([tmp_path], details=True)
+    policy = report['total']['policies']['baseline']
+    assert policy['usage_mismatches'] == 0 and policy['write_usd_saved'] == 0
+    assert policy['mid_window_eviction_rewrites'] == 2
+
+
+def test_combined_policy_reduces_the_body_estimate_without_changing_cache_rewrites(tmp_path):
+    write_current(tmp_path)
+    trace = tmp_path / 'actors/actor-1/host.jsonl'
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    for event in events:
+        if event['type'] == 'request-start':
+            event['payload_bytes'] = 2048
+    trace.write_text(''.join(json.dumps(row) + '\n' for row in events))
+    encodings = {image(letter)['sha256']: (100, 20, sha256(('webp ' + letter).encode()).hexdigest())
+                 for letter in 'abcdefg'}
+    policies = read_runs([tmp_path], details=False, coordinated=True, wire_encodings=encodings)['total']['policies']
+    png = policies['covered-cut-one-block']
+    webp = policies['covered-cut-one-block-lossless-webp']
+    assert webp['max_estimated_payload_bytes'] < png['max_estimated_payload_bytes']
+    for field in ('write_usd_saved', 'omission_group_write_usd_saved', 'usd_saved', 'mid_window_eviction_rewrites'):
+        assert webp[field] == png[field]
+
+
 @pytest.mark.parametrize('palette', [True, False])
 def test_lossless_wire_round_trip_preserves_hidden_rgb_and_reports_palette_fallback(palette):
     frame = Image.new('RGBA', (257, 1))
@@ -335,6 +366,22 @@ def test_wire_benchmark_weights_sealed_bytes_by_sent_occurrences(tmp_path, monke
     assert baseline['request_base64_bytes'] == 2 * baseline['base64_bytes']
     assert webp['projected_body_bytes'] == 1024 + 2 * (webp['base64_bytes'] - baseline['base64_bytes'] + 1)
     assert path.read_bytes() == raw
+
+
+def test_combined_replay_uses_runtime_codec_and_checks_the_seal(tmp_path):
+    run = tmp_path / 'fixture'
+    sources = run / 'sources'
+    sources.mkdir(parents=True)
+    path = sources / 'frame.png'
+    Image.new('RGBA', (32, 32), (20, 30, 40, 0)).save(path, compress_level=0)
+    raw = path.read_bytes()
+    digest = sha256(raw).hexdigest()
+    (tmp_path / 'fixture.sha256').write_text(f'{digest}  sources/frame.png\n')
+    original, size, encoded_digest = lossless_wire_sizes([run], tmp_path)[digest]
+    assert original == len(raw) and size < original and encoded_digest != digest
+    path.write_bytes(raw[:-1])
+    with pytest.raises(ValueError, match='sealed source SHA-256 differs'):
+        lossless_wire_sizes([run], tmp_path)
 
 
 def test_projection_batch_protection_and_part_truncation():

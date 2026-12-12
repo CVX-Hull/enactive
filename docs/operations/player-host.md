@@ -36,11 +36,13 @@ The `player-host/18` route validator rejects obsolete per-admission spend fields
 Set `context_cut` to `null` to disable cuts, or supply the closed object
 with `high_mark`, `low_mark` and `min_free`. The marks count tokens above the
 briefing and `min_free` is the minimum number of turns a cut must free.
-Keep the peak within the provider's image limit. Block 1 evicts one image at a time
-(rolling); a larger block keeps the prompt prefix cacheable between evictions. Prefer a
-block of about half the peak, so evictions are rare: for example 39/20 on a route whose
-image limit is at least 39. A provider with a lower limit needs a lower peak and block;
-DeepInfra rejects more than 30 images. Follow the [campaign route-selection procedure](campaign-run.md#construct-a-package).
+Keep the peak within the provider's image limit. For coverage-gated cuts on a route
+that admits 59 images, use 59/20 to arm compaction above 39 active images and target
+19 at a covered cut. A 30/10 route uses 20 and 10 respectively. A 39/20 route has a
+single block of headroom from its 39-image trigger to its 19-image target. Follow the
+[campaign route-selection procedure](campaign-run.md#construct-a-package).
+Use a project Python with Pillow and WebP support to enable the lossless wire
+projection. The host keeps the source PNG when the helper or codec is unavailable.
 Pi sends a per-session `x-session-id` affinity value on the OpenRouter route. The host's
 [request-stability rules](../contracts/player-host.md#request-stability-and-tail-notices)
 govern the rest.

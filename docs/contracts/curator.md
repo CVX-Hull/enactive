@@ -598,6 +598,17 @@ escalation. An object opts in and accepts only the positive integer fields
 `service_tier: "flex"`, an arm with a non-real-time route, and no explicit provider
 override.
 
+The optional `demand_steps` is a positive integer at most `trigger_steps`.
+It defaults to half the usual trigger rounded down, with a minimum of one
+(20 with the default 40/60 trigger and ceiling). For a running actor, a held
+context cut lets the campaign driver publish `curator-runner/cut-demand.json`
+atomically with the session, `cut_demand: true` and a wall-clock refresh timestamp.
+The runner uses a matching hint under 60 seconds old at the next live poll to
+lower the ingestion trigger. The driver removes the hint on a cut, restore or
+actor exit. Absent, unreadable or stale hints leave the usual policy in effect.
+The hint changes scheduling only. Window bounds, ended-actor tails, admission,
+publication and coverage verification follow their ordinary rules.
+
 The runner waits 30, 60, 120, 240, then at most 300 seconds after consecutive
 ingestion deferrals. It keeps staging reads, writing status and checking for
 closure on the normal poll cadence. A deferred session without publication

@@ -76,15 +76,19 @@ See [DeepInfra's current contract](https://docs.deepinfra.com/chat/overview#serv
 Freeze the actual provider's image-part allowance explicitly as `max_context_images`,
 the hard peak of pixel images per request; the host imposes no universal provider
 limit (DeepInfra, for example, rejects more than 30). Pi's maintained
-`transformContext` hook keeps historical images within that peak. After any
-coverage-gated cut, image eviction preserves the remaining text, reasoning,
-tool calls/results and IDs. Eviction is count-only, in whole
-blocks of `context_image_block`. When `n` images exceed the peak, the oldest
-`ceil((n − peak) / block) × block` become markers, never reaching into the protected
-batch below, so a large protected batch can leave fewer. Otherwise retained pixels
-cycle between `peak − block + 1` and the peak, and the serialized prefix stays
-byte-stable between evictions, which lets
-provider prefix caches reuse it. Block 1 omits exactly the overflow (rolling eviction). Choose the counts per route against the provider's image limit.
+`transformContext` hook applies the [coordinated count and byte policy](../../docs/contracts/player-host.md#coverage-gated-context-cut).
+The scheduling threshold can arm a cut before hard-peak evictions start. Count
+pressure drops whole blocks where enough images are eligible, and byte pressure
+drops individual oldest eligible images. Held omissions remain until a covered
+cut refreshes the prefix, with surviving omissions preserved across any uncovered
+cut.
+
+The host lazily starts [a local encoder](image_wire.py) on the first eligible PNG.
+It uses the MCP Python when named as such, then `ENACTIVE_TEST_PYTHON`, then the
+project virtual environment. Requests cache lossless WebP or PNG fallback by PNG
+digest for the lifetime of the actor. The helper's frame deadline and actor
+cleanup bound encoder failures. Canonical and wire telemetry follow the
+[manifest contract](../../docs/contracts/player-host-telemetry.md#context-manifest).
 The host gives Pi one `sessionId` per mechanical session (a digest of the session
 ID, shared by every actor of the session and recorded as
 `host-start.session_affinity_id`), and Pi sends it as
