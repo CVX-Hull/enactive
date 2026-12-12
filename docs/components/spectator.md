@@ -116,7 +116,8 @@ compact row. Four run tabs organize one selected run:
   commit in Continuity opens its own plan. Mid-actor commits appear as verified
   snapshots as they are written, and absent or rejected commit files are named. The stage
   labels a retained frame whose step differs from the selected one. The reader shows the situation, the
-  active and parked items with their recheck and stop cues and per-ref premise status, recent closed
+  active and parked items with their `ready_when`, `parked_cuts` and `progress` fields and per-ref
+  premise status, the player's `aim` and provisional `episode`, recent closed
   items and changes between verified snapshots. A Context Cut
   card opens the recorded lead and index text for its joined briefing in place.
 - **Memory** browses [exported knowledge](../contracts/spectator-view.md#delivered-knowledge),

@@ -25,14 +25,16 @@ review_trigger: "The owner decides on #177 Go/No-Go, opens a coordinated #465-#4
 
 ---
 
-## 1. Active baseline on `main` (`1b0abfb4`) and stale pin reconciliation
+## 1. Baseline on `main` at snapshot `1b0abfb4` (9–10 December 2026) and stale pin reconciliation
+
+The `1b0abfb4` figures below are a dated snapshot. `main` at `f4ce4029` has since landed the Continuity Cutover (PR `#1340`): `player-host/18`, `delivered-knowledge/7`, `player-working-state/4` and `spectator-view/12` replace the `player-host/17`, `delivered-knowledge/6`, `player-working-state/3` and `spectator-view/11` listed in the snapshot. Re-pin at the cutover.
 
 Directly verified against `harness/contracts.py`, `harness/curator/`, `tools/`, and `pyproject.toml` on `1b0abfb4`:
 
 - **Current live contract versions:** `campaign-run/19` (`harness/contracts.py:20`), `player-host/17` (:23), `player-host-inputs/8` (:24), `delivered-knowledge/6` (:25), `player-knowledge/5`, `curator-gate/3` (:37), `curator-coverage/2` (:38), `sleep-consolidation/2` (:39), `spectator-view/11` (:8), `computer-request/4` (:12), `computer-session/2` (:16), `computer-receipt/2` (:19), `player-working-state/3`, `curator-knowledge/7` (`harness/curator/knowledge.py:22`), `curator-submission/5` and `curator-fact/8` (`harness/curator/check.py:23-24`), `spend-authorization/3` (`tools/spend_authorization.py:28`), `lineage-head/3` and `lineage-config/2` (`tools/lineage_head.py:27-28`), and `operational-notes/2` (`harness/curator/operational_notes.py:20`).
-- **Stale citations in earlier `#177` design notes (re-pinned at cutover):**
-  - [bounded-program-interface.md](bounded-program-interface.md) (`:15, :21-24, :167, :175`) still cites `campaign-run/14`, `computer-request/3`, `player-host/14`, `delivered-knowledge/5`, `curator-knowledge/6`, `curator-fact/7`, `curator-submission/4`, and `curator-gate/2`.
-  - [prospective-curator-gate.md](prospective-curator-gate.md) (`:18`) still cites `curator-knowledge/6`, `curator-submission/4`, and `curator-gate/2`.
+- **Citations in earlier `#177` design notes (the two notes below were re-pinned to the current contracts in the post-Wave-3 documentation reconciliation, `#1341`):**
+  - [bounded-program-interface.md](bounded-program-interface.md) (`:15, :21-24, :167, :175`) cited `campaign-run/14`, `computer-request/3`, `player-host/14`, `delivered-knowledge/5`, `curator-knowledge/6`, `curator-fact/7`, `curator-submission/4`, and `curator-gate/2` before that reconciliation.
+  - [prospective-curator-gate.md](prospective-curator-gate.md) (`:18`) cited `curator-knowledge/6`, `curator-submission/4`, and `curator-gate/2` before that reconciliation.
   - [`#1083` runtime spike](../acceptance/2026-11-29-program-runtime-spike-1083.md) (`:13, :138`) referred to the deferred cutover as `campaign-run/15`.
 - **Current empty-program enforcement & import boundaries:**
   - `harness/curator/gate.py:194, :219` enforces empty `programs/.keep` and `tests/.keep`; neither `schemas/delivered-knowledge.schema.json` nor `schemas/curator-submission.schema.json` accepts program entries.
