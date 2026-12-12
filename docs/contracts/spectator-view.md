@@ -41,19 +41,23 @@ strip, `/api/status` and the live frame) and the primary viewer tabs on current 
 are a mandatory core delivery invariant, not deferred scope; new UX capabilities are
 tracked separately. Under the [6 December 2026 spectator parity and check-efficiency
 decision](../decisions/owner-decisions.md#spectator-parity-preadmission-gate-and-check-efficiency-2026-12-06),
-supervised launch requires pre-admission startup verification of the viewer and any
-configured curator before Actor 1 is admitted (`#1211`, PR `#1219`); a failure or timeout
-ends startup as `failed_pre_actor` at `$0`. See
-[supervision](../operations/campaign-supervision.md) for the launch behavior. [ADR 008](../decisions/008-evaluation-and-spectator.md)'s
-mid-run fail-isolation does not weaken either: once play is live, a viewer failure shows
-**viewer unavailable** (`502`/`503`) and never stops play or blocks Pause.
+supervised launch runs a bounded pre-admission readiness handshake covering the viewer,
+the custodian status probe, and any configured curator before Actor 1 is admitted (`#1211`,
+PR `#1219`); Emergency Pause still wins during the wait (`paused_terminal`), while any
+child exit, probe failure or timeout before release ends startup as `failed_pre_actor` at
+`$0`. See [supervision](../operations/campaign-supervision.md) for the launch behavior.
+[ADR 008](../decisions/008-evaluation-and-spectator.md)'s mid-run fail-isolation does not
+weaken either: once play is live, a viewer failure shows **viewer unavailable**
+(`502`/`503`) and never stops play or blocks Pause.
 
 **Launch and lifetime.**
 - The supervisor starts `python -m harness.viewer` as an **unsupervised** child on a free
   loopback port with the live run directory and evaluation root (`.runtime/evaluations`).
   It can also pass completed current run directories, labelled curator draft directories, result and session files,
   and the configured runner's status file.
-- A launch failure or exit leaves the run running. The supervisor stops the viewer at
+- Before admission release, a viewer launch failure or failed readiness probe ends startup as
+  `failed_pre_actor` at `$0` (unless Pause wins first); once play is admitted, a viewer exit
+  leaves the run running. The supervisor stops the viewer at
   the end and records its port in `campaign-watch-start/5` and its child entry in
   `campaign-watch-terminal/5`.
 - The viewer evaluates the live run incrementally and writes only its `live` evaluation store.

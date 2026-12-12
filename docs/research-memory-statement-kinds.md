@@ -9,9 +9,10 @@ review_trigger: 'A study tests Kinds 1–5 statement kinds, keyed inertial state
 # Research on what a player's memory should hold and who writes it
 
 The search cutoff was **26 November 2026** (America/New_York). The current curator
-schema uses `curator-fact/8` (with `strategy` and `inferred`). Approved policy
-covers curator writing scope (Kinds 1–5 only, strategist deferred), player working
-state (`player_agenda`), keyed inertial world-state retirement, kinematic anchors
+schema uses `curator-fact/8` (five-value `statement_kind`: `observation`, `state`,
+`outcome`, `inference`, `synthesis`). Approved policy covers curator writing scope
+(Kinds 1–5 only, strategist deferred), player working state (`player-working-state/4`,
+evolving from earlier `player_agenda`), keyed inertial world-state retirement, kinematic anchors
 with sparse per-frame game-time labels and on-demand depictions, five-value
 `statement_kind` with grounded `when`, two-strength `depends_on` and live
 observation precedence, record findability with typed-incidence hygiene and safe
