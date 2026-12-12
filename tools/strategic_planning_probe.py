@@ -38,7 +38,8 @@ CANDIDATE = 'flat_1a_prime'
 CONTROLS = ('no_working_state', 'prompt_echo')
 # Development traces are calibration only and never held-out evidence.
 DEVELOPMENT_LINEAGES = {'1156': re.compile(r'(?<!\d)1156(?!\d)'),
-                        '1170-s01': re.compile(r'(?<!\d)1170[^a-z0-9]*s[^a-z0-9]*01(?!\d)')}
+                        '1170-s01': re.compile(r'(?<!\d)1170[^a-z0-9]*s[^a-z0-9]*01(?!\d)'),
+                        '1304-r4': re.compile(r'(?<!\d)1304[^a-z0-9]*r4(?!\d)|(?<![a-f0-9])aa0683c3(?:d812dfed87e6ea73f9dc45acf080eb7d)?(?![a-f0-9])')}
 MAX_ITEMS, MAX_TEXT_BYTES, MAX_SITUATION_BYTES, MAX_REFS, MAX_CLOSED = 6, 160, 1200, 6, 6
 MAX_FRONT_ITEMS = 8
 ROOT = Path(__file__).resolve().parents[1]

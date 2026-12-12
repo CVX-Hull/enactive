@@ -668,46 +668,25 @@ class BoardLifecycle:
         self.previous_final, self.previous_point = final, point
 
 
-ARTICLE_ROW_FACT_IDS = 3
+def _briefing_shown_ids(event, snapshot=None):
+    """Fact IDs printed in a current delivered briefing envelope (fact rows and inline article fact_ids)."""
+    if 'text' not in event:
+        raise ValueError('delivered briefing event is missing its redacted text envelope')
+    # The delivery envelope preserves displayed rows, including compact world rows
+    # without citations and directly printed filed facts outside the standalone index.
+    payload = strict_loads(event['text'].split('\n', 2)[1])
+    rows = [*payload['world_situation']['rows'], *payload['leads'], *payload['index']]
+    return ({row['id'] for row in rows if row['kind'] == 'fact'}
+            | {identity for row in rows for identity in row.get('fact_ids', [])})
 
 
-def _displayed_article_fact_ids(snapshot, listed_article_ids):
-    """Fact IDs actually printed inline on listed article rows (at most 3 per article, mirroring knowledge.mjs)."""
-    shown = set()
-    for article in snapshot['articles']:
-        if article['id'] not in listed_article_ids:
-            continue
-        seen = []
-        for claim in article.get('body', []):
-            for identity in claim.get('facts', []):
-                if identity not in seen:
-                    seen.append(identity)
-                    if len(seen) >= ARTICLE_ROW_FACT_IDS:
-                        break
-            if len(seen) >= ARTICLE_ROW_FACT_IDS:
-                break
-        shown.update(seen)
-    return shown
-
-
-def _briefing_shown_ids(event, snapshot):
-    shown = set(event.get('index_ids', []))
-    listed = set(event.get('article_ids', []))
-    if snapshot is not None:
-        shown |= _displayed_article_fact_ids(snapshot, listed)
-    else:
-        shown |= set(event.get('fact_ids', []))
-    return shown
-
-
-def _briefing_row(turn, line, event, snapshot, opening):
+def _briefing_row(turn, line, event, snapshot, opening, shown):
     row = dict(at=turn.where(line), boundary='opening' if opening else 'cut', version=event.get('version'),
                snapshot_available=snapshot is not None,
                repository_id=snapshot['repository_id'] if snapshot else None, standalone_fact_limit=FACT_LIMIT,
                shown_standalone_facts=len(event.get('index_ids', [])), omissions=[])
     if snapshot is None:
         return row
-    shown = _briefing_shown_ids(event, snapshot)
     articles = _world_articles(snapshot)
     listed = set(event.get('article_ids', []))
     for identity, fact in sorted(_world_facts(snapshot).items()):
@@ -764,9 +743,9 @@ def _knowledge_and_board(admissions, turns, knowledge):
                         if snapshot is not None:
                             repository = snapshot['repository_id']
                         if event.get('kind') == 'briefing':
-                            row = _briefing_row(turn, line, event, snapshot, opening)
-                            briefings.append(((turn.index, line), turn.epoch, row))
                             shown = _briefing_shown_ids(event, snapshot)
+                            row = _briefing_row(turn, line, event, snapshot, opening, shown)
+                            briefings.append(((turn.index, line), turn.epoch, row))
                             for identity in shown:
                                 later_briefings[repository, identity].append(((turn.index, line), point))
                             opening = False

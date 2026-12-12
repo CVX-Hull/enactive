@@ -76,10 +76,18 @@ class Campaign:
                                               operation_id=op, seq=seq, source=dict(source_id=source)))
         return source
 
-    def delivery(self, actor, request, version, *, index=(), facts=(), articles=(), outcome='delivered'):
+    def delivery(self, actor, request, version, *, index=(), facts=(), articles=(),
+                 article_facts=None, world_rows=(), outcome='delivered'):
+        article_facts = article_facts or {}
+        payload = dict(
+            world_situation=dict(rows=list(world_rows)),
+            leads=[dict(id=aid, kind='article', fact_ids=list(article_facts.get(aid, ()))) for aid in articles],
+            index=[dict(id=fid, kind='fact') for fid in index],
+        )
+        text = f'[curated-memory-briefing]\n{json.dumps(payload)}\n[/curated-memory-briefing]'
         self.event(actor, type='knowledge-delivery', kind='briefing', receiving_player_request_id=request,
                    outcome=outcome, version=version, delivered_knowledge_schema='delivered-knowledge/6',
-                   index_ids=list(index), fact_ids=list(facts), article_ids=list(articles))
+                   index_ids=list(index), fact_ids=list(facts), article_ids=list(articles), text=text)
 
     def commit(self, actor, request, state, *, parent=None, cause='update_plan', wall_time=None):
         record = dict(session=self.session, actor=actor, ordinal=state['revision'], parent_sha256=parent,
@@ -188,7 +196,8 @@ def test_briefing_overflow_distinguishes_query_article_ref_and_unseen_facts(tmp_
                    facts=facts, articles=articles)
     write(campaign.path/'delivered-knowledge.json', opening)
     campaign.turn(actor, 'request-1')
-    campaign.delivery(actor, 'request-1', 'v1', index=ids[:24], articles=['article-a'])
+    campaign.delivery(actor, 'request-1', 'v1', index=ids[:24], articles=['article-a'],
+                      article_facts={'article-a': ids[24:27]})
     campaign.turn(actor, 'request-2')
     campaign.result(actor, 'request-2', 'player_knowledge_query',
                     dict(schema='player-knowledge/5', hits=[dict(kind='fact', id=ids[28])]))
@@ -220,6 +229,16 @@ def test_briefing_overflow_distinguishes_query_article_ref_and_unseen_facts(tmp_
     assert omission[ids[27]]['citing_world_articles'] == ['article-a']
     assert omission[ids[27]]['listed_world_articles'] == ['article-a']
     assert omission[ids[30]]['discovery'] is None
+
+
+def test_recorded_briefing_counts_direct_filed_rows_and_only_printed_citations():
+    payload = dict(world_situation=dict(rows=[dict(id='filed', kind='fact'),
+                                             dict(id='compact', kind='article')]),
+                   leads=[dict(id='listed', kind='article', fact_ids=['inline'])],
+                   index=[dict(id='standalone', kind='fact')])
+    event = dict(text=f'BEGIN\n{json.dumps(payload)}\nEND', index_ids=['standalone'],
+                 fact_ids=['filed', 'inline', 'not-printed'])
+    assert endurance_eval._briefing_shown_ids(event, None) == {'filed', 'inline', 'standalone'}
 
 
 def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_path):

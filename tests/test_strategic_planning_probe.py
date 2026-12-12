@@ -68,7 +68,9 @@ def scripted(candidate_wins=True, adopts=True, boilerplate=False):
 
 def test_development_lineages_are_never_held_out():
     for name in ('1156', '#1156', '1170-s01', '1170_S01', 'issue-1156', 'wave6-validation-1156-admission-01',
-                 'aborted-1170-s01-51235701-2026-12-06', 'continuous-play-validation-1170-s01', '1170S-01'):
+                 'aborted-1170-s01-51235701-2026-12-06', 'continuous-play-validation-1170-s01', '1170S-01',
+                 '1304-r4', 'post-1285-multi-day-validation-1304-r4-aa0683c3-s03',
+                 'aa0683c3', 'aa0683c3d812dfed87e6ea73f9dc45acf080eb7d'):
         assert probe.is_development_lineage(name)
         with pytest.raises(probe.ProbeError, match='development lineage'):
             probe.validate_windows([window(name, 'gameplay', lineage_id='other')])
