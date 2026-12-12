@@ -36,7 +36,7 @@ kind of work.
 Recorded selectors include `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra` and
 `gpt-6-luna`. Efforts range from `low` to `xhigh`. The
 [selector measurements](../acceptance/2026-11-19-coding-agent-model-evidence.md#measured-here)
-cover the earlier four selectors, and the
+cover the earlier four selectors and leave the full model list unknown, and the
 [GPT-6.3 Astra calibration](../acceptance/2026-12-12-gpt-6-3-astra-engineering-calibration-1322.md)
 adds local evidence for `gpt-6.3-astra` on `codex-cli 0.177.1`.
 
@@ -48,14 +48,14 @@ adds local evidence for `gpt-6.3-astra` on `codex-cli 0.177.1`.
 | Worker, GPT-6.2 Sol at Low | 5 attempts (bounded implementation 4, Python tooling 1): all handed back, passed with 0 repairs and merged. Supported for check-backed bounded work alongside `Userspace` `M21` outside-repo evidence (30/30). |
 | Worker, GPT-6.2 Astra at Extra-high, High and Medium | 3 attempts (1 Extra-high prose, 1 High prose, 1 Medium Python tooling on `#914`). All 3 handed back and passed without repair; Extra-high dropped two citations the lead restored, and High recorded one false report (`#873`, unbriefed edit reverted by the lead). |
 | Worker, GPT-6.3 Astra at High | 1 matched hard cross-boundary leaf (`#1315` vs GPT-6.2 Sol High, `codex-cli 0.177.1`): handed back in 735 s and passed focused acceptance checks with 0 repairs, but rated `not_preferred` blind and discarded because one requirement was a behavioral no-op and a retry edit widened an inline gateway boundary. |
-| Reviewer, GPT-6.3 Astra at Extra-high, High and Medium | 36 calibration reviews (`#1322`, `codex-cli 0.177.1`), all handed back with zero fabricated quotes (`215/215` quotes verified in tree): 9 Extra-high recall reviews (`8/16` both judges, `9/16` either, `3/6` code, `3,182 s`), 9 High recall reviews (`7/16` both, `8/16` either, `3/6` code, `1,626 s`), plus 9 Medium (`194 s`) and 9 High (`230 s`) hand-back verifications in the strongest group (`3/3` false caught, `3/3` plain accepted). |
-| Explorer, GPT-6.3 Astra at High and Medium | 17 explorations (`codex-cli 0.177.1`), all handed back: 1 clean-context architectural critique (`#1325`, High, `325 s`, used) plus 8 High (`140 s`) and 8 Medium (`140 s`) run-evidence diagnosis replays (`6/8` full cause, `2/8` failing step only, `0` wrong). |
 | Reviewer, GPT-6.2 Sol at Extra-high | 55 reviews (28 code, 26 document, 1 frame reading). All 55 handed back, yielding 275 confirmed and 2 rejected findings (142 confirmed, 1 rejected on code reviews). |
 | Reviewer, GPT-6.2 Sol at High and Medium | 115 reviews at High (102 document, 13 code): 114 handed back with 444 confirmed and 1 rejected findings (60 confirmed, 0 rejected on code reviews); 1 timed out at 600 s (`#387`). 2 reviews at Medium (1 document, 1 code), both handed back with 4 confirmed and 0 rejected findings. |
 | Reviewer, GPT-6.2 Astra at High | 87 reviews across documents (54), code (32) and run ledgers (1). 86 handed back, yielding 370 confirmed and 5 rejected findings (121 confirmed, 0 rejected on code reviews); 1 timed out at 480 s (`#387`). |
 | Reviewer, GPT-6.2 Astra at Medium | 63 reviews (47 document, 15 code, 1 frame reading). All 63 handed back, yielding 216 confirmed and 1 rejected findings (50 confirmed, 1 rejected on code reviews). The two `#963` rows record `wall_seconds: 0` because elapsed time was not captured in PR `#965`/`#966`; exclude those two rows from wall-time averages. |
+| Reviewer, GPT-6.3 Astra at Extra-high, High and Medium | 36 calibration reviews (`#1322`, `codex-cli 0.177.1`), all handed back with zero fabricated quotes (`215/215` quotes verified in tree): 9 Extra-high recall reviews (`8/16` both judges, `9/16` either, `3/6` code, `3,182 s`), 9 High recall reviews (`7/16` both, `8/16` either, `3/6` code, `1,626 s`), plus 9 Medium (`194 s`) and 9 High (`230 s`) hand-back verifications in the strongest group (`3/3` false caught, `3/3` plain accepted). |
 | Explorer, GPT-6.2 Sol at Extra-high, High and Medium | Extra-high: 83 explorations, all handed back and 79 used. High: 58, of which 52 handed back (54 used); 4 timed out (600 to 900 s on `#387`, `#1104` and `#1129`) and 2 exited 0 and were marked `failed` by a concurrent lead fast-forward (`#1089`). Medium: 15, all handed back and used. |
 | Explorer, GPT-6.2 Astra at High and Medium | High: 35 explorations, 34 handed back and used; 1 timed out at 600 s on a 10-file audit for `#945`. Medium: 36, all handed back and used. |
+| Explorer, GPT-6.3 Astra at High and Medium | 19 explorations (`codex-cli 0.177.1`), all handed back: 3 High synthesis explorations (`#1312` ×2 at `638 s` and `831 s`; `#1325` architectural critique at `325 s`; all used) plus 8 High (`140 s`) and 8 Medium (`140 s`) run-evidence diagnosis replays (`6/8` full cause, `2/8` failing step only, `0` wrong). |
 | Lead | The owner's account of 19 November 2026 in the [decision log](../decisions/owner-decisions.md) establishes prior use. The model, effort, work and verification are unknown. |
 
 Read remaining quota with `/status` or on the account's usage page.
