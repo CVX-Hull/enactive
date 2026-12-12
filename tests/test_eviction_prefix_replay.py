@@ -267,8 +267,25 @@ def test_covered_cut_resets_coordinated_stride_without_losing_uncovered_turns(tm
     assert cut_aligned['eviction_rewrites'] == 1
     assert candidate['write_tokens_saved'] != cut_aligned['write_tokens_saved']
     assert candidate['uncovered_turns_lost'] == candidate['latest_batch_lost'] == 0
-    assert candidate['projection_limit_failures'] == 0
-    assert candidate['above_wire_bytes_watermark'] == 0
+    assert candidate.get('projection_limit_failures', 0) == 0
+    assert candidate.get('above_wire_bytes_watermark', 0) == 0
+
+
+def test_payload_limit_and_wire_bytes_watermark_counters(tmp_path):
+    write_current(tmp_path)
+    trace = tmp_path / 'actors/actor-1/host.jsonl'
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    starts = [row for row in events if row['type'] == 'request-start']
+    # Put one request at the 85% watermark (17,825,792 B) and another above the projection limit (20 MiB - 64 KiB)
+    starts[0]['payload_bytes'] = 17_825_792
+    starts[1]['payload_bytes'] = (20 << 20) - (64 << 10) + 1
+    for row in starts[2:]:
+        row['payload_bytes'] = 1024
+    trace.write_text(''.join(json.dumps(row) + '\n' for row in events))
+    baseline = read_runs([tmp_path], details=False, coordinated=True)['total']['policies']['baseline']
+    assert baseline['above_wire_bytes_watermark'] == 2
+    assert baseline['projection_limit_failures'] == 1
+    assert baseline['payload_limit_failures'] == 0
 
 
 @pytest.mark.parametrize('palette', [True, False])
