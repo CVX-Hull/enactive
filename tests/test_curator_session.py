@@ -443,6 +443,7 @@ def test_a_window_session_is_given_only_its_steps_and_frames_and_the_brief_says_
 
 def test_a_window_sessions_brief_opens_on_the_frames_its_player_hints_cite(tmp_path):
     trace = make_long_session(tmp_path/'evidence', actors=('actor-1',))
+    record_package(trace, labels=dict(world='pond', lineage=None))
     host_log, = trace.rglob('host.jsonl')
     events = [json.loads(line) for line in host_log.read_text().splitlines()]
     hint, = (event for event in events if event.get('type') == 'tool-start' and event.get('tool') == 'player_hint'
@@ -636,6 +637,7 @@ def test_editorial_incorporation_waits_for_a_verified_publication(tmp_path, vers
     from harness.curator import hint_resolutions
 
     trace = make_long_session(tmp_path/'evidence', actors=('actor-1',))
+    record_package(trace, labels=dict(world='pond', lineage=None))
     path = trace/'actors'/'actor-1'/'host.jsonl'
     events = [json.loads(line) for line in path.read_text().splitlines()]
     hint = next(event for event in events if event.get('type') == 'tool-start' and event.get('tool') == 'player_hint')

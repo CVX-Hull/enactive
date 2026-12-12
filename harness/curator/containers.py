@@ -20,6 +20,7 @@ import shutil
 import stat
 
 from harness.contracts import CONTAINER_MANIFEST
+from harness.trace.projection import excluded_evidence
 from harness.trace.sidecar import validate
 
 STALE_AFTER = 3
@@ -166,6 +167,8 @@ class Drafts:
             draft_id = manifest['id']
             files = {k: v for k, v in read_tree(self.root/draft_id, limit=MAX_DRAFT_BYTES * 2).items()
                      if not _reserved_manifest(k)}
+            if any(excluded_evidence(Path(path)) for path in files):
+                raise UnsafeTree(f'draft {draft_id!r} contains excluded evidence')
             write_tree(files, target/draft_id)
             before[draft_id] = digest(files)
         return before
@@ -195,6 +198,9 @@ class Drafts:
                     continue
                 if any(_reserved_manifest(path) for path in files):
                     report['refused'].append(dict(id=draft_id, reason='draft manifest.json is reserved'))
+                    continue
+                if any(excluded_evidence(Path(path)) for path in files):
+                    report['refused'].append(dict(id=draft_id, reason='excluded evidence in draft'))
                     continue
                 if digest(files) == before.get(draft_id):
                     continue

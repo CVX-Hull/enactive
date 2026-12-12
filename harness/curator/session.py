@@ -509,7 +509,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
                    if hid not in player_hints and row['outcome'] in hint_resolutions.PENDING]
         world = active_labels.get('world') if active_labels.get('label_check') is None else None
         questions = ([row for row in hint_resolutions.read_queue(repo.state)['open'] if row['world'] == world]
-                     if session_kind == 'admission' else [])
+                     if session_kind == 'admission' and isinstance(world, str) and world else [])
         hinted = (hint_sources(workspace/'trace', trace_manifest, window_frames)
                   if trace_manifest.get('window') else [])
         (workspace/'brief.md').write_text(brief(repo, version, trace_manifest, open_drafts, session_kind,
@@ -704,20 +704,20 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                     break
     editorial_rows = []
     delayed = None
-    if collectable and manifest is not None:
+    if collectable and not aborted and manifest is not None:
         try:
             proposals = []
-            if not aborted and not errors and _plain_directory(workspace/'resolutions'):
+            if not errors and _plain_directory(workspace/'resolutions'):
                 proposals = hint_resolutions.collect(workspace/'resolutions', refused)
             prior = hint_resolutions.latest_resolutions(repo.state)
             rows, facts = hint_resolutions.resolve(repo, session_id, player_hints, proposals, prior, refused)
             queue, summary = hint_resolutions.advance(
                 hint_resolutions.read_queue(repo.state), session_id, session_kind, player_hints,
                 worlds or {}, prior, rows, facts, set(window_frames))
+            hint_resolutions.write_queue(repo.state, queue)
+            delayed = summary
             hint_resolutions.append(repo.state, rows)
             editorial_rows = rows
-            hint_resolutions.atomic_write(repo.state/hint_resolutions.QUEUE, canonical(queue) + '\n')
-            delayed = summary
         except (OSError, ValueError, RecursionError) as exc:
             errors.append(f'close-out: editorial state: {_error(exc)}')
     try:

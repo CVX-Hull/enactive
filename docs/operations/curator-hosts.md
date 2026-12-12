@@ -114,7 +114,7 @@ Node tests: `cd tools/curator_host && npm test`.
 - The host reads its `broker_url` (must be `http://127.0.0.1:<port>/cap/<64 hex>`) from its frozen
   configuration and an `actor_id`. Anything else is refused at start, and telemetry never carries the URL.
 - The tools are `list_dir`, `read_file`, `view_frame`, `write_file` (only `submissions/`,
-  `drafts/`, `scratch/`; no `..`, absolute path or link), `run_workbench` and `finish`.
+  `drafts/`, `resolutions/`, `scratch/`; no `..`, absolute path or link), `run_workbench` and `finish`.
   The sandbox enforces the same limits, so the host's refusals are a courtesy to the model.
 - The host stops after `finish`, the request limit, a provider error, the wall limit or
   context capacity. A session that ends without `finish` fails.

@@ -213,7 +213,9 @@ def _answered_hints(out: Path, manifest: dict):
                     continue
                 outcome = call.get('outcome')
                 if (not isinstance(outcome, dict) or outcome.get('error')
-                        or outcome.get('refused') or outcome.get('unfinished')):
+                        or outcome.get('refused') or outcome.get('unfinished')
+                        or outcome.get('schema') == 'player-transport/1'
+                        or outcome.get('status') not in (None, 'completed')):
                     continue
                 arguments = call.get('arguments')
                 if isinstance(arguments, dict):
@@ -224,7 +226,9 @@ def window_hints(out: Path, manifest: dict) -> list[dict]:
     """Public reports eligible for editorial resolution in this trace window."""
     hints = {}
     for outcome, arguments in _answered_hints(out, manifest):
-        hint_id = outcome.get('id') or outcome.get('operation_id')
+        hint_id = outcome.get('id')
+        if hint_id is None and outcome.get('status') == 'completed':
+            hint_id = outcome.get('operation_id')
         text, intent = arguments.get('text'), arguments.get('intent')
         about, kind = arguments.get('about', []), arguments.get('kind')
         source_ids, cites = arguments.get('source_ids', []), arguments.get('cites', [])

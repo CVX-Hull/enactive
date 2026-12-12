@@ -403,7 +403,7 @@ export async function runCurator(options) {
         return { content, details: undefined, isError: false,
           appendedFrames: [...appended.values()], duplicateFrames, cappedFrames };
       } },
-    { name: 'write_file', label: 'write_file', description: 'Write a text file, replacing it whole, under submissions/, drafts/ or scratch/ only. Parent directories are created.',
+    { name: 'write_file', label: 'write_file', description: 'Write a text file, replacing it whole, under submissions/, drafts/, resolutions/ or scratch/ only. Parent directories are created.',
       parameters: Type.Object({ path: Type.String({ maxLength: 512 }), content: Type.String({ maxLength: 524288 }) }),
       run: args => writeFile(root, args) },
     { name: 'validate_submission', label: 'validate_submission', description: 'Check submissions/<submission>/submission.json against the gate without publishing. Every submission before it, in directory-name order, is checked too, from the published version. Returns each one\'s verdict, diagnostics and article scope changes. Allowed at any budget. Use it for an early check or to record a passing prefix before further work.',
@@ -412,7 +412,7 @@ export async function runCurator(options) {
     { name: 'run_workbench', label: 'run_workbench', description: 'Run trace analysis from workbench/ with these arguments. Use ["--help"] for trace commands, ["knowledge", "search", "<query>"] to find records, or ["knowledge", "get", "<id>"] to retrieve one.',
       parameters: Type.Object({ args: Type.Array(Type.String({ maxLength: 1000 }), { minItems: 1, maxItems: 40 }) }),
       run: args => runWorkbench(root, args, { python, env: workbenchEnv, timeoutSeconds: configuration.workbench_timeout_seconds }) },
-    { name: 'finish', label: 'finish', description: 'End the session. In a text-only session or after a submission replacement, finish checks any current submissions in directory-name order and ends on the same call when all current files pass. It reuses a passing validation that matches every current submission path and exact bytes. A rejection returns diagnostics so you can repair the submissions and call finish again. With no submission files, finish needs no validation. Everything outside submissions/ and drafts/ is discarded.',
+    { name: 'finish', label: 'finish', description: 'End the session. In a text-only session or after a submission replacement, finish checks any current submissions in directory-name order and ends on the same call when all current files pass. It reuses a passing validation that matches every current submission path and exact bytes. A rejection returns diagnostics so you can repair the submissions and call finish again. With no submission files, finish needs no validation. Everything outside submissions/, drafts/ and resolutions/ is discarded.',
       parameters: Type.Object({ summary: Type.String({ maxLength: MAX_SUMMARY_CHARS }) }),
       run: async args => {
         const failure = await requireValidatedSubmissions(true);

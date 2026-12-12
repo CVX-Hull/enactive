@@ -353,7 +353,7 @@ def editorial(info: RunInfo, *, hint_ids=None, sessions=None):
             except (ValueError, RecursionError):
                 hint_status = 'invalid'
         if hint_ids is None:
-            queue_status, _, payload = read_rooted(root, runner, 'delayed-outcomes.json', maximum=512 << 10)
+            queue_status, _, payload = read_rooted(root, runner, 'delayed-outcomes.json', maximum=2 << 20)
             if queue_status == 'available':
                 try:
                     queue = curator.delayed_queue(strict_loads(payload))

@@ -53,18 +53,27 @@ def latest_resolutions(state: Path) -> dict[str, dict]:
     return rows
 
 
-def read_queue(state: Path) -> dict:
-    try:
-        queue = strict_loads((state / QUEUE).read_bytes())
-    except FileNotFoundError:
-        return dict(schema=DELAYED_OUTCOME_QUEUE, max_open=MAX_OPEN, max_history=MAX_HISTORY,
-                    max_age_windows=MAX_AGE_WINDOWS, open=[], history=[])
+def validate_queue(queue: dict) -> dict:
     if not _validator('delayed-outcome-queue').is_valid(queue):
         raise ValueError('Invalid delayed outcome queue')
     ids = [row['hint_id'] for row in queue['open'] + queue['history']]
     if len(set(ids)) != len(ids):
         raise ValueError('Duplicate hint ID in delayed outcome queue')
     return queue
+
+
+def read_queue(state: Path) -> dict:
+    try:
+        queue = strict_loads((state / QUEUE).read_bytes())
+    except FileNotFoundError:
+        return dict(schema=DELAYED_OUTCOME_QUEUE, max_open=MAX_OPEN, max_history=MAX_HISTORY,
+                    max_age_windows=MAX_AGE_WINDOWS, open=[], history=[])
+    return validate_queue(queue)
+
+
+def write_queue(state: Path, queue: dict) -> None:
+    validate_queue(queue)
+    atomic_write(state / QUEUE, canonical(queue) + '\n')
 
 
 def atomic_write(path: Path, text: str) -> None:
@@ -153,10 +162,12 @@ def append(state: Path, rows: list[dict]) -> None:
             stream.write(''.join(canonical(row) + '\n' for row in rows))
 
 
-def _question(hint: dict, world: str | None, session_id: str) -> dict:
+def _question(hint: dict, world: str | None, session_id: str) -> dict | None:
     text = ' '.join(hint['text'].split())
     text = ''.join(char for char in text if char.isprintable())
     text = text.encode('utf-8')[:256].decode('utf-8', errors='ignore').strip()
+    if not text:
+        return None
     return dict(question_id=hint['hint_id'], hint_id=hint['hint_id'], world=world,
                 about=hint['about'], question_text=text, source_ids=hint['source_ids'],
                 seeded_session=session_id, windows_elapsed=0, status='open',
@@ -167,13 +178,16 @@ def advance(queue: dict, session_id: str, session_kind: str, hints: Sequence[dic
             prior: dict[str, dict], resolutions: list[dict], facts: dict[str, dict], window_frames: set[str]) -> tuple[dict, dict]:
     """Advance only questions sourced from answered player calls."""
     opened, history = queue['open'], queue['history']
-    seen = {row['hint_id'] for row in opened + history} | prior.keys()
+    terminal_prior = {hint_id for hint_id, row in prior.items() if row['outcome'] not in PENDING}
+    seen = {row['hint_id'] for row in opened + history} | terminal_prior
     seeded = []
     for hint in hints:
         hint_id = hint['hint_id']
         if hint['kind'] == 'question' and hint_id not in seen:
-            seeded.append(_question(hint, worlds.get(hint_id), session_id))
-            seen.add(hint_id)
+            item = _question(hint, worlds.get(hint_id), session_id)
+            if item is not None:
+                seeded.append(item)
+                seen.add(hint_id)
     by_hint = {row['hint_id']: row for row in resolutions}
     pending, completed = [], []
     for row in opened + seeded:
