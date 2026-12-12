@@ -156,13 +156,12 @@ What a start can do belongs to the coding agent and not the model
 configured starts request automatic mode on all three coding agents, so no Codex or
 Claude reviewer runs under an enforced read-only sandbox (see the
 [host note](coding-agents.md#starting-a-delegate-on-any-coding-agent) for Antigravity
-`--mode auto` fallback on `1.5.20` and headless shell denial on `1.5.27`). The call's
-post-run accidental-edit check reports unexpected changes. Counts and notes in the rows
-above combine earlier sandboxed or no-command starts with later `delegates/4` automatic
-starts (observed in the attempts ledger through Codex CLI `0.177.1`, Claude Code
-`2.1.339`/`2.1.341` and Antigravity CLI `1.5.27`; local Antigravity selectors were last
-snapshot-verified on `1.5.24` in the
-[4 December selector check](../acceptance/2026-12-04-cli-version-selector-check-1182.md)).
+`--mode auto` fallback on `1.5.20` and headless shell denial on `1.5.27`). The call's post-run accidental-edit check reports unexpected changes. Counts and notes
+in the rows above combine earlier sandboxed or no-command starts with later
+`delegates/4` automatic starts (observed in the attempts ledger through Codex CLI
+`0.177.1`, Claude Code `2.1.339`/`2.1.341` and Antigravity CLI `1.5.30`, with unchanged
+`20/20` Antigravity selectors and `2/2` `1.5.30` locator shell smoke checks recorded in
+the [12 December selector check](../acceptance/2026-12-12-cli-version-selector-check-987.md)).
 The frame row above lists the starts shown to read an image.
 
 ## Roles and their default models
@@ -171,10 +170,10 @@ These are the model settings in the repository's native role files.
 
 | Role | Claude Code (`.claude/agents/`) | Codex (`.codex/agents/`) | Antigravity (`.agents/agents/`) |
 | --- | --- | --- | --- |
-| Explorer, locating | `locator`: `claude-haiku-5-5` | `locator`: `gpt-6.1-terra` at Medium | `locator`: alias `flash_lite` |
-| Explorer, synthesis | `Explore`: `sonnet` at Medium | `explorer`: `gpt-6.1-terra` at Medium | `explorer`: alias `pro` |
+| Explorer, locating | `locator`: `claude-haiku-5-5` at Low | `locator`: `gpt-6.1-terra` at Medium | `locator`: alias `flash_lite` |
+| Explorer, synthesis | `Explore`: `claude-sonnet-5-5` at Medium | `explorer`: `gpt-6.1-terra` at Medium | `explorer`: alias `pro` |
 | Worker | `worker`: `claude-sonnet-5-5` at Medium | `worker`: `gpt-6.2-sol` at Medium | `worker`: alias `pro` |
-| Reviewer | `reviewer`: `opus` at High | `reviewer`: `gpt-6.2-sol` at Extra-high | `reviewer`: alias `pro` |
+| Reviewer | `reviewer`: `claude-opus-5-5` at High | `reviewer`: `gpt-6.2-sol` at Extra-high | `reviewer`: alias `pro` |
 
 For a different host, model or effort, name it in the
 [delegate call](coding-agents.md#starting-a-delegate-on-any-coding-agent) and give
