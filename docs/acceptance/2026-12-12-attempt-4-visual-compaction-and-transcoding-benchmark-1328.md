@@ -11,9 +11,9 @@ scope: 'Issue #1328 offline scheduling replay and lossless wire transcoding on a
 ## At a glance
 
 - **Question.** How much cache-write charge could a fixed image stride aligned with confirmed curator coverage avoid in Attempt 4, and how much would pixel-identical wire transcoding shrink its recorded request bodies?
-- **Answer.** The 59-image cap and 20-image stride reduced mid-window image eviction rewrites from 169 to 30. The replay projects **4,409,423 fewer cache-write tokens ($5.51177875)** across the original omission-increase group and **4,346,313 fewer ($5.43289125)** across all foreground attempts. It found zero token- or body-limit failures and zero uncovered turns lost. Lossless WebP preserved every pixel and reduced the projected original request profile from **41.41 GB to 26.12 GB (36.91%)**.
-- **Not known.** Provider TTFB is unmeasured offline. Actual counterfactual billing, response behavior, codec support on the serving route, end-to-end latency, and generalization beyond this development lineage remain unmeasured.
-- **Owner decision needed.** None for this measurement. For [#1320](https://github.com/CVX-Hull/enactive/issues/1320), start with the 59/20 schedule and verify the wire codec on the selected route before any separately authorized live use.
+- **Answer.** Under fixed recorded cut timing, the 59-image cap and 20-image stride reduced mid-window image eviction rewrites from 169 to 30, giving an upper-bound projection of **4,409,423 fewer cache-write tokens ($5.51177875)** across the original omission-increase group and **4,346,313 fewer ($5.43289125)** across all foreground attempts. It recorded zero token-limit failures, zero `20 MiB` body-limit or `20 MiB - 64 KiB` projection-limit crossings, and zero uncovered turns lost at the 135 fixed recorded cuts; however, under PNG wire bytes it also crossed the host's 85% `wire_bytes` cut-pressure watermark on **37** requests (0 observed) and raised `above_high_mark` requests from 3,221 to 4,032 (+811), so live cut cadence would shift unless paired with wire-byte reduction or cut-trigger tuning. Lossless WebP preserved every pixel and reduced the projected original request profile from **41.41 GB to 26.12 GB (36.91%)**, while keeping original PNG bytes on palette fallback shrank projected bodies by only **2.51%**.
+- **Not known.** Provider TTFB is unmeasured offline. Actual counterfactual billing, live cut-timing shifts when cut-pressure triggers fire earlier, response behavior, codec support on the serving route, end-to-end latency, and generalization beyond this development lineage remain unmeasured.
+- **Owner decision needed.** None for this measurement. For [#1320](https://github.com/CVX-Hull/enactive/issues/1320), start with the 59/20 schedule paired with wire-byte verification (lossless WebP candidate on the selected route) before any separately authorized live use.
 
 ## Evidence and replay
 
@@ -32,46 +32,49 @@ The observed omission-increase group charged **6,410,673 tokens / $8.01334125** 
 | Covered cuts, 79/40 | 4 | 139 | 5,829,730 / $7.28716250 | 5,754,003 / $7.19250375 | $5.19208800 |
 | Covered cuts, 99/60 | 0 | 135 | 6,075,575 / $7.59446875 | 5,999,848 / $7.49981000 | $5.44035975 |
 
-The 59/20 arm saves **68.78%** of the original group's write charge and **28.85%** of the campaign foreground write charge. The existing 59/20 `cut-aligned` comparison gave the same result on this fixture. The older stride and pinned-head arms remain in the command output. All three omitted images within the original 19-image recent band on at least one request.
+The 59/20 arm saves **68.78%** of the original group's write charge and **28.85%** of the campaign foreground write charge, conditional on fixed recorded cut timing. Because holding extra images increases estimated context size and payload bytes, live cut-pressure triggers would fire more often than observed, making these fixed-cut figures an upper bound on live savings. The existing 59/20 `cut-aligned` comparison gave the same totals on this fixture; `covered-cut-*` remains distinct because it holds previously omitted slots across requests between covered cuts and resets at each covered cut, which diverges from `cut-aligned` on multi-window sequences where mid-window evictions interact with covered cuts. The older stride and pinned-head arms remain in the command output. All three omitted images within the original 19-image recent band on at least one request.
 
-| Policy | Peak retained images | Peak estimated input tokens | Max estimated PNG body, B | Token-limit failures | Estimated body-limit crossings | Uncovered turns lost |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Observed 39/20 | 39 | 100,625 | 16,356,701 | 0 | 0 | 0 |
-| Covered cuts, 59/20 | 59 | 125,768 | 20,260,889 | 0 | 0 | 0 |
-| Covered cuts, 79/40 | 79 | 150,199 | 21,474,146 | 0 | 5 | 0 |
-| Covered cuts, 99/60 | 95 | 166,037 | 21,593,936 | 0 | 7 | 0 |
+| Policy | Peak retained images | Peak estimated input tokens | Max estimated PNG body, B | Token-limit failures | Body / projection limit crossings | Above 85% `wire_bytes` watermark | Above `high_mark` | Uncovered turns lost (fixed cuts) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Observed 39/20 | 39 | 100,625 | 16,356,701 | 0 | 0 / 0 | 0 | 3,221 | 0 |
+| Covered cuts, 59/20 | 59 | 125,768 | 20,260,889 | 0 | 0 / 0 | 37 | 4,032 | 0 |
+| Covered cuts, 79/40 | 79 | 150,199 | 21,474,146 | 0 | 5 / 5 | 63 | 4,032 | 0 |
+| Covered cuts, 99/60 | 95 | 166,037 | 21,593,936 | 0 | 7 / 7 | 65 | 4,032 | 0 |
 
-The token check uses Attempt 4's 1,032,192-token input ceiling and the existing replay's heuristic and usage estimates. The PNG body check adjusts the logged serialized body by exact per-image base64 deltas with padding for changed image wrappers and escaped omission text, then compares it with 20 MiB. It does not reconstruct the SDK's entire candidate body. All coordinated arms preserved the latest batch and the original 19-image recent band. Turn-loss counts describe removed turns at the frozen cuts. Older images may still be replaced by provenance markers within an uncovered turn that remains in context.
+The token check uses Attempt 4's 1,032,192-token input ceiling and the existing replay's heuristic and usage estimates. The PNG body check adjusts the logged serialized body by exact per-image base64 deltas with padding for changed image wrappers and escaped omission text, then compares it against the `20 MiB` (`20,971,520 B`) hard body ceiling, the host's `20 MiB - 64 KiB` (`20,905,984 B`) image-projection ceiling, and the host's `85%` `wire_bytes` cut-pressure watermark (`17,825,792 B`). It does not reconstruct the SDK's entire candidate body or re-simulate shifted cut times. All coordinated arms preserved the latest batch and the original 19-image recent band. Turn-loss counts describe removed turns at the 135 frozen cuts (and are therefore zero for every policy by construction). Older images may still be replaced by provenance markers within an uncovered turn that remains in context.
 
-For #1320, keep the recorded cut trigger at 39 images, the existing 60,000/20,000 token marks and 10-turn coverage minimum. Allow up to 59 sent images between covered cuts, then evict the oldest eligible 20 when the cap would be exceeded while retaining the existing byte guard and latest-batch protection. Keep the trigger separate from the inter-cut cap so the observed cut cadence remains the target. The two larger caps cross the estimated body limit on this fixture. Any combined schedule and wire-codec policy needs its own body-limit and serving-route verification.
+For #1320, keep the recorded cut trigger at 39 images, the existing 60,000/20,000 token marks and 10-turn coverage minimum, and allow up to 59 sent images between covered cuts before evicting the oldest eligible 20 while retaining the existing byte guard and latest-batch protection. Because holding up to 59 raw PNGs arms the host's 85% `wire_bytes` watermark on 37 requests and adds 811 `above_high_mark` requests, keeping the observed cut cadence in live play requires either pairing 59/20 with wire-byte reduction (such as lossless WebP) or accounting for earlier cut-pressure triggers in #1320's design. The two larger caps cross both the hard body limit and the projection limit on this fixture. Any combined schedule and wire-codec policy needs its own body-limit and serving-route verification.
 
 ## Wire transcoding
 
-Pillow 13.0.0 and libwebp 1.6.0 encoded **5,870** sealed PNG files. Each source was read in place and matched its tracked SHA-256. The baseline reused the original bytes. The palette arm used exact straight RGBA tuples to assign indexes in lexicographic order for at most 256 colors. It fell back to lossless PNG at compression level 6 for **4,559/5,870 (77.67%)** files, using RGB only for fully opaque sources. The other **1,311 (22.33%)** used a palette. The WebP arm used `lossless=True, exact=True, method=0`. No crop or coordinate transform was applied. The sealed PNGs, their hashes, and their source IDs remain the authority for source reads and click coordinates. The encodings are wire projections.
+Pillow 13.0.0 and libwebp 1.6.0 encoded **5,870** sealed PNG files. Each source was read in place and matched its tracked SHA-256. The baseline reused the original bytes. Both palette arms used exact straight RGBA tuples to assign indexes in lexicographic order for at most 256 colors (**1,311/5,870**, **22.33%** of files, shrinking those 1,311 files by **50.54%** from `52,054,197 B` to `25,745,059 B`). For the remaining **4,559/5,870 (77.67%)** files with more than 256 colors, `Palette PNG with Pillow fallback` re-encoded them through Pillow at `compress_level=6` (RGB when opaque, RGBA otherwise), which inflated those 4,559 files by **+56.55%** (`998,425,094 B` to `1,563,035,028 B`) because the original 8-bit RGBA PNGs use fast filter-0 compression that beats Pillow's adaptive filtering on this screen content. `Palette PNG or original PNG` keeps the original PNG bytes unchanged whenever a frame exceeds 256 colors. The WebP arm used `lossless=True, exact=True, method=0`. No crop or coordinate transform was applied. The sealed PNGs, their hashes, and their source IDs remain the authority for source reads and click coordinates. The encodings are wire projections.
 
 | Encoding | Raw bytes, once per retained file | Base64 bytes, once per retained file | Compact JSON image-part bytes, once per retained file | Raw byte reduction | RGBA exact |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Original PNG | 1,050,479,291 | 1,400,646,888 | 1,401,028,438 | 0.00% | 5,870/5,870 |
-| Palette PNG with RGB/RGBA fallback | 1,588,780,087 | 2,118,381,232 | 2,118,762,782 | −51.24% | 5,870/5,870 |
+| Palette PNG with Pillow fallback | 1,588,780,087 | 2,118,381,232 | 2,118,762,782 | −51.24% | 5,870/5,870 |
+| Palette PNG or original PNG | 1,024,170,153 | 1,365,567,888 | 1,365,949,438 | 2.50% | 5,870/5,870 |
 | Lossless WebP | 648,460,180 | 864,621,480 | 865,008,900 | 38.27% | 5,870/5,870 |
 
-The 6,415 logged request bodies contained **168,399** sent image occurrences and **29,777,224,135** decoded image bytes. Every sent-image digest and length matched a sealed source. Summing base64 lengths per occurrence accounts for **39,703,191,340 B** of the **41,406,069,469 B** logged baseline. The full-body projection replaces only the base64 length and adjusts the MIME string length in the original profile. It includes logged refused attempts and counts only original image occurrences. It does not combine the schedule and transcoding arms.
+The 6,415 logged request bodies contained **168,399** sent image occurrences and **29,777,224,135** base64-decoded PNG bytes. Every sent-image digest and length matched a sealed source. Summing base64 lengths per occurrence accounts for **39,703,191,340 B** of the **41,406,069,469 B** logged baseline. The full-body projection replaces only the base64 length and adjusts the MIME string length in the original profile. It includes logged refused attempts and counts only original image occurrences. It does not combine the schedule and transcoding arms.
 
 | Encoding | Request-weighted raw image bytes | Request-weighted base64 bytes | Projected serialized body bytes | Body reduction |
 | --- | ---: | ---: | ---: | ---: |
 | Original PNG | 29,777,224,135 | 39,703,191,340 | 41,406,069,469 | 0.00% |
-| Palette PNG with RGB/RGBA fallback | 44,866,682,030 | 59,822,465,232 | 61,525,343,361 | −48.59% |
+| Palette PNG with Pillow fallback | 44,866,682,030 | 59,822,465,232 | 61,525,343,361 | −48.59% |
+| Palette PNG or original PNG | 28,997,936,840 | 38,664,135,988 | 40,367,014,117 | 2.51% |
 | Lossless WebP | 18,314,696,870 | 24,419,822,152 | 26,122,868,680 | 36.91% |
 
 | Encoding | Median ms/frame | p95 ms/frame | Total ms |
 | --- | ---: | ---: | ---: |
-| Original PNG | 0.550 | 0.922 | 3,081.489 |
-| Palette PNG with RGB/RGBA fallback | 21.044 | 36.232 | 137,593.651 |
-| Lossless WebP | 15.901 | 28.536 | 98,427.430 |
+| Original PNG | 0.553 | 0.931 | 3,543.795 |
+| Palette PNG with Pillow fallback | 21.826 | 63.936 | 162,597.604 |
+| Palette PNG or original PNG | 0.866 | 43.761 | 62,979.050 |
+| Lossless WebP | 16.811 | 41.355 | 117,034.325 |
 
-Times are one local pass over the file sample, including palette detection where applicable, encoding, base64 and compact JSON serialization of the image part. Initial reads, PNG decoding, verification and request weighting are outside the timer. p95 uses the nearest-rank order statistic. Timings depend on the machine. The JSON output includes a deterministic digest sequence for the encoded files. **Provider TTFB was unmeasured offline.**
+Times are one local pass over the file sample, including palette detection and pure-Python RGBA-to-index mapping (`encode_palette_png`, not a native quantizer) where applicable, encoding, base64 and compact JSON serialization of the image part. Initial reads, PNG decoding, verification and request weighting are outside the timer. p95 uses the nearest-rank order statistic. Timings depend on the machine and concurrent host load. The JSON output includes a deterministic digest sequence for the encoded files. **Provider TTFB was unmeasured offline.**
 
-All three arms reproduced exact dimensions and 100% of the decoded RGBA bytes in all 5,870 files. This includes **772** files with **205,364,494** alpha-zero pixels. In the separate `m`-key cohort, all **140** retained results matched their source hashes and round-tripped pixel-for-pixel. **123** contained alpha-zero pixels, with **210,521–326,863** per frame. The fixture also tests nonzero RGB under alpha zero. The palette/fallback arm increased both stored-byte equivalents and request bytes, so use original PNG as the fallback. Lossless WebP at method 0 is the measured candidate for #1320, subject to route compatibility and an end-to-end measurement.
+All four arms reproduced exact dimensions and 100% of the decoded RGBA bytes in all 5,870 files. This includes **772** files with **205,364,494** alpha-zero pixels. In the separate `m`-key cohort, all **140** retained results matched their source hashes and round-tripped pixel-for-pixel. **123** contained alpha-zero pixels, with **210,521–326,863** per frame. The fixture also tests nonzero RGB under alpha zero. Even with original PNG retained on fallback, palette indexing saves only **2.51%** of projected body bytes because 77.67% of frames exceed 256 colors. Lossless WebP at method 0 is the measured candidate for #1320, saving **36.91%** of projected body bytes subject to route compatibility and an end-to-end measurement.
 
 ## Reproduction
 

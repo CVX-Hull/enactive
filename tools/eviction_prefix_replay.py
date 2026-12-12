@@ -45,6 +45,9 @@ IMAGE_HEADER = 'Attached image(s) from tool result:'
 RATE_FIELDS = ('input', 'output', 'cacheRead', 'cacheWrite')
 HOST_CHARS_PER_TOKEN = Decimal('3.5')
 DEFAULT_PAYLOAD_LIMIT = 20 << 20
+WIRE_ENVELOPE_MARGIN = 64 << 10
+PROJECTION_PAYLOAD_LIMIT = DEFAULT_PAYLOAD_LIMIT - WIRE_ENVELOPE_MARGIN
+WIRE_BYTES_CUT_WATERMARK = DEFAULT_PAYLOAD_LIMIT * 85 // 100
 
 
 def text_part(role, kind, text):
@@ -351,6 +354,8 @@ class Projection:
         if payload_bytes is not None:
             body_estimate = payload_upper_estimate(payload_bytes, images, omitted)
             totals['payload_limit_failures'] += body_estimate > DEFAULT_PAYLOAD_LIMIT
+            totals['projection_limit_failures'] += body_estimate > PROJECTION_PAYLOAD_LIMIT
+            totals['above_wire_bytes_watermark'] += body_estimate >= WIRE_BYTES_CUT_WATERMARK
             totals['max_estimated_payload_bytes'] = max(totals['max_estimated_payload_bytes'], body_estimate)
         if cfg:
             totals['above_high_mark'] += estimate - briefing_tokens > cfg['high_mark']
@@ -905,7 +910,7 @@ def benchmark_frame(raw, timings):
     alpha_zero = frame.getchannel('A').histogram()[0]
     sizes = {}
     for variant, media_type in (('raw_png', 'image/png'), ('palette_png', 'image/png'),
-                                ('lossless_webp', 'image/webp')):
+                                ('palette_or_original_png', 'image/png'), ('lossless_webp', 'image/webp')):
         start = perf_counter_ns()
         encoded = raw
         indexed = False
@@ -913,6 +918,11 @@ def benchmark_frame(raw, timings):
             colors = frame.getcolors(256)
             encoded = encode_palette_png(frame, colors, frame.getextrema()[3] == (255, 255))
             indexed = colors is not None
+        elif variant == 'palette_or_original_png':
+            colors = frame.getcolors(256)
+            if colors is not None:
+                encoded = encode_palette_png(frame, colors, frame.getextrema()[3] == (255, 255))
+                indexed = True
         elif variant == 'lossless_webp':
             buffer = BytesIO()
             frame.save(buffer, format='WEBP', lossless=True, exact=True, method=0)
@@ -964,6 +974,8 @@ def benchmark_wire(paths, manifests_dir):
                 row = variants[variant]
                 row.update(raw_bytes=raw_size, base64_bytes=base64_size, serialized_image_bytes=wire_size,
                            pixel_identical=1, alpha_zero_pixel_identical=bool(alpha_zero), indexed=used_palette)
+                if used_palette:
+                    row.update(indexed_original_raw_bytes=len(raw), indexed_encoded_raw_bytes=raw_size)
                 output_digests[variant].update(bytes.fromhex(wire_hash))
 
         actors, _ = read_run_traces(run)

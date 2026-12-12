@@ -261,8 +261,14 @@ def test_covered_cut_resets_coordinated_stride_without_losing_uncovered_turns(tm
     policies = read_runs([tmp_path], details=False, coordinated=True)['total']['policies']
     assert policies['baseline']['mid_window_eviction_rewrites'] == 2
     candidate = policies['covered-cut-one-block']
+    cut_aligned = policies['cut-aligned']
     assert candidate['mid_window_eviction_rewrites'] == 1
+    assert candidate['eviction_rewrites'] == 2
+    assert cut_aligned['eviction_rewrites'] == 1
+    assert candidate['write_tokens_saved'] != cut_aligned['write_tokens_saved']
     assert candidate['uncovered_turns_lost'] == candidate['latest_batch_lost'] == 0
+    assert candidate['projection_limit_failures'] == 0
+    assert candidate['above_wire_bytes_watermark'] == 0
 
 
 @pytest.mark.parametrize('palette', [True, False])
@@ -276,6 +282,11 @@ def test_lossless_wire_round_trip_preserves_hidden_rgb_and_reports_palette_fallb
     assert alpha_zero == 129
     assert sizes['raw_png'][0] == len(raw.getvalue())
     assert sizes['palette_png'][-1] is palette
+    assert sizes['palette_or_original_png'][-1] is palette
+    if palette:
+        assert sizes['palette_or_original_png'][:4] == sizes['palette_png'][:4]
+    else:
+        assert sizes['palette_or_original_png'][:4] == sizes['raw_png'][:4]
     assert sizes == benchmark_frame(raw.getvalue(), timings)[0]
     for raw_size, base64_size, wire_size, _, _ in sizes.values():
         assert base64_size == 4 * ((raw_size + 2) // 3)
