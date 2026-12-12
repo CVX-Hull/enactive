@@ -59,6 +59,36 @@ CAPABILITY_PATH = re.compile(r'/cap/([0-9a-f]{64})')
 _CORRELATION = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}')
 _SSE_LINE_ENDING = re.compile(br'\r\n?|\n')
 _PENDING_CONNECT = (0, errno.EINPROGRESS, errno.EWOULDBLOCK)
+_REFUSAL_CLASSIFY_BYTES = 16 << 10
+
+
+def _refusal_class(body: bytes) -> str:
+    """Classify a small structured 403 without copying any upstream field into the log."""
+    if len(body) > _REFUSAL_CLASSIFY_BYTES:
+        return 'unknown'
+    try:
+        envelope = json.loads(body)
+    except (ValueError, RecursionError):
+        return 'unknown'
+    error = envelope.get('error') if isinstance(envelope, dict) else None
+    if not isinstance(error, dict):
+        return 'unknown'
+    metadata = error.get('metadata')
+    metadata = metadata if isinstance(metadata, dict) else {}
+    codes = {value.lower().replace('-', '_') for value in
+             (error.get('code'), error.get('type'), metadata.get('error_type'), metadata.get('provider_code'))
+             if isinstance(value, str)}
+    if (codes & {'moderation', 'content_filter', 'content_policy_violation', 'policy_violation', 'safety'}
+            or metadata.get('flagged_input') is not None
+            or isinstance(metadata.get('reasons'), list) and metadata['reasons']):
+        return 'policy'
+    if codes & {'auth', 'authentication_error', 'authorization_error', 'forbidden', 'unauthorized',
+                'permission_denied', 'permission_error', 'invalid_api_key'}:
+        return 'auth'
+    if (codes & {'upstream_provider', 'provider_error', 'provider_unavailable'}
+            or isinstance(metadata.get('provider_name'), str) and metadata['provider_name'].strip()):
+        return 'upstream-provider'
+    return 'unknown'
 
 
 def validate_broker_url(url: str) -> tuple[str, int, str]:
@@ -1038,6 +1068,7 @@ class SpendBroker:
             self._record_failure_while_streaming(job, attempt)
             io_.on_poll = forward
 
+        # This also counts gateway 520–524 like 502–504; the caller owns HTTP retries.
         if response.status == 429 or response.status >= 500:
             record_failure()
         while True:
@@ -1113,6 +1144,10 @@ class SpendBroker:
         job.upstream_dispatched |= attempt.request_started
         route = job.route
         diagnostic = dict(diagnostic or {}, request_id=job.request_id, actor_id=job.actor_id, status=attempt.status)
+        if attempt.status == 403:
+            refusal_class = _refusal_class(attempt.received)
+            diagnostic['refusal_class'] = refusal_class
+            self._event('upstream-refusal', request_id=job.request_id, status=403, refusal_class=refusal_class)
         if attempt.provider_error is not None:
             diagnostic['response_error'] = attempt.provider_error
         records = list(usage_events(attempt.received))

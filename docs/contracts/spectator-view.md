@@ -731,7 +731,7 @@ object carries `omitted_characters` mapping withheld field names to original
 character counts. Across the UI, the runner card renders state and
 `examined_ops` / `unexamined_ops`, the Spend & tier card renders session-derived
 spend and deferrals, the Hygiene health card renders `hygiene` (`state`,
-`last_version`, `pending_count`), hygiene failure totals and `rate_breaker`
+including `cooldown` and `half-open`, `last_version`, `pending_count`), hygiene failure totals and `rate_breaker`
 (`state` and consecutive ingestion failures), and the full runner detail in run
 records renders `baseline_published` alongside the runner status fields.
 
@@ -748,6 +748,9 @@ recorded session kind, coverage window, `cost_usd` and `settled` (as
 `model_status`, verdict counts and draft counts. `flex_deferred` identifies a terminal capacity
 deferral with no published or unknown verdict. When a session summary omits its
 kind, the generated window and hygiene labels identify those session kinds.
+Sealed hygiene sessions that exhaust requests count toward the failure total
+when validation rejects current submission bytes or the gate rejects or cannot
+confirm a validated submission.
 The viewer withholds host paths.
 
 `gate_verdicts` selects configured `gate.jsonl` rows whose `session` belongs to

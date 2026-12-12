@@ -515,13 +515,20 @@ json.dump(data, open(p, 'w'))
 @pytest.mark.parametrize('exit_code, expected_stop', [
     (75, 'provider-error'),
     (76, 'flex-capacity-deferred'),
+    (1, 'request-limit'),
+    (1, 'request-limit-rejected'),
 ])
 @pytest.mark.parametrize('edited, published', [(None, 2), ('02', 1), ('01', 0)])
-def test_provider_error_seals_only_the_longest_validated_prefix(tmp_path, world, monkeypatch, exit_code, expected_stop, edited, published):
+def test_closeout_seals_only_the_longest_validated_prefix(tmp_path, world, monkeypatch, exit_code, expected_stop, edited, published):
     from harness.curator.validate import validate
 
     repo, traces = world
     drafts_aged = []
+    hygiene_pass = exit_code == 1
+    if hygiene_pass:
+        seed = run_session(repo, traces, host(tmp_path, 'seed', SUBMIT))
+        assert seed['published_after'] == 'v1'
+    base = int(repo.ensure()[1:])
 
     def scripted(_argv, layout, *, stdout, extra_env, **_kwargs):
         workspace = layout.workspace
@@ -533,10 +540,12 @@ def test_provider_error_seals_only_the_longest_validated_prefix(tmp_path, world,
         for i in range(1, 4):
             directory = workspace/'submissions'/f'{i:02}'
             directory.mkdir()
-            fact = dict(schema='curator-fact/8', record='fact', id=f'f{i}', statement_kind='observation',
+            fact = dict(schema='curator-fact/8', record='fact', id=f'new-{i}', statement_kind='observation',
                         tags=[], scope={}, links=[], citations=[frame], text='Observed.')
             (directory/'submission.json').write_text(json.dumps(dict(
-                schema='curator-submission/5', base_version=f'v{i - 1}', summary='valid prefix',
+                schema='curator-submission/5',
+                base_version='v91' if i == 3 and expected_stop == 'request-limit-rejected' else f'v{base + i - 1}',
+                summary='valid prefix',
                 changes=[dict(op='add_fact', fact=fact)])))
         for identifier in ('02', '01'):
             result = validate(workspace, identifier)
@@ -544,9 +553,16 @@ def test_provider_error_seals_only_the_longest_validated_prefix(tmp_path, world,
             event = dict(type='submission-validated', all_passed=True, prefix=result['prefix'])
             stdout.write((json.dumps(event) + '\n').encode())
         stdout.write(b'{"type":"submission-validated","all_passed":true,"prefix":[null]}\n')
+        if expected_stop == 'request-limit-rejected':
+            rejected = validate(workspace, '03')
+            assert not rejected['all_passed']
+            event = dict(type='submission-validated', all_passed=False, prefix=[], rejected=rejected['prefix'])
+            stdout.write((json.dumps(event) + '\n').encode())
         if edited:
             path = workspace/'submissions'/edited/'submission.json'
             path.write_text(path.read_text() + '\n')
+        if hygiene_pass:
+            stdout.write(b'{"type":"host-end","ok":false,"reason":"request-limit"}\n')
         return sandbox.Result(exit_code, None, 0, 0, 0.1, [])
 
     from harness.curator.containers import Drafts
@@ -558,11 +574,16 @@ def test_provider_error_seals_only_the_longest_validated_prefix(tmp_path, world,
 
     monkeypatch.setattr(sandbox, 'run', scripted)
     monkeypatch.setattr(Drafts, 'collect', collect)
-    result = run_session(repo, traces, SessionConfig(argv=('stand-in',)))
+    grooming = tmp_path/'grooming.md'
+    grooming.write_text('Fixture maintenance instructions.')
+    result = run_session(repo, traces, SessionConfig(argv=('stand-in',), grooming_brief=grooming),
+                         session_kind='hygiene' if hygiene_pass else 'admission')
     life = result['manifest']['lifecycle']
+    if edited and expected_stop == 'request-limit-rejected':
+        expected_stop = 'request-limit'
     assert life['state'] == 'sealed' and life['stopped'] == expected_stop, result
     assert [v['status'] for v in result['verdicts']] == ['published'] * published
-    assert result['published_after'] == f'v{published}' and drafts_aged == [False]
+    assert result['published_after'] == f'v{base + published}' and drafts_aged == [False]
     record_dir = repo.state/'sessions'/result['manifest']['id']
     assert len(list((record_dir/'submissions').glob('*/submission.json'))) == 3
     assert len(life['refused']) == 3 - published

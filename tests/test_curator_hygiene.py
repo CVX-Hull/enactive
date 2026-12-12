@@ -390,15 +390,21 @@ def test_live_hygiene_cannot_narrow_game_wide_parent_into_world_child(tmp_path, 
 def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeypatch):
     from tools.curator_host import live_runner
 
-    reads = []
+    reads, scans = [], []
+    version = 'v1'
+    real_trigger = live_runner.curator_hygiene._hygiene_trigger
+    monkeypatch.setattr(live_runner.curator_hygiene, '_TRIGGER_CACHE', {})
+    monkeypatch.setattr(live_runner.curator_hygiene, '_hygiene_trigger',
+                        lambda *args: scans.append(args) or real_trigger(*args))
 
     class Repository:
+        path = tmp_path
+
         def ensure(self):
             pass
 
         def published(self):
-            reads.append(('published',))
-            return 'v1'
+            return version
 
         def records(self, version=None):
             reads.append(('records', version))
@@ -415,13 +421,25 @@ def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeyp
             self.hygiene_check = hygiene_check
 
         def run(self):
+            nonlocal version
             assert self.hygiene_check()['counts']['stale_citations'] == 1
+            assert self.hygiene_check()['counts']['stale_citations'] == 1
+            assert len(scans) == 1
+            version = 'v2'
+            assert self.hygiene_check()['counts']['stale_citations'] == 1
+            assert len(scans) == 2
             return 'fixture ended'
 
     repo = Repository()
     config = dict(knowledge_root=tmp_path, upstream='stand-in', settings={}, hygiene=None, flex_escalation=None)
     monkeypatch.setattr(live_runner, 'read_config', lambda *_: config)
     monkeypatch.setattr(live_runner, 'Repository', lambda *_: repo)
+    def git(path, *args):
+        assert path == tmp_path
+        assert args == ('rev-parse', '--verify', f'refs/tags/{version}^{{commit}}')
+        return (('a' if version == 'v1' else 'b') * 40 + '\n').encode('ascii')
+
+    monkeypatch.setattr(live_runner, '_git', git)
     monkeypatch.setattr(live_runner, 'journal', lambda *_: None)
     monkeypatch.setenv('ENACTIVE_CURATOR_BROKER_URL', 'http://127.0.0.1:9876/cap/' + 'a' * 64)
     monkeypatch.setattr(live_runner, 'delivery_target', lambda *_, **__: (False, None, None, None, None))
@@ -432,7 +450,7 @@ def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeyp
     monkeypatch.setattr(live_runner, 'DeliveringRunner', Runner)
     monkeypatch.setattr(live_runner.signal, 'signal', lambda *_: None)
     assert live_runner.main(['--run', str(tmp_path), '--directory', str(tmp_path / 'curator-runner'), '--config', 'unused', '--session', 'a' * 32]) == 0
-    assert reads == [('published',), ('records', 'v1'), ('provenance', 'v1')]
+    assert reads == [(kind, tag) for tag in ('v1', 'v1', 'v2') for kind in ('records', 'provenance')]
 
 
 def test_a_keyed_trigger_is_computed_once_per_immutable_publication_and_never_returns_a_shared_object(monkeypatch):

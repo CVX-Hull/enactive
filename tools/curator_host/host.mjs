@@ -23,7 +23,7 @@ export const validUsd = value => typeof value === 'string' && USD_PATTERN.test(v
 const CORRELATION = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/;
 const REFUSAL_CODE = /^[a-z][a-z0-9-]{0,63}$/;
 const SDK_PLACEHOLDER = 'enactive-loopback'; // Pi's client needs a nonempty credential; the transport strips it.
-const RETRY_STATUSES =[502, 503, 504];
+const RETRY_STATUSES = [502, 503, 504, 520, 521, 522, 523, 524];
 const TRANSIENT_ADMISSION_REFUSALS = new Set(['rate-breaker-open', 'concurrency-limit']);
 const MAX_RETRY_DELAY_MS = { default: 60_000, flex: 120_000 };
 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -153,10 +153,10 @@ export function budgetNote({ requests, maxRequests, elapsedSeconds = 0, wallSeco
   const time = Number.isFinite(wallSeconds) ? elapsedSeconds / wallSeconds : 0;
   const status = `Budget: ${requests} of ${maxRequests} requests used`
     + (Number.isFinite(wallSeconds) ? `; ${Math.floor(elapsedSeconds)} of ${wallSeconds} s of time used.` : '.');
-  const clock = time >= FINISH_AT ? ' The time is nearly up: the host stops the session when it runs out. Write your submission or draft with write_file now, check each submission with validate_submission, then call finish.'
+  const clock = time >= FINISH_AT ? ' The time is nearly up: the host stops the session when it runs out. Write your submission or draft with write_file now and call finish.'
     : time >= WRITE_AT ? ' More than half the time is used. Start writing what you have found.' : '';
   if (readingClosed) return { share, readingClosed,
-    text: `${status} ${(requests + 1) / maxRequests >= FINISH_AT ? 'The budget is nearly spent.' : 'The investigation budget is spent.'} Reading tools are now refused: write your submission or draft with write_file now, check each submission with validate_submission, then call finish. Pair a corrected write with revalidation in one reply.${clock}` };
+    text: `${status} ${(requests + 1) / maxRequests >= FINISH_AT ? 'The budget is nearly spent.' : 'The investigation budget is spent.'} Reading tools are now refused: write your submission or draft with write_file now and call finish. Use validate_submission for an early check. Pair a corrected write with finish in one reply.${clock}` };
   if (share >= WRITE_AT) return { share, readingClosed, text: `${status} More than half is spent. Start writing what you have found: a submission for changes you can support, a draft for the rest.${clock}` };
   return { share, readingClosed, text: status + clock };
 }
@@ -296,13 +296,36 @@ export async function runCurator(options) {
   const seenImageHashes = new Map();
   const validatedPrefixes = [];
   let submissionReplaced = false;
-  const requireValidatedSubmissions = async () => {
-    if (!textOnly && !submissionReplaced) return;
+  const validate = async args => {
+    const { validation, ...result } = await validateSubmission(root, args,
+      { python, env: workbenchEnv, timeoutSeconds: configuration.workbench_timeout_seconds });
+    if (validation) {
+      const checked = validation.prefix.map(({ path, sha256 }) => ({ path, sha256 }));
+      const prefix = validation.all_passed ? checked : [];
+      if (validation.all_passed) validatedPrefixes.push(prefix);
+      emit('submission-validated', { submission: validation.submission, ok: validation.ok,
+        all_passed: validation.all_passed, prefix, ...(validation.all_passed ? {} : { rejected: checked }) });
+    }
+    return { validation, result };
+  };
+  const matchesValidation = current => validatedPrefixes.some(prefix => prefix.length === current.size
+    && prefix.every(({ path, sha256 }) => current.get(path) === sha256));
+  const requireValidatedSubmissions = async (checkAtFinish = false) => {
+    if (!textOnly && !submissionReplaced) return null;
     const current = await submissionDigests(root);
-    if (current.size && !validatedPrefixes.some(prefix => prefix.length === current.size
-        && prefix.every(({ path, sha256 }) => current.get(path) === sha256))) {
+    if (!current.size || matchesValidation(current)) return null;
+    if (!checkAtFinish) {
       throw new ToolError('submissions are new, changed or rejected; run validate_submission on the last submission in directory order and fix every rejection before finish');
     }
+    // UTF-8 byte order matches the validator's Unicode order for directory names.
+    const names = [...current.keys()].map(path => path.split('/')[1]);
+    const submission = names.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).at(-1);
+    const { validation, result } = await validate({ submission });
+    if (!validation?.all_passed) return { ...result, isError: true };
+    if (!matchesValidation(await submissionDigests(root))) {
+      throw new ToolError('submissions changed during validation; call finish again to check the current files');
+    }
+    return null;
   };
   let rawUsage, httpStatus, providerChunks = 0, sawFinish = false, lastPromptTokens = 0, contextWarning = false;
   // Notes sent so far, each with the number of history messages it followed (append-only).
@@ -383,27 +406,17 @@ export async function runCurator(options) {
     { name: 'write_file', label: 'write_file', description: 'Write a text file, replacing it whole, under submissions/, drafts/ or scratch/ only. Parent directories are created.',
       parameters: Type.Object({ path: Type.String({ maxLength: 512 }), content: Type.String({ maxLength: 524288 }) }),
       run: args => writeFile(root, args) },
-    { name: 'validate_submission', label: 'validate_submission', description: 'Check submissions/<submission>/submission.json against the gate without publishing. Every submission before it, in directory-name order, is checked too, from the published version. Returns each one\'s verdict, diagnostics and article scope changes. Allowed at any budget. Run it on the final submission in directory order after writes; in a text-only session, or after any submission file was replaced, finish is refused while any submission exists unless an earlier all-passing validation on the final submission in directory order matches every current submission\'s path and exact bytes. With no submission files, finish needs no validation.',
+    { name: 'validate_submission', label: 'validate_submission', description: 'Check submissions/<submission>/submission.json against the gate without publishing. Every submission before it, in directory-name order, is checked too, from the published version. Returns each one\'s verdict, diagnostics and article scope changes. Allowed at any budget. Use it for an early check or to record a passing prefix before further work.',
       parameters: Type.Object({ submission: Type.String({ maxLength: 255 }) }),
-      run: async args => {
-        const { validation, ...result } = await validateSubmission(root, args,
-          { python, env: workbenchEnv, timeoutSeconds: configuration.workbench_timeout_seconds });
-        // harness/curator/session.py's _validated_prefix reads this event: after a provider error it gates only the
-        // longest all-passing prefix whose exact (path, sha256) list a passing call recorded.
-        if (validation) {
-          const prefix = validation.all_passed ? validation.prefix.map(row => ({ path: row.path, sha256: row.sha256 })) : [];
-          if (validation.all_passed) validatedPrefixes.push(prefix);
-          emit('submission-validated', { submission: validation.submission, ok: validation.ok, all_passed: validation.all_passed, prefix });
-        }
-        return result;
-      } },
+      run: async args => (await validate(args)).result },
     { name: 'run_workbench', label: 'run_workbench', description: 'Run trace analysis from workbench/ with these arguments. Use ["--help"] for trace commands, ["knowledge", "search", "<query>"] to find records, or ["knowledge", "get", "<id>"] to retrieve one.',
       parameters: Type.Object({ args: Type.Array(Type.String({ maxLength: 1000 }), { minItems: 1, maxItems: 40 }) }),
       run: args => runWorkbench(root, args, { python, env: workbenchEnv, timeoutSeconds: configuration.workbench_timeout_seconds }) },
-    { name: 'finish', label: 'finish', description: 'End the session. With no submission files it needs no validation. In a text-only session, or after any submission file was replaced, while any submission exists it is refused unless an earlier all-passing validate_submission on the final submission in directory order matches every current submission\'s path and exact bytes. Everything not written to submissions/ or drafts/ is discarded.',
+    { name: 'finish', label: 'finish', description: 'End the session. In a text-only session or after a submission replacement, finish checks any current submissions in directory-name order and ends on the same call when all current files pass. It reuses a passing validation that matches every current submission path and exact bytes. A rejection returns diagnostics so you can repair the submissions and call finish again. With no submission files, finish needs no validation. Everything outside submissions/ and drafts/ is discarded.',
       parameters: Type.Object({ summary: Type.String({ maxLength: MAX_SUMMARY_CHARS }) }),
       run: async args => {
-        await requireValidatedSubmissions();
+        const failure = await requireValidatedSubmissions(true);
+        if (failure) return failure;
         finished = { summary: args.summary };
         return { content: [{ type: 'text', text: 'Session ending.' }], details: undefined, isError: false, terminate: true };
       } },
@@ -416,7 +429,7 @@ export async function runCurator(options) {
       try {
         if (finished) throw new ToolError('the session has already finished');
         if (READING_TOOLS.has(tool.name) && readingClosedAt(requests, configuration.max_requests, textOnly)) {
-          throw new ToolError('the budget is nearly spent; write your submission or draft with write_file, check it with validate_submission, then call finish');
+          throw new ToolError('the budget is nearly spent; write your submission or draft with write_file and call finish');
         }
         result = await tool.run(args);
       }
@@ -535,7 +548,7 @@ export async function runCurator(options) {
                 }
                 httpStatus = response.status;
                 // Policy and transient admission refusals end this window without blind 1 s retries.
-                // Upstream gateway failures (502/503/504) use the bounded HTTP retry path.
+                // Upstream gateway failures use the bounded HTTP retry path.
                 const refusalHeader = response.headers.get('x-enactive-broker-refusal');
                 if (refusalHeader !== null) {
                   const code = REFUSAL_CODE.test(refusalHeader) ? refusalHeader : 'broker-refused';

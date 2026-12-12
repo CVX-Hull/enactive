@@ -44,7 +44,11 @@ WRITABLE = ('submissions', 'drafts', 'scratch')
 WORKBENCH_DEPENDENCIES = ('numpy', 'PIL', 'jsonschema', 'jsonschema_specifications', 'referencing', 'attrs', 'rpds')
 PROVIDER_ERROR_EXIT_CODE = 75
 FLEX_DEFERRED_EXIT_CODE = 76
+REQUEST_LIMIT = 'request-limit'
+REQUEST_LIMIT_REJECTED = 'request-limit-rejected'
 MAX_SUBMISSIONS_BYTES = 16 << 20
+GROOMING_MAX_ROWS = 40
+GROOMING_MAX_BYTES = 12_288
 
 
 class SessionError(RuntimeError):
@@ -243,7 +247,12 @@ def _grooming_worklist(records: list[dict]) -> list[str]:
     articles = [row for row in rows if row['record'] == 'article']
     filed = set().union(*(check.cited_facts(row) for row in articles))
     worlds = {row['scope'].get('world') for row in articles}
-    advisory = []
+    section = ['## Store worklist', '', 'Review stale support under Unresolved review in the hygiene worklist.',
+               '', '### Advisory', '']
+    overflow = 'Omitted {} of {} advisory rows.'
+    bytes_left = GROOMING_MAX_BYTES - len(('\n'.join(section) + '\n' +
+                                           overflow.format(len(rows), len(rows)) + '\n').encode('utf-8'))
+    shown = total = 0
     for row in rows:
         identity = check.owner(row)
         notes = []
@@ -254,13 +263,23 @@ def _grooming_worklist(records: list[dict]) -> list[str]:
         if row['record'] == 'fact' and identity not in filed and (world is None or world in worlds):
             notes.append('unfiled')
         if notes:
+            total += 1
+            if shown == GROOMING_MAX_ROWS or bytes_left <= 0:
+                continue
             names = {link['target'] for link in row['links']}
             if row['record'] == 'article':
                 names.update(check.cited_facts(row))
             references = f' (references {", ".join(sorted(names))})' if names else ''
-            advisory.append(f'- `{identity}` ({row["lifecycle_state"]}): {", ".join(notes)}{references}')
-    return ['## Store worklist', '', 'Review stale support under Unresolved review in the hygiene worklist.',
-            '', '### Advisory', '', *(advisory or ['None.'])]
+            entry = f'- `{identity}` ({row["lifecycle_state"]}): {", ".join(notes)}{references}'
+            bytes_left -= len((entry + '\n').encode('utf-8'))
+            if bytes_left >= 0:
+                section.append(entry)
+                shown += 1
+    if shown < total:
+        section.append(overflow.format(total - shown, total))
+    elif not total:
+        section.append('None.')
+    return section
 
 
 def _stage_knowledge(knowledge: Path, backing: Path, records: list[dict], world: str | None) -> None:
@@ -517,32 +536,47 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
     return _close_out(repo, session_id, record_dir, workspace, manifest, result, errors, window_frames, coverage, drafts, before, session_kind)
 
 
-def _validated_prefix(record_dir: Path, submissions: list[Path]) -> int:
-    """Find the longest passing event that names the exact retained submission bytes."""
+def _host_events(record_dir: Path):
+    events = record_dir / 'host-output.log'
+    if not events.is_file():
+        return
+    with events.open(encoding='utf-8', errors='replace') as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(event, dict):
+                yield event
+
+
+def _validated_prefix(record_dir: Path, submissions: list[Path]) -> tuple[int, bool]:
+    """Find the longest passing prefix and whether a rejection matches the retained bytes."""
     expected = []
     for directory in submissions:
         path = directory / 'submission.json'
         if not path.is_file():
             break
         expected.append((path.relative_to(record_dir).as_posix(), _sha(path)))
-    longest = 0
-    events = record_dir / 'host-output.log'
-    if not expected or not events.is_file():
-        return longest
-    with events.open(encoding='utf-8', errors='replace') as stream:
-        for line in stream:
+    longest = rejected = 0
+    if expected:
+        for event in _host_events(record_dir):
+            if event.get('type') != 'submission-validated':
+                continue
+            passed = event.get('all_passed') is True
+            prefix = event.get('prefix' if passed else 'rejected')
+            if not isinstance(prefix, list) or not 0 < len(prefix) <= len(expected):
+                continue
             try:
-                event = json.loads(line)
-                prefix = event.get('prefix') if isinstance(event, dict) and (
-                    event.get('type') == 'submission-validated' and event.get('all_passed') is True) else None
-                if not isinstance(prefix, list) or not longest < len(prefix) <= len(expected):
-                    continue
                 actual = [(entry['path'], entry['sha256']) for entry in prefix]
-            except (ValueError, TypeError, KeyError, RecursionError):
+            except (TypeError, KeyError):
                 continue
             if actual == expected[:len(actual)]:
-                longest = len(actual)
-    return longest
+                if passed:
+                    longest = max(longest, len(actual))
+                else:
+                    rejected = max(rejected, len(actual))
+    return longest, rejected > longest
 
 
 def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors, window_frames, coverage, drafts, before, session_kind='admission') -> dict:
@@ -554,7 +588,20 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                       and result.returncode == PROVIDER_ERROR_EXIT_CODE)
     flex_deferred = (result is not None and result.stopped is None
                      and result.returncode == FLEX_DEFERRED_EXIT_CODE)
-    prefix_closeout = provider_error or flex_deferred
+    request_limit = False
+    if (session_kind == 'hygiene' and result is not None and result.stopped is None
+            and result.returncode == 1 and not errors):
+        try:
+            reason = None
+            for event in _host_events(record_dir):
+                if event.get('type') == 'host-end' and event.get('ok') is False:
+                    reason = event.get('reason')
+            request_limit = reason == REQUEST_LIMIT
+        except OSError as exc:
+            errors.append(f'close-out: host events: {_error(exc)}')
+    prefix_stop = ('provider-error' if provider_error else 'flex-capacity-deferred' if flex_deferred
+                   else REQUEST_LIMIT if request_limit else None)
+    prefix_closeout = prefix_stop is not None
     aborted = bool(errors) or result is None or result.stopped is not None or (result.returncode != 0 and not prefix_closeout)
     collectable = result is not None and not survivors
     refused: list[str] = []
@@ -591,12 +638,13 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
             submissions = sorted(path for path in gated.iterdir() if path.is_dir())
             if prefix_closeout:
                 try:
-                    count = _validated_prefix(record_dir, submissions)
+                    count, rejected = _validated_prefix(record_dir, submissions)
+                    if request_limit and rejected:
+                        prefix_stop = REQUEST_LIMIT_REJECTED
                 except OSError as exc:
                     errors.append(f'close-out: validation events: {_error(exc)}')
                     count = 0
-                kind_label = 'flex-capacity-deferred' if flex_deferred else 'provider-error'
-                refused.extend(f'submission {path.name!r}: outside the validated {kind_label} prefix'
+                refused.extend(f'submission {path.name!r}: outside the validated {prefix_stop} prefix'
                                for path in submissions[count:])
                 submissions = submissions[:count]
             for submission in submissions:
@@ -621,9 +669,7 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
         manifest = dict(schema=CONTAINER_MANIFEST, id=session_id, kind='curator-session', owner_role='curator',
                         inputs={}, pinned={}, budgets={}, lifecycle=dict(state='aborted'), provenance={},
                         retention=dict(policy='session record kept; workspace deleted'))
-    stopped_label = ('provider-error' if provider_error
-                     else 'flex-capacity-deferred' if flex_deferred
-                     else getattr(result, 'stopped', None))
+    stopped_label = prefix_stop or getattr(result, 'stopped', None)
     manifest['lifecycle'] = dict(manifest['lifecycle'], state='aborted' if aborted else 'sealed', ended_wall=time.time(),
                                  stopped=stopped_label,
                                  returncode=getattr(result, 'returncode', None),

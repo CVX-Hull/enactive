@@ -3362,6 +3362,29 @@ def test_curator_deferral_is_not_a_hygiene_failure_and_stream_error_is_visible(m
     assert data['session']['errors'] == [] and data['session']['response_errors'] == [classification, classification]
 
 
+@pytest.mark.parametrize('breaker_state', ['cooldown', 'half-open'])
+def test_curator_hygiene_breaker_and_request_exhaustion_project_on_current_schema(mission, breaker_state):
+    client, _, root, _ = mission
+    group = root / 'sessions' / 'admission-a'
+    for name, stopped, verdicts in [
+        ('w1', 'request-limit', []),
+        ('w2', 'request-limit', [dict(status='published')]),
+        ('w3', 'request-limit-rejected', []),
+    ]:
+        summary = dict(session_kind='hygiene', session_state='sealed', run_state='completed',
+                       sandbox=dict(stopped=stopped, returncode=1),
+                       host_end=dict(reason='request-limit', ok=False), verdicts=verdicts)
+        (group / name / 'summary.json').write_text(json.dumps(summary))
+    hygiene = dict(state=breaker_state, last_version=1, pending_count=3)
+    (root / 'status.json').write_text(json.dumps(runner_status(session='mission', hygiene=hygiene)))
+    response = client.get('/api/view/run/mission/curator')
+    assert response.status_code == 200
+    body = response.json()
+    assert body['runner']['status']['status_schema'] == 'curator-runner-status/3'
+    assert body['runner']['status']['hygiene'] == hygiene
+    assert body['spend']['hygiene_failed'] == 1
+
+
 def test_v4_primary_review_regressions_retry_join_settled_wait_and_foreign_status(tmp_path):
     from harness.viewer import curator_ops, delivered as delivered_view, feed as story_view, knowledge as know_view, telemetry as tel_view
     from harness.viewer.frame import FrameSources

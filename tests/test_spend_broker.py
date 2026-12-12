@@ -1304,6 +1304,54 @@ def test_the_persisted_breaker_opens_probes_and_survives_a_broker_restart(stack)
         restarted.shutdown()
 
 
+@pytest.mark.parametrize('gateway_status', [502, 503, 504, 520, 521, 522, 523, 524])
+def test_upstream_gateway_status_counts_once_and_preserves_the_host_retry(stack, gateway_status):
+    def script(handler, number):
+        if number == 1:
+            Upstream.reply(handler, b'upstream unavailable', status=gateway_status,
+                           headers=[('retry-after', '1')], content_type='text/plain')
+        else:
+            upstream.ok(handler, number)
+
+    upstream = Upstream(script)
+    ledger, broker, _ = stack(upstream)
+    capability = broker.issue_token('curator', 'c')
+    status, headers, _ = post(broker, capability)
+    assert (status, headers['retry-after'], len(upstream.seen)) == (gateway_status, '1', 1)
+    assert ledger.rate_breaker_status('router:curator')['failures'] == 1
+    assert post(broker, capability)[0] == 200 and len(upstream.seen) == 2
+    assert ledger.rate_breaker_status('router:curator') == dict(state='closed', failures=1, open_until_wall=None)
+
+
+def test_upstream_403_logging_uses_only_bounded_classes(stack):
+    secret = 'fixture-upstream-sensitive-text'
+    responses = [
+        (dict(metadata=dict(provider_name=secret)), 'upstream-provider'),
+        (dict(type='permission_error', metadata=dict(provider_name=secret)), 'auth'),
+        (dict(code='content_policy_violation', metadata=dict(provider_name=secret)), 'policy'),
+        (dict(code=secret), 'unknown'),
+        (dict(type='permission_error', detail=secret * 900), 'unknown'),
+    ]
+
+    def script(handler, number):
+        error, _ = responses[number - 1]
+        Upstream.reply(handler, json.dumps(dict(error=dict(message=secret, **error))).encode(),
+                       status=403, content_type='application/json')
+
+    ledger, broker, _ = stack(Upstream(script))
+    capability = broker.issue_token('curator', 'c')
+    for _ in responses:
+        assert post(broker, capability)[0] == 403
+    events = list(broker.events)
+    refusals = [event for event in events if event['event'] == 'upstream-refusal']
+    assert [(event['status'], event['refusal_class']) for event in refusals] == [
+        (403, classification) for _, classification in responses]
+    assert secret not in json.dumps(events) and REAL_KEY not in json.dumps(events)
+    diagnostics = [row['diagnostic_json'] for row in holds(ledger)]
+    assert [json.loads(raw)['refusal_class'] for raw in diagnostics] == [kind for _, kind in responses]
+    assert all(secret not in raw and REAL_KEY not in raw for raw in diagnostics)
+
+
 def end_cooldown(ledger):
     with sqlite3.connect(ledger.path) as db:
         db.execute('UPDATE rate_breakers SET open_until_wall = ?', (time.time() - 1,))

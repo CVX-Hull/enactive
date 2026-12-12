@@ -404,10 +404,11 @@ test('adopted knowledge drives per-row premise changes, with one opening warning
 });
 
 test('opening a carried plan makes a degraded premise visible once', async t => {
-  const carried = plan([item(1,{refs:[factRef('absent')]})]);
+  const carried = plan([item(1,{refs:[factRef('absent'), {kind:'state_key',id:'old-passage',track:'existence'}]})]);
   const {events,payloads} = await replay(t,[reply(null,[read]),reply(null,[finish])],{workingState:carried});
   assert.deepEqual(notices(events,'resume-degraded').map(event => event.request_id),['request-1']);
   assert.match(resultText(payloads[0].messages.at(-1)), /Carried premise degraded on opening for p1/);
+  assert.match(resultText(payloads[0].messages.at(-1)), /state_key old-passage: stale/);
 });
 
 test('retained plan text and situation seed retrieval without generic English matches', () => {

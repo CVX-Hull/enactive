@@ -369,9 +369,11 @@ lists that stage's diagnostics:
    facts with a matching world article).
 
 `validate_submission` runs the same four stages inside the sandbox against the staged
-workspace, `validation-context.json` and the required pinned branch and restore prefixes, returning identical diagnostics and recording
-each passing prefix's exact file paths and SHA-256 digests (`submission-validated` host
-event).
+workspace, `validation-context.json` and the required pinned branch and restore prefixes.
+The `submission-validated` host event records exact file paths and SHA-256 digests.
+`prefix` authorizes recovery only when `all_passed` is true. On rejection, `prefix`
+is empty and `rejected` identifies the checked files. The same event records a check
+started by `finish`.
 
 The gate also validates the stored shape of every tagged version before applying a
 submission, and the candidate tree before publishing. An incompatible history rejects
@@ -581,6 +583,11 @@ validate `curator-runner-config/4`.
 An attached live runner uses the frozen curator reservation for its admission cap.
 The Python runner registers each window or hygiene proxy before dispatch and
 settles the admission from verified proxy close-outs when the runner ends.
+The spend broker forwards upstream HTTP 520–524 with the same failure accounting
+as 502–504. Curator host routes with an HTTP retry allowance treat these statuses
+alike. Upstream HTTP 403 broker diagnostics retain only a bounded refusal class
+derived from the response, such as `upstream-provider`, `auth`, `policy` or
+`unknown`.
 [Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
 requires its own authorized `lane: "sleep"` slice.
 Versions 1 and 2 are rejected. An omitted or `null` `flex_escalation` disables
@@ -643,13 +650,22 @@ Internally the runner tracks consecutive failure streaks for admission sessions
 (exported in `rate_breaker`: `{state, failures, open_until_wall}`, where `state`
 is `closed` at `0`, `half_open` at `1`, or `open` at `>= 2` consecutive failed
 admission outcomes, and `open_until_wall` is currently always `null`), snapshot
-reads, hygiene passes (`max_consecutive_failures`, skipping sessions that did not
-run, were interrupted or were flex-deferred), and flex-deferred ingestion
+reads, hygiene passes (skipping sessions that did not run, were interrupted or
+were flex-deferred), and flex-deferred ingestion
 outcomes (skipping hygiene, sessions that did not run and interrupted sessions; a
 new escalation cooldown starts a fresh streak for the next Flex probe). Proxy
 revocation, unsettled accounting, unconfirmed cleanup and insufficient spend
 headroom take precedence. The runner records `session_kind: "hygiene"` in
 `examined.jsonl` (and in its in-memory `current` tracker) for hygiene passes.
+
+At `max_consecutive_failures`, hygiene enters a 60-second cooldown. Each failed
+probe moves the cooldown through 120, 240, 480 and at most 600 seconds from the
+attempt's recorded end. After the cooldown, one half-open probe can run as soon as
+the backlog, availability and work trigger permit, even without a new confirmed
+window. Ingestion keeps priority. A successful probe clears the streak. Bounded
+request exhaustion without a validated gate result preserves the streak and
+uses the same cooldown interval again if the breaker is open. The runner replays
+the same streak and end times from `examined.jsonl` on restart.
 
 `status.json`, every row of `polls.jsonl` (`curator-runner-poll/2`), and each
 `examined.jsonl` `coverage` object carry the shared bounded `hygiene` summary
@@ -658,8 +674,9 @@ number of the last published hygiene version (`null` before any hygiene
 publication), `pending_count` is the count of confirmed non-hygiene admission
 windows since the last completed hygiene attempt (interrupted, non-started and
 Flex-deferred hygiene outcomes leave `pending_count` intact), and `state` starts
-as `not-evaluated` and updates on evaluated `read` polls to `ingestion-due` (a
-window is chosen), `disabled`, `max-failures`, `backlog` (above
+as `not-evaluated`. An active hygiene breaker reports `cooldown` or `half-open`.
+Otherwise evaluated `read` polls report `ingestion-due` (a
+window is chosen), `disabled`, `backlog` (above
 `max_unexamined_steps`), `min-windows` (`pending_count` below `min_windows`),
 `unavailable`, `check-error`, `no-work` (the check did not trigger),
 `digest-seen` (triggered on the digest of the last clean pass) or `eligible` (the
@@ -814,11 +831,13 @@ and deletes the workspace.
 
 - **Clean exit (`exit_code == 0`).** Gates all collected submissions in directory-name
   order and seals the session `sealed`. On text-only passes or after a replacement,
-  the curator host requires an all-passing validation prefix matching the submission paths
-  and SHA-256 digests before a clean exit.
+  `finish` checks the current submissions in directory order or reuses an all-passing
+  validation matching their paths and SHA-256 digests. It ends on the same call when
+  all files pass and returns diagnostics when they need repair.
   On an eight-request text-only hygiene pass, reads are allowed through request 4
-  subject to the shared spend broker's rolling budget (the curator host has no dollar cap of its own). Writes, validation and finish use the remaining four
-  requests, with correction and revalidation callable in the same reply.
+  subject to the shared spend broker's rolling budget. Writes, optional early
+  validation and finish use the remaining four requests. A correction and finish
+  can be called in the same reply.
 - **Provider-error exit (`exit_code == 75`).** When the curator host stops on a provider
   or transport failure (`stop_reason: "provider-error"`), close-out reads the
   `submission-validated` events in `host-output.log` and gates **only** the longest
@@ -826,6 +845,12 @@ and deletes the workspace.
   a passing `validate_submission` call (`all_passed: true`). Unvalidated or modified
   submissions are skipped. Drafts are kept without aging, and when no other close-out
   error occurs the session seals as `sealed` with `lifecycle.stopped: "provider-error"`.
+- **Hygiene request-limit exit.** A host ending at its request limit gates the same
+  exact-byte validated prefix and keeps drafts without aging. The sealed session
+  records `request-limit`, or `request-limit-rejected` when a recorded validation
+  rejected a longer prefix whose bytes still match. The runner counts validation and
+  gate rejections as failures. A pass that gates a clean validated prefix counts as
+  a success. Exhaustion without a verified result leaves the streak intact.
 - **Live runner rule for `provider-error`.** A single `provider-error` session that
   publishes at least one validated submission advances the cursor normally; one that
   publishes nothing retries the same window once without halving its width; an unexpected
@@ -853,9 +878,8 @@ relative to its parent's descriptor with `O_NOFOLLOW` and checked with `fstat`.
 
 ### Abort and interruption
 
-- **Abort.** A crash, a breached limit or a handled failure (other than a clean
-  `provider-error` exit `75`, which gates its validated prefix and seals with
-  `lifecycle.stopped: "provider-error"`) seals the record as `aborted` where writable.
+- **Abort.** A crash, a breached limit or a handled failure outside the validated
+  prefix close-out cases seals the record as `aborted` where writable.
   An error before gating gates nothing. A later error cannot undo a publication already
   made.
 - **Drafts.** After an observed unclean exit, collectable drafts are kept without aging.

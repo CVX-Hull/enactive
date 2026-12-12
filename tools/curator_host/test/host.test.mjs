@@ -520,22 +520,25 @@ test('each note states whether the reply it asks for may still read', () => {
   assert.deepEqual(full, [false, false, false, false, true, true]);
 });
 
-test('changing validated submission bytes without revalidation prevents clean finish', async t => {
+test('finish checks a replacement against its current bytes', async t => {
   requirePythonForValidator();
   const config = { ...configuration(), max_requests: 8 };
   const path = 'submissions/01/submission.json';
   const initial = addFact('first', 'v0');
-  const replacement = addFact('replacement', 'v0');
+  const replacement = addFact('replacement', 'v7');
   const replies = [
     sse([['write_file', { path, content: initial }], ['validate_submission', { submission: '01' }]]),
-    sse([['write_file', { path, content: replacement }], ['finish', { summary: 'unchecked replacement' }]]),
+    sse([['write_file', { path, content: replacement }], ['finish', { summary: 'replacement' }]]),
     sse([]),
   ];
   const { root, result, events, payloads } = await session(t, replies, { python: PYTHON, configuration: config }, knowledge);
   assert.deepEqual(result, { ok: false, reason: 'ended-without-finish', requests: 3, tool_calls: 4 });
   assert.equal(events.find(event => event.type === 'tool-call' && event.name === 'finish').ok, false);
-  assert.match(JSON.stringify(payloads[2].body.messages), /new, changed or rejected; run validate_submission/);
-  assert.notEqual(events.find(event => event.type === 'submission-validated').prefix[0].sha256, await sha256(join(root, path)));
+  assert.match(JSON.stringify(payloads[2].body.messages), /based on v7 but the published version is v0/);
+  const [passed, rejected] = events.filter(event => event.type === 'submission-validated');
+  const digest = await sha256(join(root, path));
+  assert.notEqual(passed.prefix[0].sha256, digest);
+  assert.deepEqual(rejected.rejected, [{path, sha256: digest}]);
 });
 
 async function runHost(t, respond, args, config = configuration(), prepare = undefined) {
@@ -864,11 +867,13 @@ test('a completed response without accounting is explicit without manufacturing 
 });
 
 test('one retry follows a gateway error, counted as a request', async t => {
-  const gateway = () => new Response('bad gateway', { status: 502 });
-  const { result, events } = await session(t, [gateway, sse([['finish', { summary: 'ok' }]])]);
-  assert.equal(result.ok, true);
-  assert.equal(result.requests, 2);
-  assert.equal(events.filter(event => event.type === 'request-end' && event.retry).length, 1);
+  for (const status of [502, 520, 521, 522, 523, 524]) await t.test(String(status), async sub => {
+    const gateway = () => new Response('bad gateway', { status, headers: {'retry-after-ms': '0'} });
+    const { result, events } = await session(sub, [gateway, sse([['finish', { summary: 'ok' }]])]);
+    assert.equal(result.ok, true);
+    assert.equal(result.requests, 2);
+    assert.deepEqual(events.filter(event => event.type === 'request-end' && event.retry).map(event => event.status), [status]);
+  });
 });
 
 test('broker gateway refusals use transient retries and report exhaustion as a provider error', async t => {
@@ -1332,14 +1337,25 @@ test('a real text-only hygiene pass: instructions up front, no viewer, exact not
     ['write_file', true], ['validate_submission', true], ['finish', true]]);
 });
 
-test('a text-only session refuses finish for a submission that was never validated, then accepts it once validated', async t => {
+test('one hygiene request writes and finishes the entire unvalidated prefix in directory order', async t => {
   requirePythonForValidator();
-  const config = { ...configuration(), max_requests: 8, text_only: true, max_context_images: 0 };
-  const write = ['write_file', { path: 'submissions/01/submission.json', content: addFact('f1', 'v0') }];
-  const replies = [sse([write, ['finish', { summary: 'too soon' }]]), sse([['validate_submission', { submission: '01' }]]),
-    sse([['finish', { summary: 'validated' }]])];
-  const { result, events } = await session(t, replies, { python: PYTHON, configuration: config }, knowledge);
-  assert.equal(result.ok, true);
+  const config = { ...configuration(), max_requests: 1, text_only: true, max_context_images: 0 };
+  const first = 'submissions/a/submission.json';
+  const last = 'submissions/a-/submission.json';
+  const replies = [sse([
+    ['write_file', { path: last, content: addFact('f2', 'v1') }],
+    ['write_file', { path: first, content: addFact('f1', 'v0') }],
+    ['finish', { summary: 'checked and finished' }],
+  ])];
+  const { result, events, root } = await session(t, replies, { python: PYTHON, configuration: config }, knowledge);
+  assert.deepEqual(result, {ok: true, reason: 'finished', requests: 1, tool_calls: 3});
   assert.deepEqual(events.filter(event => event.type === 'tool-call').map(({ name, ok }) => [name, ok]), [
-    ['write_file', true], ['finish', false], ['validate_submission', true], ['finish', true]]);
+    ['write_file', true], ['write_file', true], ['finish', true]]);
+  const [event] = events.filter(event => event.type === 'submission-validated');
+  assert.equal(event.submission, 'a-');
+  assert.equal(event.all_passed, true);
+  assert.deepEqual(event.prefix, [
+    {path: first, sha256: await sha256(join(root, first))},
+    {path: last, sha256: await sha256(join(root, last))},
+  ]);
 });
