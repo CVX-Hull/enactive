@@ -3,8 +3,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { plan, item } from './plan-fixture.mjs';
 import { fact, article, position, emptyKnowledge } from './host-scenario.mjs';
 import { contest, knowledge } from './delivery-scenario.mjs';
@@ -54,8 +56,10 @@ function verify(value, briefing, reserved, metrics, pressure, pins) {
   const filed = new Set(value.articles.flatMap(row => row.body.flatMap(claim => claim.facts)));
   const classOf = id => records.get(id).body ? 'articles' : filed.has(id) ? 'filed_facts' : 'standalone_facts';
   const actual = [...world.rows, ...data.leads, ...data.index];
-  const visible = new Set(actual.map(row => row.id));
-  same(visible.size, actual.length);
+  const rowIds = actual.map(row => row.id);
+  same(new Set(rowIds).size, actual.length);
+  const staleIds = data.stale_premises.flatMap(group => group.dependent_ids);
+  const visible = new Set([...rowIds, ...staleIds]);
   const omitted = counts();
   for (const id of records.keys()) if (!visible.has(id)) omitted[classOf(id)]++;
   same(map.unlisted, omitted);
@@ -81,14 +85,19 @@ function verify(value, briefing, reserved, metrics, pressure, pins) {
     row.needs_review && 'needs_review',
   ].filter(Boolean);
   const worldIds = new Set(world.rows.map(row => row.id));
-  const protectedRows = [...records.values()].filter(row => pins.has(row.id) || row.state_key
-    || status(row).length || (Object.hasOwn(row.scope, 'world') && !filed.has(row.id)));
+  const grouped = new Set(staleIds);
+  const promoted = new Set(data.stale_premises
+    .flatMap(group => [...(group.superseded_by ?? []), ...(group.candidate_evidence ?? [])])
+    .filter(id => records.has(id) && !records.get(id).body));
+  const protectedRows = [...records.values()].filter(row => !grouped.has(row.id)
+    && (pins.has(row.id) || row.state_key || status(row).length || promoted.has(row.id)
+      || (Object.hasOwn(row.scope, 'world') && !filed.has(row.id))));
   const protectedIds = new Set(protectedRows.map(row => row.id));
   same(world.unlisted, protectedRows.filter(row => !visible.has(row.id)).length);
-  same(tactical.unlisted, [...records.keys()].filter(id => !filed.has(id) && !visible.has(id)).length);
+  same(tactical.unlisted, [...records.keys()].filter(id => !filed.has(id) && !grouped.has(id) && !visible.has(id)).length);
   assert.ok(world.rows.every(row => protectedIds.has(row.id)));
   for (const [overflow, eligible] of [[world, id => protectedIds.has(id)],
-    [tactical, id => records.has(id) && !filed.has(id)]]) {
+    [tactical, id => records.has(id) && !filed.has(id) && !grouped.has(id)]]) {
     assert.ok(overflow.read_ids.length <= 3 && new Set(overflow.read_ids).size === overflow.read_ids.length);
     assert.ok(overflow.read_ids.every(id => eligible(id) && !visible.has(id)));
     if (overflow.unlisted) assert.ok(overflow.read_ids.length > 0);
@@ -97,10 +106,16 @@ function verify(value, briefing, reserved, metrics, pressure, pins) {
   for (const row of actual) same(row.status ?? [], status(records.get(row.id)));
   for (const id of pins) assert.ok(worldIds.has(id), id);
 
-  const articles = [...visible].filter(id => classOf(id) === 'articles').length;
-  same(articles, briefing.article_ids.length);
+  const hasRowProse = row => Object.hasOwn(row, 'lead') || Object.hasOwn(row, 'index');
+  same(briefing.printed.world, world.rows.filter(hasRowProse).map(row => row.id));
+  same(briefing.printed.world_compact, world.rows.filter(row => !hasRowProse(row)).map(row => row.id));
+  same(briefing.printed.leads, data.leads.map(row => row.id));
+  same(briefing.printed.index, data.index.map(row => row.id));
+  same(briefing.printed.handbook, data.handbook.map(hub => hub.id));
+  same(briefing.printed.stale_premises, data.stale_premises.map(({premise_id, dependent_ids}) => ({premise_id, dependent_ids})));
+  const articles = rowIds.filter(id => classOf(id) === 'articles').length;
   assert.ok(articles <= 64);
-  assert.ok([...visible].filter(id => classOf(id) === 'standalone_facts').length <= 24);
+  assert.ok(rowIds.filter(id => classOf(id) === 'standalone_facts').length <= 24);
   const chars = briefing.text.length + reserved;
   assert.ok(chars <= 24_000, `${value.version}: ${chars}`);
   const clip = Math.max(0, ...actual.flatMap(row => [row.title?.length ?? 0, row.lead?.length ?? 0, row.index?.length ?? 0]));
@@ -332,12 +347,50 @@ async function knowledgeModule(source) {
   return import(`data:text/javascript;base64,${Buffer.from(source.replace('./working-state.mjs', path)).toString('base64')}`);
 }
 
+async function baselineFromCommit(commit) {
+  const dir = mkdtempSync(join(tmpdir(), 'enactive-baseline-'));
+  mkdirSync(join(dir, 'tools', 'player_host'), {recursive:true});
+  mkdirSync(join(dir, 'schemas'), {recursive:true});
+  for (const rel of [
+    'tools/player_host/knowledge.mjs',
+    'tools/player_host/working-state.mjs',
+    'schemas/player-working-state.schema.json',
+    'schemas/delivered-knowledge.schema.json',
+  ]) {
+    writeFileSync(join(dir, rel), execFileSync('git', ['show', `${commit}:${rel}`], {encoding:'utf8'}));
+  }
+  const knowledge = await import(pathToFileURL(join(dir, 'tools', 'player_host', 'knowledge.mjs')).href);
+  const workingState = await import(pathToFileURL(join(dir, 'tools', 'player_host', 'working-state.mjs')).href);
+  return {knowledge, workingState, cleanup: () => rmSync(dir, {recursive:true, force:true})};
+}
+
+function upgradeKnowledgeToCurrent(value) {
+  if (!value || value.schema === 'delivered-knowledge/7') return value;
+  return {...value, schema:'delivered-knowledge/7',
+    history:{...value.history, retirement_evidence_candidates:{}}};
+}
+
+function upgradeWorkingStateToCurrent(state) {
+  if (!state || state.schema === 'player-working-state/4') return state;
+  const items = state.items.map(row => {
+    const {stop_when: _retired, ...rest} = row;
+    const parked = row.status === 'parked';
+    return {...rest,
+      ready_when:row.ready_when ?? (parked ? 'Resume when ready.' : null),
+      parked_at_cut:parked ? (row.parked_at_cut ?? state.cut_count) : null,
+      progress:row.progress ?? {decisions:0, rewrites:0, cuts:0}};
+  });
+  return {schema:'player-working-state/4', cut_count:state.cut_count, revision:state.revision, next_id:state.next_id,
+    aim:state.aim ?? null, situation:state.situation, episode:state.episode ?? null,
+    items, recent_closed:state.recent_closed};
+}
+
 const totals = () => ({briefings:0, pins:0, flags:0, byteStablePrefixes:0,
   baselineMatches:0, sealedPromptMatches:0, maxChars:0, maxStandalone:0, benchmark:0, displayed:0, maxActiveStates:0});
 
 async function replaySealed(evidence, candidateCap) {
-  const baseline = await knowledgeModule(execFileSync('git',
-    ['show', 'fccde586:tools/player_host/knowledge.mjs'], {encoding:'utf8'}));
+  const baselinePkg = await baselineFromCommit('fccde586');
+  const baseline = baselinePkg.knowledge;
   const source = readFileSync(new URL('../knowledge.mjs', import.meta.url), 'utf8');
   let candidateSource = source;
   if (candidateCap !== undefined) {
@@ -350,33 +403,54 @@ async function replaySealed(evidence, candidateCap) {
   const sessions = {}, benchmarks = [], matched = [];
   const render = (module, {value, previous, ranking, cut}) => cut ? module.cutKnowledge(previous, value, ranking)
     : {briefing:module.openingBriefing(value, ranking), reservedChars:0};
+  const indexIdsOf = briefing => briefing.printed ? briefing.printed.index : briefing.index_ids;
+  const standaloneCount = briefing => {
+    const data = payloadOf(briefing.text);
+    const worldFacts = data.world_situation.rows.filter(row => row.kind === 'fact').map(row => row.id);
+    return indexIdsOf(briefing).length + worldFacts.length;
+  };
+  const standaloneIds = (briefing, filed) => {
+    const data = payloadOf(briefing.text);
+    return [...data.world_situation.rows.filter(row => row.kind === 'fact' && !filed.has(row.id)).map(row => row.id),
+      ...indexIdsOf(briefing)];
+  };
+  const articleCount = briefing => {
+    const data = payloadOf(briefing.text);
+    return data.leads.length + data.world_situation.rows.filter(row => row.kind === 'article').length;
+  };
   const describe = ({briefing, reservedChars}, target) => ({
     target:placement(payloadOf(briefing.text), target), chars:briefing.text.length, reservedChars,
-    standalone:briefing.index_ids.length, tactical:payloadOf(briefing.text).index.length,
-    articles:briefing.article_ids.length,
+    standalone:standaloneCount(briefing), tactical:payloadOf(briefing.text).index.length,
+    articles:articleCount(briefing),
   });
+  try {
   for (const [session, suffix] of sealedAdmissions) {
     const stats = sessions[session] = totals();
     for (const epoch of sealedEpochs(sealedReader(evidence, suffix))) {
-      const {value, ranking, cut, prompt, promptHash, sealed, sources} = epoch;
-      const pins = resolvedPins(value, ranking.workingState);
-      const flags = value.facts.filter(row => statusOf(row).length);
-      const before = render(baseline, epoch);
-      const after = render(candidate, epoch);
+      const {value, previous, ranking, cut, prompt, promptHash, sealed, sources} = epoch;
+      const baselineRanking = {...ranking, evidence:baselinePkg.workingState.boardEvidence(value, sources)};
+      const before = render(baseline, {...epoch, ranking:baselineRanking});
+      const currentValue = upgradeKnowledgeToCurrent(value);
+      const currentPrevious = previous ? upgradeKnowledgeToCurrent(previous) : null;
+      const currentWorkingState = upgradeWorkingStateToCurrent(ranking.workingState);
+      const currentRanking = {...ranking, workingState:currentWorkingState, evidence:boardEvidence(currentValue, sources)};
+      const pins = resolvedPins(currentValue, currentWorkingState);
+      const flags = currentValue.facts.filter(row => statusOf(row).length);
+      const after = render(candidate, {...epoch, value:currentValue, previous:currentPrevious, ranking:currentRanking});
       const {briefing, reservedChars, changesSince} = after;
       same(before.reservedChars, reservedChars);
       const data = payloadOf(briefing.text);
       const baselineData = payloadOf(before.briefing.text);
       const worldIds = new Set(data.world_situation.rows.map(row => row.id));
-      const key = `${session}:${value.version}`;
+      const key = `${session}:${currentValue.version}`;
       const verification = {countChecks:0,visible:0,unlisted:0,maxChars:0,maxArticles:0,maxRowText:0};
-      verify(value, briefing, reservedChars, verification, false, pins);
+      verify(currentValue, briefing, reservedChars, verification, false, pins);
       for (const row of flags) assert.ok(worldIds.has(row.id), `${key}: flag ${row.id}`);
       const mandatory = data.world_situation.rows.filter(row => pins.has(row.id) || statusOf(
-        value.facts.find(fact => fact.id === row.id) ?? value.articles.find(article => article.id === row.id)).length);
+        currentValue.facts.find(fact => fact.id === row.id) ?? currentValue.articles.find(article => article.id === row.id)).length);
       assert.ok(worldIds.size <= Math.max(12, mandatory.length), key);
       const marker = cut && cutMarker({removedTurns:cut.cumulative_removed_turns,
-        coveredThroughOperationId:cut.covered_through_operation_id, knowledgeVersion:value.version,
+        coveredThroughOperationId:cut.covered_through_operation_id, knowledgeVersion:currentValue.version,
         sourceIds:[], uncoveredTurns:cut.uncovered_turns, changesSince});
       const prefix = [{role:'system',content:'Replay system'}, user(prompt + '\n\n' + briefing.text)];
       if (marker) prefix.push(user(marker));
@@ -394,10 +468,10 @@ async function replaySealed(evidence, candidateCap) {
       stats.baselineMatches++;
       stats.sealedPromptMatches++;
       stats.maxChars = Math.max(stats.maxChars, briefing.text.length + reservedChars);
-      stats.maxStandalone = Math.max(stats.maxStandalone, briefing.index_ids.length);
-      stats.maxActiveStates = Math.max(stats.maxActiveStates, value.facts.filter(row => row.state_key).length);
-      for (const id of omissions[session]?.[value.version] ?? []) {
-        assert.ok(value.facts.some(row => row.id === id), `${key}: probe fact ${id}`);
+      stats.maxStandalone = Math.max(stats.maxStandalone, standaloneIds(briefing, new Set(currentValue.articles.flatMap(a => a.body.flatMap(c => c.facts)))).length);
+      stats.maxActiveStates = Math.max(stats.maxActiveStates, currentValue.facts.filter(row => row.state_key).length);
+      for (const id of omissions[session]?.[currentValue.version] ?? []) {
+        assert.ok(currentValue.facts.some(row => row.id === id), `${key}: probe fact ${id}`);
         const actual = placement(sealed, id);
         assert.ok(actual === 'omitted' || actual.endsWith('read_ids'), `${key}: ${id} in ${actual}`);
         const revised = placement(data, id);
@@ -407,14 +481,18 @@ async function replaySealed(evidence, candidateCap) {
       }
       const probe = articleProbes[key];
       if (!probe) continue;
-      const {variant, submission} = probeArticle(value, probe);
+      const {variant, submission} = probeArticle(currentValue, probe);
       // Match the folded delta exactly. Only the view at this boundary contains the counterfactual article.
       const withArticle = {reservedChars, briefing:candidate.cutBriefing(variant,
-        {...ranking, evidence:boardEvidence(variant, sources), reservedChars})};
+        {...currentRanking, evidence:boardEvidence(variant, sources), reservedChars})};
       verify(variant, withArticle.briefing, reservedChars, verification, false, pins);
       const cited = new Set(probe.claims.map(([id]) => id));
-      const displaced = after.briefing.index_ids.filter(id => !cited.has(id) && !withArticle.briefing.index_ids.includes(id));
-      const added = withArticle.briefing.index_ids.filter(id => !after.briefing.index_ids.includes(id));
+      const afterFiled = new Set(currentValue.articles.flatMap(a => a.body.flatMap(c => c.facts)));
+      const withFiled = new Set(variant.articles.flatMap(a => a.body.flatMap(c => c.facts)));
+      const afterStandalone = standaloneIds(after.briefing, afterFiled);
+      const withStandalone = standaloneIds(withArticle.briefing, withFiled);
+      const displaced = afterStandalone.filter(id => !cited.has(id) && !withStandalone.includes(id));
+      const added = withStandalone.filter(id => !afterStandalone.includes(id));
       const target = probe.claims[0][0];
       matched.push({key, epoch:epoch.epoch, target, baseline:describe(before, target), revised:describe(after, target),
         withArticle:describe(withArticle, target), companions:probe.claims.slice(1).map(([id]) => ({
@@ -433,6 +511,7 @@ async function replaySealed(evidence, candidateCap) {
   same(benchmarkCohort.benchmark, 11);
   same(matched.length, Object.keys(articleProbes).length);
   return {benchmarkCohort, all:combine(Object.values(sessions)), sessions, benchmarks, matched};
+  } finally { baselinePkg.cleanup(); }
 }
 
 function verifyStatePressure() {
@@ -448,7 +527,7 @@ function verifyStatePressure() {
   const data = payloadOf(briefing.text);
   assert.equal(data.world_situation.rows.filter(row => row.state_key).length, 8);
   assert.ok(data.index.length >= 12 && data.index.some(row => row.id === 'pressure-tactical'));
-  same(briefing.index_ids.length, 24);
+  same(briefing.printed.world.length + briefing.printed.world_compact.length + briefing.printed.index.length, 24);
 }
 
 verifyStatePressure();

@@ -17,6 +17,7 @@ JOURNAL_MANIFEST_SCHEMAS = (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA, 'ca
 #: The first archived manifest whose run ending is the `campaign-watch-terminal/5` that binds a `campaign-receipt/11`
 #: (and through its `driver_ref` a `player-driver/11`), and whose plan is a `player-working-state/2`.
 BOUND_TERMINAL_MANIFEST_SCHEMA = 'campaign-run/18'
+ATTEMPT_FOUR_MANIFEST_SCHEMA = 'campaign-run/19'
 BOUND_TERMINAL_SCHEMA = 'campaign-watch-terminal/5'
 
 #: The closed archive index (S-MIGRATION, Historical-data readers): the sealed sessions the evaluator reads, keyed by
@@ -151,6 +152,12 @@ ARCHIVE_COMBINATIONS = (
         dict(manifest=_MANIFEST_18, host=_HOST_3),
         inputs=('player-host-inputs/8', 'delivered-knowledge/6', 'player-knowledge/5'),
         working_state='player-working-state/2'),
+    ArchiveCombination(
+        dict(manifest=ATTEMPT_FOUR_MANIFEST_SCHEMA, receipt='campaign-receipt/11', driver='player-driver/11',
+             host='player-host/17', host_telemetry=17, run_ending=BOUND_TERMINAL_SCHEMA),
+        dict(host=_HOST_3),
+        inputs=('player-host-inputs/8', 'delivered-knowledge/6', 'player-knowledge/5'),
+        working_state='player-working-state/3'),
 )
 #: The manifest versions `read_manifest` names when it refuses one: the archived ones, then the current one.
 MANIFEST_SCHEMAS = tuple(dict.fromkeys(c.versions['manifest'] for c in ARCHIVE_COMBINATIONS))

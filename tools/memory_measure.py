@@ -724,7 +724,8 @@ def build_facts(run: Path, runs: Sequence[Path]) -> dict:
         archive = run_archive_entry(directory)
         manifest = read_historical_manifest(directory) if archive else read_manifest(directory)
         schema = manifest['schema']
-        knowledge_schema = SCHEMA if schema == MANIFEST_SCHEMA else ARCHIVED_DELIVERY_SCHEMAS.get(schema)
+        knowledge_schema = (archive.combination.inputs[1] if archive and archive.combination.inputs else
+                            SCHEMA if schema == MANIFEST_SCHEMA else ARCHIVED_DELIVERY_SCHEMAS.get(schema))
         if knowledge_schema is None:
             raise MeasureError(f'{directory}: delivery requires {DELIVERY_VERSIONS}')
         scoped = schema in (MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA, 'campaign-run/14', 'campaign-run/13')
@@ -773,7 +774,15 @@ def build_facts(run: Path, runs: Sequence[Path]) -> dict:
                     if not delivery_exposed(event, background):
                         continue
                     kind = fields['kind']
-                    delivered_facts = sorted(set(fields.get('fact_ids', ())) & available)
+                    if kind == 'briefing' and archive is None:
+                        printed = fields.get('printed')
+                        if not isinstance(printed, dict):
+                            raise MeasureError(f'{directory}: delivered briefing is missing typed printed IDs')
+                        exposed_ids = set(printed['world']) | set(printed['index']) | {
+                            identity for ids in printed['article_fact_ids'].values() for identity in ids}
+                    else:
+                        exposed_ids = set(fields.get('fact_ids', ()))
+                    delivered_facts = sorted(exposed_ids & available)
                     source = recalls.get(fields.get('recall_request_id'))
                     if source is not None:
                         source.update(delivered=True, from_decision=last, delivered_fact_ids=delivered_facts)

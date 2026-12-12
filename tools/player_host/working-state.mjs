@@ -17,6 +17,7 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const nonblank = text => /[^\p{White_Space}\x1c-\x1f]/u.test(text);
 const boundedText = text => nonblank(text) && Buffer.byteLength(text) <= 160;
+const boundedContinuityText = text => text == null || Buffer.byteLength(text) <= 320;
 const unique = list => new Set(list).size === list.length;
 const has = (object, key) => Object.hasOwn(object, key);
 const refKey = ref => `${ref.kind}:${ref.id}`;
@@ -96,7 +97,8 @@ export function validateWorkingStatePayload(name, value) {
 export const validIntent = value => shape(defs.intent, value) && nonblank(value);
 
 export const emptyWorkingState = () => ({
-  schema:WORKING_STATE_SCHEMA, cut_count:0, revision:0, next_id:1, situation:'', items:[], recent_closed:[],
+  schema:WORKING_STATE_SCHEMA, cut_count:0, revision:0, next_id:1, aim:null, situation:'', episode:null,
+  items:[], recent_closed:[],
 });
 
 export function validateWorkingState(value) {
@@ -105,6 +107,7 @@ export function validateWorkingState(value) {
   const rows = [...state.items, ...state.recent_closed];
   if (!unique(rows.map(row => row.id)) || rows.some(row => ordinal(row.id) >= state.next_id || !boundedText(row.text))
       || state.cut_count > state.revision || Buffer.byteLength(state.situation) > SITUATION_MAX_BYTES
+      || !boundedContinuityText(state.aim) || !boundedContinuityText(state.episode?.text)
       || state.recent_closed.some((row, index) => index && row.cut_age < state.recent_closed[index - 1].cut_age)
       || state.items.filter(item => item.status === 'active').length > 1) fail();
   state.items.sort(byOrdinal);
@@ -374,10 +377,13 @@ export function validateUpdatePlanArguments(args) {
     }
   }
   if (!shape(defs.update_plan_arguments, args)) fail('invalid-working-state', 'invalid-arguments');
+  if (!boundedContinuityText(args.aim) || !boundedContinuityText(args.episode)) fail('invalid-working-state', 'text-too-long');
   return args;
 }
 
-export function applyUpdatePlan(current, args, evidence) {
+const activeDecisions = (item, accrued) => item.progress.decisions + (item.status === 'active' ? accrued : 0);
+
+export function applyUpdatePlan(current, args, evidence, accruedActiveDecisions = 0) {
   validateUpdatePlanArguments(args);
   const priorById = new Map(current.items.map(item => [item.id, item]));
   const kept = args.items.flatMap(item => item.id === undefined ? [] : [item.id]);
@@ -406,7 +412,13 @@ export function applyUpdatePlan(current, args, evidence) {
       const reaffirm = retained && remaining.delete(`${id}:${refKey(ref)}`);
       return retained && !reaffirm ? prior : evidence.pin(ref, reaffirm);
     });
-    return {...item, id, ready_when, parked_at_cut, refs};
+    const progress = prior ? {
+      decisions:activeDecisions(prior, accruedActiveDecisions),
+      rewrites:prior.progress.rewrites + Number(item.text !== prior.text || item.status !== prior.status
+        || ready_when !== prior.ready_when),
+      cuts:prior.progress.cuts,
+    } : {decisions:0, rewrites:0, cuts:0};
+    return {...item, id, ready_when, parked_at_cut, progress, refs};
   });
   if (remaining.size) fail('invalid-plan-reaffirmation');
 
@@ -416,25 +428,41 @@ export function applyUpdatePlan(current, args, evidence) {
     ({id, text, closed_as:explicit.get(id) ?? 'omitted', cut_age:0})).sort((a, b) => byOrdinal(b, a));
   const omitted = closed.filter(item => item.closed_as === 'omitted').map(item => item.id);
   const recent_closed = [...closed, ...current.recent_closed].slice(0, 6);
-  const state = validateWorkingState({...current, situation:args.situation, items, recent_closed,
+  const prevActiveId = current.items.find(item => item.status === 'active')?.id ?? null;
+  const nextActiveId = items.find(item => item.status === 'active')?.id ?? null;
+  const activeChanged = prevActiveId !== nextActiveId;
+  const aim = has(args, 'aim') ? args.aim : current.aim;
+  const episode = typeof args.episode !== 'string' ? null
+    : current.episode && args.episode === current.episode.text
+      ? (activeChanged ? null : {...current.episode})
+      : {text:args.episode, cut_age:0};
+  const state = validateWorkingState({...current, aim, situation:args.situation, episode, items, recent_closed,
     next_id, revision:current.revision + 1});
   return {state, omitted, evaluation:evaluateWorkingState(state, evidence)};
 }
 
-export function advanceWorkingStateCut(current) {
+export function advanceWorkingStateCut(current, accruedActiveDecisions = 0) {
   const recent_closed = current.recent_closed.filter(row => row.cut_age === 0).map(row => ({...row, cut_age:1}));
-  return validateWorkingState({...current, recent_closed, cut_count:current.cut_count + 1, revision:current.revision + 1});
+  const episode = current.episode?.cut_age === 0 ? {...current.episode, cut_age:1} : null;
+  const items = current.items.map(item => ({...item, progress:{...item.progress,
+    decisions:activeDecisions(item, accruedActiveDecisions), cuts:item.progress.cuts + 1}}));
+  return validateWorkingState({...current, episode, items, recent_closed,
+    cut_count:current.cut_count + 1, revision:current.revision + 1});
 }
 
-export function prepareLifecycleWorkingState(current, summary) {
+export function prepareLifecycleWorkingState(current, summary, accruedActiveDecisions = 0) {
   if (!shape(defs.situation, summary) || Buffer.byteLength(summary) > SITUATION_MAX_BYTES) fail('summary-too-long');
-  return validateWorkingState({...current, situation:summary, revision:current.revision + 1});
+  const items = current.items.map(item => ({...item, progress:{...item.progress,
+    decisions:activeDecisions(item, accruedActiveDecisions)}}));
+  return validateWorkingState({...current, situation:summary, episode:null, items, revision:current.revision + 1});
 }
 
 export function planProjection(state, evidence, maxChars = Infinity) {
   const evaluation = evaluateWorkingState(state, evidence);
-  const view = {revision:state.revision, cut_count:state.cut_count, situation:state.situation,
+  const view = {revision:state.revision, cut_count:state.cut_count, aim:state.aim, situation:state.situation,
+    episode:state.episode && {...state.episode},
     items:state.items.map(({parked_at_cut, ...item}, index) => ({...item,
+      progress:{...item.progress},
       ...(item.status === 'parked' ? {parked_cuts:state.cut_count - parked_at_cut} : {}),
       premise:evaluation[index].status,
       refs:evaluation[index].refs.map(({ref, status}) => ({...ref, premise:status,
@@ -448,15 +476,18 @@ export function planProjection(state, evidence, maxChars = Infinity) {
     if (item.refs.length) item.unlisted_refs = item.refs.length;
     item.refs = [];
   }
-  const prose = [[view, 'situation'],
-    ...view.items.flatMap(item => ['text','ready_when'].map(field => [item, field])),
+  const prose = [[view, 'aim'], [view, 'situation'], ...(view.episode ? [[view.episode, 'text']] : []),
+    ...view.items.map(item => [item, 'text']),
     ...view.recent_closed.map(row => [row, 'text'])];
   const encodedLength = ([row, field]) => JSON.stringify(row[field]).length;
+  const shrinkable = ([row, field]) => typeof row[field] === 'string' && row[field].length > 4;
+  const readiness = view.items.map(item => [item, 'ready_when']);
   while (JSON.stringify(view).length > maxChars) {
-    prose.sort((a, b) => encodedLength(b) - encodedLength(a));
-    const [row, field] = prose[0];
+    const candidates = prose.filter(shrinkable);
+    const [row, field] = (candidates.length ? candidates : readiness.filter(shrinkable))
+      .sort((a, b) => encodedLength(b) - encodedLength(a))[0] ?? [];
+    if (!row) break;
     const value = row[field];
-    if (typeof value !== 'string' || value.length <= 4) break;
     row[field] = value.slice(0, Math.floor(value.length * 0.75)).toWellFormed() + '…';
   }
   for (const [index, item] of view.items.entries()) {
@@ -468,7 +499,6 @@ export function planProjection(state, evidence, maxChars = Infinity) {
       if (JSON.stringify(view).length > maxChars) {
         item.refs.pop();
         item.unlisted_refs = remaining + 1;
-        break;
       }
     }
   }
@@ -479,7 +509,7 @@ export function boardSeeds(state) {
   const items = [...state.items.filter(item => item.status === 'active'),
     ...state.items.filter(item => item.status === 'parked')];
   const ids = new Set(items.flatMap(item => item.refs.filter(ref => ref.kind !== 'source_id').map(ref => ref.id)));
-  const text = items.length ? items.flatMap(item => item.status === 'parked' ? [item.text, item.ready_when] : [item.text]).join(' ')
-    : state.situation;
+  const text = [...items.flatMap(item => item.status === 'parked' ? [item.text, item.ready_when] : [item.text]),
+    state.aim].filter(Boolean).join(' ') || state.situation;
   return {ids, text};
 }

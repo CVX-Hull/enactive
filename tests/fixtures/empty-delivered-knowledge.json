@@ -1,5 +1,5 @@
 {
-  "schema": "delivered-knowledge/6",
+  "schema": "delivered-knowledge/7",
   "version": null,
   "commit": null,
   "repository_id": null,
@@ -9,7 +9,8 @@
   "history": {
     "replaced": {},
     "ended": [],
-    "retracted": []
+    "retracted": [],
+    "retirement_evidence_candidates": {}
   },
   "archive": {"records": []},
   "frame_clocks": {}

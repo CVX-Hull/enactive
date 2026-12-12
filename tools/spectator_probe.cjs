@@ -131,14 +131,15 @@ function sleepMatchesRendered(apiSleep, rendered) {
 
 async function inspectRenderedWorkingState(page, summary, workingState, events) {
   const plan = workingState.snapshots.at(-1);
-  const expectedItems = (plan?.items ?? []).map(item => [item.id, item.status, item.text, item.ready_when || null]);
+  const expectedItems = (plan?.items ?? []).map(item => [item.id, item.status, item.text, item.ready_when || null,
+    ...['decisions', 'rewrites', 'cuts'].map(key => String(item.progress[key]))]);
   expectedItems.sort((a, b) => Number(b[1] === 'active') - Number(a[1] === 'active'));
   const expectedEvents = events.items.map(event => [event.event, event.cause, event.actor,
     event.request_id ?? 'Not recorded', String(event.revision), event.tool_call_id ?? 'Not recorded',
     event.working_state_sha256, event.commit_sha256]);
   if (summary.working_state) {
     await page.$eval('#working-state-dock', dock => {
-      for (const details of dock.querySelectorAll(':scope > details')) details.open = true;
+      for (const details of dock.querySelectorAll('details')) details.open = true;
     });
     await S.visible(page, plan ? '.plan-reader' : '#working-state-dock > details .insuf');
     await S.visible(page, expectedEvents.length ? '.plan-history [data-plan-event]' : '.plan-history > p');
@@ -151,10 +152,18 @@ async function inspectRenderedWorkingState(page, summary, workingState, events) 
       active: text('#watch-plan-active')?.trim() ?? null,
       degraded: text('[data-plan-degraded]')?.trim() ?? null,
       sha: text('[data-plan-sha]'),
-      situation: text('.plan-situation'),
+      aim: text('[data-plan-aim]'),
+      situation: text('[data-plan-situation]'),
+      episode: text('[data-plan-episode]') === null ? null : {
+        text: text('[data-plan-episode]'),
+        cut_age: Number(dock.querySelector('[data-plan-episode]').dataset.cutAge),
+      },
+      aim_changed: Boolean(dock?.querySelector('[data-plan-aim-changed]')),
+      episode_changed: Boolean(dock?.querySelector('[data-plan-episode-changed]')),
       items: [...(dock?.querySelectorAll('[data-plan-item]') ?? [])].map(row => [
         row.dataset.planItem, row.dataset.status, row.querySelector('.plan-text')?.textContent,
         row.querySelector('[data-plan-ready]')?.textContent ?? null,
+        ...['decisions', 'rewrites', 'cuts'].map(key => row.querySelector(`[data-plan-progress] [data-${key}]`)?.textContent),
       ]),
       events: [...(dock?.querySelectorAll('[data-plan-event]') ?? [])].map(row => [
         row.dataset.planEvent, row.dataset.cause, ...Array.from(row.querySelectorAll('dd'), cell => cell.textContent),
@@ -164,14 +173,21 @@ async function inspectRenderedWorkingState(page, summary, workingState, events) 
   const activeItem = plan?.items.find(item => item.status === 'active');
   const expectedActive = plan ? (activeItem ? `active ${activeItem.text}` : 'No active item.') : null;
   const active = rendered.degraded ? rendered.active.slice(0, -rendered.degraded.length).trimEnd() : rendered.active;
+  const hasDiff = Boolean(plan?.diff_from_previous && workingState.snapshots[plan.diff_from_previous.from_index]);
   return {
     dock_matches_api: rendered.dock === Boolean(summary.working_state) && active === expectedActive,
     snapshot_matches_api: rendered.sha === (plan?.working_state_sha256 ?? null)
       && rendered.situation === (plan ? plan.situation || 'No situation recorded.' : null)
+      && rendered.aim === (plan?.aim ?? null)
+      && isDeepStrictEqual(rendered.episode, plan?.episode ?? null)
+      && rendered.aim_changed === (hasDiff && Boolean(plan.diff_from_previous.aim_changed))
+      && rendered.episode_changed === (hasDiff && Boolean(plan.diff_from_previous.episode_changed))
       && isDeepStrictEqual(rendered.items, expectedItems),
     commits_match_api: isDeepStrictEqual(rendered.events, expectedEvents),
     plan_items_checked: rendered.items.length,
     commits_checked: rendered.events.length,
+    aim_changed_checked: rendered.aim_changed,
+    episode_changed_checked: rendered.episode_changed,
   };
 }
 
@@ -180,34 +196,53 @@ async function inspectRenderedIntents(page, prefix, summary, schema) {
   const rendered = await page.$$eval('#story [data-kind="step"]', rows => rows.map(row => [
     row.dataset.entry, row.querySelector('.intent:not(.plain)')?.textContent ?? null,
   ]));
+  const renderedDeliveries = await page.$$eval('#story [data-kind="knowledge_delivery"]', rows => rows.map(row => {
+    const chips = [...row.querySelectorAll('[data-printed-counts] [data-printed]')];
+    return [row.dataset.entry, chips.length
+      ? Object.fromEntries(chips.map(chip => [chip.dataset.printed, Number(chip.dataset.count)]))
+      : null];
+  }));
   const remaining = new Map(rendered);
-  const numericIds = rendered.map(([id]) => Number(id)).filter(Number.isSafeInteger);
+  const remainingDeliveries = new Map(renderedDeliveries);
+  const numericIds = [...rendered, ...renderedDeliveries].map(([id]) => Number(id)).filter(Number.isSafeInteger);
   let after = numericIds.length ? Math.max(0, Math.min(...numericIds) - 1) : 0;
-  let intents = 0, matches = Boolean(summary.host_telemetry), source = null;
+  let intents = 0, printedChecked = 0, matches = Boolean(summary.host_telemetry), printedMatches = Boolean(summary.host_telemetry), source = null;
   // Match the visible window by stable entry ID starting at its earliest visible order, so long runs stay bounded.
   for (let i = 0; i < 40; i++) {
     const {status, body} = await getJson(page, `${prefix}/feed?after=${after}&limit=500`);
     source = body?.source ?? source;
     if (status !== 200 || body?.schema !== schema || body.source !== 'host_trace') {
       matches = false;
+      printedMatches = false;
       break;
     }
     for (const row of body.items) {
       const id = String(row.id);
-      if (!remaining.has(id)) continue;
-      if (row.intent) intents++;
-      matches = matches && remaining.get(id) === (row.intent || null);
-      remaining.delete(id);
+      if (remaining.has(id)) {
+        if (row.intent) intents++;
+        matches = matches && remaining.get(id) === (row.intent || null);
+        remaining.delete(id);
+      }
+      if (remainingDeliveries.has(id)) {
+        if (row.printed_counts) printedChecked++;
+        printedMatches = printedMatches && isDeepStrictEqual(remainingDeliveries.get(id), row.printed_counts ?? null);
+        remainingDeliveries.delete(id);
+      }
     }
-    if (!remaining.size || body.next == null) {
-      // A visible window with no step rows cannot certify an API page already carrying intents.
+    if (!remaining.size && !remainingDeliveries.size || body.next == null) {
+      // A visible window with no step/delivery rows cannot certify an API page already carrying them.
       if (!rendered.length && body.items.some(row => row.intent)) matches = false;
+      if (!renderedDeliveries.length && body.items.some(row => row.printed_counts)) printedMatches = false;
       break;
     }
     after = body.next;
   }
-  return {source, matches_api: matches && remaining.size === 0, rows_checked: rendered.length - remaining.size,
-    intents_checked: intents};
+  return {source,
+    matches_api: matches && remaining.size === 0 && printedMatches && remainingDeliveries.size === 0,
+    rows_checked: rendered.length - remaining.size,
+    intents_checked: intents,
+    printed_deliveries_checked: printedChecked,
+    printed_counts_match_api: printedMatches && remainingDeliveries.size === 0};
 }
 
 async function observe(page, args, record, contracts) {

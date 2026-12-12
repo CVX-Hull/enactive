@@ -260,7 +260,7 @@
     "history": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["replaced", "ended", "retracted"],
+      "required": ["replaced", "ended", "retracted", "retirement_evidence_candidates"],
       "properties": {
         "replaced": {
           "type": "object",
@@ -268,7 +268,17 @@
           "additionalProperties": {"$ref": "#/$defs/replacement"}
         },
         "ended": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
-        "retracted": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true}
+        "retracted": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "retirement_evidence_candidates": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {
+            "type": "array",
+            "items": {"$ref": "#/$defs/id"},
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        }
       }
     },
     "historical_source": {
@@ -381,7 +391,7 @@
         "archive"
       ],
       "properties": {
-        "schema": {"const": "delivered-knowledge/6"},
+        "schema": {"const": "delivered-knowledge/7"},
         "version": {"oneOf": [{"$ref": "#/$defs/version"}, {"type": "null"}]},
         "commit": {"oneOf": [{"$ref": "#/$defs/commit"}, {"type": "null"}]},
         "repository_id": {"oneOf": [{"$ref": "#/$defs/commit"}, {"type": "null"}]},

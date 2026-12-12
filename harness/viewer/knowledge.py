@@ -12,7 +12,7 @@ from harness.evaluation.core.records import EvaluationError, loads
 from harness.evaluation.core.sources import CURRENT_INPUTS, MANIFEST_SCHEMA, background_requests, read_manifest, read_operations
 from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError
 from .curator import read_rooted
-from .telemetry import actor_working_state, briefing_rows, working_state_event
+from .telemetry import actor_working_state, briefing_printed_counts, briefing_rows, working_state_event
 from . import frame, views
 
 #: A delivered position names only an opaque session alias, and a citation only a frame `<session>-<n>`.
@@ -39,8 +39,9 @@ AXIS_LIMIT = 8
 AXIS_CHARACTERS = 64
 #: The delivered record's scalar state, shared by articles and facts.
 RECORD_STATE = ('branch_relation', 'lifecycle_state', 'needs_review', 'unverified_branch')
-#: The rows of a delivery's text: a briefing's or reminder's leads and index, an update's difference.
-DELIVERY_ROWS = ('leads', 'index', 'added', 'updated', 'removed')
+#: The rows of a delivery's text: a briefing's or reminder's leads and index, an update's fitted delta buckets.
+DELTA_BUCKETS = ('corrections', 'state_changes', 'flag_changes', 'added_facts', 'claim_updates', 'article_changes')
+DELIVERY_ROWS = ('leads', 'index', *DELTA_BUCKETS, 'added', 'updated', 'removed')
 ID_FIELDS = frozenset(('id', 'request_id', 'receiving_player_request_id',
                        'tool_call_id', 'source_id', 'operation_id', 'actor_id', 'state_key', 'anchor',
                        'depiction_source_id', 'resolved_from'))
@@ -376,13 +377,15 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
                           'receiving_player_request_id'))
         item.update(type=event.type, line=event.line)
         update = f.get('kind') == 'update'
+        if (printed := briefing_printed_counts(f)) is not None:
+            item['printed_counts'] = printed
         for name in ('article_ids', 'fact_ids', 'index_ids', *(('removed_ids',) if update else ())):
             add_ids(item, name, f.get(name))
         if update:
             item['coverage'] = marker(f.get('coverage'), blinded=True)
-        if event.type == 'knowledge-delivery' and isinstance(f.get('text'), str):
+        if event.type == 'knowledge-delivery' and (isinstance(f.get('text'), str) or isinstance(f.get('delta'), dict)):
             try:
-                delivered = json.loads(f['text'].split('\n')[1])
+                delivered = (json.loads(f['text'].split('\n')[1]) if isinstance(f.get('text'), str) else f['delta'])
                 for name in DELIVERY_ROWS:
                     rows = delivered.get(name) if isinstance(delivered, dict) else None
                     if rows is None and name not in ('leads', 'index'):
@@ -393,6 +396,13 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
                         rows = rows if isinstance(rows, list) else []
                     item[name] = [delivery_row(v) for v in rows[:20] if isinstance(v, dict)]
                     item[name + '_omitted'] = len(rows)-len(item[name])
+                if update and isinstance(delivered, dict):
+                    bucket_ids = sorted({
+                        v['id'] for bucket in DELTA_BUCKETS for v in (delivered.get(bucket) or ())
+                        if isinstance(v, dict) and isinstance(v.get('id'), str)
+                    })
+                    if bucket_ids and not item.get('fact_ids') and not item.get('article_ids'):
+                        add_ids(item, 'delta_ids', bucket_ids)
             except (ValueError, IndexError):
                 item['delivery_text_unavailable'] = True
         matching.append(item)

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { reportedCostUsd } from '../host.mjs';
-import { rateLimit, reply, scenario, usageRecord } from './host-scenario.mjs';
+import { rateLimit, reply, route, scenario, usageRecord } from './host-scenario.mjs';
 
 // The usage records and expected costs are shared with the curator and spend broker tests,
 // because the three parsers cannot share code.
@@ -31,10 +31,10 @@ test('exact reported USD is independent of configured rates and absent cost perm
     reply(null, [['observe', {}]], false),
     rateLimit(),
     reply('Finished', [], {...usageRecord, cost:0.01234}),
-  ]);
+  ], {configuration:{...route(), schema:'player-host/18'}});
   assert.equal(result.ok, true);
   const start = events.find(event => event.type === 'host-start');
-  assert.deepEqual([start.schema, start.telemetry_version], ['player-host/17', 17]);
+  assert.deepEqual([start.schema, start.telemetry_version], ['player-host/18', 18]);
   const attempts = events.filter(event => event.type === 'response-complete');
   assert.deepEqual(attempts.map(row => [row.request_id, row.reported_cost_usd, row.usage_available]), [
     ['request-1','0.000000000000000000000038',true], ['request-2',null,false],

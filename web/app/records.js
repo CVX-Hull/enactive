@@ -57,11 +57,12 @@ function PlanItems({items}) {
     <div class="plan-row"><span class=${`state ${item.status === 'active' ? 'clear' : 'quiet'}`}>${item.status}</span>
       <b class="plan-text">${item.text}</b> <span class="note">${item.id}</span>
       ${item.status === 'parked' ? html` <span class="tag quiet" data-plan-parked-cuts=${item.parked_cuts}>${parkedCutsText(item.parked_cuts)}</span>` : null}</div>
-    ${item.ready_when || item.refs.length ? html`<dl class="plan-fields">
+    <dl class="plan-fields">
       ${item.ready_when ? html`<dt>Ready when</dt><dd data-plan-ready>${item.ready_when}</dd>` : null}
+      <dt>Progress</dt><dd class="num" data-plan-progress><span data-decisions>${item.progress.decisions}</span> ${item.progress.decisions === 1 ? 'decision' : 'decisions'} · <span data-rewrites>${item.progress.rewrites}</span> ${item.progress.rewrites === 1 ? 'rewrite' : 'rewrites'} · <span data-cuts>${item.progress.cuts}</span> ${item.progress.cuts === 1 ? 'cut' : 'cuts'}</dd>
       ${item.refs.length ? html`<dt>Premises</dt><dd><ul class="plan-refs">${item.refs.map(reference =>
         html`<${PremiseRef} key=${`${reference.kind}:${reference.id}`} reference=${reference} />`)}</ul></dd>` : null}
-    </dl>` : null}
+    </dl>
   </li>`)}</ul>`;
 }
 
@@ -75,6 +76,7 @@ function PlanDiff({before, plan}) {
   const diff = plan.diff_from_previous;
   if (!diff || !before) return null;
   const changes = [['Added', diff.added], ['Removed', diff.removed], ['Changed', diff.changed], ['Newly closed', diff.closed]];
+  const episodeText = episode => episode ? `${episode.text} · Cut age ${episode.cut_age}` : '(empty)';
   return html`<details class="plan-diff"><summary>Changes since ${planLabel(before)}</summary>
     ${changes.map(([title, rows]) => html`<div key=${title}>
       <h4>${title} · ${rows.length}</h4>
@@ -82,6 +84,10 @@ function PlanDiff({before, plan}) {
         ${row.fields ? html`<span class="note"> · ${row.fields.map(label).join(', ')}</span>` : null}
         ${row.closed_as ? html`<span class="note"> · ${row.closed_as}</span>` : null}</li>`)}</ul>` : null}
     </div>`)}
+    ${diff.aim_changed ? html`<h4 data-plan-aim-changed>Aim changed</h4><dl class="plan-fields">
+      <dt>Before</dt><dd>${before.aim ?? '(empty)'}</dd><dt>After</dt><dd>${plan.aim ?? '(empty)'}</dd></dl>` : null}
+    ${diff.episode_changed ? html`<h4 data-plan-episode-changed>Episode changed</h4><dl class="plan-fields">
+      <dt>Before</dt><dd>${episodeText(before.episode)}</dd><dt>After</dt><dd>${episodeText(plan.episode)}</dd></dl>` : null}
     ${diff.situation_changed ? html`<h4>Situation changed</h4><dl class="plan-fields"><dt>Before</dt><dd>${before.situation || '(empty)'}</dd>
       <dt>After</dt><dd>${plan.situation || '(empty)'}</dd></dl>` : html`<p class="note">Situation unchanged.</p>`}
   </details>`;
@@ -187,7 +193,11 @@ function PlanSnapshots({run, handoff, asOf = null, focus = null, view = null}) {
       <p class="note" data-plan-premise-basis>${plan.premise_knowledge_version
         ? `Premises evaluated against knowledge ${plan.premise_knowledge_version}${premiseText(counts) ? ` · ${premiseText(counts)}` : ''}.`
         : 'Premises are not evaluated: the adopted knowledge is unavailable.'}</p>
-      <h3>Situation</h3><p class="plan-situation">${plan.situation || 'No situation recorded.'}</p>
+      ${plan.aim != null ? html`<h3>Aim</h3><p class="plan-aim" data-plan-aim>${plan.aim}</p>` : null}
+      <h3>Situation</h3><p class="plan-situation" data-plan-situation>${plan.situation || 'No situation recorded.'}</p>
+      ${plan.episode ? html`<h3>Episode</h3><p class="plan-episode" data-plan-episode
+        data-cut-age=${plan.episode.cut_age}>${plan.episode.text}</p>
+        <p class="note">Cut age ${plan.episode.cut_age}</p>` : null}
       <h3>Plan items</h3>
       ${plan.items.length ? html`<${PlanItems} items=${plan.items} />` : html`<p class="note" data-plan-empty>No plan items.</p>`}
       <h3>Recently closed</h3>
@@ -535,6 +545,15 @@ function Omissions({value}) {
   return found.length ? html`<p class="note wrapany">${found.join(' · ')}.</p>` : null;
 }
 
+export function PrintedCounts({counts}) {
+  if (!counts) return null;
+  const labels = {world:'World rows', world_compact:'Compact world rows', leads:'Leads', index:'Index entries',
+    article_fact_ids:'Article facts', read_ids_world:'World read pointers', read_ids_tactical:'Tactical read pointers',
+    handbook:'Handbook hubs', stale_premises:'Stale premises', stale_dependents:'Stale dependents'};
+  return html`<span class="chips" data-printed-counts>${Object.entries(labels).map(([key, title]) =>
+    html`<span key=${key} class="tag quiet" data-printed=${key} data-count=${counts[key]}>${title} ${counts[key]}</span>`)}</span>`;
+}
+
 export function BriefingText({delivery}) {
   const meta = v => {
     const parts = [];
@@ -546,7 +565,8 @@ export function BriefingText({delivery}) {
     }
     return parts.length ? ` (${parts.join(' · ')})` : '';
   };
-  return html`${(delivery.leads || []).map(v => html`<p class="wrapany">${delivery.outcome === 'undelivered' ? 'Attempted lead' : 'Delivered lead'}: ${v.title || v.id}${meta(v)}${v.lead ? `: ${v.lead}` : ''}</p>`)}
+  return html`<${PrintedCounts} counts=${delivery.printed_counts} />
+    ${(delivery.leads || []).map(v => html`<p class="wrapany">${delivery.outcome === 'undelivered' ? 'Attempted lead' : 'Delivered lead'}: ${v.title || v.id}${meta(v)}${v.lead ? `: ${v.lead}` : ''}</p>`)}
     ${(delivery.index || []).map(v => html`<p class="wrapany">${delivery.outcome === 'undelivered' ? 'Attempted index' : 'Delivered index'}: ${v.title || v.id}${meta(v)}${v.index ? `: ${v.index}` : ''}</p>`)}`;
 }
 

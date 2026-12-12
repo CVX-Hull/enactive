@@ -22,6 +22,7 @@ from harness.watch_terminal import (
     PAUSE_REQUESTED_FILE, WATCH_TERMINAL_FILE, read_watch_start, verify_watch_terminal_on_disk,
 )
 from tests.test_campaign_resume import QUIT_TAIL, put, quit_eof_record, sealed_with_driver
+from tests.test_campaign_resume import launched as resume_launched
 from tests.test_campaign_run import CAPS, CLAIM, COMMIT, SESSION, package
 from tools import campaign_supervision as guard
 from tools import campaign_resume as resume
@@ -57,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_GET(self):
-        body = json.dumps(dict(schema='spectator-view/11', items=[])).encode()
+        body = json.dumps(dict(schema='spectator-view/12', items=[])).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -1230,3 +1231,22 @@ def test_pause_during_background_quiescence_still_wins_immediately(tmp_path, mon
         broker.shutdown()
         upstream.shutdown()
         upstream.server_close()
+
+
+def test_resume_refuses_pre_cutover_working_state(tmp_path, resume_launched):
+    from hashlib import sha256
+
+    lineage, run = resume_launched
+    sealed_with_driver(run)
+    commits = lineage.path / 'board-commits'
+    commits.mkdir()
+    state = dict(schema='player-working-state/3', cut_count=0, revision=1, next_id=1,
+                 situation='', items=[], recent_closed=[])
+    raw = json.dumps(dict(session=SESSION, state=state)).encode()
+    identity = sha256(raw).hexdigest()
+    (commits / f'{identity}.json').write_bytes(raw)
+    lineage.advance_on_closeout(run, closeout_sha256=file_sha256(run / WATCH_TERMINAL_FILE),
+        save_manifest_sha256=file_sha256(run / 'save-manifest.jsonl'),
+        board_tip=dict(ordinal=1, commit_sha256=identity, state_sha256=sha256(json.dumps(state).encode()).hexdigest()))
+    with pytest.raises(ValueError, match=r'Checkpoint uses player-working-state/3.*Convert the checkpoint offline.*retire this lineage'):
+        resume.prepare_resume(run, root=tmp_path)

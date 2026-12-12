@@ -1,4 +1,4 @@
-"""`delivered-knowledge/6` reader, `player-knowledge/5` reads/compact queries and `bm25_1hop` ranking (#937, #950).
+"""`delivered-knowledge/7` reader, `player-knowledge/5` reads/compact queries and `bm25_1hop` ranking (#937, #950).
 
 Gate 1's Python half loads the shared reader fixtures; Gate 9 replays the #924 queries on test-only projections of
 the sealed `#896-b v91` and `#889 v17` files when the main checkout's evidence store holds them, and synthetic
@@ -38,7 +38,7 @@ from harness.player_view import UnsupportedResult, actor_error, actor_result
 from test_computer_runtime import make_runtime
 
 FIXTURES = Path(__file__).with_name('fixtures')
-SHARED = FIXTURES / 'delivered-knowledge-6'
+SHARED = FIXTURES / 'delivered-knowledge-7'
 PLAYER_FIXTURES = FIXTURES / 'player-knowledge-6'
 FULL = SHARED / 'valid' / 'full-graph-and-history.json'
 
@@ -67,7 +67,7 @@ def fact(identity: str, text: str, subject: str | None = None, *, step: int = 1,
 
 
 def document(articles: list[dict], facts: list[dict], history: dict | None = None, version: str = 'v1') -> dict:
-    """A closed `delivered-knowledge/6` file; backlinks and `cited_by_articles` are derived as the exporter does."""
+    """A closed `delivered-knowledge/7` file; backlinks and `cited_by_articles` are derived as the exporter does."""
     articles, facts = copy.deepcopy(articles), copy.deepcopy(facts)
     records = {r['id']: r for r in articles + facts}
     for record in articles + facts:
@@ -77,7 +77,7 @@ def document(articles: list[dict], facts: list[dict], history: dict | None = Non
         for cited in dict.fromkeys(f for claim in a['body'] for f in claim['facts']):
             records[cited]['cited_by_articles'].append(a['id'])
     return dict(schema=SCHEMA, version=version, commit='a' * 40, repository_id='b' * 40, coverage=None, frame_clocks={},
-                articles=articles, facts=facts, history=history or dict(replaced={}, ended=[], retracted=[]), archive={'records': []})
+                articles=articles, facts=facts, history=history if history is not None else empty()['history'], archive={'records': []})
 
 
 def store(articles: list[dict], facts: list[dict], history: dict | None = None) -> Knowledge:
@@ -158,7 +158,7 @@ def graph(version: str = 'v3', revision: str = 'v2', **guide) -> dict:
                     [fact('fact-a', 'A claim.', shadowed_by=['fact-b']),
                      fact('fact-b', 'A narrower claim.', step=2, scope=dict(game='example', ruleset='standard'),
                           links=[dict(rel='contradicts', target='fact-a')])],
-                    dict(replaced={'guide@v1': dict(reason='restated', by=['guide'], premise='uncertain')}, ended=[], retracted=[]),
+                    dict(replaced={'guide@v1': dict(reason='restated', by=['guide'], premise='uncertain')}, ended=[], retracted=[], retirement_evidence_candidates={}),
                     version=version)
 
 
@@ -441,7 +441,8 @@ def test_an_identifier_wins_over_an_equal_title_and_by_id_never_falls_back_to_a_
                        article('later', 'gone-fact', 'Lead.', ('Claim.', ['fact-a'])),
                        article('other', 'withheld-fact', 'Lead.', ('Claim.', ['fact-a']))],
                       [fact('fact-a', 'A claim.')],
-                      dict(replaced={'old-fact': dict(reason='corrected', by=['fact-a'], premise='stale')}, ended=['gone-fact'], retracted=[]))
+                      dict(replaced={'old-fact': dict(reason='corrected', by=['fact-a'], premise='stale')}, ended=['gone-fact'], retracted=[],
+                           retirement_evidence_candidates={}))
     assert read(knowledge, 'fact-a') == ('current', None, ['fact-a'])
     assert read(knowledge, 'old-fact') == ('corrected', 'old-fact', ['fact-a'])
     assert read(knowledge, 'gone-fact') == ('ended', 'gone-fact', [])
@@ -840,7 +841,7 @@ def test_the_player_view_refuses_malformed_or_oversized_compact_query_results():
             actor_result(bad)
 
 
-# Gate 9: the #924 queries on test-only projections of sealed files into `delivered-knowledge/6`.
+# Gate 9: the #924 queries on test-only projections of sealed files into `delivered-knowledge/7`.
 
 def _sealed(corpus: str) -> Path:
     """The sealed file, or a skip when this checkout holds no store. A clone recorded as holding the store

@@ -49,8 +49,8 @@ class Trace:
     def __init__(self, actor: str, start: float, sealed: bool = False) -> None:
         self.actor, self.wall, self.requests, self.images, self.omitted = actor, start, 0, 0, 0
         self.sealed, self.created = sealed, []  # `created`: the operations the calls made, in order
-        self.events = [dict(type='host-start', schema='player-host/14' if sealed else 'player-host/17',
-            telemetry_version=14 if sealed else 17, session=SESSION, actor_id=actor, wall_time=self.iso(), monotonic_ms=0)]
+        self.events = [dict(type='host-start', schema='player-host/14' if sealed else 'player-host/18',
+            telemetry_version=14 if sealed else 18, session=SESSION, actor_id=actor, wall_time=self.iso(), monotonic_ms=0)]
 
     def opid(self, name: str | None) -> str | None:
         return name if name is None or self.sealed else opid(name)
@@ -116,7 +116,7 @@ class Trace:
         if event_type == 'knowledge-delivery' and 'outcome' not in fields:
             fields['outcome'] = 'delivered'
         if event_type == 'knowledge-delivery':
-            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/5' if self.sealed else 'delivered-knowledge/6')
+            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/5' if self.sealed else 'delivered-knowledge/7')
         self.events.append(dict(type=event_type, kind=kind, receiving_player_request_id=receiving, text=text, **fields))
 
 

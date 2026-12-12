@@ -9,17 +9,18 @@ import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { contest, knowledge } from './delivery-scenario.mjs';
 import { cutBriefing, openingBriefing, rankOverflowEntries, representsUpdate, substantiveDelta, updateDelivery,
-  parseDeliveredKnowledgeJson, validateKnowledge, CUT_DELTA_CHARS, CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
+  parseDeliveredKnowledgeJson, redactDeliveryForTelemetry, validateKnowledge, CUT_DELTA_CHARS, CUT_BRIEFING_CHARS,
+  CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
 import { article, fact, model, position, reply, route, usageRecord, eventStream } from './host-scenario.mjs';
 import { runHost, withPlacedNotices } from '../host.mjs';
 
 // Evidence gate 1 (reader parity), Node half: tests/test_shared_shapes.py loads the same directory for the Python
 // reference, and the Python reader's suite loads it too.
-test('the shared delivered-knowledge/6 fixtures are accepted and refused with the coordinated sighting order',async () => {
+test('the shared delivered-knowledge/7 fixtures are accepted and refused with the coordinated sighting order',async () => {
   const fixtures = fileURLToPath(new URL('../../../tests/fixtures/',import.meta.url));
   const load = path => readFile(path,'utf8');
   const all = async kind => {
-    const directory = join(fixtures,'delivered-knowledge-6',kind);
+    const directory = join(fixtures,'delivered-knowledge-7',kind);
     const names = (await readdir(directory)).filter(name => name.endsWith('.json')).sort();
     return Promise.all(names.map(async name => [name,await load(join(directory,name))]));
   };
@@ -27,7 +28,7 @@ test('the shared delivered-knowledge/6 fixtures are accepted and refused with th
   assert.ok(valid.length > 0 && invalid.length > 0);
   for (const [name,value] of valid) assert.deepEqual(parseDeliveredKnowledgeJson(value),JSON.parse(value),name);
   for (const [name,value] of invalid) assert.throws(() => parseDeliveredKnowledgeJson(value),/^Error: invalid-delivered-knowledge/,name);
-  assert.equal(parseDeliveredKnowledgeJson(await load(join(fixtures,'delivered-knowledge-6','valid','empty.json'))).version,null);
+  assert.equal(parseDeliveredKnowledgeJson(await load(join(fixtures,'delivered-knowledge-7','valid','empty.json'))).version,null);
 });
 
 // Evidence gate 1 (reader parity): the revision order, derived graph and inherited flags are checked as
@@ -107,9 +108,12 @@ for (const terminal of ['pre-headers', '503', 'length', 'cost-unreported', 'retr
     assert.equal(placed.length, 1);
     const [event] = placed;
     assert.equal(event.outcome, ['retry-success','cost-unreported'].includes(terminal) ? 'delivered' : 'undelivered');
-    assert.deepEqual(event.article_ids, ['article-b', 'article-a']);
-    assert.deepEqual(event.fact_ids, ['fact-b', 'fact-a']);
-    assert.deepEqual(event.index_ids, ['fact-alone']);
+    assert.deepEqual(event.printed, {
+      world:[], world_compact:[], leads:['article-b','article-a'], index:['fact-alone'],
+      article_fact_ids:{'article-b':['fact-b'],'article-a':['fact-a']}, read_ids:{world:[], tactical:[]},
+      handbook:[], stale_premises:[],
+    });
+    assert.ok(!Object.hasOwn(payloadOf(event), 'working_state'));
     assert.equal(event.receiving_player_request_id, `request-${attempts}`);
     const response = events.find(item => item.type === 'response-complete' && item.request_id === event.receiving_player_request_id);
     assert.ok(response && events.indexOf(response) < events.indexOf(event));
@@ -132,6 +136,113 @@ test('clock_label enforces 64 Unicode code points (astral-plane parity with Pyth
 });
 
 const payloadOf = message => JSON.parse(message.text.split('\n')[1]);
+
+test('the handbook fits up to eight flat hubs without removing lead prose or masking omitted articles', () => {
+  const value = knowledge();
+  for (let n = 0; n < 9; n++) {
+    const hub = `hub-${n}`, member = `member-${n}`;
+    value.articles.push(
+      article(hub, {body:[{text:'Shared evidence.', facts:['fact-a']}],
+        backlinks:[{rel:'part_of', source:member}], last_confirmed:position(n + 10)}),
+      article(member, {body:[{text:'Shared evidence.', facts:['fact-a']}],
+        links:[{rel:'part_of', target:hub}]}),
+    );
+    value.facts[0].cited_by_articles.push(hub, member);
+  }
+  const briefing = openingBriefing(validateKnowledge(value));
+  const data = payloadOf(briefing);
+  assert.deepEqual(data.handbook.map(({id, members}) => [id, members]),
+    Array.from({length:8}, (_, n) => [`hub-${8 - n}`, [`member-${8 - n}`]]));
+  assert.deepEqual(briefing.printed.handbook, data.handbook.map(row => row.id));
+  assert.equal(briefing.printed.leads.length, value.articles.length);
+  assert.ok(briefing.printed.leads.includes('hub-8') && briefing.printed.leads.includes('member-8'));
+  assert.equal(data.memory_map.unlisted.articles, 0);
+
+  // Under article-cap pressure (> 64 articles), handbook still exposes hub members while unlisted.articles counts omitted prose honestly.
+  const crowded = knowledge();
+  const memberIds = [];
+  for (let n = 0; n < 70; n++) {
+    const member = `crowd-member-${n}`;
+    memberIds.push(member);
+    crowded.articles.push(article(member, {body:[{text:'Shared evidence.', facts:['fact-a']}],
+      links:[{rel:'part_of', target:'crowd-hub'}], last_confirmed:position(n + 2)}));
+    crowded.facts[0].cited_by_articles.push(member);
+  }
+  crowded.articles.push(article('crowd-hub', {body:[{text:'Shared evidence.', facts:['fact-a']}],
+    backlinks:memberIds.map(source => ({rel:'part_of', source})), last_confirmed:position(100)}));
+  crowded.facts[0].cited_by_articles.push('crowd-hub');
+  const crowdedBriefing = openingBriefing(validateKnowledge(crowded));
+  const crowdedData = payloadOf(crowdedBriefing);
+  assert.equal(crowdedData.handbook.length, 1);
+  assert.equal(crowdedData.handbook[0].id, 'crowd-hub');
+  assert.ok(crowdedData.handbook[0].members.some(id => !crowdedBriefing.printed.leads.includes(id)));
+  assert.equal(crowdedData.memory_map.unlisted.articles, crowded.articles.length - crowdedBriefing.printed.leads.length);
+});
+
+test('shared stale premises preserve Board pins and promote both kinds of current evidence', () => {
+  const value = knowledge();
+  value.history.ended.push('ended-premise');
+  value.history.retracted.push('constructor');
+  value.history.replaced['replaced-premise'] = {reason:'corrected', by:['fact-a'], premise:'stale'};
+  value.history.retirement_evidence_candidates['ended-premise'] = ['fact-b'];
+  const stale = (...stale_citations) => ({needs_review:true, stale_citations});
+  Object.assign(value.articles[0], stale('ended-premise'));
+  value.facts.push(fact('stale-z', stale('replaced-premise','ended-premise')),
+    fact('stale-a', stale('ended-premise')),
+    fact('stale-retracted', stale('constructor')),
+    fact('stale-replaced', stale('replaced-premise')),
+    fact('stale-pinned', stale('ended-premise')),
+    fact('world-unflagged', {scope:{game:'example', world:null}, branch_relation:'same'}));
+  const workingState = plan([item(1, {text:'Review the pinned observation', refs:[{kind:'fact_id', id:'stale-pinned'}]})]);
+  const briefing = openingBriefing(validateKnowledge(value), {workingState});
+  const data = payloadOf(briefing);
+  assert.deepEqual(data.stale_premises, [
+    {premise_id:'constructor', disposition:'retracted', dependent_ids:['stale-retracted']},
+    {premise_id:'ended-premise', disposition:'ended', candidate_evidence:['fact-b'],
+      dependent_ids:['article-a','stale-a','stale-z']},
+    {premise_id:'replaced-premise', disposition:'replaced', reason:'corrected', superseded_by:['fact-a'],
+      dependent_ids:['stale-replaced']},
+  ]);
+  assert.deepEqual(briefing.printed.stale_premises,
+    data.stale_premises.map(({premise_id, dependent_ids}) => ({premise_id, dependent_ids})));
+  assert.equal(briefing.printed.world[0], 'stale-pinned');
+  for (const id of ['fact-a','fact-b']) {
+    assert.ok(briefing.printed.world.includes(id));
+    assert.ok(briefing.printed.world.indexOf(id) < briefing.printed.world.indexOf('world-unflagged'));
+  }
+  for (const {dependent_ids} of data.stale_premises) {
+    assert.ok(dependent_ids.every(id => ![...briefing.printed.world, ...briefing.printed.world_compact,
+      ...briefing.printed.leads, ...briefing.printed.index].includes(id)));
+  }
+  assert.equal(data.memory_map.unlisted.articles, 0);
+  const redacted = redactDeliveryForTelemetry(briefing);
+  assert.deepEqual(redacted.printed, briefing.printed);
+  assert.ok(!Object.hasOwn(payloadOf(redacted), 'working_state'));
+});
+
+test('budgeted stale groups, compact World Situation rows and overflow report only fitted IDs', () => {
+  const value = knowledge();
+  value.history.ended.push('ended-premise');
+  for (let n = 0; n < 32; n++) {
+    value.facts.push(fact(`stale-observation-with-a-long-id-${String(n).padStart(2, '0')}`,
+      {needs_review:true, stale_citations:['ended-premise']}));
+    value.facts.push(fact(`flag-${n}`, {needs_review:true,
+      text:'A long flagged observation '.repeat(12), subject:'A long observation subject '.repeat(12)}));
+    value.facts.push(fact(`unfiled-${n}`, {text:'Brief observation.'}));
+  }
+  const reservedChars = CUT_DELTA_CHARS;
+  const briefing = cutBriefing(validateKnowledge(value), {reservedChars});
+  const data = payloadOf(briefing);
+  const [group] = data.stale_premises;
+  assert.ok(group.unlisted_dependents > 0);
+  assert.equal(group.dependent_ids.length + group.unlisted_dependents, 32);
+  assert.deepEqual(briefing.printed.stale_premises, [{premise_id:group.premise_id, dependent_ids:group.dependent_ids}]);
+  assert.ok(briefing.printed.world_compact.length > 0);
+  assert.deepEqual(briefing.printed.world, data.world_situation.rows.filter(row => row.lead || row.index).map(row => row.id));
+  assert.deepEqual(briefing.printed.world_compact, data.world_situation.rows.filter(row => !row.lead && !row.index).map(row => row.id));
+  assert.deepEqual(briefing.printed.read_ids, {world:data.world_situation.read_ids, tactical:data.tactical_overflow.read_ids});
+  assert.ok(briefing.text.length + reservedChars <= CUT_BRIEFING_CHARS);
+});
 
 test('briefing orients the player to automatic delivery and all on-demand tools, with one quoted JSON line', () => {
   const value = knowledge();
@@ -270,9 +381,9 @@ test('overflow ranking walks weighted Unicode matches, citations and state-key d
   for (const make of [openingBriefing, cutBriefing]) {
     const briefing = make(value, {workingState, reservedChars:2000});
     assert.ok(briefing.text.length + 2000 <= CUT_BRIEFING_CHARS);
-    assert.equal(briefing.article_ids.length, 64);
-    assert.ok(briefing.article_ids.includes('article-a'));
-    assert.ok(briefing.article_ids.includes('article-b'));
+    assert.equal(briefing.printed.leads.length, 64);
+    assert.ok(briefing.printed.leads.includes('article-a'));
+    assert.ok(briefing.printed.leads.includes('article-b'));
     const payload = payloadOf(briefing);
     assert.ok(payload.unlisted_entries > 0);
     assert.equal(payload.working_state.items[0].parked_cuts, 0);
@@ -315,7 +426,9 @@ test('the cut delta ceiling preserves the protected view and the entire map cens
     standalone_facts:value.facts.filter(item => !item.cited_by_articles.length && !visible.has(item.id)).length,
   });
   assert.deepEqual(data.memory_map.world_bound, {
-    topics:{'local-0':1, 'local-1':1}, other_topics:30, other_records:30,
+    topics:Object.fromEntries(['local-0','local-1','local-10','local-11','local-12','local-13',
+      'local-14','local-15','local-16','local-17','local-18','local-19'].map(tag => [tag, 1])),
+    other_topics:20, other_records:20,
   });
   assert.deepEqual(data.memory_map.game_wide, {
     topics:{mechanics:40, '(untagged)':5}, other_topics:0, other_records:0,
@@ -395,6 +508,20 @@ test('world state and routine rows leave standalone capacity for tactical rankin
   assert.deepEqual(Buffer.from(JSON.stringify(appended.slice(0, prefix.length))), Buffer.from(JSON.stringify(prefix)));
 });
 
+test('Board text ranks flagged and routine world rows within their priority tiers', () => {
+  const value = {...knowledge(), articles:[], facts:[]};
+  const bound = {scope:{game:'example', world:null}, branch_relation:'same'};
+  value.facts.push(
+    fact('flag-new', {...bound, needs_review:true, seen:position(8), text:'Routine marker'}),
+    fact('flag-related', {...bound, needs_review:true, text:'Quartz'}),
+    fact('world-new', {...bound, seen:position(10), text:'Routine observation'}),
+    fact('world-related', {...bound, text:'Quartz'}),
+  );
+  const workingState = plan([item(1, {status:'active', text:'Check quartz'})]);
+  assert.deepEqual(openingBriefing(validateKnowledge(value), {workingState}).printed.world,
+    ['flag-related','flag-new','world-related','world-new']);
+});
+
 test('more than twelve pins and flags still preserve all mandatory rows and leave remaining standalone slots to tactical', () => {
   const value = {...knowledge(), articles:[], facts:[]};
   const world = {scope:{game:'example', world:null}, branch_relation:'same'};
@@ -408,7 +535,7 @@ test('more than twelve pins and flags still preserve all mandatory rows and leav
   const data = payloadOf(briefing);
   assert.deepEqual(data.world_situation.rows.map(row => row.id), flags.map(row => row.id));
   assert.equal(data.index.length, 9);
-  assert.equal(briefing.index_ids.length, 24);
+  assert.equal(briefing.printed.world.length + briefing.printed.index.length, 24);
 });
 
 test('read IDs resolve to current records before hop propagation, without matching their slug words', () => {

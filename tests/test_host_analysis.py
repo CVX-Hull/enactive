@@ -22,7 +22,7 @@ def test_delivered_reminder_is_a_notice_for_prompt_composition_pairs(tmp_path):
         if type_ in ('request-start', 'response-complete'):
             fields.setdefault('purpose', 'player')
         if type_ == 'knowledge-delivery':
-            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/6')
+            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/7')
         return dict(type=type_,monotonic_ms=at,**fields)
     def request(key,at):
         return [event('request-start',at,request_id=key),
@@ -30,7 +30,7 @@ def test_delivered_reminder_is_a_notice_for_prompt_composition_pairs(tmp_path):
                   usage=dict(input=10,output=1,cacheRead=0,cacheWrite=0)),
             event('tool-start',at+2,request_id=key,tool_call_id='call',tool='x',arguments={}),
             event('tool-result',at+3,request_id=key,tool_call_id='call',result={'content':[{'type':'text','text':'x'}]})]
-    events=[event('host-start',0,schema='player-host/17',telemetry_version=17),*request('request-1',1),
+    events=[event('host-start',0,schema='player-host/18',telemetry_version=18),*request('request-1',1),
         event('knowledge-delivery',5,kind='reminder',outcome='delivered',receiving_player_request_id='request-2'),
         *request('request-2',6),
         # A delivered knowledge update is a message the host added too; a refused one added nothing.
@@ -62,9 +62,9 @@ class HostAnalysisTests(unittest.TestCase):
         if kind in ("request-start", "response-complete"):
             fields.setdefault("purpose", "player")
         if kind == "knowledge-delivery":
-            fields.setdefault("delivered_knowledge_schema", "delivered-knowledge/6")
+            fields.setdefault("delivered_knowledge_schema", "delivered-knowledge/7")
         if kind == "host-start":
-            fields = {"schema": "player-host/17", "telemetry_version": 17, **fields}
+            fields = {"schema": "player-host/18", "telemetry_version": 18, **fields}
         return dict(type=kind, monotonic_ms=at, **fields)
 
     def test_historical_reflection_diagnostic_codes_roll_up_when_present(self):
@@ -396,9 +396,10 @@ class HostAnalysisTests(unittest.TestCase):
                        {"schema": "player-host/9", "telemetry_version": 9},
                        {"schema": "player-host/10", "telemetry_version": 10},
                        {"schema": "player-host/11", "telemetry_version": 11},
-                       {"schema": "player-host/17", "telemetry_version": 11},
-                       {"schema": "player-host/17", "telemetry_version": 1},
-                       {"schema": "player-host/17", "telemetry_version": True}):
+                       {"schema": "player-host/17", "telemetry_version": 17},
+                       {"schema": "player-host/18", "telemetry_version": 11},
+                       {"schema": "player-host/18", "telemetry_version": 1},
+                       {"schema": "player-host/18", "telemetry_version": True}):
             row = analyze_trace(self.trace([dict(type="host-start", monotonic_ms=0, **fields)]))
             self.assertEqual(row["coverage"], "unsupported_version")
             self.assertNotIn("requests", row)

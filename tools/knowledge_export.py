@@ -17,7 +17,7 @@ import numpy as np
 from harness.curator import check, temporal
 from harness.curator.knowledge import KnowledgeError, Repository, _git
 from harness.jsonio import canonical, strict_loads
-from harness.player.knowledge import SCHEMA, _classified, _valid as valid_delivery, empty
+from harness.player.knowledge import EMPTY_HISTORY, SCHEMA, _classified, _valid as valid_delivery, empty
 from harness.trace.projection import valid_context
 
 PRIVATE_FILES = {'knowledge-full.json', 'units.json'}
@@ -33,7 +33,7 @@ REASON_ORDER = {'restated': 0, 'narrowed': 1, 'changed': 2, 'corrected': 3}
 
 
 def _empty_history() -> dict:
-    return dict(replaced={}, ended=[], retracted=[])
+    return copy.deepcopy(EMPTY_HISTORY)
 
 
 def _validate_delivery(value: dict) -> None:
@@ -467,6 +467,20 @@ class _TargetView(temporal.BranchView):
             history[key] = sorted(set(history[key]))
         # Article slugs can have several historical revisions; terminal states are disjoint.
         history['ended'] = sorted(set(history['ended']) - set(history['retracted']))
+        evidence_by_source: dict[str, set[str]] = defaultdict(set)
+        for fact in delivered['facts']:
+            if not fact['unverified_branch']:
+                for source in fact['citation_source_ids']:
+                    evidence_by_source[source].add(fact['id'])
+        for identity in history['ended']:
+            row = rows.get(identity)
+            if row is None or row['record'] != 'fact':
+                continue
+            candidates = {candidate for event in row.get('retired', {}).get('events', ())
+                          if self.event_applies(event, event['end_citations'], self.lineage, self.snapshot) is True
+                          for source in event['end_citations'] for candidate in evidence_by_source.get(source, ())}
+            if candidates:
+                history['retirement_evidence_candidates'][identity] = sorted(candidates)
         return history, self._archive(delivered, public, historical, history)
 
     def _archive(self, delivered: dict, public: dict, historical: dict, history: dict) -> dict:
@@ -758,6 +772,16 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
         delivered['archive'] = {'records': []}
     history = delivered['history']
     named_history = set(history['replaced']) | set(history['ended']) | set(history['retracted'])
+    history_by_key: dict[tuple[str | None, str], set[str]] = defaultdict(set)
+    if target is not None:
+        rows = target.snapshot.rows
+        for identity in named_history:
+            old = rows.get(identity, {})
+            if (key := old.get('state_key')) and not any(
+                successor in named_history and rows[successor].get('state_key') == key
+                for successor in old.get('superseded_by', ())
+            ):
+                history_by_key[(old.get('scope', {}).get('world'), key)].add(identity)
     review.update(full_contested - contested)
     _scrub_projection(delivered, eligible, target)
 
@@ -788,9 +812,14 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
 
     for row in records:
         identity = row['id']
+        stale_targets = stale_by_id.get(identity, ())
+        stale_ids = named_history.intersection(stale_targets)
+        row_world = target.snapshot.rows.get(identity, {}).get('scope', {}).get('world') if target is not None else None
+        for target_id in stale_targets:
+            stale_ids.update(history_by_key.get((row_world, target_id), ()))
         row.update(lifecycle_state='contested' if identity in contested else 'active',
                    needs_review=identity in review,
-                   stale_citations=sorted(set(stale_by_id.get(identity, ())) & named_history),
+                   stale_citations=sorted(stale_ids),
                    backlinks=backlinks[identity], shadowed_by=sorted(shadowed[identity]),
                    contradicted_by=sorted(contradicted[identity]))
         if 'body' not in row:

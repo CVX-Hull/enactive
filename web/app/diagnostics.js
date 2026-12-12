@@ -11,7 +11,7 @@ import {CommitHistory, PlanReader} from './records.js';
 
 export {toolLabel};
 
-const PLAN_NOTICE_KINDS = ['premise-degraded', 'parked-recheck', 'resume-degraded', 'stall-detected', 'pre-cut-watermark'];
+const PLAN_NOTICE_KINDS = ['premise-degraded', 'parked-recheck', 'resume-degraded', 'stall-detected', 'pre-cut-watermark', 'strategic-review', 'recurrence-cue'];
 /** The recorded tail-notice kinds with a count, optionally only `kinds`, as `kind ×n` words. */
 const noticeKinds = (notices, kinds = null) => Object.entries(notices?.by_kind || {})
   .filter(([kind, n]) => n && (!kinds || kinds.includes(kind))).map(([kind, n]) => `${noticeKindsText([kind])} ×${count(n)}`).join(' · ');

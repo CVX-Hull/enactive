@@ -50,7 +50,7 @@ def test_judged_facts_builder_resolves_shared_facts_from_the_recorded_citing_art
         live_knowledge_updates=False,files={'delivered-knowledge.json':hashes['delivered-knowledge.json']},
         private_files={n:hashes['private/'+n] for n in ('knowledge-full.json','units.json')})))
     actor=package/'actors/actor-1';actor.mkdir(parents=True)
-    (actor/'host.jsonl').write_text(json.dumps(dict(type='host-start',schema='player-host/17',telemetry_version=17,session='a'*32,actor_id='actor-1'))+'\n')
+    (actor/'host.jsonl').write_text(json.dumps(dict(type='host-start',schema='player-host/18',telemetry_version=18,session='a'*32,actor_id='actor-1'))+'\n')
     value=build_facts(tmp_path/'memory-measure/result',[package])['admissions']['package']['actor-1']
     route='index' if articles_delivered else 'withheld'
     assert any(f['id']=='fact-3' for f in value[route])
@@ -100,7 +100,7 @@ def test_facts_builder_requires_private_selection_only_on_current_packages(tmp_p
 
 @pytest.mark.parametrize('schema', ['campaign-run/19', 'campaign-run/10'])
 def test_facts_builder_reads_each_package_version_with_the_knowledge_version_it_was_frozen_with(tmp_path, schema):
-    """Sealed campaign-run/10 packages keep delivered-knowledge/1. Current packages hold delivered-knowledge/6."""
+    """Sealed campaign-run/10 packages keep delivered-knowledge/1. Current packages hold delivered-knowledge/7."""
     from harness.player.knowledge import empty
     current = schema == 'campaign-run/19'
     other = frozen_package(tmp_path/'other', schema, ARCHIVED_EMPTY if current else empty())
@@ -140,12 +140,14 @@ def test_builder_uses_first_text_exposure_and_last_completed_player_decision(tmp
     (package/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/19', context={},session='a'*32, labels=dict(world=None, lineage=None),
         live_knowledge_updates=False,files={'delivered-knowledge.json':hashes['delivered-knowledge.json']},
         private_files={name:hashes['private/'+name] for name in ('knowledge-full.json','units.json')})))
-    events=[dict(type='host-start',schema='player-host/17',telemetry_version=17,session='a'*32,actor_id='b'*32),
-            dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/6',kind='briefing',outcome='delivered',text='briefing',fact_ids=['brief'],receiving_player_request_id='request-1')]
+    events=[dict(type='host-start',schema='player-host/18',telemetry_version=18,session='a'*32,actor_id='b'*32),
+            dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/7',kind='briefing',outcome='delivered',text='briefing',
+                 printed=dict(world=['brief'],world_compact=[],leads=[],index=[],article_fact_ids={},read_ids=dict(world=[],tactical=[]),handbook=[],stale_premises=[]),
+                 receiving_player_request_id='request-1')]
     for number,identity in ((1,None),(2,'read-first'),(3,None),(4,'lead-first')):
         if number==3:
             events.extend([dict(type='knowledge-recall',kind='reminder',status='selected',article_ids=['article-lead-first'],request_id='recall-2'),
-                dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/6',kind='reminder',outcome='delivered',text='reminder',fact_ids=['read-first','lead-first'],
+                dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/7',kind='reminder',outcome='delivered',text='reminder',fact_ids=['read-first','lead-first'],
                      recall_request_id='recall-2',receiving_player_request_id='request-3')])
         request=f'request-{number}'
         events.extend([dict(type='request-start', purpose='player',request_id=request),
@@ -176,7 +178,7 @@ def test_builder_uses_first_text_exposure_and_last_completed_player_decision(tmp
 
 
 def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_recall_precision(tmp_path):
-    """Under player-host/17 and player-knowledge/5:
+    """Under player-host/18 and player-knowledge/5:
     - `outcome='undelivered'` and missing `outcome` never count as delivered exposure, while archived `/11`
       briefings/reminders without `outcome` still do.
     - Compact `player-knowledge/5` query `hits` are projected by `record_ids` but ignored by `memory_measure`
@@ -205,10 +207,11 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
         files={'delivered-knowledge.json': hashes['delivered-knowledge.json']},
         private_files={name: hashes['private/' + name] for name in ('knowledge-full.json', 'units.json')})))
     events = [
-        dict(type='host-start', schema='player-host/17', telemetry_version=17, session='a' * 32, actor_id='b' * 32),
+        dict(type='host-start', schema='player-host/18', telemetry_version=18, session='a' * 32, actor_id='b' * 32),
         # Undelivered briefing must not credit 'undelivered'.
-        dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/6', kind='briefing', outcome='undelivered', text='failed',
-             fact_ids=['undelivered'], receiving_player_request_id='request-1'),
+        dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/7', kind='briefing', outcome='undelivered', text='failed',
+             printed=dict(world=['undelivered'],world_compact=[],leads=[],index=[],article_fact_ids={},read_ids=dict(world=[],tactical=[]),handbook=[],stale_premises=[]),
+             receiving_player_request_id='request-1'),
         dict(type='request-start', purpose='player', request_id='request-1'),
         dict(type='response-complete', purpose='player', request_id='request-1', stop_reason='toolUse'),
         dict(type='tool-start', request_id='request-1', tool_call_id='c1', tool='player_knowledge_query', arguments=dict(query='hit')),
@@ -230,7 +233,7 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
         # Recall selects both article-kept and article-stripped, but placement filtering delivers only 'kept'.
         dict(type='knowledge-recall', kind='reminder', status='selected',
              article_ids=['article-kept', 'article-stripped'], request_id='recall-1'),
-        dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/6', kind='reminder', outcome='delivered', text='reminder',
+        dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/7', kind='reminder', outcome='delivered', text='reminder',
              fact_ids=['kept'], recall_request_id='recall-1', receiving_player_request_id='request-3'),
         dict(type='request-start', purpose='player', request_id='request-3'),
         dict(type='response-complete', purpose='player', request_id='request-3', stop_reason='stop'),
@@ -260,7 +263,7 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
     # Historical `/11` trace without `outcome` still records briefing exposure in `host_facts`.
     hist_events = (
         HostEvent('a1', 1, 'host-start', 1.0, 0.0, dict(type='host-start', schema='player-host/11', telemetry_version=11, actor_id='a1')),
-        HostEvent('a1', 2, 'knowledge-delivery', 2.0, 1.0, dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/6', kind='briefing', text='legacy', receiving_player_request_id='request-1'), exposed=True),
+        HostEvent('a1', 2, 'knowledge-delivery', 2.0, 1.0, dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/7', kind='briefing', text='legacy', receiving_player_request_id='request-1'), exposed=True),
     )
     assert len(host_facts(['a1'], {'a1': hist_events}).deliveries) == 1
 

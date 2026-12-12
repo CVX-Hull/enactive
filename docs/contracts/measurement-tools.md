@@ -67,11 +67,16 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
   enter the counterfactual. `decision_effect` stays `null` until independently
   adjudicated.
 - **Briefing omissions (`briefing_omissions`).** Each delivered opening or cut briefing
-  records which active world facts in the adopted version are absent from its printed
-  fact rows (standalone index rows and filed World Situation rows) and fact IDs printed
-  inline on article rows (read-next pointer IDs in `world_situation.read_ids` and
-  `tactical.read_ids` are not counted as shown).
-  Linked world articles are recorded even when a cited fact was not displayed inline.
+  reads the typed `printed` payload (`world`, `world_compact`, `leads`, `index`,
+  `article_fact_ids`, `read_ids`, `handbook`, `stale_premises`) and
+  records which active world facts in the adopted version are absent from its full-prose
+  printed fact rows (`printed.world`, `printed.index`) and fact IDs printed
+  inline on article rows (`printed.article_fact_ids`). Compact `world_compact` rows,
+  read-next pointer IDs in `printed.read_ids.world` and `printed.read_ids.tactical`,
+  grouped `stale_premises` dependents, and `handbook` directory pointers are tracked
+  separately from full-prose fact exposure.
+  Linked world articles (`listed_world_articles`) cover citing world articles listed in
+  `printed.leads`, `printed.world`, and `printed.world_compact` even when a cited fact was not displayed inline.
   Discovery is bounded to the same context epoch and stops at any earlier briefing that
   displays the fact again; the first in-epoch fact hit, read, article body, explicit
   citation or earned working-state reference is evidence of discovery, with
@@ -288,7 +293,7 @@ IDs against the store and the manifest bytes against the SHA-256 in the
 `campaign-watch-start/5` record (which carries no labels of its own), and supplies `world` and
 `lineage` from the manifest's closed `labels`, `parent_checkpoint_sha256` from top-level
 `lineage`, and run-wide axes from top-level `context`. A retired manifest or a host trace whose header differs from
-`player-host/17` with telemetry version 17 raises `ProjectionError`. The live
+`player-host/18` with telemetry version 18 raises `ProjectionError`. The live
 projector accepts only the current journal as an optional store and projects it
 to `journal.json`.
 
@@ -366,8 +371,8 @@ only over a run of its own kind and a mixed pair is refused.
 
 `python -m tools.eviction_prefix_replay RUN... [--details] [--schedule FILE] [--coordinated]`
 replays the image projection and eviction policies over the recorded requests of current
-(`player-host/17`, telemetry 17, an optional `campaign-run/19` manifest, actors in numeric
-`actor-<N>` order) or sealed historical (`player-host/13` and `/14`) runs, never mixed in one
+(`player-host/18`, telemetry 18, an optional `campaign-run/19` manifest, actors in numeric
+`actor-<N>` order) or sealed historical (`player-host/13`, `/14`, and `/17`) runs, never mixed in one
 command. When a `broker-refusal` with status `402` and code `spend-reserve-reached` is
 followed by an exact-prefix append carrying a `tail-notice` with `orderly_stop`, the reader
 reuses the refused logical request's image projection and adds a text estimate to the
@@ -461,7 +466,7 @@ fact. The player never sees the private inputs.
 
 The facts builder verifies the [private selection](player-host.md#delivered-knowledge)
 against the package world, lineage, context and delivered file digest. It binds
-the delivered version to the admitted manifest, including `delivered-knowledge/6`
+the delivered version to the admitted manifest, including `delivered-knowledge/7`
 on `campaign-run/19` and the original schemas for the
 [closed offline archive](evaluation-record.md#implementation-rules). The frozen-arm
 builder refuses packages with live updates because an adopted version can deliver

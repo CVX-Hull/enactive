@@ -11,9 +11,9 @@ export function versionNumber(version) {
   return match && safeNatural(Number(match[1])) ? Number(match[1]) : null;
 }
 
-// The closed `delivered-knowledge/6` forms.
+// The closed `delivered-knowledge/7` forms.
 // `harness/player/knowledge.py` accepts and refuses exactly the same files; both suites load the shared fixtures in
-// tests/fixtures/delivered-knowledge-5/.
+// tests/fixtures/delivered-knowledge-7/.
 const ID = /^[a-z0-9][a-z0-9-]{0,63}(?![\s\S])/, REVISION = /^[a-z0-9][a-z0-9-]{0,63}@v(0|[1-9][0-9]*)(?![\s\S])/;
 const SOURCE = /^[0-9a-f]{32}-[1-9][0-9]*(?![\s\S])/, ALIAS = /^s(?:0[1-9]|[1-9][0-9]+)(?![\s\S])/, TAG = /^[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])/;
 const AXIS = /^[a-z][a-z0-9_]{0,31}(?![\s\S])/, ASCII = /^[ -~]{1,64}(?![\s\S])/;
@@ -140,9 +140,12 @@ const validFact = (value, articles, publicIds, historyIds, deliveredKeys) => {
 // replace it, and an earlier article revision `<slug>@vK` names its own current slug and is strictly earlier than
 // the delivered `<slug>@vM` (K < M). `revisions` maps each delivered slug to M.
 const validHistory = (history, articles, facts, publicIds, revisions) => {
-  const {replaced, ended, retracted} = history;
+  const {replaced, ended, retracted, retirement_evidence_candidates: candidates} = history;
   if (!strings(ended, id => ID.test(id) && !publicIds.has(id))
       || !strings(retracted, id => ID.test(id) && !publicIds.has(id) && !ended.includes(id))) return false;
+  const endedIds = new Set(ended);
+  if (!Object.entries(candidates).every(([id, ids]) => endedIds.has(id)
+      && strings(ids, factId => facts.has(factId)) && ids.length > 0 && sorted(ids))) return false;
   return Object.entries(replaced).every(([key, entry]) => {
     if (publicIds.has(key) || ended.includes(key) || retracted.includes(key)
         || !exactly(entry, ['reason','by','premise']) || !Array.isArray(entry.by) || entry.by.length === 0
@@ -274,10 +277,11 @@ function validArchive({records}, version, articles, facts, revisions, keys, sour
 
 export function validateKnowledge(value) {
   const invalid = () => { throw new Error('invalid-delivered-knowledge'); };
-  if (!exactly(value, TOP_FIELDS) || value.schema !== 'delivered-knowledge/6' || !Array.isArray(value.articles)
+  if (!exactly(value, TOP_FIELDS) || value.schema !== 'delivered-knowledge/7' || !Array.isArray(value.articles)
       || !Array.isArray(value.facts) || !record(value.frame_clocks)
       || !exactly(value.archive, ['records']) || !Array.isArray(value.archive.records)
-      || !exactly(value.history, ['replaced','ended','retracted'])
+      || !exactly(value.history, ['replaced','ended','retracted','retirement_evidence_candidates'])
+      || !record(value.history.retirement_evidence_candidates)
       || !record(value.history.replaced) || !Array.isArray(value.history.ended) || !Array.isArray(value.history.retracted)) invalid();
   const {history} = value;
   // The empty file names no version, commit, repository, coverage, frame_clocks, record or history.
@@ -285,7 +289,8 @@ export function validateKnowledge(value) {
     if (value.commit !== null || value.repository_id !== null || value.coverage !== null
         || Object.keys(value.frame_clocks).length > 0 || value.articles.length > 0
         || value.facts.length > 0 || Object.keys(history.replaced).length > 0 || history.ended.length > 0
-        || history.retracted.length > 0 || value.archive.records.length > 0) invalid();
+        || history.retracted.length > 0 || Object.keys(history.retirement_evidence_candidates).length > 0
+        || value.archive.records.length > 0) invalid();
     return value;
   }
   // A published version names its tag's commit and its repository.
@@ -545,6 +550,9 @@ const WORLD_SITUATION_MIN_CHARS = 800;
 const WORLD_SITUATION_TARGET_CHARS = 6_500;
 const WORLD_STATE_STANDALONE_FACTS = 8;
 const TACTICAL_MIN_STANDALONE_FACTS = 12;
+const HANDBOOK_HUBS = 8;
+const HANDBOOK_CHARS = 1_200;
+const MEMORY_MAP_TOPICS = 12;
 export const CUT_DELTA_CHARS = CUT_BRIEFING_CHARS - WORKING_STATE_CHARS
   - BRIEFING_METADATA_RESERVE - WORLD_SITUATION_MIN_CHARS;
 const OVERFLOW_IDS = 3;
@@ -722,6 +730,7 @@ const PRECEDENCE = 'Live same-scope screen overrides memory. Off-screen memory s
 const CAPABILITIES = 'Briefings, cut changes_since and substantive mid-segment updates arrive automatically. '
   + 'Search topics with player_knowledge_query. Use player_knowledge_read for a slug, ID, title or state_key, '
   + 'and player_source for current, omitted or same-lineage cited frames (including depiction_source_id). '
+  + 'Read handbook members and stale dependents by ID. Candidate evidence shares a retirement citation. '
   + 'Report screen mismatches with player_hint. Maintain goals and ready_when conditions with update_plan. A kind fact row id or an article row fact_ids entry can be read with player_knowledge_read or pinned in update_plan as a fact_id premise (state_key to track existence or value). Carry the current situation in your handoff or finish summary.';
 
 function envelope(label, data) {
@@ -748,10 +757,52 @@ function memoryMap(records, classOf) {
   }
   const summarize = topics => {
     const ordered = [...topics].sort(([a, countA], [b, countB]) => countB - countA || (a < b ? -1 : 1));
-    return {topics:Object.fromEntries(ordered.slice(0, 2)), other_topics:Math.max(0, ordered.length - 2),
-      other_records:ordered.slice(2).reduce((sum, [, count]) => sum + count, 0)};
+    return {topics:Object.fromEntries(ordered.slice(0, MEMORY_MAP_TOPICS)),
+      other_topics:Math.max(0, ordered.length - MEMORY_MAP_TOPICS),
+      other_records:ordered.slice(MEMORY_MAP_TOPICS).reduce((sum, [, count]) => sum + count, 0)};
   };
   return {game_wide:summarize(scopes.game_wide), world_bound:summarize(scopes.world_bound), unlisted};
+}
+
+function stalePremiseGroups(records, history, boardIds) {
+  const groups = new Map();
+  const ended = new Set(history.ended);
+  for (const item of records) {
+    if (boardIds.has(item.id) || !item.needs_review || !item.stale_citations.length) continue;
+    const premise_id = [...item.stale_citations].sort()[0];
+    if (!groups.has(premise_id)) {
+      const replacement = Object.hasOwn(history.replaced, premise_id) ? history.replaced[premise_id] : null;
+      const candidates = ended.has(premise_id) && Object.hasOwn(history.retirement_evidence_candidates, premise_id)
+        ? history.retirement_evidence_candidates[premise_id] : null;
+      groups.set(premise_id, {
+        premise_id, disposition:replacement ? 'replaced' : ended.has(premise_id) ? 'ended' : 'retracted',
+        ...(replacement ? {reason:replacement.reason, superseded_by:replacement.by} : {}),
+        ...(candidates?.length ? {candidate_evidence:candidates} : {}),
+        dependent_ids:[],
+      });
+    }
+    groups.get(premise_id).dependent_ids.push(item.id);
+  }
+  return [...groups.values()].sort((a, b) => a.premise_id < b.premise_id ? -1 : 1);
+}
+
+/** Fit a directory row and a prefix of its sorted IDs, accounting for the remaining count. */
+function fitDirectoryRow(entry, idsField, unlistedField, budget, totalIds = entry[idsField].length) {
+  const ids = entry[idsField];
+  const row = {...entry, [idsField]:[], [unlistedField]:totalIds};
+  let chars = JSON.stringify(row).length;
+  for (const id of ids) {
+    const remaining = row[unlistedField] - 1;
+    const countChars = remaining ? String(remaining).length - String(remaining + 1).length
+      : -(JSON.stringify(unlistedField).length + 3);
+    const extra = JSON.stringify(id).length + Number(row[idsField].length > 0) + countChars;
+    if (chars + extra > budget) break;
+    row[idsField].push(id);
+    row[unlistedField] = remaining;
+    chars += extra;
+  }
+  if (!row[unlistedField]) delete row[unlistedField];
+  return row[idsField].length && chars <= budget ? {row, chars} : null;
 }
 
 function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingState = emptyWorkingState(), evidence, reservedChars = 0} = {}) {
@@ -761,41 +812,76 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
   const classOf = item => item.body ? 'articles' : filed.has(item.id) ? 'filed_facts' : 'standalone_facts';
   const seeds = boardSeeds(workingState);
   const boardIds = new Set(resolveRefs(knowledge, seeds.ids));
-  const priority = item => boardIds.has(item.id) ? 0 : statusOf(item).length ? 1 : item.state_key ? 2 : 3;
-  const states = records.filter(item => priority(item) === 2);
-  const rankedStates = rankOverflowEntries(knowledge, seeds.text, [...boardIds], states);
-  const protectedEntries = [
-    ...records.filter(item => priority(item) === 0),
-    ...records.filter(item => priority(item) === 1),
-    ...rankedStates,
-    ...states.filter(item => item.shadowed_by.length),
-    ...records.filter(item => priority(item) === 3 && worldBound(item) && !filed.has(item.id)),
-  ];
-  const world = {rows:[], unlisted:protectedEntries.length, read_ids:[]};
+  const groups = stalePremiseGroups(records, knowledge.history, boardIds);
+  const world = {rows:[], unlisted:0, read_ids:[]};
   const tacticalOverflow = {unlisted:records.length - filed.size, read_ids:[]};
   const data = {grants_authority:false, version:knowledge.version, coverage:knowledge.coverage,
     capabilities:CAPABILITIES,
     memory_map:memoryMap(records, classOf), working_state:planProjection(workingState, evidence, WORKING_STATE_CHARS),
-    world_situation:world, leads:[], index:[], tactical_overflow:tacticalOverflow,
+    world_situation:world, stale_premises:[], handbook:[], leads:[], index:[], tactical_overflow:tacticalOverflow,
     unlisted_entries:records.length - filed.size};
-  const shown = [];
+  const byId = new Map(records.map(item => [item.id, item]));
+  const shown = new Set();
+  const markShown = item => {
+    if (shown.has(item.id)) return;
+    shown.add(item.id);
+    data.memory_map.unlisted[classOf(item)]--;
+    if (!filed.has(item.id)) data.unlisted_entries--;
+  };
   let articles = 0, standalone = 0;
   const canList = item => item.body ? articles < CUT_BRIEFING_ARTICLES
     : filed.has(item.id) || standalone < CUT_BRIEFING_FACTS;
   const list = item => {
     articles += Number(Boolean(item.body));
     standalone += Number(!item.body && !filed.has(item.id));
-    shown.push(item);
-    data.memory_map.unlisted[classOf(item)]--;
-    if (!filed.has(item.id)) data.unlisted_entries--;
+    markShown(item);
   };
   const idSpace = (entries, limit) => entries.map(item => JSON.stringify(item.id).length + 1)
     .sort((a, b) => b - a).slice(0, limit).reduce((sum, length, i) => sum + length - Number(i === 0), 0);
   const maxChars = CUT_BRIEFING_CHARS - reservedChars;
-  const worldBudget = Math.min(WORLD_SITUATION_TARGET_CHARS, maxChars - BRIEFING_METADATA_RESERVE - WORKING_STATE_CHARS);
+  // The coverage actor label is unbounded. Drop the stamp if the base leaves no room for a read ID.
+  if (envelope(label, data).length + idSpace(records, 1) > maxChars) data.coverage = null;
+  const baseChars = envelope(label, data).length;
+  const metadataChars = baseChars - JSON.stringify(data.working_state).length;
+  const worldTarget = maxChars - Math.max(BRIEFING_METADATA_RESERVE, metadataChars) - WORKING_STATE_CHARS;
+  // A short plan can leave room for the World Situation floor even at the largest cut delta.
+  const worldFloor = Math.min(WORLD_SITUATION_MIN_CHARS, maxChars - baseChars);
+  const worldBudget = Math.min(WORLD_SITUATION_TARGET_CHARS, Math.max(worldTarget, worldFloor));
+  const promoted = new Set();
+  let staleSpace = 0;
+  for (const group of groups) {
+    const separator = Number(data.stale_premises.length > 0);
+    const fitted = fitDirectoryRow({...group, dependent_ids:group.dependent_ids.sort()}, 'dependent_ids',
+      'unlisted_dependents', Math.floor(worldBudget / 2) - staleSpace - separator);
+    if (!fitted) continue;
+    data.stale_premises.push(fitted.row);
+    staleSpace += fitted.chars + separator;
+    for (const id of fitted.row.dependent_ids) markShown(byId.get(id));
+    for (const id of [...(group.superseded_by ?? []), ...(group.candidate_evidence ?? [])]) {
+      if (!byId.get(id)?.body) promoted.add(id);
+    }
+  }
+
+  const grouped = new Set(data.stale_premises.flatMap(row => row.dependent_ids));
+  const priority = item => {
+    if (boardIds.has(item.id)) return 0;
+    if (statusOf(item).length) return 1;
+    if (promoted.has(item.id)) return 2;
+    if (item.state_key) return 3;
+    return 4;
+  };
+  const worldCandidates = records.filter(item => !grouped.has(item.id)
+    && (priority(item) < 4 || (worldBound(item) && !filed.has(item.id))));
+  const rankable = worldCandidates.filter(item => priority(item) !== 0);
+  const rankedWorld = rankOverflowEntries(knowledge, seeds.text, [...boardIds], rankable);
+  const protectedEntries = [
+    ...worldCandidates.filter(item => priority(item) === 0),
+    ...rankedWorld,
+    ...rankable.filter(item => item.shadowed_by.length),
+  ].sort((a, b) => priority(a) - priority(b));
 
   // Protect rows in priority order and leave space for three on-demand reads if rows overflow.
-  const worldOverflow = [], worldListed = [], compactRows = [];
+  const worldOverflow = [], compactRows = [];
   const worldIdSpace = idSpace(protectedEntries, OVERFLOW_IDS);
   let worldSize = JSON.stringify(world).length;
   let worldBoundBudget;
@@ -803,17 +889,16 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
   for (const item of protectedEntries) {
     const tier = priority(item);
     const standaloneFact = classOf(item) === 'standalone_facts';
-    if (tier >= 2 && standaloneFact && (standalone >= CUT_BRIEFING_FACTS - TACTICAL_MIN_STANDALONE_FACTS
-      || (tier === 2 && standaloneStates >= WORLD_STATE_STANDALONE_FACTS))) {
+    if (tier >= 3 && standaloneFact && (standalone >= CUT_BRIEFING_FACTS - TACTICAL_MIN_STANDALONE_FACTS
+      || (tier === 3 && standaloneStates >= WORLD_STATE_STANDALONE_FACTS))) {
       worldOverflow.push(item);
       continue;
     }
-    // Use the expanded space for Board, flagged and state records. Leave room for tactical rows
-    // by giving the remaining world-bound records at most another 800 characters.
-    if (tier === 3) worldBoundBudget ??= Math.min(worldBudget, worldSize + WORLD_SITUATION_MIN_CHARS);
+    // Give routine world-bound records at most another 800 characters.
+    if (tier === 4) worldBoundBudget ??= Math.min(worldBudget - staleSpace, worldSize + WORLD_SITUATION_MIN_CHARS);
     const prose = briefingRow(item);
     const separator = Number(world.rows.length > 0);
-    const available = (worldBoundBudget ?? worldBudget) - worldSize - worldIdSpace - separator;
+    const available = (worldBoundBudget ?? worldBudget - staleSpace) - worldSize - worldIdSpace - separator;
     const proseChars = JSON.stringify(prose).length;
     const row = proseChars <= available ? prose
       : marked(item, {id:item.id, kind:rowKind(item), ...(item.state_key ? {state_key:item.state_key} : {})});
@@ -825,21 +910,33 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
     if (row !== prose) compactRows.push({index:world.rows.length, prose, extra:proseChars - rowChars});
     worldSize += rowChars + separator;
     world.rows.push(row);
-    worldListed.push(item);
-    if (tier === 2 && standaloneFact) standaloneStates++;
+    if (tier === 3 && standaloneFact) standaloneStates++;
     list(item);
   }
   world.unlisted = worldOverflow.length;
 
-  const protectedIds = new Set(worldListed.map(item => item.id));
-  const tactical = records.filter(item => !protectedIds.has(item.id) && !filed.has(item.id));
+  const reservedWorldReads = idSpace(worldOverflow, OVERFLOW_IDS);
+  let handbookSpace = Math.min(HANDBOOK_CHARS,
+    maxChars - envelope(label, data).length - reservedWorldReads - idSpace(records, 1));
+  for (const hub of records) {
+    if (data.handbook.length === HANDBOOK_HUBS) break;
+    if (!hub.body) continue;
+    const members = hub.backlinks.filter(link => link.rel === 'part_of')
+      .map(link => link.source).sort();
+    if (!members.length) continue;
+    const separator = Number(data.handbook.length > 0);
+    const fitted = fitDirectoryRow({id:hub.id, title:clipText(hub.title, CUT_BRIEFING_SNIPPET_CHARS), members},
+      'members', 'unlisted_members', handbookSpace - separator, members.length);
+    if (!fitted) continue;
+    data.handbook.push(fitted.row);
+    handbookSpace -= fitted.chars + separator;
+  }
+
+  const tactical = records.filter(item => !shown.has(item.id) && !grouped.has(item.id) && !filed.has(item.id));
   tacticalOverflow.unlisted = tactical.length;
-  // The coverage actor label is unbounded. Drop the stamp only if the envelope and one tactical read ID cannot fit.
   const tacticalIdSpace = idSpace(tactical, 1);
-  if (envelope(label, data).length + tacticalIdSpace > maxChars) data.coverage = null;
   const rows = new Map(tactical.map(item => [item.id, briefingRow(item)]));
   const base = envelope(label, data).length;
-  const reservedWorldReads = idSpace(worldOverflow, OVERFLOW_IDS);
   const tacticalArticles = tactical.filter(item => item.body).length;
   const overflow = worldOverflow.length > 0 || articles + tacticalArticles > CUT_BRIEFING_ARTICLES
     || standalone + tactical.length - tacticalArticles > CUT_BRIEFING_FACTS
@@ -861,7 +958,7 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
     omitted.delete(item.id);
     list(item);
   }
-  const worldOmitted = worldOverflow.filter(item => filed.has(item.id) || omitted.has(item.id));
+  const worldOmitted = worldOverflow.filter(item => !shown.has(item.id));
   world.unlisted = worldOmitted.length;
   tacticalOverflow.unlisted = omitted.size;
   size = envelope(label, data).length;
@@ -882,11 +979,20 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
     world.rows[index] = prose;
     size += extra;
   }
-  const listedArticles = shown.filter(item => item.body);
-  const factIds = shown.filter(item => !item.body).map(item => item.id);
-  return {kind:'briefing', text:envelope(label, data), article_ids:listedArticles.map(item => item.id),
-    fact_ids:[...new Set([...leadFactIds(listedArticles), ...factIds.filter(id => filed.has(id))])],
-    index_ids:factIds.filter(id => !filed.has(id)), delivered_knowledge_schema:knowledge.schema,
+  const hasProse = row => Object.hasOwn(row, 'lead') || Object.hasOwn(row, 'index');
+  const ids = rows => rows.map(row => row.id);
+  const printed = {
+    world:ids(world.rows.filter(hasProse)),
+    world_compact:ids(world.rows.filter(row => !hasProse(row))),
+    leads:ids(data.leads),
+    index:ids(data.index),
+    article_fact_ids:Object.fromEntries([...world.rows, ...data.leads]
+      .filter(row => row.fact_ids).map(row => [row.id, row.fact_ids])),
+    read_ids:{world:world.read_ids, tactical:tacticalOverflow.read_ids},
+    handbook:ids(data.handbook),
+    stale_premises:data.stale_premises.map(({premise_id, dependent_ids}) => ({premise_id, dependent_ids})),
+  };
+  return {kind:'briefing', text:envelope(label, data), printed, delivered_knowledge_schema:knowledge.schema,
     version:knowledge.version, coverage:knowledge.coverage, grants_authority:false};
 }
 

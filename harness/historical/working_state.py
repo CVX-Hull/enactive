@@ -1,10 +1,4 @@
-"""Read-only `player-working-state/2` plans of the indexed sealed sessions that recorded them (S-MIGRATION).
-
-The current plan is `player-working-state/3`, and no live path reads a `/2` plan. This reader verifies a listed
-session's `/2` snapshots: the run's opening `working-state.json`, each actor's bound opening and its
-`working-state-final.json`, and every `working-state-commits/v<N>.json` record. Every file and directory read is
-rooted and no-follow, every snapshot and commit must hold canonical bytes accepted by the frozen `/2` schema and
-bound to the recorded host trace and manifest digests, and nothing writes to the sealed directory."""
+"""Verify the canonical /2 or /3 working-state bytes of an indexed sealed session."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -25,8 +19,6 @@ from harness.jsonio import canonical, strict_loads
 from .archive import archive_entry
 from .evaluation import iter_historical_host
 
-SCHEMA = 'player-working-state/2'
-FROZEN_INPUTS = 'player-host-inputs/8'
 MAX_STATE_BYTES = 16_384
 MAX_COMMIT_BYTES = MAX_STATE_BYTES + 4096
 SITUATION_MAX_BYTES = 1200
@@ -37,8 +29,10 @@ COMMIT_FIELDS = ('session', 'actor', 'ordinal', 'parent_sha256', 'cause', 'reque
 _ACTOR_NAME = re.compile(r'actor-[1-9][0-9]*')
 _COMMIT_NAME = re.compile(r'v([1-9][0-9]{0,15})\.json')
 _HEX64 = re.compile(r'[0-9a-f]{64}')
-_STATE_SCHEMA = json.loads(Path(__file__).with_name('player-working-state-v2.schema.json').read_bytes())
-_VALIDATOR = Draft202012Validator(_STATE_SCHEMA)
+_SCHEMAS = {f'player-working-state/{version}': json.loads(
+    Path(__file__).with_name(f'player-working-state-v{version}.schema.json').read_bytes())
+    for version in (2, 3)}
+_VALIDATORS = {name: Draft202012Validator(schema) for name, schema in _SCHEMAS.items()}
 
 
 def _field_orders(schema):
@@ -52,12 +46,12 @@ def _field_orders(schema):
             yield from _field_orders(value)
 
 
-_FIELD_ORDERS = frozenset(_field_orders(_STATE_SCHEMA))
+_FIELD_ORDERS = {name: frozenset(_field_orders(schema)) for name, schema in _SCHEMAS.items()}
 
 
 @dataclass(frozen=True)
 class HistoricalPlan:
-    """One verified `/2` plan: where it was recorded (`opening`, `actor-opening`, `actor-final` or `commit`), the actor
+    """One verified archived plan: where it was recorded (`opening`, `actor-opening`, `actor-final` or `commit`), the actor
     directory it belongs to, the SHA-256 of its canonical bytes, the state itself and, for a commit, the record's
     other fields."""
 
@@ -69,11 +63,11 @@ class HistoricalPlan:
     commit: dict | None = None
 
 
-def _ordered(value) -> bool:
+def _ordered(value, fields) -> bool:
     if isinstance(value, dict):
-        return tuple(value) in _FIELD_ORDERS and all(map(_ordered, value.values()))
+        return tuple(value) in fields and all(_ordered(item, fields) for item in value.values())
     if isinstance(value, list):
-        return all(map(_ordered, value))
+        return all(_ordered(item, fields) for item in value)
     return type(value) is not float
 
 
@@ -89,14 +83,18 @@ def _increasing(values) -> bool:
     return all(left < right for left, right in zip(values, values[1:]))
 
 
-def _valid_state(state: object) -> bool:
-    """A `/2` state's schema, canonical field order and semantic bounds, as the `/2` host and viewer enforced them."""
-    if not (_VALIDATOR.is_valid(state) and _ordered(state)):
+def _valid_state(state: dict, schema: str) -> bool:
+    """Check the frozen schema, canonical field order and its semantic bounds."""
+    if not (_VALIDATORS[schema].is_valid(state) and _ordered(state, _FIELD_ORDERS[schema])):
         return False
     items, recent = state['items'], state['recent_closed']
     ids = [row['id'] for row in (*items, *recent)]
+    conditions = ('ready_when',) if schema == 'player-working-state/3' else ('recheck_when', 'stop_when')
     texts = [row['text'] for row in (*items, *recent)] + [
-        text for item in items for text in (item['recheck_when'], item['stop_when']) if text is not None]
+        item[key] for item in items for key in conditions if item[key] is not None]
+    if schema == 'player-working-state/3' and any(
+            item['status'] == 'parked' and item['parked_at_cut'] > state['cut_count'] for item in items):
+        return False
     return (len(ids) == len(set(ids)) and all(_ordinal(identity) < state['next_id'] for identity in ids)
             and state['cut_count'] <= state['revision'] and len(state['situation'].encode()) <= SITUATION_MAX_BYTES
             and sum(item['status'] == 'active' for item in items) <= 1 and all(map(_bounded, texts))
@@ -146,31 +144,31 @@ def _read_json(dir_fd: int, name: str, display: Path, maximum: int) -> tuple[byt
         raise EvaluationError(f'{display}: not JSON ({exc})') from exc
 
 
-def _state(value: object, path: Path) -> tuple[dict, str]:
-    if not isinstance(value, dict) or value.get('schema') != SCHEMA:
+def _state(value: object, path: Path, schema: str) -> tuple[dict, str]:
+    if not isinstance(value, dict) or value.get('schema') != schema:
         found = value.get('schema') if isinstance(value, dict) else None
-        raise EvaluationError(f'{path}: unsupported working state version {found!r}; expected {SCHEMA}')
+        raise EvaluationError(f'{path}: unsupported working state version {found!r}; expected {schema}')
     encoded = canonical(value).encode('utf-8')
-    if len(encoded) > MAX_STATE_BYTES or not _valid_state(value):
-        raise EvaluationError(f'{path}: invalid {SCHEMA}')
+    if len(encoded) > MAX_STATE_BYTES or not _valid_state(value, schema):
+        raise EvaluationError(f'{path}: invalid {schema}')
     return value, hashlib.sha256(encoded).hexdigest()
 
 
-def _read_working_state(dir_fd: int, name: str, display: Path, expected: str, *, match_raw: bool = True) -> tuple[dict, str]:
+def _read_working_state(dir_fd: int, name: str, display: Path, expected: str, schema: str, *, match_raw: bool = True) -> tuple[dict, str]:
     data, value = _read_json(dir_fd, name, display, MAX_STATE_BYTES + 1)
-    state, digest = _state(value, display)
+    state, digest = _state(value, display, schema)
     encoded = canonical(state).encode('utf-8')
     if data not in (encoded, encoded + b'\n'):
-        raise EvaluationError(f'{display}: not the canonical {SCHEMA} encoding')
+        raise EvaluationError(f'{display}: not the canonical {schema} encoding')
     actual = hashlib.sha256(data).hexdigest() if match_raw else digest
     if actual != expected:
         raise EvaluationError(f'{display}: bytes differ from the bound digest')
     return state, digest
 
 
-def _snapshot(source: str, actor: str | None, dir_fd: int, name: str, display: Path, expected: str, *,
+def _snapshot(source: str, actor: str | None, dir_fd: int, name: str, display: Path, expected: str, schema: str, *,
               match_raw: bool = True) -> HistoricalPlan:
-    state, digest = _read_working_state(dir_fd, name, display, expected, match_raw=match_raw)
+    state, digest = _read_working_state(dir_fd, name, display, expected, schema, match_raw=match_raw)
     return HistoricalPlan(source, actor, display, digest, state)
 
 
@@ -230,7 +228,7 @@ def _host_bindings(actor_fd: int, actor_dir: Path, actor_name: str, entry) -> tu
 
 
 def _commits(root_fd: int, run_dir: Path, session: str, expected_commits: dict[int, dict],
-             seed_ordinal: int, seed_parent: str | None) -> list[HistoricalPlan]:
+             seed_ordinal: int, seed_parent: str | None, schema: str) -> list[HistoricalPlan]:
     commits_dir = run_dir / 'working-state-commits'
     dir_fd = _open_dir(root_fd, 'working-state-commits', commits_dir, optional=True)
     if dir_fd is None:
@@ -267,7 +265,7 @@ def _commits(root_fd: int, run_dir: Path, session: str, expected_commits: dict[i
             encoded_record = canonical(record).encode('utf-8')
             if data not in (encoded_record, encoded_record + b'\n'):
                 raise EvaluationError(f'{path}: commit record is not canonical JSON')
-            state, digest = _state(record['state'], path)
+            state, digest = _state(record['state'], path, schema)
             actor = record['actor']
             if (record['session'] != session or type(record['ordinal']) is not int or record['ordinal'] != ordinal
                     or not isinstance(actor, str) or not _ACTOR_NAME.fullmatch(actor) or actor != expected['actor']
@@ -287,9 +285,7 @@ def _commits(root_fd: int, run_dir: Path, session: str, expected_commits: dict[i
 
 
 def read_historical_plans(run_dir: Path, *, index: Path | None = None) -> tuple[HistoricalPlan, ...]:
-    """Every verified `/2` plan of one indexed sealed session: the run's opening, then each actor's bound opening and
-    final plan in actor-directory order, then the commit records in ordinal order. A session the index does not
-    list, or lists with no `/2` plans, is refused, as is any symlink, missing revision, or unverified bytes."""
+    """Read the bound opening, actor snapshots and commit chain for one indexed session."""
     run_dir = Path(run_dir)
     root_fd = _open_dir(None, run_dir, run_dir)
     try:
@@ -300,14 +296,16 @@ def read_historical_plans(run_dir: Path, *, index: Path | None = None) -> tuple[
         if entry is None:
             raise EvaluationError(f'{run_dir / "manifest.json"}: {manifest.get("schema")!r} session '
                                   f'{manifest.get("session")!r} is not listed for historical inspection')
-        if entry.combination.working_state != SCHEMA:
+        schema = entry.combination.working_state
+        if schema not in _SCHEMAS:
             raise EvaluationError(f'{run_dir / "manifest.json"}: {manifest["schema"]} session {entry.session!r} '
-                                  f'is not listed with {SCHEMA} plans')
+                                  f'is not listed with supported working-state plans')
+        frozen_inputs = entry.combination.inputs[0]
         files = manifest.get('files')
         opening_sha = files.get('working-state.json') if isinstance(files, dict) else None
         if not isinstance(opening_sha, str) or not _HEX64.fullmatch(opening_sha):
             raise EvaluationError(f'{run_dir / "manifest.json"}: missing bound working-state.json digest')
-        plans = [_snapshot('opening', None, root_fd, 'working-state.json', run_dir / 'working-state.json', opening_sha)]
+        plans = [_snapshot('opening', None, root_fd, 'working-state.json', run_dir / 'working-state.json', opening_sha, schema)]
         lineage = manifest.get('lineage')
         has_parent_checkpoint = isinstance(lineage, dict) and lineage.get('parent_checkpoint_sha256') is not None
         seed_ordinal = 0
@@ -326,14 +324,14 @@ def read_historical_plans(run_dir: Path, *, index: Path | None = None) -> tuple[
                     try:
                         _, frozen = _read_json(actor_fd, 'frozen.json', actor_path / 'frozen.json', MAX_STATE_BYTES)
                         bound = frozen.get('files') if isinstance(frozen, dict) else None
-                        if (not isinstance(frozen, dict) or frozen.get('schema') != FROZEN_INPUTS
+                        if (not isinstance(frozen, dict) or frozen.get('schema') != frozen_inputs
                                 or frozen.get('session') != entry.session or frozen.get('actor_id') != name
                                 or not isinstance(bound, dict)
                                 or not isinstance(bound.get('working-state.json'), str)
                                 or not _HEX64.fullmatch(bound['working-state.json'])):
-                            raise EvaluationError(f'{actor_path / "frozen.json"}: expected {FROZEN_INPUTS} binding this session\'s plan')
+                            raise EvaluationError(f'{actor_path / "frozen.json"}: expected {frozen_inputs} binding this session\'s plan')
                         plans.append(_snapshot('actor-opening', name, actor_fd, 'working-state.json',
-                                               actor_path / 'working-state.json', bound['working-state.json']))
+                                               actor_path / 'working-state.json', bound['working-state.json'], schema))
                         if idx == 0:
                             tip_sha = bound.get('board-tip.json')
                             if has_parent_checkpoint:
@@ -356,11 +354,11 @@ def read_historical_plans(run_dir: Path, *, index: Path | None = None) -> tuple[
                             if terminal_sha is None:
                                 raise EvaluationError(f'{final_path}: actor final plan has no bound terminal digest in host.jsonl')
                             plans.append(_snapshot('actor-final', name, actor_fd, 'working-state-final.json',
-                                                   final_path, terminal_sha, match_raw=False))
+                                                   final_path, terminal_sha, schema, match_raw=False))
                     finally:
                         os.close(actor_fd)
             finally:
                 os.close(actors_fd)
-        return (*plans, *_commits(root_fd, run_dir, entry.session, expected_commits, seed_ordinal, seed_parent))
+        return (*plans, *_commits(root_fd, run_dir, entry.session, expected_commits, seed_ordinal, seed_parent, schema))
     finally:
         os.close(root_fd)

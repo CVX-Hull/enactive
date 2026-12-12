@@ -1,4 +1,4 @@
-"""Adapter-agnostic conformance for `player-host/17` (docs/contracts/player-host.md).
+"""Adapter-agnostic conformance for `player-host/18` (docs/contracts/player-host.md).
 
 Each listed adapter is driven only through the contract surface: argv modes,
 files, environment, stdin, stdout JSONL, stderr and exit status. A scripted
@@ -78,7 +78,7 @@ def adapter(request) -> Adapter:
 RESPONSE_COST_USD = 0.004
 
 
-def route(adapter: Adapter, base_url: str, *, schema="player-host/17") -> dict:
+def route(adapter: Adapter, base_url: str, *, schema="player-host/18") -> dict:
     """The contract envelope around the adapter-owned model."""
     return dict(schema=schema, service_tier="default", broker_url=base_url.removesuffix("/v1") + "/cap/" + BROKER_TOKEN,
                 max_context_images=4, context_image_block=1, context_reserve_tokens=512, context_cut=None,
@@ -383,7 +383,7 @@ def test_completed_run_reports_final_text_and_accountable_telemetry(adapter, hos
     events = hosted.events()
     kinds = [event["type"] for event in events]
     assert kinds[0] == "host-start" and kinds.count("host-start") == 1
-    assert events[0]["schema"] == "player-host/17" and events[0]["telemetry_version"] == 17
+    assert events[0]["schema"] == "player-host/18" and events[0]["telemetry_version"] == 18
     assert kinds[-1] == "settled" and kinds.count("settled") == 1
     attempt, = hosted.attempts()
     assert attempt["reported_cost_usd"] == attempt["spent_usd"] == "0.004"
@@ -405,14 +405,14 @@ def test_a_listed_newer_knowledge_version_is_delivered_and_an_entry_that_does_no
     shared = dict(tags=[], scope=dict(game="example"), branch_relation=None, lifecycle_state="active", needs_review=False,
                   stale_citations=[], unverified_branch=False, links=[], backlinks=[], shadowed_by=[],
                   contradicted_by=[])
-    version = dict(schema="delivered-knowledge/6", version="v1", commit="c" * 40, repository_id="d" * 40,
+    version = dict(schema="delivered-knowledge/7", version="v1", commit="c" * 40, repository_id="d" * 40,
                    coverage=dict(schema="curator-coverage/2", session="s01", actor=ACTOR_ID, last_step=20),
                    frame_clocks={},
                    articles=[dict(id="article-a", revision="article-a@v1", title="A subject", lead="A useful lead. More.",
                                   body=[dict(text="A claim.", facts=["fact-a"])], **shared, last_confirmed=position)],
                    facts=[dict(id="fact-a", statement_kind="observation", text="A claim.", **shared,
                                cited_by_articles=["article-a"], citation_source_ids=["2" * 32 + "-1"], seen=position)],
-                   history=dict(replaced={}, ended=[], retracted=[]), archive=dict(records=[]))
+                   history=dict(replaced={}, ended=[], retracted=[], retirement_evidence_candidates={}), archive=dict(records=[]))
     data = json.dumps(version).encode()
     (tmp_path / "knowledge").mkdir()
     (tmp_path / "knowledge" / "v1.json").write_bytes(data)
@@ -430,7 +430,7 @@ def test_a_listed_newer_knowledge_version_is_delivered_and_an_entry_that_does_no
     delivered, = (e for e in deliveries if e["outcome"] == "delivered")
     assert (delivered["version"], delivered["previous_version"], delivered["coverage"], delivered["receiving_player_request_id"]) == (
         "v1", None, version["coverage"], "request-1")
-    assert (delivered["delivered_knowledge_schema"], delivered["grants_authority"]) == ("delivered-knowledge/6", False)
+    assert (delivered["delivered_knowledge_schema"], delivered["grants_authority"]) == ("delivered-knowledge/7", False)
     begin, body, end = delivered["text"].split("\n")
     assert begin.startswith("BEGIN FALLIBLE KNOWLEDGE UPDATE (v1)") and end == "END FALLIBLE KNOWLEDGE UPDATE (v1)"
     assert json.loads(body)["article_changes"] == [dict(id="article-a", change="added", title="A subject", lead="A useful lead. More.")]

@@ -1026,7 +1026,7 @@ def test_default_frozen_inputs_exist_and_the_pin_binds_the_claim():
 
 def write_production_trace(fixture, *, intent='Check the visible latch.', extra=None):
     directory = fixture.run.directory/'actors'/'actor-1'
-    rows = [dict(type='host-start', schema='player-host/17', telemetry_version=17,
+    rows = [dict(type='host-start', schema='player-host/18', telemetry_version=18,
                  actor_id='actor-1', session=fixture.session)]
     for op_seq in range(1, fixture.run.count + 1):
         request = f'request-{op_seq}'
@@ -1292,7 +1292,7 @@ def test_wake_advances_past_recollection_only_for_an_already_claimed_operation(t
 
     try:
         write_trace(trace, [
-            dict(type='host-start', schema='player-host/17', telemetry_version=17, actor_id='actor-1',
+            dict(type='host-start', schema='player-host/18', telemetry_version=18, actor_id='actor-1',
                  session=fixture.session),
             start(1), response('r1', usage()), result(1, 'op-1', 'computer_observe'), start(2),
         ])
@@ -1480,7 +1480,7 @@ def test_a_no_submit_refusal_never_becomes_a_wake_barrier_and_sleep_reaches_the_
                          schema='player-computer-operation/2', operation_id=identity, status='completed')))]
 
     def header(actor):
-        return dict(type='host-start', schema='player-host/17', telemetry_version=17, actor_id=actor,
+        return dict(type='host-start', schema='player-host/18', telemetry_version=18, actor_id=actor,
                     session=fixture.session)
 
     try:

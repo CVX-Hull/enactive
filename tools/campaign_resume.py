@@ -420,6 +420,8 @@ def prepare_resume(run: Path, *, root: Path = ROOT) -> dict:
                 or checkpoint['parent_checkpoint_sha256'] != profile['lineage']['parent_checkpoint_sha256']
                 or head['config_sha256'] != profile['lineage']['config_sha256']):
             raise ValueError('Verified predecessor does not match the current checkpoint')
+        if checkpoint['board_tip'] is not None:
+            read_lineage_board_commit(lineage, checkpoint['board_tip'])
         return dict(key=lineage.key, config_sha256=head['config_sha256'],
                     parent_checkpoint_sha256=head['checkpoint_sha256'], claim_id=uuid4().hex)
 
@@ -448,6 +450,10 @@ def read_lineage_board_commit(lineage, tip):
     if path.parent.is_symlink():
         raise ValueError('Lineage Board commit directory must be canonical')
     record = strict_loads(_read_bounded_regular(path, MAX_COMMIT_BYTES))
+    state = record.get('state') if isinstance(record, dict) else None
+    if isinstance(state, dict) and state.get('schema') == 'player-working-state/3':
+        raise ValueError('Checkpoint uses player-working-state/3. Resume requires player-working-state/4. '
+                         'Convert the checkpoint offline or retire this lineage and start a fresh one.')
     return read_board_commit(path, session=record['session'], tip=tip)
 
 

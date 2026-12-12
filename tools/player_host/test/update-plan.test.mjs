@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { McpClient } from '@earendil-works/pi-mcp';
-import { PLAN_STALE_DECISIONS, runHost } from '../host.mjs';
+import { createRecurrenceTracker, runHost } from '../host.mjs';
 import { rankOverflowEntries } from '../knowledge.mjs';
 import {
   advanceWorkingStateCut, applyUpdatePlan, boardEvidence, boardSeeds, diffPremiseEvaluations, emptyWorkingState,
@@ -14,8 +14,11 @@ import {
   validateUpdatePlanArguments, workingStateSchema,
 } from '../working-state.mjs';
 import { listUpdate } from './delivery-scenario.mjs';
-import { actorId, emptyKnowledge, fact, model, realDelay, reply, route, sessionId, usageRecord } from './host-scenario.mjs';
-import { item, plan } from './plan-fixture.mjs';
+import { actorId, emptyKnowledge, fact, model, realDelay, reply, route as fixtureRoute, sessionId, usageRecord } from './host-scenario.mjs';
+const route = () => ({...fixtureRoute(), schema:'player-host/18'});
+import { item as legacyItem, plan } from './plan-fixture.mjs';
+
+const item = (ordinal, fields = {}) => legacyItem(ordinal, {progress:{decisions:0, rewrites:0, cuts:0}, ...fields});
 
 const intent = 'Check the current route';
 const args = (items = [], fields = {}) => ({intent, situation:'At the junction', items, ...fields});
@@ -143,7 +146,8 @@ test('ready_when is retained by ID while the host stamps only the current parkin
   assert.equal(planProjection(state, evidence).items[0].parked_cuts, 0);
 
   const cut = advanceWorkingStateCut(state);
-  assert.deepEqual(cut, {...state, cut_count:3, revision:state.revision + 1});
+  assert.deepEqual(cut, {...state, cut_count:3, revision:state.revision + 1,
+    items:[{...state.items[0],progress:{decisions:0,rewrites:0,cuts:1}}]});
   const edit = {id:'p1', text:'Check the other entrance', status:'parked'};
   assert.equal(validateUpdatePlanArguments(args([edit])).items[0], edit);
   state = replace(cut, edit);
@@ -315,7 +319,7 @@ test('independent reads and observations may follow an update without rewriting 
   const tools = payloads[0].tools.filter(tool => ['player_handoff','player_finish','update_plan'].includes(tool.function.name));
   assert.equal(tools.length,3);
   const bytesNew = Buffer.byteLength(tools.map(tool => JSON.stringify(tool)).join(''));
-  assert.ok(bytesNew < 5_000, `${bytesNew} B versus the former 11,193 B`);
+  assert.ok(bytesNew < 5_500, `${bytesNew} B versus the former 11,193 B`);
   for (const {function:{name,parameters}} of tools.filter(tool => tool.function.name !== 'update_plan')) {
     assert.ok(!parameters.$defs, name);
     assert.deepEqual(Object.keys(parameters.properties).sort(), (name === 'player_handoff'
@@ -348,11 +352,7 @@ test('pre-cut watermark appears once and a single request jumping past the mark 
     ],{cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
     assert.deepEqual(notices(events,'pre-cut-watermark').map(event => event.request_id),['request-3']);
     const notice = resultText(payloads[2].messages.at(-1));
-    assert.match(notice,/routine context cut.*not a handoff signal/s);
-    assert.match(notice,/stale parked items you will not pursue in closed/);
-    assert.match(notice,/Review parked_cuts/);
-    assert.match(notice,/Verify ready_when before making a parked item active/);
-    assert.match(notice,/If the current plan still captures the work, continue normal play/);
+    assert.match(notice,/routine context cut.*No active item.*Review parked_cuts and ready_when/s);
     assert.doesNotMatch(notice,/player_handoff/);
     const prior = payloads[1].messages;
     assert.equal(bytes(payloads[2].messages.slice(0,prior.length)),bytes(prior));
@@ -367,15 +367,68 @@ test('pre-cut watermark appears once and a single request jumping past the mark 
   });
 });
 
-test('a populated plan gets a watermark after twelve decisions and a fresh update resets the clock', async t => {
+test('token watermark reports accrued decisions without waiting for a timer', async t => {
   const use = {...usageRecord,prompt_tokens:16_995,total_tokens:17_000};
-  const readAgain = n => reply(null,[read],use,undefined,`read-${n}`);
-  const early = Array.from({length:PLAN_STALE_DECISIONS - 1},(_, index) => readAgain(index));
-  const {events} = await replay(t,[...early,reply(null,[update()],use,undefined,'refresh'),
-    ...Array.from({length:PLAN_STALE_DECISIONS},(_, index) => readAgain(index + 20)),reply(null,[finish])],
-  {workingState:plan([item(1)]),cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
-  assert.deepEqual(notices(events,'pre-cut-watermark').map(event => event.request_id),
-    [`request-${2 * PLAN_STALE_DECISIONS + 1}`]);
+  const {events,payloads,commits} = await replay(t,[reply(null,[read],use), reply(null,[finish])],
+    {workingState:plan([item(1,{status:'active'})]),cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
+  assert.deepEqual(notices(events,'pre-cut-watermark').map(event => event.request_id),['request-2']);
+  assert.match(resultText(payloads[1].messages.at(-1)), /p1: 1 decisions, 0 rewrites, 0 cuts/);
+  assert.deepEqual(commits[0].record.state.items[0].progress,{decisions:2,rewrites:0,cuts:0});
+});
+
+test('strategic review follows an explicit close and recurs only on a new event', async t => {
+  const close = ['update_plan',args([],{closed:[{id:'p1',status:'done'}]})];
+  const {events,payloads} = await replay(t,[reply(null,[close]),reply(null,[read]),reply(null,[finish])],
+    {workingState:plan([item(1,{status:'active'})])});
+  assert.deepEqual(notices(events,'strategic-review').map(event => event.request_id),['request-2']);
+  assert.match(resultText(payloads[1].messages.at(-1)), /Active item p1 was closed/);
+});
+
+test('multi-action recurrence catches a repeated cycle and respects the reset and cooldown', () => {
+  const tracker = createRecurrenceTracker();
+  const sample = n => [{type:'key',key:'x',modifiers:n % 2 ? ['ALT','CTRL'] : ['CTRL','ALT']},
+    n % 2 ? {type:'text',text:'same text'} : {type:'key',key:'y'}, {type:'wait',seconds:n}];
+  const hits = length => Array.from({length},(_, index) => tracker.record(sample(index),'Inspect','a'.repeat(12)));
+  assert.ok(hits(11).every(hit => hit === null));
+  assert.deepEqual(hits(1)[0].shapes.map(([, count]) => count),[7,5]);
+  assert.ok(hits(11).every(hit => hit === null));
+  assert.ok(hits(1)[0]);
+  tracker.reset();
+  assert.ok(Array.from({length:24},() => tracker.record([{type:'key',key:'x'}])).every(hit => hit === null));
+  assert.ok(Array.from({length:24},() => tracker.record([{type:'key',key:'h'},{type:'key',key:'h'},{type:'key',key:'h'}])).every(hit => hit === null));
+  assert.ok(Array.from({length:24},() => tracker.record([{type:'key',key:'h'},{type:'wait',seconds:0.5}])).every(hit => hit === null));
+  assert.ok(Array.from({length:24},() => tracker.record([{type:'key',key:'h'},{type:'wait',seconds:0.5},{type:'key',key:'h'}])).every(hit => hit === null));
+});
+
+test('aim, episode and per-item progress follow update, cut and lifecycle boundaries', () => {
+  const fresh = applyUpdatePlan(initial,args([active(),parked()],{aim:'A horizon',episode:'An episode'}),evidence,9).state;
+  assert.deepEqual(fresh.items.map(item => item.progress),Array(2).fill({decisions:0,rewrites:0,cuts:0}));
+  assert.match(boardSeeds(fresh).text,/A horizon/);
+  assert.doesNotMatch(boardSeeds(fresh).text,/episode/);
+  const cut = advanceWorkingStateCut(fresh,3);
+  assert.deepEqual(cut.episode,{text:'An episode',cut_age:1});
+  // Repeating unchanged episode prose on the same active item preserves cut_age (no infinite TTL renewal).
+  const echoed = applyUpdatePlan(cut,args([active({id:'p1'}),parked({id:'p2'})],{episode:'An episode'}),evidence,0).state;
+  assert.deepEqual(echoed.episode,{text:'An episode',cut_age:1});
+  // Switching the active item clears an unchanged echoed episode, while setting new episode text starts at cut_age 0.
+  const switchedEcho = applyUpdatePlan(cut,args([parked({id:'p1'}),active({id:'p2'})],{episode:'An episode'}),evidence,0).state;
+  assert.equal(switchedEcho.episode,null);
+  assert.equal(advanceWorkingStateCut(cut).episode,null);
+  const edited = applyUpdatePlan(cut,args([parked({id:'p1'}),active({id:'p2'})],{episode:'New episode'}),evidence,2).state;
+  assert.deepEqual(edited.items.map(item => item.progress),[
+    {decisions:5,rewrites:1,cuts:1},{decisions:0,rewrites:1,cuts:1}]);
+  assert.deepEqual(edited.episode,{text:'New episode',cut_age:0});
+  const finished = prepareLifecycleWorkingState(edited,'Stopped',4);
+  assert.equal(finished.aim,'A horizon');
+  assert.equal(finished.episode,null);
+  assert.equal(finished.items[1].progress.decisions,4);
+  const cleared = applyUpdatePlan(edited,args([],{aim:null}),evidence).state;
+  assert.equal(cleared.aim,null);
+  assert.equal(cleared.episode,null);
+  assert.throws(() => applyUpdatePlan(initial,args([active({progress:{}})]),evidence),/invalid-working-state/);
+  for (const fields of [{aim:' '},{episode:'é'.repeat(161)}]) {
+    assert.throws(() => applyUpdatePlan(initial,args([],fields),evidence),/invalid-working-state/);
+  }
 });
 
 test('adopted knowledge drives per-row premise changes, with one opening warning for carried degradation', async t => {

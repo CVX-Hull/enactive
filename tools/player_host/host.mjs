@@ -24,7 +24,8 @@ export const DEFAULT_MAX_PAYLOAD_BYTES = 20 << 20;
 const BYTE_CUT_WATERMARK_RATIO = 0.85;
 const BYTE_CUT_TARGET_RATIO = 0.70;
 const WIRE_ENVELOPE_MARGIN = 64 * 1024;
-const PLAYER_HOST = 'player-host/17';
+const PLAYER_HOST = 'player-host/18';
+export const HOST_TELEMETRY = 18;
 const identity = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 export const validActorId = value => typeof value === 'string' && /^actor-[1-9][0-9]*$/.test(value)
   && Number.isSafeInteger(Number(value.slice(6)));
@@ -34,7 +35,7 @@ const STOP_TEXT = `Automation control: orderly stop requested. ${STOP_OBLIGATION
 const STOP_REFUSAL = `Undelivered: the accepted automation stop supersedes this unsent call, and other unsent calls from the same batch may be refused too. ${STOP_OBLIGATION}`;
 export const STALL_REPEAT_LIMIT = 3;
 export const PRE_CUT_WATERMARK_RATIO = 0.8;
-export const PLAN_STALE_DECISIONS = 12;
+const RECURRENCE_WINDOW = 12;
 const PLAN_BARRED_TOOLS = new Set(['computer_input', 'player_handoff', 'player_finish']);
 const PLAN_BARRIER_REFUSAL = 'Undelivered: update_plan cannot be paired with computer_input, player_handoff, or player_finish in the same response. Read the update_plan result before issuing the next call.';
 // openai@7.19.0 client.mjs reads these despite Pi's scoped env option.
@@ -59,6 +60,47 @@ const SERVER_RETRY_STATUSES = [...INLINE_GATEWAY_CODES, 520, 521, 522, 523, 524]
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const positive = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
 const text = value => typeof value === 'string' && value.length > 0;
+
+function actionToken(action) {
+  if (action.type === 'key') return `k:${[...action.modifiers ?? []].sort().join(',')}:${action.key}`;
+  if (action.type === 'text') return `t:${action.text.slice(0, 24)}`;
+  return action.type === 'wait' ? 'w' : action.type;
+}
+
+function rankedShapes(window) {
+  const counts = new Map();
+  for (const {shape} of window) counts.set(shape, (counts.get(shape) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1]);
+}
+
+export function createRecurrenceTracker() {
+  const window = [];
+  let cooldown = 0;
+  return {
+    reset() { window.length = cooldown = 0; },
+    record(actions, intent, sourceDigest) {
+      if (cooldown) cooldown--;
+      if (!Array.isArray(actions) || !actions.every(action => object(action) && typeof action.type === 'string'
+          && (action.type !== 'text' || typeof action.text === 'string')
+          && (action.type !== 'key' || action.modifiers === undefined || Array.isArray(action.modifiers)))) return null;
+      const tokens = actions.map(actionToken);
+      const nonWait = actions.filter(action => action.type !== 'wait').map(actionToken);
+      window.push({shape:tokens.join('|'), isMulti:new Set(nonWait).size > 1,
+        intent:typeof intent === 'string' ? intent.slice(0, 80).toWellFormed() : null, sourceDigest});
+      if (window.length > RECURRENCE_WINDOW) window.shift();
+      if (window.length < RECURRENCE_WINDOW || cooldown) return null;
+      const multi = window.filter(row => row.isMulti);
+      if (multi.length < 8) return null;
+      const top = rankedShapes(window).slice(0, 3);
+      const total = rows => rows.reduce((sum, [, count]) => sum + count, 0);
+      if (total(top) < 10 || total(rankedShapes(multi).slice(0, 2)) < 7) return null;
+      cooldown = RECURRENCE_WINDOW;
+      return {shapes:top.map(([shape, count]) => [shape.slice(0, 70).toWellFormed(), count]),
+        intents:[...new Set(window.map(row => row.intent).filter(Boolean))].slice(-2),
+        source_digests:[...new Set(window.map(row => row.sourceDigest).filter(Boolean))].slice(-2)};
+    },
+  };
+}
 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 export class HostError extends Error {
   constructor(reason) { super(reason); this.reason = reason; }
@@ -1282,7 +1324,17 @@ export async function runHost(options) {
   let spent = [0n, 0], boardTip = options.boardTip ?? null;
   let knowledge, lastAnnouncedKnowledge, boundaryKnowledge, workingState = emptyWorkingState();
   let pendingWorkingState;
-  let decisionsSincePlanUpdate = 0, pendingStallNotice, streak, previousCapture;
+  let accruedActiveDecisions = 0, pendingStallNotice, streak, previousCapture;
+  let pendingRecurrence, pendingStrategicReview, reviewedWithoutActive = false;
+  const recurrence = createRecurrenceTracker();
+  const resetRecurrence = () => { recurrence.reset(); pendingRecurrence = undefined; };
+  const activeItem = () => workingState.items.find(item => item.status === 'active');
+  const liveProgress = () => {
+    const item = activeItem();
+    if (!item) return 'No active item.';
+    const {decisions, rewrites, cuts} = item.progress;
+    return `Active item ${item.id}: ${decisions + accruedActiveDecisions} decisions, ${rewrites} rewrites, ${cuts} cuts.`;
+  };
   const resetStall = () => { streak = previousCapture = pendingStallNotice = undefined; };
   let planBarredCallIds = new Set(), settledAssistant, startingTool;
   const planBatchRefusal = (assistant, id, name) => {
@@ -1324,6 +1376,7 @@ export async function runHost(options) {
     catch { throw new HostError('working-state-persist-failed'); }
     boardTip = {commit_sha256:sha256Hex(bytes), ordinal, state_sha256};
     workingState = state;
+    accruedActiveDecisions = 0;
     emit('working-state-commit', {actor_id:options.actorId, cause, request_id, tool_call_id, ...boardTip});
     return state_sha256;
   };
@@ -1638,7 +1691,7 @@ export async function runHost(options) {
     }
     affinityId = sessionAffinityId(options.session);
     startedHost = true;
-    emit('host-start', {telemetry_version:17, schema:configuration.schema, session:options.session, actor_id:options.actorId,
+    emit('host-start', {telemetry_version:HOST_TELEMETRY, schema:configuration.schema, session:options.session, actor_id:options.actorId,
       requested_service_tier:configuration.service_tier, model:configuration.model.id, provider:configuration.model.provider,
       api:configuration.model.api, effort:options.effort, max_output_tokens:configuration.model.maxTokens,
       context_window:configuration.model.contextWindow, context_reserve_tokens:configuration.context_reserve_tokens,
@@ -1716,14 +1769,14 @@ export async function runHost(options) {
       requireThat(typeof args?.summary !== 'string' || Buffer.byteLength(args.summary) <= SITUATION_MAX_BYTES, 'summary-too-long');
       validateWorkingStatePayload(name, args);
       requireThat(validIntent(args.intent), 'invalid-intent');
-      const state = prepareLifecycleWorkingState(workingState, args.summary);
+      const state = prepareLifecycleWorkingState(workingState, args.summary, accruedActiveDecisions);
       const staged = await options.stageWorkingState?.(state);
-      return {state, staged, request:requestId, tool:toolCallId};
+      return {state, staged, accrued:accruedActiveDecisions, request:requestId, tool:toolCallId};
     };
     const acceptLifecycle = async (candidate, cause) => {
-      if (candidate.state.revision !== workingState.revision + 1) {
+      if (candidate.state.revision !== workingState.revision + 1 || candidate.accrued !== accruedActiveDecisions) {
         // An uncollected handoff can outlive a cut before its receipt is available.
-        candidate.state = prepareLifecycleWorkingState(workingState, candidate.state.situation);
+        candidate.state = prepareLifecycleWorkingState(workingState, candidate.state.situation, accruedActiveDecisions);
         await candidate.staged?.discard();
         candidate.staged = await options.stageWorkingState?.(candidate.state);
       }
@@ -1807,6 +1860,11 @@ export async function runHost(options) {
         const completedOperation = createsOperation && record?.schema === 'player-computer-operation/2'
           && record.status === 'completed' && name === `computer_${record.kind}`
           && record.actor_id === options.actorId && record.session === options.session;
+        if (name === 'computer_input') {
+          const digest = completedOperation && record.source?.sha256;
+          pendingRecurrence = recurrence.record(args.actions, args.intent, /^[a-f0-9]{64}$/.test(digest ?? '')
+            ? digest.slice(0, 12) : null) ?? pendingRecurrence;
+        }
         if (createsOperation) { streamRecoveryAvailable &&= completedOperation; midStreamRecoveryAllowed &&= completedOperation; }
         // The rest of this turn was chosen before this delivery was known; only collection and reads follow it.
         if (name === 'computer_input' && uncertainDelivery(result, record)) uncertainTurn = dispatchingTurn;
@@ -1900,7 +1958,7 @@ export async function runHost(options) {
         }
       }});
     tools.push({name:'update_plan', label:'update_plan',
-      description:'Keep existing IDs, omit IDs for new items, close removed items. Parked items need ready_when. Pin earned refs and use reaffirm_refs. Update when a goal, premise, or readiness condition changes. Continue play if unchanged. At handoff or finish, summary suffices if items are unchanged. Never pair with computer_input, player_handoff, or player_finish.',
+      description:'Keep existing IDs, omit IDs for new items, close removed items. Parked items need ready_when. Optional aim persists until changed or cleared with null. Optional episode lasts through one cut and clears if omitted. Pin earned refs and use reaffirm_refs. Update when a goal, premise, or readiness condition changes. Continue play if unchanged. At handoff or finish, summary suffices if items are unchanged. Never pair with computer_input, player_handoff, or player_finish.',
       parameters:Type.Unsafe(workingStateSchema('update_plan_arguments')),
       prepareArguments(args) {
         if (fatal) throw new HostError(fatal);
@@ -1913,12 +1971,26 @@ export async function runHost(options) {
       async execute(toolCallId, args) {
         try {
           const currentEvidence = evidence();
-          const {state, omitted} = applyUpdatePlan(workingState, args, currentEvidence);
+          const priorActive = activeItem();
+          const {state, omitted} = applyUpdatePlan(workingState, args, currentEvidence, accruedActiveDecisions);
           emit('tool-start', {request_id:requestId, tool_call_id:toolCallId, tool:'update_plan',
             arguments:{intent:args.intent}});
           commitWorkingState(state, 'update_plan', requestId, toolCallId);
-          decisionsSincePlanUpdate = 0;
           resetStall();
+          resetRecurrence();
+          if (activeItem()) {
+            reviewedWithoutActive = false;
+            pendingStrategicReview = undefined;
+          } else if (args.closed?.some(row => row.id === priorActive?.id)) {
+            reviewedWithoutActive = false;
+            pendingStrategicReview = `Active item ${priorActive.id} was closed.`;
+          } else if (priorActive && omitted.includes(priorActive.id)) {
+            reviewedWithoutActive = false;
+            pendingStrategicReview = `Active item ${priorActive.id} was omitted.`;
+          } else if (priorActive) {
+            reviewedWithoutActive = false;
+            pendingStrategicReview = 'There is no active item.';
+          }
           recordIntent(toolCallId, args.intent);
           const result = {working_state:planProjection(state, currentEvidence), ...(omitted.length ? {omitted} : {})};
           emit('tool-result', {request_id:requestId, tool_call_id:toolCallId, tool:'update_plan',
@@ -2000,7 +2072,7 @@ export async function runHost(options) {
         }
         if (notice.at < state.cutMessageIndex) return [];
         if (!notice.lines) return [notice];
-        const lines = notice.lines.filter(({kind}) => !['context-capacity','pre-cut-watermark','stall-detected'].includes(kind));
+        const lines = notice.lines.filter(({kind}) => !['context-capacity','pre-cut-watermark','stall-detected','recurrence-cue','strategic-review'].includes(kind));
         if (!lines.length) return [];
         if (lines.length === notice.lines.length) return [notice];
         return [{...notice, lines, kinds:[...new Set(lines.map(({kind}) => kind))],
@@ -2092,7 +2164,7 @@ export async function runHost(options) {
       const rescue = !original.fits && allCuttable.length > 0;
       if (coveredNormal || uncoveredNormal || rescue) {
         let workingStateCut;
-        try { workingStateCut = advanceWorkingStateCut(workingState); }
+        try { workingStateCut = advanceWorkingStateCut(workingState, accruedActiveDecisions); }
         catch (error) {
           if (!(error instanceof WorkingStateError)) throw error;
           const reason = 'working-state-cut-invalid';
@@ -2237,25 +2309,35 @@ export async function runHost(options) {
         commitWorkingState(plan.state.workingStateCut, 'cut', null);
         boundaryKnowledge = lastAnnouncedKnowledge = target;
         resetStall();
+        resetRecurrence();
+        reviewedWithoutActive = false;
       }
       const cfg = configuration.context_cut;
-      if (cfg !== null && !cutRestored && !control && !applied && !choice.demand.length && plan.fits
-          && !plan.steps['pre-cut-watermark']
-          && (!workingState.items.length || decisionsSincePlanUpdate >= PLAN_STALE_DECISIONS)
-          && (plan.estimate.tokens - currentBriefingTokens >= Math.floor(cfg.high_mark * PRE_CUT_WATERMARK_RATIO)
-            || plan.projection.summary.input_images >= Math.ceil(configuration.max_context_images * PRE_CUT_WATERMARK_RATIO))) {
+      const advisory = [];
+      const contextGrowth = plan.estimate.tokens - currentBriefingTokens;
+      const watermark = cfg !== null && !cutRestored && !applied && !plan.steps['pre-cut-watermark']
+        && contextGrowth <= cfg.high_mark && contextGrowth >= Math.floor(cfg.high_mark * PRE_CUT_WATERMARK_RATIO);
+      if (watermark) advisory.push({kind:'pre-cut-watermark', text:`A routine context cut is approaching. This notice is not a handoff signal. ${liveProgress()} Review parked_cuts and ready_when. Use update_plan when a goal, premise, or readiness condition changes. If the current plan still captures the work, continue normal play.`});
+      if (!activeItem() && !reviewedWithoutActive && (pendingStrategicReview || applied || workingState.items.length > 0 || workingState.aim !== null || workingState.revision > 0 || boardTip)) {
+        advisory.push({kind:'strategic-review', text:`${pendingStrategicReview ?? 'There is no active item.'} Consider whether to set an active item or continue gathering evidence.`});
+      }
+      if (pendingRecurrence) advisory.push({kind:'recurrence-cue',
+        text:`Recent input shapes repeated: ${JSON.stringify(pendingRecurrence)}. ${liveProgress()} This pattern alone cannot establish a stall. Check observed progress and decide whether to change course.`});
+      if (!control && plan.fits && advisory.length) {
         const messages = plan.projection.messages;
         const withoutTail = plan.tail ? messages.slice(0, -1) : messages;
-        const event = {kind:'pre-cut-watermark', text:'A routine context cut is approaching. This notice is not a handoff signal. Review parked_cuts and list stale parked items you will not pursue in closed. Verify ready_when before making a parked item active. Use update_plan when a goal, premise, or readiness condition changes. If the current plan still captures the work, continue normal play.'};
-        const steps = {...plan.priorSteps, 'pre-cut-watermark':1};
-        const tail = tailNotice(contextTokens(withoutTail).tokens, steps, canonicalLength, [...plan.tail?.events ?? [], event]);
+        const steps = {...plan.priorSteps, ...(watermark ? {'pre-cut-watermark':1} : {})};
+        const tail = tailNotice(contextTokens(withoutTail).tokens, steps, canonicalLength, [...plan.tail?.events ?? [], ...advisory]);
         const withTail = [...withoutTail, tail.message];
         const estimate = contextTokens(withTail);
-        if (fits(estimate.tokens)) {
+        const addedBytes = Buffer.byteLength(JSON.stringify(tail.message))
+          - (plan.tail ? Buffer.byteLength(JSON.stringify(plan.tail.message)) : -1);
+        if (fits(estimate.tokens) && plan.projection.projectedBytes + addedBytes <= maxPayloadBytes) {
           if (plan.tail) plan.notices.pop();
           plan.tail = tail;
           plan.notices.push(tail);
           plan.projection.messages = withTail;
+          plan.projection.projectedBytes += addedBytes;
           plan.steps = steps;
           plan.estimate = estimate;
         }
@@ -2356,7 +2438,7 @@ export async function runHost(options) {
             placedNotices.push({at:controlAt, message:controlMessage});
             messages.push(controlMessage);
             const steps = {...noticeSteps};
-            const events = (pendingTailNotice?.events ?? []).filter(event => event.kind !== 'pre-cut-watermark');
+            const events = (pendingTailNotice?.events ?? []).filter(event => !['pre-cut-watermark', 'strategic-review', 'recurrence-cue'].includes(event.kind));
             const tail = tailNotice(contextTokens(messages).tokens, steps, controlAt, events);
             if (tail) {
               placedNotices.push(tail);
@@ -2451,6 +2533,11 @@ export async function runHost(options) {
             if (pendingTailNotice) {
               const {kinds, tokens, steps} = pendingTailNotice;
               noticeSteps = steps;
+              if (kinds.includes('strategic-review')) {
+                reviewedWithoutActive = true;
+                pendingStrategicReview = undefined;
+              }
+              if (kinds.includes('recurrence-cue')) pendingRecurrence = undefined;
               emit('tail-notice', {request_id:attemptId, kinds, tokens});
               pendingTailNotice = null;
             }
@@ -2822,7 +2909,7 @@ export async function runHost(options) {
           const successful = !fatal && !failed;
           settlePlayerAttempt(message);
           settleDeliveries(successful ? 'delivered' : 'undelivered', requestId);
-          if (successful) decisionsSincePlanUpdate++;
+          if (successful && activeItem()) accruedActiveDecisions++;
         } else settleDeliveries('undelivered', requestId);
         requestInFlight = false;
         if (failed && !fatal) stop(message.stopReason === 'error' ? 'provider-error' : `provider-${message.stopReason}`);

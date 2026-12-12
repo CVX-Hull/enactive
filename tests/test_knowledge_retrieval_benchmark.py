@@ -51,7 +51,7 @@ def test_snapshot_mode_uses_current_delivered_reader(tmp_path, capsys):
     path.write_text(json.dumps(document([], [player_fact('water', 'Boil water.')]), ensure_ascii=False))
     assert bench.main(['--snapshot', str(path), '--query', 'boil water']) == 0
     result = json.loads(capsys.readouterr().out)
-    assert (result['delivered_schema'], result['version'], result['facts']) == ('delivered-knowledge/6', 'v1', 1)
+    assert (result['delivered_schema'], result['version'], result['facts']) == ('delivered-knowledge/7', 'v1', 1)
     assert [hit['id'] for hit in result['queries'][0]['hits']] == ['water']
 
 
@@ -94,7 +94,7 @@ def test_sealed_v3_projection_preserves_the_frozen_statement_mapping_and_conditi
     assert derived.source_schema == 'delivered-knowledge/3'
     assert derived.synthesized == {DOCUMENT: ('schema', 'frame_clocks', 'archive'), 'instance-state': ('state_key',)}
     assert all(row['seen']['order'] == [1, 10, 1] for row in projected['facts'])
-    assert projected['schema'] == 'delivered-knowledge/6' and projected['frame_clocks'] == {}
+    assert projected['schema'] == 'delivered-knowledge/7' and projected['frame_clocks'] == {}
     assert [f['statement_kind'] for f in knowledge.records] == [
         'state', 'observation', 'observation', 'observation', 'inference',
     ]

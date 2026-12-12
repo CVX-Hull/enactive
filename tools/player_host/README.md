@@ -7,7 +7,7 @@ status: active
 # Pi player host
 
 This private package is the Pi-based adapter that implements the host-neutral
-[player-host contract](../../docs/contracts/player-host.md) (`player-host/17`);
+[player-host contract](../../docs/contracts/player-host.md) (`player-host/18`);
 the campaign driver selects it only through the package's frozen `host.argv`.
 The [player interface component](../../docs/components/player-interface.md) describes
 the adapter's place in the run.
@@ -38,7 +38,7 @@ programmatic seam; tests inject `fetch` there. No fake-provider CLI is exposed.
 
 ## Frozen route and serving tier
 
-The closed route requires `schema: "player-host/17"`, `model`, `broker_url`,
+The closed route requires `schema: "player-host/18"`, `model`, `broker_url`,
 `request_timeout_seconds`, `service_tier`, `max_context_images`,
 `context_image_block`, `context_reserve_tokens`, `endpoint_costs`
 and `context_cut`. The block is an integer in `[1, max_context_images]`. The
@@ -489,7 +489,7 @@ to analyze traces; future telemetry versions are not silently interpreted.
 
 Sighting order compares `[session_ordinal, actor_ordinal, op_seq]` numerically.
 Every component must be a positive safe integer written as an integer literal.
-The required `--delivered-knowledge` file is `delivered-knowledge/6`; it has no
+The required `--delivered-knowledge` file is `delivered-knowledge/7`; it has no
 text-size cap. `validateKnowledge` accepts only its closed forms (articles,
 facts, `frame_clocks`, `history`, the eligible archive and aliased `sN` sessions, as the
 [player host contract](../../docs/contracts/player-host.md#delivered-knowledge-and-player-working-state-agenda)
@@ -501,11 +501,12 @@ use `parseDeliveredKnowledgeJson` to check the original integer tokens before
 accepting a delivery.
 
 The mission and tool prefix stays stable. Opening and cut briefings render the
-Memory Map, working state, protected World Situation and tactical leads, followed
+Memory Map (`<= 12` topics per scope), working state, protected World Situation,
+grouped `stale_premises`, flat `part_of` article `handbook` (`<= 8` hubs) and tactical leads, followed
 by substantive tail deltas as knowledge changes. The briefing and folded deltas
 share 24,000 serialized characters. The tactical view caps article leads at 64,
 standalone facts at 24 and lead rows at 240 characters. Under pressure
-`bm25_1hop` ranks by stopword-filtered plan text, current pins, recent intents
+`bm25_1hop` ranks by stopword-filtered plan text (`aim` plus items and `ready_when`, excluding `episode`), current pins, recent intents
 and current reads. Counts cover the exact omitted domains. Rows carry
 `contested`, `unverified_branch` and `needs_review` status where applicable.
 
@@ -552,9 +553,9 @@ changes, keyed readings, flag changes, new standalone facts and article claims.
 Explicit overflow names omitted rows and supplies IDs for follow-up reads.
 Cut projection retains earlier update notices unless their assertions are
 represented in the new briefing or marker. Delivery telemetry records
-`delivered` after a successful priced response, `undelivered` on a terminal
+`delivered` after a successful priced response (with typed `printed` briefing IDs on `kind: "briefing"`), `undelivered` on a terminal
 delivery failure, `refused` for rejected input, and `empty-suppressed` for
-version adoption with no player-facing changes. Host telemetry version is 14.
+version adoption with no player-facing changes. Host telemetry version is 18.
 
 ## Private Operational Notes
 
@@ -570,19 +571,24 @@ out of `prompt.txt` and host telemetry.
 
 ## Working state
 
-`--working-state` reads canonical `player-working-state/3` UTF-8 JSON up to
+`--working-state` reads canonical `player-working-state/4` UTF-8 JSON up to
 16,384 bytes with one optional final LF. `--working-state-out` names the fresh
 final artifact. The host stages a candidate privately and writes the accepted
 handoff or finish atomically at mode 0600. The accepted `summary` becomes the
-state's `situation`, so a clean closeout carries prose even with empty `items`.
+state's `situation` (leaving `aim` unchanged and clearing `episode`), so a clean closeout carries prose even with empty `items`.
 
-The foreground player uses `update_plan({intent, situation, items, closed?, reaffirm_refs?})`
-when a goal, premise or readiness condition changes. The plan allows up to six items,
+The foreground player uses `update_plan({intent, aim?, situation, episode?, items, closed?, reaffirm_refs?})`
+when a goal, premise or readiness condition changes. `aim` (`<= 320` UTF-8 bytes, nullable) carries
+the overarching objective across cuts and lifecycle boundaries (omitting `aim` preserves it; `null` clears it).
+`episode` (`<= 320` UTF-8 bytes, nullable) holds a provisional 1-cut working note that advances `cut_age`
+`0 -> 1` on one cut and clears on the next cut, omission/null, lifecycle end, or unchanged carryover across an
+active-item change (repeating unchanged prose on the same active item keeps its `cut_age`; new prose starts at `cut_age: 0`).
+The plan allows up to six items,
 at most one `active`, an observable `ready_when` on every parked item (optional on the
-active one), and up to six earned `refs` per item. A kept ID that omits `ready_when`
+active one), host-owned per-item `progress: {decisions, rewrites, cuts}`, and up to six earned `refs` per item. A kept ID that omits `ready_when`
 retains its prior value, and an explicit `null` clears it on the active item. The host
 assigns IDs, writes each parked item's `parked_at_cut` anchor (kept while the item stays
-parked), shows the derived `parked_cuts` in the plan view, preserves the stamp of an unchanged
+parked), tracks per-item `progress` (flushed at commits and surfaced with live accrued delta in notices), shows the derived `parked_cuts` in the plan view, preserves the stamp of an unchanged
 ref, keeps the newest six removed rows as `recent_closed`, and returns the
 normalized view with per-ref premise status. The
 [schema](../../schemas/player-working-state.schema.json) defines the wire shapes.
@@ -594,7 +600,8 @@ paired with `computer_input`, `player_handoff` or `player_finish`, in either
 order, runs the plan update and refuses the paired call with `plan-update-barrier`.
 Tools still run sequentially. Event notices append at the tail and repeat only when
 their condition changes. They include `premise-degraded`, `parked-recheck`,
-`resume-degraded`, `stall-detected` and `pre-cut-watermark`. The watermark announces
+`resume-degraded`, `stall-detected`, `pre-cut-watermark` (token-growth gated, decoupled from `image_peak`),
+`strategic-review` and advisory `recurrence-cue` (multi-action cycle recurrence excluding single-key repeats). The watermark announces
 a routine cut, calls for the same conditional plan update, and reminds the player to
 review `parked_cuts`, close stale parked items it no longer intends to pursue and verify
 `ready_when` before reactivating one. When the plan still captures the work, the player continues

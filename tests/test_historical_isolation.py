@@ -125,7 +125,7 @@ def test_historical_entry_points_require_the_indexed_manifest(tmp_path):
     from tests.test_trace_projection import make_long_session
 
     sessions = historical.archive_sessions()
-    assert len(sessions) == 184
+    assert len(sessions) == 187
     assert historical.archived_manifests() == {
         name: entry.combination.versions['manifest'] for name, entry in sessions.items()
     }
@@ -561,7 +561,7 @@ def test_the_historical_working_state_reader_refuses_unlisted_and_non_v2_session
     manifest = json.loads((run / 'manifest.json').read_text())
     (run / 'manifest.json').write_text(json.dumps(dict(manifest, schema='campaign-run/15', session=board)))
     assert historical.archive_sessions()[board].combination.working_state is None
-    with pytest.raises(EvaluationError, match='not listed with player-working-state/2 plans'):
+    with pytest.raises(EvaluationError, match='not listed with supported working-state plans'):
         historical.read_historical_plans(run)
     # A current run is never read by the historical reader.
     (run / 'manifest.json').write_text(json.dumps(dict(manifest, schema='campaign-run/19')))
@@ -599,3 +599,19 @@ def test_the_sealed_v2_plans_read_without_changing_the_sealed_store():
         final = next(plan for plan in plans if plan.source == 'actor-final')
         assert commits and final.sha256 == commits[-1].sha256
         assert {plan.state['schema'] for plan in plans} == {'player-working-state/2'}
+
+
+def test_attempt_four_current_manifest_dispatches_into_archive(tmp_path):
+    from harness.historical import read_historical_manifest, run_archive_entry
+
+    session = '0d9d75a35ff8e906c12d6b9390a2df9d'
+    manifest = dict(schema='campaign-run/19', session=session, context={})
+    path = tmp_path / 'manifest.json'
+    path.write_text(json.dumps(manifest))
+    archive = run_archive_entry(tmp_path)
+    assert archive.run == 'post-1285-multi-day-validation-1304-r4-aa0683c3-s02'
+    assert archive.combination.versions['host_telemetry'] == 17
+    assert archive.combination.working_state == 'player-working-state/3'
+    assert read_historical_manifest(tmp_path) == manifest
+    path.write_text(json.dumps(dict(manifest, session='a' * 32)))
+    assert run_archive_entry(tmp_path) is None

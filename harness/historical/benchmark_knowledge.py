@@ -46,6 +46,7 @@ def _frozen(synthesized: dict[str, list[str]]) -> dict[str, tuple[str, ...]]:
 
 
 def _sorted_history(document: dict) -> None:
+    document['history'].setdefault('retirement_evidence_candidates', {})
     for entry in document['history']['replaced'].values():
         entry['by'].sort()
         entry['premise'] = 'stale' if entry['reason'] == 'corrected' else 'uncertain'

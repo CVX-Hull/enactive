@@ -5,11 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { runHost } from '../host.mjs';
 import { model, route, reply, article, fact, position } from './host-scenario.mjs';
+import emptyFixture from '../../../tests/fixtures/empty-delivered-knowledge.json' with {type:'json'};
+
+export const emptyKnowledge = () => structuredClone(emptyFixture);
 
 /** The scenario's store as version `version`; its articles are revised at that version, never later than it. */
-export const knowledge = (version = 'v2') => ({schema:'delivered-knowledge/6',version,commit:'c'.repeat(40),repository_id:'d'.repeat(40),
+export const knowledge = (version = 'v2') => ({...emptyKnowledge(),version,commit:'c'.repeat(40),repository_id:'d'.repeat(40),
   coverage:{schema:'curator-coverage/2',session:'s01',actor:null,last_step:4},
-  frame_clocks:{},
   articles:[
     article('article-a',{revision:`article-a@${version}`,title:'A subject',lead:'A useful first lead.',body:[{text:'First claim.',facts:['fact-a']}],
       links:[{rel:'see_also',target:'article-b'}],last_confirmed:position(1)}),
@@ -17,8 +19,7 @@ export const knowledge = (version = 'v2') => ({schema:'delivered-knowledge/6',ve
       backlinks:[{rel:'see_also',source:'article-a'}],last_confirmed:position(2)})],
   facts:[fact('fact-a',{text:'First claim.',cited_by_articles:['article-a'],seen:position(1)}),
     fact('fact-b',{text:'Second claim.',cited_by_articles:['article-b'],seen:position(2)}),
-    fact('fact-alone',{subject:'Unfiled subject',text:'An unfiled claim.',seen:position(3)})],
-  history:{replaced:{},ended:[],retracted:[]},archive:{records:[]}});
+    fact('fact-alone',{subject:'Unfiled subject',text:'An unfiled claim.',seen:position(3)})]});
 
 /** Make records `from` and `to` of `value` contradict each other as a valid file states it: one `contradicts` link
  * and its backlink, each in the other's `contradicted_by`, and both contested. The two must have equal or

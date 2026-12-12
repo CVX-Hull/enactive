@@ -160,7 +160,7 @@ class Run:
         actor = f'actor-{int(name, 16) if name and not name.startswith("actor-") else len(self.actors) + 1}'
         self.store.add_actor(actor, hashlib.sha256(actor.encode()).hexdigest())
         self.actors.append(actor)
-        self.host[actor] = [self.event(actor, 'host-start', schema='player-host/5' if self.historical else 'player-host/17', telemetry_version=5 if self.historical else 17, actor_id=actor,
+        self.host[actor] = [self.event(actor, 'host-start', schema='player-host/5' if self.historical else 'player-host/18', telemetry_version=5 if self.historical else 18, actor_id=actor,
             session=self.session)]
         return actor
 
@@ -171,7 +171,7 @@ class Run:
         if not self.historical and event_type in ('request-start', 'response-complete'):
             fields.setdefault('purpose', 'player')
         if not self.historical and event_type == 'knowledge-delivery':
-            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/6')
+            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/7')
         self.monotonic += 1
         value = dict(type=event_type, monotonic_ms=self.monotonic, **fields)
         if wall is not None:
@@ -1477,7 +1477,7 @@ def test_lineage_uses_recorded_versions_for_mismatched_and_missing_boundaries(tm
     trace.write_text(''.join(line + '\n' for line in trace.read_text().splitlines()
         if json.loads(line)['type'] != 'knowledge-delivery'))
     snapshot = two / 'delivered-knowledge.json'
-    snapshot.write_text(json.dumps(dict(schema='delivered-knowledge/6', version='v9')))
+    snapshot.write_text(json.dumps(dict(schema='delivered-knowledge/7', version='v9')))
     manifest_path = two / 'manifest.json'
     manifest = json.loads(manifest_path.read_bytes())
     manifest.setdefault('files', {})[snapshot.name] = hashlib.sha256(snapshot.read_bytes()).hexdigest()
@@ -1609,7 +1609,7 @@ def test_unsupported_input_versions_are_errors(tmp_path):
     # An older trace, the immediately previous version included, is not read for a session the index does not list.
     for telemetry in (3, 8, 9, 10, 11, 12, 13, 14, 16):
         schema = f'player-host/{telemetry}'
-        host.write_text(original.replace('"schema": "player-host/17", "telemetry_version": 17', f'"schema": "{schema}", "telemetry_version": {telemetry}'))
+        host.write_text(original.replace('"schema": "player-host/18", "telemetry_version": 18', f'"schema": "{schema}", "telemetry_version": {telemetry}'))
         assert host.read_text() != original
         with pytest.raises(EvaluationError, match=rf'host\.jsonl.*{schema}'):
             evaluate(directory, FakeBinding(), tmp_path / 'e2')
@@ -2294,35 +2294,39 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
     from collections import Counter
     import harness.evaluation.core.sources as sources
     sessions = historical_index.archive_sessions()
-    assert len(sessions) == 184 and all(len(key) == 32 and set(key) <= set('0123456789abcdef') for key in sessions)
+    assert len(sessions) == 187 and all(len(key) == 32 and set(key) <= set('0123456789abcdef') for key in sessions)
     assert all(key == item.session for key, item in sessions.items())
-    assert len({(item.study, item.run) for item in sessions.values()}) == 184
+    assert len({(item.study, item.run) for item in sessions.values()}) == 187
     spend_limit = ('campaign-run/6','campaign-receipt/4','player-driver/4','player-host/4',4,'campaign-watch-terminal/4')
     memory_adoption = ('campaign-run/7','campaign-receipt/5','player-driver/5','player-host/5',5,'campaign-watch-terminal/4')
     pre_world = ('campaign-run/10', 'campaign-receipt/7', 'player-driver/7', 'player-host/8', 8, 'campaign-watch-terminal/4')
     agenda_archive = ('campaign-run/14', 'campaign-receipt/7', 'player-driver/7', 'player-host/13', 13, 'campaign-watch-terminal/4')
     board_archive = ('campaign-run/15', 'campaign-receipt/7', 'player-driver/7', 'player-host/14', 14, 'campaign-watch-terminal/4')
+    attempt_four_archive = ('campaign-run/19', 'campaign-receipt/11', 'player-driver/11', 'player-host/17', 17, 'campaign-watch-terminal/5')
     assert [tuple(c.versions.items()) for c in historical_index.ARCHIVE_COMBINATIONS] == [
         tuple(zip(historical_index.ARCHIVE_VERSION_KEYS, versions)) for versions in (
-            OLD_MANIFEST, OLD_TERMINAL, CURRENT_TERMINAL, spend_limit, memory_adoption, pre_world, PRE_CONTEXT_CUT, SEVEN_DAY_896, MULTI_DAY_ARCHIVE, agenda_archive, board_archive, BOUND_TERMINAL_ARCHIVE)]
+            OLD_MANIFEST, OLD_TERMINAL, CURRENT_TERMINAL, spend_limit, memory_adoption, pre_world, PRE_CONTEXT_CUT, SEVEN_DAY_896, MULTI_DAY_ARCHIVE, agenda_archive, board_archive, BOUND_TERMINAL_ARCHIVE, attempt_four_archive)]
     assert Counter(tuple(item.combination.versions.values()) for item in sessions.values()) == {
         OLD_MANIFEST: 30, OLD_TERMINAL: 22, CURRENT_TERMINAL: 2, spend_limit: 1, memory_adoption: 80, pre_world: 12,
         PRE_CONTEXT_CUT: 2, SEVEN_DAY_896: 11, MULTI_DAY_ARCHIVE: 5, agenda_archive: 6, board_archive: 9,
-        BOUND_TERMINAL_ARCHIVE: 4}
+        BOUND_TERMINAL_ARCHIVE: 4, attempt_four_archive: 3}
     # A combination names the fields read from exactly the records the reader takes in an old version.
     # The frozen reader decodes the last pre-cutover versions in full, so only older records name their fields;
     # a bound-terminal combination's terminal, receipt and driver summary are verified and read whole.
     from harness.historical import evaluation as frozen
     last = dict(manifest='campaign-run/16', receipt=frozen.RECEIPT_SCHEMA, driver=frozen.DRIVER_SCHEMA,
                 host='player-host/14', run_ending=frozen.WATCH_TERMINAL_SCHEMA)
-    for combination in historical_index.ARCHIVE_COMBINATIONS[:-1]:
+    for combination in historical_index.ARCHIVE_COMBINATIONS[:-2]:
         assert set(combination.fields) == {key for key, value in last.items() if combination.versions[key] != value}
         assert (combination.versions['host_telemetry'] != 14) == ('host' in combination.fields)
-    bound = historical_index.ARCHIVE_COMBINATIONS[-1]
+    bound, attempt_four = historical_index.ARCHIVE_COMBINATIONS[-2:]
     assert bound.versions['run_ending'] == historical_index.BOUND_TERMINAL_SCHEMA and set(bound.fields) == {'manifest', 'host'}
     assert (bound.inputs, bound.working_state) == (
         ('player-host-inputs/8', 'delivered-knowledge/6', 'player-knowledge/5'), 'player-working-state/2')
-    assert not any(c.working_state for c in historical_index.ARCHIVE_COMBINATIONS[:-1])
+    assert attempt_four.versions['run_ending'] == historical_index.BOUND_TERMINAL_SCHEMA and set(attempt_four.fields) == {'host'}
+    assert (attempt_four.inputs, attempt_four.working_state) == (
+        ('player-host-inputs/8', 'delivered-knowledge/6', 'player-knowledge/5'), 'player-working-state/3')
+    assert not any(c.working_state for c in historical_index.ARCHIVE_COMBINATIONS[:-2])
     combinations = historical_index.ARCHIVE_COMBINATIONS
     assert combinations[6].fields['manifest'] == (*combinations[5].fields['manifest'], 'live_knowledge_updates')
     assert combinations[7].fields == combinations[6].fields
@@ -2333,10 +2337,10 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
                 key: (name, name) for key, name in MULTI_DAY_SESSIONS.items()}
     assert historical_index.MANIFEST_SCHEMAS == ('campaign-run/4', 'campaign-run/5', 'campaign-run/6', 'campaign-run/7',
                                        'campaign-run/10', 'campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/15',
-                                       'campaign-run/18')
+                                       'campaign-run/18', 'campaign-run/19')
     assert [c.fields.get('run_ending') for c in historical_index.ARCHIVE_COMBINATIONS] == [
-        ('reason',), ('session', 'reason', 'pause_reason'), None, None, None, None, None, None, None, None, None, None]
-    assert ['labels' in c.fields.get('manifest', ()) for c in historical_index.ARCHIVE_COMBINATIONS] == [False] + [True] * 11
+        ('reason',), ('session', 'reason', 'pause_reason'), None, None, None, None, None, None, None, None, None, None, None]
+    assert ['labels' in c.fields.get('manifest', ()) for c in historical_index.ARCHIVE_COMBINATIONS] == [False] + [True] * 11 + [False]
     assert all('accounting' in c.fields['manifest'] for c in historical_index.ARCHIVE_COMBINATIONS[:3])
     assert 'spend_limit_usd' in historical_index.ARCHIVE_COMBINATIONS[3].fields['manifest']
     # The operator labels are on the 30 older sessions and nowhere else.
@@ -2861,7 +2865,7 @@ def test_input_digests_are_the_sha256_of_each_file(tmp_path):
 
 def test_the_host_parser_reads_z_times_and_names_unsupported_traces(tmp_path):
     from harness.evaluation.core.sources import HostTraceUnsupported, read_host
-    start = dict(type='host-start', schema='player-host/17', telemetry_version=17, actor_id='actor-1', monotonic_ms=0,
+    start = dict(type='host-start', schema='player-host/18', telemetry_version=18, actor_id='actor-1', monotonic_ms=0,
         wall_time='2026-11-07T01:02:03.500Z')
     path = tmp_path / 'host.jsonl'
     path.write_text(json.dumps(start) + '\n' + json.dumps(dict(type='settled', monotonic_ms=1, wall_time='not a time')) + '\n')
@@ -2874,7 +2878,7 @@ def test_the_host_parser_reads_z_times_and_names_unsupported_traces(tmp_path):
             ([dict(start, schema='player-host/11', telemetry_version=11)], 'version'),
             ([dict(start, schema='player-host/14', telemetry_version=14)], 'version'),
             ([dict(start, schema='player-host/16', telemetry_version=16)], 'version'),
-            ([dict(start, telemetry_version=3)], 'version'), ([dict(start, telemetry_version=17.0)], 'version')):
+            ([dict(start, telemetry_version=3)], 'version'), ([dict(start, telemetry_version=18.0)], 'version')):
         path.write_text(''.join(json.dumps(line) + '\n' for line in lines))
         with pytest.raises(HostTraceUnsupported) as error:
             read_host(path, 'hint')

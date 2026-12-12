@@ -1332,9 +1332,9 @@ def bind_opening_delivery(directory: Path, document: dict):
 
 
 def delivered_document(version: str | None, articles=(), facts=(), coverage=COVERAGE, frame_clocks=None) -> dict:
-    return dict(schema='delivered-knowledge/6', version=version, commit=None if version is None else 'c' * 40,
+    return dict(schema='delivered-knowledge/7', version=version, commit=None if version is None else 'c' * 40,
         repository_id=None if version is None else 'd' * 40, coverage=coverage, frame_clocks=frame_clocks or {}, articles=list(articles), facts=list(facts),
-        history=dict(replaced={}, ended=[], retracted=[]), archive=dict(records=[]))
+        history=dict(replaced={}, ended=[], retracted=[], retirement_evidence_candidates={}), archive=dict(records=[]))
 
 
 def mission_run(directory: Path, settle: bool = True, **options):
@@ -2229,7 +2229,8 @@ def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):
     latest = dict(actor=next_actor, actor_id=next_actor, request_id='request-2', status=402)
     assert host['spend_reserve_reached'] == dict(count=2, latest=dict(latest, wall_time=wall + 1))
     notices = dict(count=2, by_kind={'context-capacity': 3, 'orderly_stop': 2, 'premise-degraded': 1, 'parked-recheck': 1,
-                                     'resume-degraded': 1, 'stall-detected': 1, 'pre-cut-watermark': 1})
+                                     'resume-degraded': 1, 'stall-detected': 1, 'pre-cut-watermark': 1,
+                                     'recurrence-cue': 0, 'strategic-review': 0})
     assert host['tail_notices'] == notices
     # A notice about the plan joins the story as a working-state entry naming only its plan kinds.
     story = client.get(f'{url}/feed').json()['items']
@@ -2260,7 +2261,7 @@ def test_telemetry_without_a_trace_or_curator_is_the_record_alone(archive):
     assert body['source'] == 'evaluation_record' and body['requests'] and body['cuts'] == [] and body['response_by_endpoint'] == {}
     assert body['spend_reserve_reached'] == [] and body['spend_reserve_reached_omitted'] == 0
     assert body['tail_notices'] == dict(count=0, by_kind=dict.fromkeys(('context-capacity', 'orderly_stop', 'premise-degraded',
-        'parked-recheck', 'resume-degraded', 'stall-detected', 'pre-cut-watermark'), 0))
+        'parked-recheck', 'resume-degraded', 'stall-detected', 'pre-cut-watermark', 'recurrence-cue', 'strategic-review'), 0))
     assert all(r['reported_cost_usd'] is None and r['reported_provider'] is None for r in body['requests'])
     assert body['spend']['player_reported_usd'] is None and body['spend']['spend_complete'] is None and body['spend']['curator_spent_usd'] is None
 
@@ -2338,7 +2339,7 @@ def test_delivered_knowledge_searches_scopes_and_pages(mission):
     assert [f['id'] for f in client.get(f'{route}?q=wait-state').json()['facts']['items']] == ['fact-b']
     # The files here are what the player itself accepts.
     for path in (*(root / 'delivered').glob('v[0-9].json'), root / 'delivered' / 'v10.json', root.parent / 'delivered-knowledge.json'):
-        assert Knowledge(path).value['schema'] == 'delivered-knowledge/6'
+        assert Knowledge(path).value['schema'] == 'delivered-knowledge/7'
     # The scope filter uses the delivered classes: world-bound (label withheld) or bound to no world.
     for scope, ids in (('world', ['fact-b', 'fact-other']), ('game', ['fact-a', 'fact-far'])):
         listed = client.get(f'{route}?scope={scope}').json()
@@ -2417,7 +2418,7 @@ def test_delivered_knowledge_shows_graph_flags_and_kinds_and_never_reads_private
     document['history'] = dict(replaced={
         'old-water-fact': dict(reason='restated', by=['boil-water'], premise='ok'),
         'tank-reading': dict(reason='changed', by=['tank-full'], premise='stale'),
-    }, ended=['ended-fire'], retracted=[])
+    }, ended=['ended-fire'], retracted=[], retirement_evidence_candidates={})
     Knowledge.from_dict(document)
     (root / 'delivered' / 'v12.json').write_text(json.dumps(document))
     # The private export beside the delivered one names the world, the lineage and the alias map; none of it is read.
@@ -2463,8 +2464,8 @@ def test_delivered_knowledge_shows_graph_flags_and_kinds_and_never_reads_private
 def test_an_unreadable_delivered_version_is_listed_as_such_and_never_shown(mission):
     client, directory, root, _ = mission
     route = '/api/view/run/mission/delivered-knowledge'
-    for text, status in (('{"schema":"delivered-knowledge/6"', 'malformed'), (json.dumps(dict(schema='delivered-knowledge/2', articles=[], facts=[])), 'unsupported'),
-                         ('', 'empty'), (json.dumps(dict(schema='delivered-knowledge/6', articles={}, facts=[], frame_clocks={})), 'unsupported')):
+    for text, status in (('{"schema":"delivered-knowledge/7"', 'malformed'), (json.dumps(dict(schema='delivered-knowledge/2', articles=[], facts=[])), 'unsupported'),
+                         ('', 'empty'), (json.dumps(dict(schema='delivered-knowledge/7', articles={}, facts=[], frame_clocks={})), 'unsupported')):
         (root / 'delivered' / 'v12.json').write_text(text)
         body = client.get(route).json()
         row = next(v for v in body['versions'] if v['version'] == 'v12')
@@ -2486,7 +2487,7 @@ def test_odd_values_in_a_trace_or_a_version_never_break_the_new_routes(mission):
     odd = [dict(type='context-cut', outcome=['cut'], triggers='x', tokens_before=-1, tokens_after=1.5, request_id=7),
         dict(type='response-complete', purpose='player', request_id='request-9', reported_cost_usd=None, reported_provider=dict(a=1), usage_available=True, usage=dict(input='x')),
         dict(type='response-complete', purpose='player', request_id='request-10', reported_cost_usd=None, reported_provider='y' * 600, usage=[]),
-        dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/6', kind='update', outcome='delivered', text='one line', version=['v'], article_ids=7),
+        dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/7', kind='update', outcome='delivered', text='one line', version=['v'], article_ids=7),
         dict(type='tool-start', request_id='request-9', tool_call_id='t', tool='player_hint', arguments=dict(intent=5, actions='no')),
         dict(type='tool-result', request_id='request-9', tool_call_id='t', result=dict(structuredContent=dict(receipts=[1, dict(disposition=[])], source=3, reason={})))]
     trace.write_text('\n'.join([*lines[:-1], *(json.dumps(e) for e in odd)]) + '\n')
@@ -2520,7 +2521,7 @@ def test_the_new_routes_leave_the_run_untouched_and_name_no_path(mission, tmp_pa
 
 
 def frozen_reader(tmp_path: Path, articles=(), facts=(), coverage=COVERAGE, *, session=SESSION, document=None):
-    """A current run whose actor's verified frozen snapshot is a `delivered-knowledge/6` file of `articles` and `facts`,
+    """A current run whose actor's verified frozen snapshot is a `delivered-knowledge/7` file of `articles` and `facts`,
     also exported as its `v1`, beside another catalog run whose first frame (`OTHER_SESSION-1`) they may cite."""
     runs = tmp_path/'runs'
     other = Run(runs/'other', session=OTHER_SESSION)
@@ -2695,13 +2696,13 @@ def test_delivered_knowledge_confirms_opening_briefing_delivery_for_initial(miss
     initial_version = json.loads((directory / 'delivered-knowledge.json').read_text()).get('version')
     trace = directory / 'actors' / 'actor-1' / 'host.jsonl'
     lines = trace.read_text().splitlines()
-    undelivered = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/6', kind='briefing', outcome='undelivered', version=initial_version,
+    undelivered = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/7', kind='briefing', outcome='undelivered', version=initial_version,
         wall_time=iso(BASE + 0.4), monotonic_ms=4.0, receiving_player_request_id='request-1'))
     trace.write_text('\n'.join([lines[0], undelivered, *lines[1:]]) + '\n')
     # A row tagged undelivered is evidence of a missed placement, not of exposure.
     row = client.get('/api/view/run/mission/delivered-knowledge?version=initial').json()['version_chain'][0]
     assert row['delivery_status'] == 'undelivered' and row['deliveries'][0]['outcome'] == 'undelivered'
-    briefing = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/6', kind='briefing', outcome='delivered', version=initial_version,
+    briefing = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/7', kind='briefing', outcome='delivered', version=initial_version,
         wall_time=iso(BASE + 0.5), monotonic_ms=5.0, receiving_player_request_id='request-1'))
     trace.write_text('\n'.join([lines[0], briefing, *lines[1:]]) + '\n')
     body = client.get('/api/view/run/mission/delivered-knowledge?version=initial').json()
@@ -2786,7 +2787,7 @@ def test_blinded_markers_drop_source_id_and_anchors_omitted_is_exact(mission):
     # 4. Update event coverage in a /13 run blinds raw session names.
     trace = directory / 'actors' / 'actor-1' / 'host.jsonl'
     lines = trace.read_text().splitlines()
-    bad_update = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/6', kind='update', outcome='delivered', version='v9',
+    bad_update = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/7', kind='update', outcome='delivered', version='v9',
         previous_version='v1', wall_time=iso(BASE + 5), monotonic_ms=50.0, receiving_player_request_id='request-3',
         coverage=dict(schema='curator-coverage/2', session='raw-secret-world-run', actor='actor-1', last_step=5,
                       source_id='raw-secret-source'),
@@ -3513,7 +3514,7 @@ def test_delivered_knowledge_aliases_opening_version_without_duplicate_missing_r
         first_present_ended_wall=BASE, last_absent_began_wall='unknown', restored_from=None)) + '\n')
     trace = directory / 'actors' / 'actor-1' / 'host.jsonl'
     lines = trace.read_text().splitlines()
-    briefing = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/6', kind='briefing', outcome='delivered', version='v8',
+    briefing = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/7', kind='briefing', outcome='delivered', version='v8',
         wall_time=iso(BASE + 0.5), monotonic_ms=5.0, receiving_player_request_id='request-1'))
     trace.write_text('\n'.join([lines[0], briefing, *lines[1:]]) + '\n')
 
@@ -3555,23 +3556,24 @@ def commit_record(actor: str, ordinal: int, state: bytes, *, cause: str = 'updat
 
 
 def plan_item(number: int, text: str, status: str = 'active', *, ready: str | None = None, parked_at: int | None = None,
-              refs=()) -> dict:
-    """One `player-working-state/3` item; a parked item states its observable readiness condition and the cut count
+              progress: dict | None = None, refs=()) -> dict:
+    """One `player-working-state/4` item; a parked item states its observable readiness condition and the cut count
     at which it was parked (by default the first)."""
     if status == 'parked':
         ready = f'Ready for {text}' if ready is None else ready
         parked_at = 0 if parked_at is None else parked_at
-    return dict(id=f'p{number}', text=text, status=status, ready_when=ready, parked_at_cut=parked_at, refs=list(refs))
+    return dict(id=f'p{number}', text=text, status=status, ready_when=ready, parked_at_cut=parked_at,
+                progress=dict(decisions=0, rewrites=0, cuts=0) if progress is None else dict(progress), refs=list(refs))
 
 
-def plan_bytes(revision: int, situation: str = '', *, items=(), recent_closed=(), cut_count: int = 0) -> bytes:
-    """Canonical `player-working-state/3` bytes, serialized by the host's own Python serializer."""
+def plan_bytes(revision: int, situation: str = '', *, items=(), recent_closed=(), cut_count: int = 0, aim=None, episode=None) -> bytes:
+    """Canonical `player-working-state/4` bytes, serialized by the host's own Python serializer."""
     from tools.player_working_state import empty_working_state, serialize_working_state
 
     rows = [*items, *recent_closed]
     next_id = max((int(row['id'][1:]) for row in rows), default=0) + 1
     return serialize_working_state(dict(empty_working_state(), revision=revision, cut_count=cut_count, next_id=next_id,
-        situation=situation, items=list(items), recent_closed=list(recent_closed)))
+        aim=aim, situation=situation, episode=episode, items=list(items), recent_closed=list(recent_closed)))
 
 
 def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission):
@@ -3659,7 +3661,8 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
     scout = plan_item(2, 'Scout the trail')
     route = plan_item(3, 'Plan a route back')
     start = plan_bytes(0, 'At the trailhead.')
-    cut = plan_bytes(1, 'Water is west of the trail.', items=[water, scout], cut_count=1)
+    cut = plan_bytes(1, 'Water is west of the trail.', items=[dict(water, progress=dict(decisions=0, rewrites=0, cuts=1)), scout],
+                     cut_count=1, aim='Secure water.', episode=dict(text='Check the river height.', cut_age=1))
     middle = plan_bytes(2, 'Water is west of the trail.', items=[water, scout], cut_count=1)
     end = plan_bytes(4, 'The west trail is clear. <img src=x onerror=window.planExecuted=true> See /Users/private/plan-note.',
                      items=[dict(water, text='Find drinking water downstream'), route],
@@ -3712,6 +3715,11 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
 
     body = snapshots()
     plans = body['snapshots']
+    cut_view = next(plan for plan in plans if plan['revision'] == 1)
+    assert (cut_view['aim'], cut_view['episode']) == ('Secure water.', dict(text='Check the river height.', cut_age=1))
+    assert cut_view['items'][0]['progress'] == dict(decisions=0, rewrites=0, cuts=1)
+    assert cut_view['diff_from_previous']['aim_changed'] and cut_view['diff_from_previous']['episode_changed']
+
     assert body['schema'] == API and body['intermediate_commits_without_bytes'] == 0
     assert [(row['source'], row['revision'], row['working_state_sha256']) for row in plans] == [
         ('opening', 0, start_sha), ('actor-opening', 0, start_sha), ('commit', 1, hashlib.sha256(cut).hexdigest()),
@@ -3891,7 +3899,7 @@ def test_resumed_plan_commit_diffs_against_opening_without_local_parent_bytes(tm
     opening, actor_opening, commit = body['snapshots']
     assert (opening['source'], actor_opening['source'], commit['source']) == ('opening', 'actor-opening', 'commit')
     assert opening['working_state_sha256'] == actor_opening['working_state_sha256']
-    assert commit['diff_from_previous'] == dict(situation_changed=True, from_index=1,
+    assert commit['diff_from_previous'] == dict(situation_changed=True, aim_changed=False, episode_changed=False, from_index=1,
         added=[dict(id='p2', text='Check the exit.')], removed=[], changed=[], closed=[])
 
 
@@ -3970,7 +3978,8 @@ def test_live_plan_commits_of_every_cause_precede_the_handoff_terminal_plan(tmp_
         ('commit', 3, 'handoff'), ('actor-final', 3, None)]
     # The update adds an item, the cut changes only the cut count, and the sealed final repeats the handoff commit's bytes.
     assert rows[2]['diff_from_previous']['added'] == [dict(id='p1', text='Cross the river.')]
-    assert rows[3]['diff_from_previous'] == dict(situation_changed=False, added=[], removed=[], changed=[], closed=[], from_index=2)
+    assert rows[3]['diff_from_previous'] == dict(situation_changed=False, aim_changed=False, episode_changed=False,
+        added=[], removed=[], changed=[], closed=[], from_index=2)
     assert rows[-1]['diff_from_previous']['from_index'] == 3 and rows[-1]['working_state_sha256'] == rows[-2]['working_state_sha256']
     # As of a playhead between the update and the cut, the page's commits end at the update commit.
     at = client.get(f'/api/view/run/handed/working-state?before_wall={BASE + 11.5}').json()
@@ -4000,7 +4009,7 @@ def test_parked_items_show_their_cut_age_while_context_cuts_leave_the_plan_diff_
                          for item in row['items']]
     assert shown(rows[0]) == [('p1', 'active', 'The ford is shallow.', None, None), ('p2', 'parked', 'The fog lifts.', 0, 0)]
     assert [shown(row)[1][4] for row in rows[:3]] == [0, 1, 2]
-    quiet = dict(situation_changed=False, added=[], removed=[], changed=[], closed=[])
+    quiet = dict(situation_changed=False, aim_changed=False, episode_changed=False, added=[], removed=[], changed=[], closed=[])
     for row in (rows[1], rows[2], rows[4]):
         assert {key: value for key, value in row['diff_from_previous'].items() if key != 'from_index'} == quiet
     # Re-parking the active item anchors it at the current cut; the activated item keeps its readiness condition.
@@ -4429,3 +4438,38 @@ def test_a_reused_run_directory_never_binds_another_sessions_raw_artifacts(archi
     finally:
         unreadable.chmod(0o755)
     assert older_db.is_file()
+
+
+def test_typed_briefing_counts_distinguish_printed_prose_and_pointers():
+    from harness.viewer.telemetry import delivery_fields
+
+    printed = dict(world=['world'], world_compact=['compact'], leads=['lead'], index=['index'],
+                   article_fact_ids={'lead': ['fact-a', 'fact-b']},
+                   read_ids={'world': ['read-world'], 'tactical': ['read-tactical']},
+                   handbook=['hub'], stale_premises=[dict(premise_id='prior', dependent_ids=['a', 'b'])])
+    delivery = delivery_fields(dict(kind='briefing', printed=printed), applied_requests=(), delivered=True,
+                               undelivered=False)
+    assert delivery['printed_counts'] == dict(world=1, world_compact=1, leads=1, index=1, article_fact_ids=2,
+        read_ids_world=1, read_ids_tactical=1, handbook=1, stale_premises=1, stale_dependents=2)
+    assert (delivery['leads_count'], delivery['index_count']) == (1, 1)
+    assert '1 compact world rows' in delivery['summary']
+
+
+def test_working_state_route_marks_pre_cutover_v3_plan_unavailable(tmp_path):
+    from harness.viewer.working_state import snapshots
+    from harness.viewer.catalog import RunInfo
+
+    run_dir = tmp_path / 'attempt4-like'
+    run_dir.mkdir()
+    session = 'a' * 32
+    (run_dir / 'manifest.json').write_text(json.dumps(dict(
+        schema='campaign-run/19', session=session, context={'ruleset': 'standard'}, files={},
+    )))
+    (run_dir / 'working-state.json').write_text(json.dumps(dict(
+        schema='player-working-state/3', cut_count=0, revision=0, next_id=1, situation='', items=[], recent_closed=[],
+    )))
+    info = RunInfo(session=session, run='attempt4-like', path=tmp_path / 'eval.sqlite3', run_dir=run_dir,
+                   meta={}, facts={}, metrics={}, decisions=0, dollars=0.0)
+    result = snapshots(info)
+    assert result['available'] is False
+    assert result['snapshots'] == []

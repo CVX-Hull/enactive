@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateConfiguration } from '../host.mjs';
-import { brokerUrl, model, route, usageRecord, reply, rateLimit, scenario } from './host-scenario.mjs';
+import { brokerUrl, model, route as fixtureRoute, usageRecord, reply, rateLimit, scenario } from './host-scenario.mjs';
+const route = () => ({...fixtureRoute(), schema:'player-host/18'});
 
 test('route is closed, graphical, finite and model/effort exact', ()=>{
   assert.doesNotThrow(()=>validateConfiguration(route(),model.id,'off'));
@@ -149,7 +150,7 @@ test('frozen serving tier uses the SDK payload hook and reports only observed st
     {model:'fixture-backend',service_tier:tier,choices:[{index:0,delta:{role:'assistant',content:'done'},finish_reason:null}]},
     {model:'fixture-backend',service_tier:tier,choices:[{index:0,delta:{},finish_reason:'stop'}],usage:usageRecord},
   ].map(chunk=>'data: '+JSON.stringify(chunk)+'\n\n').join('')+'data: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
-  const ordinary=await scenario(t,[withTier('default'),reply()]);
+  const ordinary=await scenario(t,[withTier('default'),reply()],{configuration:route()});
   assert.equal(ordinary.result.ok,true);
   assert.equal(Object.hasOwn(ordinary.payloads[0],'service_tier'),false);
   assert.equal(ordinary.events.find(e=>e.type==='host-start').requested_service_tier,'default');
@@ -172,7 +173,7 @@ test('frozen serving tier uses the SDK payload hook and reports only observed st
   }
 });
 
-test('only player-host/17 is accepted and recall is outside its closed route', () => {
+test('only player-host/18 is accepted and recall is outside its closed route', () => {
   for (const change of [{schema:'player-host/15'}, {reflection:null}, {reflection_broker_url:brokerUrl}, {recall:null}, {recall:{}}]) {
     assert.throws(() => validateConfiguration({...route(), ...change}, model.id, 'off'), /invalid-configuration/);
   }

@@ -6,12 +6,12 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { parseBoardTip, parseWorkingState, persistWorkingStateCommit, readBoardTip, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
 import { parseDeliveredKnowledgeJson } from './knowledge.mjs';
 import { readOperationalNotes } from './operational-notes.mjs';
-import { INPUT_LIMIT_BYTES, HostError, runHost, validateConfiguration, validateMcpConfiguration } from './host.mjs';
+import { INPUT_LIMIT_BYTES, HOST_TELEMETRY, HostError, runHost, validateConfiguration, validateMcpConfiguration } from './host.mjs';
 
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 const SOURCE_IMAGE_LIMIT = 16 * 1024 * 1024;
 
-// player-host/17 modes: `run` hosts one actor, `validate` checks route and MCP
+// player-host/18 modes: `run` hosts one actor, `validate` checks route and MCP
 // table offline. Each required flag occurs exactly once and each optional flag at
 // most once; values are non-empty. The flag set is closed.
 function parseFlags(argv, required, optional = new Set()) {
@@ -194,7 +194,7 @@ try {
   output(settlement);
   process.exitCode = result.ok && !writeFailed ? 0 : 1;
 } catch (error) {
-  output({type:'settled', telemetry_version:17, wall_time:new Date().toISOString(), monotonic_ms:performance.now() - started, ok:false, reason:error instanceof HostError ? error.reason : error.message?.startsWith('invalid-delivered-knowledge') ? 'invalid-delivered-knowledge' : 'invalid-input-or-output', requests:0, player_requests:0,
+  output({type:'settled', telemetry_version:HOST_TELEMETRY, wall_time:new Date().toISOString(), monotonic_ms:performance.now() - started, ok:false, reason:error instanceof HostError ? error.reason : error.message?.startsWith('invalid-delivered-knowledge') ? 'invalid-delivered-knowledge' : 'invalid-input-or-output', requests:0, player_requests:0,
     spent_usd:'0', board_tip:null, native_cleanup_claimed:false});
   process.exitCode=1;
 } finally {

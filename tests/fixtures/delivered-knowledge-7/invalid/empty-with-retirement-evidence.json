@@ -1,0 +1,24 @@
+{
+  "schema": "delivered-knowledge/7",
+  "version": null,
+  "commit": null,
+  "repository_id": null,
+  "coverage": null,
+  "articles": [],
+  "facts": [],
+  "history": {
+    "replaced": {},
+    "ended": [],
+    "retracted": [],
+    "retirement_evidence_candidates": {
+      "retired-premise": [
+        "boil-water",
+        "fire-rule"
+      ]
+    }
+  },
+  "frame_clocks": {},
+  "archive": {
+    "records": []
+  }
+}
