@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from contextlib import contextmanager
 from harness.money import is_canonical_usd
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -22,8 +23,8 @@ from harness.evaluation.core.records import EMPTY_EXTENT, EvaluationError, loads
 from harness.evaluation.core.sources import RECEIPT_SCHEMA, read_host, read_manifest, read_player_store
 
 from .catalog import MAX_RESPONSE_BYTES, Catalog, RunInfo, ViewError
-from .curator import read_rooted, rooted_status
-from .telemetry import Captured, read as read_telemetry
+from .curator import FILE, component, opened_directory, read_rooted, rooted_status
+from .telemetry import read as read_telemetry
 from . import pause
 
 SOURCE_ID = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
@@ -458,21 +459,49 @@ def requests(connection: sqlite3.Connection, after: int, limit: int) -> dict:
     return dict(result, markers=markers)
 
 
+class _RootedStream:
+    """File-like wrapper for an already-opened rooted file descriptor, streaming without loading whole."""
+
+    def __init__(self, label: str, stream):
+        self._label = label
+        self._stream = stream
+
+    def __str__(self) -> str:
+        return self._label
+
+    @contextmanager
+    def open(self, mode: str = 'rb'):
+        if mode != 'rb':
+            raise ValueError(f'unsupported mode {mode!r}')
+        yield self._stream
+
+
 def host_events(catalog: Catalog, info: RunInfo, actor: str):
     run_dir = catalog.need_run_dir(info)
     directory = ctx._actor_directory(run_dir, actor)
     if directory is None:
         raise ViewError(404, 'unknown_actor', actor)
-    state, _, data = read_rooted(run_dir, 'actors', directory.name, 'host.jsonl')
-    if state == 'missing':
-        raise ViewError(404, 'unknown_actor', actor)
-    if state != 'available':
-        raise ViewError(404, 'host_unavailable', f'{actor}: {state}')
-    captured = Captured(f'actors/{directory.name}/host.jsonl', data)
     try:
-        return read_host(captured, directory.name, session=info.session)[1]
-    except EvaluationError as exc:
-        raise ViewError(409, 'unsupported_host_trace', str(exc)) from exc
+        with opened_directory(run_dir, 'actors', directory.name) as dir_fd:
+            fd = os.open(component('host.jsonl'), FILE, dir_fd=dir_fd)
+    except FileNotFoundError:
+        raise ViewError(404, 'unknown_actor', actor) from None
+    except OSError:
+        raise ViewError(404, 'host_unavailable', f'{actor}: unreadable') from None
+    with os.fdopen(fd, 'rb') as stream:
+        try:
+            st = os.fstat(stream.fileno())
+        except OSError:
+            raise ViewError(404, 'host_unavailable', f'{actor}: unreadable') from None
+        if not stat.S_ISREG(st.st_mode):
+            raise ViewError(404, 'host_unavailable', f'{actor}: unreadable')
+        if st.st_size == 0:
+            raise ViewError(404, 'host_unavailable', f'{actor}: empty')
+        source = _RootedStream(f'actors/{directory.name}/host.jsonl', stream)
+        try:
+            return read_host(source, directory.name, session=info.session)[1]
+        except EvaluationError as exc:
+            raise ViewError(409, 'unsupported_host_trace', str(exc)) from exc
 
 
 def context(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, request_id: str, actor: str | None) -> dict:

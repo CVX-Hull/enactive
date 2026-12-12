@@ -83,7 +83,11 @@ function FeedPlayer({run, step, onShown}) {
       if (target.width !== image.naturalWidth || target.height !== image.naturalHeight) {
         target.width = image.naturalWidth; target.height = image.naturalHeight;
       }
-      target.getContext('2d').drawImage(image, 0, 0);
+      const context = target.getContext('2d');
+      // Native frames can have transparent pixels. Replace the background on every paint.
+      context.fillStyle = '#000';
+      context.fillRect(0, 0, target.width, target.height);
+      context.drawImage(image, 0, 0);
       setShown({...what, width: image.naturalWidth, height: image.naturalHeight});
     }).catch(async () => {
       if (cancelled) return;
@@ -201,7 +205,7 @@ function FeedPlayer({run, step, onShown}) {
   return html`<div class="frame-col"><div class="player" ref=${shell} data-scale=${scale} data-held=${held ? 'yes' : 'no'} data-wide=${wide ? 'yes' : 'no'}>
     <div class="player-view">${absent ? html`<span class="frame-empty frame-${unavailable}" id="feed-unavailable" data-availability=${unavailable} role="status">${unavailable === 'evicted' ? 'Frame evicted' : 'Frame missing'}</span>`
       : src || shown ? null : html`<span class="frame-empty">No frame</span>`}
-      <canvas ref=${canvas} id="feed" role="img" hidden=${!shown || !!absent}
+      <canvas ref=${canvas} id="feed" role="img" hidden=${!shown || !!absent} data-source-id=${shown?.sourceId}
         aria-label=${shown ? `Game screen, ${where}` : 'Game screen not yet shown'}></canvas></div>
     <div class="stagerow"><div class="stagetop">${pill}${atLatest ? null : html`<button type="button" class="stageback" id="backlive" onClick=${actions.live}>${liveRunSelected ? 'Return to live' : 'Latest step'}</button>`}</div>
       <div class="stagemeta" id="playinfo" role="status">${step ? html`<b>Step ${step.seq}${following ? ' (live)' : ''}${step.source_id ? '' : ' · No frame at this step'}</b><span>Decision ${step.decision ?? '—'}</span><span>${gameClock(step.game_time)}</span><span>${label(step.mode || 'unknown')}</span>

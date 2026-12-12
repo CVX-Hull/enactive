@@ -188,7 +188,10 @@ def pixel_receiver():
                         with Image.open(io.BytesIO(sample)) as image:
                             canvas.paste(image, (0, 0))
                         output = io.BytesIO()
-                        canvas.save(output, format='PNG')
+                        pixels = canvas.convert('RGBA')
+                        # Keep the synthetic evaluator's readings in the top-left corner intact.
+                        pixels.paste((255, 0, 0, 0) if capture % 2 == 0 else (255, 0, 0, 255), (632, 352, 640, 360))
+                        pixels.save(output, format='PNG')
                         png = output.getvalue()
                         frame = dict(name=f'frame-{capture}.png', capture_id=capture, presented_ms=int(time.time() * 1000),
                                      width=640, height=360, window_width=640, window_height=360, viewport=[0, 0, 640, 360])
