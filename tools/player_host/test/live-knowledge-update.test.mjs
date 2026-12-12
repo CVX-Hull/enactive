@@ -7,7 +7,7 @@ import { constants } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout as wait } from 'node:timers/promises';
 import { deliveryScenario, emptyKnowledge as empty, knowledge, listUpdate, publishUpdateBatch } from './delivery-scenario.mjs';
 import { updateDelivery, updateEntry, validateKnowledge } from '../knowledge.mjs';
 import { INPUT_LIMIT_BYTES } from '../host.mjs';
@@ -238,21 +238,42 @@ test('a stalled older version file times out and restarts the reader so later up
   await mkdir(dirname(stalled),{recursive:true});
   execFileSync('mkfifo',[stalled]);
   t.after(async () => { try { await (await open(stalled,constants.O_WRONLY | constants.O_NONBLOCK)).close(); } catch {} });
-  const {result,events} = await deliveryScenario(dir,{knowledgeUpdates:true,updateReadTimeoutMs:150,
-    playerFetch:play({
-      1:async () => { await listUpdate(dir,v3,{skipFile:true}); await listUpdate(dir,v4); },
-      2:async () => {
-        // Give the stalled v3 read time to exceed updateReadTimeoutMs and restart the helper, then list v5.
-        await new Promise(resolve => setTimeout(resolve,300));
+  const deliveredVersions = new Set();
+  let refusedV3 = false, listedV5 = false, deadline;
+  const {result,events} = await deliveryScenario(dir,{knowledgeUpdates:true,updateReadTimeoutMs:600,
+    onEvent(event) {
+      if (event.type !== 'knowledge-delivery' || event.kind !== 'update') return;
+      if (event.outcome === 'delivered') deliveredVersions.add(event.version);
+      if (event.outcome === 'refused' && event.version === 'v3' && event.reason === 'file-unreadable') refusedV3 = true;
+    },
+    async playerFetch(n, {signal}) {
+      if (n === 1) {
+        deadline = performance.now() + 8000;
+        await listUpdate(dir,v3,{skipFile:true});
+        await listUpdate(dir,v4);
+      } else if (!listedV5 && refusedV3 && deliveredVersions.has('v4')) {
         await listUpdate(dir,v5);
-      },
-      3:async () => { await new Promise(resolve => setTimeout(resolve,150)); },
-    },4)});
+        listedV5 = true;
+      }
+      if (deliveredVersions.has('v5') || performance.now() >= deadline) return reply('Stand-in finished');
+      // Refusals flush at request build and deliveries settle after a response. Pace the turns
+      // while the background refresh runs, then inspect the events again on the next request.
+      await wait(50,undefined,{signal});
+      return input();
+    }});
   assert.equal(result.ok,true);
   const seen = updates(events);
   const delivered = seen.filter(e => e.outcome === 'delivered').map(e => e.version);
   assert.deepEqual(delivered,['v4','v5']);
   assert.ok(seen.some(e => e.outcome === 'refused' && e.version === 'v3' && e.reason === 'file-unreadable'));
+  // Confirm the timed-out reader helper was actually terminated so no reader remains attached to the FIFO.
+  let closed = false;
+  for (let i=0;i<50;i++) {
+    try { await (await open(stalled,constants.O_WRONLY | constants.O_NONBLOCK)).close(); }
+    catch (error) { if (error.code === 'ENXIO') { closed = true; break; } throw error; }
+    await wait(20);
+  }
+  assert.equal(closed,true,'timed-out reader helper did not survive');
 });
 
 test('a clipped lead update leaves room for play',async t => {
