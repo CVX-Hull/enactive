@@ -691,6 +691,13 @@ def _displayed_article_fact_ids(snapshot, listed_article_ids):
 
 
 def _briefing_shown_ids(event, snapshot):
+    if 'text' in event:
+        # The delivery envelope preserves displayed rows, including compact world rows
+        # without citations and directly printed filed facts outside the standalone index.
+        payload = strict_loads(event['text'].split('\n', 2)[1])
+        rows = [*payload['world_situation']['rows'], *payload['leads'], *payload['index']]
+        return ({row['id'] for row in rows if row['kind'] == 'fact'}
+                | {identity for row in rows for identity in row.get('fact_ids', [])})
     shown = set(event.get('index_ids', []))
     listed = set(event.get('article_ids', []))
     if snapshot is not None:
@@ -700,14 +707,13 @@ def _briefing_shown_ids(event, snapshot):
     return shown
 
 
-def _briefing_row(turn, line, event, snapshot, opening):
+def _briefing_row(turn, line, event, snapshot, opening, shown):
     row = dict(at=turn.where(line), boundary='opening' if opening else 'cut', version=event.get('version'),
                snapshot_available=snapshot is not None,
                repository_id=snapshot['repository_id'] if snapshot else None, standalone_fact_limit=FACT_LIMIT,
                shown_standalone_facts=len(event.get('index_ids', [])), omissions=[])
     if snapshot is None:
         return row
-    shown = _briefing_shown_ids(event, snapshot)
     articles = _world_articles(snapshot)
     listed = set(event.get('article_ids', []))
     for identity, fact in sorted(_world_facts(snapshot).items()):
@@ -764,9 +770,9 @@ def _knowledge_and_board(admissions, turns, knowledge):
                         if snapshot is not None:
                             repository = snapshot['repository_id']
                         if event.get('kind') == 'briefing':
-                            row = _briefing_row(turn, line, event, snapshot, opening)
-                            briefings.append(((turn.index, line), turn.epoch, row))
                             shown = _briefing_shown_ids(event, snapshot)
+                            row = _briefing_row(turn, line, event, snapshot, opening, shown)
+                            briefings.append(((turn.index, line), turn.epoch, row))
                             for identity in shown:
                                 later_briefings[repository, identity].append(((turn.index, line), point))
                             opening = False

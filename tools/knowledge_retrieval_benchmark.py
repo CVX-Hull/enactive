@@ -757,10 +757,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--evidence', type=Path, help='the sealed evidence store (default: the main checkout\'s)')
     parser.add_argument('--repeat', type=int, default=50, help='timing repetitions of every query (default 50)')
     parser.add_argument('--porter2', action='store_true', help='also measure the optional English Porter2 arm')
+    parser.add_argument('--snapshot', type=Path, help='run explicit queries against one current delivered snapshot (JSON)')
+    parser.add_argument('--query', action='append', help='query for --snapshot; repeat to add queries')
     output = parser.add_mutually_exclusive_group()
     output.add_argument('--json', action='store_true')
     output.add_argument('--markdown', action='store_true')
     args = parser.parse_args(argv)
+    if args.snapshot is not None:
+        if not args.query or args.evidence is not None or args.porter2 or args.markdown:
+            parser.error('--snapshot requires --query and emits the current production query results as JSON')
+        knowledge = production.Knowledge(args.snapshot)
+        print(json.dumps(dict(delivered_schema=knowledge.value['schema'], version=knowledge.value['version'],
+                              articles=len(knowledge.value['articles']), facts=len(knowledge.value['facts']),
+                              queries=[knowledge.query(query) for query in args.query]), indent=2))
+        return 0
+    if args.query is not None:
+        parser.error('--query requires --snapshot')
     if args.evidence is None:
         from tools.evidence import default_store
         args.evidence = default_store()

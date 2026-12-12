@@ -44,6 +44,17 @@ def test_recomputed_scores_keep_the_production_order(corpus):
         assert corpus.rank('prod_bm25', query) == corpus.ordered(corpus.bm25(query))[:bench.LIMIT]
 
 
+def test_snapshot_mode_uses_current_delivered_reader(tmp_path, capsys):
+    from test_player_knowledge_query import document, fact as player_fact
+
+    path = tmp_path / 'delivered.json'
+    path.write_text(json.dumps(document([], [player_fact('water', 'Boil water.')]), ensure_ascii=False))
+    assert bench.main(['--snapshot', str(path), '--query', 'boil water']) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (result['delivered_schema'], result['version'], result['facts']) == ('delivered-knowledge/6', 'v1', 1)
+    assert [hit['id'] for hit in result['queries'][0]['hits']] == ['water']
+
+
 def test_graph_joins_citations_and_title_links_and_counts_unresolved_ones(corpus):
     position = corpus.position
     assert corpus.neighbours[position['water']] == sorted([position['fire'], position['boil-time']])

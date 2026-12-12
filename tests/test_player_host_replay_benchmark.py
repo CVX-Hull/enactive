@@ -225,6 +225,22 @@ def test_recall_v12_skips_without_fetch_keep_recorded_costs_matched():
     assert str(outcome['avoided_usd']) == '0'
 
 
+def test_recorded_briefings_read_delivered_v17_rows(tmp_path, capsys):
+    path = tmp_path / 'host.jsonl'
+    payload = dict(world_situation=dict(rows=[dict(id='world-row')]), leads=[dict(id='article')],
+                   index=[dict(id='index-row')], memory_map=dict(unlisted=dict(articles=2)))
+    text = 'BEGIN 😀\n' + json.dumps(payload) + '\nEND'
+    delivered = dict(type='knowledge-delivery', kind='briefing', outcome='delivered',
+                     delivered_knowledge_schema='delivered-knowledge/6', version='v4', text=text)
+    rows = [dict(type='host-start', schema='player-host/17', telemetry_version=17),
+            dict(delivered, outcome='unsent'), delivered]
+    path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    assert replay.main(['--recorded-briefings', str(path)]) == 0
+    assert json.loads(capsys.readouterr().out) == [
+        dict(trace=str(path), line=3, version='v4', redacted_chars=len(text) + 1, omitted_articles=2,
+             row_ids=['world-row', 'article', 'index-row'])]
+
+
 def test_ancestor_frame_inventory_counts_only_prior_admission_png_files(tmp_path):
     runs = [tmp_path / f'admission-{n:02d}' / 'run' for n in range(1, 4)]
     for run, names in zip(runs, [('one.png', 'two.png', 'metadata.json'), (), ('one.png',)]):

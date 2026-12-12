@@ -222,6 +222,16 @@ def test_briefing_overflow_distinguishes_query_article_ref_and_unseen_facts(tmp_
     assert omission[ids[30]]['discovery'] is None
 
 
+def test_recorded_briefing_counts_direct_filed_rows_and_only_printed_citations():
+    payload = dict(world_situation=dict(rows=[dict(id='filed', kind='fact'),
+                                             dict(id='compact', kind='article')]),
+                   leads=[dict(id='listed', kind='article', fact_ids=['inline'])],
+                   index=[dict(id='standalone', kind='fact')])
+    event = dict(text=f'BEGIN\n{json.dumps(payload)}\nEND', index_ids=['standalone'],
+                 fact_ids=['filed', 'inline', 'not-printed'])
+    assert endurance_eval._briefing_shown_ids(event, None) == {'filed', 'inline', 'standalone'}
+
+
 def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_path):
     first = Campaign(tmp_path/'first')
     second = Campaign(tmp_path/'second', '2' * 32, resume=True, start=200)

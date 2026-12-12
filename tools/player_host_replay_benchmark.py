@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 
+from harness.evaluation.core.sources import iter_host  # noqa: E402
 from harness.jsonio import canonical, file_sha256  # noqa: E402
 from tools.curator_history_recount import ADMISSIONS, LINEAGE, Repository  # noqa: E402
 from tools.evidence import default_store, read_index, read_manifest  # noqa: E402
@@ -439,6 +440,25 @@ def delivery_payload(event: dict) -> dict:
     return json.loads(event['text'].split('\n', 2)[1])
 
 
+def recorded_briefings(paths: list[Path]) -> list[dict]:
+    """Measure current delivered briefings from telemetry without replaying historical recall."""
+    rows = []
+    for path in paths:
+        for event in iter_host(path, path.parent.name):
+            fields = event.fields
+            if (event.type != 'knowledge-delivery' or fields.get('kind') != 'briefing'
+                    or fields.get('outcome') != 'delivered'):
+                continue
+            payload = delivery_payload(fields)
+            world = payload['world_situation']
+            displayed = [*world['rows'], *payload['leads'], *payload['index']]
+            rows.append(dict(trace=str(path), line=event.line, version=fields['version'],
+                             redacted_chars=chars(fields['text']),
+                             omitted_articles=payload['memory_map']['unlisted']['articles'],
+                             row_ids=[row['id'] for row in displayed]))
+    return rows
+
+
 def _empty_update(payload: dict) -> bool:
     if 'index' in payload:
         return not payload['index'] and not payload.get('unlisted_entries')
@@ -478,7 +498,7 @@ def replay_recall(events: list[dict], snapshots: dict, indexes: dict) -> dict:
     costs = {}
     fetched = set()
     skips, silent, omitted = set(), set(), set()
-    modern = bool(events and events[0].get('schema') == 'player-host/12')
+    sealed_v12 = bool(events and events[0].get('schema') == 'player-host/12')
     recorded_skips = 0
     for event in events:
         name = event['type']
@@ -486,9 +506,9 @@ def replay_recall(events: list[dict], snapshots: dict, indexes: dict) -> dict:
             placements[event['receiving_player_request_id']].append(event)
         elif name == 'knowledge-recall':
             outcome = event.get('outcome', event.get('reason'))
-            if modern and outcome == 'all-delivered':
+            if sealed_v12 and outcome == 'all-delivered':
                 recorded_skips += 1
-            elif not (modern and outcome == 'empty') and 'request_id' in event:
+            elif not (sealed_v12 and outcome == 'empty') and 'request_id' in event:
                 recalls[event['request_id']] = event
         elif name == 'response-complete' and event.get('request_role') == 'recall':
             costs[event['request_id']] = Decimal(event['counted_cost_usd'])
@@ -588,7 +608,7 @@ def replay_recall(events: list[dict], snapshots: dict, indexes: dict) -> dict:
     avoided = sum((costs[rid] for rid in skips), Decimal(0))
     result = dict(fetches=len(fetched), all_delivered=len(skips), placement_silent=len(silent),
                   selected_omitted_from_index=len(omitted), observed_usd=observed, avoided_usd=avoided)
-    if modern:
+    if sealed_v12:
         result['recorded_all_delivered'] = recorded_skips
     return result
 
@@ -2019,13 +2039,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--evidence', type=Path, help='sealed evidence directory (default is the main checkout store)')
     parser.add_argument('--lineage', choices=(*LINEAGES, 'all'), default=None)
-    parser.add_argument('--briefing-replay', action='store_true', help='check the live briefing renderer on #1060, #1084 and synthetic stores')
-    parser.add_argument('--lag-replay', action='store_true', help='run #1037 curator-lag and flex/429 replay matrix')
-    parser.add_argument('--cadence-replay', action='store_true', help='run #1027 curator cadence replay on #1037 tiered 100k fallback')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--briefing-replay', action='store_true', help='check the live briefing renderer on #1060, #1084 and synthetic stores')
+    modes.add_argument('--lag-replay', action='store_true', help='run #1037 curator-lag and flex/429 replay matrix')
+    modes.add_argument('--cadence-replay', action='store_true', help='run #1027 curator cadence replay on #1037 tiered 100k fallback')
+    modes.add_argument('--recorded-briefings', nargs='+', type=Path, metavar='HOST_JSONL',
+                       help='measure delivered briefings in current host traces (JSON)')
     output = parser.add_mutually_exclusive_group()
     output.add_argument('--json', action='store_true')
     output.add_argument('--markdown', action='store_true')
     args = parser.parse_args(argv)
+    if args.recorded_briefings:
+        if args.lineage is not None or args.evidence is not None or args.markdown:
+            parser.error('--recorded-briefings takes explicit traces and emits JSON')
+        print(json.dumps(recorded_briefings(args.recorded_briefings), indent=2))
+        return 0
     evidence = args.evidence if args.evidence is not None else default_store()
     if args.briefing_replay:
         print(json.dumps(briefing_replay(evidence), indent=2))
