@@ -129,6 +129,8 @@ FLEX_BACKOFF_SECONDS = (30, 60, 120, 240, 300)
 HYGIENE_BACKOFF_SECONDS = (60, 120, 240, 480, 600)
 FLEX_ESCALATION_REASON = 'consecutive-flex-deferrals'
 SNAPSHOT_FAILURES = 3  # consecutive snapshots that failed or passed their bound
+CUT_DEMAND_FILE = 'cut-demand.json'
+CUT_DEMAND_TTL_SECONDS = 60
 HARD_STOP_REASONS = ('broker-revoked', 'cleanup-unconfirmed')
 PENDING_RANGES = 16  # confirmed windows kept beyond a gap in the covered prefix; further ones are not counted
 BREAKER_STATES = ('closed', 'open', 'half_open')
@@ -140,8 +142,7 @@ class RunnerError(ValueError):
 
 @dataclass(frozen=True)
 class Settings:
-    """The trigger (`trigger_steps`, N), the window's ceiling, the poll interval, the cadence of looks at
-    the tags while a session runs, and the two reader page limits."""
+    """Window thresholds and ceiling, poll and tag-watch intervals, and reader page limits."""
 
     trigger_steps: int = 40
     ceiling_steps: int = 60
@@ -149,6 +150,7 @@ class Settings:
     watch_seconds: float = 5.0
     op_page_limit: int = 256
     change_page_limit: int = 256
+    demand_steps: int | None = None
 
     def __post_init__(self):
         for name in ('trigger_steps', 'ceiling_steps', 'op_page_limit', 'change_page_limit'):
@@ -157,6 +159,9 @@ class Settings:
                 raise ValueError(f'{name} must be a positive integer')
         if self.trigger_steps > self.ceiling_steps:
             raise ValueError('trigger_steps must not exceed ceiling_steps')
+        if self.demand_steps is not None and (type(self.demand_steps) is not int
+                                              or not 1 <= self.demand_steps <= self.trigger_steps):
+            raise ValueError('demand_steps must be a positive integer at most trigger_steps')
         for name in ('poll_seconds', 'watch_seconds'):
             value = getattr(self, name)
             if type(value) not in (int, float) or not 0 < value < 86400:
@@ -321,16 +326,19 @@ class TagLook:
         return found
 
 
-def choose(read: Reading, settings: Settings, session: str) -> Window | None:
+def choose(read: Reading, settings: Settings, session: str, *, cut_demand: bool = False) -> Window | None:
     """The next window by the design's rule, or None when none is due.
 
     The reading holds the leading run of one actor's settled operations beyond the examined cursor, at
-    most `ceiling_steps` of them. They form a window when there are at least `trigger_steps`, or any at all
-    once the actor has ended; the window takes the oldest of them. Operations are numbered by `op_seq`.
+    most `ceiling_steps` of them. The live cut hint lowers the usual threshold. An ended actor's
+    tail remains eligible at any size. The window takes operations in `op_seq` order.
     """
     if not read.run:
         return None
-    if read.ended or len(read.run) >= settings.trigger_steps:
+    threshold = settings.trigger_steps
+    if cut_demand:
+        threshold = settings.demand_steps if settings.demand_steps is not None else max(1, threshold // 2)
+    if read.ended or len(read.run) >= threshold:
         run = read.run[:settings.ceiling_steps]
         return Window(session, run[0]['actor_id'], run[0]['op_seq'], run[-1]['op_seq'])
     return None
@@ -437,13 +445,14 @@ class Runner:
                  run: Path | None = None, hygiene_call: HygieneSession | None = None,
                  hygiene_check: HygieneCheck | None = None, hygiene_settings: HygieneSettings = HygieneSettings(),
                  flex_escalation: FlexEscalation | None = None, drain_session: str | None = None,
-                 stage: Stager | None = None):
+                 stage: Stager | None = None, cut_demand: Callable[[], bool] | None = None):
         """`run` is the live run directory, checked at each poll for the custodian's receipt. `snapshot` reads
         one poll; `stage` (if any) stages a window for the session call."""
         self.directory, self.session, self.run_directory = Path(directory), session, run
         self.snapshot, self.session_call, self.look, self.stage = snapshot, session_call, look, stage
         self.hygiene_call, self.hygiene_check, self.hygiene_settings = hygiene_call, hygiene_check, hygiene_settings
         self.settings, self.clock, self.sleep = settings, clock, sleep
+        self.cut_demand = cut_demand
         self.flex_escalation = flex_escalation
         self.drain_session = drain_session
         self.drain = None
@@ -876,7 +885,13 @@ class Runner:
         try:
             if self.drain is None and self.drain_session is not None and self._closing():
                 return True
-            window = choose(read, self.settings, self.session)
+            cut_demand = False
+            if self.drain is None and self.cut_demand is not None:
+                try:
+                    cut_demand = self.cut_demand() is True
+                except Exception:  # noqa: BLE001 - a scheduling hint cannot stop ingestion
+                    pass
+            window = choose(read, self.settings, self.session, cut_demand=cut_demand)
             if window is None and self.drain is None:
                 trigger = self._due_hygiene(read)
             elif window is not None:

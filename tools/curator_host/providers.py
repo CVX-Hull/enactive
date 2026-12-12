@@ -61,6 +61,7 @@ ROUTING = frozenset({'order', 'only', 'ignore', 'allow_fallbacks', 'require_para
 TERRA = 'openai/gpt-6.1-terra'
 PNG_960X640_PREFIX = 'data:image/png;base64,' + base64.b64encode(
     b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR' + (960).to_bytes(4) + (640).to_bytes(4)).decode()
+WEBP_DATA_PREFIX = 'data:image/webp;base64,'
 # Four such frames added about 3,600 prompt tokens in the sealed #896-b A7 trace.
 # Reserve for the route's full image detail, including variation across frames.
 TERRA_FRAME_TOKENS = 3_000
@@ -84,6 +85,22 @@ def _openrouter_prompt_bound(model: str, body: bytes, request: object) -> int:
     return _terra_bound(body, messages, request) + 32 * len(tools)
 
 
+def _terra_frame(data: str) -> bool:
+    if data.startswith(PNG_960X640_PREFIX):
+        return True
+    if not data.startswith(WEBP_DATA_PREFIX):
+        return False
+    offset = len(WEBP_DATA_PREFIX)
+    try:
+        header = base64.b64decode(data[offset:offset + 36], validate=True)
+    except ValueError:
+        return False
+    if len(header) < 25 or header[:4] != b'RIFF' or header[8:16] != b'WEBPVP8L' or header[20] != 0x2f:
+        return False
+    dimensions = int.from_bytes(header[21:25], 'little') & ~(1 << 28)  # allow alpha_is_used
+    return dimensions == (959 | (639 << 14))
+
+
 def _terra_bound(body: bytes, messages: list, request: dict) -> int:
     # Text in a message is tokenized as decoded content. Exclude the wire JSON's
     # escaping for that content only. Keep the complete byte bound for arguments,
@@ -97,7 +114,7 @@ def _terra_bound(body: bytes, messages: list, request: dict) -> int:
         for value in texts:
             if isinstance(value, str):
                 saved += len(json.dumps(value)) - 2 - len(value.encode('utf-8', 'backslashreplace'))
-    image_adjustment = sum((TERRA_FRAME_TOKENS if data.startswith(PNG_960X640_PREFIX) else IMAGE_TOKENS) - len(data)
+    image_adjustment = sum((TERRA_FRAME_TOKENS if _terra_frame(data) else IMAGE_TOKENS) - len(data)
                            for data in inline_images(request))
     return len(body) - saved + image_adjustment + 256 + 32 * len(messages)
 

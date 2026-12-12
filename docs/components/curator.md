@@ -146,9 +146,10 @@ the session and any active read. Input revocation proceeds independently.
 
 The runner stages at most one snapshot per poll. In admission order, it selects the
 oldest contiguous finished operations beyond one actor's examined cursor. Defaults
-are a 15-second poll, a 40-step trigger and a 60-step ceiling (early wake on
-`player_hint`, pause or save remains explicitly deferred until live validation shows
-need). The ceiling also applies at handoff. An ended actor's verified nonempty tail
+are a 15-second poll, a 40-step trigger and a 60-step ceiling. A
+[pending cut hint](../contracts/curator.md#live-runner-configuration) makes
+ingestion eligible from 20 steps by default at the next poll, ahead of interleaved
+hygiene. The ceiling also applies at handoff. An ended actor's verified nonempty tail
 can run below the trigger before the successor's range. A repository lock admits one
 session at a time. After a lock refusal the next poll selects again. Backlog never
 blocks player input.

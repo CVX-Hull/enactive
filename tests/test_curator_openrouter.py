@@ -1,15 +1,18 @@
 """OpenRouter request validation and settlement through the spend broker."""
 from __future__ import annotations
 
+from base64 import b64encode
 from contextlib import contextmanager
 from decimal import Decimal
 import http.client
 from http.server import BaseHTTPRequestHandler
+from io import BytesIO
 import json
 from pathlib import Path
 import time
 
 import pytest
+from PIL import Image
 
 from harness.curator.proxy import IMAGE_TOKENS, Price, body_token_bound, refusal
 from tests.fixtures.openrouter_stand_in import ROUTE, serve, sse as _sse_chunks
@@ -210,6 +213,27 @@ def test_pinned_terra_counts_decoded_text_and_reduces_the_bound_only_for_known_f
     assert OPENROUTER.prompt_bound(TERRA, encoded(request), request) - bound == IMAGE_TOKENS - TERRA_FRAME_TOKENS
     request['provider'] = dict(routing, only=['other'], order=['other'])
     assert OPENROUTER.prompt_bound(TERRA, encoded(request), request) == body_token_bound(TERRA, encoded(request), request)
+
+
+@pytest.mark.parametrize('mode,color', [('RGB', (42, 70, 93)), ('RGBA', (42, 70, 93, 0))])
+def test_pinned_terra_reserves_the_same_tokens_for_lossless_webp_frames(mode, color):
+    endpoint = ['openai']
+    routing = dict(only=endpoint, order=endpoint, allow_fallbacks=False, require_parameters=True)
+
+    def request_bound(size):
+        encoded = BytesIO()
+        Image.new(mode, size, color).save(encoded, 'WEBP', lossless=True, exact=True, method=0)
+        raw = encoded.getvalue()
+        assert raw[8:16] == b'WEBPVP8L'
+        assert bool(int.from_bytes(raw[21:25], 'little') & (1 << 28)) == (mode == 'RGBA')
+        url = 'data:image/webp;base64,' + b64encode(raw).decode()
+        request = body(model=TERRA, provider=routing, messages=[dict(role='user', content=[
+            dict(type='image_url', image_url=dict(url=url))])])
+        wire = json.dumps(request, separators=(',', ':')).encode()
+        return OPENROUTER.prompt_bound(TERRA, wire, request) - len(wire) + len(url)
+
+    assert request_bound((960, 640)) == 256 + 32 + TERRA_FRAME_TOKENS
+    assert request_bound((959, 640)) == 256 + 32 + IMAGE_TOKENS
 
 
 def test_a_bring_your_own_key_route_settles_at_the_upstream_charge_too():

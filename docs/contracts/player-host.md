@@ -320,10 +320,15 @@ no pins, retrieval seeds or automatic placements. Opening, cut
 and lifecycle notices expose the latest committed plan without replaying a notice
 during retry. Image limits, selection, projection, accounting, eviction and the
 provider image envelope follow the policy retained by [#1102](https://github.com/CVX-Hull/enactive/issues/1102).
-The player host also caps serialized request bodies at 20 MiB, leaving 4 MiB
-below the broker's ceiling for routing and re-encoding. Projection counts
-base64 image data and UTF-8 bytes for the remaining context. It omits the oldest
-eligible images until the projection fits, preserving the newest tool batch.
+The player host caps serialized request bodies at 20 MiB, leaving 4 MiB below
+the broker's ceiling for routing and re-encoding. Retained 8-bit RGB and RGBA
+PNGs of at least 1,024 bytes use a lossless WebP data URL when it is smaller and
+decodes to identical dimensions and RGBA pixels, including RGB under alpha zero.
+The actor caches the projection or PNG fallback by original SHA-256. Source files,
+coordinates, canonical messages, tool-result references and omission markers use the
+original PNG. Projection counts the chosen MIME type and base64 length, plus the
+UTF-8 bytes of the remaining context. It drops the oldest eligible images until
+the projection fits, preserving the newest tool batch.
 The host checks the exact serialized byte count before fetch and stops with
 `body-size` if the body exceeds the ceiling.
 
@@ -592,20 +597,27 @@ An accepted orderly stop also prevents any further cuts and sends its control
 instruction in the surviving request history.
 
 The host arms cut pressure when the post-image-projection token estimate above the
-current briefing exceeds `high_mark`, when image block eviction would omit more images
-from the active history than it omitted from the previous request (`image_peak`), or when
-the byte budget omits an image or the projection reaches 85% of the byte ceiling
-(`wire_bytes`). Holds
+current briefing exceeds `high_mark`, when the active images excluding held
+omissions exceed the cut trigger (`image_peak`), or when the byte budget newly
+omits an image or the projection reaches 85% of the byte ceiling (`wire_bytes`).
+The cut trigger is `max_context_images - context_image_block` when the maximum
+exceeds two blocks and `max_context_images` otherwise. The cut image target sits
+one block below that trigger. For 59/20, pressure begins above 39 active images,
+up to 59 can be sent while coverage is pending, and the cut targets at most 19.
+When the hard peak is exceeded, the host omits a whole block of oldest eligible
+images, limited by latest-batch protection. A protected batch larger than the hard
+peak blocks the request. Holds
 are edge-reported once on entering each `(reason, coverage_frontier)` state while cut
 pressure remains armed, and re-evaluated when coverage, eligibility or adopted version
-changes. A turn is one assistant message and its contiguous tool results. The coverage
+changes. A hold can [accelerate the next curator window](curator.md#live-runner-configuration).
+A turn is one assistant message and its contiguous tool results. The coverage
 operation must be the last creating operation in its turn for the host to remove that
 turn. Earlier complete turns are eligible, and the latest turn always survives. When cut
 pressure is armed and eligible covered turns `E >= min_free`, the host evaluates every
 prefix `k` from `min_free` through `E` and selects the smallest `k` satisfying `low_mark`
-above the fresh briefing, at most `max_context_images - context_image_block` images, and
+above the fresh briefing, the cut image target, and
 strict hard fit (`estimatedTokens + maxTokens < contextWindow`). When `wire_bytes`
-is armed, the target also requires a projection below 85% with no byte-driven eviction.
+is armed, the target also requires a projection at or below 70% with no byte-driven eviction.
 If no `k` meets the targets, it applies the owner-approved best-effort fallback at
 `k = E` provided `R_E` satisfies strict hard fit and reduces estimated tokens or
 relieves armed byte pressure by reducing projected bytes
@@ -626,8 +638,10 @@ turns `k` from `E + 1` through the cuttable prefix for the smallest strict-fit p
 strictly reduces tokens before falling back to a `context-capacity` stop. Uncovered cuts keep
 `covered_through_operation_id` strictly at the curator's actual verified coverage frontier
 (never advancing `covered_prefix`), preserve the plan, `recent_intents` and all omitted
-`source_ids`, and leave curator disk WAL and `host.jsonl` ingestion unchanged. Image block
-eviction still applies after each decision.
+`source_ids`, and leave curator disk WAL and `host.jsonl` ingestion unchanged.
+Count and byte omissions are held by image slot until a covered cut starts a fresh
+projection. On an uncovered cut, only the omission entries for removed turns are
+discarded.
 
 The cut preserves the system prompt and tools. It replaces the first user
 message with the frozen mission prompt and a fresh fallible briefing from the adopted
@@ -713,10 +727,10 @@ handoff successor and a new admission's first actor, with no provider call:
   one extends it
   ([context stability and prompt-cache findings (#489)](../acceptance/2026-11-08-context-stability-489.md#follow-up-the-cause-found)).
   A coverage-gated cut starts a new message prefix. Image eviction can also
-  rewrite history when a whole block of the oldest pixels first becomes
-  omission markers; a cut for images is considered only at that request, so an
-  applied cut replaces the eviction rather than following it. Both projections preserve the system prompt, tool table,
-  limits and routing.
+  rewrite history when the count or byte ceiling first replaces old pixels with
+  omission markers. Between those boundaries, held markers and retained wire images
+  stay byte-identical. Both projections preserve the system prompt, tool table, limits
+  and routing.
 - **System prompt and tool table.** The system prompt is the frozen context plus the
   MCP server instructions, and holds no per-actor identity. Every actor of a package
   gets the same system prompt and the same tool table, so they are byte-identical
