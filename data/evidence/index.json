@@ -1950,6 +1950,67 @@
       },
       "visibility": "private"
     },
+    "post-1285-multi-day-validation-1304-r4-aa0683c3-campaign": {
+      "availability": "present",
+      "bytes": 50123927,
+      "cited_by": [
+        "docs/acceptance/2026-12-12-post-1285-multi-day-validation-aa0683c3-1304.md"
+      ],
+      "files": 1430,
+      "manifest_sha256": "03c661992baebe33c82adfbd22532f249a5c17be0cb8e190baa09fe3b8325e76",
+      "note": "Issue #1304 Attempt 4 campaign bundle (revoked auth-1304-r4, curator v189, lineage-head/3, 5 spectator-probe/1 JSONs, dev-run/4, run-metrics/2, OpenRouter reconciliation, final Parkline save)",
+      "sources": {
+        "auth-1304-r4": ".runtime/spend-authorizations/auth-1304-r4@aa0683c3",
+        "final-save": ".runtime/user/save/Parkline@aa0683c3",
+        "knowledge": ".runtime/knowledge/post-1285-multi-day-validation-1304-r4@aa0683c3",
+        "lineage": ".runtime/lineages/cb2868122c1cb041f8f2e2fee4def831@aa0683c3",
+        "spectator-probes": ".runtime/spectator-probes-1304-r4@aa0683c3",
+        "staging": ".runtime/staging-1304-r4-aa0683c3@aa0683c3"
+      },
+      "visibility": "private"
+    },
+    "post-1285-multi-day-validation-1304-r4-aa0683c3-s01": {
+      "availability": "present",
+      "bytes": 136094251,
+      "cited_by": [
+        "docs/acceptance/2026-12-12-post-1285-multi-day-validation-aa0683c3-1304.md"
+      ],
+      "files": 951,
+      "manifest_sha256": "b83a77a97f8b27958b8d18c64ddc31e6ffdb6618b922ca43d717fbf396cf5c84",
+      "note": "Issue #1304 Attempt 4 Session 1 (orderly_stop, ac45f245ee42706134898f2863606d9a, 844 settled player turns, Parkline Spring Day 61 8:00 AM -> 2:44:55 PM)",
+      "sources": {
+        ".": ".runtime/computer-sessions/post-1285-multi-day-validation-1304-r4-s01@aa0683c3"
+      },
+      "visibility": "private"
+    },
+    "post-1285-multi-day-validation-1304-r4-aa0683c3-s02": {
+      "availability": "present",
+      "bytes": 158223424,
+      "cited_by": [
+        "docs/acceptance/2026-12-12-post-1285-multi-day-validation-aa0683c3-1304.md"
+      ],
+      "files": 975,
+      "manifest_sha256": "1cf63b8986390c9d156bbcf6a4443c4c1fdc29e5c39f28f29eaee98793fefe77",
+      "note": "Issue #1304 Attempt 4 Session 2 Clean Resume 1 (orderly_stop, 0d9d75a35ff8e906c12d6b9390a2df9d, 904 settled player turns, Parkline Spring Day 61 2:44:55 PM -> Day 62 11:00:37 AM)",
+      "sources": {
+        ".": ".runtime/computer-sessions/post-1285-multi-day-validation-1304-r4-s02@aa0683c3"
+      },
+      "visibility": "private"
+    },
+    "post-1285-multi-day-validation-1304-r4-aa0683c3-s03": {
+      "availability": "present",
+      "bytes": 1087994795,
+      "cited_by": [
+        "docs/acceptance/2026-12-12-post-1285-multi-day-validation-aa0683c3-1304.md"
+      ],
+      "files": 4874,
+      "manifest_sha256": "4269cd3d3d2d669ccf883c59b1e5680488d14e5dd79ac178dc510efcd2e314a4",
+      "note": "Issue #1304 Attempt 4 Session 3 Clean Resume 2 (spend-reserve-reached orderly_stop, d7e478906b311ecd6043aa1784bb2f28, 4651 settled player turns, Parkline Spring Day 62 11:00:37 AM -> Day 64 12:32:40 PM)",
+      "sources": {
+        ".": ".runtime/computer-sessions/post-1285-multi-day-validation-1304-r4-s03@aa0683c3"
+      },
+      "visibility": "private"
+    },
     "post-adoption-backlog-grooming": {
       "availability": "present",
       "bytes": 3859687,
