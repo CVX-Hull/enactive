@@ -11,7 +11,7 @@ This contract covers the journal, the MCP projection and envelopes, player knowl
 ## Player journal
 
 The selected `player-journal/2` store
-(SQLite `user_version=1`) may span fresh native-child sessions. A supported current
+(SQLite `user_version=2`) may span fresh native-child sessions. A supported current
 journal may be reopened; a nonempty unrecognized or unsupported store is refused
 before native launch. The journal stores public calls, hints and referenced source
 metadata and PNGs, not player-authored durable knowledge or programs.
