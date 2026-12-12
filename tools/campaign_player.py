@@ -448,7 +448,7 @@ class HostEvents:
                 self.uncertain_input=True
             elif kind=='abort':
                 self.abort=value
-            elif kind=='context-cut' and value.get('outcome') in ('held-back', 'cut', 'restore'):
+            elif kind=='context-cut' and value.get('outcome') in ('held-back', 'cut'):
                 self.cut_demand = value['outcome'] == 'held-back'
             elif kind=='working-state-commit':
                 self.commits.append(value)

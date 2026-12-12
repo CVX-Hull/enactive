@@ -174,7 +174,7 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
   t.mock.method(McpClient.prototype, 'callTool', async (name, args) => {
     if (Object.hasOwn(toolResults, name)) return toolResults[name](args);
     const n = ++operations;
-    return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:observationImage, mimeType:'image/png'}],
+    return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:typeof observationImage === 'function' ? observationImage(n) : observationImage, mimeType:'image/png'}],
       structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(n), source:{source_id:sourceId(n)}}};
   });
@@ -370,6 +370,49 @@ sys.stdout.buffer.write(png.getvalue())
     assert.equal(sent.source_sha256, undefined);
     assert.equal(sent.media_type, undefined);
   }
+});
+
+test('corrupt WebP wire replies fall back to PNG, unexpected encoder exit reports wire_encoder_disabled, and cuts prune cached encodings', async t => {
+  const image = Buffer.alloc(1400, 0x2a);
+  const observationImage = image.toString('base64');
+  // M1: truncated / non-RIFF-WEBP output shorter than PNG must not be cached as WebP.
+  const corrupt = await play(t, n => n === 2 ? reply() : observe(n), {
+    observationImage,
+    encodeWireImage:() => Buffer.from('RIFF\xff\x00\x00\x00WEBPtruncated'),
+  });
+  assert.deepEqual(imageUrls(corrupt.payloads[1]), ['data:image/png;base64,' + observationImage]);
+  assert.equal(projectionAt(corrupt.events, 2).wire_encoder_disabled, undefined);
+
+  // M2: unexpected child exit disables encoder safely and reports wire_encoder_disabled.
+  const dir = await mkdtemp(join(tmpdir(), 'player-image-wire-fail-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const failingPython = join(dir, 'python3');
+  await writeFile(failingPython, '#!/bin/sh\nexit 1\n', {mode:0o755});
+  const failed = await play(t, n => n === 2 ? reply() : observe(n), {
+    observationImage, mcpCommand:failingPython,
+  });
+  assert.deepEqual(imageUrls(failed.payloads[1]), ['data:image/png;base64,' + observationImage]);
+  assert.ok(['exit', 'stdin-error', 'stdout-error', 'spawn-error'].includes(
+    projectionAt(failed.events, 2).wire_encoder_disabled),
+    JSON.stringify(projectionAt(failed.events, 2)));
+
+  // M3: a covered cut removes earlier turns from activeDigests, pruning their wire cache entries.
+  const validWebp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.alloc(16)]);
+  validWebp.writeUInt32LE(validWebp.length - 8, 4);
+  const frameA = Buffer.alloc(1400, 0x31), frameB = Buffer.alloc(1400, 0x32);
+  let encodesA = 0;
+  const frames = [frameA, frameB, frameA];
+  const pruned = await play(t, async (n, {publish}) => {
+    if (n === 2) await publish(publication(1));
+    if (n === 4) return reply();
+    return observe(n, 1, n === 2 ? 8000 : 16);
+  }, {
+    maxImages:1, contextCut:imageCut,
+    observationImage:n => frames[n - 1].toString('base64'),
+    encodeWireImage:raw => { if (raw.equals(frameA)) encodesA++; return validWebp; },
+  });
+  assert.ok(cutEvents(pruned.events).some(c => c.request_id === 'request-3' && c.outcome === 'cut'));
+  assert.equal(encodesA, 2, 'frameA was pruned after turn 1 was cut and re-encoded when seen again on turn 3');
 });
 
 async function assertPersistedCut({commits, events, result}, cut) {

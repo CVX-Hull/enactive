@@ -41,13 +41,27 @@ that admits 59 images, use 59/20 to arm compaction above 39 active images and ta
 19 at a covered cut. A 30/10 route uses 20 and 10 respectively. A 39/20 route has a
 single block of headroom from its 39-image trigger to its 19-image target. Follow the
 [campaign route-selection procedure](campaign-run.md#construct-a-package).
-Use a project Python with Pillow and WebP support to enable the lossless wire
-projection. The host keeps the source PNG when the helper or codec is unavailable.
+Use a project Python with Pillow and WebP support to enable the
+[lossless wire projection](#lossless-webp-wire-projection). The host keeps the
+source PNG when the helper or codec is unavailable.
 Pi sends a per-session `x-session-id` affinity value on the OpenRouter route. The host's
 [request-stability rules](../contracts/player-host.md#request-stability-and-tail-notices)
 govern the rest.
 The [host reference](../../tools/player_host/README.md) owns exact closed fields.
 Unsupported route and player-view configurations are rejected as executable inputs.
+
+### Lossless WebP wire projection
+
+The host transcodes eligible canonical PNG frames (`>= 1,024` bytes, 8-bit RGB/RGBA)
+to lossless WebP (`data:image/webp;base64,...`) on the request wire only, keeping
+canonical PNG bytes, SHA-256 digests, and click coordinates authoritative on disk
+(`ADR 006`). Checked on 12 December 2026 (`$0.00` verification, no live probe spent):
+
+- **OpenRouter multimodal overview** (`https://openrouter.ai/docs/guides/overview/multimodal/overview`): documents `image/webp` base64 data URLs alongside PNG, JPEG, and GIF.
+- **OpenAI Images and Vision** (`https://developers.openai.com/api/docs/guides/images-vision`): documents static `.webp` inputs and `data:image/webp;base64,...` data URLs.
+- **Azure OpenAI Vision Chat Completions** (`https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/gpt-with-vision`): documents `.webp` and base64 data URLs on vision chat deployments.
+- **DeepInfra Vision Chat Completions** (`https://docs.deepinfra.com/chat/vision`): documents `webp` alongside `jpg` and `png` via base64 data URLs.
+- **Local codec & broker checks:** `harness/curator/proxy.py` allowlists `image/webp`, and local Pillow (`libwebp 1.6.0`) verified `5,870/5,870` sealed Attempt 4 frames pixel-identical RGBA (`38.27%` PNG byte reduction, `36.91%` request-body reduction in [Attempt 4 visual compaction benchmark](../acceptance/2026-12-12-attempt-4-visual-compaction-and-transcoding-benchmark-1328.md)). Live TTFB and live serving-route confirmation remain for the next Stage 2 run ([#1339](https://github.com/CVX-Hull/enactive/issues/1339)).
 
 The driver creates each actor's `player-adapter/2`, explicit MCP table, fixed
 context, ongoing-objective/knowledge prompt, starting `working-state.json`,

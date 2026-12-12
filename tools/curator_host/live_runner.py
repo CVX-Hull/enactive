@@ -139,6 +139,8 @@ def read_config(path: Path, runtime: Path) -> dict:
     if host['wall_seconds'] <= 30:
         raise ConfigError('host wall_seconds must exceed 30')
     hygiene = _hygiene_settings(data.get('hygiene'))
+    if 'demand_steps' in data and data['demand_steps'] is None:
+        raise ConfigError('demand_steps must be a positive integer at most trigger_steps')
     try:
         settings = Settings(**{name: data[name] for name in SETTINGS if name in data})
         upstream = data.get('upstream', 'https://openrouter.ai')

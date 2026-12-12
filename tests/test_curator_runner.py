@@ -23,7 +23,7 @@ from harness.curator.window import Window
 from harness.trace.snapshot import BoundExceeded, ReadRefused, SnapshotError
 from harness.trace.stores import STORE_CLOSING_MARKER, write_drain_request
 from tools.campaign_player import HostEvents, clear_cut_demand
-from tools.curator_host.live_runner import _outcome, read_cut_demand
+from tools.curator_host.live_runner import ConfigError, _outcome, read_config, read_cut_demand
 
 RUN = 'run'
 SETTINGS = Settings(trigger_steps=20, ceiling_steps=40, poll_seconds=15, watch_seconds=60)
@@ -180,6 +180,20 @@ def test_cut_demand_threshold_is_bounded_by_the_regular_trigger_and_window_ceili
     for invalid in (0, 41, True, 2.5):
         with pytest.raises(ValueError, match='demand_steps'):
             Settings(demand_steps=invalid)
+
+
+def test_read_config_rejects_explicit_null_demand_steps(tmp_path):
+    runtime = tmp_path / '.runtime'
+    knowledge = runtime / 'knowledge' / 'live'
+    knowledge.mkdir(parents=True)
+    cfg = tmp_path / 'config.json'
+    cfg.write_text(json.dumps(dict(schema='curator-runner-config/4', arm='terra',
+                                   knowledge_root=str(knowledge), demand_steps=None)))
+    with pytest.raises(ConfigError, match='demand_steps'):
+        read_config(cfg, runtime)
+    cfg.write_text(json.dumps(dict(schema='curator-runner-config/4', arm='terra',
+                                   knowledge_root=str(knowledge), demand_steps=15)))
+    assert read_config(cfg, runtime)['settings'].demand_steps == 15
 
 
 def test_cut_demand_sidecar_tracks_the_live_actor_and_rejects_stale_or_foreign_hints(tmp_path):

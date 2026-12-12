@@ -369,11 +369,22 @@ function pngReference(part) {
   return {sha256:sha256Hex(decoded), bytes:decoded.length};
 }
 
+function validWebpBase64(data) {
+  if (typeof data !== 'string' || data.length < 16) return false;
+  const decoded = Buffer.from(data, 'base64');
+  return decoded.length >= 12
+    && decoded.subarray(0, 4).toString('ascii') === 'RIFF'
+    && decoded.subarray(8, 12).toString('ascii') === 'WEBP'
+    && decoded.readUInt32LE(4) === decoded.length - 8
+    && decoded.toString('base64') === data;
+}
+
 function createImageWire(mcp, encodeWireImage) {
   const references = new WeakMap(), encodings = new Map();
-  let child, lines, pending, closed = false;
+  let child, lines, pending, closed = false, disabledReason = null;
   const env = {PATH:process.env.PATH ?? '/usr/bin:/bin', LANG:process.env.LANG ?? 'C.UTF-8'};
-  const close = () => {
+  const shutdown = (reason = null) => {
+    if (!closed && reason !== null) disabledReason = reason;
     closed = true;
     pending?.(null);
     if (!child) return;
@@ -383,6 +394,7 @@ function createImageWire(mcp, encodeWireImage) {
     try { child.kill('SIGKILL'); } catch {}
     child = null;
   };
+  const close = () => shutdown(null);
   const start = () => {
     let command = process.env.ENACTIVE_TEST_PYTHON;
     let cwd = dirname(IMAGE_WIRE);
@@ -399,10 +411,10 @@ function createImageWire(mcp, encodeWireImage) {
       }
     }
     child = spawn(command, ['-B', IMAGE_WIRE], {cwd, env, stdio:['pipe', 'pipe', 'ignore']});
-    child.on('error', close);
-    child.on('exit', close);
-    child.stdin.on('error', close);
-    child.stdout.on('error', close);
+    child.on('error', () => shutdown('spawn-error'));
+    child.on('exit', () => shutdown('exit'));
+    child.stdin.on('error', () => shutdown('stdin-error'));
+    child.stdout.on('error', () => shutdown('stdout-error'));
     lines = createInterface({input:child.stdout, crlfDelay:Infinity});
     lines.on('line', line => pending?.(line || null));
   };
@@ -413,7 +425,7 @@ function createImageWire(mcp, encodeWireImage) {
       pending = null;
       resolve(result);
     };
-    const timer = setTimeout(close, IMAGE_WIRE_TIMEOUT_MS);
+    const timer = setTimeout(() => shutdown('timeout'), IMAGE_WIRE_TIMEOUT_MS);
     pending = finish;
     try {
       if (encodeWireImage) {
@@ -423,11 +435,20 @@ function createImageWire(mcp, encodeWireImage) {
         if (!child) start();
         child.stdin.write(data + '\n');
       }
-    } catch { close(); }
+    } catch { shutdown('start-failed'); }
   });
   const referenceOf = part => {
     if (!references.has(part)) references.set(part, pngReference(part));
     return references.get(part);
+  };
+  const prune = messages => {
+    const activeDigests = new Set();
+    for (const {part} of imageSlots(messages)) {
+      if (part.mimeType !== 'image/png' || part.data.length < 4 * Math.ceil(MIN_WIRE_TRANSCODE_BYTES / 3)) continue;
+      const {sha256, bytes} = referenceOf(part);
+      if (bytes >= MIN_WIRE_TRANSCODE_BYTES) activeDigests.add(sha256);
+    }
+    for (const key of encodings.keys()) if (!activeDigests.has(key)) encodings.delete(key);
   };
   return {
     async warm(messages) {
@@ -436,12 +457,15 @@ function createImageWire(mcp, encodeWireImage) {
         const {sha256, bytes} = referenceOf(part);
         if (bytes < MIN_WIRE_TRANSCODE_BYTES || encodings.has(sha256)) continue;
         const data = await encode(part.data);
-        encodings.set(sha256, data && data.length + 1 < part.data.length
+        encodings.set(sha256, data && data.length + 1 < part.data.length && validWebpBase64(data)
           ? {data, source_bytes:bytes, source_sha256:sha256} : null);
       }
+      prune(messages);
     },
+    prune,
     wireOf:part => part.mimeType === 'image/png' ? encodings.get(references.get(part)?.sha256) : null,
     referenceOf,
+    get disabledReason() { return disabledReason; },
     close,
   };
 }
@@ -557,7 +581,8 @@ export function payloadManifestParts(payload, images = []) {
   const imagePart = (role, image) => parts.push({role, kind:'image', bytes:image.bytes, sha256:image.sha256,
     ...(image.tool_call_id != null ? {tool_call_id:image.tool_call_id, image_index:image.image_index} : {}),
     ...(image.source_id != null ? {source_id:image.source_id} : {}), state:image.omitted ? 'omitted' : 'sent',
-    ...(image.source_sha256 !== undefined ? {media_type:'image/webp', source_bytes:image.source_bytes,
+    ...(image.media_type !== undefined ? {media_type:image.media_type} : {}),
+    ...(image.source_sha256 !== undefined ? {source_bytes:image.source_bytes,
       source_sha256:image.source_sha256} : {})});
   const emitOmitted = key => { for (const image of omitted.get(key) ?? []) imagePart('tool', image); omitted.delete(key); };
   for (const message of payload.messages ?? []) {
@@ -577,8 +602,9 @@ export function payloadManifestParts(payload, images = []) {
         sentSeen++;
         imagePart(role, {tool_call_id:attribution?.tool_call_id, image_index:attribution?.image_index,
           source_id:attribution?.source_id, omitted:false, bytes:bytes.length, sha256:sha256Hex(bytes),
-          ...(url.startsWith('data:image/webp;base64,') ? {source_bytes:attribution?.source_bytes,
-            source_sha256:attribution?.source_sha256} : {})});
+          ...(url.startsWith('data:image/webp;base64,') ? {media_type:'image/webp',
+            ...(attribution?.source_sha256 !== undefined ? {source_bytes:attribution.source_bytes,
+              source_sha256:attribution.source_sha256} : {})} : {})});
       }
     }
     for (const call of message.tool_calls ?? []) {
@@ -2498,6 +2524,7 @@ export async function runHost(options) {
       knowledge = target;
       pendingStallNotice = undefined;
       cutState = plan.state;
+      if (applied) imageWire.prune(validated.slice(cutState.cutMessageIndex));
       cutDemand = choice.demand;
       heldCut = choice.held;
       currentBriefingTokens = plan.briefingTokens;
@@ -2519,7 +2546,8 @@ export async function runHost(options) {
       const {projection, estimate} = plan;
       contextImages = projection.images;
       heldOmitted = projection.heldOmitted;
-      emit('context-image-projection', {request_id:nextId, projection_ms:performance.now() - startedProjection, ...projection.summary});
+      emit('context-image-projection', {request_id:nextId, projection_ms:performance.now() - startedProjection,
+        ...projection.summary, ...(imageWire.disabledReason ? {wire_encoder_disabled:imageWire.disabledReason} : {})});
       if (projection.summary.blocked) stop('context-image-limit');
       const {tokens, usageTokens, heuristicTokens} = estimate;
       requireThat(Number.isSafeInteger(tokens) && tokens >= 0, 'context-estimate-failed');

@@ -149,7 +149,11 @@ frozen omission marker inside its tool result's text; listed directly after that
 `source_bytes` and `source_sha256` match the original PNG `image_reference` in
 `tool-result`. For sent PNG and omitted images these additive fields are absent.
 An omission's `sha256` matches the original PNG digest printed in its marker.
-`request-start.image_bytes` sums decoded bytes of sent images. `tool_call_id`/`image_index`
+`request-start.image_bytes` sums decoded bytes of sent images. `context-image-projection.projection_ms`
+measures wire image projection and omission preparation for the request; if the local wire
+encoder disables itself after an unexpected error or timeout, `context-image-projection`
+also reports `wire_encoder_disabled` with the failure reason while subsequent frames fall
+back to original PNG. `tool_call_id`/`image_index`
 match `context-image-projection`'s `omissions`, whose preview stays capped at 16; the
 manifest lists every omitted image. `source_id` is present when the tool result has a
 frame: `source.source_id` of its structured operation record, or of its JSON text where
