@@ -113,7 +113,6 @@ from harness.trace.stores import DRAIN_REQUEST, STORE_CLOSING_MARKER, SealedStor
 
 from .gate import COVERAGE, journal_since, tagged_restore
 from .knowledge import KnowledgeError, Repository, _git
-from .session import REQUEST_LIMIT, REQUEST_LIMIT_REJECTED
 from .window import Window
 
 STATUS, EXAMINED, VERSIONS, POLLS, STOPPED, SNAPSHOTS = (
@@ -121,6 +120,8 @@ STATUS, EXAMINED, VERSIONS, POLLS, STOPPED, SNAPSHOTS = (
 RECEIPT = 'receipt.json'  # the custodian's terminal receipt, written as it exits
 SPEND_REFUSED = 'spend-reservation-refused'
 FLEX_DEFERRED = 'flex-capacity-deferred'
+REQUEST_LIMIT = 'request-limit'
+REQUEST_LIMIT_REJECTED = 'request-limit-rejected'
 UNKNOWN = 'unknown'
 NOT_RUN = ('lock-refused', 'not-started', 'host-unavailable')  # endings in which no session ran
 SESSION_FAILURES = 2  # consecutive failed sessions that open the rate breaker and stop the runner
@@ -605,6 +606,8 @@ class Runner:
                     pending_count=self.windows_since_hygiene)
 
     def _hygiene_breaker(self) -> str | None:
+        if not self.hygiene_settings.enabled:
+            return None
         excess = self.hygiene_failure_count - self.hygiene_settings.max_consecutive_failures
         if excess < 0 or self.last_hygiene_ended_wall is None:
             return None
@@ -912,7 +915,8 @@ class Runner:
             return breaker, None
         if backlog > hs.max_unexamined_steps:
             return 'backlog', None
-        if breaker != 'half-open' and self.windows_since_hygiene < hs.min_windows:
+        required_windows = min(hs.min_windows, 1) if breaker == 'half-open' else hs.min_windows
+        if self.windows_since_hygiene < required_windows:
             return 'min-windows', None
         available = getattr(self.hygiene_call, 'available', None)
         if callable(available):

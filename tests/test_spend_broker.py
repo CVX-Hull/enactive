@@ -1328,7 +1328,8 @@ def test_upstream_403_logging_uses_only_bounded_classes(stack):
     responses = [
         (dict(metadata=dict(provider_name=secret)), 'upstream-provider'),
         (dict(type='permission_error', metadata=dict(provider_name=secret)), 'auth'),
-        (dict(code='content_policy_violation', metadata=dict(provider_name=secret)), 'policy'),
+        (dict(code='content_policy_violation', metadata=dict(provider_name=secret)), 'moderation'),
+        (dict(code='insufficient_credits', metadata=dict(provider_name=secret)), 'credits-or-limit'),
         (dict(code=secret), 'unknown'),
         (dict(type='permission_error', detail=secret * 900), 'unknown'),
     ]

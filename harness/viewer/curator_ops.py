@@ -153,7 +153,7 @@ def settlement(summary: dict) -> tuple[Decimal | None, bool]:
     return amount, amount is not None and complete and (isinstance(summary.get('host_end'), dict) or idle)
 
 
-def _compact(run_dir, group, label):
+def _compact_with_failure(run_dir, group, label):
     parts = (*SESSIONS, group, label)
     summary = _json(run_dir, *parts, 'summary.json')
     amount, settled = settlement(summary)
@@ -185,6 +185,10 @@ def _compact(run_dir, group, label):
             _object(v).get('status') in ('published', 'unknown') for v in _list(summary.get('verdicts'))),
         verdicts_summary=_outcomes(summary), drafts_summary=_drafts_summary(summary), host_end=host_end)
     return row, row['session_kind'] == 'hygiene' and _session_failed(row, summary)
+
+
+def _compact(run_dir, group, label):
+    return _compact_with_failure(run_dir, group, label)[0]
 
 
 @dataclass(frozen=True)
@@ -269,7 +273,7 @@ def index(info: RunInfo) -> SessionIndex:
             return cached[1]
         rows, hygiene_failed = [], 0
         for group, label in members:
-            row, failed = _compact(run_dir, group, label)
+            row, failed = _compact_with_failure(run_dir, group, label)
             rows.append(row)
             hygiene_failed += failed
         rows.sort(key=lambda row: (row['started_wall'] is None, row['started_wall'] or 0, row['group'], row['label']))

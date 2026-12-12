@@ -75,7 +75,8 @@ function HygieneCard({spend, sessions, runner}) {
   const passes = sessions.filter(r => r.session_kind === 'hygiene');
   const failed = spend && typeof spend.hygiene_failed === 'number'
     ? spend.hygiene_failed
-    : passes.filter(r => !r.flex_deferred && (r.host_end?.ok === false || r.session_state === 'failed')).length;
+    : passes.filter(r => !r.flex_deferred && (r.session_state === 'failed' || r.session_state === 'aborted'
+      || (r.host_end?.ok === false && !(r.session_state === 'sealed' && r.host_end?.reason === 'request-limit')))).length;
   const hygiene = s && s.hygiene && s.hygiene !== 'unknown' ? s.hygiene : null;
   const breaker = s && s.rate_breaker && s.rate_breaker !== 'unknown' ? s.rate_breaker : null;
   return html`<section class="kpi panel interp" id="cur-hygiene" aria-label="Hygiene health"><h3>Hygiene health</h3>

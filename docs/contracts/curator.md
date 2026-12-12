@@ -568,7 +568,9 @@ cues show missing predecessor terms, carry-forward containment and key churn for
 Structural signals retain the `8,192` UTF-8 byte article-size cutoff and bibliographic coupling.
 Live trigger thresholds and the runner's clean-pass digest use work available to text-only
 hygiene. Findings awaiting observation or evidenced boundary review and changed-reading
-inspection cues are visible in the brief and excluded from live scheduling.
+inspection cues are visible in the brief and excluded from live scheduling. In hygiene
+sessions, the Store worklist section is capped at `40` rows and `12,288` UTF-8 bytes,
+emitting an explicit omitted-row summary line whenever items exceed either cap.
 
 An admission brief shows the same changed-reading cues, for the verified world of its last trace
 session, inside a non-authoritative `BEGIN CHANGED WORLD READINGS` / `END CHANGED WORLD READINGS`
@@ -584,10 +586,9 @@ An attached live runner uses the frozen curator reservation for its admission ca
 The Python runner registers each window or hygiene proxy before dispatch and
 settles the admission from verified proxy close-outs when the runner ends.
 The spend broker forwards upstream HTTP 520–524 with the same failure accounting
-as 502–504. Curator host routes with an HTTP retry allowance treat these statuses
-alike. Upstream HTTP 403 broker diagnostics retain only a bounded refusal class
-derived from the response, such as `upstream-provider`, `auth`, `policy` or
-`unknown`.
+as 502–504. Upstream HTTP 403 broker diagnostics retain only a bounded refusal class
+matching the player telemetry vocabulary (`credits-or-limit`, `moderation`, `auth`,
+`upstream-provider`, or `unknown`).
 [Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
 requires its own authorized `lane: "sleep"` slice.
 Versions 1 and 2 are rejected. An omitted or `null` `flex_escalation` disables
@@ -660,12 +661,15 @@ headroom take precedence. The runner records `session_kind: "hygiene"` in
 
 At `max_consecutive_failures`, hygiene enters a 60-second cooldown. Each failed
 probe moves the cooldown through 120, 240, 480 and at most 600 seconds from the
-attempt's recorded end. After the cooldown, one half-open probe can run as soon as
-the backlog, availability and work trigger permit, even without a new confirmed
-window. Ingestion keeps priority. A successful probe clears the streak. Bounded
-request exhaustion without a validated gate result preserves the streak and
-uses the same cooldown interval again if the breaker is open. The runner replays
-the same streak and end times from `examined.jsonl` on restart.
+attempt's recorded end. After the cooldown, one half-open probe can run once at
+least one new confirmed ingestion window has published (when `min_windows > 0`)
+and backlog, availability and work trigger permit, so an idle run does not loop
+probes on a stuck failure. Ingestion keeps priority, and disabling hygiene keeps
+reported state `disabled` even when prior failures replay. A successful probe
+clears the streak. Bounded request exhaustion without a validated gate result
+preserves the streak and uses the same cooldown interval again if the breaker is
+open. The runner replays the same streak and end times from `examined.jsonl` on
+restart.
 
 `status.json`, every row of `polls.jsonl` (`curator-runner-poll/2`), and each
 `examined.jsonl` `coverage` object carry the shared bounded `hygiene` summary
@@ -765,7 +769,7 @@ reservation releases its tokens. If dispatch may have spent tokens, the ledger r
 the reservation when usage is unknown. Completed ranges and ranges with broker
 policy refusals stay consumed. Broker gateway failures release their ranges for retry
 within the remaining RSI budget. The Curator host applies its bounded HTTP retry
-policy to broker `502`, `503` and `504` responses. Exhausted gateway retries count as
+policy to broker `502`–`504` and `520`–`524` responses. Exhausted gateway retries count as
 provider failures. Broker `4xx` responses use the policy refusal path.
 
 Rolling counters survive pruning of completed segment and attempt history.

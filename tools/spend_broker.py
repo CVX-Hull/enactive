@@ -78,10 +78,13 @@ def _refusal_class(body: bytes) -> str:
     codes = {value.lower().replace('-', '_') for value in
              (error.get('code'), error.get('type'), metadata.get('error_type'), metadata.get('provider_code'))
              if isinstance(value, str)}
+    if codes & {'insufficient_quota', 'insufficient_credits', 'credit_limit', 'credits_or_limit',
+                'rate_limit_exceeded', 'spending_limit', 'spend_limit', 'budget_exceeded', 'quota_exceeded'}:
+        return 'credits-or-limit'
     if (codes & {'moderation', 'content_filter', 'content_policy_violation', 'policy_violation', 'safety'}
             or metadata.get('flagged_input') is not None
             or isinstance(metadata.get('reasons'), list) and metadata['reasons']):
-        return 'policy'
+        return 'moderation'
     if codes & {'auth', 'authentication_error', 'authorization_error', 'forbidden', 'unauthorized',
                 'permission_denied', 'permission_error', 'invalid_api_key'}:
         return 'auth'
