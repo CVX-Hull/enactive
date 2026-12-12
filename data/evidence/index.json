@@ -2025,6 +2025,43 @@
       },
       "visibility": "private"
     },
+    "post-continuity-1339-9264cf7f-campaign": {
+      "availability": "present",
+      "bytes": 3006313,
+      "cited_by": [
+        "docs/acceptance/2026-12-12-post-continuity-multi-day-validation-9264cf7f-1339.md"
+      ],
+      "files": 144,
+      "manifest_sha256": "6add3f5b2c9212a5d90f4c04ff59f4f307da26f2e1a2437ff42d325dc91f52e3",
+      "note": "Issue #1339 Stage 2 campaign bundle (Stop Rule 3 death halt at 1.2835889 USD, revoked auth-1339-live + revoked unlaunched auth-1339, curator v11, lineage-head/3, Q4 receipts, live spectator-probe/1, dev-run/4, run-metrics/2, OpenRouter reconciliation, Arcata save/memorial/graveyard)",
+      "sources": {
+        "auth-1339-live": ".runtime/spend-authorizations/auth-1339-live@9264cf7f",
+        "auth-1339-unlaunched": ".runtime/spend-authorizations/auth-1339@9264cf7f",
+        "final-graveyard": ".runtime/user/graveyard@9264cf7f",
+        "final-memorial": ".runtime/user/memorial@9264cf7f",
+        "final-save": ".runtime/user/save/Arcata@9264cf7f",
+        "knowledge": ".runtime/knowledge/post-continuity-multi-day-validation-1339@9264cf7f",
+        "lineage": ".runtime/lineages/b1afdabba6422eb2c804b74678e9946f@9264cf7f",
+        "receipts": ".runtime/receipts-1339@9264cf7f",
+        "spectator-probes": ".runtime/spectator-probes-1339@9264cf7f",
+        "staging": ".runtime/staging-1339@9264cf7f"
+      },
+      "visibility": "private"
+    },
+    "post-continuity-1339-9264cf7f-s01": {
+      "availability": "present",
+      "bytes": 41574820,
+      "cited_by": [
+        "docs/acceptance/2026-12-12-post-continuity-multi-day-validation-9264cf7f-1339.md"
+      ],
+      "files": 300,
+      "manifest_sha256": "997971d389a14f4533f6bbdd1383216a8cf65e16b96267aa3370ed4c9976dee8",
+      "note": "Issue #1339 Stage 2 Session 1 (completed via Stop Rule 3 character death, e706d0f1fc3e4f7381a330053344b5fd, 229 settled player turns, Arcata Rowan Hale Spring Day 61 8:00:00 AM -> 8:03:54 AM)",
+      "sources": {
+        ".": ".runtime/computer-sessions/post-continuity-1339-s01@9264cf7f"
+      },
+      "visibility": "private"
+    },
     "post-gate-design-backlog-grooming": {
       "availability": "present",
       "bytes": 3989689,
