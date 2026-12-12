@@ -20,7 +20,7 @@ if __package__ in (None, ''):
 
 from harness.curator import hygiene as curator_hygiene  # noqa: E402
 from harness.curator.gate import journal  # noqa: E402
-from harness.curator.knowledge import KnowledgeError, Repository  # noqa: E402
+from harness.curator.knowledge import KnowledgeError, Repository, _git  # noqa: E402
 from harness.curator.runner import (  # noqa: E402
     FLEX_DEFERRED,
     FlexEscalation,
@@ -35,7 +35,7 @@ from harness.curator.runner import (  # noqa: E402
     SNAPSHOTS,
     TagLook,
 )
-from harness.curator.session import FLEX_DEFERRED_EXIT_CODE  # noqa: E402
+from harness.curator.session import FLEX_DEFERRED_EXIT_CODE, REQUEST_LIMIT, REQUEST_LIMIT_REJECTED  # noqa: E402
 from harness.curator.window import STAGED_SLICE, Window  # noqa: E402
 from harness.evaluation.core.sources import MANIFEST_SCHEMA  # noqa: E402
 from harness.trace.projection import project, valid_context  # noqa: E402
@@ -217,6 +217,8 @@ def _outcome(summary: dict) -> Outcome:
         stop = error
     elif _flex_deferred(summary):
         stop = FLEX_DEFERRED
+    elif sandbox.get('stopped') in (REQUEST_LIMIT, REQUEST_LIMIT_REJECTED):
+        stop = sandbox['stopped']
     return Outcome(state=state, verdicts=tuple(summary.get('verdicts', ())), session_id=summary.get('session_id'),
         refused=transient and stop is None or state is None and bool(error and error.startswith('error: SessionError:')),
         stop=stop, error=error,
@@ -475,7 +477,8 @@ def main(argv: list[str] | None = None) -> int:
 
             def hygiene_check():
                 version = repo.published()
-                return curator_hygiene.hygiene_trigger(repo.records(version), provenance=repo.provenance(version))
+                key = _git(repo.path, 'rev-parse', '--verify', f'refs/tags/{version}^{{commit}}').strip().decode('ascii')
+                return curator_hygiene.hygiene_trigger(repo.records(version), provenance=repo.provenance(version), key=key)
 
             runner = DeliveringRunner(directory, run.name, snapshot=reader, stage=reader.stage, session_call=sessions,
                 hygiene_call=sessions.hygiene, hygiene_check=hygiene_check, hygiene_settings=config['hygiene'],

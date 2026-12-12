@@ -152,6 +152,18 @@ def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):
     assert [note["readingClosed"] for note in captured["budgets"]] == [False, True]
 
 
+@pytest.mark.parametrize("lineages", [[], ["冬" * 93, "autumn"]])
+def test_curator_store_worklist_caps_rows_and_utf8_deterministically(lineages):
+    records = [dict(record="fact", id=f"entry-{i:04}", lifecycle_state="active",
+                    scope={"game": "fixture"}, links=[], lineages=lineages) for i in range(2000)]
+    lines = session._grooming_worklist(records)
+    assert lines == session._grooming_worklist(records[::-1])
+    shown = sum(line.startswith("- `entry-") for line in lines)
+    assert len("\n".join(lines).encode("utf-8")) <= 12_288
+    assert lines[-1] == f"Omitted {len(records) - shown} of {len(records)} advisory rows."
+    assert 0 < shown < 40 if lineages else shown == 40
+
+
 def test_sleep_grounding_and_frozen_notes_parity(player_wire):
     seed_builder = runpy.run_path(str(HOST_TESTS / "llm-surface-notes.py"))
     notes = seed_builder["document"]()

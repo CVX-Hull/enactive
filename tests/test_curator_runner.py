@@ -649,22 +649,89 @@ def test_a_hygiene_hard_stop_immediately_stops_the_runner(world, stop):
     assert runner.reason == stop and status(world)['state'] == 'stopped'
 
 
-def test_two_consecutive_failed_hygiene_passes_disable_it_without_halting_ingestion(world):
+def test_hygiene_breaker_recovers_and_replays_cooldown_and_half_open(world):
     hygiene = Hygiene([TRIGGER])
-    failing = lambda reading, label, **route: Outcome('aborted', session_id=label)  # noqa: E731
-    runner = world.runner(hygiene_call=failing, hygiene_check=hygiene.check,
-                          hygiene_settings=HygieneSettings(min_windows=1, max_unexamined_steps=10, max_consecutive_failures=2))
-    world.outcomes = ['accepted'] * 3
+    attempts = []
+
+    def attempt(reading, label, **route):
+        attempts.append(status(world)['hygiene']['state'])
+        return Outcome('aborted' if len(attempts) <= 3 else 'sealed', session_id=label)
+
+    settings = HygieneSettings(min_windows=1, max_unexamined_steps=10)
+
+    def restart():
+        return world.runner(hygiene_call=attempt, hygiene_check=hygiene.check, hygiene_settings=settings)
+
+    runner = restart()
+    world.outcomes = ['accepted'] * 5
     world.play(1, 20)
     runner.poll()
     runner.poll()  # first failed hygiene pass
     world.play(1, 20)
     runner.poll()  # another confirmed window makes another pass eligible
     runner.poll()
-    runner.poll()  # now disabled
-    assert runner.hygiene_failures() == 2 and status(world)['hygiene']['state'] == 'max-failures'
+    assert attempts == ['eligible', 'eligible']
+    disabled = world.runner(hygiene_call=attempt, hygiene_check=hygiene.check,
+                            hygiene_settings=HygieneSettings(enabled=False))
+    assert disabled.poll() and status(world)['hygiene']['state'] == 'disabled'
+    runner = restart()
+    assert runner.poll()
+    assert runner.hygiene_failures() == 2 and status(world)['hygiene']['state'] == 'cooldown'
     world.play(1, 20)
     assert runner.poll() and runner.cursor == 60  # ingestion continues
+    assert status(world)['hygiene']['state'] == 'cooldown'
+    world.clock.now = runner.last_hygiene_ended_wall + 60
+    assert runner.poll() and attempts[-1] == 'half-open'
+    assert runner.hygiene_failures() == 3 and status(world)['hygiene']['state'] == 'cooldown'
+    world.clock.now = runner.last_hygiene_ended_wall + 60
+    runner = restart()
+    assert runner.poll() and len(attempts) == 3  # re-opened for 120 seconds
+    assert status(world)['hygiene']['state'] == 'cooldown'
+    world.clock.now = runner.last_hygiene_ended_wall + 120
+    assert runner.poll() and len(attempts) == 3  # idle half-open waits for a new confirmed window
+    world.play(1, 20)
+    assert runner.poll() and runner.cursor == 80
+    assert runner.poll() and attempts == ['eligible', 'eligible', 'half-open', 'half-open']
+    assert runner.hygiene_failures() == 0 and restart().hygiene_failures() == 0
+
+
+def test_hygiene_request_exhaustion_preserves_the_streak_until_a_verified_result(world):
+    hygiene = Hygiene([TRIGGER])
+    summaries = iter([
+        dict(session_state='aborted'),
+        dict(session_state='sealed', sandbox=dict(stopped='request-limit')),
+        dict(session_state='sealed', sandbox=dict(stopped='request-limit-rejected')),
+        dict(session_state='sealed', sandbox=dict(stopped='request-limit'),
+             verdicts=[dict(operation='submission', status='published', version='v4')]),
+        dict(session_state='aborted'),
+        dict(session_state='sealed', sandbox=dict(stopped='request-limit'),
+             verdicts=[dict(operation='submission', status='unchanged')]),
+    ])
+
+    def attempt(reading, label, **route):
+        return _outcome(dict(run_state='completed', **next(summaries)))
+
+    settings = HygieneSettings(min_windows=1)
+    runner = world.runner(hygiene_call=attempt, hygiene_check=hygiene.check, hygiene_settings=settings)
+    world.outcomes = ['accepted'] * 6
+    for count in (1, 1, 2):
+        world.play(1, 20)
+        assert runner.poll() and runner.poll()
+        assert runner.hygiene_failures() == count
+    world.play(1, 20)
+    assert runner.poll()  # confirm one new window before the half-open probe
+    world.clock.now = runner.last_hygiene_ended_wall + 60
+    assert runner.poll() and runner.hygiene_failures() == 0
+    world.play(1, 20)
+    assert runner.poll() and runner.poll() and runner.hygiene_failures() == 1
+    world.play(1, 20)
+    assert runner.poll() and runner.poll() and runner.hygiene_failures() == 0
+    ends = [row for row in examined(world) if row.get('session_kind') == 'hygiene' and row['event'] == 'end']
+    assert [(row['outcome'], row['failed']) for row in ends] == [
+        ('aborted', True), ('request-limit', False), ('rejected', True), ('accepted', False),
+        ('aborted', True), ('nothing-submitted', False),
+    ]
+    assert all(not row['advanced'] and 'hygiene_digest' not in row['details'] for row in ends)
 
 
 def test_the_hygiene_digest_survives_a_restart(world):

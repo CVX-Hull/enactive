@@ -429,22 +429,24 @@ for (const [name, prepare, verify] of [
   }
 }
 
-test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directories', async t => {
+test('CLI keeps indexed ancestor provenance on opening and badges unavailable images stale', async t => {
   const delivery = JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-6/valid/wave2-full-delivery.json', import.meta.url)));
   const ids = [...new Set(delivery.facts.filter(fact => Object.hasOwn(fact.scope, 'world')
     && ['same','inherited'].includes(fact.branch_relation) && !fact.unverified_branch)
     .flatMap(fact => fact.citation_source_ids))].slice(0, 5);
   assert.equal(ids.length, 5);
+  const unindexed = 'c'.repeat(32) + '-99';
   const original = Buffer.from(png, 'base64');
   const changed = Buffer.concat([original, Buffer.from('changed bytes')]);
   const invalid = Buffer.from('corrupt header');
   const digests = [original, original, invalid, original, original]
     .map(bytes => createHash('sha256').update(bytes).digest('hex'));
-  let projected;
+  let projected, opening;
   const run = await cli(t, async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const payload = JSON.parse(Buffer.concat(chunks));
+    opening = JSON.stringify(payload.messages);
     const content = payload.messages[1].content;
     const prompt = Array.isArray(content) ? content.map(part => part.text).join('') : content;
     projected = JSON.parse(prompt.split('BEGIN FALLIBLE KNOWLEDGE')[1].split('\n')[1]).working_state;
@@ -459,7 +461,7 @@ test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directo
     await symlink('ancestor', join(dir, linked), 'dir');
     await symlink('sources', join(dir, origin, 'frames'), 'dir');
     paths.boardIn = join(actor, 'working-state.json');
-    const boardState = plan(ids.map((id, i) => item(i + 1, {refs:[{kind:'source_id', id}]})));
+    const boardState = plan([...ids, unindexed].map((id, i) => item(i + 1, {refs:[{kind:'source_id', id}]})));
     const session_id = ids[0].split('-')[0];
     const index = {schema:'player-source-index/2', roots:{ancestor:{path:origin, session_id}, linked:{path:linked, session_id}},
       sources:Object.fromEntries(ids.map((id, i) => [id, {root:i === 3 ? 'linked' : 'ancestor',
@@ -473,6 +475,9 @@ test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directo
   assert.equal((await run.finished)[0], 0);
   const badges = new Map(projected.items.map(row => [row.refs[0].id, row.refs[0].premise]));
   assert.deepEqual(ids.map(id => badges.get(id)), ['ok', 'stale', 'stale', 'stale', 'stale']);
+  assert.equal(badges.get(unindexed), 'stale');
+  assert.match(opening, new RegExp(`Carried premise degraded on opening for p6: source_id ${unindexed}`));
+  assert.doesNotMatch(opening, /Carried premise degraded on opening for p[1-5]: source_id/);
 });
 
 test('CLI refuses the retired flags and invalid Board input before provider contact', async t => {

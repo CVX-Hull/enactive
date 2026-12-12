@@ -26,6 +26,13 @@ test('503 then success retries once with the identical body',async t=>{
   assert.deepEqual(observed.events.filter(e=>e.type==='response-headers').map(e=>e.status),[503,200]);
   assert.equal(observed.events.find(e=>e.type==='response-complete').http_status,503);
 });
+test('upstream 520–524 retry once by HTTP status',async t=>{
+  for (const status of [520,521,522,523,524]) await t.test(String(status),async sub=>{
+    const observed=await scenario(sub,[serverError(status,{'content-type':'text/html'},'gateway fixture-key'),reply()]);
+    assertRetry(observed,{ok:true,attempts:2,classes:['server-error']});
+    assert.deepEqual(observed.events.filter(e=>e.type==='response-headers').map(e=>e.status),[status,200]);
+  });
+});
 test('pre-header fetch rejection then success retries once',async t=>{
   const observed=await scenario(t,[()=>Promise.reject(new TypeError('fixture-key connect reset')),reply()]);
   assertRetry(observed,{ok:true,attempts:2,classes:['pre-header-rejection']});
@@ -290,6 +297,7 @@ test('terminal, overriding-code, refusal-delta, role-only, unconsumed, oversized
   };
   for (const [name,response,expectUncharged] of [
     ['500',()=>midStreamError({code:500,message:'fixture-key internal'}),false],
+    ['520-inline',()=>midStreamError({code:520,message:'fixture-key edge error'}),false],
     ['500-with-provider-unavailable',()=>midStreamError({code:500,type:'provider_unavailable',message:'fixture-key 500'}),false],
     ['429-with-provider-unavailable',()=>midStreamError({code:429,type:'provider_unavailable',message:'fixture-key 429'}),false],
     ['502-with-status-500',()=>midStreamError({code:502,status:500,type:'provider_unavailable',message:'fixture-key 500'}),false],

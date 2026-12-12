@@ -1052,18 +1052,19 @@ def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_
         tools = '\n'.join(curator_stand_in._text(m) for m in messages if m.get('role') == 'tool')
         version = re.search(r'Published knowledge: `(v[0-9]+)`', tools).group(1)
 
-        def submission(summary):
-            body = dict(schema='curator-submission/5', base_version=version, summary=summary,
+        def submission(summary, base=version):
+            body = dict(schema='curator-submission/5', base_version=base, summary=summary,
                         changes=[dict(op='retag', assignments={'f1': ['unfiled']})])
             return ('write_file', {'path': 'submissions/hygiene/submission.json', 'content': json.dumps(body)})
         if turns == 4:  # request 5: the read is refused, the write and validation are not
             return [('read_file', {'path': 'knowledge/index.md'}), submission('stand-in hygiene'),
                     ('validate_submission', {'submission': 'hygiene'})]
         if turns == 5:  # replacing the validated submission makes the earlier validation stale
-            return [submission('stand-in hygiene, replaced'), ('finish', {'summary': 'too soon'})]
+            return [submission('stand-in hygiene, wrong base', base='v91'), ('finish', {'summary': 'check replacement'})]
         if turns == 6:
             return [('validate_submission', {'submission': 'hygiene'})]
-        return [('finish', {'summary': 'stand-in hygiene done'})] if turns == 7 else None
+        return [submission('stand-in hygiene, repaired'),
+                ('finish', {'summary': 'stand-in hygiene done'})] if turns == 7 else None
 
     monkeypatch.setattr(curator_stand_in, 'script', script)
     repo = Repository(tmp_path/'knowledge', 'testgame')
@@ -1106,8 +1107,11 @@ def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_
     results = lambda index: [curator_stand_in._text(m) for m in sent[index]['messages'] if m.get('role') == 'tool']  # noqa: E731
     assert not any('refused' in text for text in results(4))
     assert any(text.startswith('refused: the budget is nearly spent') for text in results(5))
-    assert any(text.startswith('refused: submissions are new, changed or rejected') for text in results(6))
-    assert len(results(7)) == len(results(6)) + 1  # only the revalidation was added
+    assert any('based on v91 but the published version is v1' in text for text in results(6))
+    assert len(results(7)) == len(results(6)) + 1  # the explicit check still returns diagnostics
+    calls = [r for r in events(log) if r['type'] == 'tool-call']
+    assert [(r['request_id'], r['name'], r['ok']) for r in calls[-2:]] == [
+        ('request-8', 'write_file', True), ('request-8', 'finish', True)]
     assert repo.facts('v2')[0]['tags'] == ['unfiled']
     assert repo.facts('v2')[0]['scope']['ruleset'] == 'standard'
 

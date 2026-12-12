@@ -61,8 +61,8 @@ rolling budget and its finish-up reserve belong to the broker.
 Between ingestion windows, when the unexamined backlog is small and enough confirmed ingestion
 windows have published since the last hygiene attempt, the runner may dispatch a bounded
 text-only `hygiene` session (`session_kind: 'hygiene'`, `advanced: False`) recorded in
-`examined.jsonl` without advancing the cursor. Two consecutive hygiene failures disable hygiene
-for the rest of the run without halting ingestion.
+`examined.jsonl` without advancing the cursor. Consecutive hygiene failures open a bounded
+cooldown before one probe becomes eligible. Ingestion continues during the cooldown.
 
 **Why it stops** (`stop_reason`). It *ends* with `store-closing` when the closing marker refuses
 its read, `store-closed` when the run directory holds the custodian's `receipt.json`, and
@@ -120,10 +120,13 @@ STATUS, EXAMINED, VERSIONS, POLLS, STOPPED, SNAPSHOTS = (
 RECEIPT = 'receipt.json'  # the custodian's terminal receipt, written as it exits
 SPEND_REFUSED = 'spend-reservation-refused'
 FLEX_DEFERRED = 'flex-capacity-deferred'
+REQUEST_LIMIT = 'request-limit'
+REQUEST_LIMIT_REJECTED = 'request-limit-rejected'
 UNKNOWN = 'unknown'
 NOT_RUN = ('lock-refused', 'not-started', 'host-unavailable')  # endings in which no session ran
 SESSION_FAILURES = 2  # consecutive failed sessions that open the rate breaker and stop the runner
 FLEX_BACKOFF_SECONDS = (30, 60, 120, 240, 300)
+HYGIENE_BACKOFF_SECONDS = (60, 120, 240, 480, 600)
 FLEX_ESCALATION_REASON = 'consecutive-flex-deferrals'
 SNAPSHOT_FAILURES = 3  # consecutive snapshots that failed or passed their bound
 HARD_STOP_REASONS = ('broker-revoked', 'cleanup-unconfirmed')
@@ -179,7 +182,7 @@ class FlexEscalation:
 
 @dataclass(frozen=True)
 class HygieneSettings:
-    """Cadence, request/wall bounds and failure shutoff for interleaved hygiene-only grooming. Spend is not
+    """Cadence, request/wall bounds and failure threshold for interleaved hygiene-only grooming. Spend is not
     capped here: it is drawn from the shared rolling budget."""
 
     enabled: bool = True
@@ -477,6 +480,7 @@ class Runner:
         self.cursor = 0
         self.session_failure_count = 0
         self.hygiene_failure_count = 0
+        self.last_hygiene_ended_wall: float | None = None
         self.windows_since_hygiene = 0
         self.hygiene_state = 'not-evaluated'
         self.last_hygiene_version: int | None = None
@@ -505,7 +509,11 @@ class Runner:
                     self.last_hygiene_version = _number(verdict['version'])
             if row['outcome'] in (*NOT_RUN, 'interrupted', FLEX_DEFERRED):
                 return
-            self.hygiene_failure_count = self.hygiene_failure_count + 1 if row['failed'] else 0
+            if row['failed']:
+                self.hygiene_failure_count += 1
+            elif row['outcome'] != REQUEST_LIMIT:
+                self.hygiene_failure_count = 0
+            self.last_hygiene_ended_wall = row['ended_wall']
             self.last_hygiene_index, self.windows_since_hygiene = index, 0
             if not row['failed'] and row['outcome'] in ('accepted', 'nothing-submitted'):
                 digest = (row.get('details') or {}).get('hygiene_digest')
@@ -594,8 +602,17 @@ class Runner:
         return dict(state=state, failures=failures, open_until_wall=None)
 
     def hygiene_summary(self) -> dict:
-        return dict(state=self.hygiene_state, last_version=self.last_hygiene_version,
+        return dict(state=self._hygiene_breaker() or self.hygiene_state, last_version=self.last_hygiene_version,
                     pending_count=self.windows_since_hygiene)
+
+    def _hygiene_breaker(self) -> str | None:
+        if not self.hygiene_settings.enabled:
+            return None
+        excess = self.hygiene_failure_count - self.hygiene_settings.max_consecutive_failures
+        if excess < 0 or self.last_hygiene_ended_wall is None:
+            return None
+        delay = HYGIENE_BACKOFF_SECONDS[min(excess, len(HYGIENE_BACKOFF_SECONDS) - 1)]
+        return 'cooldown' if self.clock.time() < self.last_hygiene_ended_wall + delay else 'half-open'
 
     def drain_summary(self) -> dict | None:
         if self.drain is None:
@@ -893,11 +910,13 @@ class Runner:
         backlog = self.counts()['unexamined_ops']
         if not hs.enabled or self.hygiene_call is None or self.hygiene_check is None:
             return 'disabled', None
-        if self.hygiene_failures() >= hs.max_consecutive_failures:
-            return 'max-failures', None
+        breaker = self._hygiene_breaker()
+        if breaker == 'cooldown':
+            return breaker, None
         if backlog > hs.max_unexamined_steps:
             return 'backlog', None
-        if self.windows_since_hygiene < hs.min_windows:
+        required_windows = min(hs.min_windows, 1) if breaker == 'half-open' else hs.min_windows
+        if self.windows_since_hygiene < required_windows:
             return 'min-windows', None
         available = getattr(self.hygiene_call, 'available', None)
         if callable(available):
@@ -963,8 +982,14 @@ class Runner:
         name, _, failed = classify(outcome)
         if outcome.stop == SPEND_REFUSED:
             failed = True
+        elif outcome.state == 'sealed' and not failed:
+            if outcome.stop == REQUEST_LIMIT_REJECTED:
+                name, failed = 'rejected', True
+            elif outcome.stop == REQUEST_LIMIT and not outcome.verdicts:
+                name = REQUEST_LIMIT
         details = dict(outcome.details)
-        if not failed and name in ('accepted', 'nothing-submitted') and isinstance(trigger.get('digest'), str):
+        if (not failed and outcome.stop != REQUEST_LIMIT and name in ('accepted', 'nothing-submitted')
+                and isinstance(trigger.get('digest'), str)):
             details['hygiene_digest'] = trigger['digest']
         annotated = Outcome(state=outcome.state, verdicts=outcome.verdicts, session_id=outcome.session_id,
                             refused=outcome.refused, stop=outcome.stop, error=outcome.error, details=details,

@@ -235,7 +235,7 @@ export function valueDigest(fact) {
   return sha(JSON.stringify(sortedKeys(payload)));
 }
 
-export function boardEvidence(knowledge, sources = new Set()) {
+export function boardEvidence(knowledge, sources = new Set(), provenance = sources) {
   const facts = new Map(knowledge.facts.map(row => [row.id, row]));
   const keys = new Map(), digests = new Map();
   for (const fact of facts.values()) {
@@ -309,7 +309,7 @@ export function boardEvidence(knowledge, sources = new Set()) {
     error.ref = {kind:input.kind, id:input.id};
     throw error;
   }
-  return {evaluate, pin};
+  return {evaluate, pin, hasSourceProvenance: id => provenance.has(id)};
 }
 
 export function evaluateWorkingState(state, evidence) {
@@ -343,7 +343,9 @@ export function diffPremiseEvaluations(previous, next) {
 
 export function resumeDegradedNotices(state, evidence) {
   return evaluateWorkingState(state, evidence).flatMap(item => item.refs
-    .filter(ref => ref.status !== 'ok').map(ref => ({kind:'resume-degraded', ...ref})));
+    .filter(({ref, status}) => status !== 'ok'
+      && !(ref.kind === 'source_id' && evidence?.hasSourceProvenance?.(ref.id)))
+    .map(ref => ({kind:'resume-degraded', ...ref})));
 }
 
 export function validateUpdatePlanArguments(args) {

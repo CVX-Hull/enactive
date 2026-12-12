@@ -198,7 +198,7 @@ _lock = threading.Lock()
 _cache: OrderedDict[Path, tuple[tuple, SessionIndex]] = OrderedDict()
 
 
-def _session_failed(row: dict) -> bool:
+def _session_failed(row: dict, summary: dict) -> bool:
     """Match runner terminal failure classification across aborted, error, failed host end, and rejected verdicts."""
     if row['flex_deferred']:
         return False
@@ -206,13 +206,16 @@ def _session_failed(row: dict) -> bool:
         return True
     if isinstance(row['run_state'], str) and row['run_state'].startswith('error:'):
         return True
+    if any(_object(v).get('status') in ('rejected', 'unknown') for v in _list(summary.get('verdicts'))):
+        return True
+    if row['session_state'] == 'sealed' and _object(summary.get('sandbox')).get('stopped') == 'request-limit':
+        return False
     if row['host_end'] and row['host_end'].get('ok') is False:
         return True
-    verdicts = row.get('verdicts_summary') or {}
-    return bool(verdicts.get('rejected'))
+    return False
 
 
-def _spend(rows, unread):
+def _spend(rows, unread, hygiene_failed):
     if not rows:
         return None
     settled = sum(r['settled'] for r in rows)
@@ -227,7 +230,6 @@ def _spend(rows, unread):
     hygiene_all_priced = len(hyg_amounts) == len(hygiene)
     all_priced = len(amounts) == len(rows)
     spend_complete = settled == len(rows) and not unread
-    hygiene_failed = sum(1 for r in hygiene if _session_failed(r))
     tiers = Counter(tier for r in rows for tier in r['applied_service_tiers'])
     known_deferrals = [r['deferrals'] for r in rows if type(r['deferrals']) is int]
     return dict(sessions_total=len(rows), sessions_settled=settled, sessions_unsettled=len(rows) - settled,
@@ -265,9 +267,14 @@ def index(info: RunInfo) -> SessionIndex:
         if cached is not None and cached[0] == stamp:
             _cache.move_to_end(run_dir)
             return cached[1]
-        rows = [_compact(run_dir, group, label) for group, label in members]
+        rows, hygiene_failed = [], 0
+        for group, label in members:
+            row = _compact(run_dir, group, label)
+            rows.append(row)
+            if row['session_kind'] == 'hygiene':
+                hygiene_failed += _session_failed(row, _json(run_dir, *SESSIONS, group, label, 'summary.json'))
         rows.sort(key=lambda row: (row['started_wall'] is None, row['started_wall'] or 0, row['group'], row['label']))
-        result = SessionIndex(rows, groups, _spend(rows, unread))
+        result = SessionIndex(rows, groups, _spend(rows, unread, hygiene_failed))
         _cache[run_dir] = stamp, result
         _cache.move_to_end(run_dir)
         if len(_cache) > CACHED_RUNS:

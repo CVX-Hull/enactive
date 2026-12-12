@@ -377,13 +377,18 @@ refusal. Tools still execute sequentially.
 **Premise evaluation.** The host evaluates every row's refs individually
 (`ok < uncertain < stale`) at snapshot adoption, handoff and Resume. A `source_id` pin
 proves provenance and availability only; tracking a changed condition needs a `fact_id`
-or `state_key` pin. A tail notice names the row and ref and the witness difference when
-an `active` ref degrades or when a `parked` ref's reading or status changes.
+or `state_key` pin. On opening after Resume, a `source_id` pin whose provenance is
+verified in the lineage's source index suppresses `resume-degraded` even if its image
+bytes are no longer retrievable, while its rendered badge still reports availability;
+unindexed or ineligible `source_id` pins, as well as degraded `fact_id` and `state_key`
+pins, still emit `resume-degraded`. A tail notice names the row and ref and the witness
+difference when an `active` ref degrades or when a `parked` ref's reading or status
+changes.
 
 **Tail notices.** Event notices of one or two lines append after complete tool results
 and repeat only when the underlying condition changes. Earlier messages never change.
 The kinds are `premise-degraded`, `parked-recheck`, `resume-degraded` (carried refs
-degraded on opening), `stall-detected` (three consecutive identical tool errors or
+degraded on opening, excluding verified-provenance `source_id` pins), `stall-detected` (three consecutive identical tool errors or
 `computer_input` calls leaving the capture unchanged), `pre-cut-watermark`,
 `context-capacity` and the stop notice. `pre-cut-watermark` fires once per segment
 before a cut triggers, at 80% of `high_mark` or of the image peak, when `items` is empty

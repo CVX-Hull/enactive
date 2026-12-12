@@ -54,7 +54,8 @@ const TRANSIENT_BROKER_REFUSALS = new Set(['rate-breaker-open', 'concurrency-lim
 const MAX_PRE_OUTPUT_RETRIES = 3;
 const MAX_MID_STREAM_RETRIES = 2;
 // Gateway status can authorize a retry even when the body is unreadable.
-const SERVER_RETRY_STATUSES = [502, 503, 504];
+const INLINE_GATEWAY_CODES = [502, 503, 504];
+const SERVER_RETRY_STATUSES = [...INLINE_GATEWAY_CODES, 520, 521, 522, 523, 524];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const positive = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
 const text = value => typeof value === 'string' && value.length > 0;
@@ -1105,7 +1106,7 @@ function isRetryableMidStreamGatewayError(error, refusal) {
     const trimmed = typeof code === 'string' ? code.trim() : code;
     if (trimmed === '') continue;
     if (typeof trimmed === 'number' || /^\d+$/.test(trimmed)) {
-      if (!SERVER_RETRY_STATUSES.includes(Number(trimmed))) return false;
+      if (!INLINE_GATEWAY_CODES.includes(Number(trimmed))) return false;
       sawGatewayCode = true;
     } else if (trimmed !== 'provider_unavailable') {
       return false;
@@ -1308,7 +1309,7 @@ export async function runHost(options) {
     const classified = classifySourcePins(indexed, {
       session:options.session, issued:issuedSources, indexed, available, knowledge:target,
     });
-    const value = boardEvidence(target, classified.retrievable);
+    const value = boardEvidence(target, classified.retrievable, classified.provenance);
     evidenceBySnapshot.set(target, {issued:issuedSources.size, value});
     return value;
   };

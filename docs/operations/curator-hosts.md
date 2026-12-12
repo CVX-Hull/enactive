@@ -118,7 +118,7 @@ Node tests: `cd tools/curator_host && npm test`.
   The sandbox enforces the same limits, so the host's refusals are a courtesy to the model.
 - The host stops after `finish`, the request limit, a provider error, the wall limit or
   context capacity. A session that ends without `finish` fails.
-- A pre-header transport failure or HTTP 502/503/504 gets at most one retry after one
+- A pre-header transport failure or HTTP 502–504 or 520–524 gets at most one retry after one
   second. HTTP 429 gets that same single retry only with a valid `Retry-After` of at
   most 60 seconds (seconds or a canonical HTTP date), unless `x-should-retry: false` suppresses
   it. A broker refusal (`X-Enactive-Broker-Refusal`) is classified before any retry and emitted as
