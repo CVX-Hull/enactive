@@ -7,6 +7,7 @@ binding "reads". These tests establish the core's contract, not any game reader.
 from __future__ import annotations
 
 import dataclasses
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -1895,13 +1896,15 @@ def test_idle_reconciliation_passes_keep_the_counts_and_coverage_they_amend(tmp_
 
 
 def write_terminal(directory: Path, outcome: str, *, reason: str | None = None, receipt: bool = True,
-                   session: str = SESSION) -> None:
+                   session: str = SESSION, store_seal: dict | None = None) -> None:
     """The supervisor's `campaign-watch-terminal/5` and the `campaign-receipt/11` it binds."""
     manifest = hashlib.sha256((directory / 'manifest.json').read_bytes()).hexdigest()
     sha = None
     if receipt:
-        (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/11', session=session,
-                                                                manifest_sha256=manifest)))
+        contents = dict(schema='campaign-receipt/11', session=session, manifest_sha256=manifest)
+        if store_seal is not None:
+            contents['store_seal'] = store_seal
+        (directory / 'receipt.json').write_text(json.dumps(contents))
         sha = hashlib.sha256((directory / 'receipt.json').read_bytes()).hexdigest()
     (directory / 'watch-terminal.json').write_text(json.dumps(dict(
         schema='campaign-watch-terminal/5', session=session, claim_id=CLAIM['claim_id'], manifest_sha256=manifest,
@@ -2515,8 +2518,7 @@ def test_the_archive_index_matches_the_sealed_store():
         facts = read_historical_end_facts(directory, manifest)
         assert isinstance(facts.paused, bool) and (facts.pause_reason is None or facts.paused)
         listed.add(directory)
-    # Every other campaign session in the store: none is listed, and none is read in an old version. One sealed
-    # after the index closed reads as current; the rest are refused, among them the six left out of the index.
+    # Unindexed bundles may be readable as current sealed runs. Older schemas still require an exact index entry.
     refused = set()
     for path in sorted(store.rglob('manifest.json')):
         try:
@@ -2526,9 +2528,18 @@ def test_the_archive_index_matches_the_sealed_store():
         if path.parent in listed or not isinstance(found, dict) or not str(found.get('schema')).startswith('campaign-run/'):
             continue
         assert found.get('session') not in sessions, path
-        with pytest.raises(EvaluationError):
-            sources.read_run(path.parent, digests=False)  # a sealed older run is never read as current
-        refused.add(path.parent.name)
+        try:
+            inputs = sources.read_run(path.parent, digests=False)
+        except EvaluationError:
+            refused.add(path.parent.name)
+            continue
+        assert found['schema'] == sources.MANIFEST_SCHEMA, path
+        assert not (path.parent / sources.snapshot.STORE_READ_LOCK).exists(), path
+        _, receipt = sources.read_terminal(path.parent, found)
+        assert receipt['store_seal']['sealed'] is True, path
+        settled = receipt['store_seal'].get('settled_through')
+        if type(settled) is int:
+            assert inputs.settled_through == settled, path
     assert refused >= {'terra164-development', 'alex164-ongoing', 'alex164-replacement', 'terra164-next', 'lh0a2',
                        'lh1a1-build1'}
 
@@ -2932,6 +2943,105 @@ def sealing():
     yield seal
     for directory in sealed:
         set_writable(directory, True)
+
+
+def test_evaluation_reads_a_verified_sealed_run_without_a_lock(tmp_path, sealing):
+    from harness.evaluation.core import sources
+
+    run = Run(tmp_path / 'bundle' / 'run')
+    operation = run.step(run.actor(), 'observe', [], F('in_play', 3600))
+    directory = run.finish()
+    seal = run.store.close()
+    write_terminal(directory, 'completed', store_seal=seal)
+    (directory / sources.snapshot.STORE_READ_LOCK).unlink()
+    assert not (directory / 'session.sqlite3-wal').exists()
+    sealing(directory.parent)
+
+    inputs = sources.read_run(directory)
+    assert inputs.end.outcome == 'completed'
+    assert inputs.settled_through == seal['settled_through'] == 1
+    assert [row.operation_id for row in inputs.operations] == [operation]
+    assert sources.read_operations(directory) == (SESSION, list(inputs.operations))
+    record = evaluate(directory, FakeBinding(), tmp_path / 'evaluations', created_wall=1.0)
+    with closing(open_readonly(record)) as db:
+        assert read_metadata(db)['state'] == 'final'
+
+
+@pytest.mark.parametrize('damage, message', [
+    ('unsealed', 'expected a sealed store'),
+    ('watermark', 'settled_through 1 differs from receipt store_seal 2'),
+    ('receipt', r'receipt_sha256 does not match receipt\.json'),
+])
+def test_evaluation_refuses_unverified_or_inconsistent_store_seals(tmp_path, sealing, damage, message):
+    from harness.evaluation.core import sources
+
+    run = Run(tmp_path / 'run')
+    run.step(run.actor(), 'observe', [], F('in_play', 3600))
+    directory = run.finish()
+    seal = run.store.close()
+    if damage == 'unsealed':
+        with closing(sqlite3.connect(directory / 'session.sqlite3')) as db, db:
+            db.execute('UPDATE session_state SET sealed=0 WHERE singleton=1')
+    elif damage == 'watermark':
+        seal['settled_through'] += 1
+    write_terminal(directory, 'completed', store_seal=seal)
+    if damage == 'receipt':
+        receipt = directory / 'receipt.json'
+        receipt.write_text(receipt.read_text() + '\n')
+    (directory / sources.snapshot.STORE_READ_LOCK).unlink()
+    sealing(directory)
+
+    for reader in (sources.read_run, sources.read_operations):
+        with pytest.raises(EvaluationError, match=message):
+            reader(directory)
+
+
+@pytest.mark.parametrize('terminal', [False, True])
+def test_evaluation_requires_the_read_lock_without_a_verified_seal(tmp_path, terminal):
+    from harness.evaluation.core import sources
+
+    run = Run(tmp_path / 'live')
+    try:
+        run.step(run.actor(), 'observe', [], F('in_play', 3600))
+        directory = run.finish(close=False)
+        if terminal:
+            write_terminal(directory, 'failed_post_actor', store_seal=dict(sealed=False))
+        lock = directory / sources.snapshot.STORE_READ_LOCK
+        lock.unlink()
+        try:
+            for reader in (sources.read_run, sources.read_operations):
+                with pytest.raises(EvaluationError, match='no store-read.lock') as refused:
+                    reader(directory)
+                assert refused.value.__cause__.reason == 'no-read-lock'
+        finally:
+            lock.touch()
+    finally:
+        run.store.close()
+
+
+@pytest.mark.parametrize('sealed', [False, True])
+def test_evaluation_uses_read_admission_when_the_lock_exists(tmp_path, monkeypatch, sealed):
+    from harness.evaluation.core import sources
+
+    run = Run(tmp_path / 'live')
+    admitted = sources.snapshot.admitted
+    attempts = []
+
+    def record_admission(directory):
+        attempts.append(directory)
+        return admitted(directory)
+
+    monkeypatch.setattr(sources.snapshot, 'admitted', record_admission)
+    try:
+        run.step(run.actor(), 'observe', [], F('in_play', 3600))
+        directory = run.finish(close=sealed)
+        if sealed:
+            write_terminal(directory, 'completed', store_seal=run.store.close())
+        assert len(sources.read_run(directory).operations) == 1
+        assert len(sources.read_operations(directory)[1]) == 1
+        assert attempts == [directory, directory]
+    finally:
+        run.store.close()
 
 
 def test_a_sealed_run_and_record_are_read_immutably_when_their_log_is_empty(tmp_path, sealing):

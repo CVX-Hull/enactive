@@ -28,6 +28,7 @@ LINEAGE_HEAD_SCHEMA = 'lineage-head/3'
 LINEAGE_CONFIG_SCHEMA = 'lineage-config/2'
 SUPERVISOR_LIVE_LOCK = 'supervisor-live.lock'
 NOTES_HEAD_SCHEMA = OPERATIONAL_NOTES_HEAD_SCHEMA
+WORLD_LABEL = re.compile(r'[ -~]{1,40}')
 _CONFIG_FIELDS = {
     'schema', 'lineage_key', 'world', 'live_knowledge_updates', 'curator',
     'persistence', 'storage', 'recovery', 'finish_up',
@@ -40,9 +41,14 @@ _CHECKPOINT_FIELDS = {
 _CLAIM_FIELDS = {'claim_id', 'session', 'manifest_sha256', 'state', 'started_wall', 'reason'}
 
 
+def _validate_label(label: object, field: str) -> None:
+    if type(label) is not str or not label.strip() or WORLD_LABEL.fullmatch(label) is None:
+        raise ValueError(f'The {field} label must be a nonblank string of 1–40 printable ASCII characters')
+
+
 def lineage_key(world: str, lineage: str) -> str:
-    if any(not isinstance(label, str) or not label.strip() for label in (world, lineage)):
-        raise ValueError('A lineage requires nonempty world and lineage labels')
+    _validate_label(world, 'world')
+    _validate_label(lineage, 'lineage')
     return _sha256([world, lineage])[:32]
 
 
@@ -66,8 +72,7 @@ def validate_lineage_config(value: object) -> dict:
     if value['schema'] != LINEAGE_CONFIG_SCHEMA:
         raise ValueError(f'Expected {LINEAGE_CONFIG_SCHEMA}')
     _key(value['lineage_key'])
-    if not isinstance(value['world'], str) or not value['world'].strip():
-        raise ValueError('Lineage world must be a nonempty label')
+    _validate_label(value['world'], 'world')
     if type(value['live_knowledge_updates']) is not bool:
         raise ValueError('live_knowledge_updates must be Boolean')
     for field in ('curator', 'persistence', 'recovery'):
