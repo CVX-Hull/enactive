@@ -1,11 +1,14 @@
 """The offline replay uses only fixtures written here."""
+from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
+from io import BytesIO
 import json
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from harness.evaluation.core.sources import HostEvent
 from test_evaluation_memory_screen_checks import (  # noqa: F401  (`sealed_index` is a fixture)
@@ -14,7 +17,7 @@ from test_evaluation_memory_screen_checks import (  # noqa: F401  (`sealed_index
 )
 from tools.memory_screen_checks import schedule_from_runner
 from tools.eviction_prefix_replay import (
-    ActorTrace, BillingCalibration, calibrate_billing, common_prefix, estimate_usage, first_change,
+    ActorTrace, BillingCalibration, benchmark_frame, benchmark_wire, calibrate_billing, common_prefix, estimate_usage, first_change,
     image_projection, main, projection_size, rates_for, read_runs, transition_cost,
 )
 
@@ -218,6 +221,92 @@ def test_candidate_replay_and_hard_limit(tmp_path, capsys):
     assert policies['cut-aligned']['hard_limit_failures'] > 0
     assert policies['head-pinned']['recent_window_missing'] == 0
     assert all(policy['latest_batch_lost'] == 0 for policy in policies.values())
+
+
+def test_orderly_stop_carries_refused_projection_and_keeps_usage(tmp_path):
+    write_current(tmp_path)
+    trace = tmp_path / 'actors' / 'actor-1' / 'host.jsonl'
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    start = next(row for row in events if row['type'] == 'request-start' and row['request_id'] == 'request-8')
+    start['logical_request_id'] = 'request-8'
+    refusal = dict(type='broker-refusal', request_id='request-7', status=402, code='spend-reserve-reached')
+    notice = dict(type='tail-notice', request_id='request-8', kinds=['orderly_stop'], tokens=8510)
+    events[events.index(start):events.index(start)] = [refusal, notice]
+    refused = next(row for row in events if row['type'] == 'response-complete' and row['request_id'] == 'request-7')
+    refused.update(usage_available=False, usage=None)
+    manifest = next(row for row in events if row['type'] == 'context-manifest' and row['request_id'] == 'request-8')
+    manifest['parts'].append(part('user', 'text', 'finish', index=manifest['part_count']))
+    manifest['part_count'] += 1
+    response = next(row for row in events if row['type'] == 'response-complete' and row['request_id'] == 'request-8')
+    response['usage'] = usage(1604)
+    trace.write_text(''.join(json.dumps(row) + '\n' for row in events))
+
+    report = read_runs([tmp_path], details=True)
+    total = report['total']
+    assert total['observed']['orderly_stop_projection_carries'] == 1
+    assert total['observed']['missing_foreground_usage'] == 1
+    assert total['policies']['baseline']['usage_mismatches'] == 0
+    last = report['runs'][0]['actor_breakdown']['actor-1']['requests'][-1]
+    assert last['cache_write_tokens'] == 1604
+    assert not last['retry']
+
+    refusal['status'] = 429
+    trace.write_text(''.join(json.dumps(row) + '\n' for row in events))
+    with pytest.raises(ValueError, match='request-8: missing logical projection or context estimate'):
+        read_runs([tmp_path], details=False)
+
+
+def test_covered_cut_resets_coordinated_stride_without_losing_uncovered_turns(tmp_path):
+    write_current(tmp_path)
+    policies = read_runs([tmp_path], details=False, coordinated=True)['total']['policies']
+    assert policies['baseline']['mid_window_eviction_rewrites'] == 2
+    candidate = policies['covered-cut-one-block']
+    assert candidate['mid_window_eviction_rewrites'] == 1
+    assert candidate['uncovered_turns_lost'] == candidate['latest_batch_lost'] == 0
+
+
+@pytest.mark.parametrize('palette', [True, False])
+def test_lossless_wire_round_trip_preserves_hidden_rgb_and_reports_palette_fallback(palette):
+    frame = Image.new('RGBA', (257, 1))
+    frame.putdata([(i % 256, (i // 256 if not palette else 0), 123, (255 if i % 2 else 0)) for i in range(257)])
+    raw = BytesIO()
+    frame.save(raw, format='PNG')
+    timings = defaultdict(list)
+    sizes, alpha_zero = benchmark_frame(raw.getvalue(), timings)
+    assert alpha_zero == 129
+    assert sizes['raw_png'][0] == len(raw.getvalue())
+    assert sizes['palette_png'][-1] is palette
+    assert sizes == benchmark_frame(raw.getvalue(), timings)[0]
+    for raw_size, base64_size, wire_size, _, _ in sizes.values():
+        assert base64_size == 4 * ((raw_size + 2) // 3)
+        assert wire_size > base64_size
+
+
+def test_wire_benchmark_weights_sealed_bytes_by_sent_occurrences(tmp_path, monkeypatch):
+    run = tmp_path / 'fixture'
+    sources = run / 'sources'
+    sources.mkdir(parents=True)
+    path = sources / 'test.png'
+    Image.new('RGBA', (1, 1), (20, 30, 40, 0)).save(path)
+    raw = path.read_bytes()
+    digest = sha256(raw).hexdigest()
+    seal = tmp_path / 'fixture.sha256'
+    seal.write_text(f'{digest}  sources/test.png\n')
+    frame = dict(state='sent', sha256=digest, bytes=len(raw))
+    start = dict(request_id='request-1', image_parts=2, image_bytes=2 * len(raw), payload_bytes=1024)
+    actor = SimpleNamespace(events=[SimpleNamespace(type='request-start', fields=start)],
+                            manifests={'request-1': dict(parts=[frame, frame, dict(frame, state='omitted')])})
+    monkeypatch.setattr('tools.eviction_prefix_replay.read_run_traces', lambda run: ({run: actor}, None))
+
+    report = benchmark_wire([run], tmp_path)
+    baseline = report['variants']['raw_png']
+    webp = report['variants']['lossless_webp']
+    assert report['frames']['files'] == baseline['alpha_zero_pixel_identical'] == 1
+    assert report['requests']['image_parts'] == 2
+    assert baseline['projected_body_bytes'] == 1024
+    assert baseline['request_base64_bytes'] == 2 * baseline['base64_bytes']
+    assert webp['projected_body_bytes'] == 1024 + 2 * (webp['base64_bytes'] - baseline['base64_bytes'] + 1)
+    assert path.read_bytes() == raw
 
 
 def test_projection_batch_protection_and_part_truncation():
