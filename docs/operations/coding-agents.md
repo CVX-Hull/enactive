@@ -149,7 +149,17 @@ checkout or a worktree, with the main checkout's Python
 - **The acceptance check is run again outside.** With `--check`, the brief asks the
   delegate to end by saying whether it saw the check pass, fail or not run. After the
   run the call runs the same command in the worktree itself and reports both: what the delegate said and what the rerun showed.
-  The rerun has the same time limit as the delegate.
+  The rerun shares `--timeout` with the delegate, and omitting `--timeout` waits
+  indefinitely; pass explicit limits (`900 s` for primary reviews, `1500`–`1800 s` for
+  small/medium Claude workers, `2400 s` for hard or broad UI/viewer workers) and inspect
+  a timed-out Claude worktree before discarding edits.
+- **Output parsing and concurrent checkouts.** Claude Code and Antigravity replies are
+  parsed as a single JSON payload on `stdout`, so any non-JSON banner printed to `stdout`
+  prevents reply and usage parsing (`usage: null`, while the final outcome may still be
+  `refused`, `failed`, `timed_out`, or `empty_reply`). Avoid moving `HEAD` in a checkout
+  while read-only delegates run inside it: the post-run Git snapshot changes a
+  `handed_back` outcome to `unexpected_edits` (or adds detail to an already unsuccessful
+  run; `#1089`).
 - **The hand-back is a report.** The lead still reads the diff and checks quoted
   passages against the tree
   ([verify a delegated result](../standards/agents.md#the-leads-duties)). The call does
@@ -157,8 +167,8 @@ checkout or a worktree, with the main checkout's Python
 
 [Delegate definitions](../../.agents/delegates.json) supply the starts below and say
 how each coding agent's reply and usage are read. The starts are observed through
-Codex CLI 0.172.0, Claude Code 2.1.332 and Antigravity CLI 1.5.23 (with local selectors
-re-verified unchanged on Antigravity CLI 1.5.24 in the
+Codex CLI 0.177.1, Claude Code 2.1.339/2.1.341 and Antigravity CLI 1.5.27 (local
+Antigravity selectors were last snapshot-verified unchanged on CLI 1.5.24 in the
 [4 December selector check](../acceptance/2026-12-04-cli-version-selector-check-1182.md)). The
 [attempts ledger](../../data/evaluation/coding-agent-attempts.jsonl) holds outcomes
 on repository tasks. Evidence recorded before this change came from earlier starts with
@@ -166,15 +176,21 @@ sandboxes, permission limits or file-only wrappers; it describes those starts, n
 
 All three coding agents are configured to request automatic mode for every role, by the owner's
 decision of 26 November 2026
-([decision log](../decisions/owner-decisions.md#all-harnesses-on-auto-with-lightweight-accident-checks));
-on Antigravity CLI `1.5.20`, `--mode auto` warns that auto mode is unavailable for this
-account and falls back to default mode while still executing shell commands
-([availability check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md)).
+([decision log](../decisions/owner-decisions.md#all-harnesses-on-auto-with-lightweight-accident-checks)).
+On Antigravity CLI, shell execution has been observed across three versions: CLI `1.5.18`
+passed a 6 s Hydrogen shell locator smoke check (`#1034`); on CLI `1.5.20`, `--mode auto`
+warned that auto mode was unavailable for this account and fell back to default mode
+while native wrapper probes still executed shell commands
+([availability check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md));
+later ledger runs through `1.5.21`–`1.5.23` record outcomes without re-probing shell
+fallback; and on CLI `1.5.27`, headless `agy --mode auto -p` auto-denied shell permission
+(`#1299`, returning `empty_reply` until re-run with a no-shell brief). Keep headless
+Antigravity briefs no-shell until shell execution on `1.5.27+` is re-verified.
 
 | Role | Codex | Claude Code | Antigravity |
 | --- | --- | --- | --- |
-| Worker | `codex exec --dangerously-bypass-approvals-and-sandbox` reads the brief on standard input. It runs checks and can commit through the hook or leave changes uncommitted, as the brief directs. | `claude -p --permission-mode auto` reads the brief on standard input. It runs checks and can commit through the hook. | `agy --mode auto -p BRIEF` edits files and runs commands. |
-| Reviewer | `codex exec --dangerously-bypass-approvals-and-sandbox --ephemeral` reads the brief on standard input and starts clean. | `claude -p --permission-mode auto --no-session-persistence` reads the brief on standard input and starts clean, with the default output style. | `agy --mode auto -p BRIEF`. For clean context see [delegation roles](#delegation-roles). |
+| Worker | `codex exec --dangerously-bypass-approvals-and-sandbox` reads the brief on standard input. It runs checks and can commit through the hook or leave changes uncommitted, as the brief directs. | `claude -p --permission-mode auto` reads the brief on standard input. It runs checks and can commit through the hook. | `agy --mode auto -p BRIEF` edits files; headless shell commands auto-denied on CLI `1.5.27` (`#1299`), so avoid shell-dependent headless workers. |
+| Reviewer | `codex exec --dangerously-bypass-approvals-and-sandbox --ephemeral` reads the brief on standard input and starts clean. | `claude -p --permission-mode auto --no-session-persistence` reads the brief on standard input and starts clean, with the default output style. | `agy --mode auto -p BRIEF` (use no-shell brief on `1.5.27+`). For clean context see [delegation roles](#delegation-roles). |
 | Explorer and locator | Use the reviewer's start. | Use the reviewer's start. | Use the reviewer's start. |
 
 - **Lightweight accidental-edit checks** ([R-DELEGATION-ERROR](../risks.md)): no start
@@ -211,8 +227,9 @@ account and falls back to default mode while still executing shell commands
   in private repository `CVX-Hull/Userspace`,
   `docs/field-notes/harnesses/how-each-harness-runs-a-delegated-model.md`, `M5`/`M8`).
   The worker lists `read_file`, `edit_file`, `write_file` and `run_command`; the
-  read-only roles list `read_file` and `run_command`. The earlier file-only restriction is
-  removed. Two details remain unverified on Enactive's live Antigravity CLI: whether
+  read-only roles list `read_file` and `run_command`. The earlier file-only wrapper
+  restriction was removed under `delegates/4`, though headless `agy -p` auto-denied shell
+  permission on CLI `1.5.27` (`#1299`). Two details remain unverified on Enactive's live Antigravity CLI: whether
   additional read-only search tool names are supported in native wrapper `tools:` lists,
   and the exact JSON field names (`finish_reason` / `finishReason`) emitted on a live
   print-mode timeout (`outcome_checks` in `.agents/delegates.json`).
