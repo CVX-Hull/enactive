@@ -549,3 +549,48 @@ def test_invalid_owned_paths_are_rejected(stand_ins, tmp_path, bad_path):
                        "--coding-agent", "second", "--model", "m", "--effort", "low",
                        "--owned-paths", bad_path])
     assert refused.value.code == 2
+
+
+def test_check_timeout_overrides_delegate_timeout_independently(stand_ins, tmp_path):
+    import shlex
+    definitions = tmp_path / "delegates.json"
+    definitions.write_text(json.dumps(stand_ins.definitions))
+    brief = tmp_path / "brief.txt"
+    brief.write_text(BRIEF)
+    py = shlex.quote(sys.executable)
+    # Tight --check-timeout expires a slow check even when --timeout is generous.
+    out_short = tmp_path / "out_short_check"
+    rc = delegate.main(["--delegates", str(definitions), "--role", "worker", "--brief", str(brief),
+                        "--worktree", str(stand_ins.worktree), "--out", str(out_short),
+                        "--coding-agent", "second", "--model", "model-one", "--effort", "low",
+                        "--timeout", "30", "--check", f"{py} -c 'import time; time.sleep(2)'",
+                        "--check-timeout", "0.1"])
+    assert rc == 0
+    res_short = json.loads((out_short / "result.json").read_text())
+    assert res_short["outcome"] == "handed_back"
+    assert res_short["check"]["rerun"] == "timed_out" and res_short["check"]["rerun_exit_code"] is None
+
+    # Generous --check-timeout lets a check outlast a shorter --timeout.
+    out_wide = tmp_path / "out_wide_check"
+    rc = delegate.main(["--delegates", str(definitions), "--role", "worker", "--brief", str(brief),
+                        "--worktree", str(stand_ins.worktree), "--out", str(out_wide),
+                        "--coding-agent", "second", "--model", "model-one", "--effort", "low",
+                        "--timeout", "1.5", "--check", f"{py} -c 'import time; time.sleep(2.2)'",
+                        "--check-timeout", "10"])
+    assert rc == 0
+    res_wide = json.loads((out_wide / "result.json").read_text())
+    assert res_wide["outcome"] == "handed_back" and res_wide["check"]["rerun"] == "passed"
+
+
+def test_tracked_drop_environment_covers_provider_keys_and_routing_overrides():
+    definitions = delegate.read_delegates(delegate.DELEGATES)
+    dropped = set(definitions["drop_environment"])
+    expected = {
+        "OPENROUTER_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL",
+        "OPENAI_ADMIN_KEY", "AZURE_OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "AWS_BEARER_TOKEN_BEDROCK",
+        "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI",
+    }
+    assert expected <= dropped

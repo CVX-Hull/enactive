@@ -149,10 +149,10 @@ checkout or a worktree, with the main checkout's Python
 - **The acceptance check is run again outside.** With `--check`, the brief asks the
   delegate to end by saying whether it saw the check pass, fail or not run. After the
   run the call runs the same command in the worktree itself and reports both: what the delegate said and what the rerun showed.
-  The rerun shares `--timeout` with the delegate, and omitting `--timeout` waits
-  indefinitely; pass explicit limits (`900 s` for primary reviews, `1500`–`1800 s` for
-  small/medium Claude workers, `2400 s` for hard or broad UI/viewer workers) and inspect
-  a timed-out Claude worktree before discarding edits.
+  The rerun defaults to `--timeout` unless `--check-timeout` overrides it, and omitting
+  `--timeout` waits indefinitely; pass explicit limits (`900 s` for primary reviews,
+  `1500`–`1800 s` for small/medium Claude workers, `2400 s` for hard or broad UI/viewer
+  workers) and inspect a timed-out Claude worktree before discarding edits.
 - **Output parsing and concurrent checkouts.** Claude Code and Antigravity replies are
   parsed as a single JSON payload on `stdout`, so any non-JSON banner printed to `stdout`
   prevents reply and usage parsing (`usage: null`, while the final outcome may still be
@@ -167,9 +167,9 @@ checkout or a worktree, with the main checkout's Python
 
 [Delegate definitions](../../.agents/delegates.json) supply the starts below and say
 how each coding agent's reply and usage are read. The starts are observed through
-Codex CLI 0.177.1, Claude Code 2.1.339/2.1.341 and Antigravity CLI 1.5.27 (local
-Antigravity selectors were last snapshot-verified unchanged on CLI 1.5.24 in the
-[4 December selector check](../acceptance/2026-12-04-cli-version-selector-check-1182.md)). The
+Codex CLI 0.177.1, Claude Code 2.1.339/2.1.341 and Antigravity CLI 1.5.30 (with unchanged
+`20/20` local Antigravity selectors and `2/2` `1.5.30` locator shell smoke checks in the
+[12 December selector check](../acceptance/2026-12-12-cli-version-selector-check-987.md)). The
 [attempts ledger](../../data/evaluation/coding-agent-attempts.jsonl) holds outcomes
 on repository tasks. Evidence recorded before this change came from earlier starts with
 sandboxes, permission limits or file-only wrappers; it describes those starts, not these.
@@ -177,15 +177,19 @@ sandboxes, permission limits or file-only wrappers; it describes those starts, n
 All three coding agents are configured to request automatic mode for every role, by the owner's
 decision of 26 November 2026
 ([decision log](../decisions/owner-decisions.md#all-harnesses-on-auto-with-lightweight-accident-checks)).
-On Antigravity CLI, shell execution has been observed across three versions: CLI `1.5.18`
+On Antigravity CLI, shell execution has been observed across four versions: CLI `1.5.18`
 passed a 6 s Hydrogen shell locator smoke check (`#1034`); on CLI `1.5.20`, `--mode auto`
 warned that auto mode was unavailable for this account and fell back to default mode
 while native wrapper probes still executed shell commands
 ([availability check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md));
 later ledger runs through `1.5.21`–`1.5.23` record outcomes without re-probing shell
-fallback; and on CLI `1.5.27`, headless `agy --mode auto -p` auto-denied shell permission
-(`#1299`, returning `empty_reply` until re-run with a no-shell brief). Keep headless
-Antigravity briefs no-shell until shell execution on `1.5.27+` is re-verified.
+fallback; on CLI `1.5.27`, headless `agy --mode auto -p` auto-denied shell permission on
+a `#1299` explorer run (`empty_reply` until re-run with a no-shell brief); and on CLI
+`1.5.30`, `2/2` read-only Hydrogen `locator` shell smoke checks passed (`7`–`9 s`, empty
+`stderr` with no `--mode auto` warning;
+[12 December selector check](../acceptance/2026-12-12-cli-version-selector-check-987.md)).
+Broader shell execution on `1.5.30` remains unverified beyond two trivial read-only
+locator commands; keep headless Antigravity briefs no-shell unless re-verified.
 
 | Role | Codex | Claude Code | Antigravity |
 | --- | --- | --- | --- |
@@ -236,8 +240,9 @@ Antigravity briefs no-shell until shell execution on `1.5.27+` is re-verified.
 - **Credentials** ([R-KEY-LEAK](../risks.md)): the shell that starts the call holds no
   provider key, since a coding agent reads its whole environment and would hand the key
   to a third provider, or bill it in place of the subscription. The call also starts
-  the delegate without the key variables listed in the definitions file. Cost: none
-  beyond starting it from a clean shell; the list covers only the names written in it.
+  the delegate without the provider-key, base-URL, and cloud-billing override variables
+  listed in `drop_environment` in `.agents/delegates.json`. Cost: none beyond starting it
+  from a clean shell; the list covers only the names written in it.
 - **Outside the project** each coding agent keeps its own state (sessions, logs,
   caches) under its home configuration directory, as it does when used by hand
   ([R-HOST-CHANGE](../risks.md)). The owner-approved settings for this project are

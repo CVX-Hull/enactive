@@ -294,7 +294,7 @@ def write_reports(out: Path, result: dict, head_before: str, check: str | None) 
 
 def start(definitions: dict, *, coding_agent: str, model: str, effort: str, role: str, brief: str,
           worktree: Path, out: Path, check: str | None, timeout: float | None,
-          owned_paths: list[str] | None = None) -> dict:
+          owned_paths: list[str] | None = None, check_timeout: float | None = None) -> dict:
     """Start the named delegate once and describe what happened. Never starts a different one."""
     result = {"coding_agent": coding_agent, "coding_agent_version": None, "model": model, "effort": effort,
               "role": role, "worktree": str(worktree), "date": date.today().isoformat(), "outcome": None,
@@ -426,8 +426,9 @@ def start(definitions: dict, *, coding_agent: str, model: str, effort: str, role
                            "rerun": "not run", "rerun_exit_code": None, "rerun_output": str(out / "check.txt")}
         # What the delegate did is on disk before the rerun starts, so a slow check delays nothing already known.
         (out / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        rerun_timeout = timeout if check_timeout is None else check_timeout
         rerun_code, rerun_out, rerun_err = run(["sh", "-c", check], cwd=worktree, environment=environment,
-                                               stdin=None, timeout=timeout)
+                                               stdin=None, timeout=rerun_timeout)
         (out / "check.txt").write_text(rerun_out + rerun_err, encoding="utf-8")
         result["check"] |= {"rerun": "timed_out" if rerun_code is None else "passed" if rerun_code == 0 else "failed",
                             "rerun_exit_code": rerun_code}
@@ -457,6 +458,8 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--owned-paths", nargs="+", help="worktree-relative files or directories the worker may edit")
     parser.add_argument("--check", help="the brief's acceptance check, run again here in the worktree after the hand-back")
     parser.add_argument("--timeout", type=float, help="seconds to wait for the hand-back; no limit when omitted")
+    parser.add_argument("--check-timeout", type=float,
+                        help="seconds to wait for the --check rerun; defaults to --timeout when omitted")
     options = parser.parse_args(arguments)
     definitions = read_delegates(options.delegates)
     if options.list:
@@ -478,7 +481,8 @@ def main(arguments: list[str] | None = None) -> int:
                 parser.error(f"--owned-paths entry must be a non-empty relative path inside the worktree: {raw!r}")
     result = start(definitions, coding_agent=options.coding_agent, model=options.model, effort=options.effort,
                    role=options.role, brief=brief, worktree=options.worktree.resolve(), out=options.out.resolve(),
-                   check=options.check, timeout=options.timeout, owned_paths=options.owned_paths)
+                   check=options.check, timeout=options.timeout, owned_paths=options.owned_paths,
+                   check_timeout=options.check_timeout)
     print(json.dumps(result, indent=2))
     if result["outcome"] == "handed_back":
         print("\n--- hand-back ---\n" + Path(result["hand_back"]).read_text(encoding="utf-8").rstrip())
