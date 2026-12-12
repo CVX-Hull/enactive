@@ -362,6 +362,24 @@ export function RunnerDetail({data, error, compact = false}) {
       <${Omissions} value=${s} />` : null}`}</div>`;
 }
 
+export function EditorialSummary({resolutions, delayed}) {
+  return html`<section><h3>Hint resolutions</h3>
+    ${resolutions?.source_status === 'available' ? html`
+      <p>${Object.entries(resolutions.counts).map(([status, n]) => `${n} ${status}`).join(' · ')}</p>
+      ${resolutions.items.map(row => html`<p class="wrapany" key=${row.hint_id}>${row.hint_id} · ${resolutionText(row)}</p>`)}
+      ${resolutions.omitted ? html`<p class="note">${resolutions.omitted} rows omitted.</p>` : null}`
+      : html`<p>No hint resolution record available.</p>`}
+    <h3>Delayed outcomes</h3>
+    ${delayed ? html`<p>${delayed.open_count} open · ${delayed.resolved_count} resolved ·
+      ${delayed.dismissed_count} dismissed · ${delayed.expired_count} expired ·
+      ${delayed.seeded_in_session} seeded and ${delayed.resolved_in_session} resolved in this session</p>`
+      : html`<p>No delayed outcome summary available.</p>`}</section>`;
+}
+
+export function resolutionText(row) {
+  return [row.outcome, row.publication_version, ...row.fact_ids].filter(Boolean).join(' · ');
+}
+
 function CuratorSession() {
   const [sourceAfter, setSourceAfter] = useState(0);
   const sources = useFrame(`curator-sources/session-sources?limit=500&after=${sourceAfter}`, 5000);
@@ -388,6 +406,7 @@ function CuratorSession() {
       <${Metadata} title="Configured limits" data=${data.header.budgets} labels=${[['wall_seconds','Wall seconds'],['memory_bytes','Memory bytes'],['disk_bytes','Disk bytes'],['cap_usd','USD cap']]} />
       <${Metadata} title="Terminal lifecycle" data=${data.header.lifecycle} labels=${[['state','State'],['started_wall','Started wall timestamp'],['ended_wall','Ended wall timestamp'],['stopped','Stop reason'],['returncode','Return code'],['survivor_count','Survivor count'],['errors','Errors'],['refused','Refusals']]} />
       <${Metadata} title="Recorded resources" data=${data.header.resources} labels=${[['seconds','Resource seconds'],['peak_memory_bytes','Peak memory bytes'],['peak_disk_bytes','Peak disk bytes']]} />
+      <${EditorialSummary} resolutions=${data.header.hint_resolutions} delayed=${data.header.delayed_outcomes} />
       <h3>Historical draft collection events</h3>${data.drafts === null ? html`<p>No collection report recorded.</p>` : html`<${Metadata} title="Collection report" data=${data.drafts} labels=${[['created','Created'],['renewed','Renewed'],['aged','Aged'],['stale','Stale'],['abandoned','Abandoned'],['refused','Refused']]} />`}<p class="note">Collection events are not current draft states or a complete promotion history.</p>
       <h3>Recorded gate results</h3>${data.total === 0 ? html`<p>No results recorded; this does not establish publications or acceptance.</p>` : html`<${ResultRows} data=${data} after=${after} pick=${pick} setPick=${setPick} setAfter=${setAfter} detailAttribute="data-session-detail" />`}` : null}` : null}<//>`;
 }
@@ -566,8 +585,12 @@ export function BriefingText({delivery}) {
     return parts.length ? ` (${parts.join(' · ')})` : '';
   };
   return html`<${PrintedCounts} counts=${delivery.printed_counts} />
-    ${(delivery.leads || []).map(v => html`<p class="wrapany">${delivery.outcome === 'undelivered' ? 'Attempted lead' : 'Delivered lead'}: ${v.title || v.id}${meta(v)}${v.lead ? `: ${v.lead}` : ''}</p>`)}
-    ${(delivery.index || []).map(v => html`<p class="wrapany">${delivery.outcome === 'undelivered' ? 'Attempted index' : 'Delivered index'}: ${v.title || v.id}${meta(v)}${v.index ? `: ${v.index}` : ''}</p>`)}`;
+    ${['leads', 'index'].flatMap(section => (delivery[section] || []).map(v => {
+      const key = section === 'leads' ? 'lead' : 'index';
+      const prefix = delivery.outcome === 'undelivered' ? 'Attempted' : 'Delivered';
+      return html`<p class="wrapany" data-briefing-row="" data-briefing-section=${section} data-briefing-id=${v.id ?? ''}
+        data-briefing-kind=${v.kind ?? ''} data-briefing-fact-ids=${JSON.stringify(v.fact_ids || [])}>${prefix} ${key}: ${v.title || v.id}${meta(v)}${v[key] ? `: ${v[key]}` : ''}</p>`;
+    }))}`;
 }
 
 function SourceAnchors({anchors, clocks, depiction}) {
@@ -654,6 +677,7 @@ export function RecordedKnowledge() {
   const path = runId ? runPath(runId, `knowledge?actor=${encodeURIComponent(actor)}&request=${encodeURIComponent(request)}&entry=${encodeURIComponent(entry)}&after=${after}&limit=25`) : null;
   const {data, error} = useView(path);
   const choose = id => {setEntry(id); setAfter(0); setFocusEntry(!!id);};
+  const resolutions = new Map((data?.hint_resolutions || []).map(row => [row.hint_id, row]));
   useEffect(() => {
     if (focusEntry && data && data.snapshot && data.snapshot.entry_id === entry) {
       const target = document.querySelector('[data-reader-entry] > summary') || document.querySelector('[data-reader-snapshot]');
@@ -669,7 +693,8 @@ export function RecordedKnowledge() {
     ${actor ? html`<label> Request <select data-reader-request value=${request} onChange=${e => {setRequest(e.target.value); setAfter(0);}}><option value="">All recorded requests</option>${(data.requests || []).map(r => html`<option value=${r}>${r}</option>`)}</select></label>` : null}
     <${Omissions} value=${{actors_omitted:data.actors_omitted,requests_omitted:data.requests_omitted}} />
     ${actor ? html`<p class="note">Context: ${data.context ? (data.context.exact ? 'recorded manifest' : 'reconstructed or unavailable') : 'select a request'}.</p>
-      <h3>Selection and delivery</h3>${data.events.length ? data.events.map(e => html`<details><summary>${e.type} · ${e.kind || 'unknown'} · ${e.status || e.outcome || 'recorded'} · line ${e.line}</summary>
+      <h3>Selection and delivery</h3>${data.events.length ? data.events.map(e => html`<details data-reader-event-line=${e.line}
+        data-reader-event-type=${e.type} data-reader-event-kind=${e.kind || ''}><summary>${e.type} · ${e.kind || 'unknown'} · ${e.status || e.outcome || 'recorded'} · line ${e.line}</summary>
         <p class="wrapany">Request: ${e.request_id || 'unavailable'} · receiving request: ${e.receiving_player_request_id || 'unavailable'} · version: ${e.version || 'unavailable'}</p>
         ${e.kind === 'update' ? html`<p class="wrapany">Newer version during play · previous version: ${e.previous_version || 'none'} · coverage: <${RecordedMarker} value=${e.coverage} />${e.reason ? ` · reason: ${e.reason}` : ''}</p>` : null}
         ${e.delivery_text_unavailable ? html`<p>Delivered text unavailable.</p>` : null}
@@ -690,7 +715,14 @@ export function RecordedKnowledge() {
         <p class="wrapany">Operation status: ${c.operation ? c.operation.status : 'unavailable'} · reason: ${c.operation && c.operation.reason || 'unavailable'}</p>
         ${c.operation ? c.operation.receipts.map(r => html`<p class="wrapany">Receipt disposition: ${r.disposition || 'unavailable'} · status: ${r.status || 'unavailable'} · reason: ${r.reason || 'unavailable'}</p>`) : null}
         <${SourceAnchors} anchors=${c.anchors} /><${Omissions} value=${c} /></details>`) : html`<p>No matching calls recorded.</p>`}<${Omissions} value=${{calls_omitted:data.calls_omitted}} />
-      <h3>Public hints (unverified)</h3><p class="note">Hints and finish claims cover this actor; they are not attributed to the selected request.</p>${!data.journal_available ? html`<p>Public journal unavailable.</p>` : data.hints.length ? data.hints.map(h => html`<div><p class="wrapany">${h.text} · intent: ${h.intent || 'unavailable'} · cites: ${h.cites.join(', ') || 'none recorded'}</p><${SourceAnchors} anchors=${h.anchors} /><${Omissions} value=${h} /></div>`) : html`<p>No public hints recorded.</p>`}<${Omissions} value=${{hints_omitted:data.hints_omitted}} />
+      <h3>Public hints (unverified)</h3><p class="note">Hints and finish claims cover this actor; they are not attributed to the selected request.</p>${!data.journal_available ? html`<p>Public journal unavailable.</p>` : data.hints.length ? data.hints.map(h => {
+        const row = resolutions.get(h.id);
+        return html`<div data-hint-kind=${h.kind ?? ''} data-hint-about=${JSON.stringify(h.about)}>
+          <p class="wrapany">${h.text}${h.kind ? ` · ${h.kind}` : ''}${h.about.length ? ` · about ${h.about.join(', ')}` : ''} · intent: ${h.intent || 'unavailable'} · cites: ${h.cites.join(', ') || 'none recorded'}</p>
+          ${row ? html`<p class="wrapany" data-hint-resolution=${row.outcome} data-publication-version=${row.publication_version ?? ''}
+            data-fact-ids=${JSON.stringify(row.fact_ids)}>Editorial outcome · ${resolutionText(row)}</p>` : null}
+          <${SourceAnchors} anchors=${h.anchors} /><${Omissions} value=${h} /></div>`;
+      }) : html`<p>No public hints recorded.</p>`}<${Omissions} value=${{hints_omitted:data.hints_omitted}} />
       <h3>Player finish claims (unverified)</h3>${data.finishes.length ? data.finishes.map(f => html`<div><p class="wrapany">${f.disposition || 'unavailable'} · ${f.report || 'unavailable'} · cites: ${f.cites.join(', ') || 'none recorded'}</p>${f.working_state_sha256 ? html`<p class="mono wrapany">Working-state SHA-256 ${f.working_state_sha256}</p>` : null}<${SourceAnchors} anchors=${f.anchors} /><${Omissions} value=${f} /></div>`) : html`<p>No finish claim recorded.</p>`}<${Omissions} value=${{finishes_omitted:data.finishes_omitted}} /><h3>Evaluator outcome</h3><p class="wrapany"><${RecordedOutcome} value=${data.outcome} /></p>` : null}<//>`;
 }
 

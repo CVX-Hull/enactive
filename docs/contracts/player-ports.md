@@ -10,8 +10,8 @@ This contract covers the journal, the MCP projection and envelopes, player knowl
 
 ## Player journal
 
-The selected `player-journal/2` store
-(SQLite `user_version=2`) may span fresh native-child sessions. A supported current
+The selected `player-journal/3` store
+(SQLite `user_version=3`) may span fresh native-child sessions. A supported current
 journal may be reopened; a nonempty unrecognized or unsupported store is refused
 before native launch. The journal stores public calls, hints and referenced source
 metadata and PNGs, not player-authored durable knowledge or programs.
@@ -114,13 +114,18 @@ ages out with the ordinary turns. The
 [telemetry contract](player-host-telemetry.md#telemetry) specifies the redacted
 host and curator journal projections.
 
-`player_hint` accepts `text` (1..8192 characters) and optional `source_ids`
-(default empty, at most 16 unique IDs). Unknown source references fail. Its
-`player-hint/1` record contains `id`, `actor_id`, `created_wall`, `text`,
-`source_ids`, `intent` and `cites`. Referenced images establish availability,
-not attention. The bounded source store preserves original PNGs and digests;
-source read verifies the digest. Failure to retain a hint leaves ordinary input
-available when custody is healthy.
+`player_hint` requires `text` (1–8,192 characters) and `intent`. Optional
+`source_ids` accepts up to 16 unique known sources. Optional `about` accepts up to
+16 unique fact IDs or state keys matching `^[a-z0-9][a-z0-9-]{0,63}$`. Optional
+`kind` accepts `dispute`, `question` or `lesson`. A supplied null kind is invalid.
+The closed `player-hint/2` record contains `schema`, `id`, `actor_id`,
+`created_wall`, `text`, `source_ids`, `about`, `kind`, `intent` and `cites`.
+Omitted `about` is stored as an empty list and omitted `kind` as null.
+A hint is a fallible public report. A dispute never automatically marks a fact
+`contested`. The [editorial ledger](curator.md#hint-resolutions-and-delayed-outcomes)
+records curator outcomes. Referenced images establish availability and source reads
+verify their digests. Failure to retain a hint leaves ordinary input available
+when custody is healthy.
 
 The journal records public operation ID, actor, tool and arguments and refuses
 conflicting reuse. Hint authoring is atomic and idempotent. `player_result`

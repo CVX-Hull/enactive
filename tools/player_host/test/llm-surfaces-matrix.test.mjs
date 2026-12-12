@@ -48,6 +48,13 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
     assert.throws(() => validateKey(key),/Validation failed for tool "computer_input"/,JSON.stringify(key));
   }
   assert.match(description('computer_input'),/CTRL, ALT, and SHIFT belong only in modifiers/);
+  const hint = tool('player_hint');
+  assert.deepEqual(hint.parameters.required, ['text', 'intent']);
+  assert.deepEqual(hint.parameters.properties.kind.enum, ['dispute', 'question', 'lesson']);
+  assert.equal(hint.parameters.properties.about.items.pattern, '^[a-z0-9][a-z0-9-]{0,63}$');
+  assert.equal(hint.parameters.properties.about.maxItems, 16);
+  assert.equal(hint.parameters.properties.about.uniqueItems, true);
+  assert.match(hint.description, /fallible report.*dispute never marks a fact contested/);
   const update = description('update_plan');
   assert.match(update,/omit IDs for new items/);
   assert.match(update,/Update when a goal, premise, or readiness condition changes/);

@@ -11,7 +11,7 @@ import uuid
 
 from .computer.protocol import ControlError, canonical, closed
 from .computer.runtime import ComputerRuntime
-from .player.contracts import PlayerError, common_arguments, references
+from .player.contracts import PlayerError, common_arguments, hint_about, hint_kind, references
 from .player.journal import Journal
 from .player.knowledge import Knowledge
 from .player.source_index import IMAGE_LIMIT, SOURCE_READ_SCHEMA, SourceIndex, SourceUnavailable
@@ -224,14 +224,16 @@ class Application:
                     knowledge = self.knowledge
                 return knowledge.query(semantic['query']), None
             if name == 'player_hint':
-                if not {'text'} <= semantic.keys() or semantic.keys() - {'text', 'source_ids'}:
-                    raise PlayerError('Hint requires text and optional source_ids')
+                if not {'text'} <= semantic.keys() or semantic.keys() - {'text', 'source_ids', 'about', 'kind'}:
+                    raise PlayerError('Hint requires text and accepts source_ids, about and kind')
                 ids = references(semantic.get('source_ids', []))
+                about = hint_about(semantic.get('about', []))
+                kind = hint_kind(semantic['kind']) if 'kind' in semantic else None
                 if self.journal.hint_exists(identity, actor):
                     return self.journal.service_result(identity, actor)['value'], None
                 for source_id in ids:
                     self.journal.register_source(source_id, self._journal_source)
-                return self.journal.hint(identity, actor, semantic['text'], ids, intent, cites), None
+                return self.journal.hint(identity, actor, semantic['text'], ids, intent, cites, about=about, kind=kind), None
             if name == 'player_result':
                 closed(semantic, {'operation_id'})
                 return self.journal.service_result(semantic['operation_id'], actor), None

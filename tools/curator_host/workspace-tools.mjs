@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
-export const WRITABLE_DIRECTORIES = ['submissions', 'drafts', 'scratch'];
+export const WRITABLE_DIRECTORIES = ['submissions', 'drafts', 'resolutions', 'scratch'];
 export const READ_DEFAULT_BYTES = 65536;
 export const READ_MAX_BYTES = 262144;
 export const WRITE_MAX_BYTES = 524288;

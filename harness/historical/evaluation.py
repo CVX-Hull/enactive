@@ -35,12 +35,12 @@ from harness.watch_terminal import verify_watch_terminal_on_disk
 
 from .archive import (
     AGENDA_MANIFEST_SCHEMA, ATTEMPT_FOUR_MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS,
-    BOUND_TERMINAL_SCHEMA,
+    BOUND_TERMINAL_MANIFEST_SCHEMA, BOUND_TERMINAL_SCHEMA,
     HISTORICAL_DELIVERY_TELEMETRY, JOURNAL_MANIFEST_SCHEMAS, MANIFEST_SCHEMAS,
     ArchiveSession, accepted_versions, archive_entry,
 )
 from .knowledge import valid_archive_delivery
-from .journal import read_connection as read_journal_connection, StoreError
+from . import journal as archived_journal
 from .store import read_operations
 
 DRIVER_SCHEMA = 'player-driver/8'
@@ -57,11 +57,19 @@ class HistoricalMemoryFacts(MemoryFacts):
 
 
 def read_historical_journal(path: Path) -> MemoryFacts:
+    return _read_historical_journal(path, archived_journal.read_connection, archived_journal.SCHEMA)
+
+
+def read_historical_journal_v2(path: Path) -> MemoryFacts:
+    return _read_historical_journal(path, archived_journal.read_connection_v2, archived_journal.SCHEMA_V2)
+
+
+def _read_historical_journal(path: Path, decode, schema: str) -> MemoryFacts:
     connection = _connect_readonly(path)
     try:
-        data = read_journal_connection(connection, path)
-    except (sqlite3.Error, StoreError) as exc:
-        raise EvaluationError(f'{path}: cannot read player-journal/1 ({exc})') from exc
+        data = decode(connection, path)
+    except (sqlite3.Error, archived_journal.StoreError) as exc:
+        raise EvaluationError(f'{path}: cannot read {schema} ({exc})') from exc
     finally:
         connection.close()
     return MemoryFacts(path, {}, data['schema'], hints=tuple(data['hints']), calls=tuple(data['calls']))
@@ -250,7 +258,7 @@ def briefing_shown_ids(event):
 
 
 def _sealed_operations(run_dir, *, after_seq=None, settled_only=True):
-    """Read the cutover archive's sealed current-format store without live sidecars."""
+    """Read a bound archive’s sealed operation store without live sidecars."""
     cursor = after_seq or 0
     operations = []
     with sealed(run_dir / snapshot.STORE) as db:
@@ -488,15 +496,16 @@ def _read_historical_inputs(run_dir, *, index, **kwargs):
     pinned = schema in (AGENDA_MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA)
     cutover_archive = schema == ATTEMPT_FOUR_MANIFEST_SCHEMA
     journal = schema in JOURNAL_MANIFEST_SCHEMAS
+    digest_journal = cutover_archive or schema == BOUND_TERMINAL_MANIFEST_SCHEMA
     return _read_run(run_dir, manifest,
         host_reader=partial(read_historical_host, entry=entry),
         end_reader=lambda actors: read_historical_end_facts(run_dir, manifest, entry=entry,
                                                            archived_actors=actors if pinned else None),
-        carry_reader=sources.read_carry if journal or cutover_archive else read_historical_carry,
-        memory_reader=(sources.read_player_store if cutover_archive else
+        carry_reader=sources.read_carry if journal or digest_journal else read_historical_carry,
+        memory_reader=(read_historical_journal_v2 if digest_journal else
                        read_historical_journal if journal else read_historical_memory),
-        operations_reader=_sealed_operations if cutover_archive else read_operations,
-        actor_directories=sources.list_actor_dirs if cutover_archive else lambda directory:
+        operations_reader=_sealed_operations if digest_journal else read_operations,
+        actor_directories=sources.list_actor_dirs if digest_journal else lambda directory:
             sorted(p.name for p in (directory/'actors').iterdir() if p.is_dir()) if (directory/'actors').is_dir() else (),
         actor_inputs=partial(_archive_actor_inputs, entry=entry) if pinned or cutover_archive else None,
         **kwargs), entry

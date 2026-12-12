@@ -112,7 +112,7 @@ def test_hint_lost_reply_is_collectable_without_input_or_duplicate_authoring(ser
         unknown,_,error=actor_call(client,'player_hint',arguments)
     assert not error and unknown['status']=='unknown' and unknown['collect_with']=='player_result'
     collected,_,error=actor_call(client,'player_result',dict(operation_id=unknown['operation_id']))
-    assert not error and collected['status']=='completed' and collected['value']['schema']=='player-hint/1'
+    assert not error and collected['status']=='completed' and collected['value']['schema']=='player-hint/2'
     status,repeated=post(port,'/api/tool',dict(operation_id=unknown['operation_id'],tool='player_hint',arguments=arguments),actor['token'])
     assert status==200 and repeated['value']==collected['value'] and len(app.journal.hints())==1
     assert len(channel.calls)==before and not channel.stopped.is_set()

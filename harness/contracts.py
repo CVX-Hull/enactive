@@ -2,10 +2,11 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 import sys
 
-SPECTATOR_VIEW = 'spectator-view/12'
+SPECTATOR_VIEW = 'spectator-view/13'
 COMPUTER_STATUS = 'computer-status/3'
 COMPUTER_SOURCE = 'computer-source/1'
 COMPUTER_PAUSE = 'computer-pause/1'
@@ -25,9 +26,27 @@ PLAYER_HOST_INPUTS = 'player-host-inputs/8'
 DELIVERED_KNOWLEDGE = 'delivered-knowledge/7'
 PLAYER_KNOWLEDGE = 'player-knowledge/5'
 PLAYER_SOURCE_READ = 'player-source-read/2'
-PLAYER_JOURNAL = 'player-journal/2'
+PLAYER_JOURNAL = 'player-journal/3'
 PLAYER_WORKING_STATE = 'player-working-state/4'
-PLAYER_HINT = 'player-hint/1'
+PLAYER_HINT = 'player-hint/2'
+HINT_RESOLUTION = 'hint-resolution/1'
+CURATOR_HINT_RESOLUTIONS = 'curator-hint-resolutions/1'
+DELAYED_OUTCOME_QUEUE = 'delayed-outcome-queue/1'
+HINT_KINDS = ('dispute', 'question', 'lesson')
+HINT_ID_PATTERN = r'^[a-z0-9][a-z0-9-]{0,63}$'
+PLAYER_HINT_FIELDS = ('schema', 'id', 'actor_id', 'created_wall', 'text', 'source_ids',
+                      'about', 'kind', 'intent', 'cites')
+
+
+def valid_hint_about(value: object) -> bool:
+    return (type(value) is list and len(value) <= 16
+            and all(type(item) is str and re.fullmatch(HINT_ID_PATTERN, item) for item in value)
+            and len(set(value)) == len(value))
+
+
+def valid_hint_kind(value: object) -> bool:
+    return type(value) is str and value in HINT_KINDS
+
 PLAYER_SERVICE_RESULT = 'player-service-result/2'
 CURATOR_RUNNER_STATUS = 'curator-runner-status/3'
 CURATOR_RUNNER_POLL = 'curator-runner-poll/2'
@@ -68,6 +87,9 @@ CONTRACTS: dict[str, str] = dict(
     PLAYER_JOURNAL=PLAYER_JOURNAL,
     PLAYER_WORKING_STATE=PLAYER_WORKING_STATE,
     PLAYER_HINT=PLAYER_HINT,
+    HINT_RESOLUTION=HINT_RESOLUTION,
+    CURATOR_HINT_RESOLUTIONS=CURATOR_HINT_RESOLUTIONS,
+    DELAYED_OUTCOME_QUEUE=DELAYED_OUTCOME_QUEUE,
     PLAYER_SERVICE_RESULT=PLAYER_SERVICE_RESULT,
     CURATOR_RUNNER_STATUS=CURATOR_RUNNER_STATUS,
     CURATOR_RUNNER_POLL=CURATOR_RUNNER_POLL,

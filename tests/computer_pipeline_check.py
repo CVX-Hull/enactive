@@ -40,7 +40,7 @@ def check(options):
             time.sleep(.03)
         source=observed['source'];_,png=runtime.source(source['source_id'])
         hint=call('player_hint',dict(text='Fixture background from actual pixels',source_ids=[source['source_id']]))
-        assert hint['schema']=='player-hint/1' and not any(r.get('key')==1073741903 for r in records(options.output/'events.jsonl'))
+        assert hint['schema']=='player-hint/2' and not any(r.get('key')==1073741903 for r in records(options.output/'events.jsonl'))
         moved=call('computer_input',dict(actions=[dict(type='key',key='RIGHT',modifiers=[])]))
         assert moved['status']=='completed' and moved['source']['source_id']!=source['source_id']
         assert any(row.get('key')==1073741903 and row.get('type')==768 for row in records(options.output/'events.jsonl'))

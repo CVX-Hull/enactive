@@ -328,6 +328,11 @@ These rules apply to the Claude Code and Codex CLI hosts and exclude the Pi host
 
 ## What the sandbox bounds
 
+Editorial proposals go in `resolutions/hint-resolutions.json`. The
+[editorial contract](../contracts/curator.md#hint-resolutions-and-delayed-outcomes)
+defines close-out validation, the repository's state files and the bounded
+mirrors read by the spectator.
+
 These bounds apply to every host. The supervisor in
 [`harness/curator/sandbox.py`](../../harness/curator/sandbox.py) checks them ten times a second
 and stops the session's whole process tree when one is passed. The reason is
@@ -336,7 +341,7 @@ and stops the session's whole process tree when one is passed. The reason is
 | Bound | Default | Stop reason |
 | --- | --- | --- |
 | Resident memory of the session's process tree | 2 GiB | `memory limit` |
-| Size of the session's own files: the workspace's `submissions/`, `drafts/` and `scratch/`, and its fresh home | 1 GiB | `disk limit` |
+| Size of the session's own files: the workspace's `submissions/`, `drafts/`, `resolutions/` and `scratch/`, and its fresh home | 1 GiB | `disk limit` |
 | Processes in the tree | 64 | `process limit` |
 | Wall-clock time | 600 s for a session; the shadow runner passes `--wall-seconds` (default 1,800) | `wall-clock limit` |
 
@@ -461,6 +466,6 @@ suppression, deterministic source-anchor and prune probes, bounded rejection
 ledgers, and loopback `lane: "sleep"` spend settlement at `$0`.
 `tests/test_curator_host.py`, `tests/test_curator_runner.py`, and
 `tests/test_live_path_dress_rehearsal.py` cover the real Node host, broker, gate, live
-interleaved `hygiene`, Seatbelt sandbox, planned tail drain, and `sleep-consolidation/2` → `spectator-view/12`
+interleaved `hygiene`, Seatbelt sandbox, planned tail drain, and the `sleep-consolidation/2` spectator
 projection using loopback fixtures and no real credentials. Native host unit tests run
 with `npm test` in `tools/curator_host`. No paid run or store-size measurement is implied.

@@ -11,6 +11,8 @@ import re
 import stat
 import threading
 
+from harness.jsonio import strict_loads
+
 from . import curator, curator_runner, telemetry
 from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo, ViewError
 from .curator import read_rooted, rooted_entries, rooted_status
@@ -321,6 +323,68 @@ def _filtered(sources, ids, *, drafts):
                 items=matched, total=total, omitted=total - len(matched))
 
 
+def _editorial_record(summary):
+    resolutions, delayed = None, None
+    try:
+        resolutions = curator.resolution_rows(summary.get('hint_resolutions'), session_id=summary.get('session_id'))
+    except (ValueError, RecursionError):
+        pass
+    try:
+        delayed = curator.delayed_summary(summary.get('delayed_outcomes'))
+    except ValueError:
+        pass
+    return resolutions, delayed
+
+
+def editorial(info: RunInfo, *, hint_ids=None, sessions=None):
+    """Read the mirrors, with an explicitly bounded run-summary fallback."""
+    root = info.run_dir
+    runner = 'curator-runner'
+    configured = root is not None and rooted_status(root, runner) is not None
+    absent = 'missing' if configured else 'not_configured'
+    hint_status = queue_status = absent
+    rows, queue = [], None
+    if configured:
+        hint_status, _, payload = read_rooted(root, runner, 'hint-resolutions.jsonl', maximum=256 << 10)
+        if hint_status in ('empty', 'available'):
+            try:
+                rows = curator.resolution_rows([strict_loads(line) for line in (payload or b'').splitlines()])
+                hint_status = 'available'
+            except (ValueError, RecursionError):
+                hint_status = 'invalid'
+        if hint_ids is None:
+            queue_status, _, payload = read_rooted(root, runner, 'delayed-outcomes.json', maximum=512 << 10)
+            if queue_status == 'available':
+                try:
+                    queue = curator.delayed_queue(strict_loads(payload))
+                except (ValueError, RecursionError):
+                    queue_status = 'invalid'
+    if configured and (hint_status == 'missing' or hint_ids is not None or queue_status == 'missing'):
+        sessions = index(info).rows if sessions is None else sessions
+        latest = {row['hint_id']: row for row in rows if row['hint_id'] is not None}
+        if hint_ids is not None and hint_ids <= latest.keys():
+            return curator.resolution_summary([row for row in rows if row['hint_id'] in hint_ids], hint_status), None
+        fallback = {}
+        for session in sessions[-MAX_SESSIONS:]:
+            summary = _json(root, *SESSIONS, session['group'], session['label'], 'summary.json')
+            resolutions, delayed = _editorial_record(summary)
+            if resolutions is not None and (hint_status in ('missing', 'session_summaries') or hint_ids is not None):
+                for row in resolutions:
+                    key = row['hint_id']
+                    if key is not None and (hint_ids is None or key in hint_ids):
+                        if key not in latest or row['recorded_wall'] > latest[key]['recorded_wall']:
+                            fallback[key] = row
+                if hint_status == 'missing':
+                    hint_status = 'session_summaries'
+            if hint_ids is None and queue_status in ('missing', 'session_summaries') and delayed is not None:
+                queue_status = 'session_summaries'
+                queue = curator.queue_summary(queue_status, delayed)
+        rows = [row for row in rows if row['hint_id'] not in fallback] + list(fallback.values())
+    if hint_ids is not None:
+        return curator.resolution_summary([row for row in rows if row['hint_id'] in hint_ids], hint_status), None
+    return curator.resolution_summary(rows, hint_status), queue or curator.queue_summary(queue_status)
+
+
 def run_curator(info: RunInfo, sources: FrameSources, now: float, is_live: bool) -> dict:
     found = index(info)
     ids = {r['session_id'] for r in found.rows if r['session_id'] is not None}
@@ -329,7 +393,8 @@ def run_curator(info: RunInfo, sources: FrameSources, now: float, is_live: bool)
     if is_live and runner['source_status'] == 'missing':
         expected = {info.session, info.run, *found.groups}
         runner = curator_runner.status(sources.curator_runner_status, now, expected_sessions=expected)
-    return dict(runner=runner, spend=found.spend, sessions=found.rows[-MAX_SESSIONS:],
+    resolutions, delayed = editorial(info, sessions=found.rows)
+    return dict(runner=runner, spend=found.spend, hint_resolutions=resolutions, delayed_outcomes=delayed, sessions=found.rows[-MAX_SESSIONS:],
                 sessions_omitted=max(0, len(found.rows) - MAX_SESSIONS),
                 sleep_consolidation=telemetry.sleep_consolidation(info, sources.sleep_consolidation),
                 session_verdicts=sum(row['verdicts_summary']['total'] for row in found.rows),
@@ -356,7 +421,10 @@ def _detail(summary):
                 for v in _list(summary.get('verdicts'))[:LIST_LIMIT] if isinstance(v, dict)]
     drafts = _object(summary.get('drafts'))
     errors = _list(summary.get('errors'))[:LIST_LIMIT]
+    rows, delayed = _editorial_record(summary)
     return dict(tokens=tokens, tool_calls=tools, sandbox=sandbox,
+                hint_resolutions=curator.resolution_summary(rows or [], 'available' if rows is not None else 'missing'),
+                delayed_outcomes=delayed,
                 errors=_strings([value for value in errors if isinstance(value, str)
                                  and not value.lstrip().startswith(('{', 'data:', 'event:', ':'))]),
                 response_errors=[error for value in errors if (error := _response_error(value)) is not None],

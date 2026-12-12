@@ -66,7 +66,7 @@ def test_bare_contract_lint_requires_constants_except_for_browser_rejection_test
 
 def test_contracts_only_imports_generator_stdlib_modules():
     source = ast.parse(Path(contracts.__file__).read_text())
-    allowed = {'argparse', 'json', 'pathlib', 'sys'}
+    allowed = {'argparse', 'json', 'pathlib', 're', 'sys'}
     for node in ast.walk(source):
         if isinstance(node, ast.Import):
             assert {item.name for item in node.names} <= allowed

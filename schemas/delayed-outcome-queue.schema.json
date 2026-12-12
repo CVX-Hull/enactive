@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Delayed outcome question queue",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "max_open",
+    "max_history",
+    "max_age_windows",
+    "open",
+    "history"
+  ],
+  "properties": {
+    "schema": {
+      "const": "delayed-outcome-queue/1"
+    },
+    "max_open": {
+      "const": 32
+    },
+    "max_history": {
+      "const": 64
+    },
+    "max_age_windows": {
+      "const": 10
+    },
+    "open": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/entry"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "open"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "maxItems": 32,
+      "uniqueItems": true
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/entry"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "resolved",
+                  "dismissed",
+                  "expired"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "maxItems": 64,
+      "uniqueItems": true
+    }
+  },
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "question_id",
+        "hint_id",
+        "world",
+        "about",
+        "question_text",
+        "source_ids",
+        "seeded_session",
+        "windows_elapsed",
+        "status",
+        "resolved_session",
+        "resolved_by_fact_id",
+        "resolved_in_version",
+        "resolved_citations"
+      ],
+      "properties": {
+        "question_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\r\\n]+$"
+        },
+        "hint_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\r\\n]+$"
+        },
+        "world": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "about": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+            "not": {
+              "pattern": "\\n"
+            }
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "question_text": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[^\\r\\n]+$"
+        },
+        "source_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "seeded_session": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\r\\n]+$"
+        },
+        "windows_elapsed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "status": {
+          "enum": [
+            "open",
+            "resolved",
+            "dismissed",
+            "expired"
+          ]
+        },
+        "resolved_session": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\r\\n]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resolved_by_fact_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+              "not": {
+                "pattern": "\\n"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resolved_in_version": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^v[1-9][0-9]*$",
+              "not": {
+                "pattern": "\\n"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resolved_citations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "uniqueItems": true
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "resolved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "resolved_session": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[^\\r\\n]+$"
+              },
+              "resolved_by_fact_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+                "not": {
+                  "pattern": "\\n"
+                }
+              },
+              "resolved_in_version": {
+                "type": "string",
+                "pattern": "^v[1-9][0-9]*$",
+                "not": {
+                  "pattern": "\\n"
+                }
+              },
+              "resolved_citations": {
+                "minItems": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "resolved_by_fact_id": {
+                "type": "null"
+              },
+              "resolved_in_version": {
+                "type": "null"
+              },
+              "resolved_citations": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "open"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "resolved_session": {
+                "type": "null"
+              },
+              "windows_elapsed": {
+                "maximum": 9
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "resolved_session": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[^\\r\\n]+$"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

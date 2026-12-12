@@ -126,6 +126,10 @@ player owns save and success claims. The
 useful play, program/knowledge/succession and Save/reload/normal ending evidence.
 Whole-player cadence, causal learning and independent survival remain unqualified.
 
+Use the current [player journal](../contracts/player-ports.md#player-journal)
+for attached sessions. The host advertises optional `about` and `kind` on
+`player_hint`. See the [player guide](../player-guide.md#calls-and-returned-evidence) for use.
+
 ## Install and test the adapter
 
 From `tools/player_host/`, install and test with project-local dependencies:

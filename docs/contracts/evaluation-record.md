@@ -33,7 +33,7 @@ The evaluator reads one run directory read-only:
 - `manifest.json` (`campaign-run/19` or an indexed sealed archive tuple), including its operator labels and `context`;
 - `receipt.json` (`campaign-receipt/11`, with `player-driver/11`) and
   `watch-terminal.json` (`campaign-watch-terminal/5`), when recorded;
-- the run's `player-journal/2` public call and hint store.
+- the run's `player-journal/3` public call and hint store.
 
 Open SQLite read-only with a bounded busy timeout (`records.connect_readonly`, for run
 inputs and evaluation records alike). A store whose file and directory are writable (a live

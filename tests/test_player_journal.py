@@ -50,7 +50,7 @@ def test_source_references_resolve_verified_store_pixels_or_report_eviction(tmp_
             journal.register_source(source_id, store.read_source_bytes)
             journal.register_source(source_id, store.read_source_bytes)
         with sqlite3.connect(path) as db:
-            assert db.execute('SELECT schema FROM metadata').fetchall() == [('player-journal/2',)]
+            assert db.execute('SELECT schema FROM metadata').fetchall() == [('player-journal/3',)]
             assert [column[1] for column in db.execute('PRAGMA table_info(sources)')] == ['source_id', 'sha256']
             assert db.execute('SELECT * FROM sources').fetchall() == [(source_id, metadata['sha256'])]
         assert not list(journal_dir.rglob('*.png'))

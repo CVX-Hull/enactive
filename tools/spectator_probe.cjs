@@ -131,8 +131,12 @@ function sleepMatchesRendered(apiSleep, rendered) {
 
 async function inspectRenderedWorkingState(page, summary, workingState, events) {
   const plan = workingState.snapshots.at(-1);
+  const parkedItems = (plan?.items ?? []).filter(item => item.status === 'parked');
+  const parkedCountsValid = parkedItems.every(item => Number.isSafeInteger(item.parked_cuts) && item.parked_cuts >= 0);
   const expectedItems = (plan?.items ?? []).map(item => [item.id, item.status, item.text, item.ready_when || null,
-    ...['decisions', 'rewrites', 'cuts'].map(key => String(item.progress[key]))]);
+    ...['decisions', 'rewrites', 'cuts'].map(key => String(item.progress[key])),
+    item.status === 'parked' ? [String(item.parked_cuts),
+      `${item.parked_cuts} ${item.parked_cuts === 1 ? 'cut' : 'cuts'} parked`] : null]);
   expectedItems.sort((a, b) => Number(b[1] === 'active') - Number(a[1] === 'active'));
   const expectedEvents = events.items.map(event => [event.event, event.cause, event.actor,
     event.request_id ?? 'Not recorded', String(event.revision), event.tool_call_id ?? 'Not recorded',
@@ -160,11 +164,15 @@ async function inspectRenderedWorkingState(page, summary, workingState, events) 
       },
       aim_changed: Boolean(dock?.querySelector('[data-plan-aim-changed]')),
       episode_changed: Boolean(dock?.querySelector('[data-plan-episode-changed]')),
-      items: [...(dock?.querySelectorAll('[data-plan-item]') ?? [])].map(row => [
-        row.dataset.planItem, row.dataset.status, row.querySelector('.plan-text')?.textContent,
-        row.querySelector('[data-plan-ready]')?.textContent ?? null,
-        ...['decisions', 'rewrites', 'cuts'].map(key => row.querySelector(`[data-plan-progress] [data-${key}]`)?.textContent),
-      ]),
+      items: [...(dock?.querySelectorAll('[data-plan-item]') ?? [])].map(row => {
+        const parked = row.querySelector('[data-plan-parked-cuts]');
+        return [
+          row.dataset.planItem, row.dataset.status, row.querySelector('.plan-text')?.textContent,
+          row.querySelector('[data-plan-ready]')?.textContent ?? null,
+          ...['decisions', 'rewrites', 'cuts'].map(key => row.querySelector(`[data-plan-progress] [data-${key}]`)?.textContent),
+          parked ? [parked.dataset.planParkedCuts, parked.textContent] : null,
+        ];
+      }),
       events: [...(dock?.querySelectorAll('[data-plan-event]') ?? [])].map(row => [
         row.dataset.planEvent, row.dataset.cause, ...Array.from(row.querySelectorAll('dd'), cell => cell.textContent),
       ]),
@@ -182,9 +190,10 @@ async function inspectRenderedWorkingState(page, summary, workingState, events) 
       && isDeepStrictEqual(rendered.episode, plan?.episode ?? null)
       && rendered.aim_changed === (hasDiff && Boolean(plan.diff_from_previous.aim_changed))
       && rendered.episode_changed === (hasDiff && Boolean(plan.diff_from_previous.episode_changed))
-      && isDeepStrictEqual(rendered.items, expectedItems),
+      && parkedCountsValid && isDeepStrictEqual(rendered.items, expectedItems),
     commits_match_api: isDeepStrictEqual(rendered.events, expectedEvents),
     plan_items_checked: rendered.items.length,
+    parked_cuts_checked: rendered.items.filter(item => item.at(-1) !== null).length,
     commits_checked: rendered.events.length,
     aim_changed_checked: rendered.aim_changed,
     episode_changed_checked: rendered.episode_changed,
@@ -245,6 +254,97 @@ async function inspectRenderedIntents(page, prefix, summary, schema) {
     printed_counts_match_api: printedMatches && remainingDeliveries.size === 0};
 }
 
+async function inspectRenderedBriefingText(page, prefix, schema) {
+  const failure = {matches_api: false, rows_checked: 0, fact_ids_checked: 0};
+  const actors = await getJson(page, `${prefix}/knowledge`);
+  if (actors.status !== 200 || actors.body?.schema !== schema || !Array.isArray(actors.body.actors)) return failure;
+  const selector = '.knowledge-reader [data-reader-actor]';
+  await S.go(page, '#memory/usage', selector);
+  const actor = actors.body.actors[0];
+  if (actor === undefined) {
+    const choices = await page.$$eval(`${selector} option`, rows => rows.map(row => row.value).filter(Boolean));
+    return {...failure, matches_api: choices.length === 0 && !await page.$('.knowledge-reader [data-briefing-row]')};
+  }
+  await S.until(page, value => Array.from(document.querySelectorAll('.knowledge-reader [data-reader-actor] option'))
+    .some(option => option.value === value), actor);
+  await page.select(selector, actor);
+  await S.visible(page, '.knowledge-reader [data-reader-request]');
+  const response = await getJson(page, `${prefix}/knowledge?actor=${encodeURIComponent(actor)}`);
+  if (response.status !== 200 || response.body?.schema !== schema || response.body.actor !== actor
+      || !Array.isArray(response.body.events)) return failure;
+  const expected = response.body.events.flatMap(event => ['leads', 'index'].flatMap(section =>
+    (event[section] || []).map(row => {
+      const key = section === 'leads' ? 'lead' : 'index';
+      const factIds = row.fact_ids || [];
+      const omitted = row.fact_ids_omitted;
+      const facts = factIds.length ? `fact_ids: ${factIds.join(', ')}${omitted ? ` (+${omitted} omitted)` : ''}`
+        : omitted ? `${omitted} fact_ids omitted` : '';
+      const meta = [row.kind, facts].filter(Boolean).join(' · ');
+      const prefix = event.outcome === 'undelivered' ? 'Attempted' : 'Delivered';
+      return [section, row.id ?? '', row.kind ?? '', JSON.stringify(factIds),
+        `${prefix} ${key}: ${row.title || row.id}${meta ? ` (${meta})` : ''}${row[key] ? `: ${row[key]}` : ''}`];
+    })));
+  const deliveries = response.body.events.filter(event => event.kind === 'briefing' && event.type === 'knowledge-delivery')
+    .map(event => String(event.line));
+  let rendered = {rows: [], deliveries: []};
+  let matches = false;
+  await S.waitFor(async () => {
+    rendered = await page.evaluate(() => {
+      for (const section of document.querySelectorAll('.knowledge-reader details')) section.open = true;
+      return {
+        rows: Array.from(document.querySelectorAll('.knowledge-reader [data-briefing-row]'), row => [
+          row.dataset.briefingSection, row.dataset.briefingId, row.dataset.briefingKind,
+          row.dataset.briefingFactIds, row.textContent,
+        ]),
+        deliveries: Array.from(document.querySelectorAll('.knowledge-reader [data-reader-event-kind="briefing"][data-reader-event-type="knowledge-delivery"]'),
+          row => row.dataset.readerEventLine),
+      };
+    });
+    matches = isDeepStrictEqual(rendered.rows, expected) && isDeepStrictEqual(rendered.deliveries, deliveries);
+    return matches;
+  }, 'rendered briefing row parity').catch(() => {});
+  const factIds = expected.reduce((n, row) => n + JSON.parse(row[3]).length, 0);
+  return {matches_api: matches, rows_checked: rendered.rows.length, fact_ids_checked: matches ? factIds : 0};
+}
+
+async function inspectRenderedEditorial(page, api) {
+  const resolutions = api?.hint_resolutions, queue = api?.delayed_outcomes;
+  if (!resolutions || !queue) return false;
+  await S.visible(page, '#cur-hints');
+  await page.$eval('#cur-hints', panel => { panel.open = true; });
+  await S.visible(page, '#cur-hints [data-delayed-outcome-source]');
+  const rendered = await page.$eval('#cur-hints', panel => {
+    const data = (selector, key) => panel.querySelector(selector)?.dataset[key];
+    const rows = (selector, keys) => Array.from(panel.querySelectorAll(selector), row => [
+      ...keys.map(key => row.dataset[key]), row.textContent,
+    ]);
+    return {
+      sources: [data('[data-hint-resolution-source]', 'hintResolutionSource'),
+        data('[data-delayed-outcome-source]', 'delayedOutcomeSource')],
+      resolution_counts: rows('[data-hint-outcome-count]', ['hintOutcomeCount']),
+      queue_counts: rows('[data-delayed-outcome-count]', ['delayedOutcomeCount']),
+      resolutions: rows('[data-hint-resolution-row]', ['hintResolutionRow', 'outcome', 'version', 'factIds', 'about']),
+      questions: rows('[data-delayed-outcome-row]', ['delayedOutcomeRow', 'hintId', 'status', 'age', 'factId', 'version', 'citations']),
+    };
+  });
+  return isDeepStrictEqual(rendered.sources, [resolutions.source_status, queue.source_status])
+    && isDeepStrictEqual(Object.fromEntries(rendered.resolution_counts),
+      Object.fromEntries(Object.entries(resolutions.counts).map(([key, n]) => [key, `${n} ${key}`])))
+    && isDeepStrictEqual(rendered.queue_counts, ['open', 'resolved', 'dismissed', 'expired']
+      .map(status => [status, `${queue[`${status}_count`] ?? '—'} ${status}`]))
+    && isDeepStrictEqual(rendered.resolutions, resolutions.items.map(row => [
+      row.hint_id, row.outcome, row.publication_version ?? '', JSON.stringify(row.fact_ids), JSON.stringify(row.about),
+      [row.hint_id, row.outcome, row.publication_version, ...row.fact_ids,
+        row.about.length ? `about ${row.about.join(', ')}` : null].filter(Boolean).join(' · '),
+    ]))
+    && isDeepStrictEqual(rendered.questions, queue.items.map(row => [
+      row.question_id, row.hint_id, row.status, String(row.windows_elapsed), row.resolved_by_fact_id ?? '',
+      row.resolved_in_version ?? '', JSON.stringify(row.resolved_citations),
+      [row.question_text, row.status, `${row.windows_elapsed} window${row.windows_elapsed === 1 ? '' : 's'}`,
+        ...(row.resolved_by_fact_id ? [row.resolved_by_fact_id, row.resolved_in_version, row.resolved_citations.join(', ')] : [])].join(' · '),
+    ]));
+}
+
 async function observe(page, args, record, contracts) {
   await S.until(page, () => document.querySelector('#connection[data-state="ok"]'));
   await S.visible(page, '#feed');
@@ -300,6 +400,7 @@ async function observe(page, args, record, contracts) {
           },
           rendered_sleep: null,
           rendered_sleep_matches_api: false,
+          rendered_hints_matches_api: false,
         };
       }
     }
@@ -322,6 +423,7 @@ async function observe(page, args, record, contracts) {
         return false;
       }, 'rendered working-state parity', 9000).catch(() => {});
       record.rendered_intents = await inspectRenderedIntents(page, prefix, currentBodies.summary, contracts.SPECTATOR_VIEW);
+      record.rendered_briefing_text = await inspectRenderedBriefingText(page, prefix, contracts.SPECTATOR_VIEW);
     }
   }
   record.reads = reads;
@@ -342,6 +444,12 @@ async function observe(page, args, record, contracts) {
   if (record.curator) {
     record.curator.rendered_sleep = renderedSleep;
     record.curator.rendered_sleep_matches_api = sleepMatchesRendered(apiSleep, renderedSleep);
+    await S.waitFor(async () => {
+      const {status, body} = await getJson(page, `/api/view/run/${session}/curator`);
+      record.curator.rendered_hints_matches_api = status === 200 && body?.schema === contracts.SPECTATOR_VIEW
+        && await inspectRenderedEditorial(page, body);
+      return record.curator.rendered_hints_matches_api;
+    }, 'rendered curator editorial parity').catch(() => {});
   }
   await page.screenshot({path: path.join(args.out, 'curator.png'), fullPage: true});
 
@@ -473,6 +581,8 @@ async function main() {
     && workingStateOk
     && renderedStateOk
     && record.rendered_intents?.matches_api === true
+    && record.rendered_briefing_text?.matches_api === true
+    && record.curator?.rendered_hints_matches_api === true
     && sleepOk
     && siblingOk;
   record.captured_ended_at = new Date().toISOString();

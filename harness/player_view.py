@@ -8,9 +8,9 @@ from __future__ import annotations
 import copy
 
 from .computer.protocol import OPERATION_SCHEMA as COMPUTER_OPERATION_SCHEMA, receipt, source
-from .contracts import COMPUTER_RECEIPT, PLAYER_HINT, PLAYER_SERVICE_RESULT, PLAYER_SOURCE_READ
+from .contracts import COMPUTER_RECEIPT, PLAYER_HINT, PLAYER_HINT_FIELDS, PLAYER_SERVICE_RESULT, PLAYER_SOURCE_READ
 from .watch_terminal import MAX_SAFE_INT, actor_id_ordinal, is_hex32
-from .player.contracts import OPERATION_SCHEMA, PlayerError, common_arguments, operation_source, references
+from .player.contracts import OPERATION_SCHEMA, PlayerError, common_arguments, hint_about, hint_kind, operation_source, references
 from .player.knowledge import (
     HISTORY_LIMIT, HISTORY_RESULT_BYTES, QUERY_LIMIT, RESULT, _clock_label, compact_bytes,
     delivered_record, historical_record, history_identity, history_order, history_terms,
@@ -131,10 +131,13 @@ def _operation(value):
 
 
 def _hint(value):
-    result = _fields(value, {'schema', 'id', 'actor_id', 'created_wall', 'text', 'source_ids', 'intent', 'cites'})
+    result = _fields(value, PLAYER_HINT_FIELDS)
     if result['schema'] != PLAYER_HINT or type(result['text']) is not str or not 1 <= len(result['text']) <= 8192:
         raise UnsupportedResult('Unsupported hint')
     references(result['source_ids'])
+    hint_about(result['about'])
+    if result['kind'] is not None:
+        hint_kind(result['kind'])
     common_arguments({'intent': result['intent'], 'cites': result['cites']})
     return result
 

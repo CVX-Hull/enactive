@@ -1631,7 +1631,7 @@ def test_unsupported_memory_and_record_versions_are_errors(tmp_path):
     connection.commit()
     connection.close()
     directory = main_scenario(tmp_path / 'run')
-    with pytest.raises(EvaluationError, match=r'old-memory\.sqlite3.*player-journal/2'):
+    with pytest.raises(EvaluationError, match=r'old-memory\.sqlite3.*player-journal/3'):
         evaluate(directory, FakeBinding(), tmp_path / 'e', memory_store=memory)
     path = run_and_evaluate(tmp_path / 'ok')
     connection = sqlite3.connect(path)

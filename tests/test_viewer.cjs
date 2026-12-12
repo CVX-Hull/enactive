@@ -174,6 +174,8 @@ test('Memory links articles, facts, live citations and the host Usage & Claims r
   await disclosure('.knowledge-reader details');
   assert.match(await text('#kb-usage'), /Recorded knowledge and public reports.*briefing · delivered/);
   assert.match(await text('#kb-usage'), /Delivered lead: Finding water \(article · fact_ids: fact-water\): The stream is east of the trail\./);
+  assert.equal(await page.$eval('[data-hint-kind="question"]', row => row.dataset.hintAbout), '["water-location"]');
+  assert.match(await text('[data-hint-resolution="incorporated"]'), /incorporated · v1 · fact-water/);
   assert.match(await text('#kb-usage'), /Delivered index: Stream location \(fact\): The stream is east of the trail\./);
 });
 

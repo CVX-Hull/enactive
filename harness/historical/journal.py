@@ -8,6 +8,7 @@ import sqlite3
 from harness.trace.stores import SealedStoreError, sealed
 
 SCHEMA = 'player-journal/1'
+SCHEMA_V2 = 'player-journal/2'
 HINT_FIELDS = ('schema', 'id', 'actor_id', 'created_wall', 'text', 'source_ids', 'intent', 'cites')
 
 
@@ -27,9 +28,18 @@ def _object(text: str, where: str) -> dict:
 
 def read(path: Path) -> dict:
     """Return source metadata, public calls and hints, never image bytes."""
+    return _read(path, read_connection)
+
+
+def read_v2(path: Path) -> dict:
+    """Read the sealed digest-only journal."""
+    return _read(path, read_connection_v2)
+
+
+def _read(path: Path, decode) -> dict:
     try:
         with sealed(path) as db:
-            return read_connection(db, path)
+            return decode(db, path)
     except SealedStoreError as exc:
         raise StoreError(str(exc)) from exc
     except sqlite3.Error as exc:
@@ -37,13 +47,26 @@ def read(path: Path) -> dict:
 
 
 def read_connection(db: sqlite3.Connection, path: Path) -> dict:
-    """Decode current public rows; the caller owns its read-only connection."""
+    """Decode sealed version 1 public rows."""
+    return _read_connection(db, path, SCHEMA, 1)
+
+
+def read_connection_v2(db: sqlite3.Connection, path: Path) -> dict:
+    """Decode sealed version 2 public rows."""
+    return _read_connection(db, path, SCHEMA_V2, 2)
+
+
+def _read_connection(db: sqlite3.Connection, path: Path, schema: str, expected_version: int) -> dict:
     schemas = [row[0] for row in db.execute('SELECT schema FROM metadata')]
     version = db.execute('PRAGMA user_version').fetchone()[0]
-    if schemas != [SCHEMA] or version != 1:
-        raise StoreError(f'{path}: schema {schemas!r}, user_version {version}; expected {SCHEMA}, 1')
-    sources = [dict(id=sid, metadata=_object(meta, f'source {sid}'))
-               for sid, meta in db.execute('SELECT id, metadata FROM sources ORDER BY rowid')]
+    if schemas != [schema] or version != expected_version:
+        raise StoreError(f'{path}: schema {schemas!r}, user_version {version}; expected {schema}, {expected_version}')
+    if expected_version == 2:
+        sources = [dict(source_id=sid, sha256=digest)
+                   for sid, digest in db.execute('SELECT source_id, sha256 FROM sources ORDER BY rowid')]
+    else:
+        sources = [dict(id=sid, metadata=_object(meta, f'source {sid}'))
+                   for sid, meta in db.execute('SELECT id, metadata FROM sources ORDER BY rowid')]
     calls = [dict(id=cid, actor_id=actor, tool=tool, arguments=_object(args, f'call {cid}'))
              for cid, actor, tool, args in db.execute('SELECT id, actor, tool, args FROM calls ORDER BY rowid')]
     hints = []
@@ -52,4 +75,4 @@ def read_connection(db: sqlite3.Connection, path: Path) -> dict:
         if doc.get('schema') != 'player-hint/1' or doc.get('id') != hid:
             raise StoreError(f'hint {hid}: unsupported schema or mismatched id')
         hints.append({key: doc[key] for key in HINT_FIELDS if key in doc})
-    return dict(schema=SCHEMA, sources=sources, calls=calls, hints=hints)
+    return dict(schema=schema, sources=sources, calls=calls, hints=hints)

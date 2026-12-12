@@ -310,7 +310,7 @@ def test_gate_results_and_session_verdicts_project_bounded_draft_ids(tmp_path):
     manifest = dict(schema='container-manifest/1', kind='curator-session', id='receipt', owner_role='curator',
                     inputs={}, pinned={}, budgets={}, provenance={}, retention={}, lifecycle=dict(state='aborted',
                     ended_wall=1, stopped=None, returncode=None, survivors=None, errors=[], refused=[]))
-    receipt.write_text(json.dumps(dict(manifest=manifest, verdicts=[result], drafts={}, published_after='v2')))
+    receipt.write_text(json.dumps(dict(manifest=manifest, verdicts=[result], drafts={}, published_after='v2', hint_resolutions=[], delayed_outcomes=None)))
     sources = FrameSources(curator_results=(('journal', gate),), curator_sessions=(('receipt', receipt),))
     client = TestClient(create_app(Catalog(tmp_path / 'evaluation'), frame_sources=sources))
     for path in ('results?source=journal', 'session?source=receipt'):
@@ -2814,7 +2814,7 @@ def test_curator_viewer_accepts_hygiene_session_kind_with_grooming_sha256():
         lifecycle=dict(state='sealed', started_wall=1.0, ended_wall=2.2, stopped=None, returncode=0,
                        survivors=[], errors=[], refused=[]),
     )
-    record = dict(manifest=base_manifest, verdicts=[], drafts={}, published_after='v2')
+    record = dict(manifest=base_manifest, verdicts=[], drafts={}, published_after='v2', hint_resolutions=[], delayed_outcomes=None)
     header, _, _ = session_projection(record)
     assert header['inputs']['session_kind'] == 'hygiene'
     assert header['pinned']['grooming_sha256'] == sha

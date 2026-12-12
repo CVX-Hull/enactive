@@ -131,7 +131,8 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    current result journals or snapshots. Labels are unique and browser selection never
    accepts a filesystem path. These optional arguments go only to the unsupervised
    viewer; they do not change the frozen player package, credential routing, custody
-   or Pause. The [recorded-result contract](../contracts/spectator-view.md#recorded-curator-results)
+   or Pause. The spectator probe checks parked cut counts, delivered briefing rows
+   and the curator editorial panel against the run API. The [recorded-result contract](../contracts/spectator-view.md#recorded-curator-results)
    owns bounds, source states and snapshot identity.
 
    When the lineage configuration names a curator, supervision reads the package's frozen

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 
-from harness.curator import hygiene as curator_hygiene  # noqa: E402
+from harness.curator import hint_resolutions, hygiene as curator_hygiene  # noqa: E402
 from harness.curator.gate import journal  # noqa: E402
 from harness.curator.knowledge import KnowledgeError, Repository, _git  # noqa: E402
 from harness.curator.runner import (  # noqa: E402
@@ -40,6 +40,7 @@ from harness.curator.runner import (  # noqa: E402
 from harness.curator.session import FLEX_DEFERRED_EXIT_CODE, REQUEST_LIMIT, REQUEST_LIMIT_REJECTED  # noqa: E402
 from harness.curator.window import STAGED_SLICE, Window  # noqa: E402
 from harness.evaluation.core.sources import MANIFEST_SCHEMA  # noqa: E402
+from harness.jsonio import canonical  # noqa: E402
 from harness.trace.projection import project, valid_context  # noqa: E402
 from harness.watch_terminal import actor_id_ordinal, read_watch_start  # noqa: E402
 from tools import knowledge_export  # noqa: E402
@@ -251,6 +252,7 @@ class Sessions:
             raise ConfigError('Flex escalation requires a supervisor-issued default capability')
         self.config, self.repo, self.reader = config, repo, reader
         self.broker_url, self.default_broker_url = broker_url, default_broker_url
+        self.directory = directory
         self.out, self.config_dir = directory / 'sessions', directory / 'host-config'
         self.config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.prices = host_runtime.load_prices(config['prices'])
@@ -282,6 +284,15 @@ class Sessions:
             actor_id=label, out=self.out, wall_seconds=wall, window=window, live_ingestion=not hygiene,
             session_kind='hygiene' if hygiene else 'admission', escalation_reason=escalation_reason,
             projector=None if staged_slice is None else _slice_projector(staged_slice))
+        if not hygiene and summary.get('delayed_outcomes') is not None:
+            try:
+                rows = list(hint_resolutions.latest_resolutions(self.repo.state).values())[-hint_resolutions.MIRROR_ROWS:]
+                hint_resolutions.atomic_write(self.directory/hint_resolutions.LEDGER,
+                                              ''.join(canonical(row) + '\n' for row in rows))
+                queue = hint_resolutions.read_queue(self.repo.state)
+                hint_resolutions.atomic_write(self.directory/hint_resolutions.QUEUE, canonical(queue) + '\n')
+            except (OSError, ValueError, RecursionError) as exc:
+                print(f'curator editorial mirror: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
         return _outcome(summary)
 
     def __call__(self, read: Reading, window: Window, label: str, *, escalation_reason: str | None = None,

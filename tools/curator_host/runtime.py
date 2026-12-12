@@ -328,6 +328,7 @@ def run_one(*, arm_name: str, lineage: str, name: str, trace: Path, repo: Reposi
             **verdict_summary(verdicts),
             drafts=dict(created=drafts.get('created', []), renewed=drafts.get('renewed', []),
                         refused=drafts.get('refused', [])),
+            hint_resolutions=record['hint_resolutions'], delayed_outcomes=record['delayed_outcomes'],
             published_after=record['published_after'],
             **telemetry(_lines(record_dir/'host-output.log')))
         reason = (summary['host_end'] or {}).get('reason')

@@ -7,6 +7,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from harness.computer.protocol import source
+from harness.contracts import valid_hint_about, valid_hint_kind
 from harness.jsonio import canonical as _canonical, strict_loads
 
 
@@ -82,6 +83,18 @@ def references(value: object) -> list[str]:
         identity(item)
     if len(set(value)) != len(value):
         raise PlayerError('References must be a list of at most 16 unique IDs')
+    return value
+
+
+def hint_about(value: object) -> list[str]:
+    if not valid_hint_about(value):
+        raise PlayerError('Hint about must contain at most 16 unique fact IDs or state keys')
+    return value
+
+
+def hint_kind(value: object) -> str:
+    if not valid_hint_kind(value):
+        raise PlayerError('Hint kind must be dispute, question or lesson')
     return value
 
 

@@ -43,7 +43,7 @@ test('the probe observes the live run read-only and records a passing probe.json
   assert.equal(probe.working_state.intermediate_commits_without_bytes, 0);
   assert.deepEqual(probe.rendered_working_state, {
     dock_matches_api: true, snapshot_matches_api: true, commits_match_api: true,
-    plan_items_checked: 2, commits_checked: 2,
+    plan_items_checked: 2, parked_cuts_checked: 1, commits_checked: 2,
     aim_changed_checked: false, episode_changed_checked: true,
   });
   assert.deepEqual(probe.rendered_intents, {
@@ -52,6 +52,8 @@ test('the probe observes the live run read-only and records a passing probe.json
   });
   assert.equal(probe.curator.sleep_consolidation.source_status, 'available');
   assert.equal(probe.curator.rendered_sleep.open, true);
+  assert.deepEqual(probe.rendered_briefing_text, {matches_api: true, rows_checked: 2, fact_ids_checked: 1});
+  assert.equal(probe.curator.rendered_hints_matches_api, true);
   assert.equal(probe.curator.rendered_sleep_matches_api, true);
   assert.equal(probe.sibling.sleep_source_status, 'other_run');
   assert.equal(probe.sibling.rendered_sleep_matches_api, true);

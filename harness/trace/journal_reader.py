@@ -1,16 +1,14 @@
 """Read public data from a sealed player journal without opening the live writer."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import sqlite3
 
-from harness.contracts import PLAYER_HINT, PLAYER_JOURNAL as SCHEMA
+from harness.contracts import PLAYER_HINT, PLAYER_HINT_FIELDS as HINT_FIELDS, PLAYER_JOURNAL as SCHEMA
+from harness.contracts import valid_hint_about, valid_hint_kind
+from harness.jsonio import strict_loads
 
 from .stores import SealedStoreError, sealed
-
-HINT_FIELDS = ('schema', 'id', 'actor_id', 'created_wall', 'text', 'source_ids', 'intent', 'cites')
-
 
 class StoreError(ValueError):
     """The sealed journal is missing, incomplete or unsupported."""
@@ -18,7 +16,7 @@ class StoreError(ValueError):
 
 def _object(text: str, where: str) -> dict:
     try:
-        value = json.loads(text)
+        value = strict_loads(text)
     except (ValueError, TypeError) as exc:
         raise StoreError(f'{where}: unreadable document') from exc
     if not isinstance(value, dict):
@@ -41,8 +39,8 @@ def read_connection(db: sqlite3.Connection, path: Path) -> dict:
     """Decode current public rows; the caller owns its read-only connection."""
     schemas = [row[0] for row in db.execute('SELECT schema FROM metadata')]
     version = db.execute('PRAGMA user_version').fetchone()[0]
-    if schemas != [SCHEMA] or version != 2:
-        raise StoreError(f'{path}: schema {schemas!r}, user_version {version}; expected {SCHEMA}, 2')
+    if schemas != [SCHEMA] or version != 3:
+        raise StoreError(f'{path}: schema {schemas!r}, user_version {version}; expected {SCHEMA}, 3')
     sources = [dict(source_id=sid, sha256=digest)
                for sid, digest in db.execute('SELECT source_id, sha256 FROM sources ORDER BY rowid')]
     calls = [dict(id=cid, actor_id=actor, tool=tool, arguments=_object(args, f'call {cid}'))
@@ -50,7 +48,9 @@ def read_connection(db: sqlite3.Connection, path: Path) -> dict:
     hints = []
     for hid, document in db.execute('SELECT id, document FROM hints ORDER BY rowid'):
         doc = _object(document, f'hint {hid}')
-        if doc.get('schema') != PLAYER_HINT or doc.get('id') != hid:
+        if set(doc) != set(HINT_FIELDS) or doc['schema'] != PLAYER_HINT or doc['id'] != hid:
             raise StoreError(f'hint {hid}: unsupported schema or mismatched id')
-        hints.append({key: doc[key] for key in HINT_FIELDS if key in doc})
+        if not valid_hint_about(doc['about']) or (doc['kind'] is not None and not valid_hint_kind(doc['kind'])):
+            raise StoreError(f'hint {hid}: invalid about or kind')
+        hints.append(doc)
     return dict(schema=SCHEMA, sources=sources, calls=calls, hints=hints)

@@ -1,7 +1,9 @@
 """Read-only projections of configured curator records and the viewer's bounded file reads."""
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import contextmanager
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -11,17 +13,22 @@ from pathlib import Path
 import re
 import stat
 
-from harness.contracts import CURATOR_COVERAGE, CURATOR_GATE
+from jsonschema import Draft202012Validator
+
+from harness.contracts import CURATOR_COVERAGE, CURATOR_GATE, DELAYED_OUTCOME_QUEUE, HINT_RESOLUTION
 from harness.evaluation.core.sources import MAX_JSON_FILE_BYTES
 from harness.jsonio import strict_loads
 from harness.trace.sidecar import ManifestError, validate
 from harness.watch_terminal import MAX_SAFE_INT
-from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError
+from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError, public
 
 LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 VERSION = re.compile(r'v(0|[1-9][0-9]*)')
 DRAFT = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 SESSION_KINDS = ('admission', 'hygiene')
+RESOLUTION_OUTCOMES = ('incorporated', 'unsupported', 'duplicate', 'deferred', 'open')
+QUEUE_COUNTS = ('open_count', 'resolved_count', 'dismissed_count', 'expired_count')
+QUEUE_SUMMARY = (*QUEUE_COUNTS, 'seeded_in_session', 'resolved_in_session')
 KEYS = {'schema', 'operation', 'operation_id', 'status', 'base_version', 'restored_from',
         'version', 'submission', 'session', 'from_drafts', 'diagnostics', 'restore'}
 RESTORE_KEYS = {'seq', 'wall', 'target_version'}
@@ -358,8 +365,70 @@ def _optional(obj: dict, key: str, predicate) -> bool:
     return key not in obj or obj[key] is None or predicate(obj[key])
 
 
+@lru_cache
+def _editorial_schema(name, definition=None):
+    schema = json.loads((Path(__file__).resolve().parents[2] / 'schemas' / f'{name}.schema.json').read_bytes())
+    if definition is not None:
+        schema = {'$defs': schema['$defs'], '$ref': f'#/$defs/{definition}'}
+    return Draft202012Validator(schema)
+
+
+def resolution_rows(value, *, session_id=None):
+    if not isinstance(value, list):
+        raise ValueError('invalid hint resolution list')
+    validator = _editorial_schema('hint-resolution', 'row')
+    rows = []
+    seen = set()
+    for row in value:
+        if (not isinstance(row, dict) or row.get('schema') != HINT_RESOLUTION or not validator.is_valid(row)
+                or not _number(row['recorded_wall']) or row['hint_id'] in seen
+                or session_id is not None and row['session_id'] != session_id):
+            raise ValueError('invalid hint resolution row')
+        seen.add(row['hint_id'])
+        rows.append(dict(row, hint_id=_safe(row['hint_id']), session_id=_safe(row['session_id'])))
+    return rows
+
+
+def resolution_summary(rows, status):
+    counts = Counter(row['outcome'] for row in rows)
+    items = [row for row in rows if row['hint_id'] is not None][-LIST_LIMIT:]
+    return dict(source_status=status, counts={key: counts[key] for key in RESOLUTION_OUTCOMES},
+                items=items, total=len(rows), omitted=len(rows) - len(items))
+
+
+def delayed_summary(value):
+    if value is None:
+        return None
+    if (not isinstance(value, dict) or value.keys() != set(QUEUE_SUMMARY)
+            or not all(type(v) is int and 0 <= v <= MAX_SAFE_INT for v in value.values())
+            or value['open_count'] > 32 or sum(value[key] for key in QUEUE_COUNTS[1:]) > 64):
+        raise ValueError('invalid delayed outcome summary')
+    return value
+
+
+def delayed_queue(value):
+    if (not isinstance(value, dict) or value.get('schema') != DELAYED_OUTCOME_QUEUE
+            or not _editorial_schema('delayed-outcome-queue').is_valid(value)):
+        raise ValueError('invalid delayed outcome queue')
+    rows = value['open'] + value['history']
+    if len({row['hint_id'] for row in rows}) != len(rows):
+        raise ValueError('duplicate delayed outcome questions')
+    counts = Counter(row['status'] for row in rows)
+    scalar_ids = ('question_id', 'hint_id', 'world', 'seeded_session', 'resolved_session')
+    items = [dict(row, **{k: _safe(row[k]) for k in scalar_ids}, question_text=public(row['question_text']),
+                  **{k: [sid for sid in row[k] if _safe(sid)] for k in ('source_ids', 'resolved_citations')})
+             for row in rows if _safe(row['question_id']) and _safe(row['hint_id'])]
+    return queue_summary('available', {key: counts[key.removesuffix('_count')] for key in QUEUE_COUNTS}, items)
+
+
+def queue_summary(status, counts=None, items=()):
+    counts = {key: counts[key] if counts is not None else None for key in QUEUE_COUNTS}
+    total = sum(v for v in counts.values() if v is not None)
+    return dict(source_status=status, **counts, items=list(items), total=total, omitted=total - len(items))
+
+
 def session_projection(record: object) -> tuple[dict, dict | None, list]:
-    if not isinstance(record, dict) or set(record) != {'manifest', 'verdicts', 'drafts', 'published_after'}:
+    if not isinstance(record, dict) or set(record) != {'manifest', 'verdicts', 'drafts', 'published_after', 'hint_resolutions', 'delayed_outcomes'}:
         raise ValueError('receipt shape')
     m = record['manifest']
     try:
@@ -437,7 +506,10 @@ def session_projection(record: object) -> tuple[dict, dict | None, list]:
                   pinned=fields(pinned, ('knowledge_version', 'trace_manifest_sha256', 'brief_sha256', 'grooming_sha256')),
                   budgets=fields(budgets, ('wall_seconds', 'memory_bytes', 'disk_bytes', 'cap_usd')),
                   lifecycle=fields(life, ('state', 'started_wall', 'ended_wall', 'stopped', 'returncode')),
-                  resources=fields(provenance, ('seconds', 'peak_memory_bytes', 'peak_disk_bytes')))
+                  resources=fields(provenance, ('seconds', 'peak_memory_bytes', 'peak_disk_bytes')),
+                  hint_resolutions=resolution_summary(resolution_rows(record['hint_resolutions'], session_id=m['id']),
+                                                      'available'),
+                  delayed_outcomes=delayed_summary(record['delayed_outcomes']))
     for k in ('trace_sessions', 'drafts'):
         if k in inputs and inputs[k] is not None: header['inputs'][k] = _text_list(inputs[k])
     for k in ('errors', 'refused'):

@@ -5,13 +5,14 @@ from itertools import islice
 import json
 import re
 
-from harness.contracts import PLAYER_JOURNAL, PLAYER_SOURCE_READ
+from harness.contracts import HINT_KINDS, PLAYER_JOURNAL, PLAYER_SOURCE_READ
 from harness.evaluation.core import context
 from harness.evaluation.core.host import host_facts, record_ids, returned_hits
 from harness.evaluation.core.records import EvaluationError, loads
 from harness.evaluation.core.sources import CURRENT_INPUTS, MANIFEST_SCHEMA, background_requests, read_manifest, read_operations
 from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError
 from .curator import read_rooted
+from .curator_ops import editorial
 from .telemetry import actor_working_state, briefing_printed_counts, briefing_rows, working_state_event
 from . import frame, views
 
@@ -475,8 +476,12 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
         item = fields(h, ('id', 'actor_id', 'text', 'intent'))
         for name in ('source_ids', 'cites'):
             add_ids(item, name, h.get(name), 20)
+        add_ids(item, 'about', h.get('about'), 16, STATE_KEY)
+        item['kind'] = h.get('kind') if h.get('kind') in HINT_KINDS else None
         item['anchors'] = anchors(catalog, runs, item['source_ids'])
         hints.append(item)
+    hint_ids = {row['id'] for row in hints if row.get('id') is not None}
+    resolutions = editorial(info, hint_ids=hint_ids)[0]['items'] if hint_ids else []
     finishes = []
     for event in facts.finishes[:100]:
         item = fields(event.fields, ('request_id', 'tool_call_id', 'intent', 'disposition', 'report'))
@@ -494,5 +499,5 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
                 initial_working_state=working_state,
         requests=visible_requests, requests_omitted=requests_omitted, events=matching[:100], events_omitted=max(0,len(matching)-100),
         snapshot=snapshot, snapshot_status=snapshot_status, calls=calls, calls_omitted=max(0,len(selected_calls)-100), journal_available=store is not None and store.schema == PLAYER_JOURNAL,
-        hints=hints, hints_omitted=max(0,len(source_hints)-100), context=selected_context,
+        hints=hints, hint_resolutions=resolutions, hints_omitted=max(0,len(source_hints)-100), context=selected_context,
         finishes=finishes, finishes_omitted=max(0,len(facts.finishes)-100), outcome=views.run_row(info, None).get('outcome'))
