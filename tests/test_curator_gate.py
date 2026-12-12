@@ -181,16 +181,7 @@ def test_repointed_historical_tag_with_identical_snapshot_is_rejected(tmp_path):
     assert_history_rejected(repo, tmp_path, 'v2', 'consecutive commit history')
 
 
-@pytest.mark.parametrize('revision, kind, old, new', [
-    ('v1', 'commit', b'Publish v1', b'Rewrite v1'),
-    ('v1^{tree}', 'tree', b'facts.jsonl', b'Facts.jsonl'),
-    ('v1:facts.jsonl', 'blob', b'text f1', b'fake f1'),
-    ('v1:provenance.json', 'blob', b'"step": 1', b'"step": 9'),
-])
-def test_mutated_git_object_with_unchanged_oid_is_rejected(tmp_path, revision, kind, old, new):
-    repo = seeded(tmp_path)
-    assert restore(repo, expected_base='v1', target='v0')['version'] == 'v2'
-    _history(repo)
+def corrupt_object(repo, tmp_path, revision, kind, old, new):
     oid = git(repo, 'rev-parse', revision).strip()
     data = knowledge._git(repo.path, 'cat-file', kind, oid)
     assert old in data
@@ -198,7 +189,37 @@ def test_mutated_git_object_with_unchanged_oid_is_rejected(tmp_path, revision, k
     replacement = tmp_path / 'replaced-object'
     replacement.write_bytes(zlib.compress(f'{kind} {len(changed)}\0'.encode() + changed))
     replacement.replace(repo.path / '.git' / 'objects' / oid[:2] / oid[2:])
+
+
+def test_mutated_commit_object_with_unchanged_oid_is_rejected(tmp_path):
+    repo = seeded(tmp_path)
+    assert restore(repo, expected_base='v1', target='v0')['version'] == 'v2'
+    _history(repo)
+    corrupt_object(repo, tmp_path, 'v1', 'commit', b'Publish v1', b'Rewrite v1')
     assert_history_rejected(repo, tmp_path, 'v2', 'Git object hash mismatch')
+
+
+@pytest.mark.parametrize('revision, kind, old, new', [
+    ('v1^{tree}', 'tree', b'facts.jsonl', b'Facts.jsonl'),
+    ('v1:facts.jsonl', 'blob', b'text f1', b'fake f1'),
+    ('v1:provenance.json', 'blob', b'"step": 1', b'"step": 9'),
+])
+def test_mutated_snapshot_object_with_unchanged_oid_is_rejected_when_read(tmp_path, revision, kind, old, new):
+    """Snapshot bytes of a validated tag are read lazily; every read still checks the object hash."""
+    repo = seeded(tmp_path)
+    assert restore(repo, expected_base='v1', target='v0')['version'] == 'v2'
+    snapshots, *_ = _history(repo)
+    corrupt_object(repo, tmp_path, revision, kind, old, new)
+    reads = []
+    original = knowledge._GitObjects._read
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(knowledge._GitObjects, '_read', lambda self, oid: reads.append(oid) or original(self, oid))
+        snapshots, *_ = _history(repo)  # warm: only commits are read, so the lazy mapping holds no file bytes
+        assert len(reads) == 3 and not snapshots.recent
+    with pytest.raises(KnowledgeError, match='Git object hash mismatch'):
+        snapshots['v1']
+    with pytest.raises(KnowledgeError, match='Git object hash mismatch'):
+        _history(Repository(repo.path.parent, repo.game))  # a cold reader validates v1 from Git
 
 
 @pytest.mark.parametrize('symlink, reason', [

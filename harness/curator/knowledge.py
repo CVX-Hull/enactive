@@ -7,7 +7,7 @@ published version unchanged. Nothing here runs anything the repository contains.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 import hashlib
 import json
@@ -159,6 +159,54 @@ def _knowledge_metadata(data: bytes) -> dict:
     return metadata
 
 
+class LazySnapshots(Mapping):
+    """Verified published versions whose files are read from Git, hash-checked, only when accessed."""
+
+    def __init__(self, path: Path, trees: dict[str, bytes], cache: int = 32):
+        self.path, self.trees, self.limit = path, trees, cache
+        self.recent: dict[str, dict[str, bytes]] = {}
+        self.open: _GitObjects | None = None
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """Share one Git process across the reads of a validation pass."""
+        with _git_objects(self.path) as objects:
+            self.open = objects
+            try:
+                yield
+            finally:
+                self.open = None
+
+    def __getitem__(self, version: str) -> dict[str, bytes]:
+        if version not in self.trees:
+            raise KeyError(version)
+        if version in self.recent:
+            self.recent[version] = files = self.recent.pop(version)
+            return files
+        try:
+            if self.open is not None:
+                files = self.open.snapshot(self.trees[version])
+                self.open.objects.clear()
+            else:
+                with _git_objects(self.path) as objects:
+                    files = objects.snapshot(self.trees[version])
+        except (ValueError, OSError, RecursionError) as error:
+            raise KnowledgeError(f'incompatible history at {version}: {error}') from error
+        self.recent[version] = files
+        while len(self.recent) > self.limit:
+            del self.recent[next(iter(self.recent))]
+        return files
+
+    def __iter__(self):
+        return iter(self.trees)
+
+    def __len__(self) -> int:
+        return len(self.trees)
+
+    def __contains__(self, version: object) -> bool:
+        return version in self.trees
+
+
 class Repository:
     def __init__(self, root: Path, game: str):
         if not game or '/' in game or game.startswith('.'):
@@ -240,6 +288,17 @@ class Repository:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(self._show(version, raw))
 
+    def export_snapshot(self, files: dict[str, bytes], dest: Path) -> None:
+        """Write an already-verified snapshot mapping into the new directory `dest`, without `.git`."""
+        dest = Path(dest)
+        if dest.exists():
+            raise KnowledgeError(f'export destination exists: {dest}')
+        dest.mkdir(parents=True)
+        for raw in sorted(files):
+            target = dest.joinpath(*_safe(raw).parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(files[raw])
+
     def records(self, version: str | None = None) -> list[dict]:
         text = self._show(self._resolve(version), 'facts.jsonl').decode('utf-8')
         return [strict_loads(line, KnowledgeError) for line in text.split('\n') if line.strip()]
@@ -266,10 +325,12 @@ class Repository:
         with _git_objects(self.path) as objects:
             return objects.snapshot(tree)
 
-    def _verified_snapshots(self) -> Iterator[tuple[str, bytes, dict[str, bytes]]]:
-        """Read version tags by object ID and verify the chain of published commits."""
+    def _verified_tags(self) -> list[tuple[str, bytes, bytes]]:
+        """Read version tags by object ID and verify the chain of published commits.
+
+        Only commit objects are read; each tag's snapshot bytes stay in Git until a caller asks for them."""
         if not (self.path / '.git').exists():
-            return
+            return []
         refs = _git(self.path, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags', 'refs/replace')
         tags = {}
         for line in refs.splitlines():
@@ -279,6 +340,7 @@ class Repository:
             version = ref.removeprefix(b'refs/tags/').decode('utf-8')
             if _VERSION.fullmatch(version):
                 tags[version] = oid
+        verified = []
         with _git_objects(self.path) as objects:
             parents = []
             for number, version in enumerate(sorted(tags, key=_number)):
@@ -293,11 +355,14 @@ class Repository:
                         commit_parents.append(line[7:])
                     if version != f'v{number}' or not headers[0].startswith(b'tree ') or commit_parents != parents:
                         raise KnowledgeError('version tags do not form a consecutive commit history')
-                    files = objects.snapshot(headers[0][5:])
                 except (ValueError, OSError, RecursionError) as error:
                     raise KnowledgeError(f'incompatible history at {version}: {error}') from error
-                yield version, oid, files
+                verified.append((version, oid, headers[0][5:]))
                 parents = [oid]
+        return verified
+
+    def _lazy_snapshots(self, tags: list[tuple[str, bytes, bytes]]) -> 'LazySnapshots':
+        return LazySnapshots(self.path, {version: tree for version, _, tree in tags})
 
     def reconcile(self) -> None:
         """Discard unpublished work and return the writer to the highest tag."""

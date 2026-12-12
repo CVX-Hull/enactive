@@ -352,7 +352,7 @@ def read_prefix(files: dict[str, bytes]) -> tuple[list[dict], dict, dict | None]
 
 
 class PinnedHistory:
-    """Read exact already-verified tag snapshots on demand."""
+    """Read exact already-verified tag snapshots on demand; `snapshots` may be a lazy mapping."""
     def __init__(self, snapshots: dict):
         self.snapshots = snapshots
 

@@ -28,6 +28,7 @@ import time
 import uuid
 
 from harness.contracts import CONTAINER_MANIFEST
+from harness.jsonio import strict_loads
 from harness.trace.projection import project
 from harness.trace.sidecar import validate
 
@@ -36,7 +37,7 @@ from .containers import Drafts, UnsafeTree, read_tree, write_tree
 from .gate import _history, gate, journal as gate_journal
 from .window import (FULL, STAGED_SLICE, Window, coverage as window_coverage, restrict, positions, grooming_context,
                      hint_sources, opening_frames)
-from .knowledge import Repository
+from .knowledge import KnowledgeError, Repository
 
 TRACE_PACKAGE = Path(__file__).resolve().parents[1]/'trace'
 WRITABLE = ('submissions', 'drafts', 'scratch')
@@ -397,11 +398,13 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         home = home.resolve()
         version = repo.published()
         snapshots, reserved_ids, reservations, reserved_state_keys = _history(repo)
-        records = repo.records(version)
+        base_files = snapshots[version]
+        records = [strict_loads(line, KnowledgeError) for line in base_files['facts.jsonl'].decode('utf-8').split('\n')
+                   if line.strip()]
         backing = (repo.state/'workspaces'/f'{session_id}.backing').resolve()
-        repo.export(version, backing)
+        repo.export_snapshot(base_files, backing)
         trace_manifest = restrict(workspace/'trace', projector(trace_sessions, workspace/'trace'), window)
-        provenance = repo.provenance()
+        provenance = strict_loads(base_files['provenance.json'], KnowledgeError)
         if session_kind == 'hygiene':
             last = provenance.get('last_admission')
             if last is None:

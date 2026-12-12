@@ -186,7 +186,8 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
     if set(profile['files'])!=FILES:raise ControlError('Freeze every selected driver input')
     for name,sha in profile['files'].items():
         path=local_file(str(directory/name), root=base)
-        if ((name not in ('delivered-knowledge.json', 'working-state.json') and path.stat().st_size > 1048576)
+        if ((name not in ('delivered-knowledge.json', 'working-state.json', 'source-index.json')
+             and path.stat().st_size > 1048576)
                 or file_sha256(path) != sha):
             raise ControlError('Frozen driver input differs')
     from harness.player.knowledge import Knowledge, SCHEMA
