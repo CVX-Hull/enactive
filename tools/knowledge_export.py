@@ -772,7 +772,7 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
         delivered['archive'] = {'records': []}
     history = delivered['history']
     named_history = set(history['replaced']) | set(history['ended']) | set(history['retracted'])
-    history_by_key: dict[str, set[str]] = defaultdict(set)
+    history_by_key: dict[tuple[str | None, str], set[str]] = defaultdict(set)
     if target is not None:
         rows = target.snapshot.rows
         for identity in named_history:
@@ -781,7 +781,7 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
                 successor in named_history and rows[successor].get('state_key') == key
                 for successor in old.get('superseded_by', ())
             ):
-                history_by_key[key].add(identity)
+                history_by_key[(old.get('scope', {}).get('world'), key)].add(identity)
     review.update(full_contested - contested)
     _scrub_projection(delivered, eligible, target)
 
@@ -814,8 +814,9 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
         identity = row['id']
         stale_targets = stale_by_id.get(identity, ())
         stale_ids = named_history.intersection(stale_targets)
+        row_world = target.snapshot.rows.get(identity, {}).get('scope', {}).get('world') if target is not None else None
         for target_id in stale_targets:
-            stale_ids.update(history_by_key.get(target_id, ()))
+            stale_ids.update(history_by_key.get((row_world, target_id), ()))
         row.update(lifecycle_state='contested' if identity in contested else 'active',
                    needs_review=identity in review,
                    stale_citations=sorted(stale_ids),

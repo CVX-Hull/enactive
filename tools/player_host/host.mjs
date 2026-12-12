@@ -84,7 +84,8 @@ export function createRecurrenceTracker() {
           && (action.type !== 'text' || typeof action.text === 'string')
           && (action.type !== 'key' || action.modifiers === undefined || Array.isArray(action.modifiers)))) return null;
       const tokens = actions.map(actionToken);
-      window.push({shape:tokens.join('|'), isMulti:new Set(tokens).size > 1,
+      const nonWait = actions.filter(action => action.type !== 'wait').map(actionToken);
+      window.push({shape:tokens.join('|'), isMulti:new Set(nonWait).size > 1,
         intent:typeof intent === 'string' ? intent.slice(0, 80).toWellFormed() : null, sourceDigest});
       if (window.length > RECURRENCE_WINDOW) window.shift();
       if (window.length < RECURRENCE_WINDOW || cooldown) return null;
@@ -1981,7 +1982,14 @@ export async function runHost(options) {
             reviewedWithoutActive = false;
             pendingStrategicReview = undefined;
           } else if (args.closed?.some(row => row.id === priorActive?.id)) {
+            reviewedWithoutActive = false;
             pendingStrategicReview = `Active item ${priorActive.id} was closed.`;
+          } else if (priorActive && omitted.includes(priorActive.id)) {
+            reviewedWithoutActive = false;
+            pendingStrategicReview = `Active item ${priorActive.id} was omitted.`;
+          } else if (priorActive) {
+            reviewedWithoutActive = false;
+            pendingStrategicReview = 'There is no active item.';
           }
           recordIntent(toolCallId, args.intent);
           const result = {working_state:planProjection(state, currentEvidence), ...(omitted.length ? {omitted} : {})};
@@ -2310,7 +2318,7 @@ export async function runHost(options) {
       const watermark = cfg !== null && !cutRestored && !applied && !plan.steps['pre-cut-watermark']
         && contextGrowth <= cfg.high_mark && contextGrowth >= Math.floor(cfg.high_mark * PRE_CUT_WATERMARK_RATIO);
       if (watermark) advisory.push({kind:'pre-cut-watermark', text:`A routine context cut is approaching. This notice is not a handoff signal. ${liveProgress()} Review parked_cuts and ready_when. Use update_plan when a goal, premise, or readiness condition changes. If the current plan still captures the work, continue normal play.`});
-      if (!activeItem() && !reviewedWithoutActive && (pendingStrategicReview || applied || workingState.items.length > 0 || workingState.aim !== null)) {
+      if (!activeItem() && !reviewedWithoutActive && (pendingStrategicReview || applied || workingState.items.length > 0 || workingState.aim !== null || workingState.revision > 0 || boardTip)) {
         advisory.push({kind:'strategic-review', text:`${pendingStrategicReview ?? 'There is no active item.'} Consider whether to set an active item or continue gathering evidence.`});
       }
       if (pendingRecurrence) advisory.push({kind:'recurrence-cue',

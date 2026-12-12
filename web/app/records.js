@@ -547,7 +547,7 @@ function Omissions({value}) {
 
 export function PrintedCounts({counts}) {
   if (!counts) return null;
-  const labels = {world:'World facts', world_compact:'Compact world facts', leads:'Leads', index:'Index entries',
+  const labels = {world:'World rows', world_compact:'Compact world rows', leads:'Leads', index:'Index entries',
     article_fact_ids:'Article facts', read_ids_world:'World read pointers', read_ids_tactical:'Tactical read pointers',
     handbook:'Handbook hubs', stale_premises:'Stale premises', stale_dependents:'Stale dependents'};
   return html`<span class="chips" data-printed-counts>${Object.entries(labels).map(([key, title]) =>

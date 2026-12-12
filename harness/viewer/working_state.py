@@ -12,6 +12,7 @@ import heapq
 from itertools import islice
 import json
 
+from harness.contracts import PLAYER_WORKING_STATE
 from harness.evaluation.core.sources import MANIFEST_SCHEMA
 from harness.jsonio import canonical, strict_loads
 from harness.trace.projection import valid_context
@@ -349,6 +350,9 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
     if (not isinstance(manifest, dict) or manifest.get('session') != info.session
             or manifest.get('schema') != MANIFEST_SCHEMA
             or not valid_context(manifest.get('context'))):
+        return result
+    _, raw_opening = _document(read_rooted(run_dir, 'working-state.json', maximum=MAX_STATE_BYTES))
+    if isinstance(raw_opening, dict) and raw_opening.get('schema') != PLAYER_WORKING_STATE:
         return result
     opening = working_state_input(run_dir, (), manifest.get('files'))
     host = read(info)

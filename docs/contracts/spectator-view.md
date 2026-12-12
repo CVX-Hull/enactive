@@ -170,7 +170,7 @@ snapshot with different bytes by `from_index` and lists added, removed (with
 `closed_as`) and changed items with the changed persisted fields, plus newly closed rows.
 `aim_changed`, `situation_changed`, and `episode_changed` indicate prose/slot changes. Copies with the same digest keep their individual source
 labels. The comparison never reconstructs content: it compares persisted fields only, so a
-cut compared to its immediate predecessor changes no item (except when active-item `progress.cuts` increments), while a re-park's new `parked_at_cut`
+cut compared to its immediate predecessor increments `progress.cuts` on every surviving item (including parked items), while a re-park's new `parked_at_cut`
 is a changed field (across omitted pages, `diff_from_previous` compares against the
 earlier surviving snapshot named by `from_index`). Watch renders `aim`, `episode` (with `cut_age`), each item's `ready_when`, host-owned `progress` counters, and each `parked` item's
 `parked_cuts` (`0 cuts parked`, `1 cut parked`, …).
@@ -367,7 +367,7 @@ request number; neither replaces the other.
 | `step` | `tool`, `intent` (`intent_source` is `player_claim`), `keys`, `status` (`ok`, `error`, `refused` or `pending`), `latency_ms`, `arguments_preview`, the request's `reported_provider`, `reported_cost_usd` and token counts, the identifiers, and `result` (mechanical status, reason and receipt dispositions). One request may issue several calls, each carrying the request's cost |
 | `context_cut` | Applied cuts with `outcome: "applied"`, `triggers`, `knowledge_version`, tokens and images before and after, `removed_turns`, `uncovered_turns` and `reason`. They can also record `cut_result` (`target`, `best_effort`, `rescue`), `cumulative_removed_turns`, `briefing_tokens` and `source_ids_count`. Unrecorded values are null. |
 | `coverage_wait` | A span opens on a held-back cut. A repeated reason and covered-operation edge extends the same wait. A different edge, an applied cut, actor settlement, a handoff to a successor actor or the end of the last actor's trace closes the observed span (`ended_by` is `superseded`, `cut`, `settled`, `handoff` or `trace_end`). It remains `active` only at `trace_end`. Fields include `start_request_id`, `end_request_id`, `duration_seconds`, `requests` and `peak_tokens`. |
-| `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, typed `printed_counts` (`world`, `world_compact`, `leads`, `index`, `handbook`, `stale_premises`, `read_ids`) on briefings, and recorded delta counts and preview. |
+| `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, typed `printed_counts` (`world`, `world_compact`, `leads`, `index`, `article_fact_ids`, `read_ids_world`, `read_ids_tactical`, `handbook`, `stale_premises`, `stale_dependents`) on briefings, and recorded delta counts and preview. |
 | `working_state` | `event` identifies a plan commit (`update_plan`, `cut`, `handoff` or `finish` cause), tail notice, handoff or finish. A commit includes its `ordinal` and digests. |
 | `finding` | `finding_kind` (`stall`, `death`, `custody_stop`, `handoff` or `run_end`), `seq_end`, `source`, `payload` |
 
@@ -533,8 +533,9 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
   rows (including row `kind` and bounded article `fact_ids`)
   and original trace line (with `outcome: "undelivered"` rows labelled as attempted
   rather than delivered in the page). An update event also has `outcome`, `previous_version`,
-  its coverage marker, `removed_ids` and the `added`, `updated` and `removed` rows of
-  its text. Selection, delivery and an explicit read are distinct.
+  its coverage marker, its fitted `DELTA_BUCKETS` (`corrections`, `state_changes`, `flag_changes`,
+  `added_facts`, `claim_updates`, `article_changes`) and `delta_ids` (older archived updates retain
+  `removed_ids` and `added`/`updated`/`removed` rows). Selection, delivery and an explicit read are distinct.
   Missing delivery text or a missing join stays unavailable; proximity proves no use.
 - `snapshot_status` is `verified`, `unavailable`, `hash_unavailable` or
   `hash_mismatch`. Entries are served only after the actor's version-matched

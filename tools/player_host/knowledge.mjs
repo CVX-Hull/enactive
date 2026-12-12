@@ -813,7 +813,6 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
   const seeds = boardSeeds(workingState);
   const boardIds = new Set(resolveRefs(knowledge, seeds.ids));
   const groups = stalePremiseGroups(records, knowledge.history, boardIds);
-  const grouped = new Set(groups.flatMap(group => group.dependent_ids));
   const world = {rows:[], unlisted:0, read_ids:[]};
   const tacticalOverflow = {unlisted:records.length - filed.size, read_ids:[]};
   const data = {grants_authority:false, version:knowledge.version, coverage:knowledge.coverage,
@@ -863,6 +862,7 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
     }
   }
 
+  const grouped = new Set(data.stale_premises.flatMap(row => row.dependent_ids));
   const priority = item => {
     if (boardIds.has(item.id)) return 0;
     if (statusOf(item).length) return 1;
@@ -920,29 +920,16 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
     maxChars - envelope(label, data).length - reservedWorldReads - idSpace(records, 1));
   for (const hub of records) {
     if (data.handbook.length === HANDBOOK_HUBS) break;
-    if (!hub.body || (!shown.has(hub.id) && !canList(hub))) continue;
+    if (!hub.body) continue;
     const members = hub.backlinks.filter(link => link.rel === 'part_of')
       .map(link => link.source).sort();
     if (!members.length) continue;
-    let slots = CUT_BRIEFING_ARTICLES - articles - Number(!shown.has(hub.id));
-    const eligible = [];
-    for (const id of members) {
-      const newArticle = byId.get(id).body && !shown.has(id);
-      if (newArticle && !slots) continue;
-      eligible.push(id);
-      slots -= Number(Boolean(newArticle));
-    }
     const separator = Number(data.handbook.length > 0);
-    const fitted = fitDirectoryRow({id:hub.id, title:clipText(hub.title, CUT_BRIEFING_SNIPPET_CHARS), members:eligible},
+    const fitted = fitDirectoryRow({id:hub.id, title:clipText(hub.title, CUT_BRIEFING_SNIPPET_CHARS), members},
       'members', 'unlisted_members', handbookSpace - separator, members.length);
     if (!fitted) continue;
     data.handbook.push(fitted.row);
     handbookSpace -= fitted.chars + separator;
-    for (const id of [hub.id, ...fitted.row.members]) {
-      const item = byId.get(id);
-      if (item.body && !shown.has(id)) list(item);
-      else markShown(item);
-    }
   }
 
   const tactical = records.filter(item => !shown.has(item.id) && !grouped.has(item.id) && !filed.has(item.id));

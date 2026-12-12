@@ -4452,4 +4452,24 @@ def test_typed_briefing_counts_distinguish_printed_prose_and_pointers():
     assert delivery['printed_counts'] == dict(world=1, world_compact=1, leads=1, index=1, article_fact_ids=2,
         read_ids_world=1, read_ids_tactical=1, handbook=1, stale_premises=1, stale_dependents=2)
     assert (delivery['leads_count'], delivery['index_count']) == (1, 1)
-    assert '1 compact world facts' in delivery['summary']
+    assert '1 compact world rows' in delivery['summary']
+
+
+def test_working_state_route_marks_pre_cutover_v3_plan_unavailable(tmp_path):
+    from harness.viewer.working_state import snapshots
+    from harness.viewer.catalog import RunInfo
+
+    run_dir = tmp_path / 'attempt4-like'
+    run_dir.mkdir()
+    session = 'a' * 32
+    (run_dir / 'manifest.json').write_text(json.dumps(dict(
+        schema='campaign-run/19', session=session, context={'ruleset': 'standard'}, files={},
+    )))
+    (run_dir / 'working-state.json').write_text(json.dumps(dict(
+        schema='player-working-state/3', cut_count=0, revision=0, next_id=1, situation='', items=[], recent_closed=[],
+    )))
+    info = RunInfo(session=session, run='attempt4-like', path=tmp_path / 'eval.sqlite3', run_dir=run_dir,
+                   meta={}, facts={}, metrics={}, decisions=0, dollars=0.0)
+    result = snapshots(info)
+    assert result['available'] is False
+    assert result['snapshots'] == []

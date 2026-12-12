@@ -137,7 +137,7 @@ test('clock_label enforces 64 Unicode code points (astral-plane parity with Pyth
 
 const payloadOf = message => JSON.parse(message.text.split('\n')[1]);
 
-test('the handbook fits up to eight flat hubs and counts visible members and orphan leads once', () => {
+test('the handbook fits up to eight flat hubs without removing lead prose or masking omitted articles', () => {
   const value = knowledge();
   for (let n = 0; n < 9; n++) {
     const hub = `hub-${n}`, member = `member-${n}`;
@@ -154,8 +154,29 @@ test('the handbook fits up to eight flat hubs and counts visible members and orp
   assert.deepEqual(data.handbook.map(({id, members}) => [id, members]),
     Array.from({length:8}, (_, n) => [`hub-${8 - n}`, [`member-${8 - n}`]]));
   assert.deepEqual(briefing.printed.handbook, data.handbook.map(row => row.id));
-  assert.deepEqual(briefing.printed.leads, ['hub-0','article-b','article-a','member-0']);
+  assert.equal(briefing.printed.leads.length, value.articles.length);
+  assert.ok(briefing.printed.leads.includes('hub-8') && briefing.printed.leads.includes('member-8'));
   assert.equal(data.memory_map.unlisted.articles, 0);
+
+  // Under article-cap pressure (> 64 articles), handbook still exposes hub members while unlisted.articles counts omitted prose honestly.
+  const crowded = knowledge();
+  const memberIds = [];
+  for (let n = 0; n < 70; n++) {
+    const member = `crowd-member-${n}`;
+    memberIds.push(member);
+    crowded.articles.push(article(member, {body:[{text:'Shared evidence.', facts:['fact-a']}],
+      links:[{rel:'part_of', target:'crowd-hub'}], last_confirmed:position(n + 2)}));
+    crowded.facts[0].cited_by_articles.push(member);
+  }
+  crowded.articles.push(article('crowd-hub', {body:[{text:'Shared evidence.', facts:['fact-a']}],
+    backlinks:memberIds.map(source => ({rel:'part_of', source})), last_confirmed:position(100)}));
+  crowded.facts[0].cited_by_articles.push('crowd-hub');
+  const crowdedBriefing = openingBriefing(validateKnowledge(crowded));
+  const crowdedData = payloadOf(crowdedBriefing);
+  assert.equal(crowdedData.handbook.length, 1);
+  assert.equal(crowdedData.handbook[0].id, 'crowd-hub');
+  assert.ok(crowdedData.handbook[0].members.some(id => !crowdedBriefing.printed.leads.includes(id)));
+  assert.equal(crowdedData.memory_map.unlisted.articles, crowded.articles.length - crowdedBriefing.printed.leads.length);
 });
 
 test('shared stale premises preserve Board pins and promote both kinds of current evidence', () => {

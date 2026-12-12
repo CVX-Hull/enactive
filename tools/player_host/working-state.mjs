@@ -428,8 +428,14 @@ export function applyUpdatePlan(current, args, evidence, accruedActiveDecisions 
     ({id, text, closed_as:explicit.get(id) ?? 'omitted', cut_age:0})).sort((a, b) => byOrdinal(b, a));
   const omitted = closed.filter(item => item.closed_as === 'omitted').map(item => item.id);
   const recent_closed = [...closed, ...current.recent_closed].slice(0, 6);
+  const prevActiveId = current.items.find(item => item.status === 'active')?.id ?? null;
+  const nextActiveId = items.find(item => item.status === 'active')?.id ?? null;
+  const activeChanged = prevActiveId !== nextActiveId;
   const aim = has(args, 'aim') ? args.aim : current.aim;
-  const episode = typeof args.episode === 'string' ? {text:args.episode, cut_age:0} : null;
+  const episode = typeof args.episode !== 'string' ? null
+    : current.episode && args.episode === current.episode.text
+      ? (activeChanged ? null : {...current.episode})
+      : {text:args.episode, cut_age:0};
   const state = validateWorkingState({...current, aim, situation:args.situation, episode, items, recent_closed,
     next_id, revision:current.revision + 1});
   return {state, omitted, evaluation:evaluateWorkingState(state, evidence)};

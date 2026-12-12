@@ -301,9 +301,9 @@ omissions within each counting domain.
 | --- | --- |
 | System, tools and mission objective | Stable prefix. The mission text stays outside retrieval ranking. |
 | Memory Map | Allow 1,200 characters for envelope, map and overflow routing. Count game-wide and world-bound topics separately (up to 12 ranked topics per scope, with deterministic orphan access when `part_of` edges are absent), and distinguish unlisted articles, standalone facts and filed facts. A citation alone does not list a fact. |
-| Working state | Reserve 4,000 characters for `aim`, `situation`, provisional `episode`, active and parked items with their `ready_when`, `parked_cuts`, `progress` and per-ref premise status, and `recent_closed`. Clip `aim`/`episode` prose before dropping item IDs, readiness, premise status or the revision. |
-| Stale premises & World Situation | Protect at least 800 characters with a 6,500-character target. Group non-pinned `needs_review` records with `stale_citations` under `stale_premises` (showing the failed premise, disposition, and any `superseded_by` or `candidate_evidence` IDs) rather than emitting full-prose stale rows, and promote non-article `superseded_by` / `candidate_evidence` rows ahead of routine states. In `world_situation`, admit resolved Board pins first, remaining exception flags second, promoted completion/superseding evidence third, and up to eight additional standalone `state_key` rows fourth, ranked deterministically by Board text and resolved refs using `bm25_1hop`. Break score ties world-bound before game-wide, then newest first. Give routine world-bound rows at most another 800 characters. Use ID-only rows and explicit overflow when prose cannot fit. |
-| Handbook & Tactical Working Set | Emit a mechanical 1-level flat `part_of` article-hub directory (`handbook`, up to 8 hubs, no manual pinned-index pocket) and fill remaining space with `leads` and standalone `index` rows. Under pressure use deterministic `bm25_1hop` with current plan refs, stopword-filtered item text, `ready_when` and `aim` (excluding `episode`), recent validated intents and current read IDs. Clip row text to 240 characters and deduplicate overflow IDs. |
+| Working state | Reserve 4,000 characters for `aim`, `situation`, provisional `episode`, active and parked items with their `ready_when`, `parked_cuts`, `progress` and per-ref premise status, and `recent_closed`. Clip prose (`aim`, `situation`, `episode`, item and closure text) before dropping item IDs, readiness, item-level premise status or the revision; under extreme cap pressure, individual pinned refs are removed first and refitted into remaining space while item-level premise status is preserved. |
+| Stale premises & World Situation | Protect at least 800 characters with a 6,500-character target. Group non-pinned `needs_review` records with `stale_citations` under `stale_premises` (showing the failed premise, disposition, and any `superseded_by` or `candidate_evidence` IDs) rather than emitting full-prose stale rows (any stale group that cannot fit its budget falls back to ordinary candidate tiers), and promote non-article `superseded_by` / `candidate_evidence` rows ahead of routine states. In `world_situation`, admit resolved Board pins first, remaining exception flags second, promoted completion/superseding evidence third, and up to eight additional standalone `state_key` rows fourth, ranked deterministically by Board text and resolved refs using `bm25_1hop`. Break score ties world-bound before game-wide, then newest first. Give routine world-bound rows at most another 800 characters. Use ID-only rows and explicit overflow when prose cannot fit. |
+| Handbook & Tactical Working Set | Emit a mechanical 1-level flat `part_of` article-hub directory (`handbook`, up to 8 hubs, no manual pinned-index pocket) as a compact pointer directory without depriving hubs or members of lead prose or masking omitted articles in `memory_map.unlisted`, and fill remaining space with `leads` and standalone `index` rows. Under pressure use deterministic `bm25_1hop` with current plan refs, stopword-filtered item text, `ready_when` and `aim` (excluding `episode`), recent validated intents and current read IDs. Clip row text to 240 characters and deduplicate overflow IDs. |
 | Append-only tail deltas | Coalesce substantive changes and suppress empty updates. At a cut, give corrections first use of flexible space while preserving protected tiers. |
 
 Optional World Situation standalone rows leave 12 of the 24 standalone slots
@@ -340,8 +340,11 @@ state holds `schema`, `cut_count`, `revision`, `next_id`, `aim`, `situation`, `e
 - `situation` is prose of up to 1,200 UTF-8 bytes for the current tactical context.
 - `episode` is a nullable player-owned provisional working slot (`null` or `{text, cut_age}` where
   `text` is 1–320 UTF-8 bytes and `cut_age` is `0` or `1`). An applied cut advances `cut_age`
-  from `0` to `1` and clears age `1`; changing the active item, omitting `episode` or passing
-  `episode: null` in `update_plan`, or terminating via handoff/finish clears it.
+  from `0` to `1` and clears age `1`. Omitting `episode`, passing `episode: null`, or
+  terminating via handoff/finish clears it. Repeating unchanged `episode` text on the same
+  active item preserves its existing `cut_age` (preventing indefinite 1-cut renewal); switching
+  the active item clears an unchanged echoed episode, while passing new replacement `episode`
+  prose starts at `cut_age: 0`.
 - `items` holds zero to six flat rows (no nested projects or hierarchy). The host assigns each `id` (`p<N>`), never reuses
   one and keeps rows in ID order. Each row has `text` (1–160 bytes), `status`
   (`active` or `parked`, at most one `active`), `ready_when`, `parked_at_cut`, host-owned `progress`
@@ -369,9 +372,10 @@ and an explicit `null` clears it on an `active` row; the host checks a `parked` 
 readiness after that retention, so a new `parked` row without a nonblank `ready_when` is
 rejected. `parked_at_cut` and `progress` are host-owned and never inputs: a row kept `parked` keeps its anchor, and a row
 that becomes `parked` (or is new and `parked`) is anchored at the current `cut_count`;
-an existing row retains its accumulated `progress` (`rewrites` increments when its `text` changes,
-`decisions` accumulates completed `computer_input` decisions while active, and `cuts` increments
-on applied cuts while active).
+an existing row retains its accumulated `progress` (`rewrites` increments when its `text`,
+`status`, or `ready_when` changes; `decisions` accumulates settled successful foreground
+responses while the item is `active`; and `cuts` increments for every surviving item, including
+parked items, on each applied cut).
 Activating a row clears its anchor, and cuts, handoffs and Clean Resume never change it. `closed` lists `{id, status}` with `done` or `dropped` for
 rows the player completes or abandons. A prior row neither kept nor closed becomes
 `omitted`, which the result echoes so an accidental omission never reads as completion.
@@ -417,9 +421,12 @@ It announces a routine cut, surfaces live accrued progress, asks the actor to re
 and `ready_when`, to update the plan when a goal, premise or readiness
 condition has changed, and to continue normal play when the plan still captures the work.
 `strategic-review` is an event-driven advisory notice decoupled from `image_peak` that fires
-when no item is `active` after a cut, active-item completion/closure, or when parked items or
-`aim` exist without an active item. `recurrence-cue` is a strictly advisory, non-blocking,
-game-neutral multi-action cycle recurrence notice (excluding single-repeated-key travel runs,
+when no item is `active` after a cut, after closing/omitting/parking the active item, on a
+carried/resumed empty plan, or when parked items or `aim` exist without an active item
+(premise invalidation is handled separately by `premise-degraded`, `parked-recheck`, and
+`resume-degraded`). `recurrence-cue` is a strictly advisory, non-blocking,
+game-neutral multi-action cycle recurrence notice (requiring at least two distinct non-`wait`
+actions per batch, excluding single-repeated-key travel runs with or without wall-time waits,
 with per-segment cooldown) that reports repeated input shapes and live accrued progress so the
 actor can check observed progress and decide whether to change course.
 `context-capacity` is the sole capacity-based handoff signal. A request that crosses a
@@ -670,7 +677,7 @@ flowchart TB
   U -->|"Yes"| K
   U -->|"No (when armed)"| H["Held back (edge-reported)<br/>History unchanged, reason recorded"]
   H --> V
-  K --> V["Image-block eviction &amp; tail notices<br/>(context-capacity)"]
+  K --> V["Image-block eviction &amp; tail notices<br/>(context-capacity and event notices)"]
   V --> P{"Projected estimate leaves room<br/>for the reply?"}
   P -->|"No"| X["Host stops<br/>No further model call"]
   P -->|"Yes"| D{"Broker admits the hold?"}

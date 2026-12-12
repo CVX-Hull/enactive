@@ -716,7 +716,8 @@ def _briefing_row(turn, line, event, snapshot, opening, shown):
     if snapshot is None:
         return row
     articles = _world_articles(snapshot)
-    listed = set(event.get('article_ids', [])) if printed is None else set(printed['leads'])
+    listed = (set(event.get('article_ids', [])) if printed is None
+              else set(printed['leads']) | set(printed['world']) | set(printed['world_compact']))
     for identity, fact in sorted(_world_facts(snapshot).items()):
         if identity in shown:
             continue

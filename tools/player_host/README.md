@@ -581,7 +581,8 @@ The foreground player uses `update_plan({intent, aim?, situation, episode?, item
 when a goal, premise or readiness condition changes. `aim` (`<= 320` UTF-8 bytes, nullable) carries
 the overarching objective across cuts and lifecycle boundaries (omitting `aim` preserves it; `null` clears it).
 `episode` (`<= 320` UTF-8 bytes, nullable) holds a provisional 1-cut working note that advances `cut_age`
-`0 -> 1` on one cut and clears on the next cut, active-item change, omission/null, or lifecycle end.
+`0 -> 1` on one cut and clears on the next cut, omission/null, lifecycle end, or unchanged carryover across an
+active-item change (repeating unchanged prose on the same active item keeps its `cut_age`; new prose starts at `cut_age: 0`).
 The plan allows up to six items,
 at most one `active`, an observable `ready_when` on every parked item (optional on the
 active one), host-owned per-item `progress: {decisions, rewrites, cuts}`, and up to six earned `refs` per item. A kept ID that omits `ready_when`

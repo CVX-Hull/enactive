@@ -387,7 +387,7 @@ test('strategic review follows an explicit close and recurs only on a new event'
 test('multi-action recurrence catches a repeated cycle and respects the reset and cooldown', () => {
   const tracker = createRecurrenceTracker();
   const sample = n => [{type:'key',key:'x',modifiers:n % 2 ? ['ALT','CTRL'] : ['CTRL','ALT']},
-    n % 2 ? {type:'text',text:'same text'} : {type:'wait',seconds:n}];
+    n % 2 ? {type:'text',text:'same text'} : {type:'key',key:'y'}, {type:'wait',seconds:n}];
   const hits = length => Array.from({length},(_, index) => tracker.record(sample(index),'Inspect','a'.repeat(12)));
   assert.ok(hits(11).every(hit => hit === null));
   assert.deepEqual(hits(1)[0].shapes.map(([, count]) => count),[7,5]);
@@ -396,6 +396,8 @@ test('multi-action recurrence catches a repeated cycle and respects the reset an
   tracker.reset();
   assert.ok(Array.from({length:24},() => tracker.record([{type:'key',key:'x'}])).every(hit => hit === null));
   assert.ok(Array.from({length:24},() => tracker.record([{type:'key',key:'h'},{type:'key',key:'h'},{type:'key',key:'h'}])).every(hit => hit === null));
+  assert.ok(Array.from({length:24},() => tracker.record([{type:'key',key:'h'},{type:'wait',seconds:0.5}])).every(hit => hit === null));
+  assert.ok(Array.from({length:24},() => tracker.record([{type:'key',key:'h'},{type:'wait',seconds:0.5},{type:'key',key:'h'}])).every(hit => hit === null));
 });
 
 test('aim, episode and per-item progress follow update, cut and lifecycle boundaries', () => {
@@ -405,6 +407,12 @@ test('aim, episode and per-item progress follow update, cut and lifecycle bounda
   assert.doesNotMatch(boardSeeds(fresh).text,/episode/);
   const cut = advanceWorkingStateCut(fresh,3);
   assert.deepEqual(cut.episode,{text:'An episode',cut_age:1});
+  // Repeating unchanged episode prose on the same active item preserves cut_age (no infinite TTL renewal).
+  const echoed = applyUpdatePlan(cut,args([active({id:'p1'}),parked({id:'p2'})],{episode:'An episode'}),evidence,0).state;
+  assert.deepEqual(echoed.episode,{text:'An episode',cut_age:1});
+  // Switching the active item clears an unchanged echoed episode, while setting new episode text starts at cut_age 0.
+  const switchedEcho = applyUpdatePlan(cut,args([parked({id:'p1'}),active({id:'p2'})],{episode:'An episode'}),evidence,0).state;
+  assert.equal(switchedEcho.episode,null);
   assert.equal(advanceWorkingStateCut(cut).episode,null);
   const edited = applyUpdatePlan(cut,args([parked({id:'p1'}),active({id:'p2'})],{episode:'New episode'}),evidence,2).state;
   assert.deepEqual(edited.items.map(item => item.progress),[

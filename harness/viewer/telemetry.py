@@ -334,7 +334,7 @@ def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requ
     if f.get('kind') == 'briefing' and kind in ('opening_briefing', 'post_cut_briefing'):
         briefing = [f'{n} {label}' for n, label in ((leads, 'leads'), (index, 'index entries')) if n is not None]
         if printed is not None:
-            labels = {'world': 'world facts', 'world_compact': 'compact world facts', 'article_fact_ids': 'article facts',
+            labels = {'world': 'world rows', 'world_compact': 'compact world rows', 'article_fact_ids': 'article facts',
                       'read_ids_world': 'world read pointers', 'read_ids_tactical': 'tactical read pointers',
                       'handbook': 'handbook hubs', 'stale_premises': 'stale premises', 'stale_dependents': 'stale dependents'}
             briefing.extend(f'{printed[key]} {label}' for key, label in labels.items() if printed[key])

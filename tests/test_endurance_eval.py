@@ -438,3 +438,26 @@ def test_endurance_cli_rejects_retired_campaign_version_without_mutation(tmp_pat
     assert 'expected campaign-run/19' in capsys.readouterr().err
     assert snapshot(run) == before
     assert not markdown.exists()
+
+
+def test_briefing_row_includes_world_situation_articles_in_listed_world_articles():
+    class FakeTurn:
+        def where(self, line):
+            return dict(line=line)
+
+    snapshot = dict(
+        repository_id='r' * 40,
+        articles=[dict(id='world-art', scope=dict(game='cdda', world=None), lifecycle_state='active',
+                       body=[dict(text='World claim', facts=['world-fact'])])],
+        facts=[dict(id='world-fact', scope=dict(game='cdda', world=None), lifecycle_state='active', state_key='camp-status')],
+    )
+    event = dict(
+        version='v1',
+        printed=dict(world=['world-art'], world_compact=[], leads=[], index=[],
+                     article_fact_ids={}, read_ids=dict(world=[], tactical=[]),
+                     handbook=[], stale_premises=[]),
+    )
+    row = endurance_eval._briefing_row(FakeTurn(), 1, event, snapshot, True, set())
+    assert len(row['omissions']) == 1
+    assert row['omissions'][0]['fact_id'] == 'world-fact'
+    assert row['omissions'][0]['listed_world_articles'] == ['world-art']

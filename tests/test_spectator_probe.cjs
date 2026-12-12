@@ -44,8 +44,12 @@ test('the probe observes the live run read-only and records a passing probe.json
   assert.deepEqual(probe.rendered_working_state, {
     dock_matches_api: true, snapshot_matches_api: true, commits_match_api: true,
     plan_items_checked: 2, commits_checked: 2,
+    aim_changed_checked: false, episode_changed_checked: true,
   });
-  assert.deepEqual(probe.rendered_intents, {source: 'host_trace', matches_api: true, rows_checked: 4, intents_checked: 4});
+  assert.deepEqual(probe.rendered_intents, {
+    source: 'host_trace', matches_api: true, rows_checked: 4, intents_checked: 4,
+    printed_deliveries_checked: 1, printed_counts_match_api: true,
+  });
   assert.equal(probe.curator.sleep_consolidation.source_status, 'available');
   assert.equal(probe.curator.rendered_sleep.open, true);
   assert.equal(probe.curator.rendered_sleep_matches_api, true);

@@ -99,8 +99,9 @@ Empty `items` stays valid.
 Optional `aim` (`<= 320` UTF-8 bytes) holds your overarching objective across cuts and lifecycle
 boundaries (omitting `aim` preserves it; send `aim: null` to clear it).
 Keep `situation` concise (`<= 1,200` UTF-8 bytes). Optional `episode` (`<= 320` UTF-8 bytes) holds a
-provisional one-cut working note that clears on the second cut, on active-item change, on omission
-or `null`, or at handoff/finish. Hold at most 6 flat `items`: at most 1 `active`
+provisional one-cut working note that clears on the second cut, on omission or `null`, at handoff/finish,
+or when unchanged prose is carried across an active-item change (repeating unchanged prose on the same
+active item preserves its `cut_age`; passing new prose starts at `cut_age: 0`). Hold at most 6 flat `items`: at most 1 `active`
 and the rest `parked`. `ready_when` is a concrete observable condition (`<= 160` UTF-8 bytes) under
 which an item is ready to pursue; a `parked` item requires one, and an `active` item may keep one.
 When you keep an item's `id`, omitting `ready_when` retains its prior condition, so an item made
