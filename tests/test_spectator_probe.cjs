@@ -34,9 +34,18 @@ test('the probe observes the live run read-only and records a passing probe.json
   assert.equal(probe.post_status_http, 403);
   assert.deepEqual(probe.allowed_probe_403, {method: 'POST', pathname: '/api/status', status: 403});
   assert.equal(probe.feed.drawn_pixels_verified, true);
+  assert.equal(probe.feed.pixels.compositing_verified, true);
+  assert.equal(probe.feed.pixels.non_opaque_pixels, 0);
+  assert.equal(probe.feed.pixels.transparent_source_pixels, 64);
+  assert.equal(probe.feed.pixels.bleed_pixels, 0);
   assert.equal(probe.session_matched, true);
   assert.equal(probe.runpick_selected, fx.sessions.live);
   assert.equal(probe.working_state.intermediate_commits_without_bytes, 0);
+  assert.deepEqual(probe.rendered_working_state, {
+    dock_matches_api: true, snapshot_matches_api: true, commits_match_api: true,
+    plan_items_checked: 2, commits_checked: 2,
+  });
+  assert.deepEqual(probe.rendered_intents, {matches_api: true, rows_checked: 4, intents_checked: 4});
   assert.equal(probe.curator.sleep_consolidation.source_status, 'available');
   assert.equal(probe.curator.rendered_sleep.open, true);
   assert.equal(probe.curator.rendered_sleep_matches_api, true);

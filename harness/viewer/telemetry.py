@@ -34,7 +34,7 @@ from harness.evaluation.core.host import HostFacts, ToolCall, host_facts
 from harness.money import verified_pre_dispatch_refusal
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
-from harness.evaluation.core.sources import (CURRENT_INPUTS, MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, HOST_TELEMETRY, HostCursor, HostEvent,
+from harness.evaluation.core.sources import (CURRENT_INPUTS, MANIFEST_SCHEMA, HOST_TELEMETRY, HostCursor, HostEvent,
     attempt_purpose, background_requests, is_delivered_exposure, read_host_tail, read_manifest)
 from harness.jsonio import canonical, strict_loads
 from harness.money import format_usd, is_canonical_usd, parse_usd
@@ -815,8 +815,6 @@ def _project_run(info: RunInfo, run_dir: Path, directories: list[str], statuses:
             continue
         if not stat.S_ISREG(status.st_mode):
             raise EvaluationError(f'actors/{name}/host.jsonl: unreadable')
-        if status.st_size > MAX_JSON_FILE_BYTES:   # the viewer's input limit: the record answers instead
-            raise EvaluationError(f'actors/{name}/host.jsonl: too_large')
         trace = _advance_trace(info, run_dir, name, status)
         events = (*trace.events, *((trace.provisional,) if trace.provisional is not None else ()))
         actors.append((name, name, events))

@@ -26,6 +26,26 @@ const go = (hash, selector) => S.go(page, hash, selector);
 const disclosure = selector => page.$eval(selector, n => { n.open = true; });
 const requests = async () => (await fx.state()).requests;
 
+test('Watch replaces an opaque frame with same-size alpha-zero pixels over black', async () => {
+  await open();
+  const prefix = fx.sessions.live;
+  const pixel = source => page.$eval(source, canvas => ({
+    size: [canvas.width, canvas.height],
+    rgba: Array.from(canvas.getContext('2d').getImageData(canvas.width - 1, canvas.height - 1, 1, 1).data),
+  }));
+  // The fixture's first capture is opaque red in the corner. The second has alpha zero there.
+  await page.click('#story [data-jump="1"]');
+  const first = `#feed[data-source-id="${prefix}-1"]`;
+  await S.visible(page, first);
+  const opaque = await pixel(first);
+  assert.deepEqual(opaque.rgba, [255, 0, 0, 255]);
+
+  await page.click('#backlive');
+  const second = `#feed[data-source-id="${prefix}-4"]`;
+  await S.visible(page, second);
+  assert.deepEqual(await pixel(second), {size: opaque.size, rgba: [0, 0, 0, 255]});
+});
+
 test('Watch shows the verified flat plan with premises, recent closures and its commits', async () => {
   await open({width: 390, height: 800, mobile: true});
   const dock = '#working-state-dock';

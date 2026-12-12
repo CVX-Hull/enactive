@@ -8,6 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
+const {isDeepStrictEqual} = require('node:util');
 const S = require('../tests/fixtures/spectator/support.cjs');
 
 const PROBE_SCHEMA = 'spectator-probe/1';
@@ -49,17 +50,33 @@ const getJson = (page, route) => page.evaluate(async (r, timeoutMs) => {
   return {status: response.status, body};
 }, route, FETCH_TIMEOUT_MS);
 
-const drawnPixels = page => page.evaluate(() => {
+const drawnPixels = page => page.evaluate(async () => {
+  const {store} = await import('/app/data.js');
   const canvas = document.getElementById('feed');
-  if (!canvas || canvas.hidden || !canvas.width || !canvas.height) {
-    return {verified: false, width: canvas?.width ?? 0, height: canvas?.height ?? 0};
+  const frame = document.getElementById('frame');
+  const {width, height} = canvas;
+  if (canvas.hidden || !width || !height || frame.naturalWidth !== width || frame.naturalHeight !== height
+      || canvas.dataset.sourceId !== store.control.frameSource?.source_id || frame.src !== store.control.frameUrl) {
+    return {verified: false, compositing_verified: false, width, height};
   }
-  const {data} = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+  const {data} = canvas.getContext('2d').getImageData(0, 0, width, height);
+  const source = new OffscreenCanvas(width, height).getContext('2d');
+  source.drawImage(frame, 0, 0);
+  const original = source.getImageData(0, 0, width, height).data;
   const seen = new Set();
-  for (let i = 0; i < data.length && seen.size < 64; i += 4 * 7) {
-    seen.add((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
+  let nonOpaque = 0, transparent = 0, bleed = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] !== 255) nonOpaque++;
+    const color = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+    if (original[i + 3] === 0) {
+      transparent++;
+      if (color !== 0) bleed++;
+    }
+    if (i % 28 === 0 && seen.size < 64) seen.add(color);
   }
-  return {verified: seen.size > 1, width: canvas.width, height: canvas.height, distinct_colors_sampled: seen.size};
+  return {verified: seen.size > 1, compositing_verified: nonOpaque === 0 && bleed === 0,
+    width, height, distinct_colors_sampled: seen.size, non_opaque_pixels: nonOpaque,
+    transparent_source_pixels: transparent, bleed_pixels: bleed};
 });
 
 const options = page => page.$$eval('#runpick option', os => os.map(o => ({
@@ -112,6 +129,85 @@ function sleepMatchesRendered(apiSleep, rendered) {
   return true;
 }
 
+async function inspectRenderedWorkingState(page, summary, workingState, events) {
+  const plan = workingState.snapshots.at(-1);
+  const expectedItems = (plan?.items ?? []).map(item => [item.id, item.status, item.text, item.ready_when || null]);
+  expectedItems.sort((a, b) => Number(b[1] === 'active') - Number(a[1] === 'active'));
+  const expectedEvents = events.items.map(event => [event.event, event.cause, event.actor,
+    event.request_id ?? 'Not recorded', String(event.revision), event.tool_call_id ?? 'Not recorded',
+    event.working_state_sha256, event.commit_sha256]);
+  if (summary.working_state) {
+    await page.$eval('#working-state-dock', dock => {
+      for (const details of dock.querySelectorAll(':scope > details')) details.open = true;
+    });
+    await S.visible(page, plan ? '.plan-reader' : '#working-state-dock > details .insuf');
+    await S.visible(page, expectedEvents.length ? '.plan-history [data-plan-event]' : '.plan-history > p');
+  }
+  const rendered = await page.evaluate(() => {
+    const dock = document.getElementById('working-state-dock');
+    const text = selector => dock?.querySelector(selector)?.textContent ?? null;
+    return {
+      dock: Boolean(dock),
+      active: text('#watch-plan-active')?.trim() ?? null,
+      degraded: text('[data-plan-degraded]')?.trim() ?? null,
+      sha: text('[data-plan-sha]'),
+      situation: text('.plan-situation'),
+      items: [...(dock?.querySelectorAll('[data-plan-item]') ?? [])].map(row => [
+        row.dataset.planItem, row.dataset.status, row.querySelector('.plan-text')?.textContent,
+        row.querySelector('[data-plan-ready]')?.textContent ?? null,
+      ]),
+      events: [...(dock?.querySelectorAll('[data-plan-event]') ?? [])].map(row => [
+        row.dataset.planEvent, row.dataset.cause, ...Array.from(row.querySelectorAll('dd'), cell => cell.textContent),
+      ]),
+    };
+  });
+  const activeItem = plan?.items.find(item => item.status === 'active');
+  const expectedActive = plan ? (activeItem ? `active ${activeItem.text}` : 'No active item.') : null;
+  const active = rendered.degraded ? rendered.active.slice(0, -rendered.degraded.length).trimEnd() : rendered.active;
+  return {
+    dock_matches_api: rendered.dock === Boolean(summary.working_state) && active === expectedActive,
+    snapshot_matches_api: rendered.sha === (plan?.working_state_sha256 ?? null)
+      && rendered.situation === (plan ? plan.situation || 'No situation recorded.' : null)
+      && isDeepStrictEqual(rendered.items, expectedItems),
+    commits_match_api: isDeepStrictEqual(rendered.events, expectedEvents),
+    plan_items_checked: rendered.items.length,
+    commits_checked: rendered.events.length,
+  };
+}
+
+async function inspectRenderedIntents(page, prefix, summary, schema) {
+  await S.visible(page, '#story');
+  const rendered = await page.$$eval('#story [data-kind="step"]', rows => rows.map(row => [
+    row.dataset.entry, row.querySelector('.intent:not(.plain)')?.textContent ?? null,
+  ]));
+  const remaining = new Map(rendered);
+  let after = 0, intents = 0, matches = true;
+  // Match the visible window by stable entry ID. Live findings can change the order between requests.
+  for (let i = 0; i < 40; i++) {
+    const {status, body} = await getJson(page, `${prefix}/feed?after=${after}&limit=500`);
+    if (status !== 200 || body?.schema !== schema
+        || body.source !== (summary.host_telemetry ? 'host_trace' : 'evaluation_record')) {
+      matches = false;
+      break;
+    }
+    for (const row of body.items) {
+      const id = String(row.id);
+      if (!remaining.has(id)) continue;
+      if (row.intent) intents++;
+      matches = matches && remaining.get(id) === (row.intent || null);
+      remaining.delete(id);
+    }
+    if (!remaining.size || body.next == null) {
+      // A visible window with no step rows cannot certify an API page already carrying intents.
+      if (!rendered.length && body.items.some(row => row.intent)) matches = false;
+      break;
+    }
+    after = body.next;
+  }
+  return {matches_api: matches && remaining.size === 0, rows_checked: rendered.length - remaining.size,
+    intents_checked: intents};
+}
+
 async function observe(page, args, record, contracts) {
   await S.until(page, () => document.querySelector('#connection[data-state="ok"]'));
   await S.visible(page, '#feed');
@@ -141,12 +237,14 @@ async function observe(page, args, record, contracts) {
   record.runs_schema = runs.body?.schema ?? null;
 
   const reads = {};
+  const bodies = {};
   let apiSleep = null;
   if (session) {
     const prefix = `/api/view/run/${session}`;
     for (const name of ['summary', 'working-state', 'working-state/events', 'curator']) {
       const {status: http, body} = await getJson(page, `${prefix}/${name}`);
       reads[name] = {http, schema: body?.schema ?? null};
+      bodies[name] = body;
       if (name === 'working-state') {
         record.working_state = {
           available: body?.available ?? null,
@@ -167,6 +265,13 @@ async function observe(page, args, record, contracts) {
           rendered_sleep_matches_api: false,
         };
       }
+    }
+    if (record.session_matched && record.runpick_selected === session
+        && ['summary', 'working-state', 'working-state/events'].every(name =>
+          reads[name].http === 200 && reads[name].schema === contracts.SPECTATOR_VIEW)) {
+      record.rendered_working_state = await inspectRenderedWorkingState(page, bodies.summary,
+        bodies['working-state'], bodies['working-state/events']);
+      record.rendered_intents = await inspectRenderedIntents(page, prefix, bodies.summary, contracts.SPECTATOR_VIEW);
     }
   }
   record.reads = reads;
@@ -294,6 +399,8 @@ async function main() {
   const runsOk = record.runs_http === 200 && record.runs_schema === contracts.SPECTATOR_VIEW;
   const pickerOk = Boolean(record.resolved_session) && record.runpick_selected === record.resolved_session;
   const workingStateOk = record.working_state?.intermediate_commits_without_bytes === 0;
+  const renderedState = record.rendered_working_state;
+  const renderedStateOk = renderedState?.dock_matches_api && renderedState.snapshot_matches_api && renderedState.commits_match_api;
   const sleepOk = record.curator?.rendered_sleep_matches_api === true;
   const siblingOk = !args['sibling-session'] || (
     record.sibling?.http === 200
@@ -307,12 +414,15 @@ async function main() {
     && record.post_status_http === 403
     && record.allowed_probe_403 !== null
     && record.feed?.drawn_pixels_verified === true
+    && record.feed.pixels.compositing_verified === true
     && statusOk
     && record.session_matched === true
     && pickerOk
     && runsOk
     && readsOk
     && workingStateOk
+    && renderedStateOk
+    && record.rendered_intents?.matches_api === true
     && sleepOk
     && siblingOk;
   record.captured_ended_at = new Date().toISOString();
