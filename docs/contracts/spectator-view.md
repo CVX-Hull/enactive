@@ -224,7 +224,7 @@ The full event history uses offset paging and exposes `items`, `next` and
 `summary`, `feed` and `telemetry` project the run's `actors/*/host.jsonl` with the
 evaluator's own [trace](player-host-telemetry.md) parser when a request needs them. The
 [evaluation record](evaluation-record.md) stores none of it. A trace that is absent,
-unsupported, damaged, exceeds the parser's per-line or event-count limits, is behind a
+unsupported, damaged, exceeds the parser's per-line or line-count limits, is behind a
 symlink, or belongs to another session is no source:
 `host_telemetry` is `null`, and the other two routes use the evaluation record alone and
 say so in `source` (`host_trace` or `evaluation_record`). A last line still being written
@@ -234,7 +234,7 @@ is ignored. The viewer parses the traces once for each state of the files.
 file and the curator sessions are opened from the run directory down, one path component
 at a time. A symlink at any component, the run directory included, or anything but a
 regular file, is unreadable. Whole-file JSON reads stop at 16 MiB; host traces stream
-incrementally under the evaluator parser's per-line and event-count bounds. An
+incrementally under the evaluator parser's per-line and line-count bounds. An
 operator-named file is read under the same limits and may not itself be a symlink; its
 directories are the operator's choice.
 

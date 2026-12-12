@@ -202,9 +202,9 @@ and sends one intentional `POST /api/status` (`redirect: 'manual'`) that the gat
 403. Invalid CLI arguments exit `2` before creating files; once arguments validate, it always writes
 `probe.json` (`spectator-probe/1`, even on observation failure) alongside any screenshots captured
 before a failure (`watch.png`, `curator.png` with Sleep disclosure opened, and `diagnostics.png`),
-exiting nonzero unless the feed canvas drew pixels, the active session and run-picker selection matched,
+exiting nonzero unless the feed canvas drew pixels with clean opaque compositing, the active session and run-picker selection matched,
 all required spectator endpoints answered HTTP 200 on current schemas with `intermediate_commits_without_bytes == 0`,
-rendered Sleep panels agreed with the API, the browser saw no unexpected failure or blocked mutation,
+rendered working-state, story intents (`source == "host_trace"`), and Sleep panels agreed with the API, the browser saw no unexpected failure or blocked mutation,
 and (with `--sibling-session`) the closed sibling run reported Sleep `other_run` in both API and UI.
 It is outside readiness, Pause, spend and [ADR 008](../decisions/008-evaluation-and-spectator.md)'s
 mid-run isolation: its result never gates admission or stops play.

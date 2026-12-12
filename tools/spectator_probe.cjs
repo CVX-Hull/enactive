@@ -181,12 +181,14 @@ async function inspectRenderedIntents(page, prefix, summary, schema) {
     row.dataset.entry, row.querySelector('.intent:not(.plain)')?.textContent ?? null,
   ]));
   const remaining = new Map(rendered);
-  let after = 0, intents = 0, matches = true;
-  // Match the visible window by stable entry ID. Live findings can change the order between requests.
+  const numericIds = rendered.map(([id]) => Number(id)).filter(Number.isSafeInteger);
+  let after = numericIds.length ? Math.max(0, Math.min(...numericIds) - 1) : 0;
+  let intents = 0, matches = Boolean(summary.host_telemetry), source = null;
+  // Match the visible window by stable entry ID starting at its earliest visible order, so long runs stay bounded.
   for (let i = 0; i < 40; i++) {
     const {status, body} = await getJson(page, `${prefix}/feed?after=${after}&limit=500`);
-    if (status !== 200 || body?.schema !== schema
-        || body.source !== (summary.host_telemetry ? 'host_trace' : 'evaluation_record')) {
+    source = body?.source ?? source;
+    if (status !== 200 || body?.schema !== schema || body.source !== 'host_trace') {
       matches = false;
       break;
     }
@@ -204,7 +206,7 @@ async function inspectRenderedIntents(page, prefix, summary, schema) {
     }
     after = body.next;
   }
-  return {matches_api: matches && remaining.size === 0, rows_checked: rendered.length - remaining.size,
+  return {source, matches_api: matches && remaining.size === 0, rows_checked: rendered.length - remaining.size,
     intents_checked: intents};
 }
 
@@ -269,9 +271,22 @@ async function observe(page, args, record, contracts) {
     if (record.session_matched && record.runpick_selected === session
         && ['summary', 'working-state', 'working-state/events'].every(name =>
           reads[name].http === 200 && reads[name].schema === contracts.SPECTATOR_VIEW)) {
-      record.rendered_working_state = await inspectRenderedWorkingState(page, bodies.summary,
-        bodies['working-state'], bodies['working-state/events']);
-      record.rendered_intents = await inspectRenderedIntents(page, prefix, bodies.summary, contracts.SPECTATOR_VIEW);
+      let currentBodies = bodies;
+      await S.waitFor(async () => {
+        const checked = await inspectRenderedWorkingState(page, currentBodies.summary,
+          currentBodies['working-state'], currentBodies['working-state/events']);
+        record.rendered_working_state = checked;
+        if (checked.dock_matches_api && checked.snapshot_matches_api && checked.commits_match_api) return true;
+        const fresh = {};
+        for (const name of ['summary', 'working-state', 'working-state/events']) {
+          const {status: http, body} = await getJson(page, `${prefix}/${name}`);
+          if (http !== 200 || body?.schema !== contracts.SPECTATOR_VIEW) return false;
+          fresh[name] = body;
+        }
+        currentBodies = fresh;
+        return false;
+      }, 'rendered working-state parity', 9000).catch(() => {});
+      record.rendered_intents = await inspectRenderedIntents(page, prefix, currentBodies.summary, contracts.SPECTATOR_VIEW);
     }
   }
   record.reads = reads;

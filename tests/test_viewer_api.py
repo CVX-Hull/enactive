@@ -1665,6 +1665,8 @@ def test_large_host_trace_preserves_intents_while_whole_file_reads_stay_bounded(
     assert any(row.get('intent') == 'Open the menu.' for row in feed['items'])
     assert client.get('/api/view/run/mission/telemetry').json()['source'] == 'host_trace'
     assert client.get('/api/view/run/mission/summary').json()['host_telemetry'] is not None
+    assert client.get('/api/view/run/mission/context/request-1').status_code == 200
+    assert client.get('/api/view/run/mission/knowledge?actor=actor-1&request=request-1').status_code == 200
     state, snapshot, data = curator.read_rooted(directory, 'actors', 'actor-1', 'host.jsonl')
     assert (state, snapshot['bytes'], data) == ('too_large', MAX_JSON_FILE_BYTES + 1, None)
 
