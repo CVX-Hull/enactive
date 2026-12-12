@@ -1,9 +1,13 @@
 """Preflight binds a frozen lineage and never consumes its claim."""
+import json
+
 import pytest
 
 from harness.computer.protocol import ControlError
 from tests.test_campaign_run import git, package, validate, write_manifest
+from harness.player.source_index import empty_source_index
 from tools import campaign_package
+from harness.jsonio import file_sha256
 from tools.lineage_head import Lineage
 
 
@@ -50,3 +54,18 @@ def test_freezing_writes_current_contract_without_consuming_the_claim(tmp_path):
     assert validate(directory, tmp_path)[0] == frozen
     assert frozen['schema'] == 'campaign-run/19' and frozen['lineage']['config_sha256'] == profile['lineage']['config_sha256']
     assert path.read_bytes() != original and lineage.read()[0]['claim'] is None
+
+
+def test_multi_day_lineage_source_index_above_one_mebibyte_passes_preflight(tmp_path):
+    directory, profile = package(tmp_path)
+    index = empty_source_index(profile['labels']['world'], profile['labels']['lineage'])
+    for number in range(18000):
+        alias = f'{number:032x}'
+        index['roots'][alias] = dict(path=f'.runtime/evidence/ancestor-{number}', provenance='closed-session',
+                                     session_id=alias, evidence_manifest_sha256=None)
+    path = directory / 'source-index.json'
+    path.write_text(json.dumps(index))
+    assert path.stat().st_size > 3_500_000
+    profile['files'][path.name] = file_sha256(path)
+    write_manifest(directory, profile)
+    assert validate(directory, tmp_path)[0] == profile

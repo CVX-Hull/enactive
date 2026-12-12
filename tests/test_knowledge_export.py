@@ -1175,3 +1175,48 @@ def test_changed_restatement_changed_back_never_recovers_equivalence(tmp_path):
         version = builder.commit_version(coverage_session='recorded-run', last_step=step)
     doc = publish(dict(repo_path=builder.path, version=version), world='land', lineage='main')
     assert doc['history']['replaced']['tank-original'] == dict(reason='changed', by=['tank-returned'], premise='uncertain')
+
+
+def test_units_assign_exclusive_and_shared_facts_across_many_articles():
+    count = 4000
+    facts = [dict(id=f'own-{n}') for n in range(count)] + [dict(id='shared'), dict(id='loose')]
+    articles = [dict(id=f'article-{n}', body=[dict(facts=[f'own-{n}', 'shared'] if n < 2 else [f'own-{n}'])])
+                for n in range(count)]
+    layout = units(dict(articles=articles, facts=facts))
+    by_id = {unit['id']: unit for unit in layout['units']}
+    assert by_id['article-0']['fact_ids'] == ['own-0'] and by_id['article-3999']['fact_ids'] == ['own-3999']
+    assert by_id['loose'] == dict(id='loose', article_id=None, fact_ids=['loose'])
+    assert 'shared' not in by_id and layout['shared'] == [dict(fact_id='shared', article_ids=['article-0', 'article-1'])]
+
+
+@pytest.mark.parametrize('private, text, expected', [
+    ({'Nest-7', 'a b'}, 'see nest-7.', True),
+    ({'Nest-7'}, 'nest-70 and x-nest-7', False),
+    ({'nest-7'}, 'NEST-7', True),
+    ({'a b'}, 'the A  b and a b', True),
+    ({'a b'}, 'xa b', False),
+    ({'0123456789abcdef0123456789abcdef-3'}, 'frame 0123456789ABCDEF0123456789abcdef-3 here', True),
+    ({'0123456789abcdef0123456789abcdef-3'}, '0123456789abcdef0123456789abcdef-33', False),
+    (set(), 'anything', False),
+])
+def test_unsafe_matcher_keeps_the_bounded_name_and_frame_rules(private, text, expected):
+    from tools.knowledge_export import _unsafe_strings
+    unsafe = _unsafe_strings(private)
+    assert unsafe(text) is expected
+    assert unsafe(dict(text=text, id=text)) is expected and unsafe(dict(id=text, kind='x')) is False
+    unsafe.extend({'later'})
+    assert unsafe('a later one') is True
+
+
+def test_anchor_display_prefers_latest_reading_then_unsuperseded_archive_subject():
+    from tools.knowledge_export import _TargetView
+    facts = [dict(id='a', state_key='door-state', subject='old door', seen=dict(order=[1, 1, 1])),
+             dict(id='b', state_key='door-state', subject='new door', seen=dict(order=[1, 1, 2])),
+             dict(id='c', state_key='bare-key', seen=dict(order=[1, 1, 3]))]
+    archive = dict(records=[
+        dict(id='x', state_key='gone-state', subject='kept', disposition='ended', observed=dict(order=[1, 1, 1])),
+        dict(id='y', state_key='gone-state', subject='later', disposition='replaced', observed=dict(order=[1, 1, 2])),
+        dict(id='z', state_key='gone-state', subject='retracted', disposition='retracted', observed=dict(order=[1, 1, 9]))])
+    display = _TargetView._anchor_displays(facts, archive)
+    assert [display(key) for key in ('door-state', 'bare-key', 'gone-state', 'missing-key')] == [
+        'new door', 'bare key', 'later', 'missing key']

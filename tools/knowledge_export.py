@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import copy
 import hashlib
 import json
@@ -74,8 +74,11 @@ def units(knowledge: dict) -> dict:
     for article in knowledge['articles']:
         for identity in {f for claim in article['body'] for f in claim['facts']}:
             cited.setdefault(identity, set()).add(article['id'])
-    result = [dict(id=a['id'], article_id=a['id'],
-                   fact_ids=sorted(f for f, owners in cited.items() if owners == {a['id']}))
+    exclusive: dict[str, list[str]] = {}
+    for identity, owners in cited.items():
+        if len(owners) == 1:
+            exclusive.setdefault(next(iter(owners)), []).append(identity)
+    result = [dict(id=a['id'], article_id=a['id'], fact_ids=sorted(exclusive.get(a['id'], ())))
               for a in knowledge['articles']]
     result.extend(dict(id=f['id'], article_id=None, fact_ids=[f['id']])
                   for f in knowledge['facts'] if f['id'] not in cited)
@@ -300,18 +303,33 @@ class _TargetView(temporal.BranchView):
             return False
         return temporal._match(check._axes(scope), self.context)
 
-    def _anchor_display(self, anchor: str, delivered_facts: list[dict], archive: dict) -> str:
-        readings = [row for row in delivered_facts if row.get('state_key') == anchor]
-        if readings:
-            subjects = [row for row in readings if row.get('subject')]
-            return (max(subjects, key=lambda r: (r['seen']['order'], r['id']))['subject']
-                    if subjects else anchor.replace('-', ' '))
-        historical = [row for row in archive['records']
-                      if row.get('state_key') == anchor and row.get('subject')
-                      and row['disposition'] not in ('corrected', 'retracted')]
-        if historical:
-            return max(historical, key=lambda r: (r['observed']['order'], r['id']))['subject']
-        return anchor.replace('-', ' ')
+    @staticmethod
+    def _anchor_displays(delivered_facts: list[dict], archive: dict | None):
+        """One pass over readings and archive records; `display(anchor)` is then a dict lookup."""
+        read: set[str] = set()
+        best: dict[str, tuple[tuple, dict]] = {}
+        for row in delivered_facts:
+            key = row.get('state_key')
+            if key is None:
+                continue
+            read.add(key)
+            if row.get('subject'):
+                rank = (row['seen']['order'], row['id'])
+                if key not in best or rank > best[key][0]:
+                    best[key] = rank, row
+        old: dict[str, tuple[tuple, dict]] = {}
+        for row in (archive['records'] if archive is not None else ()):
+            key = row.get('state_key')
+            if key is not None and row.get('subject') and row['disposition'] not in ('corrected', 'retracted'):
+                rank = (row['observed']['order'], row['id'])
+                if key not in old or rank > old[key][0]:
+                    old[key] = rank, row
+
+        def display(anchor: str) -> str:
+            if anchor in read:
+                return best[anchor][1]['subject'] if anchor in best else anchor.replace('-', ' ')
+            return old[anchor][1]['subject'] if anchor in old else anchor.replace('-', ' ')
+        return display
 
     def eligible(self) -> tuple[dict, int]:
         self.internal = {}
@@ -455,12 +473,14 @@ class _TargetView(temporal.BranchView):
         public_facts = {row['id'] for row in delivered['facts'] if not row['unverified_branch']}
         current_sources = {row['id']: row['citation_source_ids'] for row in delivered['facts']
                            if row['id'] in public_facts}
+        citing_count: Counter[str] = Counter(source for frames in current_sources.values() for source in set(frames))
         entries = {}
         for identity, (row, disposition, successors) in historical.items():
             certificate = history['replaced'].get(identity, {}).get('premise')
             # A substantive successor cannot by itself independently disclose the old citation.
-            shared_sources = {source for fact_id, frames in current_sources.items()
-                              if certificate == 'ok' or fact_id not in successors for source in frames}
+            shared_sources = _SharedSources(citing_count, () if certificate == 'ok' else
+                                            [current_sources[fact_id] for fact_id in set(successors)
+                                             if fact_id in current_sources])
             scope = dict(row['scope'])
             if 'world' in scope:
                 scope['world'] = None
@@ -490,19 +510,20 @@ class _TargetView(temporal.BranchView):
         internal_ids = set(snap.rows) | {check.owner(row) for row in snap.rows.values()}
         private_sources = snap.provenance['frames'].keys() - _citation_sources(delivered)
         named_history = set(history['replaced']) | set(history['ended']) | set(history['retracted'])
+        fixed = named_history | set(public) | {row.get('revision', row['id']) for row in public.values()}
+        # Entries only leave, so the private strings only grow: extend the matcher by what each pass removes.
+        unsafe = _unsafe_strings(internal_ids - (fixed | set(entries)) | labels | private_sources)
+        sizer = _ArchiveAliases(delivered, snap)
         while entries:
-            permitted = named_history | set(public) | {row.get('revision', row['id']) for row in public.values()} | set(entries)
-            unsafe = _unsafe_strings(internal_ids - permitted | labels | private_sources)
             allowed_facts = public_facts | {i for i, row in entries.items() if row['kind'] == 'fact'}
-            probe = copy.deepcopy(dict(delivered, archive={'records': list(entries.values())}))
-            _alias_sessions(probe, snap)
-            checked = {record['id']: record for record in probe['archive']['records']}
+            checked = sizer.records(entries)
             rejected = {i for i, record in entries.items()
                         if not self.disclose_old_body(record, allowed_facts, unsafe, _archive_size(checked[i]))}
             if not rejected:
                 break
             for identity in rejected:
                 del entries[identity]
+            unsafe.extend({i for i in rejected if i in internal_ids and i not in fixed})
         return {'records': [entries[identity] for identity in sorted(entries)]}
 
     def knowledge(self) -> tuple[dict, int]:
@@ -521,30 +542,103 @@ def _archive_size(record: dict) -> int:
     return len(canonical(record, sort_keys=True).encode('utf-8'))
 
 
-def _unsafe_strings(private: set[str]):
-    frame_names = {value for value in private if FRAME_REFERENCE.fullmatch(value)}
-    frames = {value.lower() for value in frame_names}
-    names = private - frame_names
-    pattern = re.compile(r'(?<![a-z0-9@-])(?:' + '|'.join(map(re.escape, sorted(names))) +
-                         r')(?![a-z0-9@-])', re.IGNORECASE | re.ASCII) if names else None
+_PLAIN_NAME = re.compile(r'[A-Za-z0-9@-]+', re.ASCII)
 
-    def unsafe(value) -> bool:
-        if not private:
+
+class _SharedSources:
+    """Frames cited by a delivered fact outside the successors, without materialising a set per record."""
+
+    def __init__(self, citing_count: Counter, successor_frames: list):
+        self.citing_count = citing_count
+        self.removed: Counter[str] = Counter(source for frames in successor_frames for source in set(frames))
+
+    def __contains__(self, source: str) -> bool:
+        return self.citing_count.get(source, 0) - self.removed.get(source, 0) > 0
+
+
+class _ArchiveAliases:
+    """Archive records with session aliases applied, as `_alias_sessions` would give a full probe copy."""
+
+    def __init__(self, delivered: dict, snapshot: _Snapshot):
+        self.snapshot, self.delivered = snapshot, delivered
+        self.current = {p['session'] for p in
+                        [a['last_confirmed'] for a in delivered['articles']] + [f['seen'] for f in delivered['facts']]}
+        if delivered['coverage'] is not None:
+            self.current.add(delivered['coverage']['session'])
+        self.earliest: dict[str, tuple] = {}
+        for position in snapshot.provenance['frames'].values():
+            order = tuple(position['order'])
+            name = position['session']
+            if name not in self.earliest or order < self.earliest[name]:
+                self.earliest[name] = order
+
+    def records(self, entries: dict[str, dict]) -> dict[str, dict]:
+        names = self.current | {record['observed']['session'] for record in entries.values()}
+        first = {name: self.earliest[name] for name in names if name in self.earliest}
+        aliases: dict[str, str] = {}
+        for group in (self.current, names - self.current):
+            remaining = sorted(group - aliases.keys(), key=lambda name: (name not in first, first.get(name), name))
+            aliases.update({name: f's{index:02d}' for index, name in enumerate(remaining, len(aliases) + 1)})
+        result = {}
+        for identity, record in entries.items():
+            record = copy.deepcopy(record)
+            record['observed']['session'] = aliases[record['observed']['session']]
+            result[identity] = record
+        return result
+
+
+class _Unsafe:
+    """Case-insensitive private-name and frame matching in one linear scan of each string.
+
+    A name made only of `[a-z0-9@-]` can match only as a whole maximal run of those characters,
+    so it is a set lookup; any other name keeps the bounded regular expression."""
+
+    def __init__(self, private: set[str]):
+        self.frames: set[str] = set()
+        self.plain: set[str] = set()
+        self.other: set[str] = set()
+        self.pattern = None
+        self.extend(private)
+
+    def extend(self, private) -> None:
+        for value in private:
+            if FRAME_REFERENCE.fullmatch(value):
+                self.frames.add(value.lower())
+            elif _PLAIN_NAME.fullmatch(value):
+                self.plain.add(value.lower())
+            else:
+                self.other.add(value)
+                self.pattern = None
+        if self.other and self.pattern is None:
+            self.pattern = re.compile(r'(?<![a-z0-9@-])(?:' + '|'.join(map(re.escape, sorted(self.other))) +
+                                      r')(?![a-z0-9@-])', re.IGNORECASE | re.ASCII)
+        self.private = bool(self.frames or self.plain or self.other)
+
+    def text(self, value: str) -> bool:
+        if self.plain and any(run[0].lower() in self.plain for run in _PLAIN_NAME.finditer(value)):
+            return True
+        if self.pattern is not None and self.pattern.search(value) is not None:
+            return True
+        return bool(self.frames) and any(match[0].lower() in self.frames for match in FRAME_REFERENCE.finditer(value))
+
+    def __call__(self, value) -> bool:
+        if not self.private:
             return False
         if isinstance(value, str):
-            return ((pattern is not None and pattern.search(value) is not None)
-                    or (bool(frames) and any(match[0].lower() in frames for match in FRAME_REFERENCE.finditer(value))))
+            return self.text(value)
         if isinstance(value, list):
-            return any(unsafe(item) for item in value)
+            return any(self(item) for item in value)
         if isinstance(value, dict):
-            return any(unsafe(item) for field, item in value.items()
+            return any(self(item) for field, item in value.items()
                        if field in ('text', 'title', 'lead', 'subject', 'when', 'state_key', 'anchor_display',
                                     'body', 'tags', 'scope', 'facts', 'clock_label')
                        or field not in ('id', 'kind', 'branch_relation', 'disposition',
                                         'successor_ids', 'sources', 'statement_kind', 'world', 'game', 'session', 'actor', 'order'))
         return False
 
-    return unsafe
+
+def _unsafe_strings(private: set[str]) -> _Unsafe:
+    return _Unsafe(private)
 
 
 def _public_record(row: dict, relation: str | None, facts: dict, snapshot: _Snapshot) -> dict:
@@ -617,15 +711,10 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
     review.update(full_contested - contested)
     _scrub_projection(delivered, eligible, target)
 
+    display = _TargetView._anchor_displays(delivered['facts'], delivered['archive'] if target is not None else None)
     for fact in delivered['facts']:
         if 'anchor' in fact:
-            anchor = fact['anchor']
-            if target is not None:
-                fact['anchor_display'] = target._anchor_display(anchor, delivered['facts'], delivered['archive'])
-            else:
-                candidates = [r for r in delivered['facts'] if r.get('state_key') == anchor and r.get('subject')]
-                fact['anchor_display'] = (max(candidates, key=lambda r: (r['seen']['order'], r['id']))['subject']
-                                          if candidates else anchor.replace('-', ' '))
+            fact['anchor_display'] = display(fact['anchor'])
 
     # Emit backlinks: depends_on state_key targets attach backlinks to every delivered reading carrying that key.
     backlink_tuples: set[tuple[str, str, str]] = set()
