@@ -211,46 +211,46 @@ def _history(repo: Repository) -> tuple[Mapping[str, dict[str, bytes]], set[str]
 
     schema_valid: set[str] = set()
     history = temporal.PinnedHistory(snapshots)
-    with snapshots.reading():
-        for version in snapshots:
-            if cached is not None and version in cached.commits:
-                continue
-            files = snapshots[version]
-            try:
-                if set(files) not in (required, required | {'coverage.json'}):
-                    raise ValueError('unsupported snapshot layout')
-                if files['programs/.keep'] or files['tests/.keep']:
-                    raise ValueError('unsupported program or test content')
-                if _knowledge_metadata(files['knowledge.json']) != {'schema': SCHEMA, 'game': repo.game}:
-                    raise ValueError('foreign knowledge metadata')
-                provenance = strict_loads(files['provenance.json'])
-                raw_lines = [line for line in files['facts.jsonl'].decode().split('\n') if line.strip()]
-                rows = [strict_loads(line) for line in raw_lines]
-                json.dumps((rows, provenance), ensure_ascii=False, allow_nan=False).encode('utf-8')
-                coverage = _coverage(strict_loads(files['coverage.json'])) if 'coverage.json' in files else None
-                records = check.validate_snapshot(rows, provenance, repo.game, version, coverage=coverage,
-                                                  _raw_lines=raw_lines, _schema_valid=schema_valid, history=history)
-                if 'last_admission' in provenance:
-                    admission = provenance['last_admission']
-                    citations = admission['citations']
-                    if (set(admission) != {'coverage', 'citations'} or not isinstance(citations, list)
-                            or len(citations) != len(set(citations))
-                            or any(frame not in provenance['frames'] for frame in citations)):
-                        raise ValueError('invalid admission provenance')
-                    _coverage(admission['coverage'])
-                check._merge_sessions(reservations, provenance)
-                for identity, record in records.items():
-                    claimed = record['published_in'], record['record'], record['session']
-                    if claimed[0] == version:
-                        origins.setdefault(identity, claimed)
-                    if origins.get(identity) != claimed:
-                        raise ValueError('invalid record origin')
-            except (ValueError, KeyError, TypeError, RecursionError) as error:
-                raise KnowledgeError(f'incompatible history at {version}: {error}') from error
-            identities.update(check.owner(record) for record in rows)
-            keys.update(check.state_keys(rows))
-            if identities & keys:
-                raise KnowledgeError(f'incompatible history at {version}: state_key collides with record ID or slug')
+    uncached = [version for version in snapshots if cached is None or version not in cached.commits]
+    if uncached:
+        with snapshots.reading():
+            for version in uncached:
+                files = snapshots[version]
+                try:
+                    if set(files) not in (required, required | {'coverage.json'}):
+                        raise ValueError('unsupported snapshot layout')
+                    if files['programs/.keep'] or files['tests/.keep']:
+                        raise ValueError('unsupported program or test content')
+                    if _knowledge_metadata(files['knowledge.json']) != {'schema': SCHEMA, 'game': repo.game}:
+                        raise ValueError('foreign knowledge metadata')
+                    provenance = strict_loads(files['provenance.json'])
+                    raw_lines = [line for line in files['facts.jsonl'].decode().split('\n') if line.strip()]
+                    rows = [strict_loads(line) for line in raw_lines]
+                    json.dumps((rows, provenance), ensure_ascii=False, allow_nan=False).encode('utf-8')
+                    coverage = _coverage(strict_loads(files['coverage.json'])) if 'coverage.json' in files else None
+                    records = check.validate_snapshot(rows, provenance, repo.game, version, coverage=coverage,
+                                                      _raw_lines=raw_lines, _schema_valid=schema_valid, history=history)
+                    if 'last_admission' in provenance:
+                        admission = provenance['last_admission']
+                        citations = admission['citations']
+                        if (set(admission) != {'coverage', 'citations'} or not isinstance(citations, list)
+                                or len(citations) != len(set(citations))
+                                or any(frame not in provenance['frames'] for frame in citations)):
+                            raise ValueError('invalid admission provenance')
+                        _coverage(admission['coverage'])
+                    check._merge_sessions(reservations, provenance)
+                    for identity, record in records.items():
+                        claimed = record['published_in'], record['record'], record['session']
+                        if claimed[0] == version:
+                            origins.setdefault(identity, claimed)
+                        if origins.get(identity) != claimed:
+                            raise ValueError('invalid record origin')
+                except (ValueError, KeyError, TypeError, RecursionError) as error:
+                    raise KnowledgeError(f'incompatible history at {version}: {error}') from error
+                identities.update(check.owner(record) for record in rows)
+                keys.update(check.state_keys(rows))
+                if identities & keys:
+                    raise KnowledgeError(f'incompatible history at {version}: state_key collides with record ID or slug')
     repo._validated_history = _ValidatedHistory(repo.game, commits, origins, identities, keys, reservations)
     return snapshots, identities.copy(), deepcopy(reservations), keys.copy()
 
@@ -357,9 +357,12 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
             if target not in snapshots:
                 failure = 'unknown target'
                 raise KnowledgeError('unknown target')
+            # Verify both target and current snapshot bytes before modifying the worktree.
+            target_files = snapshots[target]
+            current_files = snapshots[current]
             failure = 'publication failed'
             repo.reconcile()
-            if snapshots[target] == snapshots[current]:
+            if target_files == current_files:
                 result['status'], result['version'] = 'unchanged', current
             else:
                 next_version = f'v{int(current[1:]) + 1}'
@@ -367,7 +370,7 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
                 metadata = json.dumps(result['restore'])
                 message = (f'Restore {target} as {next_version}\n\noperation: {result["operation_id"]}\n'
                            f'base: {current}\nrestored-from: {target}\nrestore: {metadata}')
-                result['version'] = repo.commit_snapshot(snapshots[target], message)
+                result['version'] = repo.commit_snapshot(target_files, message)
                 result['status'] = 'published'
         except (KnowledgeError, OSError, UnicodeError) as error:
             if next_version:

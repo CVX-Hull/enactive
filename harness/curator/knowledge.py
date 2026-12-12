@@ -288,6 +288,17 @@ class Repository:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(self._show(version, raw))
 
+    def export_snapshot(self, files: dict[str, bytes], dest: Path) -> None:
+        """Write an already-verified snapshot mapping into the new directory `dest`, without `.git`."""
+        dest = Path(dest)
+        if dest.exists():
+            raise KnowledgeError(f'export destination exists: {dest}')
+        dest.mkdir(parents=True)
+        for raw in sorted(files):
+            target = dest.joinpath(*_safe(raw).parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(files[raw])
+
     def records(self, version: str | None = None) -> list[dict]:
         text = self._show(self._resolve(version), 'facts.jsonl').decode('utf-8')
         return [strict_loads(line, KnowledgeError) for line in text.split('\n') if line.strip()]

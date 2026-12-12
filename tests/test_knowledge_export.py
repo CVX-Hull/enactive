@@ -1215,7 +1215,7 @@ def test_anchor_display_prefers_latest_reading_then_unsuperseded_archive_subject
              dict(id='c', state_key='bare-key', seen=dict(order=[1, 1, 3]))]
     archive = dict(records=[
         dict(id='x', state_key='gone-state', subject='kept', disposition='ended', observed=dict(order=[1, 1, 1])),
-        dict(id='y', state_key='gone-state', subject='later', disposition='replaced', observed=dict(order=[1, 1, 2])),
+        dict(id='y', state_key='gone-state', subject='later', disposition='restated', observed=dict(order=[1, 1, 2])),
         dict(id='z', state_key='gone-state', subject='retracted', disposition='retracted', observed=dict(order=[1, 1, 9]))])
     display = _TargetView._anchor_displays(facts, archive)
     assert [display(key) for key in ('door-state', 'bare-key', 'gone-state', 'missing-key')] == [

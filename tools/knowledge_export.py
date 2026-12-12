@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 import copy
 import hashlib
 import json
@@ -511,19 +512,48 @@ class _TargetView(temporal.BranchView):
         private_sources = snap.provenance['frames'].keys() - _citation_sources(delivered)
         named_history = set(history['replaced']) | set(history['ended']) | set(history['retracted'])
         fixed = named_history | set(public) | {row.get('revision', row['id']) for row in public.values()}
-        # Entries only leave, so the private strings only grow: extend the matcher by what each pass removes.
+        # Entries only leave, so the private strings only grow: extend the matcher and recheck only affected entries.
         unsafe = _unsafe_strings(internal_ids - (fixed | set(entries)) | labels | private_sources)
         sizer = _ArchiveAliases(delivered, snap)
-        while entries:
-            allowed_facts = public_facts | {i for i, row in entries.items() if row['kind'] == 'fact'}
-            checked = sizer.records(entries)
-            rejected = {i for i, record in entries.items()
-                        if not self.disclose_old_body(record, allowed_facts, unsafe, _archive_size(checked[i]))}
+        token_entries: dict[str, set[str]] = defaultdict(set)
+        fact_articles: dict[str, set[str]] = defaultdict(set)
+        session_entries: dict[str, set[str]] = defaultdict(set)
+        for identity, record in entries.items():
+            for tok in _record_plain_tokens(record):
+                token_entries[tok].add(identity)
+            if record['kind'] != 'fact':
+                for fid in check.cited_facts(record):
+                    fact_articles[fid].add(identity)
+            session_entries[record['observed']['session']].add(identity)
+        allowed_facts = public_facts | {i for i, row in entries.items() if row['kind'] == 'fact'}
+        prev_aliases = sizer.aliases(entries)
+        to_recheck: set[str] = set(entries)
+        while to_recheck and entries:
+            rejected = {i for i in to_recheck
+                        if not self.disclose_old_body(entries[i], allowed_facts, unsafe,
+                                                      sizer.record_size(entries[i], prev_aliases))}
             if not rejected:
                 break
+            newly_private = {i for i in rejected if i in internal_ids and i not in fixed}
             for identity in rejected:
-                del entries[identity]
-            unsafe.extend({i for i in rejected if i in internal_ids and i not in fixed})
+                row = entries.pop(identity)
+                if row['kind'] == 'fact':
+                    allowed_facts.discard(identity)
+            unsafe.extend(newly_private)
+            next_recheck: set[str] = set()
+            if any(FRAME_REFERENCE.fullmatch(val) or not _PLAIN_NAME.fullmatch(val) for val in newly_private):
+                next_recheck.update(entries)
+            else:
+                for val in newly_private:
+                    next_recheck.update(token_entries.get(val.lower(), ()))
+            for identity in rejected:
+                next_recheck.update(fact_articles.get(identity, ()))
+            new_aliases = sizer.aliases(entries)
+            for sess, alias in new_aliases.items():
+                if prev_aliases.get(sess) != alias:
+                    next_recheck.update(session_entries.get(sess, ()))
+            prev_aliases = new_aliases
+            to_recheck = next_recheck & entries.keys()
         return {'records': [entries[identity] for identity in sorted(entries)]}
 
     def knowledge(self) -> tuple[dict, int]:
@@ -572,19 +602,39 @@ class _ArchiveAliases:
             if name not in self.earliest or order < self.earliest[name]:
                 self.earliest[name] = order
 
-    def records(self, entries: dict[str, dict]) -> dict[str, dict]:
+    def aliases(self, entries: dict[str, dict]) -> dict[str, str]:
         names = self.current | {record['observed']['session'] for record in entries.values()}
         first = {name: self.earliest[name] for name in names if name in self.earliest}
         aliases: dict[str, str] = {}
         for group in (self.current, names - self.current):
             remaining = sorted(group - aliases.keys(), key=lambda name: (name not in first, first.get(name), name))
             aliases.update({name: f's{index:02d}' for index, name in enumerate(remaining, len(aliases) + 1)})
-        result = {}
-        for identity, record in entries.items():
-            record = copy.deepcopy(record)
-            record['observed']['session'] = aliases[record['observed']['session']]
-            result[identity] = record
-        return result
+        return aliases
+
+    def record_size(self, record: dict, aliases: dict[str, str]) -> int:
+        aliased = dict(record, observed=dict(record['observed'], session=aliases[record['observed']['session']]))
+        return _archive_size(aliased)
+
+    def records(self, entries: dict[str, dict]) -> dict[str, dict]:
+        aliases = self.aliases(entries)
+        return {identity: dict(record, observed=dict(record['observed'], session=aliases[record['observed']['session']]))
+                for identity, record in entries.items()}
+
+
+def _record_plain_tokens(value) -> Iterator[str]:
+    if isinstance(value, str):
+        for run in _PLAIN_NAME.finditer(value):
+            yield run[0].lower()
+    elif isinstance(value, list):
+        for item in value:
+            yield from _record_plain_tokens(item)
+    elif isinstance(value, dict):
+        for field, item in value.items():
+            if field in ('text', 'title', 'lead', 'subject', 'when', 'state_key', 'anchor_display',
+                         'body', 'tags', 'scope', 'facts', 'clock_label') or field not in (
+                'id', 'kind', 'branch_relation', 'disposition', 'successor_ids', 'sources',
+                'statement_kind', 'world', 'game', 'session', 'actor', 'order'):
+                yield from _record_plain_tokens(item)
 
 
 class _Unsafe:

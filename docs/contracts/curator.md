@@ -68,7 +68,8 @@ A published tree holds exactly these files:
   writes `v0` with no records. Version tags `v0` through `v<N>` must be consecutive
   lightweight tags forming a single parent chain rooted at `v0` with no
   `refs/replace/*` overrides and valid Git object hashes; the gate verifies this
-  commit and object chain on every history read.
+  commit chain on every history read and verifies each tag's tree and blob hashes when
+  validating an uncached tag or reading that tag's snapshot on demand.
 - **Other formats.** Readers and writers refuse another repository or record schema with
   a message to start a new repository. Earlier store versions, `ontology/types.json`
   and `curator-type/2` are retired.
