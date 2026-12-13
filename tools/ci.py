@@ -13,6 +13,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -223,7 +224,7 @@ def check_pr_models_line(event: dict) -> str | None:
             "checks presence only and does not restrict which coding agent, model or effort was chosen.")
 
 
-def main(argv=None) -> None:
+def main(argv=()) -> None:
     parser = argparse.ArgumentParser(description="Select a hosted validation profile.")
     parser.add_argument("--check-models", action="store_true", help="Require a Models: line on pull requests.")
     args = parser.parse_args(argv)
@@ -249,4 +250,4 @@ def main(argv=None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])
