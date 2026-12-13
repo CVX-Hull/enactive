@@ -477,14 +477,16 @@ import { knowledge } from './tools/player_host/test/delivery-scenario.mjs';
 import { openingBriefing, validateKnowledge } from './tools/player_host/knowledge.mjs';
 const bound = {scope:{game:'example', world:null}, branch_relation:'same'};
 const value = {...knowledge('v1'), articles:[], facts:[]};
-value.articles.push(article('article-a', {body:[{text:'Claim', facts:['filed-a']}], last_confirmed:position(1)}));
-value.facts.push(fact('filed-a', {...bound, cited_by_articles:['article-a']}));
-for (let n = 0; n < 5; n++) value.facts.push(fact(`state-${n}`, {...bound, statement_kind:'state', state_key:`key-${n}`, seen:position(n + 2)}));
-for (let n = 0; n < 7; n++) value.facts.push(fact(`plain-${n}`, {tags:[`topic-${n}`], seen:position(n + 10)}));
+for (let n = 0; n < 3; n++) {
+  value.articles.push(article(`article-${n}`, {body:[{text:`Claim ${n}`, facts:[`filed-${n}`]}], last_confirmed:position(1)}));
+  value.facts.push(fact(`filed-${n}`, {...bound, cited_by_articles:[`article-${n}`]}));
+}
+for (let n = 0; n < 14; n++) value.facts.push(fact(`state-${n}`, {...bound, statement_kind:'state', state_key:`key-${n}`, seen:position(n + 2)}));
+for (let n = 0; n < 40; n++) value.facts.push(fact(`plain-${n}`, {tags:[`topic-${n}`], seen:position(n + 20)}));
 const briefing = openingBriefing(validateKnowledge(value));
 const filed = new Set(value.articles.flatMap(a => a.body.flatMap(c => c.facts)));
 const unfiled = new Set(value.facts.map(f => f.id).filter(id => !filed.has(id)));
-const shown = [...briefing.printed.world, ...briefing.printed.index].filter(id => unfiled.has(id));
+const shown = [...briefing.printed.world, ...briefing.printed.world_compact, ...briefing.printed.index].filter(id => unfiled.has(id));
 console.log(JSON.stringify({value, printed:briefing.printed, text:briefing.text, expected:new Set(shown).size,
   index:briefing.printed.index.length}));
 """
@@ -496,6 +498,10 @@ console.log(JSON.stringify({value, printed:briefing.printed, text:briefing.text,
     # The fixture must put standalone facts in World Situation as well as the Tactical Index.
     assert any(identity.startswith('state-') for identity in printed['world'])
     assert found['expected'] > found['index'] > 0
+    # All 24 standalone slots are filled; filed facts, articles and overflow pointers are excluded.
+    assert found['expected'] == 24
+    assert printed['read_ids']['tactical'] and printed['leads']
+    assert not {'filed-0', 'filed-1', 'filed-2'} & (set(printed['world']) | set(printed['index']))
     campaign = Campaign(tmp_path/'admission')
     actor = 'actor-1'
     write(campaign.path/'delivered-knowledge.json', found['value'])
@@ -516,3 +522,11 @@ def test_shown_standalone_facts_without_a_snapshot_falls_back_to_the_printed_ind
     snapshot = dict(facts=[dict(id='a'), dict(id='b'), dict(id='f')],
                     articles=[dict(body=[dict(facts=['f'])])])
     assert endurance_eval._shown_standalone_facts(dict(printed=dict(world=['a', 'f'], index=['b'])), snapshot) == 2
+
+
+def test_shown_standalone_facts_counts_compact_world_rows_but_not_articles_or_pointers():
+    snapshot = dict(facts=[dict(id=name) for name in ('a', 'c', 'i', 'f', 'p')],
+                    articles=[dict(id='art', body=[dict(facts=['f'])])])
+    printed = dict(world=['a', 'art'], world_compact=['c', 'f'], index=['i'], leads=['art'],
+                   read_ids=dict(world=['p'], tactical=[]))
+    assert endurance_eval._shown_standalone_facts(dict(printed=printed), snapshot) == 3

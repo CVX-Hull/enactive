@@ -720,3 +720,126 @@ def test_private_briefing_reconstruction_matches_the_producers_and_keeps_text_pr
                                               sha256=found['request-1']['sha256'])])
     assert {k: v['matches'] for k, v in verify_private_briefings(found, manifests).items()} == {
         'request-1': True, 'request-9': None}
+
+
+def _private_actor(tmp_path, *, pins=(), events=None, state=None, with_snapshot_file=True, session='s01'):
+    """A sealed actor directory whose working state may carry source pins; returns (run, actor, root)."""
+    from pathlib import Path
+    import shutil
+    import subprocess
+    from tools.player_working_state import empty_working_state, serialize_working_state
+    root = Path(__file__).resolve().parents[1]
+    if shutil.which('node') is None or not (root / 'tools' / 'player_host' / 'node_modules').is_dir():
+        pytest.skip('node and the installed player-host packages are unavailable')
+    knowledge = json.loads((root / 'tests' / 'fixtures' / 'empty-delivered-knowledge.json').read_text())
+    run = tmp_path / 'run'
+    actor = run / 'actors' / 'actor-1'
+    (actor / 'knowledge').mkdir(parents=True)
+    (run / 'working-state-commits').mkdir()
+    (actor / 'prompt.txt').write_text('Play carefully.')
+    (actor / 'delivered-knowledge.json').write_text(json.dumps(knowledge))
+    if with_snapshot_file:
+        (actor / 'knowledge' / 'v1.json').write_text(json.dumps(knowledge))
+    if pins:
+        script = ("import {item, plan} from './tools/player_host/test/plan-fixture.mjs';"
+                  "import {serializeWorkingState} from './tools/player_host/working-state.mjs';"
+                  "const refs = process.argv.slice(1).map(id => ({kind:'source_id', id}));"
+                  "process.stdout.write(serializeWorkingState(plan([item(1, {status:'active', ready_when:null, refs,"
+                  " progress:{decisions:0, rewrites:0, cuts:0}})])));")
+        (actor / 'working-state.json').write_bytes(subprocess.check_output(
+            ['node', '--input-type=module', '-e', script, *pins], cwd=root) + b'\n')
+    else:
+        (actor / 'working-state.json').write_bytes(serialize_working_state(state or empty_working_state()) + b'\n')
+    (run / 'working-state-commits' / 'v2.json').write_text(
+        json.dumps(dict(ordinal=2, cause='cut', state=empty_working_state())))
+    events = events or [dict(type='host-start', session=session), dict(type='request-start', request_id='request-1')]
+    (actor / 'host.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
+    return run, actor, root
+
+
+def test_private_briefing_cut_to_the_opening_snapshot_works_from_a_relative_path(tmp_path, monkeypatch):
+    from pathlib import Path
+    from tools.eviction_prefix_replay import reconstruct_private_briefings
+    events = [dict(type='host-start', session='s01'), dict(type='request-start', request_id='request-1'),
+              dict(type='context-cut', request_id='request-9', outcome='cut', knowledge_version=None,
+                   working_state_revision=2)]
+    run, actor, _ = _private_actor(tmp_path, events=events, with_snapshot_file=False)
+    monkeypatch.chdir(tmp_path)
+    found = reconstruct_private_briefings(Path('run/actors/actor-1'))
+    assert set(found) == {'request-1', 'request-9'}
+    assert all(row.get('unverified') is None for row in found.values())
+
+
+def test_private_briefing_classifies_carried_source_pins_like_the_host(tmp_path):
+    from tools.eviction_prefix_replay import reconstruct_private_briefings, verify_private_briefings
+    session = 'a' * 32
+    pin = f'{session}-7'
+    plain = reconstruct_private_briefings(_private_actor(tmp_path / 'plain', pins=[pin], session=session)[1])
+    run, actor, _ = _private_actor(tmp_path / 'sourced', pins=[pin], session=session)
+    (run / 'sources').mkdir()
+    (run / 'sources' / f'{pin}.png').write_bytes(b'\x89PNG')
+    sourced = reconstruct_private_briefings(actor)
+    # An issued-in-this-session pin with its frozen frame is retrievable; without the frame it is not.
+    assert sourced['request-1']['sha256'] != plain['request-1']['sha256']
+    # A predecessor's pin whose indexed bytes cannot be read here cannot be verified, never silently mismatched.
+    foreign = f"{'b' * 32}-3"
+    run, actor, _ = _private_actor(tmp_path / 'foreign', pins=[foreign], session=session)
+    (run / 'source-index.json').write_text(json.dumps(dict(
+        schema='player-source-index/2', roots=dict(r=dict(path='.runtime/gone', session_id='b' * 32)),
+        sources={foreign: dict(root='r', relpath='frames/3.png', source=dict(sha256='0' * 64))})))
+    found = reconstruct_private_briefings(actor)
+    assert found['request-1']['unverified'] == 'carried-source-pin-unreadable'
+    manifests = dict(found and {'request-1': dict(parts=[dict(role='system', kind='text'), dict(
+        role='user', kind='text', bytes=found['request-1']['bytes'], sha256=found['request-1']['sha256'])])})
+    assert verify_private_briefings(found, manifests)['request-1']['matches'] is None
+
+
+def test_private_briefing_errors_never_carry_artifact_text(tmp_path):
+    from tools.eviction_prefix_replay import reconstruct_private_briefings
+    sentinel = 'SECRET-SENTINEL-4471'
+    events = [dict(type='host-start', session='s01'), dict(type='request-start', request_id='request-1'),
+              dict(type='context-cut', request_id='request-9', outcome='cut', knowledge_version=None,
+                   working_state_revision=2)]
+    run, actor, _ = _private_actor(tmp_path, events=events)
+    (run / 'working-state-commits' / 'v2.json').write_text('{"state": "' + sentinel + '" ')
+    with pytest.raises(ValueError) as error:
+        reconstruct_private_briefings(actor)
+    assert sentinel not in str(error.value)
+    assert 'working-state-commit' in str(error.value)
+    (actor / 'prompt.txt').unlink()
+    (actor / 'working-state.json').write_text(sentinel)
+    with pytest.raises(ValueError) as error:
+        reconstruct_private_briefings(actor)
+    assert sentinel not in str(error.value)
+
+
+def test_held_cut_intervals_keep_the_open_tail_and_use_cut_event_walls():
+    from tools.eviction_prefix_replay import held_cut_intervals
+    requests = [dict(cut_row('r1', 'held-back', wall=20), cut_wall=18),
+                cut_row('r2', wall=30), cut_row('r3', wall=40, event='image-eviction', write=700)]
+    polls = [dict(ended_wall=19, covered_prefix=dict(settled_through=2, end=5)),
+             dict(ended_wall=39, covered_prefix=dict(settled_through=6, end=9)),
+             dict(ended_wall=17, covered_prefix=dict(settled_through=1))]
+    versions = [dict(version='v1', baseline=False, first_present_ended_wall=35, restore=None,
+                     coverage=dict(last_step=4), covered_end=3)]
+    [span] = held_cut_intervals(requests, polls, versions)
+    assert (span['closed_by'], span['last_held_request_id'], span['start_wall'], span['end_wall']) == (None, 'r1', 18, 40)
+    assert (span['polls'], span['settled_through'], span['covered_prefix_end']) == (2, [2, 6], 9)
+    assert (span['eviction_rewrites'], span['eviction_rewrite_cache_write_tokens']) == (1, 700)
+    assert span['published_versions'] == [dict(version='v1', first_present_ended_wall=35, restore=False,
+                                               coverage=dict(last_step=4), covered_end=3)]
+    assert span['runner_join_status'] == 'complete'
+
+
+def test_malformed_runner_rows_leave_the_base_replay_intact(tmp_path):
+    from tools.eviction_prefix_replay import held_cut_intervals, read_runner_rows
+    directory = tmp_path / 'curator-runner'
+    directory.mkdir()
+    (directory / 'polls.jsonl').write_text('{"ended_wall": 25}\n{not json\n[1]\n{"ended_wall": 26, "covered_prefix": {}}\n{"half')
+    (directory / 'versions.jsonl').write_text('{"baseline": false, "first_present_ended_wall": 25}\n')
+    polls, polls_complete = read_runner_rows(tmp_path, 'polls.jsonl')
+    versions, versions_complete = read_runner_rows(tmp_path, 'versions.jsonl')
+    assert [row['ended_wall'] for row in polls] == [25, 26] and not polls_complete and versions_complete
+    requests = [cut_row('r1', 'held-back', wall=20), cut_row('r2', 'cut', wall=30)]
+    [span] = held_cut_intervals(requests, polls, versions, runner_complete=polls_complete and versions_complete)
+    assert (span['polls'], span['published_versions'], span['runner_join_status']) == (2, [], 'partial')

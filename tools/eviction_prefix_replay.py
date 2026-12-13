@@ -755,7 +755,7 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         endpoint = (response.get('reported_provider') or '').casefold()
         reference_key = endpoint, projection['protected_images']
         detail = dict(request_id=request_id, logical_request_id=logical, retry=retry, event=event_class,
-                      wall=event.wall,
+                      wall=event.wall, cut_wall=cuts[logical].wall if cut and not retry else None,
                       previous_part_count=len(previous), part_count=len(observed), reused_prefix_parts=reuse,
                       first_change=first_change(previous, observed), evicted_images=len(evicted),
                       newly_omitted_images=len(introduced_omissions),
@@ -886,22 +886,43 @@ def read_run_traces(run, schedule=None):
 
 
 def read_runner_rows(run, name):
-    """Complete JSON lines of `curator-runner/<name>` (a half-written last line is not read); [] when absent."""
+    """`(rows, complete)` of `curator-runner/<name>`: the complete JSON-object lines (a half-written last line is not
+    read) and whether every non-empty line was one; `([], True)` when the file is absent. A malformed or non-object
+    line is skipped and makes `complete` false, never an error: the runner files are a join, not the base replay."""
     path = run / 'curator-runner' / name
     if not path.is_file():
-        return []
-    data = path.read_text()
-    return [json.loads(line) for line in data[:data.rfind('\n') + 1].splitlines() if line.strip()]
+        return [], True
+    try:
+        data = path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return [], False
+    rows, complete = [], True
+    for line in data[:data.rfind('\n') + 1].splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        if isinstance(row, dict):
+            rows.append(row)
+        else:
+            complete = False
+    return rows, complete
 
 
-def held_cut_intervals(requests, polls, versions):
+def held_cut_intervals(requests, polls, versions, *, runner_complete=True):
     """Maximal runs of consecutive foreground requests whose recorded cut was `held-back`, joined with the curator
     runner's polls, its published coverage versions and the foreground eviction rewrites inside each run.
-    `requests` are the detail rows of one actor (with `wall`), `polls` the rows of `polls.jsonl` and `versions` the
-    rows of `versions.jsonl`. A poll or version is joined by its wall time lying in the interval from the first
-    held request's wall to the wall of the request that ends the hold (or the last held request). Rows without a
-    wall are never joined by time. A version listed more than once is counted once. The host records a `held-back`
-    cut only when its reason changes, so `held_events` counts those records, not requests. `closed_by` is the outcome of the cut that ended the hold, else null."""
+    `requests` are the detail rows of one actor (with `wall` and, where a cut was recorded, `cut_wall`), `polls` the
+    rows of `polls.jsonl` and `versions` the rows of `versions.jsonl`. A poll or version is joined by its wall time
+    lying in the interval from the first held request to the request that ends the hold; a hold nothing ended
+    (`closed_by` null) runs to the actor's last request, so trailing polls and eviction rewrites are kept. A request's
+    boundary time is its cut event's own recorded wall, else its manifest wall. Rows without a wall are never joined
+    by time. A version listed more than once is counted once. The host records a `held-back` cut only when its
+    reason changes, so `held_events` counts those records, not requests. `closed_by` is the outcome of the cut that
+    ended the hold, else null. `runner_join_status` is `complete`, or `partial` when `runner_complete` is false or a
+    runner row lacked a field the join reads; the base replay never depends on it."""
     intervals, current = [], None
     for index, row in enumerate(requests):
         held = bool(row.get('cut')) and row['cut']['outcome'] == 'held-back' and not row['retry']
@@ -919,26 +940,34 @@ def held_cut_intervals(requests, polls, versions):
         intervals.append(current)
     result = []
     for span in intervals:
-        rows = requests[span['first']:span.get('end', span['last']) + 1]
-        walls = [row['wall'] for row in rows if row.get('wall') is not None]
+        rows = requests[span['first']:span['end'] + 1] if 'end' in span else requests[span['first']:]
+        walls = [row['cut_wall'] if row.get('cut_wall') is not None else row.get('wall') for row in rows]
+        walls = [wall for wall in walls if wall is not None]
         start, end = (min(walls), max(walls)) if walls else (None, None)
 
         def within(wall, start=start, end=end):
             return start is not None and isinstance(wall, (int, float)) and start <= wall <= end
         inside = [poll for poll in polls if within(poll.get('ended_wall'))]
+        candidates = [row for row in versions if not row.get('baseline') and within(row.get('first_present_ended_wall'))]
+        status = 'complete' if runner_complete else 'partial'
+        if any('version' not in row for row in candidates):
+            status = 'partial'
         published = list({row['version']: dict(version=row['version'],
                                                first_present_ended_wall=row['first_present_ended_wall'],
-                                               restore=row['restore'] is not None)
-                          for row in versions if not row.get('baseline')
-                          and within(row.get('first_present_ended_wall'))}.values())
-        settled = [poll['covered_prefix']['settled_through'] for poll in inside
-                   if isinstance(poll.get('covered_prefix'), dict)]
+                                               restore=row.get('restore') is not None,
+                                               coverage=row.get('coverage'), covered_end=row.get('covered_end'))
+                          for row in candidates if 'version' in row}.values())
+        prefixes = [poll['covered_prefix'] for poll in inside if isinstance(poll.get('covered_prefix'), dict)]
+        settled = [prefix['settled_through'] for prefix in prefixes if isinstance(prefix.get('settled_through'), (int, float))]
+        if len(settled) != len(inside):
+            status = 'partial'
         rewrites = [row for row in rows if row['event'].startswith('image-eviction')]
         result.append(dict(
             first_request_id=requests[span['first']]['request_id'], last_held_request_id=requests[span['last']]['request_id'],
             held_events=sum(1 for row in rows if row.get('cut') and row['cut']['outcome'] == 'held-back'), closed_by=span.get('closed_by'),
-            start_wall=start, end_wall=end, polls=len(inside),
+            start_wall=start, end_wall=end, polls=len(inside), runner_join_status=status,
             settled_through=[min(settled), max(settled)] if settled else None,
+            covered_prefix_end=prefixes[-1].get('end') if prefixes else None,
             published_versions=published,
             eviction_rewrites=len(rewrites),
             eviction_rewrite_cache_write_tokens=sum(row.get('cache_write_tokens', 0) for row in rewrites)))
@@ -946,14 +975,19 @@ def held_cut_intervals(requests, polls, versions):
 
 
 PRIVATE_BRIEFING_SCRIPT = """
-import {readFileSync as read, existsSync} from 'node:fs';
+import {readFileSync as read, lstatSync as lstat} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {cutKnowledge, openingBriefing, validateKnowledge} from './tools/player_host/knowledge.mjs';
-import {boardEvidence, parseWorkingState} from './tools/player_host/working-state.mjs';
+import {boardEvidence, classifySourcePins, parseWorkingState} from './tools/player_host/working-state.mjs';
 
+// A failure names only the artifact being read, never its contents.
+let step = 'setup';
+const artifact = name => name.startsWith('knowledge/') ? 'knowledge-snapshot'
+  : name.startsWith('working-state-commits/') ? 'working-state-commit' : name.replace(/[^a-z.-]/g, '');
+try {
 const [actorDirectory, runDirectory] = process.argv.slice(1);
-const file = (directory, name) => read(join(directory, name));
+const file = (directory, name) => { step = artifact(name); return read(join(directory, name)); };
 const data = (directory, name) => JSON.parse(file(directory, name));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const prompt = file(actorDirectory, 'prompt.txt').toString();
@@ -972,13 +1006,49 @@ const remember = (set, value, limit) => {
   set.add(value);
   if (set.size > limit) set.delete(set.values().next().value);
 };
-const sources = new Set(), recentIntents = new Set(), recentReadIds = new Set(), calls = new Map();
+const issued = new Set(), recentIntents = new Set(), recentReadIds = new Set(), calls = new Map();
 let boundary = validateKnowledge(data(actorDirectory, 'delivered-knowledge.json'));
+const openingKnowledge = boundary;
+step = 'working-state.json';
 const opening = parseWorkingState(file(actorDirectory, 'working-state.json'));
 const digests = {};
 const first = file(actorDirectory, 'host.jsonl').toString().trim().split('\\n').map(line => JSON.parse(line));
+const session = first.find(event => event.type === 'host-start')?.session;
 const firstRequest = first.find(event => event.type === 'request-start')?.request_id;
-digests[firstRequest] = identify(openingBriefing(boundary, {workingState:opening, evidence:boardEvidence(boundary)}));
+
+// The host's own classification of the carried source pins (tools/player_host/run.mjs `pinSources`): each pin is
+// indexed and available from the frozen run artifacts. A pin whose bytes cannot be read here is unverifiable.
+const carried = new Set(opening.items.flatMap(item => item.refs.filter(ref => ref.kind === 'source_id').map(ref => ref.id)));
+const base = {indexed:new Set(), available:new Set()};
+let unverified = null;
+if (carried.size) {
+  let index = null;
+  try { index = data(runDirectory, 'source-index.json'); } catch { index = null; }
+  const relative = value => typeof value === 'string' && value.split('/').every(part => part && part !== '.' && part !== '..');
+  const regular = path => { try { return lstat(path).isFile(); } catch { return false; } };
+  for (const id of carried) {
+    if (id.startsWith(session + '-')) {
+      if (regular(join(runDirectory, 'sources', id + '.png'))) { base.indexed.add(id); base.available.add(id); }
+      continue;
+    }
+    const entry = index?.schema === 'player-source-index/2' ? index.sources?.[id] : null;
+    const origin = entry && index.roots?.[entry.root];
+    if (!origin?.path?.startsWith('.runtime/') || !relative(origin.path) || !relative(entry.relpath)
+        || !id.startsWith(origin.session_id + '-')) continue;
+    base.indexed.add(id);
+    try {
+      const png = read(join(process.cwd(), origin.path, entry.relpath));
+      if (sha(png) === entry.source?.sha256) base.available.add(id);
+    } catch { unverified = 'carried-source-pin-unreadable'; }
+  }
+}
+const evidence = target => {
+  const indexed = new Set([...base.indexed, ...issued]);
+  const available = new Set([...base.available, ...issued]);
+  const classified = classifySourcePins(indexed, {session, issued, indexed, available, knowledge:target});
+  return boardEvidence(target, classified.retrievable, classified.provenance);
+};
+digests[firstRequest] = identify(openingBriefing(boundary, {workingState:opening, evidence:evidence(boundary)}));
 for (const event of first) {
   const {type, tool_call_id, tool, result, arguments:args} = event;
   if (type === 'tool-start') calls.set(tool_call_id, args);
@@ -987,8 +1057,8 @@ for (const event of first) {
     try { record = toolRecord(result); } catch { record = null; }
     const start = calls.get(tool_call_id);
     if (['computer_input', 'computer_observe', 'computer_result'].includes(tool)
-        && record?.status === 'completed' && record.source?.source_id) sources.add(record.source.source_id);
-    if (tool === 'player_source' && record?.status === 'available') sources.add(record.source_id);
+        && record?.status === 'completed' && record.source?.source_id) issued.add(record.source.source_id);
+    if (tool === 'player_source' && record?.status === 'available') issued.add(record.source_id);
     if (['refused', 'rejected'].includes(record?.status) || result.history) continue;
     if (start?.intent?.trim()) remember(recentIntents, start.intent, 5);
     if (record?.schema?.startsWith('player-knowledge/') && record.resolution !== 'history') {
@@ -999,14 +1069,20 @@ for (const event of first) {
     }
   }
   if (type === 'context-cut' && event.outcome === 'cut') {
-    const knowledge = validateKnowledge(data(actorDirectory, 'knowledge/' + event.knowledge_version + '.json'));
+    // A cut to the opening snapshot's own version (null for an empty snapshot) has no later `knowledge/` file.
+    const knowledge = event.knowledge_version === openingKnowledge.version ? openingKnowledge
+      : validateKnowledge(data(actorDirectory, 'knowledge/' + event.knowledge_version + '.json'));
     const {briefing} = cutKnowledge(boundary, knowledge, {workingState:committed(event.working_state_revision),
-      recentIntents:[...recentIntents], recentReadIds:[...recentReadIds], evidence:boardEvidence(knowledge, sources)});
+      recentIntents:[...recentIntents], recentReadIds:[...recentReadIds], evidence:evidence(knowledge)});
     digests[event.request_id] = identify(briefing);
     boundary = knowledge;
   }
 }
-console.log(JSON.stringify(digests));
+console.log(JSON.stringify({digests, unverified}));
+} catch {
+  console.error('reconstruction-error:' + step);
+  process.exitCode = 2;
+}
 """
 
 
@@ -1014,14 +1090,23 @@ def reconstruct_private_briefings(actor_directory):
     """Re-render an actor's opening and applied-cut briefings from its sealed artifacts with the repository's own
     JS producers (`knowledge.mjs`, `working-state.mjs`), as `{request_id: {bytes, sha256, briefing_chars}}` for the
     prompt-plus-briefing message. The private working state stays in the sealed run: only lengths and digests are
-    returned, never briefing text. A current run's actor directory is `<run>/actors/<actor>`."""
+    returned, never briefing text, and a failure names only a fixed artifact label, never artifact contents. When
+    carried source pins cannot be classified the way the host did, every row carries `unverified`. A current run's
+    actor directory is `<run>/actors/<actor>`."""
+    import re  # noqa: PLC0415
     import subprocess  # noqa: PLC0415
     root = Path(__file__).resolve().parents[1]
+    actor_directory = Path(actor_directory).resolve()
     done = subprocess.run(['node', '--input-type=module', '-e', PRIVATE_BRIEFING_SCRIPT, str(actor_directory),
                            str(actor_directory.parent.parent)], cwd=root, capture_output=True, text=True, timeout=120)
     if done.returncode:
-        raise ValueError(f'{actor_directory}: briefing reconstruction failed: {done.stderr[-500:]}')
-    return json.loads(done.stdout)
+        found = re.search(r'^reconstruction-error:([a-z.-]{1,40})$', done.stderr, re.MULTILINE)
+        raise ValueError(f'{actor_directory}: briefing reconstruction failed at '
+                         f'{found.group(1) if found else "an unreadable artifact"} (exit {done.returncode})')
+    result = json.loads(done.stdout)
+    if result['unverified']:
+        return {request_id: dict(row, unverified=result['unverified']) for request_id, row in result['digests'].items()}
+    return result['digests']
 
 
 def verify_private_briefings(reconstructed, manifests):
@@ -1032,7 +1117,7 @@ def verify_private_briefings(reconstructed, manifests):
     for request_id, found in reconstructed.items():
         parts = manifests.get(request_id, {}).get('parts', [])
         part = parts[1] if len(parts) > 1 and (parts[1]['role'], parts[1]['kind']) == ('user', 'text') else None
-        rows[request_id] = dict(found, matches=None if part is None else
+        rows[request_id] = dict(found, matches=None if part is None or found.get('unverified') else
                                 (part['bytes'], part['sha256']) == (found['bytes'], found['sha256']))
     return rows
 
@@ -1065,8 +1150,10 @@ def read_runs(paths, details, schedule=None, *, coordinated=False, wire_encoding
                 raise ValueError(f'{directory}: {error}') from error
             result['billing_calibration'] = asdict(calibration)
             if run_archive_entry(path) is None:
+                polls, polls_complete = read_runner_rows(path, 'polls.jsonl')
+                versions, versions_complete = read_runner_rows(path, 'versions.jsonl')
                 result['held_cut_intervals'] = held_cut_intervals(
-                    result['requests'], read_runner_rows(path, 'polls.jsonl'), read_runner_rows(path, 'versions.jsonl'))
+                    result['requests'], polls, versions, runner_complete=polls_complete and versions_complete)
                 if private_briefings:
                     result['private_briefings'] = verify_private_briefings(
                         reconstruct_private_briefings(directory), actor.manifests)

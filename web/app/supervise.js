@@ -83,7 +83,7 @@ export function findingText(f) {
   switch (f.kind) {
     case 'stall': return `Out of play ${p.decisions} decisions${p.setup ? ' (setup)' : ''}${p.ongoing ? ', ongoing' : ''}`;
     case 'long_activity': return `Long activity: ${(p.seconds / 3600).toFixed(2)} game h in ${p.decisions} decisions`;
-    case 'ineffective_repeat': return `Ineffective repeated input: ${p.key} × ${p.inputs}`;
+    case 'ineffective_repeat': return `Repeated movement with low map change: ${p.key} × ${p.inputs}`;
     case 'handoff': return 'Handoff to the next actor';
     case 'death': return `Death read (cause ${p.cause || 'unknown'})`;
     case 'run_end': return `Run ended: ${label(p.reason || 'unknown')}`;

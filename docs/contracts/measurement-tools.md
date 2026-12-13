@@ -87,7 +87,7 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
   `--knowledge-dir` can supply matching delivered `vN.json` snapshots from the actor's
   recorded repository.
   `shown_standalone_facts` counts the distinct unfiled (standalone) facts of the adopted
-  snapshot, that is facts no article claim cites, printed in `printed.world` or `printed.index`;
+  snapshot, that is facts no article claim cites, printed in `printed.world`, `printed.world_compact` or `printed.index`;
   it is the same union the host's briefing counts against its 24 standalone slots
   (`tools/player_host/knowledge.mjs`), so World Situation rows count as well as Tactical Index
   rows. Without the typed `printed` payload, or without the snapshot, it falls back to the
@@ -396,15 +396,22 @@ decision, `covered` when they reach the cut's `min_free`, `uncovered-fallback` w
 not but the recorded context is past the uncovered high mark, else `held-back`, and the
 request's headroom below the model's input limit. For a current run each actor's result also carries
 `held_cut_intervals`: every run of foreground requests from a recorded `held-back` cut to the cut that
-ended it, with the `curator-runner/polls.jsonl` polls and the non-baseline `versions.jsonl` versions whose
-wall time lies inside it (a repeated version counts once), the covered-prefix `settled_through` range, and
-the foreground eviction rewrites with their cache-write tokens. The host records a `held-back` cut only when
-its reason changes, so `held_events` counts records, not requests. `--private-briefings` re-renders each
-current actor's opening and applied-cut briefings from its sealed `delivered-knowledge.json`,
+ended it (a hold nothing ended runs to the actor's last request, keeping its trailing polls and eviction
+rewrites), bounded by the cut events' own recorded walls, with the `curator-runner/polls.jsonl` polls and the
+non-baseline `versions.jsonl` versions (each with its recorded `coverage` and `covered_end`) whose wall time
+lies inside it (a repeated version counts once), the covered-prefix `settled_through` range and last `end`
+frontier, and the foreground eviction rewrites with their cache-write tokens. A malformed or partial runner
+row never fails the replay: it is skipped and `runner_join_status` is `partial` (else `complete`). The host
+records a `held-back` cut only when its reason changes, so `held_events` counts records, not requests.
+`--private-briefings` re-renders each current actor's opening and applied-cut briefings from its sealed
+`delivered-knowledge.json` (also used for a cut to the opening snapshot's own version, `null` when empty),
 `knowledge/vN.json` and `working-state-commits/` with the repository's own `knowledge.mjs` and
-`working-state.mjs`, and reports bytes, SHA-256 and briefing characters per request with `matches` against the
-`context-manifest` user text part (`null` when the manifest lacks it). It emits digests and lengths only, never
-the private working state; public host traces stay redacted. With `--coordinated`, the replay also
+`working-state.mjs`, classifying carried `source_id` pins from the frozen `source-index.json` and `sources/`
+as the host does, and reports bytes, SHA-256 and briefing characters per request with `matches` against the
+`context-manifest` user text part (`null` when the manifest lacks it, or when carried source pins could not be
+verified, in which case the row carries `unverified`). It emits digests and lengths only, never the private
+working state, and a failure names only a fixed artifact label, never artifact text; public host traces stay
+redacted. With `--coordinated`, the replay also
 evaluates fixed-cap, fixed-stride policies that reset at recorded covered cuts and reports
 hard body-limit (`20 MiB`), projection-limit (`20 MiB - 64 KiB`), and `85%` `wire_bytes`
 cut-watermark crossings under fixed cut timing. Separate from replay flags,
