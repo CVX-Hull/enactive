@@ -332,7 +332,7 @@ def updates(target):
     return [json.loads(line) for line in (target/UPDATES_FILE).read_text().splitlines()]
 
 
-def test_coverage_is_listed_after_adoption_and_restore_is_seeded_for_successors(tmp_path,capsys):
+def test_coverage_is_listed_with_adoption_and_restore_is_seeded_for_successors(tmp_path,capsys):
     live,application,actor,leave,_=live_case(tmp_path,published(1))
     live.begin(actor)
     prefix=covered_prefix()
@@ -343,9 +343,19 @@ def test_coverage_is_listed_after_adoption_and_restore_is_seeded_for_successors(
     assert capsys.readouterr().err.count('must name an adopted publication')==1
 
     leave(published(2))
-    live.poll(application)
-    live.poll(application)
+    replacements = []
+    replace = live._replace_listing
+
+    def capture(listing):
+        replace(listing)
+        replacements.append(updates(actor))
+        assert live.number == 1 and live.current_coverage is None
+
+    with patch.object(live,'_replace_listing',side_effect=capture):
+        live.poll(application)
+        live.poll(application)
     knowledge,coverage=updates(actor)
+    assert replacements==[[knowledge,coverage]]
     assert (knowledge['schema'],knowledge['version'])==('knowledge-update-entry/1','v2')
     assert coverage==coverage_entry(prefix)
     assert live.current_coverage==live.actor_coverage==coverage
@@ -456,6 +466,7 @@ def test_a_list_publication_that_fails_to_reach_disk_leaves_the_list_the_applica
     before=(actor/'knowledge-updates.jsonl').read_bytes()
     assert listed()==['v3'] and application.set_knowledge.call_count==1
     leave(published(4))
+    leave(covered_prefix(version='v4'),COVERED_PREFIX_FILE)
     real,calls=os.fsync,[]
     def failing(fd):
         calls.append(fd)
@@ -468,6 +479,7 @@ def test_a_list_publication_that_fails_to_reach_disk_leaves_the_list_the_applica
     assert not (actor/'.knowledge-updates.jsonl.tmp').exists()
     assert application.set_knowledge.call_count==1 and application.set_knowledge.call_args.args[0].value['version']=='v3'
     assert live.current.value['version']=='v3' and live.data==(tmp_path/'delivered'/'v3.json').read_bytes()
+    assert live.current_coverage is None and live.actor_coverage is None
     live.end()
     assert json.loads(live.begin(tmp_path/'successor'))['version']=='v3','the successor starts where the host and application are'
     assert 'live knowledge v4 refused: OSError' in capsys.readouterr().err
@@ -489,7 +501,7 @@ def test_a_version_prepared_for_an_actor_that_ended_is_decided_again_for_the_nex
     assert json.loads(live.begin(tmp_path/'next'))['version']=='v3' and application.set_knowledge.call_count==1
 
 
-@pytest.mark.parametrize('kind',['knowledge','coverage'])
+@pytest.mark.parametrize('kind',['knowledge','coverage','paired'])
 def test_a_stalled_list_replace_does_not_block_end_or_begin(tmp_path,kind):
     """R-REGRESSION (B1): `LiveKnowledge` performs `os.replace` outside `self.lock` so a stalled
     filesystem rename cannot block `end()` or `begin()` on the driver thread, and once the rename finishes
@@ -499,10 +511,10 @@ def test_a_stalled_list_replace_does_not_block_end_or_begin(tmp_path,kind):
     live,application,actor,leave,listed=live_case(tmp_path,published(2))
     (actor/'knowledge-updates.jsonl').write_bytes(b'')
     live.begin(actor)
-    if kind=='coverage':
-        leave(covered_prefix(),COVERED_PREFIX_FILE)
-    else:
+    if kind!='coverage':
         leave(published(3))
+    if kind!='knowledge':
+        leave(covered_prefix(version='v3' if kind=='paired' else 'v2'),COVERED_PREFIX_FILE)
     entered,release=threading.Event(),threading.Event()
     real_replace=os.replace
     def stalling_replace(src,dst):

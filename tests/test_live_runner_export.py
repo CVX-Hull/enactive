@@ -1,6 +1,7 @@
 """The live runner uses only pinned delivery settings and broker capabilities."""
 import json
 from pathlib import Path
+import subprocess
 from threading import Lock
 from types import SimpleNamespace
 
@@ -10,9 +11,10 @@ from harness.jsonio import file_sha256
 from harness.player.knowledge import Knowledge
 from harness.trace.projection import _arguments, _session_labels
 from harness.watch_terminal import write_watch_start_atomic
-from tests.synthetic_knowledge_repo import build_two_world_two_lineage_repo
+from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, build_two_world_two_lineage_repo, position
 from tests.test_campaign_run import CLAIM, COMMIT, SESSION, package
 from tools.curator_host import live_runner
+from tools.knowledge_export import published
 
 
 @pytest.mark.parametrize(('run_state', 'stop'), [('completed', None), ('broker-revoked', 'broker-revoked'),
@@ -136,3 +138,37 @@ def test_live_delivery_exports_hygiene_then_a_later_ingestion(tmp_path):
     delivery(runner)
     assert Knowledge(directory/'delivered'/f'{hygiene}.json')
     assert Knowledge(directory/'delivered'/f'{ingestion}.json')
+
+
+def test_export_git_process_count_is_bounded_across_historical_snapshots(tmp_path, monkeypatch):
+    from harness.curator import knowledge
+
+    builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
+    for number in range(1, 13):
+        session = f'run-{number}'
+        lineage = f'branch-{number}'
+        sid = f'{number:032x}'
+        fork = None if number == 1 else dict(parent=f'branch-{number-1}',
+            fork_at=position(f'run-{number-1}', 1, order_index=number-1), fork_version=builder.version)
+        builder.add_session(sid, session, world='field', lineage=lineage, branch=fork)
+        frame = builder.add_frame(sid, 1, 1)
+        builder.records.append(builder.make_fact(fact_id=f'fact-{number}', text=f'Marker {number} is visible.',
+            citations=[frame], published_in=builder.next_version(), session='curator', bind_world=True))
+        builder.commit_version(coverage_session=session, last_step=1)
+
+    commands = []
+
+    def count(run):
+        def counted(args, **kwargs):
+            commands.append(tuple(args[1 + len(knowledge.IDENTITY):]))
+            return run(args, **kwargs)
+        return counted
+
+    monkeypatch.setattr(knowledge, 'subprocess', SimpleNamespace(
+        run=count(subprocess.run), Popen=count(subprocess.Popen), PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL))
+    for number in (1, 12):
+        commands.clear()
+        value = published(builder.path, f'v{number}', world='field', lineage=f'branch-{number}')
+        assert len(value['facts']) == number  # Each inherited fact needs its own historical snapshot.
+        assert len(commands) == 3
+        assert [args[0] for args in commands] == ['for-each-ref', 'cat-file', 'cat-file']

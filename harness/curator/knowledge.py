@@ -159,6 +159,10 @@ def _knowledge_metadata(data: bytes) -> dict:
     return metadata
 
 
+def parse_records(data: bytes) -> list[dict]:
+    return [strict_loads(line, KnowledgeError) for line in data.decode('utf-8').split('\n') if line.strip()]
+
+
 class LazySnapshots(Mapping[str, dict[str, bytes]]):
     """Published versions pinned to a verified Git commit chain, with lazy, hash-checked files."""
 
@@ -307,8 +311,7 @@ class Repository:
             target.write_bytes(files[raw])
 
     def records(self, version: str | None = None) -> list[dict]:
-        text = self._show(self._resolve(version), 'facts.jsonl').decode('utf-8')
-        return [strict_loads(line, KnowledgeError) for line in text.split('\n') if line.strip()]
+        return parse_records(self._show(self._resolve(version), 'facts.jsonl'))
 
     def facts(self, version: str | None = None) -> list[dict]:
         return [item for item in self.records(version) if item.get('record') == 'fact']

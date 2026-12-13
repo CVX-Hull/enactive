@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 import copy
 import hashlib
 import json
@@ -16,7 +17,7 @@ import numpy as np
 
 from harness.curator import check, temporal
 from harness.contracts import valid_world_label
-from harness.curator.knowledge import KnowledgeError, Repository
+from harness.curator.knowledge import KnowledgeError, LazySnapshots, Repository, _knowledge_metadata, parse_records
 from harness.jsonio import canonical, strict_loads
 from harness.player.knowledge import EMPTY_HISTORY, SCHEMA, _classified, _valid as valid_delivery, empty
 from harness.trace.projection import valid_context
@@ -227,16 +228,22 @@ def _reason(row: dict) -> str:
 
 
 class _Snapshot(temporal.Snapshot):
-    def __init__(self, repo: Repository, version: str):
+    def __init__(self, files: dict[str, bytes], game: str, version: str):
+        _knowledge_metadata(files.get('knowledge.json', b''))
+        try:
+            rows = parse_records(files['facts.jsonl'])
+            self.provenance = strict_loads(files['provenance.json'], KnowledgeError)
+        except KeyError as error:
+            raise KnowledgeError(f'{version}: missing {error.args[0]}') from error
+        coverage = strict_loads(files['coverage.json'], KnowledgeError) if 'coverage.json' in files else None
         self.rows = {}
-        for row in repo.records(version):
+        for row in rows:
             if (not isinstance(row, dict) or row.get('schema') != check.FACT
                     or row.get('record') not in ('fact', 'article') or not isinstance(row.get('scope'), dict)
-                    or row['scope'].get('game') != repo.game):
-                raise KnowledgeError(f'{version}: invalid record, expected {check.FACT} for {repo.game}')
+                    or row['scope'].get('game') != game):
+                raise KnowledgeError(f'{version}: invalid record, expected {check.FACT} for {game}')
             self.rows[row['id']] = row
-        self.provenance = repo.provenance(version)
-        super().__init__(list(self.rows.values()), self.provenance)
+        super().__init__(list(self.rows.values()), self.provenance, coverage)
         self._pos_clocks: dict[tuple[str, str, int], str] = {}
         self._segment_clocks: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         for fid, label in self.frame_clocks.items():
@@ -275,27 +282,22 @@ class _Snapshot(temporal.Snapshot):
 
 
 class _TargetView(temporal.BranchView):
-    def __init__(self, repo: Repository, version: str, world: str | None, lineage: str | None, context: dict):
-        self.repo, self.version = repo, version
+    def __init__(self, history: LazySnapshots, game: str, version: str, world: str | None,
+                 lineage: str | None, context: dict):
+        self.published_snapshots, self.game = history, game
         self.world, self.lineage, self.context = world, lineage, context
-        self.coverages = {}
         self.internal = {}
         super().__init__(version, self.load(version))
 
     def load(self, version: str) -> _Snapshot:
-        result = _Snapshot(self.repo, version)
-        result.coverage = self.coverage(version)
-        return result
+        if version not in self.published_snapshots:
+            raise KnowledgeError(f'unknown version {version}')
+        return _Snapshot(self.published_snapshots[version], self.game, version)
 
     def at(self, version: str) -> _Snapshot:
         if version not in self.snapshots:
             self.snapshots[version] = self.load(version)
         return self.snapshots[version]
-
-    def coverage(self, version: str) -> dict | None:
-        if version not in self.coverages:
-            self.coverages[version] = self.repo.coverage(version)
-        return self.coverages[version]
 
     def applicable(self, row: dict) -> bool | None:
         scope = row['scope']
@@ -577,8 +579,8 @@ class _TargetView(temporal.BranchView):
             return empty(), 0
         records, excluded = self.eligible()
         version = self.version
-        return dict(empty(), version=version, commit=tag_commit(self.repo.path, version),
-                    repository_id=tag_commit(self.repo.path, 'v0'), coverage=coverage, **records), excluded
+        return dict(empty(), version=version, commit=self.published_snapshots.commit(version),
+                    repository_id=self.published_snapshots.commit('v0'), coverage=coverage, **records), excluded
 
 
 def _archive_size(record: dict) -> int:
@@ -893,19 +895,21 @@ def _alias_sessions(delivered: dict, snapshot: _Snapshot, assigned: dict[str, st
     return {alias: name for name, alias in aliases.items()}
 
 
+@contextmanager
 def _target(repository: Path | Repository, version: str, world: str | None,
-            lineage: str | None, context: dict | None) -> _TargetView:
-    world, lineage, context = target_labels(world, lineage, context)
+            lineage: str | None, context: dict) -> Iterator[_TargetView]:
     repo = repository if isinstance(repository, Repository) else Repository(repository.parent, repository.name)
-    return _TargetView(repo, version, world, lineage, context)
+    with repo.snapshots().reading() as snapshots:
+        yield _TargetView(snapshots, repo.game, version, world, lineage, context)
 
 
 def published(repository: Path | Repository, version: str, *, world: str | None = None,
               lineage: str | None = None, context: dict | None = None) -> dict:
-    target = _target(repository, version, world, lineage, context)
-    eligible, _ = target.knowledge()
-    delivered = _project(eligible, _draw_record(eligible, None), withholds=False, target=target)
-    _alias_sessions(delivered, target.snapshot)
+    world, lineage, context = target_labels(world, lineage, context)
+    with _target(repository, version, world, lineage, context) as target:
+        eligible, _ = target.knowledge()
+        delivered = _project(eligible, _draw_record(eligible, None), withholds=False, target=target)
+        _alias_sessions(delivered, target.snapshot)
     _validate_delivery(delivered)
     return delivered
 
@@ -916,33 +920,36 @@ def export(package: Path, knowledge: dict | Path | Repository, seed: int | None 
            commit: str | None = None) -> dict:
     """Freeze a tagged repository view or an already public knowledge file (including the empty file)."""
     world, lineage, context = target_labels(world, lineage, context)
-    target, excluded = None, 0
+    excluded = 0
     if isinstance(knowledge, dict):
         _validate_delivery(knowledge)
+        view = nullcontext()
     else:
         if version is None:
             raise ValueError('exporting a repository requires a version')
-        target = _target(knowledge, version, world, lineage, context)
-        knowledge, excluded = target.knowledge()
-        commit = knowledge['commit']
+        view = _target(knowledge, version, world, lineage, context)
+    with view as target:
+        if target is not None:
+            knowledge, excluded = target.knowledge()
+            commit = knowledge['commit']
 
-    if study is not None:
-        if seed is not None or start_index is None:
-            raise ValueError('study draw needs start index and excludes withhold seed')
-        record = study_record(knowledge, study, start_index, commit=commit, world=world)
-    else:
-        if start_index is not None:
-            raise ValueError('start index needs study draw')
-        record = _draw_record(knowledge, seed)
+        if study is not None:
+            if seed is not None or start_index is None:
+                raise ValueError('study draw needs start index and excludes withhold seed')
+            record = study_record(knowledge, study, start_index, commit=commit, world=world)
+        else:
+            if start_index is not None:
+                raise ValueError('start index needs study draw')
+            record = _draw_record(knowledge, seed)
 
-    delivered = _project(knowledge, record, withholds=seed is not None or study is not None, target=target)
-    full = knowledge
-    aliases = {}
-    if target is not None:
-        aliases = _alias_sessions(delivered, target.snapshot)
-        full = _project(knowledge, _draw_record(knowledge, None), withholds=False, target=target)
-        # The private map resolves both files. Private-only sessions get aliases after the public ones.
-        aliases = _alias_sessions(full, target.snapshot, aliases)
+        delivered = _project(knowledge, record, withholds=seed is not None or study is not None, target=target)
+        full = knowledge
+        aliases = {}
+        if target is not None:
+            aliases = _alias_sessions(delivered, target.snapshot)
+            full = _project(knowledge, _draw_record(knowledge, None), withholds=False, target=target)
+            # The private map resolves both files. Private-only sessions get aliases after the public ones.
+            aliases = _alias_sessions(full, target.snapshot, aliases)
     _validate_delivery(delivered)
     _validate_delivery(full)
 

@@ -80,7 +80,7 @@ export async function deliveryScenario(directory, overrides = {}) {
   const workspace = await mkdtemp(join(directory,'enactive-player-fixture-'));
   try {
     const result = await runHost({configuration,knowledge:value,workingState:overrides.workingState,
-      knowledgeUpdates:overrides.knowledgeUpdates ? actor+'/knowledge-updates.jsonl' : null,
+      knowledgeUpdates:overrides.knowledgeUpdatesPath ?? (overrides.knowledgeUpdates ? actor+'/knowledge-updates.jsonl' : null),
       updateReadTimeoutMs:overrides.updateReadTimeoutMs,
       session:'a'.repeat(32),actorId,pendingControlId:overrides.pendingControlId ?? null,control,
       context:overrides.context ?? 'Frozen stand-in guide',operationalNotes:overrides.operationalNotes,

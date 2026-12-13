@@ -1592,10 +1592,12 @@ export async function runHost(options) {
     if (updatesClosed) return null;
     if (updateReader) return updateReader;
     const childEnv = {PATH:process.env.PATH ?? '/usr/bin:/bin', LANG:process.env.LANG ?? 'C.UTF-8'};
-    const child = spawn(process.execPath, [UPDATE_READER], {env:childEnv, stdio:['pipe', 'pipe', 'ignore']});
+    const child = spawn(process.execPath, [UPDATE_READER, options.knowledgeUpdates],
+      {env:childEnv, stdio:['pipe', 'pipe', 'ignore']});
     updateReader = child;
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => {
+      if (updateReader !== child) return;
       updateReaderBuf += chunk;
       let newline;
       while ((newline = updateReaderBuf.indexOf('\n')) >= 0) {
@@ -1604,12 +1606,13 @@ export async function runHost(options) {
         if (!line) continue;
         try {
           const reply = JSON.parse(line);
+          if (reply.changed === true) { refreshUpdates(); continue; }
           const resolve = pendingReads.get(reply.id);
           if (resolve) { pendingReads.delete(reply.id); resolve(reply.ok ? Buffer.from(reply.data, 'base64') : null); }
         } catch {}
       }
     });
-    const ended = () => { if (updateReader !== child) return; updateReader = null; failUpdateReads(); };
+    const ended = () => { if (updateReader === child) closeUpdateReader(); };
     child.on('error', ended);
     child.on('exit', ended);
     child.stdin.on('error', () => {});
@@ -1844,7 +1847,7 @@ export async function runHost(options) {
     if (fatal) throw new HostError(fatal);
     knowledge = lastAnnouncedKnowledge = boundaryKnowledge = validateKnowledge(options.knowledge);
     if (options.knowledgeUpdates) {
-      // Refreshes start now, on a timer and after each player response; none keeps the process alive.
+      // Refreshes start now, on list changes, on a timer and after each player response.
       refreshUpdates();
       updatesPoll = setInterval(refreshUpdates, UPDATE_POLL_MS);
       updatesPoll.unref();
