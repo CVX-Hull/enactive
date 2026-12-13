@@ -15,14 +15,14 @@ import sys
 import numpy as np
 
 from harness.curator import check, temporal
-from harness.curator.knowledge import KnowledgeError, Repository, _git
+from harness.contracts import valid_world_label
+from harness.curator.knowledge import KnowledgeError, Repository
 from harness.jsonio import canonical, strict_loads
 from harness.player.knowledge import EMPTY_HISTORY, SCHEMA, _classified, _valid as valid_delivery, empty
 from harness.trace.projection import valid_context
 
 PRIVATE_FILES = {'knowledge-full.json', 'units.json'}
 STUDY_DRAW_SCHEMA = 'withholding-study-draw/2'
-WORLD_LABEL = re.compile(r'[ -~]{1,40}')
 COMMIT_SHA = re.compile(r'[0-9a-f]{40}')
 FRAME_REFERENCE = re.compile(r'[0-9a-fA-F]{32}-[1-9][0-9]*(?![0-9])')
 SELECTION_FIELDS = {'world', 'lineage', 'context', 'session_aliases', 'excluded_unknown_axis', 'delivered_sha256'}
@@ -45,14 +45,14 @@ def _validate_delivery(value: dict) -> None:
 
 
 def world_label(world: str | None) -> str | None:
-    if world is not None and (not isinstance(world, str) or WORLD_LABEL.fullmatch(world) is None):
+    if world is not None and not valid_world_label(world):
         raise ValueError('world must be null or 1 to 40 printable ASCII characters')
     return world
 
 
 def target_labels(world: str | None, lineage: str | None, context: dict | None) -> tuple[str | None, str | None, dict]:
     world_label(world)
-    if lineage is not None and (not isinstance(lineage, str) or not WORLD_LABEL.fullmatch(lineage) or world is None):
+    if lineage is not None and (not valid_world_label(lineage) or world is None):
         raise ValueError('lineage must be null or 1 to 40 printable ASCII characters and requires a world')
     if context is None:
         context = {}
@@ -215,7 +215,7 @@ def study_record(knowledge: dict, path: Path, index: int, *, commit: str | None,
 
 def tag_commit(path: Path, version: str) -> str:
     repo = Repository(path.parent, path.name)
-    return _git(repo.path, 'rev-parse', f'{version}^{{commit}}').decode().strip()
+    return repo.tag_commit(version)
 
 
 def _reason(row: dict) -> str:
@@ -294,8 +294,7 @@ class _TargetView(temporal.BranchView):
 
     def coverage(self, version: str) -> dict | None:
         if version not in self.coverages:
-            files = _git(self.repo.path, 'ls-tree', '--name-only', version, 'coverage.json').splitlines()
-            self.coverages[version] = json.loads(self.repo._show(version, 'coverage.json')) if files else None
+            self.coverages[version] = self.repo.coverage(version)
         return self.coverages[version]
 
     def applicable(self, row: dict) -> bool | None:

@@ -3,13 +3,13 @@ import { link, lstat, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/pro
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
+import { MAX_SOURCE_IMAGE_BYTES } from '../../web/app/contracts.js';
 import { parseBoardTip, parseWorkingState, persistWorkingStateCommit, readBoardTip, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
 import { parseDeliveredKnowledgeJson } from './knowledge.mjs';
 import { readOperationalNotes } from './operational-notes.mjs';
 import { INPUT_LIMIT_BYTES, HOST_TELEMETRY, HostError, runHost, validateConfiguration, validateMcpConfiguration } from './host.mjs';
 
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
-const SOURCE_IMAGE_LIMIT = 16 * 1024 * 1024;
 
 // player-host/18 modes: `run` hosts one actor, `validate` checks route and MCP
 // table offline. Each required flag occurs exactly once and each optional flag at
@@ -103,7 +103,7 @@ async function pinSources(path, state, session, signal) {
         parent = join(parent, part);
         if (!(await lstat(parent)).isDirectory()) throw new HostError('invalid-input-file');
       }
-      const png = await readBounded(join(parent, filename), signal, SOURCE_IMAGE_LIMIT, true);
+      const png = await readBounded(join(parent, filename), signal, MAX_SOURCE_IMAGE_BYTES, true);
       if (png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
           && createHash('sha256').update(png).digest('hex') === entry.source?.sha256) available.add(id);
     } catch {

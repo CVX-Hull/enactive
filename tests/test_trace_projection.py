@@ -22,7 +22,7 @@ from PIL import Image
 import pytest
 
 from harness.historical import memory_reader
-from harness.trace.projection import ProjectionError, _private_event, _result, project
+from harness.trace.projection import ProjectionError, _private_event, _result, project, verified_world
 from harness.trace.snapshot import _STAGED_SCHEMA
 from harness.trace.stores import STAGED_SCHEMA
 
@@ -35,6 +35,23 @@ BASE_URL = 'http://127.0.0.1:52341'
 ROUTE_KEY = 'provider-route-key-should-never-appear'
 NOTES_SENTINEL = 'private operational note sentinel: press the amber latch twice'
 PACKAGE = 'campaign-run/19'
+
+
+@pytest.mark.parametrize(('labels', 'world'), [
+    ({'label_check': None, 'world': 'A verified world'}, 'A verified world'),
+    ({'label_check': None, 'world': ' '}, ' '),
+    ({'label_check': None}, None),
+    ({'label_check': None, 'world': None}, None),
+    ({'label_check': 'manifest-schema', 'world': 'plausible'}, None),
+    ({'label_check': 'manifest-session', 'world': 'plausible'}, None),
+    ({'label_check': 'supervisor-digest', 'world': 'plausible'}, None),
+    ({'world': 'unverified'}, None),
+    ({'label_check': None, 'world': 'invalid\nworld'}, None),
+    ({'label_check': None, 'world': 'x' * 41}, None),
+    (None, None),
+])
+def test_verified_world_requires_successful_label_evidence(labels, world):
+    assert verified_world(labels) == world
 
 
 def png(color) -> bytes:

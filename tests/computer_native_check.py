@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import fcntl
+from functools import partial
 import hashlib
 import json
 import os
@@ -22,17 +23,13 @@ import time
 import uuid
 
 from harness.computer import protocol
+from tests.wait_helpers import wait_for as poll_until
+
+wait_for = partial(poll_until, timeout=10, interval=0.01)
 
 
 def records(path):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-
-
-def wait_for(predicate, seconds=10):
-    end = time.monotonic() + seconds
-    while not predicate():
-        assert time.monotonic() < end, 'Fixture check timed out'
-        time.sleep(.01)
 
 
 def exclusion(path, held):

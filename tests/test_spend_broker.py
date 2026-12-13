@@ -20,6 +20,7 @@ import pytest
 from harness.curator.proxy import Price, body_token_bound
 from harness.finish_up import FINISH_UP_REQUEST, FINISH_UP_SCHEMA, read_finish_up_request
 from harness.money import format_usd, is_canonical_usd
+from tests.wait_helpers import wait_for
 from tools.curator_host.providers import OPENROUTER
 from tools.spend_authorization import Ledger
 from tools.spend_broker import BROKER_MAX_BODY, DISPATCHED_HEADER, ProviderRoute, SpendBroker, session_affinity, validate_broker_url
@@ -118,15 +119,6 @@ class Upstream:
     def close(self):
         self.server.shutdown()
         self.server.server_close()
-
-
-def wait_for(predicate, timeout=5.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if value := predicate():
-            return value
-        time.sleep(0.02)
-    raise AssertionError('condition never became true')
 
 
 def holds(ledger):

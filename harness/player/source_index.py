@@ -12,18 +12,18 @@ import stat
 from typing import Any
 
 from harness.computer.protocol import ControlError, source as validate_computer_source
+from harness.contracts import MAX_SOURCE_IMAGE_BYTES as IMAGE_LIMIT
+from harness.contracts import valid_world_label
 from harness.contracts import PLAYER_SOURCE_READ as SOURCE_READ_SCHEMA
 from harness.jsonio import strict_loads
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
 SOURCE_INDEX_SCHEMA = 'player-source-index/2'
 
-IMAGE_LIMIT = 16 * 1024 * 1024
 
 _HEX32 = re.compile(r'[0-9a-f]{32}')
 _HEX64 = re.compile(r'[0-9a-f]{64}')
 _SOURCE_ID = re.compile(r'[0-9a-f]{32}-[1-9][0-9]*')
-_LABEL = re.compile(r'[ -~]{1,40}')
 _PROVENANCE_KINDS = frozenset(('sealed-evidence', 'closed-session'))
 _UNAVAILABLE_REASONS = frozenset(('unknown-or-out-of-scope', 'missing', 'integrity-failed', 'image-limit', 'evicted'))
 
@@ -72,7 +72,7 @@ def validate_source_index(
         raise SourceIndexError(f'Unsupported source index schema {value["schema"]!r}; expected {SOURCE_INDEX_SCHEMA}')
     world, lineage = value['world'], value['lineage']
     for name, label in (('world', world), ('lineage', lineage)):
-        if label is not None and (not isinstance(label, str) or _LABEL.fullmatch(label) is None):
+        if label is not None and not valid_world_label(label):
             raise SourceIndexError(f'Invalid {name} label in source index')
     if lineage is not None and world is None:
         raise SourceIndexError('Source index lineage requires a world')

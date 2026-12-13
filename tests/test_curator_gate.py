@@ -906,7 +906,7 @@ def test_the_brief_escapes_names_the_curator_chose(tmp_path):
 
 def test_only_an_admission_brief_adds_the_changed_reading_section_once_a_reading_changed(tmp_path):
     repo = make_repo(tmp_path)
-    manifest = {'sessions': [dict(name='s1', world='pond', actors=[])]}
+    manifest = {'sessions': [dict(name='s1', world='pond', label_check=None, actors=[])]}
     heading = '## Changed world readings (advisory)'
     incoming = {SEALED: labels()}
     first = world_fact('lamp-lit', statement_kind='state', state_key='lamp', citations=[FRAME1])
@@ -920,7 +920,8 @@ def test_only_an_admission_brief_adds_the_changed_reading_section_once_a_reading
     assert 'END CHANGED WORLD READINGS' in admission
     # Sessions without a verified world omit the optional cue section rather than pulling other worlds.
     assert heading not in session.brief(repo, repo.published(), {'sessions': [dict(name='s1', world=None, actors=[])]}, [])
-    assert heading not in session.brief(repo, repo.published(), {'sessions': [dict(name='s1', world='pond', label_check='failed', actors=[])]}, [])
+    assert heading not in session.brief(repo, repo.published(), {'sessions': [dict(name='s1', world='pond', label_check='manifest-schema', actors=[])]}, [])
+    assert heading not in session.brief(repo, repo.published(), {'sessions': [dict(name='s1', world='pond', actors=[])]}, [])
     # Optional cues never push a near-limit admission brief past the 262,144-byte host limit.
     base_len = len(session.brief(repo, repo.published(), {'sessions': [dict(name='s1', world=None, actors=[])]}, []).encode('utf-8'))
     pad_len = max(1, (262_144 - base_len - 200) // 2)

@@ -27,9 +27,9 @@ import stat
 import time
 import uuid
 
-from harness.contracts import CONTAINER_MANIFEST
+from harness.contracts import CONTAINER_MANIFEST, MAX_CURATOR_ARTIFACT_BYTES
 from harness.jsonio import canonical, strict_loads
-from harness.trace.projection import excluded_evidence, project
+from harness.trace.projection import excluded_evidence, project, verified_world
 from harness.trace.sidecar import validate
 
 from . import check, hint_resolutions, hygiene, sandbox, temporal, type_usage
@@ -214,13 +214,11 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
                 '`drafts/<id>/`. Put editorial proposals in `resolutions/hint-resolutions.json`.', '']
     if session_kind == 'admission':
         sessions = trace_manifest['sessions']
-        last_session = sessions[-1] if sessions else None
-        active_world = (last_session.get('world')
-                        if isinstance(last_session, dict) and last_session.get('label_check') != 'failed' else None)
-        if isinstance(active_world, str) and active_world.strip():
+        active_world = verified_world(sessions[-1]) if sessions else None
+        if active_world is not None:
             base_bytes = len('\n'.join([*lines, *closeout]).encode('utf-8'))
             # Reserve 2 bytes for the blank separator line and newline around the optional section.
-            remaining = 262_144 - base_bytes - 2
+            remaining = MAX_CURATOR_ARTIFACT_BYTES - base_bytes - 2
             if remaining > 0:
                 cues = hygiene.changed_reading_section(
                     records, world=active_world, max_bytes=min(hygiene.MAX_SECTION_BYTES, remaining))
@@ -505,11 +503,10 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         for entry in trace_manifest['sessions']:
             for hint in window_hints(workspace/'trace', dict(sessions=[entry])):
                 player_hints[hint['hint_id']] = hint
-                worlds[hint['hint_id']] = entry.get('world') if entry.get('label_check') is None else None
+                worlds[hint['hint_id']] = verified_world(entry)
         pending = [row for hid, row in reversed(hint_resolutions.latest_resolutions(repo.state).items())
                    if hid not in player_hints and row['outcome'] in hint_resolutions.PENDING]
-        world = active_labels.get('world') if active_labels.get('label_check') is None else None
-        active_world = world if isinstance(world, str) and world else None
+        active_world = verified_world(active_labels)
         questions = ([row for row in hint_resolutions.read_queue(repo.state)['open'] if row['world'] == active_world]
                      if session_kind == 'admission' and active_world is not None else [])
         hinted = (hint_sources(workspace/'trace', trace_manifest, window_frames)

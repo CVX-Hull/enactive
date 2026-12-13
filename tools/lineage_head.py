@@ -12,6 +12,7 @@ import stat
 import time
 from uuid import uuid4
 
+from harness.contracts import valid_world_label
 from harness.computer.protocol import validate_storage_policy
 from harness.jsonio import canonical, strict_loads
 from harness.prepared_app import game_lock_path
@@ -28,7 +29,6 @@ LINEAGE_HEAD_SCHEMA = 'lineage-head/3'
 LINEAGE_CONFIG_SCHEMA = 'lineage-config/2'
 SUPERVISOR_LIVE_LOCK = 'supervisor-live.lock'
 NOTES_HEAD_SCHEMA = OPERATIONAL_NOTES_HEAD_SCHEMA
-WORLD_LABEL = re.compile(r'[ -~]{1,40}')
 _CONFIG_FIELDS = {
     'schema', 'lineage_key', 'world', 'live_knowledge_updates', 'curator',
     'persistence', 'storage', 'recovery', 'finish_up',
@@ -42,7 +42,7 @@ _CLAIM_FIELDS = {'claim_id', 'session', 'manifest_sha256', 'state', 'started_wal
 
 
 def _validate_label(label: object, field: str) -> None:
-    if type(label) is not str or not label.strip() or WORLD_LABEL.fullmatch(label) is None:
+    if type(label) is not str or not valid_world_label(label) or not label.strip():
         raise ValueError(f'The {field} label must be a nonblank string of 1–40 printable ASCII characters')
 
 

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import random
+import subprocess
 
 import pytest
 
@@ -241,11 +242,30 @@ def test_published_export_refuses_old_or_invalid_records_even_if_retired(tmp_pat
 
 
 def test_tag_commit_resolves_published_git_tag(tmp_path):
-    from harness.curator.knowledge import Repository, _git
+    from harness.curator.knowledge import Repository
     from tools.knowledge_export import tag_commit
     repo = Repository(tmp_path, 'game')
     repo.ensure()
-    assert tag_commit(repo.path, 'v0') == _git(repo.path, 'rev-parse', 'HEAD').decode().strip()
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo.path).decode().strip()
+    assert tag_commit(repo.path, 'v0') == head
+
+
+def test_batched_snapshots_pin_versions_and_commit_ids(tmp_path):
+    from harness.curator.knowledge import Repository
+
+    repo = Repository(tmp_path, 'game')
+    repo.ensure()
+    repo.commit({'coverage.json': b'{}'}, 'Add coverage')
+    snapshots = repo.snapshots()
+    first = repo.tag_commit('v0')
+    second = repo.tag_commit('v1')
+    repo.commit({'coverage.json': b'{"updated":true}'}, 'Change coverage')
+
+    with snapshots.reading() as reader:
+        assert list(reader) == ['v0', 'v1']
+        assert reader.commit('v0') == first and reader.commit('v1') == second
+        assert 'coverage.json' not in reader['v0']
+        assert reader['v1']['coverage.json'] == b'{}'
 
 
 def test_study_draw_block_balance_determinism_placebos_and_export(tmp_path, monkeypatch, capsys):

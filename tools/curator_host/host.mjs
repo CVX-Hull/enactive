@@ -5,7 +5,7 @@ import { Agent } from '@earendil-works/pi-agent-core';
 import { Type, AssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { stream } from '@earendil-works/pi-ai/api/openai-completions';
 import { retryProviderRequest } from '@earendil-works/pi-ai/utils/provider-retry';
-import { ToolError, listDir, readFile, runWorkbench, submissionDigests, validateSubmission, viewFrame, writeFile } from './workspace-tools.mjs';
+import { READ_MAX_BYTES, ToolError, listDir, readFile, runWorkbench, submissionDigests, validateSubmission, viewFrame, writeFile } from './workspace-tools.mjs';
 
 export const SCHEMA = 'curator-host/3';
 /** run.mjs's exit code for a `provider-error` stop; harness/curator/session.py's PROVIDER_ERROR_EXIT_CODE. */
@@ -362,9 +362,9 @@ export async function runCurator(options) {
       parameters: Type.Object({ path: Type.Optional(Type.String({ maxLength: 512 })), offset: Type.Optional(Type.Integer({ minimum: 0 })),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })) }),
       run: args => listDir(root, args) },
-    { name: 'read_file', label: 'read_file', description: 'Read a text file in the workspace, at most 262144 bytes per call (default 65536). Use offset to continue a truncated read.',
+    { name: 'read_file', label: 'read_file', description: `Read a text file in the workspace, at most ${READ_MAX_BYTES} bytes per call (default 65536). Use offset to continue a truncated read.`,
       parameters: Type.Object({ path: Type.String({ maxLength: 512 }), offset: Type.Optional(Type.Integer({ minimum: 0 })),
-        max_bytes: Type.Optional(Type.Integer({ minimum: 1, maximum: 262144 })) }),
+        max_bytes: Type.Optional(Type.Integer({ minimum: 1, maximum: READ_MAX_BYTES })) }),
       run: args => readFile(root, args) },
     { name: 'view_frame', label: 'view_frame', description: 'Show one to four recorded frames as images in one call. Pass their source ids, as cited in steps and tool records. Choose frames first (steps, workbench diff/similar); every image costs budget.',
       parameters: Type.Object({ frames: Type.Array(Type.String({ maxLength: 160 }), { minItems: 1, maxItems: 4 }) }),

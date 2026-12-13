@@ -15,6 +15,7 @@ from tools.player_working_state import empty_working_state
 from tools.source_index import read_board
 
 from harness.computer.protocol import ControlError, closed, decode_json, integer, read_json, validate_storage_policy
+from harness.contracts import valid_world_label
 from harness.evaluation.core.sources import HOST_SCHEMA, MANIFEST_SCHEMA
 from harness.jsonio import file_sha256, strict_loads
 from harness.prepared_app import game_lock_path
@@ -31,7 +32,6 @@ FIELDS = {'schema', 'session', 'source_commit', 'files', 'initial_files', 'nativ
           'context', 'private_files'}
 RUNNER_DIRECTORY = 'curator-runner'
 DELIVERED_DIRECTORY = 'delivered'
-PRINTABLE_ASCII = re.compile('[ -~]+')
 PACKAGE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}')
 EXPECTED_SAVE_MANIFEST = 'expected-save-manifest.jsonl'
 SAVE_MANIFEST = 'save-manifest.jsonl'
@@ -47,7 +47,7 @@ def labels(value) -> None:
     closed(value, PACKAGE_LABELS)
     for field in PACKAGE_LABELS:
         text = value[field]
-        if type(text) is not str or not 1 <= len(text) <= 40 or PRINTABLE_ASCII.fullmatch(text) is None:
+        if type(text) is not str or not valid_world_label(text):
             raise ControlError('World and lineage labels must be bounded printable text')
 
 

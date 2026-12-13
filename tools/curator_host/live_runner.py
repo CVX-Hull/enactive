@@ -20,7 +20,7 @@ if __package__ in (None, ''):
 
 from harness.curator import hint_resolutions, hygiene as curator_hygiene  # noqa: E402
 from harness.curator.gate import journal  # noqa: E402
-from harness.curator.knowledge import KnowledgeError, Repository, _git  # noqa: E402
+from harness.curator.knowledge import KnowledgeError, Repository  # noqa: E402
 from harness.curator.runner import (  # noqa: E402
     CUT_DEMAND_FILE,
     CUT_DEMAND_TTL_SECONDS,
@@ -508,7 +508,7 @@ def main(argv: list[str] | None = None) -> int:
 
             def hygiene_check():
                 version = repo.published()
-                key = _git(repo.path, 'rev-parse', '--verify', f'refs/tags/{version}^{{commit}}').strip().decode('ascii')
+                key = repo.tag_commit(version)
                 return curator_hygiene.hygiene_trigger(repo.records(version), provenance=repo.provenance(version), key=key)
 
             runner = DeliveringRunner(directory, run.name, snapshot=reader, stage=reader.stage, session_call=sessions,

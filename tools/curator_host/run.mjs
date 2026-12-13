@@ -10,9 +10,8 @@
 // and 1 for every other failure.
 import { lstat, open } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { MAX_CURATOR_ARTIFACT_BYTES } from '../../web/app/contracts.js';
 import { CONFIG_LIMIT_BYTES, FLEX_DEFERRED_EXIT_CODE, HostError, PROVIDER_ERROR_EXIT_CODE, instructionsFor, runCurator } from './host.mjs';
-
-const BRIEF_LIMIT_BYTES = 262144;
 
 async function readBounded(path, limit, reason) {
   const info = await lstat(path);
@@ -30,11 +29,11 @@ try {
   if (flag !== '--config' || !configPath || rest.length) throw new HostError('invalid-arguments');
   const [configuration, systemPrompt, brief] = await Promise.all([
     readBounded(configPath, CONFIG_LIMIT_BYTES, 'invalid-configuration-file').then(JSON.parse),
-    readBounded(fileURLToPath(new URL('./prompt.md', import.meta.url)), BRIEF_LIMIT_BYTES, 'invalid-prompt'),
-    readBounded('brief.md', BRIEF_LIMIT_BYTES, 'invalid-brief'),
+    readBounded(fileURLToPath(new URL('./prompt.md', import.meta.url)), MAX_CURATOR_ARTIFACT_BYTES, 'invalid-prompt'),
+    readBounded('brief.md', MAX_CURATOR_ARTIFACT_BYTES, 'invalid-brief'),
   ]);
   const grooming = configuration.text_only === true
-    ? await readBounded('grooming.md', BRIEF_LIMIT_BYTES, 'invalid-grooming').catch(error => {
+    ? await readBounded('grooming.md', MAX_CURATOR_ARTIFACT_BYTES, 'invalid-grooming').catch(error => {
       throw error instanceof HostError ? error : new HostError('invalid-grooming');
     }) : undefined;
   const result = await runCurator({ configuration, systemPrompt: instructionsFor({ prompt: systemPrompt, grooming, textOnly: configuration.text_only === true }), brief, cwd: process.cwd(), onEvent: emit, signal: controller.signal });

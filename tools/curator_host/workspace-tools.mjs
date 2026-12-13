@@ -7,10 +7,11 @@ import { lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { MAX_CURATOR_ARTIFACT_BYTES as READ_MAX_BYTES } from '../../web/app/contracts.js';
 
 export const WRITABLE_DIRECTORIES = ['submissions', 'drafts', 'resolutions', 'scratch'];
 export const READ_DEFAULT_BYTES = 65536;
-export const READ_MAX_BYTES = 262144;
+export { READ_MAX_BYTES };
 export const WRITE_MAX_BYTES = 524288;
 export const FRAME_MAX_BYTES = 5 * 1048576;
 export const LIST_MAX_ENTRIES = 500;
