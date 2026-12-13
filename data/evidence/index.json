@@ -492,6 +492,42 @@
       },
       "visibility": "private"
     },
+    "authentic-campaign-1385-7b12c3b3-campaign": {
+      "availability": "present",
+      "bytes": 8954829,
+      "cited_by": [
+        "docs/acceptance/2026-12-13-first-authentic-campaign-7b12c3b3-1385.md"
+      ],
+      "files": 374,
+      "manifest_sha256": "7d01f949309e0d245b9b797ea1a014e3cdcbbce0dcc32b047d12295b63cd22b5",
+      "note": "First Authentic Campaign (#1385) Stage 2 Option A campaign bundle (Q4 receipts, frame-pair reconciliation, revoked auth-1385-r1, curator-knowledge/7, lineage-head/3, live spectator-probe/1 captures, OpenRouter reconciliation, final save/memorial/graveyard)",
+      "sources": {
+        "auth-1385-r1": ".runtime/spend-authorizations/auth-1385-r1@7b12c3b3",
+        "final-graveyard": ".runtime/user/graveyard@7b12c3b3",
+        "final-memorial": ".runtime/user/memorial@7b12c3b3",
+        "final-save": ".runtime/user/save@7b12c3b3",
+        "knowledge": ".runtime/knowledge/authentic-campaign-first-1385-r1@7b12c3b3",
+        "lineage": ".runtime/lineages/6e030c6ea7b900954cf46a21121712b5@7b12c3b3",
+        "receipts": "receipts@7b12c3b3",
+        "spectator-probes": "spectator-probes@7b12c3b3",
+        "staging": "staging@7b12c3b3"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-1385-7b12c3b3-s01": {
+      "availability": "present",
+      "bytes": 234508999,
+      "cited_by": [
+        "docs/acceptance/2026-12-13-first-authentic-campaign-7b12c3b3-1385.md"
+      ],
+      "files": 1286,
+      "manifest_sha256": "c612c0052ca5c5c858884e006801d06bf0d3c2b550062c5c73bfd71dc743a944",
+      "note": "First Authentic Campaign (#1385) Stage 2 Option A Session 1 (991f471957b04d0180d71098907839d0; Stop Rule 3 death; 1,094 settled ops)",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-first-1385-r1-s01@7b12c3b3"
+      },
+      "visibility": "private"
+    },
     "campaign-1060-comparative-deep-dive": {
       "availability": "present",
       "bytes": 67166,
