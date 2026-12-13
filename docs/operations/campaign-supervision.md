@@ -144,7 +144,7 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    source for that option. The gate can create the directory after launch.
 
    The runner is the [curator runner](../components/curator.md#runner-windows) beside play,
-   configured by a `curator-runner-config/4` file
+   configured by a `curator-runner-config/5` file
    ([`tools/curator_host/live_runner.py`](../../tools/curator_host/live_runner.py) states its fields).
    The supervisor creates the runner's directory `curator-runner/` in the run directory before the
    custodian starts, and starts the runner after the custodian as an unsupervised child with no

@@ -262,7 +262,7 @@ def quit_eof(store, *, kind='input', delivered=(False,), reason=NATIVE_EOF_REASO
 def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024', origin=NATIVE_EOF_REASON,
               returncode=0, pause=False):
     """Run the custodian over a synthetic target whose real store `operations` populates."""
-    curator = dict(schema='curator-runner-config/4', arm='terra',
+    curator = dict(schema='curator-runner-config/5', arm='terra',
                    knowledge_root=str(tmp_path / '.runtime/knowledge/stand-in'))
     directory, profile = package(tmp_path, curator=curator)
     (directory / 'curator-runner').mkdir()

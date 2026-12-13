@@ -622,7 +622,7 @@ images, limited by latest-batch protection. A protected batch larger than the ha
 peak blocks the request. Holds
 are edge-reported once on entering each `(reason, coverage_frontier)` state while cut
 pressure remains armed, and re-evaluated when coverage, eligibility or adopted version
-changes. A hold can [accelerate the next curator window](curator.md#live-runner-configuration).
+changes.
 A turn is one assistant message and its contiguous tool results. The coverage
 operation must be the last creating operation in its turn for the host to remove that
 turn. Earlier complete turns are eligible, and the latest turn always survives. When cut

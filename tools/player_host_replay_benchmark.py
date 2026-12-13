@@ -1612,7 +1612,6 @@ class CadencePolicy:
     name: str
     trigger_steps: int
     ceiling_steps: int
-    cut_demand_min_steps: int | None = None
 
 
 CADENCE_POLICIES = (
@@ -1620,7 +1619,6 @@ CADENCE_POLICIES = (
     CadencePolicy('cadence_40_40', 40, 40),
     CadencePolicy('cadence_40_60', 40, 60),
     CadencePolicy('cadence_60_60', 60, 60),
-    CadencePolicy('cadence_cut_demand (20..60)', 60, 60, cut_demand_min_steps=20),
 )
 
 CADENCE_SCENARIOS = (
@@ -1718,12 +1716,7 @@ def _simulate_cadence_actor(trace: dict, snapshots: dict, projected_start: dict,
         # Dispatch next curator window when runner is idle and cadence trigger fires.
         if ts >= curator_busy_until and pending_pub is None:
             waiting = len(finished_ops) - curator_cursor
-            demand_hit = (
-                cadence.cut_demand_min_steps is not None
-                and waiting >= cadence.cut_demand_min_steps
-                and (estimated - proposed_prefix > policy.high)
-            )
-            if waiting >= cadence.trigger_steps or demand_hit:
+            if waiting >= cadence.trigger_steps:
                 size = min(waiting, cadence.ceiling_steps)
                 end_op = finished_ops[curator_cursor + size - 1]
                 curator_cursor += size

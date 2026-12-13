@@ -597,7 +597,7 @@ most 16,384 bytes (with each loss row showing at most 8 missing terms inline).
 ### Live runner configuration
 
 Supervision, Resume and [Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
-validate `curator-runner-config/4`.
+validate `curator-runner-config/5`.
 An attached live runner uses the frozen curator reservation for its admission cap.
 The Python runner registers each window or hygiene proxy before dispatch and
 settles the admission from verified proxy close-outs when the runner ends.
@@ -607,26 +607,16 @@ matching the player telemetry vocabulary (`credits-or-limit`, `moderation`, `aut
 `upstream-provider`, or `unknown`).
 [Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
 requires its own authorized `lane: "sleep"` slice.
-Versions 1 and 2 are rejected. An omitted or `null` `flex_escalation` disables
+The reader accepts only this version and its defined fields. An omitted or `null` `flex_escalation` disables
 escalation. An object opts in and accepts only the positive integer fields
 `after_deferrals` (default 3), `cooldown_windows` (default and maximum 2), and
 `cooldown_seconds` (default and maximum 600). This policy requires
 `service_tier: "flex"`, an arm with a non-real-time route, and no explicit provider
 override.
 
-The optional `demand_steps` is a positive integer at most `trigger_steps`.
-It defaults to half the usual trigger rounded down, with a minimum of one
-(20 with the default 40/60 trigger and ceiling). For a running actor, a held
-context cut lets the campaign driver publish `curator-runner/cut-demand.json`
-atomically with `session`, `actor`, `demand_generation`, `request_id`,
-`armed_wall`, `first_published_wall` and `refreshed_wall`. The generation is
-the request ordinal plus one billion times the preceding actor count. The driver reconstructs it from
-the held edge after restart and keeps it through refreshes. A valid hint under
-60 seconds old lowers the trigger for its own leading actor. The driver removes
-the file on a cut, restore or actor exit. The runner records absent, invalid or
-stale hints and keeps the usual policy for those polls.
-The hint changes scheduling only. Window bounds, ended-actor tails, admission,
-publication and coverage verification follow their ordinary rules.
+An active actor's leading run becomes eligible for ingestion at `trigger_steps`
+(default 40). The runner takes up to `ceiling_steps` operations (default 60).
+A nonempty tail from an ended actor is eligible at any length.
 
 The runner waits 30, 60, 120, 240, then at most 300 seconds after consecutive
 ingestion deferrals. It keeps staging reads, writing status and checking for
@@ -701,20 +691,16 @@ preserves the streak and uses the same cooldown interval again if the breaker is
 open. The runner replays the same streak and end times from `examined.jsonl` on
 restart.
 
-Each `curator-runner-poll/3` row has an increasing integer `poll_id` rebuilt
+Each `curator-runner-poll/4` row has an increasing integer `poll_id` rebuilt
 from completed poll rows on restart and an `ended_wall` timestamp. Ingestion
 and hygiene starts in `curator-runner-examined/3` carry that poll ID. The poll
-records three bounded fields.
+records two bounded fields.
 
 - `decision` records `leading_actor`, `leading_run_length` (capped at the
-  configured read ceiling), `actor_ended`, `regular_threshold`,
-  `demand_threshold`, and the chosen `window_label` or null. `disposition` is
-  `below_threshold`, `regular`, `demand_accelerated`, `ended_tail`, `blocked`
+  configured read ceiling), `actor_ended`, `regular_threshold`, and the chosen
+  `window_label` or null. `disposition` is `below_threshold`, `regular`, `ended_tail`, `blocked`
   (for example, provider backoff), or `unevaluated`. The label identifies the
   chosen window and an examined start confirms dispatch.
-- `demand` records `disposition` as `absent`, `fresh`, `stale`, `invalid`, or
-  `unevaluated`. Fresh and stale rows include the verified ephemeral hint fields
-  apart from the session already scoped by the run.
 - `coverage_delivery` is null until the runner confirms coverage or sees a restore.
   It joins by `actor_id`, `version`, and `operation_id`. It carries
   `confirmed_wall`, `export_ready_wall` after the atomic export and prefix
@@ -1044,4 +1030,4 @@ A change to a format here migrates its readers and writers in the same change
 | `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/19`, `lineage-head/3` `operational_notes` pins and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/7` validation, `player-knowledge/5` reads and compact query hits, flat `part_of` article hubs, stale-premise grouping, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
-| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/15`) and delivered snapshots |
+| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/16`) and delivered snapshots |

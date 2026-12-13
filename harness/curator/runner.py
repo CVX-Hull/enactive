@@ -28,10 +28,10 @@ so a count of operations is a difference of `op_seq`s.
   at that version when it was confirmed, and for a restore the version it restored and the gate's durable
   `{seq, wall, target_version}`. A later row for a version replaces an earlier one. Versions present at the
   runner's first look ever are its `baseline`.
-- `polls.jsonl` (`curator-runner-poll/3`): one row per poll, `O(1)` whatever the run's length: its
+- `polls.jsonl` (`curator-runner-poll/4`): one row per poll, `O(1)` whatever the run's length: its
   outcome and timings, `ended_wall`, `covered_prefix`, `examined_ops`, `unconfirmed_ops`,
   `unexamined_ops`, `latest_version`, `publication_count`, `drain`, `hygiene` and `rate_breaker`, plus
-  `poll_id`, the scheduling `decision`, the observed `demand` and the latest `coverage_delivery`.
+  `poll_id`, the scheduling `decision` and the latest `coverage_delivery`.
 - `status.json` (`curator-runner-status/3`), replaced atomically at each poll and at each session's start
   and end: the bounded progress fields with `session`, `updated_wall`, `state` and `baseline_published`. Its size
   and the work to build it are constant. Its fields are listed in `Runner.status`.
@@ -131,9 +131,7 @@ FLEX_BACKOFF_SECONDS = (30, 60, 120, 240, 300)
 HYGIENE_BACKOFF_SECONDS = (60, 120, 240, 480, 600)
 FLEX_ESCALATION_REASON = 'consecutive-flex-deferrals'
 SNAPSHOT_FAILURES = 3  # consecutive snapshots that failed or passed their bound
-CUT_DEMAND_FILE = 'cut-demand.json'
 COVERAGE_DELIVERY_FILE = 'coverage-delivery.json'
-CUT_DEMAND_TTL_SECONDS = 60
 HARD_STOP_REASONS = ('broker-revoked', 'cleanup-unconfirmed')
 PENDING_RANGES = 16  # confirmed windows kept beyond a gap in the covered prefix; further ones are not counted
 BREAKER_STATES = ('closed', 'open', 'half_open')
@@ -145,7 +143,7 @@ class RunnerError(ValueError):
 
 @dataclass(frozen=True)
 class Settings:
-    """Window thresholds and ceiling, poll and tag-watch intervals, and reader page limits."""
+    """Window threshold and ceiling, poll and tag-watch intervals, and reader page limits."""
 
     trigger_steps: int = 40
     ceiling_steps: int = 60
@@ -153,7 +151,6 @@ class Settings:
     watch_seconds: float = 5.0
     op_page_limit: int = 256
     change_page_limit: int = 256
-    demand_steps: int | None = None
 
     def __post_init__(self):
         for name in ('trigger_steps', 'ceiling_steps', 'op_page_limit', 'change_page_limit'):
@@ -162,9 +159,6 @@ class Settings:
                 raise ValueError(f'{name} must be a positive integer')
         if self.trigger_steps > self.ceiling_steps:
             raise ValueError('trigger_steps must not exceed ceiling_steps')
-        if self.demand_steps is not None and (type(self.demand_steps) is not int
-                                              or not 1 <= self.demand_steps <= self.trigger_steps):
-            raise ValueError('demand_steps must be a positive integer at most trigger_steps')
         for name in ('poll_seconds', 'watch_seconds'):
             value = getattr(self, name)
             if type(value) not in (int, float) or not 0 < value < 86400:
@@ -329,19 +323,16 @@ class TagLook:
         return found
 
 
-def choose(read: Reading, settings: Settings, session: str, *, cut_demand: bool = False) -> Window | None:
+def choose(read: Reading, settings: Settings, session: str) -> Window | None:
     """The next window by the design's rule, or None when none is due.
 
     The reading holds the leading run of one actor's settled operations beyond the examined cursor, at
-    most `ceiling_steps` of them. The live cut hint lowers the usual threshold. An ended actor's
-    tail remains eligible at any size. The window takes operations in `op_seq` order.
+    most `ceiling_steps` of them. A running actor's window is due at `trigger_steps`. An ended
+    actor's tail remains eligible at any size. The window takes operations in `op_seq` order.
     """
     if not read.run:
         return None
-    threshold = settings.trigger_steps
-    if cut_demand:
-        threshold = settings.demand_steps if settings.demand_steps is not None else max(1, threshold // 2)
-    if read.ended or len(read.run) >= threshold:
+    if read.ended or len(read.run) >= settings.trigger_steps:
         run = read.run[:settings.ceiling_steps]
         return Window(session, run[0]['actor_id'], run[0]['op_seq'], run[-1]['op_seq'])
     return None
@@ -448,14 +439,13 @@ class Runner:
                  run: Path | None = None, hygiene_call: HygieneSession | None = None,
                  hygiene_check: HygieneCheck | None = None, hygiene_settings: HygieneSettings = HygieneSettings(),
                  flex_escalation: FlexEscalation | None = None, drain_session: str | None = None,
-                 stage: Stager | None = None, cut_demand: Callable[[], dict] | None = None):
+                 stage: Stager | None = None):
         """`run` is the live run directory, checked at each poll for the custodian's receipt. `snapshot` reads
         one poll; `stage` (if any) stages a window for the session call."""
         self.directory, self.session, self.run_directory = Path(directory), session, run
         self.snapshot, self.session_call, self.look, self.stage = snapshot, session_call, look, stage
         self.hygiene_call, self.hygiene_check, self.hygiene_settings = hygiene_call, hygiene_check, hygiene_settings
         self.settings, self.clock, self.sleep = settings, clock, sleep
-        self.cut_demand = cut_demand
         self.flex_escalation = flex_escalation
         self.drain_session = drain_session
         self.drain = None
@@ -852,12 +842,9 @@ class Runner:
     def _poll(self, parent: Path) -> bool:
         began = self.clock.time()
         self.poll_id += 1
-        demand_steps = self.settings.demand_steps or max(1, self.settings.trigger_steps // 2)
         decision = dict(leading_actor=None, leading_run_length=None, actor_ended=None,
-                        regular_threshold=self.settings.trigger_steps, demand_threshold=demand_steps,
-                        disposition='unevaluated', window_label=None)
-        row = dict(poll_id=self.poll_id, began_wall=began, decision=decision,
-                   demand=dict(disposition='unevaluated'))
+                        regular_threshold=self.settings.trigger_steps, disposition='unevaluated', window_label=None)
+        row = dict(poll_id=self.poll_id, began_wall=began, decision=decision)
         self._read_drain()
         if self.drain is not None and self.clock.monotonic() >= self.drain_end:
             self._poll_row(row, 'deadline-reached')
@@ -918,19 +905,7 @@ class Runner:
             if self.drain is None and self.drain_session is not None and self._closing():
                 decision['disposition'] = 'blocked'
                 return True
-            if self.drain is None:
-                row['demand'] = dict(disposition='absent')
-                if self.cut_demand is not None:
-                    try:
-                        hint = self.cut_demand()
-                        if not isinstance(hint, dict) or hint.get('disposition') not in ('absent', 'fresh', 'stale', 'invalid'):
-                            raise ValueError('Invalid cut demand observation')
-                        row['demand'] = hint
-                    except Exception:  # noqa: BLE001 - a scheduling hint cannot stop ingestion
-                        row['demand'] = dict(disposition='invalid')
-            hint = row['demand']
-            accelerated = hint['disposition'] == 'fresh' and hint.get('actor') == actor
-            window = choose(read, self.settings, self.session, cut_demand=accelerated)
+            window = choose(read, self.settings, self.session)
             if window is None:
                 decision['disposition'] = 'below_threshold'
                 if self.drain is None:
@@ -946,8 +921,7 @@ class Runner:
                     decision['disposition'] = 'blocked'
                 else:
                     backoff = None
-                    decision['disposition'] = ('regular' if count >= self.settings.trigger_steps else
-                                               'ended_tail' if read.ended else 'demand_accelerated')
+                    decision['disposition'] = 'regular' if count >= self.settings.trigger_steps else 'ended_tail'
                     label = f'{window.actor}-{window.first}-{window.last}-{uuid.uuid4().hex[:8]}'
             decision['window_label'] = label if window is not None else None
         finally:

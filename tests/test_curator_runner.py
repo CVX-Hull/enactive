@@ -2,7 +2,7 @@
 run beside a real `computer-session/2` store with the real bounded reader. No game, no provider.
 
 The runner keeps only bounded aggregates: these tests pin the exact `curator-runner-status/3` and
-`curator-runner-poll/3` wire shapes, that their size does not grow with the run, the `op_seq` windows, the covered
+`curator-runner-poll/4` wire shapes, that their size does not grow with the run, the `op_seq` windows, the covered
 prefix with the gate's durable restore record, and the `curator-drain-request/2` settled-prefix drain.
 """
 from __future__ import annotations
@@ -22,15 +22,14 @@ from harness.curator.runner import (Coverage, FlexEscalation, HygieneSettings, L
 from harness.curator.window import Window
 from harness.trace.snapshot import BoundExceeded, ReadRefused, SnapshotError
 from harness.trace.stores import STORE_CLOSING_MARKER, write_drain_request
-from tools.campaign_player import HostEvents, clear_cut_demand
-from tools.curator_host.live_runner import ConfigError, _outcome, read_config, read_cut_demand
+from tools.curator_host.live_runner import ConfigError, _outcome, read_config
 
 RUN = 'run'
 SETTINGS = Settings(trigger_steps=20, ceiling_steps=40, poll_seconds=15, watch_seconds=60)
 STATUS_KEYS = {'schema', 'session', 'updated_wall', 'state', 'covered_prefix', 'examined_ops', 'unconfirmed_ops',
                'unexamined_ops', 'latest_version', 'publication_count', 'baseline_published', 'drain', 'hygiene',
                'rate_breaker'}
-POLL_KEYS = {'poll_id', 'decision', 'demand', 'coverage_delivery', 'schema', 'began_wall', 'ended_wall', 'outcome', 'covered_prefix', 'examined_ops', 'unconfirmed_ops',
+POLL_KEYS = {'poll_id', 'decision', 'coverage_delivery', 'schema', 'began_wall', 'ended_wall', 'outcome', 'covered_prefix', 'examined_ops', 'unconfirmed_ops',
              'unexamined_ops', 'latest_version', 'publication_count', 'baseline_published', 'drain', 'hygiene',
              'rate_breaker'}
 
@@ -169,75 +168,24 @@ def test_an_ended_actors_tail_is_taken_however_few_and_the_window_never_spans_tw
     assert choose(reading(1, 0), SETTINGS, RUN) is None
 
 
-def test_cut_demand_threshold_is_bounded_by_the_regular_trigger_and_window_ceiling():
+def test_default_active_window_waits_for_40_settled_operations():
     settings = Settings()
-    assert choose(reading(1, 19), settings, RUN, cut_demand=True) is None
-    assert choose(reading(1, 20), settings, RUN, cut_demand=True) == Window(RUN, 'actor-1', 1, 20)
-    assert choose(reading(1, 80), settings, RUN, cut_demand=True) == Window(RUN, 'actor-1', 1, 60)
-    assert choose(reading(41, 5, ended=True), settings, RUN, cut_demand=True) == Window(RUN, 'actor-1', 41, 45)
-    override = Settings(demand_steps=5)
-    assert choose(reading(1, 5), override, RUN, cut_demand=True) == Window(RUN, 'actor-1', 1, 5)
-    for invalid in (0, 41, True, 2.5):
-        with pytest.raises(ValueError, match='demand_steps'):
-            Settings(demand_steps=invalid)
+    assert choose(reading(1, 39), settings, RUN) is None
+    assert choose(reading(1, 40), settings, RUN) == Window(RUN, 'actor-1', 1, 40)
+    assert choose(reading(1, 80), settings, RUN) == Window(RUN, 'actor-1', 1, 60)
 
 
-def test_read_config_rejects_explicit_null_demand_steps(tmp_path):
+@pytest.mark.parametrize('schema, extra, refusal', [
+    ('curator-runner-config/4', {}, 'not a curator-runner-config/5 file'),
+    ('curator-runner-config/5', {'demand_steps': 20}, 'may have'),
+    ('curator-runner-config/5', {'demand_steps': None}, 'may have'),
+])
+def test_read_config_rejects_retired_schema_and_field(tmp_path, schema, extra, refusal):
     runtime = tmp_path / '.runtime'
-    knowledge = runtime / 'knowledge' / 'live'
-    knowledge.mkdir(parents=True)
     cfg = tmp_path / 'config.json'
-    cfg.write_text(json.dumps(dict(schema='curator-runner-config/4', arm='terra',
-                                   knowledge_root=str(knowledge), demand_steps=None)))
-    with pytest.raises(ConfigError, match='demand_steps'):
+    cfg.write_text(json.dumps(dict(schema=schema, arm='terra', knowledge_root=str(runtime/'knowledge'/'live'), **extra)))
+    with pytest.raises(ConfigError, match=refusal):
         read_config(cfg, runtime)
-    cfg.write_text(json.dumps(dict(schema='curator-runner-config/4', arm='terra',
-                                   knowledge_root=str(knowledge), demand_steps=15)))
-    assert read_config(cfg, runtime)['settings'].demand_steps == 15
-
-
-def test_cut_demand_sidecar_tracks_the_live_actor_and_rejects_stale_or_foreign_hints(tmp_path):
-    hint = tmp_path / 'curator-runner' / live.CUT_DEMAND_FILE
-    trace = tmp_path / 'host.jsonl'
-    trace.write_text(json.dumps(dict(type='host-start', schema='player-host/19', telemetry_version=19, actor_id='actor-1')) + '\n')
-    events = HostEvents(trace)
-
-    request = iter(range(1, 5))
-
-    def emit(outcome):
-        with trace.open('a') as stream:
-            stream.write(json.dumps(dict(type='context-cut', outcome=outcome,
-                request_id=f'request-{next(request)}', wall_time='2026-01-01T00:00:00Z')) + '\n')
-        events.read()
-        events.sync_cut_demand(hint, RUN, restored=False)
-
-    try:
-        emit('held-back')
-        assert events.cut_demand and not hint.exists()
-        hint.parent.mkdir()
-        events.cut_demand_refresh = 0
-        events.sync_cut_demand(hint, RUN, restored=False)
-        assert read_cut_demand(hint, RUN)['disposition'] == 'fresh'
-        assert read_cut_demand(hint, 'foreign') == {'disposition': 'invalid'}
-        assert list(hint.parent.iterdir()) == [hint]
-        emit('cut')
-        assert not hint.exists()
-        emit('held-back')
-        assert read_cut_demand(hint, RUN)['disposition'] == 'fresh'
-        events.sync_cut_demand(hint, RUN, restored=True)
-        assert not hint.exists()
-        emit('held-back')
-        assert read_cut_demand(hint, RUN)['disposition'] == 'fresh'
-        first = json.loads(hint.read_bytes())
-        assert first['demand_generation'] == 4 and first['request_id'] == 'request-4'
-        hint.write_text(json.dumps(dict(first, first_published_wall=time.time() - 100, refreshed_wall=time.time() - 100)))
-        assert read_cut_demand(hint, RUN)['disposition'] == 'stale'
-        hint.write_text('{"cut_demand":')
-        assert read_cut_demand(hint, RUN) == {'disposition': 'invalid'}
-    finally:
-        events.close()
-        clear_cut_demand(hint)
-    assert not hint.exists()
 
 
 def test_the_real_cursor_walks_one_actor_after_the_other_in_op_seq(world):
@@ -314,8 +262,8 @@ def test_rows_of_another_contract_are_refused(world):
     with pytest.raises(RunnerError, match='curator-runner-examined/3'):
         world.runner()
     (world.directory/'examined.jsonl').unlink()
-    (world.directory/'polls.jsonl').write_text(json.dumps(dict(schema='curator-runner-poll/2', outcome='read')) + '\n')
-    with pytest.raises(RunnerError, match='curator-runner-poll/3'):
+    (world.directory/'polls.jsonl').write_text(json.dumps(dict(schema='curator-runner-poll/3', poll_id=1, outcome='read')) + '\n')
+    with pytest.raises(RunnerError, match='curator-runner-poll/4'):
         world.runner()
     (world.directory/'polls.jsonl').unlink()
     (world.directory/'versions.jsonl').write_text(json.dumps(dict(schema='curator-runner-version/1', version='v1')) + '\n')
@@ -435,7 +383,7 @@ def test_a_restore_without_the_gates_record_is_reported_unknown_never_guessed(wo
     assert status(world)['covered_prefix']['restore'] == dict(seq='unknown', wall='unknown', target_version=1)
 
 
-# ---------------------------------------------------------------- curator-runner-status/3 and poll/2
+# ---------------------------------------------------------------- curator-runner-status/3 and poll/4
 def test_status_and_poll_rows_have_exactly_the_bounded_wire_shapes(world):
     world.play(1, 20)
     world.outcomes = ['accepted']
@@ -452,12 +400,12 @@ def test_status_and_poll_rows_have_exactly_the_bounded_wire_shapes(world):
         1, 1, False, None)
     row = polls(world)[0]
     assert set(row) == POLL_KEYS | {'hold_seconds', 'transaction_seconds', 'staging_seconds'}
-    assert row['schema'] == 'curator-runner-poll/3' and row['outcome'] == 'read'
+    assert row['schema'] == 'curator-runner-poll/4' and row['outcome'] == 'read'
     assert set(row['covered_prefix']) == {'settled_through', 'end', 'restore'}
     assert row['baseline_published'] is False
     assert row['poll_id'] == examined(world)[0]['poll_id'] == 1
-    assert row['decision']['window_label'] == examined(world)[0]['label']
-    assert row['decision']['disposition'] == 'regular'
+    assert row['decision'] == dict(leading_actor='actor-1', leading_run_length=20, actor_ended=False,
+                                   regular_threshold=20, disposition='regular', window_label=examined(world)[0]['label'])
     assert row['ended_wall'] >= row['began_wall'] and row['covered_prefix']['settled_through'] == 20
 
 
@@ -714,27 +662,20 @@ def test_a_large_backlog_defers_hygiene_to_ingestion(world):
     assert hygiene.calls == [] and status(world)['hygiene']['state'] == 'backlog' and status(world)['unexamined_ops'] == 15
 
 
-def test_live_cut_demand_beats_hygiene_and_callback_failure_leaves_normal_scheduling(world):
-    demand = False
-
-    def hint():
-        if not demand:
-            raise OSError('unreadable hint')
-        return dict(disposition='fresh', actor='actor-1')
-
+def test_an_eligible_ingestion_window_takes_priority_over_hygiene(world):
     hygiene = Hygiene([TRIGGER])
-    runner = world.runner(cut_demand=hint, hygiene_call=hygiene, hygiene_check=hygiene.check,
-                          hygiene_settings=HygieneSettings(min_windows=1, max_unexamined_steps=10))
+    runner = world.runner(hygiene_call=hygiene, hygiene_check=hygiene.check,
+                          hygiene_settings=HygieneSettings(min_windows=1, max_unexamined_steps=20))
     world.outcomes = ['accepted'] * 2
     world.play(1, 20)
     assert runner.poll()
+    world.play(1, 20)
+    assert runner.poll()
+    assert world.calls[-1] == Window(RUN, 'actor-1', 21, 40) and hygiene.calls == []
+    assert status(world)['hygiene']['state'] == 'ingestion-due'
     world.play(1, 10)
     assert runner.poll()
-    assert len(world.calls) == 1 and len(hygiene.calls) == 1
-    demand = True
-    assert runner.poll()
-    assert world.calls[-1] == Window(RUN, 'actor-1', 21, 30) and len(hygiene.calls) == 1
-    assert status(world)['hygiene']['state'] == 'ingestion-due'
+    assert len(world.calls) == 2 and len(hygiene.calls) == 1
 
 
 @pytest.mark.parametrize('stop', ['broker-revoked', 'cleanup-unconfirmed'])

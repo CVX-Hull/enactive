@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Replay the image projections of current (player-host/19, telemetry 19) and sealed historical (player-host/13, /14,
-/17 and /18) runs without a provider or the game. A run is read as the kind its manifest says: a current run's actors
-`actor-<N>` in numeric order, a sealed run through `harness/historical/`; one command never mixes the two kinds.
-`--schedule FILE` (`curator-coverage-schedule/2` for a current run, `/1` for a sealed one; one run) replays each
+/17 through /19) runs without a provider or the game. A run is read as the kind its manifest and archive index
+identify: a current run's actors `actor-<N>` in numeric order, a sealed run through `harness/historical/`.
+One command never mixes the two kinds. `--schedule FILE` (one run) replays each
 request's covered prefix from the recorded curator coverage to project each recorded cut, its uncovered-cut fallback
 and the request's headroom. `--coordinated` compares fixed-cap, fixed-stride image policies using the
 host's recorded covered cuts as boundaries. Add `--wire-codec lossless_webp` to project the one-block
@@ -559,7 +559,7 @@ def read_actor(path, route, archive):
         if host[key] != route[key]:
             raise ValueError(f'host-start and route disagree on {key}')
     telemetry = host['telemetry_version']
-    if sealed and telemetry not in (13, 14, 17, 18):
+    if sealed and telemetry not in (13, 14, 17, 18, 19):
         raise ValueError(f'unsupported manifest replay from sealed telemetry {telemetry}')
     if not sealed and (host['schema'], telemetry) != (HOST_SCHEMA, HOST_TELEMETRY):
         raise ValueError(f'unsupported manifest replay: expected {HOST_SCHEMA} telemetry {HOST_TELEMETRY}')
@@ -1411,7 +1411,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('runs', metavar='RUN_DIR', nargs='+', type=Path)
     parser.add_argument('--details', action='store_true', help='also emit every foreground attempt and its exact manifest diff')
-    parser.add_argument('--schedule', type=Path, help='a curator-coverage-schedule file (/2 current, /1 sealed) replayed over the one run')
+    parser.add_argument('--schedule', type=Path,
+                        help='an operation-sequence (/2) or historical actor-step (/1) schedule for the one run')
     parser.add_argument('--private-briefings', action='store_true',
                         help='re-render each current actor\'s opening and cut briefings from its sealed artifacts and check '
                              'their lengths and SHA-256 against the context manifests (digests only; no briefing text)')

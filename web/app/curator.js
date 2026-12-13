@@ -57,7 +57,7 @@ function RunnerCard({runner}) {
 function LatestPoll({read}) {
   const poll = read.status;
   if (!poll) return html`<p class="note" data-poll-status=${read.source_status}>Poll ${label(read.source_status)}.</p>`;
-  const {decision, demand, coverage_delivery: delivery} = poll;
+  const {decision, coverage_delivery: delivery} = poll;
   const stages = [
     ['confirmed_wall', 'Runner confirmation'], ['export_ready_wall', 'Export ready'],
     ['driver_list_ready_wall', 'Driver list ready'], ['host_staged_wall', 'Host staged'],
@@ -67,11 +67,8 @@ function LatestPoll({read}) {
   return html`<dl class="kv" data-poll-id=${poll.poll_id}>
     <dt>Decision</dt><dd data-poll-decision=${decision.disposition}>${label(decision.disposition)}
       ${decision.leading_actor ? ` · ${decision.leading_actor} · ${decision.leading_run_length} operations` : ''}
-      ${` · thresholds ${decision.regular_threshold} regular / ${decision.demand_threshold} demand`}
+      ${` · threshold ${decision.regular_threshold}`}
       ${decision.actor_ended === true ? ' · actor ended' : ''}${decision.window_label ? ` · ${decision.window_label}` : ''}</dd>
-    <dt>Cut demand</dt><dd data-poll-demand=${demand.disposition}>${label(demand.disposition)}
-      ${demand.actor && demand.actor !== 'unknown' ? ` · ${demand.actor} · ${demand.request_id} · generation ${demand.demand_generation}` : ''}
-      ${isNumber(demand.armed_wall) ? ` · armed ${wall(demand.armed_wall)} · first published ${wall(demand.first_published_wall)} · refreshed ${wall(demand.refreshed_wall)}` : ''}</dd>
     ${delivery && delivery !== 'unknown' ? html`
       <dt>Coverage endpoint</dt><dd data-poll-endpoint=${delivery.operation_id || ''}>${[delivery.actor_id, delivery.version, delivery.operation_id].filter(Boolean).join(' · ') || 'unavailable'}</dd>
       ${stages.filter(([key]) => isNumber(delivery[key])).map(([key, name]) => html`<dt>${name}</dt><dd data-coverage-milestone=${key} data-wall=${delivery[key]}>${wall(delivery[key])}

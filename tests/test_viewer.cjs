@@ -194,7 +194,8 @@ test('Curator renders runner, session and gate records and reports the observed 
   await S.visible(page, '[data-poll-decision]');
   assert.equal(await page.$eval('[data-poll-decision]', row => row.dataset.pollDecision),
     data.latest_poll.status.decision.disposition);
-  assert.equal(await page.$eval('[data-poll-demand]', row => row.dataset.pollDemand), data.latest_poll.status.demand.disposition);
+  assert.match(await page.$eval('[data-poll-decision]', row => row.textContent),
+    new RegExp(`threshold ${data.latest_poll.status.decision.regular_threshold}\\b`));
   assert.equal(await page.$eval('[data-coverage-milestone="host_adopted_wall"]', row => Number(row.dataset.wall)),
     data.latest_poll.status.coverage_delivery.host_adopted_wall);
   await disclosure('#cur-hints');

@@ -69,11 +69,8 @@ def _choice(*choices):
 
 POLL = dict(STATUS, outcome=_text, poll_id=_count, began_wall=_number,
     decision=dict(leading_actor=_text, leading_run_length=_count, actor_ended=_flag, regular_threshold=_count,
-                  demand_threshold=_count, window_label=_text, disposition=_choice(
-                      'below_threshold', 'regular', 'demand_accelerated', 'ended_tail', 'blocked', 'unevaluated')),
-    demand=dict(disposition=_choice('absent', 'fresh', 'stale', 'invalid', 'unevaluated'), actor=_text,
-                demand_generation=_count, request_id=_text, armed_wall=_number, refreshed_wall=_number,
-                first_published_wall=_number),
+                  window_label=_text, disposition=_choice(
+                      'below_threshold', 'regular', 'ended_tail', 'blocked', 'unevaluated')),
     coverage_delivery=dict(actor_id=_text, version=_text, operation_id=_text, confirmed_wall=_number,
                            export_ready_wall=_number, driver_list_ready_wall=_number, host_staged_wall=_number,
                            host_adopted_wall=_number, host_adopted_request_id=_text,
@@ -126,8 +123,8 @@ def latest_poll(run_dir: Path | None) -> dict:
         row = strict_loads(lines[-1])
         if not isinstance(row, dict) or row.get('schema') != POLL_SCHEMA:
             return dict(source_status='unsupported', status=None)
-        if type(row.get('poll_id')) is not int or row['poll_id'] <= 0 or not all(
-                isinstance(row.get(field), dict) for field in ('decision', 'demand')):
+        if (type(row.get('poll_id')) is not int or row['poll_id'] <= 0
+                or not isinstance(row.get('decision'), dict)):
             return dict(source_status='invalid', status=None)
         return dict(source_status='available', status=projection(row))
     except FileNotFoundError:
