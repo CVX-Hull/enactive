@@ -256,16 +256,36 @@ def _operation(run_dir: Path, row: dict, sources: dict) -> Operation:
                      final.get('handoff') if isinstance(final.get('handoff'), dict) else None, state)
 
 
-def _sealed_store_options(receipt: dict | None) -> tuple[bool, int | None]:
+def _sealed_store_watermark(receipt: dict | None) -> int | None:
     seal = receipt.get('store_seal') if isinstance(receipt, dict) else None
     if not isinstance(seal, dict) or seal.get('sealed') is not True:
-        return False, None
+        return None
     settled = seal.get('settled_through')
-    return True, settled if type(settled) is int else None
+    return settled if type(settled) is int and settled >= 0 else None
+
+
+def _closed_store_target(run_dir: Path, receipt: dict | None = None) -> tuple[bool, int | None, str | None]:
+    """Return `(closed_store, expected_settled, manifest_session)` when `store-read.lock` is absent
+    and a verified receipt declares a sealed store with a non-negative integer watermark."""
+    if os.path.lexists(run_dir / snapshot.STORE_READ_LOCK):
+        return False, None, None
+    manifest_session = None
+    if receipt is None:
+        if not (os.path.lexists(run_dir / 'manifest.json') and os.path.lexists(run_dir / 'watch-terminal.json')):
+            return False, None, None
+        manifest = read_manifest(run_dir)
+        manifest_session = manifest['session']
+        _, receipt = read_terminal(run_dir, manifest)
+    expected_settled = _sealed_store_watermark(receipt)
+    if expected_settled is None:
+        return False, None, None
+    return True, expected_settled, manifest_session
 
 
 def _operation_pages(run_dir: Path, *, op_cursor: int, change_cursor: int, one_page: bool,
                      closed_store: bool = False, expected_settled: int | None = None):
+    if closed_store and (type(expected_settled) is not int or expected_settled < 0):
+        raise EvaluationError(f'{run_dir / snapshot.STORE}: sealed store read requires a non-negative integer settled_through')
     operations = []
     evicted = set()
     target = None
@@ -277,7 +297,7 @@ def _operation_pages(run_dir: Path, *, op_cursor: int, change_cursor: int, one_p
         if closed_store:
             if not page.sealed:
                 raise EvaluationError(f'{run_dir / snapshot.STORE}: expected a sealed store')
-            if expected_settled is not None and page.settled_through != expected_settled:
+            if page.settled_through != expected_settled:
                 raise EvaluationError(f'{run_dir / snapshot.STORE}: settled_through {page.settled_through} '
                                       f'differs from receipt store_seal {expected_settled}')
         if target is None:
@@ -294,16 +314,12 @@ def read_operations(run_dir: Path, *, after_seq: int | None = None,
                     settled_only: bool = True) -> tuple[str, list[Operation]]:
     """Return the committed settled prefix in canonical insertion order."""
     run_dir = Path(run_dir)
-    closed_store, expected_settled = False, None
-    if (not os.path.lexists(run_dir / snapshot.STORE_READ_LOCK)
-            and os.path.lexists(run_dir / 'manifest.json')
-            and os.path.lexists(run_dir / 'watch-terminal.json')):
-        manifest = read_manifest(run_dir)
-        _, receipt = read_terminal(run_dir, manifest)
-        closed_store, expected_settled = _sealed_store_options(receipt)
+    closed_store, expected_settled, manifest_session = _closed_store_target(run_dir)
     session, operations, _, _, _ = _operation_pages(
         run_dir, op_cursor=after_seq or 0, change_cursor=0, one_page=False,
         closed_store=closed_store, expected_settled=expected_settled)
+    if closed_store and manifest_session is not None and session != manifest_session:
+        raise EvaluationError(f'{run_dir / "manifest.json"}: session {manifest_session!r} differs from the session database')
     return session, operations
 
 
@@ -637,9 +653,7 @@ def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool 
         return RunInputs(run_dir, manifest['session'], manifest, (), None, (), {}, {}, None, found, end,
                          terminal_only=True)
 
-    closed_store, expected_settled = False, None
-    if not os.path.lexists(run_dir / snapshot.STORE_READ_LOCK):
-        closed_store, expected_settled = _sealed_store_options(receipt)
+    closed_store, expected_settled, _ = _closed_store_target(run_dir, receipt)
     session, operations, watermark, change_cursor, evicted = _operation_pages(
         run_dir, op_cursor=after_seq or 0, change_cursor=change_cursor, one_page=one_page,
         closed_store=closed_store, expected_settled=expected_settled)

@@ -2538,8 +2538,7 @@ def test_the_archive_index_matches_the_sealed_store():
         _, receipt = sources.read_terminal(path.parent, found)
         assert receipt['store_seal']['sealed'] is True, path
         settled = receipt['store_seal'].get('settled_through')
-        if type(settled) is int:
-            assert inputs.settled_through == settled, path
+        assert type(settled) is int and settled >= 0 and inputs.settled_through == settled, path
     assert refused >= {'terra164-development', 'alex164-ongoing', 'alex164-replacement', 'terra164-next', 'lh0a2',
                        'lh1a1-build1'}
 
@@ -2945,7 +2944,8 @@ def sealing():
         set_writable(directory, True)
 
 
-def test_evaluation_reads_a_verified_sealed_run_without_a_lock(tmp_path, sealing):
+@pytest.mark.parametrize('readonly', [True, False])
+def test_evaluation_reads_a_verified_sealed_run_without_a_lock(tmp_path, sealing, readonly):
     from harness.evaluation.core import sources
 
     run = Run(tmp_path / 'bundle' / 'run')
@@ -2955,7 +2955,8 @@ def test_evaluation_reads_a_verified_sealed_run_without_a_lock(tmp_path, sealing
     write_terminal(directory, 'completed', store_seal=seal)
     (directory / sources.snapshot.STORE_READ_LOCK).unlink()
     assert not (directory / 'session.sqlite3-wal').exists()
-    sealing(directory.parent)
+    if readonly:
+        sealing(directory.parent)
 
     inputs = sources.read_run(directory)
     assert inputs.end.outcome == 'completed'
@@ -2970,6 +2971,10 @@ def test_evaluation_reads_a_verified_sealed_run_without_a_lock(tmp_path, sealing
 @pytest.mark.parametrize('damage, message', [
     ('unsealed', 'expected a sealed store'),
     ('watermark', 'settled_through 1 differs from receipt store_seal 2'),
+    ('missing_watermark', 'no store-read.lock'),
+    ('bool_watermark', 'no store-read.lock'),
+    ('negative_watermark', 'no store-read.lock'),
+    ('session_mismatch', 'differs from the session database'),
     ('receipt', r'receipt_sha256 does not match receipt\.json'),
 ])
 def test_evaluation_refuses_unverified_or_inconsistent_store_seals(tmp_path, sealing, damage, message):
@@ -2984,6 +2989,15 @@ def test_evaluation_refuses_unverified_or_inconsistent_store_seals(tmp_path, sea
             db.execute('UPDATE session_state SET sealed=0 WHERE singleton=1')
     elif damage == 'watermark':
         seal['settled_through'] += 1
+    elif damage == 'missing_watermark':
+        seal.pop('settled_through')
+    elif damage == 'bool_watermark':
+        seal['settled_through'] = True
+    elif damage == 'negative_watermark':
+        seal['settled_through'] = -1
+    elif damage == 'session_mismatch':
+        with closing(sqlite3.connect(directory / 'session.sqlite3')) as db, db:
+            db.execute("UPDATE metadata SET value=? WHERE key='session'", (json.dumps('9' * 32),))
     write_terminal(directory, 'completed', store_seal=seal)
     if damage == 'receipt':
         receipt = directory / 'receipt.json'
