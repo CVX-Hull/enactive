@@ -699,6 +699,17 @@ def _briefing_shown_ids(event, *, archived=False):
         identity for ids in printed['article_fact_ids'].values() for identity in ids}
 
 
+def _shown_standalone_facts(event, snapshot):
+    """Unfiled facts printed in World Situation (prose or compact rows) or the Tactical Index, as the host counts them."""
+    printed = event.get('printed')
+    if printed is None or snapshot is None:
+        return len(event.get('index_ids', [])) if printed is None else len(printed['index'])
+    filed = {identity for article in snapshot['articles'] for claim in article['body']
+             for identity in claim.get('facts', [])}
+    unfiled = {fact['id'] for fact in snapshot['facts']} - filed
+    return len((set(printed['world']) | set(printed.get('world_compact', [])) | set(printed['index'])) & unfiled)
+
+
 def _briefing_row(turn, line, event, snapshot, opening, shown):
     printed = event.get('printed')
     counts = None
@@ -711,7 +722,7 @@ def _briefing_row(turn, line, event, snapshot, opening, shown):
     row = dict(at=turn.where(line), boundary='opening' if opening else 'cut', version=event.get('version'),
                snapshot_available=snapshot is not None,
                repository_id=snapshot['repository_id'] if snapshot else None, standalone_fact_limit=FACT_LIMIT,
-               shown_standalone_facts=counts['index'] if counts is not None else len(event.get('index_ids', [])),
+               shown_standalone_facts=_shown_standalone_facts(event, snapshot),
                printed_counts=counts, omissions=[])
     if snapshot is None:
         return row

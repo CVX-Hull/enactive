@@ -633,3 +633,278 @@ console.log(JSON.stringify(digests));
         assert (part['role'], part['kind']) == ('user', 'text')
         expected[request] = {field: part[field] for field in ('bytes', 'sha256')}
     assert reconstructed == expected
+
+
+# --- held cuts joined with the curator runner, and private briefings re-rendered from sealed artifacts -----------
+
+def cut_row(request_id, outcome=None, *, wall, event='append-or-retry', retry=False, write=0):
+    return dict(request_id=request_id, wall=wall, event=event, retry=retry, cache_write_tokens=write,
+                cut=None if outcome is None else dict(outcome=outcome))
+
+
+def test_held_cut_intervals_join_polls_published_versions_and_eviction_rewrites():
+    from tools.eviction_prefix_replay import held_cut_intervals
+    requests = [cut_row('r1', wall=10), cut_row('r2', 'held-back', wall=20),
+                cut_row('r3', wall=30, event='image-eviction', write=900),
+                cut_row('r3-retry', wall=31, retry=True, event='image-eviction', write=5),
+                cut_row('r4', 'cut', wall=40), cut_row('r5', 'held-back', wall=50)]
+    polls = [dict(ended_wall=5, covered_prefix=dict(settled_through=1, end=None)),
+             dict(ended_wall=25, covered_prefix=dict(settled_through=3, end=2)),
+             dict(ended_wall=38, covered_prefix=dict(settled_through=7, end=6)),
+             dict(ended_wall=60, covered_prefix=dict(settled_through=9, end=8))]
+    versions = [dict(version='v0', baseline=True, first_present_ended_wall=15, restore=None, coverage={}, covered_end=None),
+                dict(version='v1', baseline=False, first_present_ended_wall=24, restore=None, coverage={}, covered_end=2),
+                dict(version='v1', baseline=False, first_present_ended_wall=24, restore=None, coverage={}, covered_end=2),
+                dict(version='v2', baseline=False, first_present_ended_wall='unknown', restore=None, coverage={}, covered_end=3)]
+    closed, open_hold = held_cut_intervals(requests, polls, versions)
+    assert (closed['first_request_id'], closed['closed_by'], closed['held_events'], closed['polls']) == ('r2', 'cut', 1, 2)
+    assert (closed['start_wall'], closed['end_wall'], closed['settled_through']) == (20, 40, [3, 7])
+    assert [v['version'] for v in closed['published_versions']] == ['v1']
+    assert (closed['eviction_rewrites'], closed['eviction_rewrite_cache_write_tokens']) == (2, 905)
+    assert (open_hold['first_request_id'], open_hold['closed_by'], open_hold['polls']) == ('r5', None, 0)
+    assert open_hold['published_versions'] == []
+
+
+def test_private_briefing_verification_never_assumes_equality():
+    from tools.eviction_prefix_replay import verify_private_briefings
+    found = dict(bytes=10, sha256='a' * 64, briefing_chars=4)
+    manifest = lambda **part: dict(parts=[dict(role='system', kind='text'), dict(role='user', kind='text', **part)])
+    rows = verify_private_briefings(
+        dict(ok=found, wrong=found, absent=found, image=found),
+        dict(ok=manifest(bytes=10, sha256='a' * 64), wrong=manifest(bytes=10, sha256='b' * 64),
+             image=dict(parts=[dict(role='system', kind='text'), dict(role='user', kind='image')])))
+    assert {key: row['matches'] for key, row in rows.items()} == dict(ok=True, wrong=False, absent=None, image=None)
+
+
+def test_private_briefing_reconstruction_matches_the_producers_and_keeps_text_private(tmp_path):
+    from pathlib import Path
+    import shutil
+    import subprocess
+    from tools.eviction_prefix_replay import reconstruct_private_briefings, verify_private_briefings
+    from tools.player_working_state import empty_working_state, serialize_working_state
+    root = Path(__file__).resolve().parents[1]
+    if shutil.which('node') is None or not (root / 'tools' / 'player_host' / 'node_modules').is_dir():
+        pytest.skip('node and the installed player-host packages are unavailable')
+    knowledge = json.loads((root / 'tests' / 'fixtures' / 'empty-delivered-knowledge.json').read_text())
+    state = empty_working_state()
+    run = tmp_path / 'run'
+    actor = run / 'actors' / 'actor-1'
+    (actor / 'knowledge').mkdir(parents=True)
+    (run / 'working-state-commits').mkdir()
+    (actor / 'prompt.txt').write_text('Play carefully.')
+    (actor / 'delivered-knowledge.json').write_text(json.dumps(knowledge))
+    (actor / 'knowledge' / 'v1.json').write_text(json.dumps(knowledge))
+    (actor / 'working-state.json').write_bytes(serialize_working_state(state) + b'\n')
+    (run / 'working-state-commits' / 'v2.json').write_text(json.dumps(dict(ordinal=2, cause='cut', state=state)))
+    events = [dict(type='request-start', request_id='request-1'),
+              dict(type='context-cut', request_id='request-9', outcome='cut', knowledge_version='v1',
+                   working_state_revision=2)]
+    (actor / 'host.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
+    found = reconstruct_private_briefings(actor)
+    assert set(found) == {'request-1', 'request-9'}
+    script = ("import {openingBriefing} from './tools/player_host/knowledge.mjs';"
+              "import {parseWorkingState, boardEvidence} from './tools/player_host/working-state.mjs';"
+              "import {readFileSync} from 'node:fs';"
+              "const k = JSON.parse(readFileSync(process.argv[1]));"
+              "const w = parseWorkingState(readFileSync(process.argv[2]));"
+              "console.log(JSON.stringify(openingBriefing(k, {workingState:w, evidence:boardEvidence(k)}).text));")
+    text = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script, str(actor / 'delivered-knowledge.json'),
+                                               str(actor / 'working-state.json')], cwd=root, text=True))
+    message = 'Play carefully.\n\n' + text
+    assert found['request-1'] == dict(bytes=len(message.encode()), sha256=sha256(message.encode()).hexdigest(),
+                                      briefing_chars=len(text))
+    assert 'text' not in found['request-1']
+    manifests = {}
+    manifests['request-1'] = dict(parts=[dict(role='system', kind='text'),
+                                         dict(role='user', kind='text', bytes=found['request-1']['bytes'],
+                                              sha256=found['request-1']['sha256'])])
+    assert {k: v['matches'] for k, v in verify_private_briefings(found, manifests).items()} == {
+        'request-1': True, 'request-9': None}
+
+
+def _private_actor(tmp_path, *, pins=(), events=None, state=None, with_snapshot_file=True, session='s01'):
+    """A sealed actor directory whose working state may carry source pins; returns (run, actor, root)."""
+    from pathlib import Path
+    import shutil
+    import subprocess
+    from tools.player_working_state import empty_working_state, serialize_working_state
+    root = Path(__file__).resolve().parents[1]
+    if shutil.which('node') is None or not (root / 'tools' / 'player_host' / 'node_modules').is_dir():
+        pytest.skip('node and the installed player-host packages are unavailable')
+    knowledge = json.loads((root / 'tests' / 'fixtures' / 'empty-delivered-knowledge.json').read_text())
+    run = tmp_path / 'run'
+    actor = run / 'actors' / 'actor-1'
+    (actor / 'knowledge').mkdir(parents=True)
+    (run / 'working-state-commits').mkdir()
+    (actor / 'prompt.txt').write_text('Play carefully.')
+    (actor / 'delivered-knowledge.json').write_text(json.dumps(knowledge))
+    if with_snapshot_file:
+        (actor / 'knowledge' / 'v1.json').write_text(json.dumps(knowledge))
+    if pins:
+        script = ("import {item, plan} from './tools/player_host/test/plan-fixture.mjs';"
+                  "import {serializeWorkingState} from './tools/player_host/working-state.mjs';"
+                  "const refs = process.argv.slice(1).map(id => ({kind:'source_id', id}));"
+                  "process.stdout.write(serializeWorkingState(plan([item(1, {status:'active', ready_when:null, refs,"
+                  " progress:{decisions:0, rewrites:0, cuts:0}})])));")
+        (actor / 'working-state.json').write_bytes(subprocess.check_output(
+            ['node', '--input-type=module', '-e', script, *pins], cwd=root) + b'\n')
+    else:
+        (actor / 'working-state.json').write_bytes(serialize_working_state(state or empty_working_state()) + b'\n')
+    (run / 'working-state-commits' / 'v2.json').write_text(
+        json.dumps(dict(ordinal=2, cause='cut', state=empty_working_state())))
+    events = events or [dict(type='host-start', session=session), dict(type='request-start', request_id='request-1')]
+    (actor / 'host.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
+    return run, actor, root
+
+
+def test_private_briefing_cut_to_the_opening_snapshot_works_from_a_relative_path(tmp_path, monkeypatch):
+    from pathlib import Path
+    from tools.eviction_prefix_replay import reconstruct_private_briefings
+    events = [dict(type='host-start', session='s01'), dict(type='request-start', request_id='request-1'),
+              dict(type='context-cut', request_id='request-9', outcome='cut', knowledge_version=None,
+                   working_state_revision=2)]
+    run, actor, _ = _private_actor(tmp_path, events=events, with_snapshot_file=False)
+    monkeypatch.chdir(tmp_path)
+    found = reconstruct_private_briefings(Path('run/actors/actor-1'))
+    assert set(found) == {'request-1', 'request-9'}
+    assert all(row.get('unverified') is None for row in found.values())
+
+
+def test_private_briefing_classifies_carried_source_pins_like_the_host(tmp_path):
+    from tools.eviction_prefix_replay import reconstruct_private_briefings, verify_private_briefings
+    session = 'a' * 32
+    pin = f'{session}-7'
+    plain = reconstruct_private_briefings(_private_actor(tmp_path / 'plain', pins=[pin], session=session)[1])
+    run, actor, _ = _private_actor(tmp_path / 'sourced', pins=[pin], session=session)
+    (run / 'sources').mkdir()
+    (run / 'sources' / f'{pin}.png').write_bytes(b'\x89PNG')
+    sourced = reconstruct_private_briefings(actor)
+    # An issued-in-this-session pin with its frozen frame is retrievable; without the frame it is not.
+    assert sourced['request-1']['sha256'] != plain['request-1']['sha256']
+    # A predecessor's pin whose indexed bytes cannot be read here cannot be verified, never silently mismatched.
+    foreign = f"{'b' * 32}-3"
+    run, actor, _ = _private_actor(tmp_path / 'foreign', pins=[foreign], session=session)
+    (run / 'source-index.json').write_text(json.dumps(dict(
+        schema='player-source-index/2', roots=dict(r=dict(path='.runtime/gone', session_id='b' * 32)),
+        sources={foreign: dict(root='r', relpath='frames/3.png', source=dict(sha256='0' * 64))})))
+    found = reconstruct_private_briefings(actor)
+    assert found['request-1']['unverified'] == 'carried-source-pin-unreadable'
+    manifests = dict(found and {'request-1': dict(parts=[dict(role='system', kind='text'), dict(
+        role='user', kind='text', bytes=found['request-1']['bytes'], sha256=found['request-1']['sha256'])])})
+    assert verify_private_briefings(found, manifests)['request-1']['matches'] is None
+
+
+def test_private_briefing_errors_never_carry_artifact_text(tmp_path):
+    from tools.eviction_prefix_replay import reconstruct_private_briefings
+    sentinel = 'SECRET-SENTINEL-4471'
+    events = [dict(type='host-start', session='s01'), dict(type='request-start', request_id='request-1'),
+              dict(type='context-cut', request_id='request-9', outcome='cut', knowledge_version=None,
+                   working_state_revision=2)]
+    run, actor, _ = _private_actor(tmp_path, events=events)
+    (run / 'working-state-commits' / 'v2.json').write_text('{"state": "' + sentinel + '" ')
+    with pytest.raises(ValueError) as error:
+        reconstruct_private_briefings(actor)
+    assert sentinel not in str(error.value)
+    assert 'working-state-commit' in str(error.value)
+    (actor / 'prompt.txt').unlink()
+    (actor / 'working-state.json').write_text(sentinel)
+    with pytest.raises(ValueError) as error:
+        reconstruct_private_briefings(actor)
+    assert sentinel not in str(error.value)
+
+
+def test_held_cut_intervals_keep_the_open_tail_and_use_cut_event_walls():
+    from tools.eviction_prefix_replay import held_cut_intervals
+    requests = [dict(cut_row('r1', 'held-back', wall=20), cut_wall=18),
+                cut_row('r2', wall=30), cut_row('r3', wall=40, event='image-eviction', write=700)]
+    polls = [dict(ended_wall=19, covered_prefix=dict(settled_through=2, end=5)),
+             dict(ended_wall=39, covered_prefix=dict(settled_through=6, end=9)),
+             dict(ended_wall=17, covered_prefix=dict(settled_through=1))]
+    versions = [dict(version='v1', baseline=False, first_present_ended_wall=35, restore=None,
+                     coverage=dict(last_step=4), covered_end=3)]
+    [span] = held_cut_intervals(requests, polls, versions)
+    assert (span['closed_by'], span['last_held_request_id'], span['start_wall'], span['end_wall']) == (None, 'r1', 18, 40)
+    assert (span['polls'], span['settled_through'], span['covered_prefix_end']) == (2, [2, 6], 9)
+    assert (span['eviction_rewrites'], span['eviction_rewrite_cache_write_tokens']) == (1, 700)
+    assert span['published_versions'] == [dict(version='v1', first_present_ended_wall=35, restore=False,
+                                               coverage=dict(last_step=4), covered_end=3)]
+    assert span['runner_join_status'] == 'complete'
+
+
+def test_malformed_runner_rows_leave_the_base_replay_intact(tmp_path):
+    from tools.eviction_prefix_replay import held_cut_intervals, read_runner_rows
+    directory = tmp_path / 'curator-runner'
+    directory.mkdir()
+    (directory / 'polls.jsonl').write_text(
+        '{"ended_wall": 24, "covered_prefix": {"settled_through": 5, "end": 4}}\n'
+        '{"ended_wall": 25}\n{not json\n[1]\n'
+        '{"ended_wall": 26, "covered_prefix": {}}\n'
+        '{"ended_wall": 27, "covered_prefix": {"settled_through": 7}}\n'
+        '{"half')
+    (directory / 'versions.jsonl').write_text(
+        '{"baseline": false, "first_present_ended_wall": 25}\n'
+        '{"version": [], "baseline": false, "first_present_ended_wall": 25, "coverage": {}, "covered_end": 1}\n'
+        '{"version": "v1", "baseline": false, "first_present_ended_wall": 26}\n'
+        '{"version": "v2", "baseline": false, "first_present_ended_wall": 27, "coverage": {}, "covered_end": 4}\n')
+    polls, polls_complete = read_runner_rows(tmp_path, 'polls.jsonl')
+    versions, versions_complete = read_runner_rows(tmp_path, 'versions.jsonl')
+    assert [row['ended_wall'] for row in polls] == [24, 25, 26, 27] and not polls_complete and versions_complete
+    # A file with only an unterminated truncated line is partial, not complete.
+    (directory / 'truncated.jsonl').write_text('{"ended_wall": 25')
+    assert read_runner_rows(tmp_path, 'truncated.jsonl') == ([], False)
+    requests = [cut_row('r1', 'held-back', wall=20), cut_row('r2', 'cut', wall=30)]
+    [span] = held_cut_intervals(requests, polls, versions, runner_complete=polls_complete and versions_complete)
+    assert (span['polls'], span['settled_through'], span['covered_prefix_end'], span['runner_join_status']) == (
+        1, [5, 5], 4, 'partial')
+    assert [row['version'] for row in span['published_versions']] == ['v2']
+
+
+def test_private_briefing_source_index_corruption_and_non_png_rejection(tmp_path):
+    import hashlib  # noqa: PLC0415
+    from tools.eviction_prefix_replay import reconstruct_private_briefings, verify_private_briefings
+    session = 'a' * 32
+    foreign_id = f"{'b' * 32}-7"
+    # 1. Corrupt source-index.json must mark inherited foreign pin unverified (matches: null).
+    run, actor, _ = _private_actor(tmp_path / 'corrupt', pins=[foreign_id], session=session)
+    (run / 'source-index.json').write_text('{bad json')
+    corrupt_rows = verify_private_briefings(reconstruct_private_briefings(actor), {})
+    assert corrupt_rows['request-1']['unverified'] == 'carried-source-index-unreadable'
+    assert corrupt_rows['request-1']['matches'] is None
+
+    # 2. Non-PNG bytes with matching SHA-256 must be rejected just like host run.mjs, unlike valid PNG bytes.
+    def _case(name, payload):
+        work = tmp_path / name
+        img_dir = work / '.runtime' / 'fake-origin' / 'sources'
+        img_dir.mkdir(parents=True)
+        (img_dir / f'{foreign_id}.png').write_bytes(payload)
+        import subprocess  # noqa: PLC0415
+        run_dir, actor_dir, root = _private_actor(work / 'run', pins=[foreign_id], session=session)
+        snap_script = (
+            "import {fact} from './tools/player_host/test/host-scenario.mjs';"
+            "import {knowledge} from './tools/player_host/test/delivery-scenario.mjs';"
+            "const k = {...knowledge('v1'), articles:[], facts:["
+            "fact('f-foreign', {scope:{game:'example', world:null}, branch_relation:'inherited',"
+            " citation_source_ids:[process.argv[1]]})]};"
+            "process.stdout.write(JSON.stringify(k));"
+        )
+        (actor_dir / 'delivered-knowledge.json').write_bytes(subprocess.check_output(
+            ['node', '--input-type=module', '-e', snap_script, foreign_id], cwd=root))
+        (run_dir / 'source-index.json').write_text(json.dumps(dict(
+            schema='player-source-index/2',
+            roots=dict(r0=dict(path='.runtime/fake-origin', session_id='b' * 32)),
+            sources={foreign_id: dict(root='r0', relpath=f'sources/{foreign_id}.png',
+                                      source=dict(sha256=hashlib.sha256(payload).hexdigest()))})))
+        return work, actor_dir
+
+    valid_png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 16
+    non_png = b'NOTAPNG!' + b'\x00' * 16
+    w1, a1 = _case('valid_png', valid_png)
+    w2, a2 = _case('non_png', non_png)
+    w3, a3 = _case('bad_digest', valid_png)
+    (w3 / '.runtime/fake-origin/sources' / f'{foreign_id}.png').write_bytes(valid_png + b'\x01')
+    r_valid = reconstruct_private_briefings(a1, project_root=w1)['request-1']
+    r_non_png = reconstruct_private_briefings(a2, project_root=w2)['request-1']
+    r_bad_digest = reconstruct_private_briefings(a3, project_root=w3)['request-1']
+    assert 'unverified' not in r_valid and 'unverified' not in r_non_png and 'unverified' not in r_bad_digest
+    assert r_valid['sha256'] != r_non_png['sha256']
+    assert r_non_png['sha256'] == r_bad_digest['sha256']
