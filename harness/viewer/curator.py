@@ -403,7 +403,8 @@ def resolution_rows(value, *, session_id=None, ledger=False):
         rows.pop(row['hint_id'], None)
         public_row = dict(row, hint_id=_safe(row['hint_id']), session_id=_safe(row['session_id']))
         if 'excerpt' in row:
-            public_row.update(excerpt=hint_excerpt(public(row['excerpt'])), world=_safe(row['world']))
+            public_row.update(excerpt=hint_excerpt(public(row['excerpt'])), world=_safe(row['world']),
+                              source_ids=[sid for sid in row['source_ids'] if _safe(sid)])
         rows[row['hint_id']] = public_row
     return list(rows.values())
 

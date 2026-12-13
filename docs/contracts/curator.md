@@ -696,11 +696,12 @@ from completed poll rows on restart and an `ended_wall` timestamp. Ingestion
 and hygiene starts in `curator-runner-examined/3` carry that poll ID. The poll
 records three bounded fields.
 
-- `decision` records `leading_actor`, `leading_run_length`, `actor_ended`,
-  `regular_threshold`, `demand_threshold`, and the chosen `window_label` or
-  null. `disposition` is `below_threshold`, `regular`, `demand_accelerated`,
-  `ended_tail`, `blocked` (for example, provider backoff), or `unevaluated`.
-  The label identifies the chosen window and an examined start confirms dispatch.
+- `decision` records `leading_actor`, `leading_run_length` (capped at the
+  configured read ceiling), `actor_ended`, `regular_threshold`,
+  `demand_threshold`, and the chosen `window_label` or null. `disposition` is
+  `below_threshold`, `regular`, `demand_accelerated`, `ended_tail`, `blocked`
+  (for example, provider backoff), or `unevaluated`. The label identifies the
+  chosen window and an examined start confirms dispatch.
 - `demand` records `disposition` as `absent`, `fresh`, `stale`, `invalid`, or
   `unevaluated`. Fresh and stale rows include the verified ephemeral hint fields
   apart from the session already scoped by the run.
@@ -888,12 +889,13 @@ Only an answered, unrefused in-window hint with `kind: "question"` seeds the
 [`delayed-outcome-queue/1`](../../schemas/delayed-outcome-queue.schema.json)
 file at `<game>.state/delayed-outcomes.json`. The software deduplicates by hint
 ID, keeps a single-line question excerpt of at most 256 UTF-8 bytes, and expires
-the oldest questions beyond 32 open. Only admission can resolve a question.
-An accepted incorporation must name a published fact citing a verified frame
-in this window. The queue records the fact, version and sorted in-window
-citations. An accepted `unsupported` or `duplicate` outcome dismisses the
-question. Still-open questions from prior sessions age once per admission and
-expire at ten windows. The newest 64 completed entries remain in history.
+the oldest questions beyond 32 open. Only admission in the same world resolves or dismisses an open question; a
+hygiene session resolving a question-hint records the ledger row without
+altering the queue until admission or expiry. An accepted incorporation must
+name a published fact citing a verified frame in this window. The queue records
+the fact, version and sorted in-window citations. An accepted `unsupported` or
+`duplicate` outcome in a same-world admission dismisses the question. Still-open
+questions from prior sessions age once per admission and expire at ten windows. The newest 64 completed entries remain in history.
 The software replaces the queue atomically under the session lock.
 
 The brief fences in-window and pending hints in `BEGIN PLAYER HINTS` and, for

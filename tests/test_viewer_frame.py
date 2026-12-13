@@ -787,3 +787,14 @@ def test_invalid_runner_values_never_break_the_projection(tmp_path):
     assert poll['status_schema'] == 'curator-runner-poll/3' and poll['outcome'] == 'read' and poll['ended_wall'] == 1600.0
     with pytest.raises(ValueError, match='unsupported curator runner schema'):
         curator_runner.projection(dict(runner_status(), schema='curator-runner-status/2'))
+
+
+def test_editorial_resolutions_filters_unsafe_source_ids():
+    from harness.contracts import HINT_RESOLUTION
+    from harness.viewer import curator
+
+    rows = curator.resolution_rows([dict(
+        schema=HINT_RESOLUTION, hint_id='hint-1', about=[], publication_version=None, fact_ids=[],
+        outcome='open', session_id='session-1', recorded_wall=100.0, excerpt='Check water source.',
+        source_ids=['safe-source-1', '/Users/private/secret/frame.png', 'safe-source-2'], world='field')])
+    assert rows[0]['source_ids'] == ['safe-source-1', 'safe-source-2']

@@ -170,6 +170,22 @@ def test_poll_delivery_snapshot_joins_only_the_confirmed_endpoint(tmp_path):
     current['end'] = dict(current['end'], operation='b' * 32)
     assert delivery.snapshot(runner)['host_adopted_wall'] is None
 
+    # Restore milestones: non-numeric restore wall becomes None, and stale earlier restore timestamps are ignored.
+    current['restore'] = dict(seq=2, wall='unknown', target_version=0)
+    assert delivery.snapshot(runner)['restore_wall'] is None
+    relay.list_ready([dict(schema=COVERAGE_ENTRY_SCHEMA, session=SESSION, actor=None, actor_id=None,
+                           operation_id=None, version=None, restored=True)], 150.)
+    relay.host_event(dict(actor_id=actor, stage='restored', milestone_wall=155.))
+    current['restore'] = dict(seq=3, wall=200., target_version=0)
+    stale_restore = delivery.snapshot(runner)
+    assert stale_restore['restore_wall'] == 200.
+    assert stale_restore['restore_list_ready_wall'] is None and stale_restore['host_restored_wall'] is None
+    relay.list_ready([dict(schema=COVERAGE_ENTRY_SCHEMA, session=SESSION, actor=None, actor_id=None,
+                           operation_id=None, version=None, restored=True)], 205.)
+    relay.host_event(dict(actor_id=actor, stage='restored', milestone_wall=210.))
+    fresh_restore = delivery.snapshot(runner)
+    assert fresh_restore['restore_list_ready_wall'] == 205. and fresh_restore['host_restored_wall'] == 210.
+
 
 def test_export_git_process_count_is_bounded_across_historical_snapshots(tmp_path, monkeypatch):
     from harness.curator import knowledge

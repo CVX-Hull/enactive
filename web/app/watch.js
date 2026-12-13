@@ -485,7 +485,7 @@ function DeliveryCard({entry}) {
     <span class="meta num">${entry.covered_step !== null && entry.covered_step !== undefined ? `covers through step ${entry.covered_step}` : 'coverage unrecorded'}</span>`;
 }
 function CoverageCard({entry}) {
-  return html`<span class="mtitle" data-host-coverage=${entry.stage}>Coverage ${label(entry.stage)}${entry.version ? ` · ${entry.version}` : ''}</span>
+  return html`<span class="mtitle" data-host-coverage=${entry.stage} data-coverage-version=${entry.version ?? ''} data-coverage-request=${entry.request_id ?? ''}>Coverage ${label(entry.stage)}${entry.version ? ` · ${entry.version}` : ''}</span>
     <span class="meta num">${entry.operation_id || ''}${entry.request_id ? ` · ${entry.request_id} · ${entry.ops_uncovered_at_request_start} uncovered operations` : ''}
       ${entry.reason ? label(entry.reason) : ''}</span>`;
 }

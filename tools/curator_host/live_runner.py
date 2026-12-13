@@ -451,12 +451,13 @@ class Delivery:
             relay = {}
         if version is None and restored is None:
             return None
+        restore_wall = (wall if restored and wall_seconds(wall := restored.get('wall')) else None)
         identity = dict(actor_id=end['actor_id'] if end else None, version=version,
                         operation_id=end['operation'] if end else None)
         snapshot = dict(identity, confirmed_wall=confirmed_wall,
                         export_ready_wall=None, driver_list_ready_wall=None, host_staged_wall=None,
                         host_adopted_wall=None, host_adopted_request_id=None, ops_uncovered_at_request_start=None,
-                        restore_wall=restored.get('wall') if restored else None, restore_list_ready_wall=None,
+                        restore_wall=restore_wall, restore_list_ready_wall=None,
                         host_restored_wall=None, host_refused_wall=None, host_refusal_reason=None)
         key = coverage_delivery_key(identity)
         if key is not None and self.last_prefix is not None and key == coverage_delivery_key(self.last_prefix):
@@ -474,8 +475,9 @@ class Delivery:
                 snapshot['host_refusal_reason'] = relay['host_refusal_reason']
         if restored:
             for field in ('restore_list_ready_wall', 'host_restored_wall'):
-                if wall_seconds(relay.get(field)):
-                    snapshot[field] = relay[field]
+                wall = relay.get(field)
+                if wall_seconds(wall) and (restore_wall is None or wall >= restore_wall):
+                    snapshot[field] = wall
         return snapshot
 
     def _prefix(self, runner: Runner) -> dict | None:

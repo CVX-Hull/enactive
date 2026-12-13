@@ -461,6 +461,31 @@ test('finish returns structural hint diagnostics and accepts a repaired proposal
   assert.match(JSON.stringify(diagnostics), /about must match the player hint/);
   assert.doesNotMatch(JSON.stringify(events), /private-rejected-text/);
 });
+
+test('ordinary admission with a rejected submission still finishes when editorial proposals are valid', async t => {
+  requirePythonForValidator();
+  const deferred = {hint_id:'water', about:['water-location'], outcome:'deferred',
+    publication_version:null, fact_ids:[]};
+  const {events, result} = await session(t, [
+    sse([
+      ['write_file', {path:'submissions/01/submission.json', content:addFact('f1', 'v9')}],
+      ['write_file', {path:'resolutions/hint-resolutions.json',
+        content:JSON.stringify({schema:'curator-hint-resolutions/1', resolutions:[deferred]})}],
+      ['finish', {summary:'deferred pending hint despite rejected draft submission'}],
+    ]),
+  ], {python:PYTHON}, async (root, t) => {
+    const backing = await knowledge(root, t);
+    const path = join(backing, 'validation-context.json');
+    const context = JSON.parse(await readFile(path));
+    context.eligible_hints.water = ['water-location'];
+    await writeNodeFile(path, JSON.stringify(context));
+    return backing;
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(events.filter(event => event.type === 'tool-call' && event.name === 'finish').map(event => event.ok), [true]);
+  const [validated] = events.filter(event => event.type === 'submission-validated');
+  assert.equal(validated.all_passed, false);
+});
 test('validate_submission passes a submission directory name that starts with "-" as a value', async t => {
   requirePythonForValidator();
   const root = await workspace(t);

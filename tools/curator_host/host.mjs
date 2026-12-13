@@ -311,8 +311,9 @@ export async function runCurator(options) {
   const matchesValidation = current => validatedPrefixes.some(prefix => prefix.length === current.size
     && prefix.every(({ path, sha256 }) => current.get(path) === sha256));
   const requireValidatedSubmissions = async (checkAtFinish = false) => {
+    const requireAllPassed = textOnly || submissionReplaced;
     const editorial = checkAtFinish && await hasResolutionEntries(root);
-    if (!textOnly && !submissionReplaced && !editorial) return null;
+    if (!requireAllPassed && !editorial) return null;
     const current = await submissionDigests(root);
     if (!editorial && (!current.size || matchesValidation(current))) return null;
     if (!checkAtFinish) {
@@ -322,8 +323,10 @@ export async function runCurator(options) {
     const names = [...current.keys()].map(path => path.split('/')[1]);
     const submission = names.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).at(-1) ?? null;
     const { validation, result } = await validate({ submission });
-    if (!validation?.all_passed || !validation.resolutions.ok) return { ...result, isError: true };
-    if (current.size && !matchesValidation(await submissionDigests(root))) {
+    if (!validation || (requireAllPassed && !validation.all_passed) || !validation.resolutions.ok) {
+      return { ...result, isError: true };
+    }
+    if (requireAllPassed && current.size && !matchesValidation(await submissionDigests(root))) {
       throw new ToolError('submissions changed during validation; call finish again to check the current files');
     }
     return null;
