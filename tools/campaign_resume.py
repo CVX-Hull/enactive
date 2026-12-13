@@ -227,7 +227,8 @@ def _bytes(path: Path, limit: int = 1024 * 1024) -> bytes:
     return data
 
 
-def _object(path: Path, schema: str | None = None, *, limit: int = 1024 * 1024) -> dict:
+def read_json_object(path: Path, schema: str | None = None, *, limit: int = 1024 * 1024) -> dict:
+    """Read a size-bounded JSON object and verify its schema when specified."""
     value = strict_loads(_bytes(path, limit))
     if not isinstance(value, dict) or (schema is not None and value.get('schema') != schema):
         raise ValueError(f'{path}: expected {schema or "a JSON object"}')
@@ -260,9 +261,9 @@ def request_finish_up_cli(
     run: Path, reason: str = 'Operator requested finish-up', *, root: Path = ROOT,
 ) -> dict:
     run = _project_path(run, root / SESSIONS)
-    manifest = _object(run / 'manifest.json', MANIFEST_SCHEMA)
+    manifest = read_json_object(run / 'manifest.json', MANIFEST_SCHEMA)
     session = manifest.get('session')
-    started = _object(run / 'started.json', START_SCHEMA)
+    started = read_json_object(run / 'started.json', START_SCHEMA)
     if not _hex(session, 32) or started.get('session') != session:
         raise ValueError(f'{run}: invalid or mismatched session')
     if any(_present(run / name) for name in (RECEIPT_FILE, WATCH_TERMINAL_FILE, PAUSE_REQUESTED_FILE)):

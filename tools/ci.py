@@ -6,12 +6,14 @@ A push to main gets the structural `main` profile: main's ruleset requires the p
 request head that check already tested."""
 from __future__ import annotations
 
+import argparse
 from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -222,10 +224,13 @@ def check_pr_models_line(event: dict) -> str | None:
             "checks presence only and does not restrict which coding agent, model or effort was chosen.")
 
 
-def main() -> None:
+def main(argv=()) -> None:
+    parser = argparse.ArgumentParser(description="Select a hosted validation profile.")
+    parser.add_argument("--check-models", action="store_true", help="Require a Models: line on pull requests.")
+    args = parser.parse_args(argv)
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     event_name = os.environ["GITHUB_EVENT_NAME"]
-    if event_name == "pull_request" and (message := check_pr_models_line(event)):
+    if args.check_models and event_name == "pull_request" and (message := check_pr_models_line(event)):
         raise SystemExit(message)
     repository = Repository(ROOT)
     host_role_dirs = tuple(os.environ.get("RECORDS_HOST_ROLE_DIRS", "").split())
@@ -245,4 +250,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

@@ -123,8 +123,8 @@ Hand back:       branch and commit, pull request, commands run and their output,
                  what was not done, and what it is unsure of
 ```
 
-A reviewer's brief gives the diff or page and the claims to test, never the lead's
-conclusion.
+A reviewer's brief gives the diff or page, the relevant neighboring consumers, the claims
+to test and one falsifiable cross-component question, never the lead's conclusion.
 
 ## Agent verification and native fixture review
 

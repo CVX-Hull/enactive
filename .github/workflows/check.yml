@@ -34,7 +34,7 @@ jobs:
           node-version: '22'
       - name: Select strict validation profile
         id: validation
-        run: python tools/ci.py
+        run: python tools/ci.py --check-models
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |

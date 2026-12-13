@@ -51,6 +51,11 @@ are proxy perspectives, not delegated product authority. The lead owns decisions
 and verifies findings against evidence; the user decides actual product tradeoffs
 when needed. Avoid identical prompts or a committee of overlapping approvals.
 
+Each selected review uses a brief built from the
+[brief template](../standards/agents.md#brief-template) that names relevant neighboring
+consumers and one falsifiable cross-component question alongside the diff, without adding
+extra review rounds or CI jobs.
+
 Report concrete findings with source, impact, uncertainty and what would resolve
 them. Adjudicate material findings before the affected commitment; track other
 owned work without blocking unrelated exploration. Re-review changed boundaries

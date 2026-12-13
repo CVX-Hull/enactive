@@ -60,7 +60,7 @@ import uuid
 from harness.contracts import PLAYER_HOST_INPUTS as FROZEN_SCHEMA
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
-from .projection import NOTES_FILES, NOTES_GUARD, SECRET_FILES, _private_event, _result, history_mode, history_summary, notes_text
+from .projection import NOTES_FILES, NOTES_GUARD, SECRET_FILES, _private_event, tool_result, history_mode, history_summary, notes_text
 from .stores import (READ_HOLD_BOUND_SECONDS, STAGED_SCHEMA, STAGED_USER_VERSION, STORE_CLOSING_MARKER,
                      STORE_READ_LOCK, STORE_SCHEMA, STORE_USER_VERSION, sealed)
 
@@ -653,7 +653,7 @@ def _index_host(model: ReadModel, stream, path: Path, actor: str, last: int) -> 
                 header += line
             if event.get('type') != 'tool-result':
                 continue
-            outcome = _result(event.get('result'))
+            outcome = tool_result(event.get('result'))
             identity = outcome.get('operation_id')
             if not isinstance(identity, str):
                 continue
@@ -751,7 +751,7 @@ def _cut_log(operations: list[dict], lines: list[tuple[bytes, dict | None]]) -> 
     end = -1
     for index, (_, event) in enumerate(lines):
         if event is not None and event.get('type') == 'tool-result':
-            named = _result(event.get('result')).get('operation_id')
+            named = tool_result(event.get('result')).get('operation_id')
             if isinstance(named, str):
                 if named not in wanted:
                     rejected.add((event.get('request_id'), event.get('tool_call_id')))

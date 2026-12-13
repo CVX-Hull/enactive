@@ -12,14 +12,15 @@ from pathlib import Path
 import re
 import sys
 
-from harness.contracts import CAMPAIGN_RECEIPT, DELIVERED_KNOWLEDGE, PLAYER_HOST_INPUTS, PLAYER_KNOWLEDGE
+from harness.contracts import (CAMPAIGN_RECEIPT, DELIVERED_KNOWLEDGE, PLAYER_HOST_INPUTS, PLAYER_KNOWLEDGE,
+                               PLAYER_WORKING_STATE)
 from harness.evaluation.core import records, sources
 from harness.historical import (iter_historical_host, read_historical_knowledge, read_historical_manifest,
                                 read_historical_plans, run_archive_entry)
 from harness.historical.archive import ArchiveSession
 from harness.historical.evaluation import briefing_shown_ids as archived_briefing_shown_ids
 from harness.jsonio import canonical, strict_loads
-from harness.trace.projection import _result, _result_values
+from harness.trace.projection import tool_result, tool_result_values
 from harness.trace.stores import sealed
 from harness.watch_terminal import actor_id_ordinal
 from tools import campaign_resume as boundary
@@ -40,7 +41,7 @@ DYNAMIC_ID = re.compile(r'\b[0-9a-f]{16,}(?:-\d+)?\b|\b\d+\b', re.I)
 
 
 def _json(path, schema=None):
-    return boundary._object(path, schema, limit=32 * 1024 * 1024)
+    return boundary.read_json_object(path, schema, limit=32 * 1024 * 1024)
 
 
 def _rows(path, limit=32 * 1024 * 1024):
@@ -160,6 +161,16 @@ class Admission:
     def resumed(self):
         return (self.manifest.get('lineage') or {}).get('parent_checkpoint_sha256') is not None
 
+    @property
+    def uses_archived_plans(self):
+        return self.archive is not None and self.archive.combination.working_state != PLAYER_WORKING_STATE
+
+    @property
+    def uses_archived_delivery(self):
+        return (self.archive is not None
+                and (self.archive.combination.inputs is None
+                     or self.archive.combination.inputs[1] != DELIVERED_KNOWLEDGE))
+
     def actor_traces(self):
         if self.archive is None:
             return sleep.sealed_actor_traces(self.run, self.session)
@@ -251,7 +262,7 @@ def _turns(admissions):
 
 def _payload(event):
     result = event.get('result')
-    values = _result_values(result)
+    values = tool_result_values(result)
     return next((value for value in reversed(values) if isinstance(value, dict)),
                 result if isinstance(result, dict) else {})
 
@@ -276,7 +287,7 @@ def _trace_difficulties(turns):
                 _signal(turn, line, 'plan-refusal', tool, event.get('reason') or '')
             if kind != 'tool-result':
                 continue
-            result = _result(event.get('result'))
+            result = tool_result(event.get('result'))
             payload = _payload(event)
             source = result.get('source_id')
             op = turn.admission.operations.get(result.get('operation_id'))
@@ -425,7 +436,7 @@ class Knowledge:
         frozen = actor_dir/'frozen.json'
         package = _json(frozen, frozen_schema) if frozen.is_file() else admission.manifest
         known_digest = package.get('files', {}).get('delivered-knowledge.json')
-        reader = read_historical_knowledge if archive else sources.read_bound_knowledge
+        reader = read_historical_knowledge if admission.uses_archived_delivery else sources.read_bound_knowledge
         start = (reader(initial.parent, known_digest, delivery_schema, strict=True)
                  if initial and known_digest else self.load(initial, delivery_schema) if initial else None)
         entries = {}
@@ -527,7 +538,7 @@ def _committed_state(admission, actor, event, previous_tip):
     if type(ordinal) is not int or ordinal < 1:
         raise ValueError('Working-state trace commit ordinal must be positive')
     tip = {key: event[key] for key in ('ordinal', 'commit_sha256', 'state_sha256')}
-    if admission.archive:
+    if admission.uses_archived_plans:
         return admission.archived_plans['commit', ordinal].state
     path = admission.run/'working-state-commits'/f'v{ordinal}.json'
     if not path.exists():
@@ -750,7 +761,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
             actor_turns = admission.traces.get(actor, [])
             actor_dir = admission.run/'actors'/actor
             start, find = knowledge.for_actor(admission, actor)
-            if admission.archive:
+            if admission.uses_archived_plans:
                 initial = admission.archived_plans['actor-opening', actor].state
             else:
                 initial = _board_state(actor_dir/'working-state.json')
@@ -786,7 +797,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
                         if snapshot is not None:
                             repository = snapshot['repository_id']
                         if event.get('kind') == 'briefing':
-                            shown = _briefing_shown_ids(event, archived=admission.archive is not None)
+                            shown = _briefing_shown_ids(event, archived=admission.uses_archived_delivery)
                             row = _briefing_row(turn, line, event, snapshot, opening, shown)
                             briefings.append(((turn.index, line), turn.epoch, row))
                             for identity in shown:
@@ -821,7 +832,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
                     for identity, method, article in _knowledge_evidence(event, snapshot):
                         discoveries[repository, identity].append(((turn.index, line), dict(at=point, method=method,
                                                                              article_id=article)))
-            if admission.archive:
+            if admission.uses_archived_plans:
                 archived_final = admission.archived_plans.get(('actor-final', actor))
                 final = archived_final.state if archived_final else None
             else:
@@ -944,8 +955,9 @@ def evaluate(paths, *, campaign_dir=None, lineage_dir=None, knowledge_dir=None, 
         plans = {}
         if archive:
             manifest = read_historical_manifest(run)
-            plans = {(plan.source, plan.commit['ordinal'] if plan.commit else plan.actor): plan
-                     for plan in read_historical_plans(run)}
+            if archive.combination.working_state != PLAYER_WORKING_STATE:
+                plans = {(plan.source, plan.commit['ordinal'] if plan.commit else plan.actor): plan
+                         for plan in read_historical_plans(run)}
         receipt_path = run/'receipt.json'
         receipt = _json(receipt_path, CAMPAIGN_RECEIPT) if receipt_path.exists() else {}
         if receipt and receipt['session'] != manifest['session']:

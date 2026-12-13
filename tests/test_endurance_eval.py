@@ -530,3 +530,34 @@ def test_shown_standalone_facts_counts_compact_world_rows_but_not_articles_or_po
     printed = dict(world=['a', 'art'], world_compact=['c', 'f'], index=['i'], leads=['art'],
                    read_ids=dict(world=['p'], tactical=[]))
     assert endurance_eval._shown_standalone_facts(dict(printed=printed), snapshot) == 3
+
+
+def test_archived_player_host_18_uses_current_working_state_and_delivery_readers(tmp_path):
+    """An indexed player-host/18 session still carries current player-working-state/4 and delivered-knowledge/7."""
+    session = 'd0895e9bf0bd45ac8bde22ce7978a84c'
+    campaign = Campaign(tmp_path/'attempt2-archive', session=session)
+    manifest = json.loads((campaign.path/'manifest.json').read_text())
+    write(campaign.path/'manifest.json', dict(manifest, context={}))
+    actor = 'actor-1'
+    opening = empty_working_state()
+    campaign.board('working-state.json', opening)
+    campaign.board(f'actors/{actor}/working-state.json', opening)
+    campaign.traces[actor] = [dict(type='host-start', schema='player-host/18', telemetry_version=18,
+                                   session=session, actor_id=actor)]
+    campaign.turn(actor, 'request-1')
+    # delivered-knowledge/7 carries typed `printed` IDs without a redacted `text` envelope.
+    printed = dict(world=['fact-a'], world_compact=[], leads=[], index=['fact-b'],
+                   article_fact_ids={}, read_ids=dict(world=[], tactical=[]), handbook=[], stale_premises=[])
+    campaign.event(actor, type='knowledge-delivery', kind='briefing', receiving_player_request_id='request-1',
+                   outcome='delivered', version='v1', delivered_knowledge_schema='delivered-knowledge/7',
+                   printed=printed)
+    updated = dict(opening, revision=1, aim='Hold position until dawn.')
+    campaign.commit(actor, 'request-1', updated)
+    campaign.operation(actor, 'request-1', PRESS, clock='Spring, day 61 8:00:00 AM')
+    campaign.board(f'actors/{actor}/working-state-final.json', updated)
+    result = endurance_eval.evaluate([campaign.seal()])
+    assert result['sessions'][0]['session'] == session
+    assert result['exposure']['hands_on_decisions'] == 1
+    assert result['interrupted_goals']['update_plan_commits'] == 1
+    assert result['briefing_omissions']['briefings'][0]['printed_counts']['world'] == 1
+    assert result['briefing_omissions']['briefings'][0]['printed_counts']['index'] == 1

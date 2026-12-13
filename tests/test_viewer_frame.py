@@ -731,6 +731,10 @@ def test_the_runner_status_file_shows_how_far_the_curator_trails_play(tmp_path):
                            'examined_ops', 'unconfirmed_ops', 'unexamined_ops', 'latest_version',
                            'publication_count', 'baseline_published', 'drain', 'hygiene', 'rate_breaker'}
     assert str(tmp_path) not in json.dumps(body)
+    poll = curator_runner.latest_poll(world.directory.parent)
+    assert poll['source_status'] == 'available'
+    assert poll['status']['status_schema'] == curator_runner.POLL_SCHEMA
+    assert poll['status']['poll_id'] == 2
 
 
 def test_a_missing_partly_written_or_foreign_status_file_is_shown_as_such_never_as_zero(tmp_path):

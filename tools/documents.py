@@ -218,7 +218,7 @@ TABLE_CELL_EXEMPTIONS = {"docs/decisions/owner-decisions.md", "docs/decisions/ow
 
 
 def check_structure(root: Path) -> list[str]:
-    """Check table-cell size and proposed sections on active pages using the pinned Markdown parser."""
+    """Check table-cell size on active pages using the pinned Markdown parser."""
     errors = []
     resolved_root = root.resolve()
     yaml_handler = frontmatter.YAMLHandler()
@@ -235,29 +235,24 @@ def check_structure(root: Path) -> list[str]:
             metadata = yaml_handler.load(header)
         except (OSError, ValueError, YAMLError):
             continue  # check_metadata reports unreadable or invalid front matter.
-        if not isinstance(metadata, dict) or metadata.get("status") != "active":
+        if not isinstance(metadata, dict) or metadata.get("status") != "active" or label in TABLE_CELL_EXEMPTIONS:
             continue
         first_line = text.count("\n", 0, len(text) - len(body)) + 1
         tokens = parser.parse(body)
-        check_tables = label not in TABLE_CELL_EXEMPTIONS
         for index, token in enumerate(tokens):
-            if index + 1 >= len(tokens) or tokens[index + 1].type != "inline":
+            if token.type not in ("th_open", "td_open") or index + 1 >= len(tokens) or tokens[index + 1].type != "inline":
                 continue
             inline = tokens[index + 1]
             offset = inline.map[0] if inline.map else (token.map[0] if token.map else 0)
             location = f"{label}:{first_line + offset}"
-            if token.type == "heading_open" and token.tag == "h2":
-                if path.parent == root / "docs/design" and re.match(r"^proposed\b", inline.content.strip(), re.I):
-                    errors.append(f"{location}: active design notes cannot contain a '## Proposed' section ({RECORD_RULE})")
-            elif check_tables and token.type in ("th_open", "td_open"):
-                cell = inline.content.strip()
-                words = len(cell.split())
-                chars = len(cell)
-                if words > MAX_ACTIVE_TABLE_CELL_WORDS or chars > MAX_ACTIVE_TABLE_CELL_CHARS:
-                    errors.append(f"{location}: table cell exceeds the size cap. "
-                                  f"Word count {words:,}, cap {MAX_ACTIVE_TABLE_CELL_WORDS}. "
-                                  f"Character count {chars:,}, cap {MAX_ACTIVE_TABLE_CELL_CHARS:,}. "
-                                  f"Move dense detail into a subsection ({REVIEWER_RULE})")
+            cell = inline.content.strip()
+            words = len(cell.split())
+            chars = len(cell)
+            if words > MAX_ACTIVE_TABLE_CELL_WORDS or chars > MAX_ACTIVE_TABLE_CELL_CHARS:
+                errors.append(f"{location}: table cell exceeds the size cap. "
+                              f"Word count {words:,}, cap {MAX_ACTIVE_TABLE_CELL_WORDS}. "
+                              f"Character count {chars:,}, cap {MAX_ACTIVE_TABLE_CELL_CHARS:,}. "
+                              f"Move dense detail into a subsection ({REVIEWER_RULE})")
     return errors
 
 

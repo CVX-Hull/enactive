@@ -23,6 +23,17 @@ choose changes. Keep campaign-specific observed facts separate from reusable les
 candidates. Unknown identity, absent observations and uncertain delivery remain
 unknown; a review cannot reconstruct an unobserved outcome.
 
+When drafting a study scorecard, separate deterministic guarantees verified by unit
+tests from predicates that need organic exposure during live play, and state which
+evidence satisfies each criterion ([R-FALSE-CLAIM](../risks.md#development-risks)).
+
+During Stage 1 or the pre-launch freeze, run the frozen evaluators at `$0.00` against
+the most recent compatible sealed bundle when one is available so schema and evaluator
+parity failures surface before paid play, retaining the result with the freeze evidence
+([R-FALSE-CLAIM](../risks.md#development-risks),
+[R-STUDY-OVERRUN](../risks.md#development-risks)). Use the scorecard's live criteria to
+assess the new attempt.
+
 For comparative and deciding multi-day benchmarks, use the game's default
 point pool with unmodified baseline stats (`8/8/8/8` in CDDA) and no extra pool
 points spent on starting skills beyond the chosen scenario and profession
