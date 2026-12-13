@@ -98,8 +98,9 @@ of the requests, start writing what you have; once a note says reading tools are
 `write_file`, `validate_submission` and `finish` remain. Plan a short reading pass, then write. An
 eight-request hygiene pass allows reading through request 4. Write and call `finish` early
 enough to make corrections if it returns diagnostics.
-A session that reads everything and writes nothing is a failure; so is one that
-writes unsupported claims. Use a draft for findings you cannot yet cite.
+In an admission session with new evidence, reading everything and writing nothing is a failure;
+so is writing unsupported claims. A hygiene session whose worklist yields no eligible changes
+may finish without writing. Use a draft for findings you cannot yet cite.
 
 ## What to produce (Kinds 1–5 only)
 
@@ -167,8 +168,9 @@ Keep records findable and non-monolithic:
 5. **Topical, current articles:** keep articles topical and focused on current knowledge rather
    than append-only logs; directly searchable facts may stand alone, and splits transfer citations
    atomically.
-6. **Keyed facts for changing state, articles for durable knowledge:** by default, record volatile
-   world state as standalone keyed facts (`statement_kind: "state"` with a `state_key`), and write
+6. **Keyed facts for changing state, articles for durable knowledge:** by default, record trackable
+   volatile world state as standalone keyed facts (`statement_kind: "state"` with a `state_key`),
+   favoring dated `observation` sightings when volatile state is only partially observed, and write
    articles for reusable procedures, mechanics and enduring references. When two or more active
    world facts describe one persistent location, route, or recurring constraint that helps to read
    together, compose one short world article with an answer-first one-line `lead` and ordered
@@ -238,11 +240,12 @@ fluent). An article keeps its slug across revisions (`<slug>@<version>`).
   the prior reading on a `changed` transition. A later return to the same location starts a new
   interval. If several changes are visible, submit them in chronological order using successive
   submissions. A sparse sample supports dated sightings of a mobile entity; it cannot establish
-  continuous occupancy across unchecked moves. When a positive later frame proves an active
-  keyed reading no longer holds across an unbracketed gap, end the stale reading with
-  `retire_fact` (`reason_kind: "ended"`, `end: "absence"`, citing that later frame in
+  continuous occupancy across unchecked moves. In an admission session, when a positive later
+  frame proves an active keyed reading no longer holds across an unbracketed gap, end the stale
+  reading with `retire_fact` (`reason_kind: "ended"`, `end: "absence"`, citing that later frame in
   `end_citations`) instead of leaving it active; do not invent a transition time or treat
-  off-screen absence as an end. Draft an unresolved boundary only when later frames do not
+  off-screen absence as an end (hygiene sessions cannot retire active world-bound facts and leave
+  stale readings for admission). Draft an unresolved boundary only when later frames do not
   yet disprove the old reading.
 - `links`: distinct edges `{"rel": ..., "target": "<id, slug, or state_key>"}` for
   `depends_on`, `contradicts`, `part_of` and `see_also`.
@@ -374,11 +377,12 @@ Operations apply in order on a working copy:
   positive later `end_citations` on a surviving timeline and atomic repair of citing world articles
   in the same submission. Retiring active world facts is forbidden in `hygiene` sessions.
   `end: "transition"` records an observed change event; `end: "absence"` records a later frame
-  proving the reading no longer holds. When a positive later frame shows an active keyed reading
-  no longer holds and no frame brackets the change, end it with `reason_kind: "ended"`, `end: "absence"` and `end_citations` naming that
-  later frame (strictly after the reading's `seen`). Never invent a transition time and never cite
-  off-screen absence. The key is then free for a new reading in the same or a later submission.
-  Volatile, partially observed state favors dated `observation` sightings over a sticky `state_key`.
+  proving the reading no longer holds. In admission sessions, when a positive later frame shows an
+  active keyed reading no longer holds and no frame brackets the change, end it with
+  `reason_kind: "ended"`, `end: "absence"` and `end_citations` naming that later frame (strictly
+  after the reading's `seen`). Never invent a transition time and never cite off-screen absence.
+  The key is then free for a new reading in the same or a later submission. Volatile, partially
+  observed state favors dated `observation` sightings over a sticky `state_key`.
 - `retire_article`: `{"op": "retire_article", "slug": ..., "reason": "...", "reason_kind":
   "wrong" | "editorial"}`. Cannot combine with other ops on that slug.
 - `revise_article` / `edit_article`: update an article (prefer surgical `edit_article`).

@@ -183,11 +183,13 @@ govern the fields.
   that surviving timeline. The curator closes a bracket between an old-value and a new-value frame
   by inspecting each intervening in-window framed step before citing the transition.
   When a sampled location cannot be traced through intermediate movement, record dated sightings
-  and draft unresolved boundaries. When a positive later frame proves an active keyed reading no
-  longer holds across an unbracketed gap, the curator ends it with `retire_fact`
-  (`reason_kind: "ended"`, `end: "absence"`) citing that frame in `end_citations` (strictly after
-  the reading's `seen`). It never invents a transition time and never treats off-screen absence
-  as an end. Volatile, partially observed state favors dated sightings over a sticky `state_key`.
+  and draft unresolved boundaries. In an admission session, when a positive later frame proves an
+  active keyed reading no longer holds across an unbracketed gap, the curator ends it with
+  `retire_fact` (`reason_kind: "ended"`, `end: "absence"`) citing that frame in `end_citations`
+  (strictly after the reading's `seen`); hygiene sessions cannot retire active world-bound facts
+  and leave stale readings for admission. The curator never invents a transition time and never
+  treats off-screen absence as an end. Volatile, partially observed state favors dated sightings
+  over a sticky `state_key`.
 - **Current records.** A record is current while its `lifecycle_state` is `active` or
   `contested`. `superseded`, `retracted` and `ended` records stay in `facts.jsonl` as
   evidence; `superseded` records always hold a non-empty `superseded_by` and `superseded_reason`.

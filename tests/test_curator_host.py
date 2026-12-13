@@ -1575,7 +1575,7 @@ def _prompt_example(title):
 def _absence_world(tmp_path):
     trace_id = '0f1e2d3c4b5a69788796a5b4c3d2e1f0'
     frames = {f'{trace_id}-{step}': dict(session='yard', actor='actor-1', step=step, order=[1, 1, step])
-              for step in (1, 9)}
+              for step in (1, 5, 9)}
     labels = {trace_id: dict(name='yard', world='fixture-world', session_ordinal=1, lineage='a' * 40,
                                      parent_checkpoint_sha256=None)}
     reservations = check.empty_reservations()
@@ -1592,8 +1592,8 @@ def _absence_world(tmp_path):
     seed = dict(schema=check.SUBMISSION, base_version='v0', summary='Record lamp', changes=[dict(
         op='add_fact', fact=dict(schema=check.FACT, record='fact', id='yard-lamp-lit', statement_kind='state',
                                  state_key='yard-lamp', binds=['world'], text='The yard lamp is lit.', tags=['yard'],
-                                 scope={}, links=[], citations=[f'{trace_id}-1']))])
-    base, errors = evaluate(seed, empty, 'seed-yard', {f'{trace_id}-1': frames[f'{trace_id}-1']}, labels)
+                                 scope={}, links=[], citations=[f'{trace_id}-5']))])
+    base, errors = evaluate(seed, empty, 'seed-yard', {f'{trace_id}-5': frames[f'{trace_id}-5']}, labels)
     assert base is not None, errors
     return trace_id, frames, labels, base, evaluate
 
@@ -1617,14 +1617,17 @@ def test_the_prompt_absence_example_ends_the_stale_reading_and_frees_the_key(tmp
     assert candidate is not None, errors
 
 
-@pytest.mark.parametrize('end_frame,window', [('1', 'seed'), ('9', 'missing')])
-def test_absence_retirement_without_later_evidence_is_refused(tmp_path, end_frame, window):
+@pytest.mark.parametrize('end_frame,window,expected_fragment', [
+    ('1', 'earlier', 'must be after seen'),
+    ('9', 'missing', 'outside the trace window'),
+])
+def test_absence_retirement_without_later_evidence_is_refused(tmp_path, end_frame, window, expected_fragment):
     example = _prompt_example('Example submission (end an unbracketed stale reading by `absence`, then record its replacement)')
     trace_id, frames, labels, base, evaluate = _absence_world(tmp_path)
     retire = dict(example['changes'][0], end_citations=[f'{trace_id}-{end_frame}'])
     rejected, errors = evaluate(dict(example, changes=[retire]), base, 'end-lamp',
                                 {} if window == 'missing' else {f'{trace_id}-1': frames[f'{trace_id}-1']}, labels)
-    assert rejected is None and errors
+    assert rejected is None and any(expected_fragment in err for err in errors), errors
 
 
 def test_the_prompt_hint_resolution_example_is_valid_and_malformed_rows_are_refused(tmp_path):

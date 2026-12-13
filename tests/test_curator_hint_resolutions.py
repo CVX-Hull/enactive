@@ -303,7 +303,7 @@ def test_malformed_proposals_refuse_with_bounded_structured_diagnostics(tmp_path
         assert secret not in message and len(message) < 160
     assert 'resolutions[0].outcome (enum)' in refused[0]
     assert 'resolutions[1] (additionalProperties)' in refused[1]
-    assert 'resolutions[2].fact_ids (maxItems)' in refused[2]
+    assert 'resolutions[2].fact_ids[0] (pattern)' in refused[2]
     assert 'resolutions[3].fact_ids' in refused[3]
     refusal = hint_resolutions.Refusal('k', 'p', 'v')
     assert (refusal.kind, refusal.path, refusal.validator) == ('k', 'p', 'v')
