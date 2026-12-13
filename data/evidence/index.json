@@ -2025,6 +2025,42 @@
       },
       "visibility": "private"
     },
+    "post-continuity-1339-691b9020-campaign": {
+      "availability": "present",
+      "bytes": 8274140,
+      "cited_by": [
+        "docs/acceptance/2026-12-12-post-continuity-multi-day-validation-691b9020-1339.md"
+      ],
+      "files": 453,
+      "manifest_sha256": "f83227c701bb8285c34d1150546f97a93281bff24d5841978ed963dd4930cc93",
+      "note": "Issue #1339 Stage 2 Attempt 2 campaign bundle (Stop Rule 3 death halt at 7.9014459 USD, revoked auth-1339-r2, curator v42, lineage-head/3, Q4 receipts, live spectator-probe/1, dev-run/4, sealed run-metrics/2, OpenRouter reconciliation, Scio save/memorial/graveyard)",
+      "sources": {
+        "auth-1339-r2": ".runtime/spend-authorizations/auth-1339-r2@691b9020",
+        "final-graveyard": ".runtime/user/graveyard@691b9020",
+        "final-memorial": ".runtime/user/memorial@691b9020",
+        "final-save": ".runtime/user/save/Scio@691b9020",
+        "knowledge": ".runtime/knowledge/post-continuity-multi-day-validation-1339@691b9020",
+        "lineage": ".runtime/lineages/4aa42a6e04bfb0d6b7ac789cc21c2d30@691b9020",
+        "receipts": ".runtime/receipts-1339-r2@691b9020",
+        "spectator-probes": ".runtime/spectator-probes-1339-r2@691b9020",
+        "staging": ".runtime/staging-1339-r2@691b9020"
+      },
+      "visibility": "private"
+    },
+    "post-continuity-1339-691b9020-s01": {
+      "availability": "present",
+      "bytes": 200425411,
+      "cited_by": [
+        "docs/acceptance/2026-12-12-post-continuity-multi-day-validation-691b9020-1339.md"
+      ],
+      "files": 1232,
+      "manifest_sha256": "45d53f4784ad18addfda81fc81fe45cbb91c71f77924d2789c1c2fa1ce54f9f1",
+      "note": "Issue #1339 Stage 2 Attempt 2 Session 1 (completed via Stop Rule 3 character death, d0895e9bf0bd45ac8bde22ce7978a84c, 1,088 settled player turns, 1,049 decisions, Scio Morgan Vale Spring Day 61 8:00:00 AM -> 8:43:18 AM, 2 kills)",
+      "sources": {
+        ".": ".runtime/computer-sessions/post-continuity-1339-r2-s01@691b9020"
+      },
+      "visibility": "private"
+    },
     "post-continuity-1339-9264cf7f-campaign": {
       "availability": "present",
       "bytes": 3006313,
