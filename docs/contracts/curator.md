@@ -206,8 +206,15 @@ govern the fields.
   span of `use_citations`, or the whole interval from `valid_from` through `seen` when
   omitted. Witnesses are a nonempty subset of the fact's materialized evidence and
   are ordered by admitted position and frame ID. A keyed premise with a surviving end
-  supports use strictly before that end. Dated premises supply their closed evidence
-  interval. An end or change preserves earlier sound use. A correction or withdrawal
+  supports use strictly before that end. A `changed` or `transition` end witnesses the
+  reading holding up to it. An `absence` end proves only that the reading lapsed
+  somewhere in `(seen, valid_to]`: use at or before `seen` stays sound, use at or after
+  `valid_to` is stale, and use strictly inside the gap `(seen, valid_to)` is uncertain
+  (it flags `needs_review`, keeps its support edge and is never marked stale) unless a
+  surviving `changed` or `transition` end at that earliest end on the same timeline
+  witnesses it. Dated
+  premises supply their closed evidence interval. An end or change preserves earlier
+  sound use. A correction or withdrawal
   defeats the original support. Unknown or incomparable evidence flags review.
   A newly submitted dated synthesis must supply `use_citations` on each fact-ID
   pin whose premise has evidence outside the trace window. A `restated` replacement

@@ -323,21 +323,30 @@ class BranchView:
         positions = [p for p in snap.positions(new) if check._end_on_timeline(old['seen'], p, lineage, snap.provenance)]
         return (True, min(positions, key=check._order)) if positions else (None, None)
 
-    def ends(self, row: dict, lineage: str | None, snap: Snapshot):
+    def typed_ends(self, row: dict, lineage: str | None, snap: Snapshot):
+        """Yield `(status, position, kind)`; `kind` is `changed`, `transition` or `absence`.
+
+        A `changed` or `transition` end witnesses the old reading holding up to the end;
+        an `absence` end proves only disappearance somewhere in `(seen, end]`.
+        """
         if row.get('superseded_reason') == 'changed':
             for identity in row.get('superseded_by', ()):
-                yield self.changed_end(row, snap.rows[identity], lineage, snap)
+                yield (*self.changed_end(row, snap.rows[identity], lineage, snap), 'changed')
         for event in row.get('retired', {}).get('events', ()):
             status = self.event_applies(event, event['end_citations'], lineage, snap)
             if status is True:
                 positions = check._frame_positions(event['end_citations'], snap.provenance)
                 if not all(check._end_on_timeline(row['seen'], p, lineage, snap.provenance) for p in positions):
-                    yield None, None
+                    yield None, None, event['end']
                 else:
                     boundary = max if event['end'] == 'transition' else min
-                    yield True, boundary(positions, key=check._order)
+                    yield True, boundary(positions, key=check._order), event['end']
             else:
-                yield status, None
+                yield status, None, event['end']
+
+    def ends(self, row: dict, lineage: str | None, snap: Snapshot):
+        for status, end, _ in self.typed_ends(row, lineage, snap):
+            yield status, end
 
     def exclusive_end(self, row: dict, lineage: str | None, snap: Snapshot | None = None) -> dict | None:
         snap = self.snapshot if snap is None else snap
@@ -457,14 +466,19 @@ class Resolver:
             return Support('stale' if falsified else 'uncertain')
         if check._order(start) < check._order(premise['valid_from']):
             return Support('stale')
-        ends = list(self.view.ends(premise, self.lineage, self.snap)) if 'state_key' in premise else []
-        upper = min((pos for status, pos in ends if status is True), key=check._order, default=None)
+        ends = list(self.view.typed_ends(premise, self.lineage, self.snap)) if 'state_key' in premise else []
+        upper = min((pos for status, pos, _ in ends if status is True), key=check._order, default=None)
         if upper is not None and check._order(end) >= check._order(upper):
             return Support('stale')
-        if any(status is None for status, _ in ends):
+        if any(status is None for status, _, _ in ends):
             return Support('uncertain')
         if upper is None and check._order(end) > check._order(premise['seen']):
             return Support('stale')
+        if (upper is not None and check._order(end) > check._order(premise['seen'])
+                and not any(status is True and kind != 'absence' and pos == upper for status, pos, kind in ends)):
+            # An `absence` end proves only that the reading lapsed somewhere in (seen, end]; use
+            # inside that unbracketed gap is neither witnessed nor falsified.
+            return Support('uncertain', (premise['id'],))
         status = 'uncertain' if premise['id'] in self.contested else 'ok'
         return Support(status, (premise['id'],))
 
