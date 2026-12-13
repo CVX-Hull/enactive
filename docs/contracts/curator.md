@@ -205,9 +205,19 @@ govern the fields.
 - **Witnessed use.** A dated reading pin checks its original premise over the closed
   span of `use_citations`, or the whole interval from `valid_from` through `seen` when
   omitted. Witnesses are a nonempty subset of the fact's materialized evidence and
-  are ordered by admitted position and frame ID. A keyed premise with a surviving end
-  supports use strictly before that end. Dated premises supply their closed evidence
-  interval. An end or change preserves earlier sound use. A correction or withdrawal
+  are ordered by admitted position and frame ID. For a keyed premise with a surviving
+  end, let the upper bound be the earliest applicable surviving end on the selected
+  timeline (which matches `valid_to` when single-ended and still applies when
+  per-lineage forks leave `valid_to: null`). Use at or after that upper bound is stale.
+  A `changed` or `transition` end at that upper bound witnesses the reading holding up
+  to it, so use strictly before that end stays sound. An `absence` end proves only that
+  the reading lapsed somewhere in `(seen, upper]`: use at or before `seen` stays sound,
+  and use strictly inside the unbracketed gap `(seen, upper)` is uncertain (it flags
+  `needs_review`, keeps its support edge and is never marked stale) unless a surviving
+  `changed` or `transition` end at that same upper bound on the selected timeline
+  witnesses it. Dated
+  premises supply their closed evidence interval. An end or change preserves earlier
+  sound use. A correction or withdrawal
   defeats the original support. Unknown or incomparable evidence flags review.
   A newly submitted dated synthesis must supply `use_citations` on each fact-ID
   pin whose premise has evidence outside the trace window. A `restated` replacement
