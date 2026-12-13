@@ -897,7 +897,10 @@ def read_runner_rows(run, name):
     except (OSError, UnicodeDecodeError):
         return [], False
     rows, complete = [], True
-    for line in data[:data.rfind('\n') + 1].splitlines():
+    split_at = data.rfind('\n') + 1
+    if data[split_at:].strip():
+        complete = False
+    for line in data[:split_at].splitlines():
         if not line.strip():
             continue
         try:
@@ -950,24 +953,35 @@ def held_cut_intervals(requests, polls, versions, *, runner_complete=True):
         inside = [poll for poll in polls if within(poll.get('ended_wall'))]
         candidates = [row for row in versions if not row.get('baseline') and within(row.get('first_present_ended_wall'))]
         status = 'complete' if runner_complete else 'partial'
-        if any('version' not in row for row in candidates):
+        valid_versions = [
+            row for row in candidates
+            if isinstance(row.get('version'), str) and row['version']
+            and 'coverage' in row and 'covered_end' in row
+        ]
+        if len(valid_versions) != len(candidates):
             status = 'partial'
         published = list({row['version']: dict(version=row['version'],
                                                first_present_ended_wall=row['first_present_ended_wall'],
                                                restore=row.get('restore') is not None,
-                                               coverage=row.get('coverage'), covered_end=row.get('covered_end'))
-                          for row in candidates if 'version' in row}.values())
-        prefixes = [poll['covered_prefix'] for poll in inside if isinstance(poll.get('covered_prefix'), dict)]
-        settled = [prefix['settled_through'] for prefix in prefixes if isinstance(prefix.get('settled_through'), (int, float))]
-        if len(settled) != len(inside):
+                                               coverage=row['coverage'], covered_end=row['covered_end'])
+                          for row in valid_versions}.values())
+        valid_prefixes = []
+        for poll in inside:
+            prefix = poll.get('covered_prefix')
+            settled_through = prefix.get('settled_through') if isinstance(prefix, dict) else None
+            if (isinstance(prefix, dict) and 'end' in prefix
+                    and isinstance(settled_through, (int, float)) and not isinstance(settled_through, bool)):
+                valid_prefixes.append(prefix)
+        if len(valid_prefixes) != len(inside):
             status = 'partial'
+        settled = [prefix['settled_through'] for prefix in valid_prefixes]
         rewrites = [row for row in rows if row['event'].startswith('image-eviction')]
         result.append(dict(
             first_request_id=requests[span['first']]['request_id'], last_held_request_id=requests[span['last']]['request_id'],
             held_events=sum(1 for row in rows if row.get('cut') and row['cut']['outcome'] == 'held-back'), closed_by=span.get('closed_by'),
-            start_wall=start, end_wall=end, polls=len(inside), runner_join_status=status,
+            start_wall=start, end_wall=end, polls=len(valid_prefixes), runner_join_status=status,
             settled_through=[min(settled), max(settled)] if settled else None,
-            covered_prefix_end=prefixes[-1].get('end') if prefixes else None,
+            covered_prefix_end=valid_prefixes[-1]['end'] if valid_prefixes else None,
             published_versions=published,
             eviction_rewrites=len(rewrites),
             eviction_rewrite_cache_write_tokens=sum(row.get('cache_write_tokens', 0) for row in rewrites)))
@@ -986,7 +1000,7 @@ let step = 'setup';
 const artifact = name => name.startsWith('knowledge/') ? 'knowledge-snapshot'
   : name.startsWith('working-state-commits/') ? 'working-state-commit' : name.replace(/[^a-z.-]/g, '');
 try {
-const [actorDirectory, runDirectory] = process.argv.slice(1);
+const [actorDirectory, runDirectory, originRoot] = process.argv.slice(1);
 const file = (directory, name) => { step = artifact(name); return read(join(directory, name)); };
 const data = (directory, name) => JSON.parse(file(directory, name));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -1018,17 +1032,38 @@ const firstRequest = first.find(event => event.type === 'request-start')?.reques
 
 // The host's own classification of the carried source pins (tools/player_host/run.mjs `pinSources`): each pin is
 // indexed and available from the frozen run artifacts. A pin whose bytes cannot be read here is unverifiable.
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const SOURCE_IMAGE_LIMIT = 16 * 1024 * 1024;
 const carried = new Set(opening.items.flatMap(item => item.refs.filter(ref => ref.kind === 'source_id').map(ref => ref.id)));
 const base = {indexed:new Set(), available:new Set()};
 let unverified = null;
 if (carried.size) {
-  let index = null;
-  try { index = data(runDirectory, 'source-index.json'); } catch { index = null; }
+  let index = null, indexUnreadable = false;
+  const indexPath = join(runDirectory, 'source-index.json');
+  let indexStat = null;
+  try { indexStat = lstat(indexPath); } catch (err) { if (err?.code !== 'ENOENT') indexUnreadable = true; }
+  if (indexStat) {
+    if (!indexStat.isFile()) {
+      indexUnreadable = true;
+    } else {
+      try {
+        index = JSON.parse(read(indexPath, 'utf8'));
+        if (index?.schema !== 'player-source-index/2') indexUnreadable = true;
+      } catch {
+        index = null;
+        indexUnreadable = true;
+      }
+    }
+  }
   const relative = value => typeof value === 'string' && value.split('/').every(part => part && part !== '.' && part !== '..');
   const regular = path => { try { return lstat(path).isFile(); } catch { return false; } };
   for (const id of carried) {
     if (id.startsWith(session + '-')) {
       if (regular(join(runDirectory, 'sources', id + '.png'))) { base.indexed.add(id); base.available.add(id); }
+      continue;
+    }
+    if (indexUnreadable) {
+      unverified = 'carried-source-index-unreadable';
       continue;
     }
     const entry = index?.schema === 'player-source-index/2' ? index.sources?.[id] : null;
@@ -1037,8 +1072,21 @@ if (carried.size) {
         || !id.startsWith(origin.session_id + '-')) continue;
     base.indexed.add(id);
     try {
-      const png = read(join(process.cwd(), origin.path, entry.relpath));
-      if (sha(png) === entry.source?.sha256) base.available.add(id);
+      const parts = `${origin.path}/${entry.relpath}`.split('/');
+      const filename = parts.pop();
+      let parent = originRoot;
+      let validPath = true;
+      for (const part of parts) {
+        parent = join(parent, part);
+        if (!lstat(parent).isDirectory()) { validPath = false; break; }
+      }
+      if (!validPath) continue;
+      const fullPath = join(parent, filename);
+      const stat = lstat(fullPath);
+      if (!stat.isFile() || stat.size > SOURCE_IMAGE_LIMIT) continue;
+      const png = read(fullPath);
+      if (png.length <= SOURCE_IMAGE_LIMIT && png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
+          && sha(png) === entry.source?.sha256) base.available.add(id);
     } catch { unverified = 'carried-source-pin-unreadable'; }
   }
 }
@@ -1086,7 +1134,7 @@ console.log(JSON.stringify({digests, unverified}));
 """
 
 
-def reconstruct_private_briefings(actor_directory):
+def reconstruct_private_briefings(actor_directory, *, project_root=None):
     """Re-render an actor's opening and applied-cut briefings from its sealed artifacts with the repository's own
     JS producers (`knowledge.mjs`, `working-state.mjs`), as `{request_id: {bytes, sha256, briefing_chars}}` for the
     prompt-plus-briefing message. The private working state stays in the sealed run: only lengths and digests are
@@ -1096,9 +1144,11 @@ def reconstruct_private_briefings(actor_directory):
     import re  # noqa: PLC0415
     import subprocess  # noqa: PLC0415
     root = Path(__file__).resolve().parents[1]
+    origin_root = root if project_root is None else Path(project_root).resolve()
     actor_directory = Path(actor_directory).resolve()
     done = subprocess.run(['node', '--input-type=module', '-e', PRIVATE_BRIEFING_SCRIPT, str(actor_directory),
-                           str(actor_directory.parent.parent)], cwd=root, capture_output=True, text=True, timeout=120)
+                           str(actor_directory.parent.parent), str(origin_root)],
+                          cwd=root, capture_output=True, text=True, timeout=120)
     if done.returncode:
         found = re.search(r'^reconstruction-error:([a-z.-]{1,40})$', done.stderr, re.MULTILINE)
         raise ValueError(f'{actor_directory}: briefing reconstruction failed at '
