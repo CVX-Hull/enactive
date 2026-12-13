@@ -59,6 +59,7 @@ function PlanItems({items}) {
       ${item.status === 'parked' ? html` <span class="tag quiet" data-plan-parked-cuts=${item.parked_cuts}>${parkedCutsText(item.parked_cuts)}</span>` : null}</div>
     <dl class="plan-fields">
       ${item.ready_when ? html`<dt>Ready when</dt><dd data-plan-ready>${item.ready_when}</dd>` : null}
+      ${item.abandon_when ? html`<dt>Abandon when</dt><dd data-plan-abandon>${item.abandon_when}</dd>` : null}
       <dt>Progress</dt><dd class="num" data-plan-progress><span data-decisions>${item.progress.decisions}</span> ${item.progress.decisions === 1 ? 'decision' : 'decisions'} · <span data-rewrites>${item.progress.rewrites}</span> ${item.progress.rewrites === 1 ? 'rewrite' : 'rewrites'} · <span data-cuts>${item.progress.cuts}</span> ${item.progress.cuts === 1 ? 'cut' : 'cuts'}</dd>
       ${item.refs.length ? html`<dt>Premises</dt><dd><ul class="plan-refs">${item.refs.map(reference =>
         html`<${PremiseRef} key=${`${reference.kind}:${reference.id}`} reference=${reference} />`)}</ul></dd>` : null}
@@ -76,7 +77,6 @@ function PlanDiff({before, plan}) {
   const diff = plan.diff_from_previous;
   if (!diff || !before) return null;
   const changes = [['Added', diff.added], ['Removed', diff.removed], ['Changed', diff.changed], ['Newly closed', diff.closed]];
-  const episodeText = episode => episode ? `${episode.text} · Cut age ${episode.cut_age}` : '(empty)';
   return html`<details class="plan-diff"><summary>Changes since ${planLabel(before)}</summary>
     ${changes.map(([title, rows]) => html`<div key=${title}>
       <h4>${title} · ${rows.length}</h4>
@@ -86,8 +86,9 @@ function PlanDiff({before, plan}) {
     </div>`)}
     ${diff.aim_changed ? html`<h4 data-plan-aim-changed>Aim changed</h4><dl class="plan-fields">
       <dt>Before</dt><dd>${before.aim ?? '(empty)'}</dd><dt>After</dt><dd>${plan.aim ?? '(empty)'}</dd></dl>` : null}
-    ${diff.episode_changed ? html`<h4 data-plan-episode-changed>Episode changed</h4><dl class="plan-fields">
-      <dt>Before</dt><dd>${episodeText(before.episode)}</dd><dt>After</dt><dd>${episodeText(plan.episode)}</dd></dl>` : null}
+    ${diff.active_unchanged_cuts_changed ? html`<h4 data-plan-unchanged-cuts-changed>Unchanged active cuts changed</h4><dl class="plan-fields">
+      <dt>Before</dt><dd data-plan-unchanged-cuts-before>${before.active_unchanged_cuts}</dd>
+      <dt>After</dt><dd data-plan-unchanged-cuts-after>${plan.active_unchanged_cuts}</dd></dl>` : null}
     ${diff.situation_changed ? html`<h4>Situation changed</h4><dl class="plan-fields"><dt>Before</dt><dd>${before.situation || '(empty)'}</dd>
       <dt>After</dt><dd>${plan.situation || '(empty)'}</dd></dl>` : html`<p class="note">Situation unchanged.</p>`}
   </details>`;
@@ -195,9 +196,8 @@ function PlanSnapshots({run, handoff, asOf = null, focus = null, view = null}) {
         : 'Premises are not evaluated: the adopted knowledge is unavailable.'}</p>
       ${plan.aim != null ? html`<h3>Aim</h3><p class="plan-aim" data-plan-aim>${plan.aim}</p>` : null}
       <h3>Situation</h3><p class="plan-situation" data-plan-situation>${plan.situation || 'No situation recorded.'}</p>
-      ${plan.episode ? html`<h3>Episode</h3><p class="plan-episode" data-plan-episode
-        data-cut-age=${plan.episode.cut_age}>${plan.episode.text}</p>
-        <p class="note">Cut age ${plan.episode.cut_age}</p>` : null}
+      <dl class="plan-fields"><dt>Consecutive cuts with active item unchanged</dt>
+        <dd data-plan-unchanged-cuts>${plan.active_unchanged_cuts}</dd></dl>
       <h3>Plan items</h3>
       ${plan.items.length ? html`<${PlanItems} items=${plan.items} />` : html`<p class="note" data-plan-empty>No plan items.</p>`}
       <h3>Recently closed</h3>

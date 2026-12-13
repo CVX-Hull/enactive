@@ -1044,4 +1044,4 @@ A change to a format here migrates its readers and writers in the same change
 | `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/19`, `lineage-head/3` `operational_notes` pins and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/7` validation, `player-knowledge/5` reads and compact query hits, flat `part_of` article hubs, stale-premise grouping, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
-| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/14`) and delivered snapshots |
+| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/15`) and delivered snapshots |

@@ -510,7 +510,7 @@ grouped `stale_premises`, flat `part_of` article `handbook` (`<= 8` hubs) and ta
 by substantive tail deltas as knowledge changes. The briefing and folded deltas
 share 24,000 serialized characters. The tactical view caps article leads at 64,
 standalone facts at 24 and lead rows at 240 characters. Under pressure
-`bm25_1hop` ranks by stopword-filtered plan text (`aim` plus items and `ready_when`, excluding `episode`), current pins, recent intents
+`bm25_1hop` ranks by stopword-filtered plan text (`aim` plus item text and parked `ready_when`), current pins, recent intents
 and current reads. Counts cover the exact omitted domains. Rows carry
 `contested`, `unverified_branch` and `needs_review` status where applicable.
 
@@ -575,22 +575,20 @@ out of `prompt.txt` and host telemetry.
 
 ## Working state
 
-`--working-state` reads canonical `player-working-state/4` UTF-8 JSON up to
+`--working-state` reads canonical `player-working-state/5` UTF-8 JSON up to
 16,384 bytes with one optional final LF. `--working-state-out` names the fresh
 final artifact. The host stages a candidate privately and writes the accepted
 handoff or finish atomically at mode 0600. The accepted `summary` becomes the
-state's `situation` (leaving `aim` unchanged and clearing `episode`), so a clean closeout carries prose even with empty `items`.
+state's `situation` and a clean closeout carries prose even with empty `items`.
 
-The foreground player uses `update_plan({intent, aim?, situation, episode?, items, closed?, reaffirm_refs?})`
+The foreground player uses `update_plan({intent, aim?, situation, items, closed?, reaffirm_refs?})`
 when a goal, premise or readiness condition changes. `aim` (`<= 320` UTF-8 bytes, nullable) carries
 the overarching objective across cuts and lifecycle boundaries (omitting `aim` preserves it; `null` clears it).
-`episode` (`<= 320` UTF-8 bytes, nullable) holds a provisional 1-cut working note that advances `cut_age`
-`0 -> 1` on one cut and clears on the next cut, omission/null, lifecycle end, or unchanged carryover across an
-active-item change (repeating unchanged prose on the same active item keeps its `cut_age`; new prose starts at `cut_age: 0`).
 The plan allows up to six items,
 at most one `active`, an observable `ready_when` on every parked item (optional on the
-active one), host-owned per-item `progress: {decisions, rewrites, cuts}`, and up to six earned `refs` per item. A kept ID that omits `ready_when`
-retains its prior value, and an explicit `null` clears it on the active item. The host
+active one), optional `abandon_when` on either status and host-owned per-item `progress: {decisions, rewrites, cuts}`, and up to six earned `refs` per item. A kept ID that omits `ready_when`
+retains its prior value, and an explicit `null` clears it on the active item. The same retention applies to
+`abandon_when`, which can be cleared on either status. Both conditions are bounded to 160 UTF-8 bytes. The host
 assigns IDs, writes each parked item's `parked_at_cut` anchor (kept while the item stays
 parked), tracks per-item `progress` (flushed at commits and surfaced with live accrued delta in notices), shows the derived `parked_cuts` in the plan view, preserves the stamp of an unchanged
 ref, keeps the newest six removed rows as `recent_closed`, and returns the
@@ -605,10 +603,11 @@ order, runs the plan update and refuses the paired call with `plan-update-barrie
 Tools still run sequentially. Event notices append at the tail and repeat only when
 their condition changes. They include `premise-degraded`, `parked-recheck`,
 `resume-degraded`, `stall-detected`, `pre-cut-watermark` (token-growth gated, decoupled from `image_peak`),
-`strategic-review` and advisory `recurrence-cue` (multi-action cycle recurrence excluding single-key repeats). The watermark announces
+`strategic-review` (no active item or at least two consecutive cuts with the active item unchanged) and advisory `recurrence-cue` (multi-action cycle recurrence excluding single-key repeats). The watermark announces
 a routine cut, calls for the same conditional plan update, and reminds the player to
 review `parked_cuts`, close stale parked items it no longer intends to pursue and verify
-`ready_when` before reactivating one. When the plan still captures the work, the player continues
+`ready_when` before reactivating one. The host carries `active_unchanged_cuts` across handoff and
+finish and resets it on active item edits, including reference reaffirmation. When the plan still captures the work, the player continues
 normal play.
 
 Each mutation writes a file `working-state-commits/v<ordinal>.json` in the

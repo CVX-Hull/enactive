@@ -23,7 +23,7 @@ The evaluator reads one run directory read-only:
   manifest;
 - `actors/actor-N/frozen.json` (`player-host-inputs/8`) and matching frozen
   `delivered-knowledge/7`;
-- available `player-working-state/4` input and lifecycle output for verified continuity evidence;
+- available `player-working-state/5` input and lifecycle output for verified continuity evidence;
 - frozen references to `lineage-head/3` and `spend-authorization/3` in current
   packages, drivers and receipts when attached. These are recorded references in
   the run directory. Evaluation has no access to the mutable head or spend ledger;
@@ -451,7 +451,13 @@ final native EOF into an earlier provider failure.
   `player-host/17` (telemetry 17), `player-host-inputs/8`, `delivered-knowledge/6`,
   `player-knowledge/5`, `player-journal/2` (`player-hint/1`, read read-only through
   `harness/historical/journal.py`), and `player-working-state/3` (read and validated only through
-  `read_historical_plans` against a frozen copy of the `/3` schema). Mixed tuples are refused and absent fields remain
+  `read_historical_plans` against a frozen copy of the `/3` schema). The three indexed
+  post-continuity sessions (`691b9020`, `9264cf7f`, `c1fc460a`) carry `player-working-state/4`.
+  `read_historical_plans` verifies their bound snapshots and commits against the frozen `/4` schema.
+  Attempt 3 (`c1fc460a`) uses `player-host/19` and telemetry 19 with `campaign-run/19`,
+  `campaign-receipt/11`, `player-driver/11`, `campaign-watch-terminal/5`,
+  `player-host-inputs/8`, `delivered-knowledge/7` and `player-knowledge/5`.
+  Mixed tuples are refused and absent fields remain
   unavailable. All historical archive decoding and reads of
   `data/evaluation/archive-sessions.json` are isolated behind the explicit read-only
   `harness/historical/` entry point (`tools/evaluate.py --historical`); live evaluation,

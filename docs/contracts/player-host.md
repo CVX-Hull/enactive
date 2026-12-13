@@ -207,7 +207,7 @@ pre-dispatch refusals count.
 ### Delivered knowledge
 
 Every `campaign-run/19` package carries `delivered-knowledge.json` (`delivered-knowledge/7`),
-`source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/4`),
+`source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/5`),
 including empty files of those formats when no prior knowledge, ancestor frames or plan exist.
 `private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/8`).
 
@@ -301,9 +301,9 @@ omissions within each counting domain.
 | --- | --- |
 | System, tools and mission objective | Stable prefix. The mission text stays outside retrieval ranking. |
 | Memory Map | Allow 1,200 characters for envelope, map and overflow routing. Count game-wide and world-bound topics separately (up to 12 ranked topics per scope, with deterministic orphan access when `part_of` edges are absent), and distinguish unlisted articles, standalone facts and filed facts. A citation alone does not list a fact. |
-| Working state | Reserve 4,000 characters for `aim`, `situation`, provisional `episode`, active and parked items with their `ready_when`, `parked_cuts`, `progress` and per-ref premise status, and `recent_closed`. Clip prose (`aim`, `situation`, `episode`, item and closure text) before dropping item IDs, readiness, item-level premise status or the revision; under extreme cap pressure, individual pinned refs are removed first and refitted into remaining space while item-level premise status is preserved. |
+| Working state | Reserve 4,000 characters for `aim`, `situation`, `active_unchanged_cuts`, active and parked items with their `ready_when`, `abandon_when`, `parked_cuts`, `progress` and per-ref premise status, and `recent_closed`. When space is tight, set aside individual refs, clip prose including both conditions, and refit refs into the remaining space. Keep item IDs, item-level premise status and the revision. |
 | Stale premises & World Situation | Protect at least 800 characters with a 6,500-character target. Group non-pinned `needs_review` records with `stale_citations` under `stale_premises` (showing the failed premise, disposition, and any `superseded_by` or `candidate_evidence` IDs) rather than emitting full-prose stale rows (any stale group that cannot fit its budget falls back to ordinary candidate tiers), and promote non-article `superseded_by` / `candidate_evidence` rows ahead of routine states. In `world_situation`, admit resolved Board pins first, remaining exception flags second, promoted completion/superseding evidence third, and up to eight additional standalone `state_key` rows fourth, ranked deterministically by Board text and resolved refs using `bm25_1hop`. Break score ties world-bound before game-wide, then newest first. Give routine world-bound rows at most another 800 characters. Use ID-only rows and explicit overflow when prose cannot fit. |
-| Handbook & Tactical Working Set | Emit a mechanical 1-level flat `part_of` article-hub directory (`handbook`, up to 8 hubs, no manual pinned-index pocket) as a compact pointer directory without depriving hubs or members of lead prose or masking omitted articles in `memory_map.unlisted`, and fill remaining space with `leads` and standalone `index` rows. Under pressure use deterministic `bm25_1hop` with current plan refs, stopword-filtered item text, `ready_when` and `aim` (excluding `episode`), recent validated intents and current read IDs. Clip row text to 240 characters and deduplicate overflow IDs. |
+| Handbook & Tactical Working Set | Emit a mechanical 1-level flat `part_of` article-hub directory (`handbook`, up to 8 hubs, no manual pinned-index pocket) as a compact pointer directory without depriving hubs or members of lead prose or masking omitted articles in `memory_map.unlisted`, and fill remaining space with `leads` and standalone `index` rows. Under pressure use deterministic `bm25_1hop` with current plan refs, stopword-filtered item text, parked `ready_when`, `aim`, recent validated intents and current read IDs. Clip row text to 240 characters and deduplicate overflow IDs. |
 | Append-only tail deltas | Coalesce substantive changes and suppress empty updates. At a cut, give corrections first use of flexible space while preserving protected tiers. |
 
 Optional World Situation standalone rows leave 12 of the 24 standalone slots
@@ -336,49 +336,48 @@ The host checks the exact serialized byte count before fetch and stops with
 
 ### Working state
 
-The host owns `player-working-state/4`, the player's only strategic memory. The closed
-state holds `schema`, `cut_count`, `revision`, `next_id`, `aim`, `situation`, `episode`, `items` and
+The host owns `player-working-state/5`, the player's only strategic memory. The closed
+state holds `schema`, `cut_count`, `active_unchanged_cuts`, `revision`, `next_id`, `aim`, `situation`, `items` and
 `recent_closed`, and its compact serialization stays within 16,384 UTF-8 bytes.
 
 - `aim` is nullable player-authored prose of up to 320 UTF-8 bytes for the overarching objective.
   It survives cuts and lifecycle summaries unchanged (only explicit `update_plan` edits or `null` clear it).
 - `situation` is prose of up to 1,200 UTF-8 bytes for the current tactical context.
-- `episode` is a nullable player-owned provisional working slot (`null` or `{text, cut_age}` where
-  `text` is 1–320 UTF-8 bytes and `cut_age` is `0` or `1`). An applied cut advances `cut_age`
-  from `0` to `1` and clears age `1`. Omitting `episode`, passing `episode: null`, or
-  terminating via handoff/finish clears it. Repeating unchanged `episode` text on the same
-  active item preserves its existing `cut_age` (preventing indefinite 1-cut renewal); switching
-  the active item clears an unchanged echoed episode, while passing new replacement `episode`
-  prose starts at `cut_age: 0`.
 - `items` holds zero to six flat rows (no nested projects or hierarchy). The host assigns each `id` (`p<N>`), never reuses
   one and keeps rows in ID order. Each row has `text` (1–160 bytes), `status`
-  (`active` or `parked`, at most one `active`), `ready_when`, `parked_at_cut`, host-owned `progress`
+  (`active` or `parked`, at most one `active`), `ready_when`, optional `abandon_when`, `parked_at_cut`, host-owned `progress`
   (`{decisions, rewrites, cuts}`, non-negative integers never accepted from `update_plan` input,
   persisted at commits with live in-memory accrued delta surfaced in mid-window tail notices without
   mutating earlier prefix messages), and up to
   six `refs`. `ready_when` is a status-neutral, advisory, observable readiness condition
   (nonblank, 1–160 bytes): a `parked` row requires one, and an `active` row holds one or
-  null. `parked_at_cut` is host-written: the `cut_count` at which the row was last parked
+  null. `abandon_when` holds an observable advisory condition for dropping either kind
+  of item (nonblank, 1–160 UTF-8 bytes or null). `parked_at_cut` records the cut count at which the row was last parked
   (an integer no greater than `cut_count`) on a `parked` row, and null on an `active` row.
   An empty `items` list is valid.
 - `recent_closed` holds the newest six removed rows as `{id, text, closed_as, cut_age}`,
   where `closed_as` is `done`, `dropped` or `omitted` and `cut_age` is 0 or 1. An
   applied cut raises age 0 to 1 and drops older rows.
 - `revision` increases by one on every commit. `cut_count` counts applied cuts.
+- `active_unchanged_cuts` is host-owned and starts at zero. Each applied cut increments it while an
+  item is active. It is bounded by `cut_count` and zero without an active item. Creating, switching,
+  removing or changing the active item's `text`, `status`, `ready_when`, `abandon_when` or `refs`
+  resets it, including reaffirming a ref. Lifecycle commits carry it into handoff and Clean Resume.
 
 **`update_plan`.** The foreground player is the single writer. One call replaces the
-authored fields `{intent, aim?, situation, episode?, items, closed?, reaffirm_refs?}`. Omitting
-`aim` preserves the current `aim` (`aim: null` clears it); omitting `episode` or passing
-`episode: null` clears `episode`. The player updates
-when a goal, premise or readiness condition changes and continues normal play when
+authored fields `{intent, aim?, situation, items, closed?, reaffirm_refs?}`. Omitting
+`aim` preserves it and `aim: null` clears it. The player updates
+when a goal, premise or condition changes and continues normal play when
 the plan still captures the work. A kept row echoes
 its `id`; a new row omits it. A kept row that omits `ready_when` retains its prior value,
 and an explicit `null` clears it on an `active` row; the host checks a `parked` row's
 readiness after that retention, so a new `parked` row without a nonblank `ready_when` is
-rejected. `parked_at_cut` and `progress` are host-owned and never inputs: a row kept `parked` keeps its anchor, and a row
+rejected. Omitting `abandon_when` on a kept row retains it. Explicit `null` clears it on either
+status, and a new row defaults to null. The host supplies `parked_at_cut`, `progress` and
+`active_unchanged_cuts`. A row kept `parked` keeps its anchor, and a row
 that becomes `parked` (or is new and `parked`) is anchored at the current `cut_count`;
 an existing row retains its accumulated `progress` (`rewrites` increments when its `text`,
-`status`, or `ready_when` changes; `decisions` accumulates settled successful foreground
+`status`, `ready_when` or `abandon_when` changes; `decisions` accumulates settled successful foreground
 responses while the item is `active`; and `cuts` increments for every surviving item, including
 parked items, on each applied cut).
 Activating a row clears its anchor, and cuts, handoffs and Clean Resume never change it. `closed` lists `{id, status}` with `done` or `dropped` for
@@ -429,7 +428,11 @@ condition has changed, and to continue normal play when the plan still captures 
 when no item is `active` after a cut, after closing/omitting/parking the active item, on a
 carried/resumed empty plan, or when parked items or `aim` exist without an active item
 (premise invalidation is handled separately by `premise-degraded`, `parked-recheck`, and
-`resume-degraded`). `recurrence-cue` is a strictly advisory, non-blocking,
+`resume-degraded`). It also fires after at least two consecutive cuts with the active item
+unchanged, once for each active ID and count until the item changes. It reports the active item,
+the count, live progress and its `abandon_when`, and prompts reassessment of observed capability gains,
+obstacles, alternatives and fit with the aim. It is non-blocking.
+`recurrence-cue` is a strictly advisory, non-blocking,
 game-neutral multi-action cycle recurrence notice (requiring at least two distinct non-`wait`
 actions per batch, excluding single-repeated-key travel runs with or without wall-time waits,
 with per-segment cooldown) that reports repeated input shapes and live accrued progress so the
@@ -445,7 +448,8 @@ game state and open work (up to 1,200 bytes, blank allowed), `intent` and no ite
 The summary suffices for working-state continuity when no item needs editing.
 Mechanical closeout, end-of-stream and delivery status belong in the finish `report`
 and operation records. The host writes `summary` into
-`situation`, leaves `aim` unchanged, clears `episode` and flushes accrued `progress` as a `handoff` or `finish` commit, so prose continuity survives even with
+`situation` and flushes accrued `progress` as a `handoff` or `finish` commit. It carries `aim` and
+`active_unchanged_cuts` forward, so prose continuity survives even with
 empty `items`; if a `summary` within 1,200 bytes would push the combined canonical state
 over the 16,384-byte cap, the host refuses locally with `working-state-capacity` without
 mutating state so the actor can retry with a shorter `summary`. The finish `report` stays operator-facing. The host persists the pending
@@ -475,7 +479,7 @@ runs as `not recorded`. See the [telemetry binding](player-host-telemetry.md#wor
 **Retrieval seeds.** `boardSeeds()` takes the earned `fact_id` and `state_key` ref IDs of the
 rows (never `source_id`), the active row first, and `text` from the stopword-filtered text of every
 row's `text`, each `parked` row's `ready_when`, and `aim` (falling back to `situation` when those
-are empty, and always excluding ephemeral `episode`).
+are empty).
 
 A premise status prompts rechecking and cannot drop a row or authorize an action.
 `fact_id` pins and value-stamped `state_key` pins

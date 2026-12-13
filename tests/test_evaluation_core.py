@@ -2297,9 +2297,9 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
     from collections import Counter
     import harness.evaluation.core.sources as sources
     sessions = historical_index.archive_sessions()
-    assert len(sessions) == 189 and all(len(key) == 32 and set(key) <= set('0123456789abcdef') for key in sessions)
+    assert len(sessions) == 190 and all(len(key) == 32 and set(key) <= set('0123456789abcdef') for key in sessions)
     assert all(key == item.session for key, item in sessions.items())
-    assert len({(item.study, item.run) for item in sessions.values()}) == 189
+    assert len({(item.study, item.run) for item in sessions.values()}) == 190
     spend_limit = ('campaign-run/6','campaign-receipt/4','player-driver/4','player-host/4',4,'campaign-watch-terminal/4')
     memory_adoption = ('campaign-run/7','campaign-receipt/5','player-driver/5','player-host/5',5,'campaign-watch-terminal/4')
     pre_world = ('campaign-run/10', 'campaign-receipt/7', 'player-driver/7', 'player-host/8', 8, 'campaign-watch-terminal/4')
@@ -2307,23 +2307,24 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
     board_archive = ('campaign-run/15', 'campaign-receipt/7', 'player-driver/7', 'player-host/14', 14, 'campaign-watch-terminal/4')
     attempt_four_archive = ('campaign-run/19', 'campaign-receipt/11', 'player-driver/11', 'player-host/17', 17, 'campaign-watch-terminal/5')
     coverage_archive = ('campaign-run/19', 'campaign-receipt/11', 'player-driver/11', 'player-host/18', 18, 'campaign-watch-terminal/5')
+    stale_plan_archive = ('campaign-run/19', 'campaign-receipt/11', 'player-driver/11', 'player-host/19', 19, 'campaign-watch-terminal/5')
     assert [tuple(c.versions.items()) for c in historical_index.ARCHIVE_COMBINATIONS] == [
         tuple(zip(historical_index.ARCHIVE_VERSION_KEYS, versions)) for versions in (
-            OLD_MANIFEST, OLD_TERMINAL, CURRENT_TERMINAL, spend_limit, memory_adoption, pre_world, PRE_CONTEXT_CUT, SEVEN_DAY_896, MULTI_DAY_ARCHIVE, agenda_archive, board_archive, BOUND_TERMINAL_ARCHIVE, attempt_four_archive, coverage_archive)]
+            OLD_MANIFEST, OLD_TERMINAL, CURRENT_TERMINAL, spend_limit, memory_adoption, pre_world, PRE_CONTEXT_CUT, SEVEN_DAY_896, MULTI_DAY_ARCHIVE, agenda_archive, board_archive, BOUND_TERMINAL_ARCHIVE, attempt_four_archive, coverage_archive, stale_plan_archive)]
     assert Counter(tuple(item.combination.versions.values()) for item in sessions.values()) == {
         OLD_MANIFEST: 30, OLD_TERMINAL: 22, CURRENT_TERMINAL: 2, spend_limit: 1, memory_adoption: 80, pre_world: 12,
         PRE_CONTEXT_CUT: 2, SEVEN_DAY_896: 11, MULTI_DAY_ARCHIVE: 5, agenda_archive: 6, board_archive: 9,
-        BOUND_TERMINAL_ARCHIVE: 4, attempt_four_archive: 3, coverage_archive: 2}
+        BOUND_TERMINAL_ARCHIVE: 4, attempt_four_archive: 3, coverage_archive: 2, stale_plan_archive: 1}
     # A combination names the fields read from exactly the records the reader takes in an old version.
     # The frozen reader decodes the last pre-cutover versions in full, so only older records name their fields;
     # a bound-terminal combination's terminal, receipt and driver summary are verified and read whole.
     from harness.historical import evaluation as frozen
     last = dict(manifest='campaign-run/16', receipt=frozen.RECEIPT_SCHEMA, driver=frozen.DRIVER_SCHEMA,
                 host='player-host/14', run_ending=frozen.WATCH_TERMINAL_SCHEMA)
-    for combination in historical_index.ARCHIVE_COMBINATIONS[:-3]:
+    for combination in historical_index.ARCHIVE_COMBINATIONS[:-4]:
         assert set(combination.fields) == {key for key, value in last.items() if combination.versions[key] != value}
         assert (combination.versions['host_telemetry'] != 14) == ('host' in combination.fields)
-    bound, attempt_four, coverage = historical_index.ARCHIVE_COMBINATIONS[-3:]
+    bound, attempt_four, coverage, stale_plan = historical_index.ARCHIVE_COMBINATIONS[-4:]
     assert bound.versions['run_ending'] == historical_index.BOUND_TERMINAL_SCHEMA and set(bound.fields) == {'manifest', 'host'}
     assert (bound.inputs, bound.working_state) == (
         ('player-host-inputs/8', 'delivered-knowledge/6', 'player-knowledge/5'), 'player-working-state/2')
@@ -2332,7 +2333,8 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
         ('player-host-inputs/8', 'delivered-knowledge/6', 'player-knowledge/5'), 'player-working-state/3')
     assert (coverage.inputs, coverage.working_state, set(coverage.fields)) == (
         ('player-host-inputs/8', 'delivered-knowledge/7', 'player-knowledge/5'), 'player-working-state/4', {'host'})
-    assert not any(c.working_state for c in historical_index.ARCHIVE_COMBINATIONS[:-3])
+    assert (stale_plan.inputs, stale_plan.working_state, stale_plan.fields) == (coverage.inputs, coverage.working_state, {})
+    assert not any(c.working_state for c in historical_index.ARCHIVE_COMBINATIONS[:-4])
     combinations = historical_index.ARCHIVE_COMBINATIONS
     assert combinations[6].fields['manifest'] == (*combinations[5].fields['manifest'], 'live_knowledge_updates')
     assert combinations[7].fields == combinations[6].fields
@@ -2345,8 +2347,8 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
                                        'campaign-run/10', 'campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/15',
                                        'campaign-run/18', 'campaign-run/19')
     assert [c.fields.get('run_ending') for c in historical_index.ARCHIVE_COMBINATIONS] == [
-        ('reason',), ('session', 'reason', 'pause_reason'), None, None, None, None, None, None, None, None, None, None, None, None]
-    assert ['labels' in c.fields.get('manifest', ()) for c in historical_index.ARCHIVE_COMBINATIONS] == [False] + [True] * 11 + [False, False]
+        ('reason',), ('session', 'reason', 'pause_reason'), None, None, None, None, None, None, None, None, None, None, None, None, None]
+    assert ['labels' in c.fields.get('manifest', ()) for c in historical_index.ARCHIVE_COMBINATIONS] == [False] + [True] * 11 + [False] * 3
     assert all('accounting' in c.fields['manifest'] for c in historical_index.ARCHIVE_COMBINATIONS[:3])
     assert 'spend_limit_usd' in historical_index.ARCHIVE_COMBINATIONS[3].fields['manifest']
     # The operator labels are on the 30 older sessions and nowhere else.

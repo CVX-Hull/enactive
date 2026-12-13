@@ -1483,9 +1483,11 @@ export async function runHost(options) {
   let pendingWorkingState;
   let accruedActiveDecisions = 0, pendingStallNotice, streak, previousCapture;
   let pendingRecurrence, pendingStrategicReview, reviewedWithoutActive = false;
+  let reviewedActive;
   const recurrence = createRecurrenceTracker();
   const resetRecurrence = () => { recurrence.reset(); pendingRecurrence = undefined; };
   const activeItem = () => workingState.items.find(item => item.status === 'active');
+  const activeReviewKey = item => `${item.id}:${workingState.active_unchanged_cuts}`;
   const liveProgress = () => {
     const item = activeItem();
     if (!item) return 'No active item.';
@@ -1533,6 +1535,7 @@ export async function runHost(options) {
     catch { throw new HostError('working-state-persist-failed'); }
     boardTip = {commit_sha256:sha256Hex(bytes), ordinal, state_sha256};
     workingState = state;
+    if (state.active_unchanged_cuts === 0) reviewedActive = undefined;
     accruedActiveDecisions = 0;
     emit('working-state-commit', {actor_id:options.actorId, cause, request_id, tool_call_id, ...boardTip});
     return state_sha256;
@@ -2161,7 +2164,7 @@ export async function runHost(options) {
         }
       }});
     tools.push({name:'update_plan', label:'update_plan',
-      description:'Keep existing IDs, omit IDs for new items, close removed items. Parked items need ready_when. Optional aim persists until changed or cleared with null. Optional episode lasts through one cut and clears if omitted. Pin earned refs and use reaffirm_refs. Update when a goal, premise, or readiness condition changes. Continue play if unchanged. At handoff or finish, summary suffices if items are unchanged. Never pair with computer_input, player_handoff, or player_finish.',
+      description:'Keep existing IDs, omit IDs for new items, close removed items. Parked items need ready_when. Optional aim and per-item abandon_when persist until changed or cleared with null. Pin earned refs and use reaffirm_refs. Update when a goal, premise, or condition changes. Continue play if unchanged. At handoff or finish, summary suffices if items are unchanged. Never pair with computer_input, player_handoff, or player_finish.',
       parameters:Type.Unsafe(workingStateSchema('update_plan_arguments')),
       prepareArguments(args) {
         if (fatal) throw new HostError(fatal);
@@ -2540,8 +2543,13 @@ export async function runHost(options) {
       const watermark = cfg !== null && !cutRestored && !applied && !plan.steps['pre-cut-watermark']
         && contextGrowth <= cfg.high_mark && contextGrowth >= Math.floor(cfg.high_mark * PRE_CUT_WATERMARK_RATIO);
       if (watermark) advisory.push({kind:'pre-cut-watermark', text:`A routine context cut is approaching. This notice is not a handoff signal. ${liveProgress()} Review parked_cuts and ready_when. Use update_plan when a goal, premise, or readiness condition changes. If the current plan still captures the work, continue normal play.`});
-      if (!activeItem() && !reviewedWithoutActive && (pendingStrategicReview || applied || workingState.items.length > 0 || workingState.aim !== null || workingState.revision > 0 || boardTip)) {
+      const active = activeItem();
+      if (!active && !reviewedWithoutActive && (pendingStrategicReview || applied || workingState.items.length > 0 || workingState.aim !== null || workingState.revision > 0 || boardTip)) {
         advisory.push({kind:'strategic-review', text:`${pendingStrategicReview ?? 'There is no active item.'} Consider whether to set an active item or continue gathering evidence.`});
+      }
+      if (active && workingState.active_unchanged_cuts >= 2 && reviewedActive !== activeReviewKey(active)) {
+        const condition = active.abandon_when == null ? 'none set' : JSON.stringify(active.abandon_when);
+        advisory.push({kind:'strategic-review', text:`${liveProgress()} active_unchanged_cuts: ${workingState.active_unchanged_cuts}. abandon_when: ${condition}. Reassess observed capability gains, obstacles, alternatives, and whether this item and its abandon_when still serve the aim.`});
       }
       if (pendingRecurrence) advisory.push({kind:'recurrence-cue',
         text:`Recent input shapes repeated: ${JSON.stringify(pendingRecurrence)}. ${liveProgress()} This pattern alone cannot establish a stall. Check observed progress and decide whether to change course.`});
@@ -2773,8 +2781,12 @@ export async function runHost(options) {
               const {kinds, tokens, steps} = pendingTailNotice;
               noticeSteps = steps;
               if (kinds.includes('strategic-review')) {
-                reviewedWithoutActive = true;
-                pendingStrategicReview = undefined;
+                const active = activeItem();
+                if (active) reviewedActive = activeReviewKey(active);
+                else {
+                  reviewedWithoutActive = true;
+                  pendingStrategicReview = undefined;
+                }
               }
               if (kinds.includes('recurrence-cue')) pendingRecurrence = undefined;
               emit('tail-notice', {request_id:attemptId, kinds, tokens});

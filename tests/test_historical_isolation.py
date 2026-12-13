@@ -125,15 +125,18 @@ def test_historical_entry_points_require_the_indexed_manifest(tmp_path):
     from tests.test_trace_projection import make_long_session
 
     sessions = historical.archive_sessions()
-    assert len(sessions) == 189
-    for session_id, run_id in (
-        ('d0895e9bf0bd45ac8bde22ce7978a84c', 'post-continuity-1339-691b9020-s01'),
-        ('e706d0f1fc3e4f7381a330053344b5fd', 'post-continuity-1339-9264cf7f-s01'),
+    assert len(sessions) == 190
+    for session_id, run_id, telemetry in (
+        ('d0895e9bf0bd45ac8bde22ce7978a84c', 'post-continuity-1339-691b9020-s01', 18),
+        ('e706d0f1fc3e4f7381a330053344b5fd', 'post-continuity-1339-9264cf7f-s01', 18),
+        ('e4f923d8bfbeeb56a3e85079ad0b382b', 'post-continuity-1339-c1fc460a-s01', 19),
     ):
         entry = sessions[session_id]
         assert entry.run == entry.study == run_id
+        assert entry.combination.inputs == ('player-host-inputs/8', 'delivered-knowledge/7', 'player-knowledge/5')
+        assert entry.combination.working_state == 'player-working-state/4'
         assert entry.combination.versions == dict(
-            driver='player-driver/11', host='player-host/18', host_telemetry=18,
+            driver='player-driver/11', host=f'player-host/{telemetry}', host_telemetry=telemetry,
             manifest='campaign-run/19', receipt='campaign-receipt/11', run_ending='campaign-watch-terminal/5',
         )
     assert historical.archived_manifests() == {
@@ -638,6 +641,30 @@ def test_attempt_four_current_manifest_dispatches_into_archive(tmp_path):
     assert read_historical_manifest(tmp_path) == manifest
     path.write_text(json.dumps(dict(manifest, session='a' * 32)))
     assert run_archive_entry(tmp_path) is None
+
+
+def test_sealed_attempt_three_reads_v4_commits_only_through_history():
+    from harness.historical import read_historical_plans, run_archive_entry
+    from harness.viewer.telemetry import valid_state
+    from tools.evidence import default_store
+    from tools.player_working_state import parse_working_state
+
+    run = default_store() / 'post-continuity-1339-c1fc460a-s01'
+    if not (run / 'manifest.json').is_file():
+        pytest.skip('sealed Attempt 3 is not on this checkout')
+    assert run_archive_entry(run).session == 'e4f923d8bfbeeb56a3e85079ad0b382b'
+    plans = read_historical_plans(run)
+    assert {plan.state['schema'] for plan in plans} == {'player-working-state/4'}
+    commits = {plan.state['revision']: plan for plan in plans if plan.commit}
+    assert set(commits) == set(range(1, 35))
+    active = next(item for item in commits[24].state['items'] if item['status'] == 'active')
+    for revision in range(25, 33):
+        assert commits[revision].commit['cause'] == 'cut'
+        item = next(row for row in commits[revision].state['items'] if row['status'] == 'active')
+        assert item['id'] == active['id'] and item['progress']['cuts'] == active['progress']['cuts'] + revision - 24
+    assert not any(valid_state(plan.state) for plan in plans)
+    with pytest.raises(ValueError, match='invalid-working-state'):
+        parse_working_state((run / 'working-state.json').read_bytes())
 
 
 @pytest.fixture

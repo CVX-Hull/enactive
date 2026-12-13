@@ -65,12 +65,12 @@ runtime. After play, the evaluator reads [delivery evidence](../contracts/measur
 ## Context and failure boundaries
 
 The [working state](../contracts/player-host.md#working-state)
-(`player-working-state/4`) is a flat capped plan the deciding player rewrites with the
-foreground `update_plan` tool (carrying optional `aim`, provisional 1-cut `episode`, and
-host-owned per-item `progress`). The host carries it across
+(`player-working-state/5`) is a flat capped plan the deciding player rewrites with the
+foreground `update_plan` tool (with optional `aim` and per-item `abandon_when`,
+host-owned per-item `progress` and consecutive cuts with the active item unchanged). The host carries it across
 cuts, verified handoffs and clean Resume, outside curator memory. The host wraps
 handoff and owns finish; both carry `summary`, which becomes the plan's `situation`
-even when `items` is empty (leaving `aim` unchanged and clearing `episode`). No background writer or second model request updates it.
+even when `items` is empty. The foreground tool loop owns every update.
 
 Initial context consists of the guide, frozen objective and actual selected tool
 schema. The objective is ongoing; experiment countdowns and final-actor policy

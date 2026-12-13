@@ -58,8 +58,11 @@ test('Watch shows the verified flat plan with premises, recent closures and its 
   assert.match(await text('[data-plan-sha]'), /^[a-f0-9]{64}$/);
   assert.equal(await text('[data-plan-aim]'), 'Establish clean water and shelter.');
   assert.equal(await text('.plan-situation'), 'Water is east of the trail.');
-  assert.equal(await text('[data-plan-episode]'), 'Holding canteen near the stream.');
-  assert.equal(await page.$eval('[data-plan-episode]', n => n.dataset.cutAge), '1');
+  assert.equal(await text('[data-plan-unchanged-cuts]'), '1');
+  assert.equal(await text('[data-plan-item="p2"] [data-plan-abandon]'), 'The stream becomes inaccessible.');
+  await disclosure('.plan-diff');
+  assert.equal(await text('[data-plan-unchanged-cuts-before]'), '0');
+  assert.equal(await text('[data-plan-unchanged-cuts-after]'), '1');
   assert.match(await text('[data-plan-item="p2"] [data-plan-progress]'), /3 decisions · 1 rewrite · 1 cut/);
   assert.match(await text('[data-plan-counts]'), /revision 2 · 2 items · 1 active · 1 parked · 1 recently closed · 1 cut/);
   // The active item comes first; its fact reference carries the premise the host's rules give it against v2.

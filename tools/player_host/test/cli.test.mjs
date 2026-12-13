@@ -317,7 +317,8 @@ test('CLI persists an update before emitting the update_plan result', async t =>
   const run = await cliWithUpdatePlan(t);
   assert.equal((await run.finished)[0], 1);
   const state = {...privatePlan, revision:1, situation:privateSituation,
-    items:[{...privatePlan.items[0], status:'active', parked_at_cut:null, progress:{decisions:0, rewrites:1, cuts:0}}]};
+    items:[{...privatePlan.items[0], status:'active', abandon_when:null, parked_at_cut:null,
+      progress:{decisions:0, rewrites:1, cuts:0}}]};
   const {events, commit} = await assertCommitFile(run, 'update_plan', state);
   assert.equal(events.at(-1).reason, 'envelope-exhausted');
   assert.ok(events.indexOf(commit) < events.findIndex(event => event.type === 'tool-result' && event.tool === 'update_plan'));

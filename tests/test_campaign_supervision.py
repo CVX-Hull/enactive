@@ -58,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_GET(self):
-        body = json.dumps(dict(schema='spectator-view/14', items=[])).encode()
+        body = json.dumps(dict(schema='spectator-view/15', items=[])).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -1240,13 +1240,13 @@ def test_resume_refuses_pre_cutover_working_state(tmp_path, resume_launched):
     sealed_with_driver(run)
     commits = lineage.path / 'board-commits'
     commits.mkdir()
-    state = dict(schema='player-working-state/3', cut_count=0, revision=1, next_id=1,
-                 situation='', items=[], recent_closed=[])
+    state = dict(schema='player-working-state/4', cut_count=0, revision=1, next_id=1, aim=None,
+                 situation='', episode=None, items=[], recent_closed=[])
     raw = json.dumps(dict(session=SESSION, state=state)).encode()
     identity = sha256(raw).hexdigest()
     (commits / f'{identity}.json').write_bytes(raw)
     lineage.advance_on_closeout(run, closeout_sha256=file_sha256(run / WATCH_TERMINAL_FILE),
         save_manifest_sha256=file_sha256(run / 'save-manifest.jsonl'),
         board_tip=dict(ordinal=1, commit_sha256=identity, state_sha256=sha256(json.dumps(state).encode()).hexdigest()))
-    with pytest.raises(ValueError, match=r'Checkpoint uses player-working-state/3.*Convert the checkpoint offline.*retire this lineage'):
+    with pytest.raises(ValueError, match=r'Checkpoint uses .*player-working-state/4.*Resume requires player-working-state/5'):
         resume.prepare_resume(run, root=tmp_path)

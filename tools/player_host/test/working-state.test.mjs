@@ -36,7 +36,7 @@ test('fact_id and state_key pins seed retrieval and parked-recheck while source_
 test('retrieval seeds use all item text and only parked readiness', () => {
   const state = plan([
     item(1, {text:'Inspect the entry', status:'active', ready_when:'Active only signal'}),
-    item(2, {text:'Return to the panel', ready_when:'Parked signal'}),
+    item(2, {text:'Return to the panel', ready_when:'Parked signal', abandon_when:'Abandon signal'}),
   ]);
   assert.equal(boardSeeds(state).text, 'Inspect the entry Return to the panel Parked signal');
 });
@@ -53,26 +53,28 @@ test('Python and JS serialize identical canonical working-state bytes, digests, 
   assert.deepEqual([...pins.retrievable],[ids[0],ids[2]]);
   const value=plan([
     item(10,{text:'β\u2028😀\n',parked_at_cut:1,refs:[{kind:'source_id',id:ids[2]},{kind:'fact_id',id:'a'}]}),
-    item(2,{text:'Two',status:'active',ready_when:'When the reading is stable',refs:[{kind:'state_key',id:'clock',track:'value',
+    item(2,{text:'Two',status:'active',ready_when:'When the reading is stable',abandon_when:'é'.repeat(80),refs:[{kind:'state_key',id:'clock',track:'value',
       stamp:{readings:[{id:'a',digest:'a'.repeat(64)},{id:'z',digest:'b'.repeat(64)}]}}]})],
-    {aim:'Cross the valley',episode:{text:'Observe the far bank',cut_age:1},situation:'Éclair\t\u0000',revision:3,cut_count:2,recent_closed:[
+    {aim:'Cross the valley',active_unchanged_cuts:2,situation:'Éclair\t\u0000',revision:3,cut_count:2,recent_closed:[
       {id:'p8', text:'Latest', closed_as:'omitted', cut_age:0},
       {id:'p1', text:'Earlier', closed_as:'done', cut_age:1},
     ]});
   const reordered={...value,
     items:[...value.items].reverse().map(item=>({...item, refs:[...item.refs].reverse().map(ref=>
       ref.stamp ? {...ref, stamp:{readings:[...ref.stamp.readings].reverse()}} : ref)}))};
-  const parked = value.items[1], active = value.items[0];
-  const malformed=[{...value,extra:true}, {...value,schema:'player-working-state/3'}, {...value,aim:'é'.repeat(161)},
-    {...value,episode:{text:'  ',cut_age:0}}, {...value,episode:{text:'valid',cut_age:2}},
+  const active = value.items[0], parked = value.items[1];
+  const malformed=[{...value,extra:true}, {...value,schema:'player-working-state/4'}, {...value,aim:'é'.repeat(161)},
+    {...value,episode:null}, {...value,active_unchanged_cuts:3},
+    {...value,active_unchanged_cuts:-1}, {...value,items:[parked]},
     {...value,recent_closed:[...value.recent_closed].reverse()},
     ...[
       {...parked,text:'\ud800'}, {...parked,ready_when:' '}, {...parked,ready_when:null},
       {...parked,ready_when:'é'.repeat(81)}, {...parked,parked_at_cut:null},
       {...parked,parked_at_cut:-1}, {...parked,parked_at_cut:1.5}, {...parked,parked_at_cut:3},
       {...active,parked_at_cut:0}, {...active,ready_when:'\u0085'},
+      {...active,abandon_when:' '}, {...active,abandon_when:'é'.repeat(81)},
       {...parked,refs:[...parked.refs,...parked.refs]},
-    ].map(row => ({...value,items:[row]}))];
+    ].map(row => ({...value,active_unchanged_cuts:0,items:[row]}))];
   const inputs=[emptyWorkingState(),reordered,...malformed];
   const python=process.env.ENACTIVE_TEST_PYTHON;
   assert.ok(python);
@@ -95,7 +97,7 @@ print(json.dumps(dict(rows=rows, pins={key:sorted(values) for key, values in pin
   }));
   assert.equal(output.rows[1][0],serializeWorkingState(value));
   assert.ok(output.rows.slice(2).every(row => row === null));
-  assert.deepEqual(Object.keys(value.items[0]), ['id','text','status','ready_when','parked_at_cut','progress','refs']);
+  assert.deepEqual(Object.keys(value.items[0]), ['id','text','status','ready_when','abandon_when','parked_at_cut','progress','refs']);
   assert.deepEqual(output.pins,Object.fromEntries(Object.entries(pins).map(([key,value])=>[key,[...value].sort()])));
   assert.deepEqual(parseWorkingState(Buffer.from(serializeWorkingState(value)+'\n')),value);
   assert.throws(()=>parseWorkingState(Buffer.from(' '+serializeWorkingState(value))),/invalid-working-state/);

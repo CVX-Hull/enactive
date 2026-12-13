@@ -1,4 +1,4 @@
-"""Verify the canonical /2 or /3 working-state bytes of an indexed sealed session."""
+"""Verify the canonical /2, /3 or /4 working-state bytes of an indexed sealed session."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -31,7 +31,7 @@ _COMMIT_NAME = re.compile(r'v([1-9][0-9]{0,15})\.json')
 _HEX64 = re.compile(r'[0-9a-f]{64}')
 _SCHEMAS = {f'player-working-state/{version}': json.loads(
     Path(__file__).with_name(f'player-working-state-v{version}.schema.json').read_bytes())
-    for version in (2, 3)}
+    for version in (2, 3, 4)}
 _VALIDATORS = {name: Draft202012Validator(schema) for name, schema in _SCHEMAS.items()}
 
 
@@ -83,18 +83,31 @@ def _increasing(values) -> bool:
     return all(left < right for left, right in zip(values, values[1:]))
 
 
+def archived_cut_fields(state: dict) -> dict:
+    """Frozen fields a cut changed on the /4 plan outside the shared counters and closures."""
+    if state['schema'] != 'player-working-state/4':
+        return {}
+    episode = state['episode']
+    return dict(episode=dict(episode, cut_age=1) if episode and episode['cut_age'] == 0 else None)
+
+
 def _valid_state(state: dict, schema: str) -> bool:
     """Check the frozen schema, canonical field order and its semantic bounds."""
     if not (_VALIDATORS[schema].is_valid(state) and _ordered(state, _FIELD_ORDERS[schema])):
         return False
     items, recent = state['items'], state['recent_closed']
     ids = [row['id'] for row in (*items, *recent)]
-    conditions = ('ready_when',) if schema == 'player-working-state/3' else ('recheck_when', 'stop_when')
+    has_readiness = schema != 'player-working-state/2'
+    conditions = ('ready_when',) if has_readiness else ('recheck_when', 'stop_when')
     texts = [row['text'] for row in (*items, *recent)] + [
         item[key] for item in items for key in conditions if item[key] is not None]
-    if schema == 'player-working-state/3' and any(
+    if has_readiness and any(
             item['status'] == 'parked' and item['parked_at_cut'] > state['cut_count'] for item in items):
         return False
+    if schema == 'player-working-state/4':
+        continuity = (state['aim'], state['episode']['text'] if state['episode'] is not None else None)
+        if any(text is not None and len(text.encode('utf-8')) > 320 for text in continuity):
+            return False
     return (len(ids) == len(set(ids)) and all(_ordinal(identity) < state['next_id'] for identity in ids)
             and state['cut_count'] <= state['revision'] and len(state['situation'].encode()) <= SITUATION_MAX_BYTES
             and sum(item['status'] == 'active' for item in items) <= 1 and all(map(_bounded, texts))

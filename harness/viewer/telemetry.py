@@ -408,7 +408,9 @@ def _state_field_orders(schema):
             yield from _state_field_orders(value)
 
 
-STATE_FIELD_ORDERS = frozenset(_state_field_orders(STATE_SCHEMA))
+STATE_FIELD_ORDERS = frozenset(
+    order for fields in _state_field_orders(STATE_SCHEMA)
+    for order in (fields, tuple(key for key in fields if key != 'abandon_when')))
 
 
 def _ordered_state_fields(value):
@@ -434,16 +436,18 @@ def valid_state(state):
         return False
     rows = (*state['items'], *state['recent_closed'])
     ids = [row['id'] for row in rows]
-    texts = [row['text'] for row in rows] + [item['ready_when'] for item in state['items'] if item['ready_when'] is not None]
-    continuity = (state['aim'], state['episode']['text'] if state['episode'] is not None else None)
+    texts = [row['text'] for row in rows] + [
+        text for item in state['items'] for key in ('ready_when', 'abandon_when') if (text := item.get(key)) is not None]
+    active = sum(item['status'] == 'active' for item in state['items'])
+    unchanged = state['active_unchanged_cuts']
     if not all(item['ready_when'] is not None and type(item['parked_at_cut']) is int
                and 0 <= item['parked_at_cut'] <= state['cut_count'] if item['status'] == 'parked'
                else item['parked_at_cut'] is None for item in state['items']):
         return False
     if not (len(ids) == len(set(ids)) and all(_ordinal(identity) < state['next_id'] for identity in ids)
             and state['cut_count'] <= state['revision'] and len(state['situation'].encode()) <= SITUATION_MAX_BYTES
-            and all(text is None or len(text.encode()) <= 320 for text in continuity)
-            and sum(item['status'] == 'active' for item in state['items']) <= 1
+            and (state['aim'] is None or len(state['aim'].encode()) <= 320)
+            and active <= 1 and unchanged <= state['cut_count'] and (active or unchanged == 0)
             and all(text.strip() and len(text.encode()) <= ITEM_TEXT_MAX_BYTES for text in texts)):
         return False
     if (not _strictly_increasing([_ordinal(item['id']) for item in state['items']])

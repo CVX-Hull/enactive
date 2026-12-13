@@ -3555,25 +3555,27 @@ def commit_record(actor: str, ordinal: int, state: bytes, *, cause: str = 'updat
                       commit_sha256=hashlib.sha256(data).hexdigest())
 
 
-def plan_item(number: int, text: str, status: str = 'active', *, ready: str | None = None, parked_at: int | None = None,
+def plan_item(number: int, text: str, status: str = 'active', *, ready: str | None = None, abandon: str | None = None,
+              parked_at: int | None = None,
               progress: dict | None = None, refs=()) -> dict:
-    """One `player-working-state/4` item; a parked item states its observable readiness condition and the cut count
+    """One `player-working-state/5` item; a parked item states its observable readiness condition and the cut count
     at which it was parked (by default the first)."""
     if status == 'parked':
         ready = f'Ready for {text}' if ready is None else ready
         parked_at = 0 if parked_at is None else parked_at
-    return dict(id=f'p{number}', text=text, status=status, ready_when=ready, parked_at_cut=parked_at,
+    return dict(id=f'p{number}', text=text, status=status, ready_when=ready, abandon_when=abandon, parked_at_cut=parked_at,
                 progress=dict(decisions=0, rewrites=0, cuts=0) if progress is None else dict(progress), refs=list(refs))
 
 
-def plan_bytes(revision: int, situation: str = '', *, items=(), recent_closed=(), cut_count: int = 0, aim=None, episode=None) -> bytes:
-    """Canonical `player-working-state/4` bytes, serialized by the host's own Python serializer."""
+def plan_bytes(revision: int, situation: str = '', *, items=(), recent_closed=(), cut_count: int = 0,
+               active_unchanged_cuts: int = 0, aim=None) -> bytes:
+    """Canonical `player-working-state/5` bytes, serialized by the host's own Python serializer."""
     from tools.player_working_state import empty_working_state, serialize_working_state
 
     rows = [*items, *recent_closed]
     next_id = max((int(row['id'][1:]) for row in rows), default=0) + 1
     return serialize_working_state(dict(empty_working_state(), revision=revision, cut_count=cut_count, next_id=next_id,
-        aim=aim, situation=situation, episode=episode, items=list(items), recent_closed=list(recent_closed)))
+        aim=aim, situation=situation, active_unchanged_cuts=active_unchanged_cuts, items=list(items), recent_closed=list(recent_closed)))
 
 
 def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission):
@@ -3658,12 +3660,12 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
     source = f'{SESSION}-1'
     water = plan_item(1, 'Find drinking water', 'parked', ready='The water level falls.',
                       refs=[dict(kind='fact_id', id='fact-water'), dict(kind='source_id', id=source)])
-    scout = plan_item(2, 'Scout the trail')
+    scout = plan_item(2, 'Scout the trail', abandon='The trail floods.')
     route = plan_item(3, 'Plan a route back')
     start = plan_bytes(0, 'At the trailhead.')
     cut = plan_bytes(1, 'Water is west of the trail.', items=[dict(water, progress=dict(decisions=0, rewrites=0, cuts=1)), scout],
-                     cut_count=1, aim='Secure water.', episode=dict(text='Check the river height.', cut_age=1))
-    middle = plan_bytes(2, 'Water is west of the trail.', items=[water, scout], cut_count=1)
+                     cut_count=1, active_unchanged_cuts=1, aim='Secure water.')
+    middle = plan_bytes(2, 'Water is west of the trail.', items=[water, dict(scout, abandon_when=None)], cut_count=1)
     end = plan_bytes(4, 'The west trail is clear. <img src=x onerror=window.planExecuted=true> See /Users/private/plan-note.',
                      items=[dict(water, text='Find drinking water downstream'), route],
                      recent_closed=[dict(id='p2', text='Scout the trail', closed_as='done', cut_age=0)], cut_count=3)
@@ -3716,15 +3718,18 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
     body = snapshots()
     plans = body['snapshots']
     cut_view = next(plan for plan in plans if plan['revision'] == 1)
-    assert (cut_view['aim'], cut_view['episode']) == ('Secure water.', dict(text='Check the river height.', cut_age=1))
+    assert (cut_view['aim'], cut_view['active_unchanged_cuts']) == ('Secure water.', 1)
+    assert cut_view['items'][1]['abandon_when'] == 'The trail floods.'
     assert cut_view['items'][0]['progress'] == dict(decisions=0, rewrites=0, cuts=1)
-    assert cut_view['diff_from_previous']['aim_changed'] and cut_view['diff_from_previous']['episode_changed']
+    assert cut_view['diff_from_previous']['aim_changed'] and cut_view['diff_from_previous']['active_unchanged_cuts_changed']
 
     assert body['schema'] == API and body['intermediate_commits_without_bytes'] == 0
     assert [(row['source'], row['revision'], row['working_state_sha256']) for row in plans] == [
         ('opening', 0, start_sha), ('actor-opening', 0, start_sha), ('commit', 1, hashlib.sha256(cut).hexdigest()),
         ('actor-final', 2, middle_sha),
         ('actor-opening', 2, middle_sha), ('actor-final', 4, end_sha)]
+    assert plans[3]['diff_from_previous']['active_unchanged_cuts_changed']
+    assert dict(id='p2', text='Scout the trail', fields=['abandon_when']) in plans[3]['diff_from_previous']['changed']
     # The successor's opening is stamped with the predecessor's handoff time, so it never reads as earlier than that.
     assert plans[4]['wall_time'] == BASE + 20 and plans[1]['wall_time'] is None
     assert '[path withheld]' in plans[-1]['situation'] and '<img' in plans[-1]['situation']
@@ -3778,16 +3783,16 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
 
     # A matching hash alone cannot establish canonical, schema-valid plan bytes.
     manifest = directory / 'manifest.json'
-    two_active = middle.replace(b'"status":"parked","ready_when":"The water level falls.","parked_at_cut":0',
-                                b'"status":"active","ready_when":"The water level falls.","parked_at_cut":null')
+    two_active = middle.replace(b'"status":"parked","ready_when":"The water level falls.","abandon_when":null,"parked_at_cut":0',
+                                b'"status":"active","ready_when":"The water level falls.","abandon_when":null,"parked_at_cut":null')
     assert two_active != middle
     fact_ref = b'{"kind":"fact_id","id":"fact-water"}'
     duplicate_fact = middle.replace(fact_ref, fact_ref + b',' + fact_ref)
     assert duplicate_fact != middle
-    # A parked item anchored after the latest cut, a retired `stop_when` field and a `/2` plan are not current plans.
+    # A parked item anchored after the latest cut, a retired `stop_when` field and a `/4` plan are not current plans.
     late_anchor = middle.replace(b'"parked_at_cut":0', b'"parked_at_cut":2')
     retired_field = middle.replace(b'"parked_at_cut":0', b'"parked_at_cut":0,"stop_when":null')
-    retired_schema = middle.replace(PLAYER_WORKING_STATE.encode(), b'player-working-state/2')
+    retired_schema = middle.replace(PLAYER_WORKING_STATE.encode(), b'player-working-state/4')
     assert middle not in (late_anchor, retired_field, retired_schema)
     for malformed in (start + b' ', start.replace(b'"cut_count":0', b'"cut_count":3'), b'x' * 16_390, two_active,
                       middle.replace(b'"next_id":3', b'"next_id":2'), duplicate_fact, late_anchor, retired_field,
@@ -3899,7 +3904,7 @@ def test_resumed_plan_commit_diffs_against_opening_without_local_parent_bytes(tm
     opening, actor_opening, commit = body['snapshots']
     assert (opening['source'], actor_opening['source'], commit['source']) == ('opening', 'actor-opening', 'commit')
     assert opening['working_state_sha256'] == actor_opening['working_state_sha256']
-    assert commit['diff_from_previous'] == dict(situation_changed=True, aim_changed=False, episode_changed=False, from_index=1,
+    assert commit['diff_from_previous'] == dict(situation_changed=True, aim_changed=False, active_unchanged_cuts_changed=False, from_index=1,
         added=[dict(id='p2', text='Check the exit.')], removed=[], changed=[], closed=[])
 
 
@@ -3978,7 +3983,7 @@ def test_live_plan_commits_of_every_cause_precede_the_handoff_terminal_plan(tmp_
         ('commit', 3, 'handoff'), ('actor-final', 3, None)]
     # The update adds an item, the cut changes only the cut count, and the sealed final repeats the handoff commit's bytes.
     assert rows[2]['diff_from_previous']['added'] == [dict(id='p1', text='Cross the river.')]
-    assert rows[3]['diff_from_previous'] == dict(situation_changed=False, aim_changed=False, episode_changed=False,
+    assert rows[3]['diff_from_previous'] == dict(situation_changed=False, aim_changed=False, active_unchanged_cuts_changed=False,
         added=[], removed=[], changed=[], closed=[], from_index=2)
     assert rows[-1]['diff_from_previous']['from_index'] == 3 and rows[-1]['working_state_sha256'] == rows[-2]['working_state_sha256']
     # As of a playhead between the update and the cut, the page's commits end at the update commit.
@@ -4009,7 +4014,7 @@ def test_parked_items_show_their_cut_age_while_context_cuts_leave_the_plan_diff_
                          for item in row['items']]
     assert shown(rows[0]) == [('p1', 'active', 'The ford is shallow.', None, None), ('p2', 'parked', 'The fog lifts.', 0, 0)]
     assert [shown(row)[1][4] for row in rows[:3]] == [0, 1, 2]
-    quiet = dict(situation_changed=False, aim_changed=False, episode_changed=False, added=[], removed=[], changed=[], closed=[])
+    quiet = dict(situation_changed=False, aim_changed=False, active_unchanged_cuts_changed=False, added=[], removed=[], changed=[], closed=[])
     for row in (rows[1], rows[2], rows[4]):
         assert {key: value for key, value in row['diff_from_previous'].items() if key != 'from_index'} == quiet
     # Re-parking the active item anchors it at the current cut; the activated item keeps its readiness condition.
@@ -4040,7 +4045,13 @@ def test_viewer_state_validator_enforces_the_current_item_anchor_rules():
 
     assert valid_state(state()) and valid_state(state(status='active', parked_at_cut=None))
     assert valid_state(state(status='active', ready_when=None, parked_at_cut=None))
-    for invalid in (state(cuts=0), state(parked_at_cut=None), state(parked_at_cut=True), state(parked_at_cut=-1),
+    assert valid_state(state(abandon_when='é' * 80))
+    optional = state()
+    del optional['items'][0]['abandon_when']
+    assert valid_state(optional)
+    assert not valid_state(dict(state(), active_unchanged_cuts=1))
+    assert not valid_state(dict(state(status='active', parked_at_cut=None), active_unchanged_cuts=2))
+    for invalid in (state(abandon_when='é' * 81), state(abandon_when=' '), state(cuts=0), state(parked_at_cut=None), state(parked_at_cut=True), state(parked_at_cut=-1),
                     state(ready_when=None), state(ready_when=' '), state(ready_when='界' * 54),
                     state(status='active', parked_at_cut=0), state(status='active', ready_when=' ', parked_at_cut=None)):
         assert not valid_state(invalid)

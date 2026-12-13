@@ -14,6 +14,7 @@ import tempfile
 import time
 
 from harness.contracts import CAMPAIGN_RUN as MANIFEST_SCHEMA
+from harness.contracts import PLAYER_WORKING_STATE
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.protocol import START_SCHEMA, read_json
 from harness.trace.stores import STORE_SCHEMA, STORE_USER_VERSION, SealedStoreError, sealed
@@ -452,9 +453,9 @@ def read_lineage_board_commit(lineage, tip):
         raise ValueError('Lineage Board commit directory must be canonical')
     record = strict_loads(_read_bounded_regular(path, MAX_COMMIT_BYTES))
     state = record.get('state') if isinstance(record, dict) else None
-    if isinstance(state, dict) and state.get('schema') == 'player-working-state/3':
-        raise ValueError('Checkpoint uses player-working-state/3. Resume requires player-working-state/4. '
-                         'Convert the checkpoint offline or retire this lineage and start a fresh one.')
+    schema = state.get('schema') if isinstance(state, dict) else None
+    if schema != PLAYER_WORKING_STATE:
+        raise ValueError(f'Checkpoint uses {schema!r}. Resume requires {PLAYER_WORKING_STATE}. Start a fresh lineage.')
     return read_board_commit(path, session=record['session'], tip=tip)
 
 
