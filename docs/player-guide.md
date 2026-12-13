@@ -96,6 +96,8 @@ Use `update_plan` once live observations establish concrete work, and when a goa
 premise or readiness condition changes. If the current plan still captures the work, continue
 normal play. Leave static assignment or closeout boilerplate out of active items.
 Empty `items` stays valid.
+When a frozen assignment invites behavioral anchors or a capability-expansion `aim`, keep them
+concrete in working-state prose; live screen evidence, survival and the user's objective keep precedence.
 Optional `aim` (`<= 320` UTF-8 bytes) holds your overarching objective across cuts and lifecycle
 boundaries (omitting `aim` preserves it; send `aim: null` to clear it).
 Keep `situation` concise (`<= 1,200` UTF-8 bytes). Hold up to 6 flat `items`, with at most 1

@@ -34,16 +34,32 @@ parity failures surface before paid play, retaining the result with the freeze e
 [R-STUDY-OVERRUN](../risks.md#development-risks)). Use the scorecard's live criteria to
 assess the new attempt.
 
-For comparative and deciding multi-day benchmarks, use the game's default
-point pool with unmodified baseline stats (`8/8/8/8` in CDDA) and no extra pool
-points spent on starting skills beyond the chosen scenario and profession
-(pool points may go only to traits unless the frozen campaign brief declares
-and justifies a non-default build variant). Freeform, overpowered or other
-non-default builds require an explicit declaration in the frozen campaign brief.
-At the first [segment-boundary review](#campaign-review-and-finding-disposition),
-record the starting build and any game-displayed rating from first observation
-to catch unintended advantages before comparing outcomes
-([R-FALSE-CLAIM](../risks.md#development-risks)).
+A frozen campaign brief selects one of two assignment profiles over the same runtime
+(no engine fork, no schema change). Benchmark and Authentic Campaign outcomes are
+compared separately and never pooled.
+
+- **Benchmark profile** ([template](../../data/assignments/benchmark-profile.md)): for
+  comparative and deciding multi-day benchmarks, use the game's default
+  point pool with unmodified baseline stats (`8/8/8/8` in CDDA) and no extra pool
+  points spent on starting skills beyond the chosen scenario and profession
+  (pool points may go only to traits unless the frozen campaign brief declares
+  and justifies a non-default build variant). Freeform, overpowered or other
+  non-default builds require an explicit declaration in the frozen campaign brief.
+  At the first [segment-boundary review](#campaign-review-and-finding-disposition),
+  record the starting build and any game-displayed rating from first observation
+  to catch unintended advantages before comparing outcomes
+  ([R-FALSE-CLAIM](../risks.md#development-risks)).
+- **Authentic Campaign profile** ([template](../../data/assignments/authentic-campaign-profile.md)):
+  for organic long-horizon play, the player creates the character through the game's
+  ordinary, visible, non-Freeform creation screens (profession, traits, scenario and
+  stats), and the Curator records the displayed choices as
+  [creation evidence](../contracts/curator.md) (its "Creation evidence" rule). Its turn-1
+  `update_plan` prose commits to two or three concrete behavioral anchors and an
+  observable capability-expansion `aim`. Live evidence, survival and the user's
+  objective keep precedence over stated preferences.
+  Promote anchors to a dedicated bounded `compass` schema field, excluded from
+  automatic retrieval ranking, only if live Authentic Campaign evidence shows anchors
+  drifting across context cuts in plan prose.
 
 Before banking long optional work, reconcile actual current inventory and observed
 resource dependencies with the full remaining outcome. Separate current visibility,

@@ -3,11 +3,18 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import { Type, validateToolArguments } from '@earendil-works/pi-ai';
+
+import { deliveryScenario } from './delivery-scenario.mjs';
+import { reply } from './host-scenario.mjs';
+import { emptyWorkingState, validateWorkingState } from '../working-state.mjs';
 
 const execute = promisify(execFile);
 const script = fileURLToPath(new URL('./dump-payloads.mjs', import.meta.url));
@@ -147,4 +154,42 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
   assert.equal(item.ready_when, 'The indicator changes');
   assert.equal(item.parked_cuts, 0);
   assert.ok(!Object.hasOwn(item, 'parked_at_cut'));
+});
+
+test('Authentic Campaign profile text keeps cache prefix, stale-plan review and stop precedence', {timeout:60_000}, async () => {
+  const root = new URL('../../../',import.meta.url);
+  const guide = readFileSync(new URL('docs/player-guide.md',root),'utf8').trim();
+  const profile = readFileSync(new URL('data/assignments/authentic-campaign-profile.md',root),'utf8').trim();
+  const stale = {...emptyWorkingState(), cut_count:2, active_unchanged_cuts:2, revision:2, next_id:2,
+    aim:'Build reliable shelter and water',situation:'Inspecting the fixture',
+    items:[{id:'p1',text:'Check the next view',status:'active',ready_when:null,abandon_when:'No new capability after two cuts',
+      parked_at_cut:null,progress:{decisions:0,rewrites:0,cuts:2},refs:[]}]};
+  validateWorkingState(structuredClone(stale));
+  assert.ok(!Object.hasOwn(stale,'episode') && !Object.hasOwn(stale,'compass'));
+  const dir = await mkdtemp(join(tmpdir(),'player-profile-surfaces-'));
+  const key = {actions:[{type:'key',key:'x',modifiers:[]}]};
+  try {
+    const {result,payloads} = await deliveryScenario(dir,{
+      context:`${guide}\n\n${profile}`, workingState:stale,
+      enabledTools:['computer_observe','computer_input','computer_result','player_handoff'],
+      configuration:{context_cut:{low_mark:12_000,high_mark:18_000,min_free:1},max_context_images:20},
+      playerFetch:async turn => turn >= 3 ? reply(null,[['player_finish',{disposition:'task_complete',
+        report:'Fixture settled',source_ids:[],control_id:null}]]) : reply(null,[['computer_input',key]]),
+    });
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.ok(payloads.length >= 2);
+    const requests = payloads.map(payload => ({messages:payload.messages,tools:payload.tools}));
+    assert.ok(text(requests[0].messages[0]).includes('Two or three concrete decision rules'));
+    for (const request of requests) assert.deepEqual(prefix(request),prefix(requests[0]));
+    const everything = requests.flatMap(texts).join('\n');
+    assert.match(everything,/active_unchanged_cuts: 2\. abandon_when: "No new capability after two cuts"/);
+    assert.match(everything,/Reassess observed capability gains/);
+    assert.doesNotMatch(everything,/"episode"|"compass"/);
+    for (let index = 1; index < requests.length; index++) {
+      const earlier = requests[index - 1].messages;
+      assert.deepEqual(bytes(requests[index].messages.slice(0,earlier.length)),bytes(earlier));
+    }
+  } finally {
+    await rm(dir,{recursive:true,force:true});
+  }
 });

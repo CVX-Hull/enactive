@@ -263,3 +263,49 @@ def test_curator_prompt_covers_submission_schema_operations_and_enums():
             values = [spec["const"]] if "const" in spec else list(spec["enum"])
             for value in values:
                 assert f'"{value}"' in op_text, f"{op_name}.{field}={value!r} missing from {op_name} bullet"
+
+
+ASSIGNMENTS = ROOT / "data/assignments"
+HOST_NAMES = re.compile(r"[Cc]odex|[Cc]laude|[Aa]nthropic|[Oo]pen[Rr]outer|[Oo]pen[Aa][Ii]|\bGPT\b|[Gg]emini|\bOpus\b|\bSonnet\b|\bHaiku\b")
+CDDA_TERMS = re.compile(r"\b(?:CDDA|Cataclysm|zombie|kevlar|crowbar|forge|smelt\w*|tech tree)\b", re.I)
+
+
+def _flat(path):
+    return " ".join(path.read_text().split())
+
+
+def test_assignment_profiles_state_their_boundaries_and_stay_game_neutral():
+    benchmark = _flat(ASSIGNMENTS / "benchmark-profile.md")
+    authentic = _flat(ASSIGNMENTS / "authentic-campaign-profile.md")
+    assert "compared separately" in benchmark and "compared separately" in authentic
+    assert "`[GAME-BINDING]`" in benchmark
+    assert "Freeform, overpowered or other non-default builds require an explicit declaration" in benchmark
+    assert "only to traits" in benchmark
+    assert "ordinary, player-visible creation screens" in authentic
+    assert "Freeform, overpowered, cheat or other non-ordinary creation modes are barred" in authentic
+    assert "Two or three concrete decision rules" in authentic and "behavioral anchors" in authentic.lower()
+    assert "capability-expansion `aim`" in authentic
+    assert "Live screen evidence, survival and the user's objective always keep precedence" in authentic
+    assert "Never relabel a failure as intent" in authentic
+    assert "`abandon_when`" in authentic and "`strategic-review`" in authentic
+    assert "no new field" in authentic and "compass" not in authentic.lower()
+    for text in (benchmark, authentic):
+        assert RETIRED.search(text) is None
+        assert HOST_NAMES.search(text) is None
+        assert CDDA_TERMS.search(text) is None
+
+
+def test_assignment_profile_surfaces_stay_aligned(player_wire):
+    guide = _flat(ROOT / "docs/player-guide.md")
+    surfaces = _flat(ROOT / "docs/contracts/llm-surfaces.md")
+    admission = _flat(ROOT / "docs/workflows/campaign-admission.md")
+    assert ("keep them concrete in working-state prose; live screen evidence, survival and the user's "
+            "objective keep precedence") in guide
+    assert "compass" not in guide.lower() and CDDA_TERMS.search(guide) is None
+    for name in ("benchmark-profile.md", "authentic-campaign-profile.md"):
+        assert f"data/assignments/{name}" in surfaces and f"data/assignments/{name}" in admission
+    assert "no `compass` field" in surfaces and "cross-cut anchor drift" in surfaces
+    assert "compared separately and never pooled" in admission
+    assert "excluded from automatic retrieval ranking" in admission
+    properties = tools_in(player_wire[0]["requests"][0])["update_plan"]["properties"]
+    assert "compass" not in properties and "episode" not in properties

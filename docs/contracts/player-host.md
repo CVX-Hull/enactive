@@ -342,6 +342,14 @@ state holds `schema`, `cut_count`, `active_unchanged_cuts`, `revision`, `next_id
 
 - `aim` is nullable player-authored prose of up to 320 UTF-8 bytes for the overarching objective.
   It survives cuts and lifecycle summaries unchanged (only explicit `update_plan` edits or `null` clear it).
+- The frozen assignment is one of two profiles, [Benchmark](../../data/assignments/benchmark-profile.md)
+  or [Authentic Campaign](../../data/assignments/authentic-campaign-profile.md), over this same
+  schema. The Authentic Campaign profile asks for two or three behavioral anchors and an
+  observable capability-expansion `aim` in existing `update_plan` prose. No `compass` field exists.
+  Live evidence, survival and the user's objective keep precedence over stated preferences.
+  A dedicated bounded `compass` field, excluded from automatic retrieval ranking, is promoted only
+  if live Authentic Campaign evidence shows anchors drifting across cuts in plan prose
+  ([profile split](../workflows/campaign-admission.md)).
 - `situation` is prose of up to 1,200 UTF-8 bytes for the current tactical context.
 - `items` holds zero to six flat rows (no nested projects or hierarchy). The host assigns each `id` (`p<N>`), never reuses
   one and keeps rows in ID order. Each row has `text` (1–160 bytes), `status`
