@@ -471,7 +471,7 @@ class Resolver:
         if upper is not None and check._order(end) >= check._order(upper):
             return Support('stale')
         if any(status is None for status, _, _ in ends):
-            return Support('uncertain')
+            return Support('uncertain', (premise['id'],))
         if upper is None and check._order(end) > check._order(premise['seen']):
             return Support('stale')
         if (upper is not None and check._order(end) > check._order(premise['seen'])

@@ -2665,8 +2665,10 @@ def _gap_world(tmp_path, end, *, end_citations):
 
 
 def _gap_status(repo, name, link):
+    snapshots, *_ = _history(repo)
     rows = {check.owner(row): row for row in repo.records()}
-    support = temporal.StoreSupport(list(rows.values()), repo.provenance(), repo.published())
+    support = temporal.StoreSupport(list(rows.values()), repo.provenance(), repo.published(),
+                                    temporal.PinnedHistory(snapshots))
     row = rows[name]
     return support.for_owner(row)[0].resolve(row, link)
 
@@ -2749,3 +2751,64 @@ def test_earlier_absence_end_is_not_witnessed_by_a_later_changed_end(tmp_path):
     row = rows['use-gap']
     proof = support.for_owner(row)[0].resolve(row, link)
     assert proof.status == 'uncertain' and proof.resolved_ids == ('reading',)
+
+
+def test_unresolved_mixed_end_preserves_dependency_edge_and_blocks_cycle(tmp_path):
+    repo = make_repo(tmp_path)
+    sid_other = '3' * 32
+    sid_fork = '2' * 32
+    f_main_1 = _gap_frame(1)
+    f_main_2 = _gap_frame(2)
+    f_other_1 = f'{sid_other}-1'
+    f_fork_2 = f'{sid_fork}-2'
+    f_fork_4 = f'{sid_fork}-4'
+    pos_main_1 = position('s1', 1, order_index=1)
+    pos_main_2 = position('s1', 2, order_index=1)
+    pos_other_1 = position('s3', 1, order_index=2)
+    pos_fork_2 = position('s2', 2, order_index=3)
+    pos_fork_4 = position('s2', 4, order_index=3)
+
+    assert publish(
+        repo, tmp_path,
+        [change_fact('reading', binds=['world'], statement_kind='state', state_key='lamp', citations=[f_main_1])],
+        frames={f_main_1: pos_main_1},
+        session_labels={SEALED: labels()},
+    )['status'] == 'published'
+
+    # Multi-lineage changed supersession (main + lineageless session) gives an unresolved end on a pre-change fork.
+    assert publish(
+        repo, tmp_path,
+        [dict(op='supersede_fact', ids=['reading'], reason_kind='changed',
+              fact=world_fact('reading-next', statement_kind='state', state_key='lamp',
+                              citations=[f_main_2, f_other_1]))],
+        frames={f_main_2: pos_main_2, f_other_1: pos_other_1},
+        session_labels={SEALED: labels(), sid_other: labels('s3', lineage=None, session_ordinal=2)},
+    )['status'] == 'published'
+
+    fork_labels = {sid_fork: labels('s2', lineage='fork', session_ordinal=3,
+                                    branch={'parent': 'main', 'fork_at': pos_main_1, 'fork_version': 'v1'})}
+    # On the pre-change fork, a dated claim uses `reading` at step 2 before `reading` is retired by absence at step 4.
+    assert publish(
+        repo, tmp_path,
+        [change_fact('fork-use', binds=['world'], citations=[f_fork_2],
+                     links=[dict(rel='depends_on', target='reading')]),
+         dict(op='retire_fact', id='reading', reason='Lamp absent on fork.', reason_kind='ended',
+              end='absence', end_citations=[f_fork_4])],
+        frames={f_fork_2: pos_fork_2, f_fork_4: pos_fork_4},
+        session_labels=fork_labels,
+    )['status'] == 'published'
+
+    proof = _gap_status(repo, 'fork-use', dict(rel='depends_on', target='reading'))
+    assert proof.status == 'uncertain' and proof.resolved_ids == ('reading',)
+    rows = public_rows(repo)
+    assert rows['fork-use']['needs_review'] is True and rows['fork-use']['stale_citations'] == []
+
+    # Because the dependency edge `fork-use -> reading` is preserved, a cycle through `reading` and `fork-use` is rejected.
+    snapshots, *_ = _history(repo)
+    rows_by_id = {check.owner(row): row for row in repo.records()}
+    cycled = dict(rows_by_id['reading'], links=[dict(rel='depends_on', target='fork-use')])
+    cycled_records = [cycled if row['id'] == 'reading' else row for row in repo.records()]
+    support = temporal.StoreSupport(cycled_records, repo.provenance(), repo.published(),
+                                    temporal.PinnedHistory(snapshots))
+    with pytest.raises(ValueError, match='depends_on cycle detected'):
+        check._validate_depends_on_acyclicity(support, cycled_records)
