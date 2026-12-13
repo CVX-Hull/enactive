@@ -71,9 +71,10 @@ recorded result.
 There are no workflow path filters, manual labels or ignored failures, and no job
 carries a condition other than `controller`'s `always()`. Superseded pull request
 runs are cancelled. [`tools/ci.py`](../../tools/ci.py) defines `PROFILE_LANES` and
-`BROWSER_SUITES`. The browser job matrix follows that suite list. `tests/test_ci.py` pins the workflow's shape: the job set, the
-`controller` rule, the absence of job conditions, a timeout on every job, and the
-installs each lane needs.
+`BROWSER_SUITES`, and the browser job matrix follows that suite list. `tests/test_ci.py`
+pins the workflow's shape: the job set, the `controller` rule, the absence of job
+conditions, a timeout on every job, the installs each lane needs, and the browser matrix
+against `BROWSER_SUITES`.
 
 The lanes run as separate jobs because that roughly halved a full run in a
 [measurement](../acceptance/2026-11-12-parallel-check-jobs.md).
@@ -118,7 +119,7 @@ so a change to that page runs the full profile even when it is the only change, 
 `tests/test_ci.py` verifies. The records profile covers `docs/operations/model-routing.md`
 within its allowlist because `tests/test_coding_agent_attempts.py` parses it for ledger
 kinds and wrapper defaults. Other Markdown, executable assets, configuration
-and schemas do not. Structural checks cannot prove prose or prompt
+and schemas do not qualify for editorial. Structural checks cannot prove prose or prompt
 semantics: review compares changed guidance with contracts and source and selects any
 needed native or player evidence.
 
