@@ -226,3 +226,36 @@ def test_judge_instructions_are_populated_and_free_of_retired_symbols():
     for text in judge_texts:
         assert text.strip()
         assert RETIRED.search(text) is None
+
+
+def _resolve_ref(schema: dict, node: dict) -> dict:
+    while "$ref" in node:
+        ref = node["$ref"]
+        assert ref.startswith("#/$defs/"), ref
+        node = schema["$defs"][ref.removeprefix("#/$defs/")]
+    return node
+
+
+def test_curator_prompt_covers_submission_schema_operations_and_enums():
+    schema = json.loads((ROOT / "schemas/curator-submission.schema.json").read_text())
+    prompt = (CURATOR / "prompt.md").read_text()
+    op_union = _resolve_ref(schema, schema["properties"]["changes"]["items"])
+    variants = [_resolve_ref(schema, alt) for alt in op_union["oneOf"]]
+    operations = {variant["properties"]["op"]["const"] for variant in variants}
+    assert {"add_fact", "retire_fact", "supersede_fact", "retag"} <= operations
+    op_section = prompt.split("Operations apply in order on a working copy:", 1)[1]
+    op_bullets = re.findall(r"(?m)^- .*?(?=\n(?:- |Example submission|\Z))", op_section, re.S)
+    for operation in sorted(operations):
+        assert f"`{operation}`" in op_section, operation
+    for variant in variants:
+        op_name = variant["properties"]["op"]["const"]
+        matching_bullets = [bullet for bullet in op_bullets if f"`{op_name}`" in bullet]
+        assert matching_bullets, f"missing bullet for {op_name}"
+        op_text = "\n".join(matching_bullets)
+        for field in ("reason_kind", "end"):
+            if field not in variant["properties"]:
+                continue
+            spec = variant["properties"][field]
+            values = [spec["const"]] if "const" in spec else list(spec["enum"])
+            for value in values:
+                assert f'"{value}"' in op_text, f"{op_name}.{field}={value!r} missing from {op_name} bullet"

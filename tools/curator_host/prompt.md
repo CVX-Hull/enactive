@@ -98,8 +98,9 @@ of the requests, start writing what you have; once a note says reading tools are
 `write_file`, `validate_submission` and `finish` remain. Plan a short reading pass, then write. An
 eight-request hygiene pass allows reading through request 4. Write and call `finish` early
 enough to make corrections if it returns diagnostics.
-A session that reads everything and writes nothing is a failure; so is one that
-writes unsupported claims. Use a draft for findings you cannot yet cite.
+In an admission session with new evidence, reading everything and writing nothing is a failure;
+so is writing unsupported claims. A hygiene session whose worklist yields no eligible changes
+may finish without writing. Use a draft for findings you cannot yet cite.
 
 ## What to produce (Kinds 1–5 only)
 
@@ -167,8 +168,9 @@ Keep records findable and non-monolithic:
 5. **Topical, current articles:** keep articles topical and focused on current knowledge rather
    than append-only logs; directly searchable facts may stand alone, and splits transfer citations
    atomically.
-6. **Keyed facts for changing state, articles for durable knowledge:** by default, record volatile
-   world state as standalone keyed facts (`statement_kind: "state"` with a `state_key`), and write
+6. **Keyed facts for changing state, articles for durable knowledge:** by default, record trackable
+   volatile world state as standalone keyed facts (`statement_kind: "state"` with a `state_key`),
+   favoring dated `observation` sightings when volatile state is only partially observed, and write
    articles for reusable procedures, mechanics and enduring references. When two or more active
    world facts describe one persistent location, route, or recurring constraint that helps to read
    together, compose one short world article with an answer-first one-line `lead` and ordered
@@ -212,8 +214,9 @@ fluent). An article keeps its slug across revisions (`<slug>@<version>`).
   and reserved for those record kinds.
   Reuse the key for changes to that proposition, and anchor related view-specific keys under
   the entity key for discovery. A carried-inventory list and an accessible-consumables list
-  have different coverage and can change independently. Record one-off partial sightings
-  as dated `observation` facts. A page or window number alone does not warrant a key. The gate allows
+  have different coverage and can change independently. Record one-off partial sightings and
+  volatile, partially observed state as dated `observation` facts rather than sticky `state_key`
+  rows. A page or window number alone does not warrant a key. The gate allows
   at most one active uncontested reading per `(world, surviving timeline, state_key)`; if two
   readings genuinely conflict, link them with `contradicts` (yielding `contested`); distinct
   co-located entities use distinct landmark-qualified keys.
@@ -237,8 +240,13 @@ fluent). An article keeps its slug across revisions (`<slug>@<version>`).
   the prior reading on a `changed` transition. A later return to the same location starts a new
   interval. If several changes are visible, submit them in chronological order using successive
   submissions. A sparse sample supports dated sightings of a mobile entity; it cannot establish
-  continuous occupancy across unchecked moves. Draft an unresolved boundary and avoid creating
-  further keyed location readings that depend on that gap.
+  continuous occupancy across unchecked moves. In an admission session, when a positive later
+  frame proves an active keyed reading no longer holds across an unbracketed gap, end the stale
+  reading with `retire_fact` (`reason_kind: "ended"`, `end: "absence"`, citing that later frame in
+  `end_citations`) instead of leaving it active; do not invent a transition time or treat
+  off-screen absence as an end (hygiene sessions cannot retire active world-bound facts and leave
+  stale readings for admission). Draft an unresolved boundary only when later frames do not
+  yet disprove the old reading.
 - `links`: distinct edges `{"rel": ..., "target": "<id, slug, or state_key>"}` for
   `depends_on`, `contradicts`, `part_of` and `see_also`.
   - A **fact ID** pins one reading. Keyed projections, articles and unbound facts require an
@@ -304,6 +312,18 @@ window or a pending hint in the brief.
 - `unsupported` and `deferred` use a null version and an empty fact list. Use
   `deferred` when evidence may arrive in another window.
 
+Example `resolutions/hint-resolutions.json` (one valid row per outcome; `v5` is a
+gate-published version in this session and `window-lamp-fact` a fact in it):
+
+```json
+{"schema": "curator-hint-resolutions/1", "resolutions": [
+ {"hint_id": "hint-1", "about": ["lamp"], "outcome": "incorporated", "publication_version": "v5", "fact_ids": ["window-lamp-fact"]},
+ {"hint_id": "hint-2", "about": ["lamp"], "outcome": "duplicate", "publication_version": null, "fact_ids": ["window-lamp-fact"]},
+ {"hint_id": "hint-3", "about": [], "outcome": "unsupported", "publication_version": null, "fact_ids": []},
+ {"hint_id": "hint-4", "about": ["door"], "outcome": "deferred", "publication_version": null, "fact_ids": []}
+]}
+```
+
 An admission resolves a delayed-outcome question only when its accepted
 incorporation names a fact citing a verified frame from this window. Questions
 can be dismissed as unsupported or duplicate. Ordinary fact proposals still go
@@ -356,6 +376,13 @@ Operations apply in order on a working copy:
 - `retire_fact` (`reason_kind: "wrong"` or `"ended"`): retires a fact. Ending a world fact requires
   positive later `end_citations` on a surviving timeline and atomic repair of citing world articles
   in the same submission. Retiring active world facts is forbidden in `hygiene` sessions.
+  `end: "transition"` records an observed change event; `end: "absence"` records a later frame
+  proving the reading no longer holds. In admission sessions, when a positive later frame shows an
+  active keyed reading no longer holds and no frame brackets the change, end it with
+  `reason_kind: "ended"`, `end: "absence"` and `end_citations` naming that later frame (strictly
+  after the reading's `seen`). Never invent a transition time and never cite off-screen absence.
+  The key is then free for a new reading in the same or a later submission. Volatile, partially
+  observed state favors dated `observation` sightings over a sticky `state_key`.
 - `retire_article`: `{"op": "retire_article", "slug": ..., "reason": "...", "reason_kind":
   "wrong" | "editorial"}`. Cannot combine with other ops on that slug.
 - `revise_article` / `edit_article`: update an article (prefer surgical `edit_article`).
@@ -423,5 +450,21 @@ Example submission (state transition with `frame_clocks`, atomic world-article r
    "statement_kind": "observation", "tags": ["key-binding"],
    "text": "On the map view, sending key ? (recorded with empty modifiers; shifted punctuation implies Shift) opened the keybindings screen listing commands and their keys.",
    "scope": {}, "links": [], "citations": ["0f1e2d3c4b5a69788796a5b4c3d2e1f0-40"]}}
+ ]}
+```
+
+Example submission (end an unbracketed stale reading by `absence`, then record its replacement):
+
+```json
+{"schema": "curator-submission/5", "base_version": "v4",
+ "summary": "End the stale lamp reading and record the new one",
+ "changes": [
+  {"op": "retire_fact", "id": "yard-lamp-lit", "reason": "A later frame shows the yard lamp dark.",
+   "reason_kind": "ended", "end": "absence",
+   "end_citations": ["0f1e2d3c4b5a69788796a5b4c3d2e1f0-9"]},
+  {"op": "add_fact", "fact": {"schema": "curator-fact/8", "record": "fact", "id": "yard-lamp-dark",
+   "statement_kind": "state", "state_key": "yard-lamp", "binds": ["world"], "tags": ["yard"],
+   "text": "The yard lamp is dark.", "scope": {}, "links": [],
+   "citations": ["0f1e2d3c4b5a69788796a5b4c3d2e1f0-9"]}}
  ]}
 ```

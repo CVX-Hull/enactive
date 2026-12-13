@@ -54,7 +54,9 @@ not introduce a new stale citation.
 
 ## Advisory and structural hygiene
 
-Review the deterministic **Hygiene worklist** sections:
+Review the deterministic **Hygiene worklist** sections. Prioritize discoverability, evidence
+repair and eligible merges. A hygiene pass that finds nothing worth changing may submit nothing:
+do not churn renames or cosmetic restatements, and never retire active world facts.
 
 - **Structural signals:** split oversized articles (advisory cutoff `8,192` UTF-8 bytes) into
   topical current-state articles; untangle high bibliographic coupling (`>50%` overlap); prune

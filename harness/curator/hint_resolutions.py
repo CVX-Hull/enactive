@@ -6,8 +6,10 @@ from functools import lru_cache
 import json
 import os
 from pathlib import Path
+import re
 from tempfile import NamedTemporaryFile
 import time
+from typing import NamedTuple
 
 from jsonschema import Draft202012Validator
 
@@ -34,6 +36,30 @@ def _validator(name: str, definition: str | None = None) -> Draft202012Validator
     if definition is not None:
         schema = {'$defs': schema['$defs'], '$ref': f'#/$defs/{definition}'}
     return Draft202012Validator(schema)
+
+
+class Refusal(NamedTuple):
+    """Bounded schema diagnostic: carries no instance value, only structure."""
+    kind: str
+    path: str
+    validator: str
+
+    def __str__(self) -> str:
+        return f'{self.kind} at {self.path} ({self.validator})'
+
+
+_PATH_KEY = re.compile(r'[a-z_]{1,32}')
+_KEYWORD = re.compile(r'[A-Za-z]{1,32}')
+
+
+def _proposal_refusal(index: int, error: object) -> Refusal:
+    """Describe the first schema failure from a single pass by proposal index, schema path and keyword only."""
+    parts = [f'resolutions[{index}]']
+    validator_name = getattr(error, 'validator', None)
+    keyword = validator_name if isinstance(validator_name, str) and _KEYWORD.fullmatch(validator_name) else 'schema'
+    parts += [f'[{part}]' if type(part) is int else f'.{part}' if _PATH_KEY.fullmatch(str(part)) else '.?'
+              for part in getattr(error, 'absolute_path', ())]
+    return Refusal('invalid hint resolution proposal', ''.join(parts), keyword)
 
 
 def latest_resolutions(state: Path) -> dict[str, dict]:
@@ -127,9 +153,10 @@ def resolve(repo: Repository, session_id: str, hints: tuple[dict, ...], proposal
     published_versions = None
     stamp = dict(schema=HINT_RESOLUTION, session_id=session_id, recorded_wall=time.time())
     validator = _validator('hint-resolution', 'proposal')
-    for item in proposals:
-        if not validator.is_valid(item):
-            refused.append('resolutions: invalid hint resolution proposal')
+    for index, item in enumerate(proposals):
+        error = next(validator.iter_errors(item), None)
+        if error is not None:
+            refused.append(f'resolutions: {_proposal_refusal(index, error)}')
             continue
         hint_id = item['hint_id']
         outcome, version, ids = item['outcome'], item['publication_version'], item['fact_ids']
