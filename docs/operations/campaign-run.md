@@ -65,6 +65,12 @@ Freeze the
 packages may freeze another conforming route and name it in their record.
 `mcp-template.json` must equal the current generated profile with `@ACTOR_CONFIG@`.
 Freeze the player guide/current schema and ongoing user objective in context/prompt.
+Select the [Benchmark](../../data/assignments/benchmark-profile.md) or
+[Authentic Campaign](../../data/assignments/authentic-campaign-profile.md) assignment
+profile for the campaign and freeze its bytes, with the campaign brief's game bindings,
+into `prompt.txt`. Both profiles run on the same `campaign-run/19` package and
+`player-working-state/5`; the
+[profile split](../workflows/campaign-admission.md) owns what each requires.
 Keep experiment plans and stop rules in operator files and the `experiment_overlay`.
 Every actor receives the same tool table. See the [host procedure](player-host.md)
 for handoff and succession. Keep engineering source and hidden game facts out of player context.

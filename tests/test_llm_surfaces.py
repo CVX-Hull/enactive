@@ -263,3 +263,46 @@ def test_curator_prompt_covers_submission_schema_operations_and_enums():
             values = [spec["const"]] if "const" in spec else list(spec["enum"])
             for value in values:
                 assert f'"{value}"' in op_text, f"{op_name}.{field}={value!r} missing from {op_name} bullet"
+
+
+ASSIGNMENTS = ROOT / "data/assignments"
+CDDA_TERMS = re.compile(r"\b(?:CDDA|Cataclysm|zombie|kevlar|crowbar|forge|smelt\w*|tech tree)\b", re.I)
+
+
+def _flat(path):
+    return " ".join(path.read_text().split())
+
+
+def test_assignment_profiles_state_their_boundaries_and_stay_game_neutral():
+    benchmark = _flat(ASSIGNMENTS / "benchmark-profile.md")
+    authentic = _flat(ASSIGNMENTS / "authentic-campaign-profile.md")
+    for text in (benchmark, authentic):
+        assert "compared separately" in text
+        assert "`[GAME-BINDING]`" in text
+        assert RETIRED.search(text) is None
+        assert CDDA_TERMS.search(text) is None
+    assert "unmodified baseline stats" in benchmark and "only to traits" in benchmark
+    assert "Freeform" in benchmark and "explicit declaration" in benchmark
+    assert "ordinary, player-visible creation screens" in authentic and "Freeform" in authentic and "barred" in authentic
+    assert "behavioral anchors" in authentic.lower() and "capability-expansion `aim`" in authentic
+    assert "`player_handoff`" in authentic and "`summary`" in authentic and "`aim`" in authentic
+    assert "precedence" in authentic and "relabel" in authentic
+    assert "`abandon_when`" in authentic and "`strategic-review`" in authentic
+    assert "no new field" in authentic and "compass" not in authentic.lower()
+
+
+def test_assignment_profile_surfaces_stay_aligned(player_wire):
+    guide = _flat(ROOT / "docs/player-guide.md")
+    surfaces = _flat(ROOT / "docs/contracts/llm-surfaces.md")
+    admission = _flat(ROOT / "docs/workflows/campaign-admission.md")
+    host_contract = _flat(ROOT / "docs/contracts/player-host.md")
+    assert "behavioral anchors" in guide and "capability-expansion `aim`" in guide and "precedence" in guide
+    assert "compass" not in guide.lower() and CDDA_TERMS.search(guide) is None
+    for name in ("benchmark-profile.md", "authentic-campaign-profile.md"):
+        for doc in (surfaces, admission, host_contract):
+            assert f"data/assignments/{name}" in doc
+    assert "compared separately and never pooled" in admission
+    assert "excluded from automatic retrieval ranking" in admission
+    assert "no `compass` field" in host_contract
+    properties = tools_in(player_wire[0]["requests"][0])["update_plan"]["properties"]
+    assert "compass" not in properties and "episode" not in properties

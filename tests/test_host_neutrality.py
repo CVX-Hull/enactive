@@ -31,6 +31,8 @@ PROVIDER = re.compile(r"[Oo]pen[Rr]outer|OPENROUTER|[Aa]nthropic|ANTHROPIC|[Oo]p
 CITATIONS = re.compile(r"\[[^\]]*\]\(https?://[^)]*\)|\]\([^)]*\)|https?://\S+")
 SOURCE_ADAPTERS = ("tools/player_host/", "tools/curator_host/")
 CURATOR_PROMPTS = ("tools/curator_host/prompt.md", "tools/curator_host/grooming.md")
+ASSIGNMENT_PROFILES = ("data/assignments/benchmark-profile.md", "data/assignments/authentic-campaign-profile.md")
+EXECUTABLE_PROMPTS = (*CURATOR_PROMPTS, *ASSIGNMENT_PROFILES)
 SOURCE_SUFFIXES = {".py", ".mjs", ".js", ".cjs", ".md", ".json", ".mm", ".cpp", ".h", ".sh"}
 
 # Page vocabulary comes from the supported hosts and routes, model-routing guide and
@@ -422,7 +424,7 @@ def test_curator_prompts_are_host_neutral():
     # exceptions should not hide names, even inside Markdown literals or links.
     found = [
         f"{relative}:{number}: {line}"
-        for relative in CURATOR_PROMPTS
+        for relative in EXECUTABLE_PROMPTS
         for number, line in enumerate((ROOT / relative).read_text(encoding="utf-8").splitlines(), 1)
         if AGENT.search(line) or PROVIDER_OR_MODEL.search(line) or PLAYER_HOST.search(line)
     ]

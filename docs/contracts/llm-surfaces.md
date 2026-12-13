@@ -54,6 +54,6 @@ When provider usage reports prompt-side tokens for the active segment, the conte
 
 ## Validation and inspection
 
-[C-LLM-SURFACES](../controls.md) checks live tool and parameter symbols, phase and overlay combinations, prefix bytes, judge instruction hygiene, and trust boundaries with offline production builders and fixture replies. Tests compare symbols and observable behavior without freezing full prompt prose. The live player guide routes to full behavioral CI. The host-neutrality scan includes both curator prompts.
+[C-LLM-SURFACES](../controls.md) checks live tool and parameter symbols, phase and overlay combinations, prefix bytes, judge instruction hygiene, and trust boundaries with offline production builders and fixture replies. Tests compare symbols and observable behavior without freezing full prompt prose. The same offline checks cover the [Benchmark](../../data/assignments/benchmark-profile.md) and [Authentic Campaign](../../data/assignments/authentic-campaign-profile.md) assignment templates ([profile policy](../workflows/campaign-admission.md)), prompt preservation across cuts, stale-plan `strategic-review`, and prefix stability. The live player guide routes to full behavioral CI. The host-neutrality scan includes both curator prompts and both assignment templates.
 
 Inspect serialized player contexts with `ENACTIVE_TEST_PYTHON=/path/to/python node tools/player_host/test/dump-payloads.mjs --dump`. The fixture uses production request assembly and synthetic tool and provider replies.

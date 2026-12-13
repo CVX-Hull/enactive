@@ -342,6 +342,9 @@ state holds `schema`, `cut_count`, `active_unchanged_cuts`, `revision`, `next_id
 
 - `aim` is nullable player-authored prose of up to 320 UTF-8 bytes for the overarching objective.
   It survives cuts and lifecycle summaries unchanged (only explicit `update_plan` edits or `null` clear it).
+  Both [Benchmark](../../data/assignments/benchmark-profile.md) and
+  [Authentic Campaign](../../data/assignments/authentic-campaign-profile.md) assignments run on this
+  same schema with no `compass` field ([profile policy](../workflows/campaign-admission.md)).
 - `situation` is prose of up to 1,200 UTF-8 bytes for the current tactical context.
 - `items` holds zero to six flat rows (no nested projects or hierarchy). The host assigns each `id` (`p<N>`), never reuses
   one and keeps rows in ID order. Each row has `text` (1–160 bytes), `status`
