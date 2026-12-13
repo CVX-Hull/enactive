@@ -387,7 +387,7 @@ export function validateUpdatePlanArguments(args) {
 
 const activeDecisions = (item, accrued) => item.progress.decisions + (item.status === 'active' ? accrued : 0);
 const rewritesItem = (prior, item) => item.text !== prior.text || item.status !== prior.status
-  || item.ready_when !== prior.ready_when || (item.abandon_when ?? null) !== (prior.abandon_when ?? null);
+  || item.ready_when !== prior.ready_when || item.abandon_when !== prior.abandon_when;
 
 export function applyUpdatePlan(current, args, evidence, accruedActiveDecisions = 0) {
   validateUpdatePlanArguments(args);
@@ -468,7 +468,7 @@ export function planProjection(state, evidence, maxChars = Infinity) {
   const evaluation = evaluateWorkingState(state, evidence);
   const view = {revision:state.revision, cut_count:state.cut_count, active_unchanged_cuts:state.active_unchanged_cuts,
     aim:state.aim, situation:state.situation,
-    items:state.items.map(({parked_at_cut, ...item}, index) => ({...item, abandon_when:item.abandon_when ?? null,
+    items:state.items.map(({parked_at_cut, ...item}, index) => ({...item,
       progress:{...item.progress},
       ...(item.status === 'parked' ? {parked_cuts:state.cut_count - parked_at_cut} : {}),
       premise:evaluation[index].status,

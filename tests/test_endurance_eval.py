@@ -257,8 +257,8 @@ def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_
     actor = 'actor-1'
     source = f'{first.session}-1'
     item = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the status light turns green.',
-                parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[dict(kind='source_id', id=source)])
-    active = dict(id='p2', text='Inspect the nearby entrance.', status='active', ready_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+                abandon_when=None, parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[dict(kind='source_id', id=source)])
+    active = dict(id='p2', text='Inspect the nearby entrance.', status='active', ready_when=None, abandon_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     initial = empty_working_state()
     parked = dict(initial, revision=1, next_id=3, items=[item, active])
     resumed = dict(parked, revision=2, items=[dict(item, status='active', parked_at_cut=None)],
@@ -300,7 +300,7 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
     campaign = Campaign(tmp_path/'admission')
     actor = 'actor-1'
     parked = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the light turns green.',
-                  parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+                  abandon_when=None, parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     closed = dict(id='p2', text='Inspect the panel.', closed_as='done', cut_age=0)
     initial = dict(empty_working_state(), revision=1, next_id=3, situation='At the panel.',
                    items=[parked], recent_closed=[closed])
@@ -357,7 +357,7 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
 def test_intra_session_actor_handoff_carries_and_recovers(tmp_path):
     campaign = Campaign(tmp_path/'admission')
     item = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the light turns green.',
-                parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+                abandon_when=None, parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
     resumed = dict(initial, revision=2, items=[dict(item, status='active', parked_at_cut=None)])
     campaign.board('working-state.json', initial)
@@ -383,7 +383,7 @@ def test_intra_session_actor_handoff_carries_and_recovers(tmp_path):
 def test_readiness_only_edit_does_not_count_as_carry_progress(tmp_path):
     campaign = Campaign(tmp_path/'admission')
     actor = 'actor-1'
-    item = dict(id='p1', text='Open the access panel.', status='active', ready_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+    item = dict(id='p1', text='Open the access panel.', status='active', ready_when=None, abandon_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
     carried = dict(item, progress=dict(decisions=1, rewrites=0, cuts=1))
     cut = dict(initial, revision=2, cut_count=1, active_unchanged_cuts=1, items=[carried])
@@ -417,7 +417,7 @@ def test_inherited_source_premises_use_authoritative_local_rows_at_observation(t
     with campaign.run.store.connection as db:
         db.execute("UPDATE sources SET state='evicted', created_wall=1000, metadata=? WHERE id=?",
                    (json.dumps(dict(state='retained', created_wall=1)), evicted))
-    item = dict(id='p1', text='Inspect the panel.', status='active', ready_when=None, parked_at_cut=None,
+    item = dict(id='p1', text='Inspect the panel.', status='active', ready_when=None, abandon_when=None, parked_at_cut=None,
                 progress=dict(decisions=0, rewrites=0, cuts=0),
                 refs=[dict(kind='source_id', id=identity) for identity in (retained, evicted, future, missing)])
     initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])

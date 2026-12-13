@@ -407,6 +407,13 @@ test('stale active reviews recur on applied cuts and reset after editing the sam
   assert.equal(calls.filter(call => call.name === 'computer_input').length,1);
 });
 
+test('carried plan with active_unchanged_cuts >= 2 fires strategic-review once on opening', async t => {
+  const carried = plan([item(1,{status:'active',abandon_when:'Exit sealed'})],{cut_count:2,active_unchanged_cuts:2,revision:3});
+  const {events,payloads} = await replay(t,[reply(null,[read]),reply(null,[read]),reply(null,[finish])],{workingState:carried});
+  assert.deepEqual(notices(events,'strategic-review').map(event => event.request_id),['request-1']);
+  assert.match(resultText(payloads[0].messages.at(-1)),/active_unchanged_cuts: 2.*abandon_when: "Exit sealed"/);
+});
+
 test('multi-action recurrence catches a repeated cycle and respects the reset and cooldown', () => {
   const tracker = createRecurrenceTracker();
   const sample = n => [{type:'key',key:'x',modifiers:n % 2 ? ['ALT','CTRL'] : ['CTRL','ALT']},

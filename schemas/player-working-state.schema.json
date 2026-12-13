@@ -234,6 +234,7 @@
         "text",
         "status",
         "ready_when",
+        "abandon_when",
         "parked_at_cut",
         "progress",
         "refs"

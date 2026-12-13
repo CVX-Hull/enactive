@@ -408,9 +408,7 @@ def _state_field_orders(schema):
             yield from _state_field_orders(value)
 
 
-STATE_FIELD_ORDERS = frozenset(
-    order for fields in _state_field_orders(STATE_SCHEMA)
-    for order in (fields, tuple(key for key in fields if key != 'abandon_when')))
+STATE_FIELD_ORDERS = frozenset(_state_field_orders(STATE_SCHEMA))
 
 
 def _ordered_state_fields(value):

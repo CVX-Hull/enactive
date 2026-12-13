@@ -114,7 +114,7 @@ class Premises:
 
 
 def _persisted(item):
-    return {key: item.get(key) for key in ITEM_FIELDS}
+    return {key: item[key] for key in ITEM_FIELDS}
 
 
 def _item(item, premises, cut_count):

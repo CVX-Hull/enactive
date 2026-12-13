@@ -377,6 +377,7 @@ function upgradeWorkingStateToCurrent(state) {
     const parked = row.status === 'parked';
     return {...rest,
       ready_when:row.ready_when ?? (parked ? 'Resume when ready.' : null),
+      abandon_when:row.abandon_when ?? null,
       parked_at_cut:parked ? (row.parked_at_cut ?? state.cut_count) : null,
       progress:row.progress ?? {decisions:0, rewrites:0, cuts:0}};
   });

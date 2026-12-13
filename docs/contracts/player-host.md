@@ -345,7 +345,7 @@ state holds `schema`, `cut_count`, `active_unchanged_cuts`, `revision`, `next_id
 - `situation` is prose of up to 1,200 UTF-8 bytes for the current tactical context.
 - `items` holds zero to six flat rows (no nested projects or hierarchy). The host assigns each `id` (`p<N>`), never reuses
   one and keeps rows in ID order. Each row has `text` (1–160 bytes), `status`
-  (`active` or `parked`, at most one `active`), `ready_when`, optional `abandon_when`, `parked_at_cut`, host-owned `progress`
+  (`active` or `parked`, at most one `active`), `ready_when`, nullable `abandon_when`, `parked_at_cut`, host-owned `progress`
   (`{decisions, rewrites, cuts}`, non-negative integers never accepted from `update_plan` input,
   persisted at commits with live in-memory accrued delta surfaced in mid-window tail notices without
   mutating earlier prefix messages), and up to
@@ -429,7 +429,8 @@ when no item is `active` after a cut, after closing/omitting/parking the active 
 carried/resumed empty plan, or when parked items or `aim` exist without an active item
 (premise invalidation is handled separately by `premise-degraded`, `parked-recheck`, and
 `resume-degraded`). It also fires after at least two consecutive cuts with the active item
-unchanged, once for each active ID and count until the item changes. It reports the active item,
+unchanged, once per actor for each active ID and count until the item changes (including on opening
+a carried handoff or Clean Resume plan with `active_unchanged_cuts >= 2`). It reports the active item,
 the count, live progress and its `abandon_when`, and prompts reassessment of observed capability gains,
 obstacles, alternatives and fit with the aim. It is non-blocking.
 `recurrence-cue` is a strictly advisory, non-blocking,

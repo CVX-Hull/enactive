@@ -4046,9 +4046,9 @@ def test_viewer_state_validator_enforces_the_current_item_anchor_rules():
     assert valid_state(state()) and valid_state(state(status='active', parked_at_cut=None))
     assert valid_state(state(status='active', ready_when=None, parked_at_cut=None))
     assert valid_state(state(abandon_when='é' * 80))
-    optional = state()
-    del optional['items'][0]['abandon_when']
-    assert valid_state(optional)
+    missing = state()
+    del missing['items'][0]['abandon_when']
+    assert not valid_state(missing)
     assert not valid_state(dict(state(), active_unchanged_cuts=1))
     assert not valid_state(dict(state(status='active', parked_at_cut=None), active_unchanged_cuts=2))
     for invalid in (state(abandon_when='é' * 81), state(abandon_when=' '), state(cuts=0), state(parked_at_cut=None), state(parked_at_cut=True), state(parked_at_cut=-1),

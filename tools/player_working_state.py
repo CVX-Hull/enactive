@@ -66,7 +66,7 @@ def _semantics(state):
         raise ValueError('invalid-working-state')
     for item in items:
         ready, anchor = item['ready_when'], item['parked_at_cut']
-        if any(text is not None and not _bounded_text(text) for text in (ready, item.get('abandon_when'))):
+        if any(text is not None and not _bounded_text(text) for text in (ready, item['abandon_when'])):
             raise ValueError('invalid-working-state')
         if item['status'] == 'parked':
             if ready is None or type(anchor) is not int or not 0 <= anchor <= state['cut_count']:
