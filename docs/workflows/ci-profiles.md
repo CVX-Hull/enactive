@@ -37,10 +37,10 @@ push to main runs the structural checks. Native and gameplay outcomes stay separ
 ```mermaid
 flowchart LR
   accTitle: Jobs of the hosted check
-  accDescr: Three lane jobs start at the same time on separate runners. The first runs the structural checks and the Python tests without the adapter suite. The second runs the adapter suite. The third runs the browser suites, one runner for each. Each lane job chooses the profile for itself and reports that it has nothing to do when the profile does not use it. A final controller job always runs and passes only if every lane job succeeded. Only the controller job is required by main's ruleset.
+  accDescr: The structure-and-python job, the adapter job and one browser job per suite run in parallel. Each job chooses the profile for itself and reports that it has nothing to do when the profile does not use it. A final controller job always runs and passes only if every lane job succeeded. Only the controller job is required by main's ruleset.
   S["structure-and-python<br/>structural checks, then Python tests<br/>without the adapter suite"] --> C["controller<br/>required by main's ruleset"]
   A["adapter<br/>player-host Node suite"] --> C
-  B["browser<br/>one job for each of three suites"] --> C
+  B["browser<br/>one job per suite"] --> C
 ```
 
 The diagram answers "which jobs run, and which one does the ruleset require?" Boxes
@@ -57,7 +57,7 @@ selects full, and a checker or execution failure fails its job.
 | --- | --- | --- |
 | `structure-and-python` | The structural checks, then the profile's Python tests: in the full profile the complete pytest collection except `tests/test_player_host_adapter.py`, in the viewer and records profiles their selected tests | All. Tests in full, viewer and records |
 | `adapter` | `tests/test_player_host_adapter.py`, which runs the player-host Node suite | Full |
-| `browser` | One browser suite on each of three runners: viewer, investigation and investigation session | Full, viewer |
+| `browser` | One job per suite in `BROWSER_SUITES` | Full, viewer |
 
 **`controller` is the only job main's ruleset requires**: pull requests to main only,
 strict up-to-date status checks, squash merges and no bypass actors. It needs every
@@ -70,10 +70,11 @@ recorded result.
 
 There are no workflow path filters, manual labels or ignored failures, and no job
 carries a condition other than `controller`'s `always()`. Superseded pull request
-runs are cancelled. [`tools/ci.py`](../../tools/ci.py) holds the table of lanes for
-each profile, and `tests/test_ci.py` pins the workflow's shape: the job set, the
-`controller` rule, the absence of job conditions, a timeout on every job, and the
-installs each lane needs.
+runs are cancelled. [`tools/ci.py`](../../tools/ci.py) defines `PROFILE_LANES` and
+`BROWSER_SUITES`, and the browser job matrix follows that suite list. `tests/test_ci.py`
+pins the workflow's shape: the job set, the `controller` rule, the absence of job
+conditions, a timeout on every job, the installs each lane needs, and the browser matrix
+against `BROWSER_SUITES`.
 
 The lanes run as separate jobs because that roughly halved a full run in a
 [measurement](../acceptance/2026-11-12-parallel-check-jobs.md).
@@ -89,10 +90,10 @@ hosted profile.
 
 | Profile | Runs on | Additional checks | Supported claim |
 | --- | --- | --- | --- |
-| Full (also the default local command) | A pull request with any change outside the other profiles | Portable pytest suite (four xdist workers in hosted CI; up to eight locally) and all three browser suites. The 72-hour soak runs on its storage, projection and curator runner paths. | Full portable regression; native build and gameplay remain separate |
+| Full (also the default local command) | A pull request with any change outside the other profiles | Portable pytest suite (four xdist workers in hosted CI; up to eight locally) and every suite in `BROWSER_SUITES`. The 72-hour soak runs on its storage, projection and curator runner paths. | Full portable regression; native build and gameplay remain separate |
 | Editorial | A pull request changing only eligible documents | None | Document and structural validation only |
 | Records | A pull request confined to the records allowlist and eligible documents | Run ledger, retained evidence, document and record-index checks, delegation and host-neutrality tests, and viewer API catalog coverage | Record and consumer validation |
-| Viewer | A pull request confined to viewer paths, optionally with eligible documents and the coding-agent attempts ledger | Viewer API, frames, campaign watch, routine scale viewer projection, isolation, runtime purge, attempts ledger and boundary tests, plus all three browser suites | Contained viewer and boundary regression |
+| Viewer | A pull request confined to viewer paths, optionally with eligible documents and the coding-agent attempts ledger | Viewer API, frames, campaign watch, routine scale viewer projection, isolation, runtime purge, attempts ledger and boundary tests, plus every suite in `BROWSER_SUITES` | Contained viewer and boundary regression |
 | Main | Every push to main | None; tests already ran on this tree | The tree main received is the pull request head whose run passed |
 
 The [testing guide](../testing.md) maps test responsibilities, overlap and upkeep.
@@ -102,7 +103,7 @@ restart or silent serial fallback.
 
 **The local command.** `tools/check.py` without `--lane` runs a whole profile on one
 machine, and only that is a full local pass. In the full and viewer profiles it runs
-pytest and the three browser suites concurrently. It waits for all four, prints each
+pytest and the suites in `BROWSER_SUITES` concurrently. It waits for every command, prints each
 command's output together, and fails if any command fails. Interrupting the checker
 kills active lane commands. The records profile runs its Python tests. With `--lane`
 it runs one lane job's part of the profile (the browser lane takes `--suite` for one
@@ -111,10 +112,14 @@ suite) and reports that lane only.
 **Editorial eligibility.** A complete nonempty Git diff from the pull request's merge
 base, with `--no-renames` and NUL-separated paths. Both sides of renames and deletions
 count, and every changed object must be regular. The five root documents and all
-`docs/**/*.md` qualify, except `docs/operations/model-routing.md` (parsed by
-`tests/test_coding_agent_attempts.py` for ledger kinds and wrapper defaults), as do acceptance
-assets and JSON, and `docs/assets/` images. Other Markdown, executable assets, configuration
-and schemas do not. Structural checks cannot prove prose or prompt
+`docs/**/*.md` qualify under the path rules in `tools/ci.py`, as do acceptance
+assets and JSON, and `docs/assets/` images. Two Markdown pages are exceptions.
+The player host sends [the player guide](../player-guide.md) as its live system prompt,
+so a change to that page runs the full profile even when it is the only change, as
+`tests/test_ci.py` verifies. The records profile covers `docs/operations/model-routing.md`
+within its allowlist because `tests/test_coding_agent_attempts.py` parses it for ledger
+kinds and wrapper defaults. Other Markdown, executable assets, configuration
+and schemas do not qualify for editorial. Structural checks cannot prove prose or prompt
 semantics: review compares changed guidance with contracts and source and selects any
 needed native or player evidence.
 
