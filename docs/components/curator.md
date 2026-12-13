@@ -202,7 +202,8 @@ When the package sets [`live_knowledge_updates`](../operations/campaign-run.md#l
 the [runner process](../../tools/curator_host/live_runner.py) looks once after each
 poll that returned for a newly confirmed version. It exports the highest confirmed
 publication that is not a restore and is above the last version it exported, restarts
-included, as `delivered-knowledge/7` for the package's world, lineage and context. It writes the file whole
+included, as `delivered-knowledge/7` for the package's world, lineage and context, verifying the
+full published tag chain via the batched repository reader just as the gate does. It writes the file whole
 to `curator-runner/delivered/vN.json` (temporary name, sync, rename), so the driver
 never sees a partial file. A failed export is reported on stderr once per version and
 error and tried again at the next poll. The runner reads `live_knowledge_updates`
