@@ -2,8 +2,8 @@
 owner: lead
 status: active
 date: '2026-12-13'
-scope: 'H2-2026 primary literature synthesis and cross-family architectural analysis for strategic agency, bounded parallel coding foresight, and parameterized control programs (#1378, #1379, #1380, #1381)'
-review_trigger: 'Completion of #1378, #1379, #1380 or #1381, or new primary evidence changing a recommendation'
+scope: 'H2-2026 primary literature synthesis and cross-family architectural analysis for strategic agency, bounded parallel coding foresight, and parameterized control programs (#1378, #1379, #1380, #1381, #1384)'
+review_trigger: 'Completion of #1378, #1379, #1380, #1381 or #1384, or new primary evidence changing a recommendation'
 ---
 
 # Strategic agency, bounded coding foresight, and parameterized control programs (H2 2026)
@@ -56,9 +56,9 @@ These are distinct bottlenecks. Better execution of a stagnant strategy accelera
 
 Two independent clean-context architectural critiques surfaced four genuine tensions reflected in the [13 December post-Attempt-3 owner decision](decisions/owner-decisions.md#post-attempt3-agency-foresight-controls-and-backlog-2026-12-13):
 
-1. **Working-state cleanup & stopping (`#1378`):**
+1. **Working-state cleanup & stopping (`#1378`, `#1384`):**
    - *Tension:* One critique favored a zero-schema cut-count notice first and retiring `episode` separately; the other favored retiring `episode` and adding both `abandon_when` and a fixed numeric decision `budget` in `player-working-state/5`.
-   - *Resolved direction:* Consolidate `player-working-state/5` once — **retire unused `episode`** (`0/90` non-null across Attempts 1–3: `15 + 41 + 34` sealed revisions, never repurpose into identity), add **optional bounded `abandon_when <= 160 B`** (observable options-framework termination `β`), upgrade **`strategic-review`** to fire on `>= 2` consecutive active-unchanged cuts (distinct from `progress.cuts`, which counts applied cuts for every surviving row, and `parked_cuts`, derived from `cut_count - parked_at_cut`), and **skip fixed numeric `budget` counters** (which risk artificial churn on legitimately slow tasks). Run a `$0` counterfactual check over Attempts 1–3 telemetry before deleting the entire `cut-demand.json` demand-acceleration path (since `40` images and `40` unexamined ops can diverge under token/byte pressure).
+   - *Resolved direction:* Consolidate `player-working-state/5` once (`#1378`) — **retire unused `episode`** (`0/90` non-null across Attempts 1–3: `15 + 41 + 34` sealed revisions, never repurpose into identity), add **optional bounded `abandon_when <= 160 B`** (observable options-framework termination `β`), upgrade **`strategic-review`** to fire on `>= 2` consecutive active-unchanged cuts (distinct from `progress.cuts`, which counts applied cuts for every surviving row, and `parked_cuts`, derived from `cut_count - parked_at_cut`), and **skip fixed numeric `budget` counters** (which risk artificial churn on legitimately slow tasks). Run a `$0` counterfactual check over Attempts 1–3 telemetry before deleting the entire `cut-demand.json` demand-acceleration path (since `40` images and `40` unexamined ops can diverge under token/byte pressure; split to `#1384`).
 2. **Character customization, era progression, and `compass` (`#1379`):**
    - *Tension:* One critique prioritized a player-authored `compass` layer plus capability-expansion `aim` and split campaign assignments; the other rejected prose personas as uncheckable theater.
    - *Resolved direction:* Split frozen **Benchmark (`8/8/8/8`)** and **Authentic Campaign (visible non-Freeform creation)** assignment profiles over one runtime (`P-GENERALITY`). Ground `compass` as `2–3` concrete **behavioral anchors** (`arXiv:2607.18566`) paired with observable capability-expansion framing and `#1378`'s `abandon_when`, **trialed in existing plan prose first**; promote `compass` to a dedicated bounded schema field (excluded from automatic retrieval ranking) only upon demonstrated cross-cut prose drift.
