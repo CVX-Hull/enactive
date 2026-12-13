@@ -11,11 +11,10 @@ from urllib.request import Request, urlopen
 import uuid
 
 from .computer.protocol import OPERATION_SCHEMA, ControlError, canonical, closed, decode_json, read_json
-from .contracts import COMPUTER_SOURCE, PLAYER_SOURCE_READ
+from .contracts import COMPUTER_SOURCE, MAX_SOURCE_IMAGE_BYTES, PLAYER_SOURCE_READ
 
 from .watch_terminal import actor_id_ordinal, is_hex32
 
-IMAGE_LIMIT = 16 * 1024 * 1024
 ADAPTER_CLOSE_REASON = 'Actor adapter closed'
 EFFECT_TOOLS = {'computer_observe','computer_input','player_handoff'}
 
@@ -130,7 +129,7 @@ class PlayerClient:
             if not isinstance(metadata, dict) or metadata.get('schema') != COMPUTER_SOURCE:
                 raise ControlError('Unsupported player source metadata')
             try:
-                png = self._post('/api/player-source', {'source_id': metadata['source_id']}, image=True, maximum=IMAGE_LIMIT)
+                png = self._post('/api/player-source', {'source_id': metadata['source_id']}, image=True, maximum=MAX_SOURCE_IMAGE_BYTES)
                 if not isinstance(png, bytes):
                     reason = png.get('reason') if isinstance(png, dict) else None
                     if reason not in ('unknown-or-out-of-scope', 'missing', 'integrity-failed', 'image-limit', 'evicted'):
@@ -152,7 +151,7 @@ class PlayerClient:
         png=None
         if value.get('schema') == OPERATION_SCHEMA and isinstance(metadata, dict) and metadata.get('state') == 'retained':
             try:
-                png=self._post('/api/player-source',{'source_id':metadata['source_id']},image=True,maximum=IMAGE_LIMIT)
+                png=self._post('/api/player-source',{'source_id':metadata['source_id']},image=True,maximum=MAX_SOURCE_IMAGE_BYTES)
                 if isinstance(png, dict) and (state := png.get('reason')) in ('evicted', 'missing'):
                     return dict(value, source=dict(metadata, state=state)), None, False
                 if not isinstance(png,bytes) or hashlib.sha256(png).hexdigest() != metadata['sha256']:
@@ -161,6 +160,6 @@ class PlayerClient:
                 # The operation's exact delivery remains known. Never replay it
                 # merely because a separate immutable-image read failed.
                 png=None
-                value=dict(value,image_unavailable=True,image_limit_bytes=IMAGE_LIMIT,
+                value=dict(value,image_unavailable=True,image_limit_bytes=MAX_SOURCE_IMAGE_BYTES,
                            image_note='This adapter could not return verified source pixels.')
         return value,png,False

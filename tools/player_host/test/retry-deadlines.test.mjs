@@ -1,24 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { realDelay, route, reply, rateLimit, scenario, eventStream } from './host-scenario.mjs';
+import { waitFor } from './wait-for.mjs';
 
 test('observed twenty-second server delay is honored once under original timers',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const configuration=route();configuration.request_timeout_seconds=30;
   let eligible=false,second=false;
-  const waitFor=async predicate=>{
-    const until=Date.now()+5000;
-    while(!predicate()&&Date.now()<until)await realDelay(10);
-    assert.ok(predicate(),'actual fixture stage must precede controlled clock advance');
-  };
   const {result,payloads,events}=await scenario(t,[rateLimit({code:429,message:'Rate limit exceeded',
     metadata:{error_type:'rate_limit_exceeded',provider_code:'rate_limited',limit_source:'upstream_provider_shared_pool',
       raw:'fixture-key private body must never be logged'}},{'retry-after-ms':'20000'}),()=>{second=true;return reply();}],{
     configuration,onEvent:e=>{if(e.type==='provider-retry')eligible=true;},
     synchronize:async()=>{
-      await waitFor(()=>eligible);t.mock.timers.tick(19999);await realDelay(20);
+      await waitFor(()=>eligible,'retry eligibility');t.mock.timers.tick(19999);await realDelay(20);
       assert.equal(second,false,'never retry before the requested delay');
-      t.mock.timers.tick(1);await waitFor(()=>second);
+      t.mock.timers.tick(1);await waitFor(()=>second,'second request');
     },
   });
   assert.equal(result.ok,true);assert.equal(result.requests,2);
@@ -88,11 +84,6 @@ test('both HTTP attempts share the original request timer',async t=>{
   const configuration=route();configuration.request_timeout_seconds=1;
   const controller=new AbortController();
   let eligible=false, secondStarted=false;
-  const waitFor=async predicate=>{
-    const until=Date.now()+5000;
-    while(!predicate() && Date.now()<until) await realDelay(20);
-    assert.ok(predicate(),'fixture must reach the controlled retry stage');
-  };
   const {result,payloads,events}=await scenario(t,[
     rateLimit(undefined,{'retry-after-ms':'600'}),
     init=>{
@@ -107,9 +98,9 @@ test('both HTTP attempts share the original request timer',async t=>{
     onEvent:e=>{if(e.type==='provider-retry'&&e.stage==='eligible')eligible=true;},
     synchronize:async()=>{
       try {
-        await waitFor(()=>eligible);
+        await waitFor(()=>eligible,'retry eligibility');
         t.mock.timers.tick(600);
-        await waitFor(()=>secondStarted);
+        await waitFor(()=>secondStarted,'second request');
         t.mock.timers.tick(401);
         await realDelay(20);
         // A wrongly renewed timer would permit the response at1200ms; the

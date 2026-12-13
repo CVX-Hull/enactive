@@ -992,6 +992,7 @@ PRIVATE_BRIEFING_SCRIPT = """
 import {readFileSync as read, lstatSync as lstat} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
+import {MAX_SOURCE_IMAGE_BYTES as SOURCE_IMAGE_LIMIT} from './web/app/contracts.js';
 import {cutKnowledge, openingBriefing, validateKnowledge} from './tools/player_host/knowledge.mjs';
 import {boardEvidence, classifySourcePins, parseWorkingState} from './tools/player_host/working-state.mjs';
 
@@ -1033,7 +1034,6 @@ const firstRequest = first.find(event => event.type === 'request-start')?.reques
 // The host's own classification of the carried source pins (tools/player_host/run.mjs `pinSources`): each pin is
 // indexed and available from the frozen run artifacts. A pin whose bytes cannot be read here is unverifiable.
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const SOURCE_IMAGE_LIMIT = 16 * 1024 * 1024;
 const carried = new Set(opening.items.flatMap(item => item.refs.filter(ref => ref.kind === 'source_id').map(ref => ref.id)));
 const base = {indexed:new Set(), available:new Set()};
 let unverified = null;

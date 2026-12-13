@@ -206,7 +206,10 @@ def host_tools(extra: tuple[Path, ...] = ()) -> dict:
                           '--ignore-scripts --no-audit --no-fund --prefix tools/curator_host')
     node, node_roots = node_tool_roots()
     python = Path(os.path.realpath(sys.executable))
-    roots = (*node_roots, *((HOST_DIR/name).resolve() for name in HOST_READABLE), Path(sys.base_prefix).resolve(), *extra)
+    # Node checks the enclosing package metadata for the shared .js module's format.
+    roots = (*node_roots, *((HOST_DIR/name).resolve() for name in HOST_READABLE),
+             (ROOT/'web/app/contracts.js').resolve(), (ROOT/'web/package.json').resolve(),
+             Path(sys.base_prefix).resolve(), *extra)
     for root in roots:
         refuse_broad_root(root)
     # node reads an OpenSSL configuration file at startup (under Homebrew, outside every root) and

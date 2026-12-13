@@ -36,6 +36,13 @@ HINT_KINDS = ('dispute', 'question', 'lesson')
 HINT_ID_PATTERN = r'^[a-z0-9][a-z0-9-]{0,63}$'
 PLAYER_HINT_FIELDS = ('schema', 'id', 'actor_id', 'created_wall', 'text', 'source_ids',
                       'about', 'kind', 'intent', 'cites')
+WORLD_LABEL_PATTERN = r'[ -~]{1,40}'
+MAX_SOURCE_IMAGE_BYTES = 16 * 1024 * 1024
+MAX_CURATOR_ARTIFACT_BYTES = 262_144
+
+
+def valid_world_label(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(WORLD_LABEL_PATTERN, value) is not None
 
 
 def valid_hint_about(value: object) -> bool:
@@ -115,7 +122,10 @@ HEADER = '// Generated from harness/contracts.py — run: python -m harness.cont
 def render_js() -> bytes:
     mapping = json.dumps(CONTRACTS, indent=2)
     exports = '\n'.join(f'export const {name} = CONTRACTS.{name};' for name in CONTRACTS)
-    return f'{HEADER}\nexport const CONTRACTS = Object.freeze({mapping});\n\n{exports}\n'.encode('utf-8')
+    fields = dict(MAX_SOURCE_IMAGE_BYTES=MAX_SOURCE_IMAGE_BYTES,
+                  MAX_CURATOR_ARTIFACT_BYTES=MAX_CURATOR_ARTIFACT_BYTES)
+    shared = '\n'.join(f'export const {name} = {json.dumps(value)};' for name, value in fields.items())
+    return f'{HEADER}\nexport const CONTRACTS = Object.freeze({mapping});\n\n{exports}\n\n{shared}\n'.encode('utf-8')
 
 
 def check_generated(root: Path = ROOT) -> str | None:

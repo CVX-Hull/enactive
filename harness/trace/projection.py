@@ -54,7 +54,7 @@ import sqlite3
 from typing import Literal
 import uuid
 
-from harness.contracts import CAMPAIGN_RUN as LIVE_PACKAGE_SCHEMA, PLAYER_HOST, PLAYER_KNOWLEDGE
+from harness.contracts import CAMPAIGN_RUN as LIVE_PACKAGE_SCHEMA, PLAYER_HOST, PLAYER_KNOWLEDGE, valid_world_label
 from harness.jsonio import strict_loads
 from harness.watch_terminal import is_hex64, list_actor_dirs, validate_watch_start
 
@@ -253,7 +253,7 @@ def _verified_labels(session: Path, session_id: str, *, package_schema=LIVE_PACK
     selected = _pick(labels, fields)
     for field in ('world', 'lineage'):
         value = selected.get(field)
-        if value is not None and (not isinstance(value, str) or re.fullmatch(r'[ -~]{1,40}', value) is None):
+        if value is not None and not valid_world_label(value):
             raise _LabelEvidenceError('manifest-schema', f'run package manifest has an invalid {field} label')
     if 'world' in fields and selected['lineage'] is not None and selected['world'] is None:
         raise _LabelEvidenceError('manifest-schema', 'run package manifest must label the world of a lineage')
@@ -275,6 +275,14 @@ def _session_labels(session: Path, session_id: str, *, package_schema=LIVE_PACKA
     except _LabelEvidenceError as exc:
         labels.update(label_check=exc.check, label_error=str(exc))
     return labels
+
+
+def verified_world(labels: object) -> str | None:
+    """Return the world from a successfully verified session label record."""
+    if not isinstance(labels, dict) or 'label_check' not in labels or labels['label_check'] is not None:
+        return None
+    world = labels.get('world')
+    return world if valid_world_label(world) else None
 
 
 def _copy(source: Path, dest: Path) -> None:

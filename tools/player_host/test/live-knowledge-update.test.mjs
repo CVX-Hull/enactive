@@ -12,6 +12,7 @@ import { deliveryScenario, emptyKnowledge as empty, knowledge, listUpdate, publi
 import { updateDelivery, updateEntry, validateKnowledge } from '../knowledge.mjs';
 import { INPUT_LIMIT_BYTES } from '../host.mjs';
 import { article, fact, position, realDelay, reply } from './host-scenario.mjs';
+import { waitFor } from './wait-for.mjs';
 
 const input = () => reply(null,[['computer_input',{actions:[{type:'key',key:'x',modifiers:[]}]}]]);
 const messageText = m => typeof m.content === 'string' ? m.content : (m.content ?? []).filter(p => p.type === 'text').map(p => p.text).join('');
@@ -205,13 +206,11 @@ test('a stalled read of the update list never holds up a request or the actor\'s
   assert.deepEqual(updates(events),[]);
   assert.ok(events.at(-1).monotonic_ms < 5000,'the run settled well inside its ten-second deadline');
   // The isolated reader child was terminated on settlement so no stalled reader leaks or blocks CLI exit.
-  let closed = false;
-  for (let i=0;i<50;i++) {
+  await waitFor(async () => {
     try { await (await open(list,constants.O_WRONLY | constants.O_NONBLOCK)).close(); }
-    catch (error) { if (error.code === 'ENXIO') { closed = true; break; } throw error; }
-    await new Promise(resolve => setTimeout(resolve,20));
-  }
-  assert.equal(closed,true,'no reader survived settlement');
+    catch (error) { if (error.code === 'ENXIO') return true; throw error; }
+    return false;
+  },'the reader to exit after settlement',{timeout:1000,interval:20});
 });
 
 test('a line still being appended is read once it is whole',async t => {

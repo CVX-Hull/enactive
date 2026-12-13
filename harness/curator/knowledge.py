@@ -159,37 +159,44 @@ def _knowledge_metadata(data: bytes) -> dict:
     return metadata
 
 
-class LazySnapshots(Mapping):
-    """Verified published versions whose files are read from Git, hash-checked, only when accessed."""
+class LazySnapshots(Mapping[str, dict[str, bytes]]):
+    """Published versions pinned to a verified Git commit chain, with lazy, hash-checked files."""
 
-    def __init__(self, path: Path, trees: dict[str, bytes], cache: int = 32):
-        self.path, self.trees, self.limit = path, trees, cache
+    def __init__(self, path: Path, tags: list[tuple[str, bytes, bytes]], cache: int = 32):
+        self.path, self.limit = path, cache
+        self._tags = {version: (commit, tree) for version, commit, tree in tags}
         self.recent: dict[str, dict[str, bytes]] = {}
         self.open: _GitObjects | None = None
 
+    def commit(self, version: str) -> str:
+        """Return the pinned commit ID for a version in this mapping."""
+        return self._tags[version][0].decode('ascii')
+
     @contextmanager
-    def reading(self) -> Iterator[None]:
-        """Share one Git process across the reads of a validation pass."""
+    def reading(self) -> Iterator[LazySnapshots]:
+        """Share one Git process across reads in this context."""
+        if self.open is not None:
+            yield self
+            return
         with _git_objects(self.path) as objects:
             self.open = objects
             try:
-                yield
+                yield self
             finally:
                 self.open = None
 
     def __getitem__(self, version: str) -> dict[str, bytes]:
-        if version not in self.trees:
-            raise KeyError(version)
+        _, tree = self._tags[version]
         if version in self.recent:
             self.recent[version] = files = self.recent.pop(version)
             return files
         try:
             if self.open is not None:
-                files = self.open.snapshot(self.trees[version])
+                files = self.open.snapshot(tree)
                 self.open.objects.clear()
             else:
                 with _git_objects(self.path) as objects:
-                    files = objects.snapshot(self.trees[version])
+                    files = objects.snapshot(tree)
         except (ValueError, OSError, RecursionError) as error:
             raise KnowledgeError(f'incompatible history at {version}: {error}') from error
         self.recent[version] = files
@@ -198,13 +205,13 @@ class LazySnapshots(Mapping):
         return files
 
     def __iter__(self):
-        return iter(self.trees)
+        return iter(self._tags)
 
     def __len__(self) -> int:
-        return len(self.trees)
+        return len(self._tags)
 
     def __contains__(self, version: object) -> bool:
-        return version in self.trees
+        return version in self._tags
 
 
 class Repository:
@@ -312,6 +319,18 @@ class Repository:
     def provenance(self, version: str | None = None) -> dict:
         return strict_loads(self._show(self._resolve(version), 'provenance.json'), KnowledgeError)
 
+    def coverage(self, version: str) -> dict | None:
+        """Read the optional coverage stamp at a published tag."""
+        _number(version)
+        ref = f'refs/tags/{version}'
+        files = _git(self.path, 'ls-tree', '--name-only', ref, 'coverage.json')
+        return strict_loads(self._show(ref, 'coverage.json'), KnowledgeError) if files else None
+
+    def tag_commit(self, version: str) -> str:
+        """Resolve an exact published version tag to its commit ID."""
+        _number(version)
+        return _git(self.path, 'rev-parse', '--verify', f'refs/tags/{version}^{{commit}}').strip().decode('ascii')
+
     def commit(self, files: dict[str, bytes], message: str) -> str:
         """Write `files`, commit and tag the next version; on any failure restore the tree."""
         next_version = f'v{_number(self.published()) + 1}'
@@ -324,6 +343,10 @@ class Repository:
         tree = _git(self.path, 'rev-parse', '--verify', f'refs/tags/{version}^{{tree}}').strip()
         with _git_objects(self.path) as objects:
             return objects.snapshot(tree)
+
+    def snapshots(self) -> LazySnapshots:
+        """Pin the published Git history for lazy or batched reads of multiple versions."""
+        return LazySnapshots(self.path, self._verified_tags())
 
     def _verified_tags(self) -> list[tuple[str, bytes, bytes]]:
         """Read version tags by object ID and verify the chain of published commits.
@@ -360,9 +383,6 @@ class Repository:
                 verified.append((version, oid, headers[0][5:]))
                 parents = [oid]
         return verified
-
-    def _lazy_snapshots(self, tags: list[tuple[str, bytes, bytes]]) -> 'LazySnapshots':
-        return LazySnapshots(self.path, {version: tree for version, _, tree in tags})
 
     def reconcile(self) -> None:
         """Discard unpublished work and return the writer to the highest tag."""

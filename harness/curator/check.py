@@ -15,6 +15,7 @@ import stat
 
 from jsonschema import Draft202012Validator
 
+from harness.contracts import MAX_CURATOR_ARTIFACT_BYTES, valid_world_label
 from harness.jsonio import strict_loads
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal, is_hex64, validate_sighting_order
 
@@ -22,12 +23,10 @@ from . import temporal
 
 SUBMISSION = 'curator-submission/5'
 FACT = 'curator-fact/8'
-MAX_BYTES = 256 * 1024
 VERSION = re.compile(r'v(0|[1-9][0-9]*)')
 DRAFT_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 SESSION_KINDS = frozenset(('admission', 'hygiene'))
 _AXIS = re.compile(r'[a-z][a-z0-9_]{0,31}')
-_LABEL = re.compile(r'[ -~]{1,40}')
 _FRAME_ID = re.compile(r'[0-9a-f]{32}-[1-9][0-9]*')
 _CONTROL_CHARS = re.compile(r'[\x00-\x1f\x7f]')
 _SESSION_FIELDS = ('name', 'world', 'lineage', 'parent_checkpoint_sha256', 'session_ordinal', 'context')
@@ -57,13 +56,13 @@ def read_submission(directory: Path | str, *, dir_fd: int | None = None) -> tupl
             with os.fdopen(fd, 'rb') as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise OSError('not a regular file')
-                raw = stream.read(MAX_BYTES + 1)
+                raw = stream.read(MAX_CURATOR_ARTIFACT_BYTES + 1)
         finally:
             os.close(folder)
     except OSError:
         return None, ['submission.json is missing, unreadable or not a regular file'], None
-    if len(raw) > MAX_BYTES:
-        return None, [f'submission.json exceeds the limit of {MAX_BYTES} bytes'], None
+    if len(raw) > MAX_CURATOR_ARTIFACT_BYTES:
+        return None, [f'submission.json exceeds the limit of {MAX_CURATOR_ARTIFACT_BYTES} bytes'], None
     digest = hashlib.sha256(raw).hexdigest()
     try:
         data = strict_loads(raw.decode('utf-8'))
@@ -183,7 +182,7 @@ def _merge_sessions(reserved: dict, incoming: dict) -> None:
             raise ValueError('invalid session provenance')
         name, world, lineage, parent, ordinal, context = (row[k] for k in _SESSION_FIELDS)
         if (not isinstance(name, str) or not name.strip()
-                or any(v is not None and (not isinstance(v, str) or not _LABEL.fullmatch(v))
+                or any(v is not None and not valid_world_label(v)
                        for v in (world, lineage))
                 or (parent is not None and not is_hex64(parent))
                 or type(ordinal) is not int or not 1 <= ordinal <= MAX_SAFE_INT):
@@ -206,9 +205,9 @@ def _merge_sessions(reserved: dict, incoming: dict) -> None:
         names[name], recorded[sid] = sid, row
     branches = reserved['branches']
     for lineage, branch in incoming['branches'].items():
-        if (not _LABEL.fullmatch(lineage) or not isinstance(branch, dict) or set(branch) != set(_ROOT_BRANCH)
+        if (not valid_world_label(lineage) or not isinstance(branch, dict) or set(branch) != set(_ROOT_BRANCH)
                 or (branch['parent'] is not None and
-                    (not isinstance(branch['parent'], str) or not _LABEL.fullmatch(branch['parent'])))
+                    not valid_world_label(branch['parent']))
                 or (branch['fork_at'] is not None and not _position(branch['fork_at']))
                 or not _version_or_null(branch['fork_version'])):
             raise ValueError('invalid branch provenance')
@@ -228,7 +227,7 @@ def _merge_sessions(reserved: dict, incoming: dict) -> None:
     for row in incoming['restores']:
         if (not isinstance(row, dict)
                 or set(row) != {'lineage', 'restored_at', 'saved_at', 'restored_version', 'saved_version'}
-                or not isinstance(row['lineage'], str) or not _LABEL.fullmatch(row['lineage'])
+                or not valid_world_label(row['lineage'])
                 or not _position(row['restored_at'])
                 or not _version_or_null(row['restored_version']) or not _version_or_null(row['saved_version'])
                 or (row['saved_at'] is not None and (not _position(row['saved_at'])

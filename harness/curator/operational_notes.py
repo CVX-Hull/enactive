@@ -12,6 +12,7 @@ import re
 import sys
 import unicodedata
 
+from harness.contracts import MAX_CURATOR_ARTIFACT_BYTES as MAX_PERSISTED_BYTES
 from harness.jsonio import canonical
 from harness.watch_terminal import MAX_SAFE_INT, is_hex32, is_hex64
 
@@ -23,7 +24,6 @@ MAX_RECORDS = 32
 MAX_REJECTIONS = 64
 # Canonical persisted bytes of one revision (256 KiB), shared with the player-host startup reader. It sits far
 # above a full 2,048-token rendered block plus a full rejection ledger, and bounds the unrendered provenance.
-MAX_PERSISTED_BYTES = 262_144
 AUTHORITY_TIERS = frozenset(('OPERATOR_CONTRACT', 'OBSERVED_VERIFIED', 'AGENT_HYPOTHESIS'))
 REJECTION_REASONS = frozenset((
     'deferred_rsi_mode_refused', 'invalid_operational_notes', 'unverified_source',
