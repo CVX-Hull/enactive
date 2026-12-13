@@ -64,8 +64,9 @@ def write(path: Path, *rows: dict) -> Path:
     return path
 
 
-def test_the_live_ledger_and_snapshot_start_empty_and_read_as_current():
-    assert read_ledger() == [] and read_snapshot(run_ledger.ROOT / 'data/evaluation/run-metrics.jsonl') == []
+def test_the_tracked_ledger_and_snapshot_read_as_current():
+    read_ledger()
+    read_snapshot(run_ledger.ROOT / 'data/evaluation/run-metrics.jsonl')
     assert main(['check']) == 0
 
 
@@ -91,11 +92,15 @@ def test_a_pre_store_terminal_records_a_terminal_only_row(tmp_path):
     assert totals([value], 999, None)['spend_usd'] == '0'
 
 
-def test_ordinary_continuous_play_records_receipt_spend_without_experiment_labels(tmp_path):
-    ledger = write(tmp_path / 'runs.jsonl')
-    directory = package(tmp_path / 'packages', name='2026-12-05_run', experiment_overlay=None)
+def test_ordinary_continuous_play_appends_receipt_spend_without_experiment_labels(tmp_path):
+    existing = row()
+    ledger = write(tmp_path / 'runs.jsonl', existing)
+    session = 'c' * 32
+    directory = package(tmp_path / 'packages', name='2026-12-05_run', session=session, experiment_overlay=None)
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
-    assert read_ledger(ledger) == [row(run='2026-12-05_run', label='2026-12-05_run', arm=None, start=None)]
+    assert read_ledger(ledger) == [
+        existing, row(run='2026-12-05_run', label='2026-12-05_run', session=session, arm=None, start=None),
+    ]
 
 
 def test_a_bound_early_exit_receipt_without_spend_records_terminal_only_accounting(tmp_path):
@@ -424,14 +429,17 @@ def test_current_evaluation_records_project_overlay_labels_into_metrics_snapshot
         ('survival.game_hours', '', 1, json.dumps(dict(censor_reason='player_stop', hours=1.5)), None, None, None),
     )
     writer.connection.close()
-    snapshot = tmp_path / 'run-metrics.jsonl'
+    existing = dict(schema='run-metrics/2', session='c' * 32, run='2026-12-04_run',
+                    core_version=2, binding_id='cdda', binding_version=2, arm='', start='', decisions=0, metrics={})
+    snapshot = write(tmp_path / 'run-metrics.jsonl', existing)
     assert evaluate_main(['evaluate-table', str(record_path), '--snapshot', str(snapshot)]) == 0
-    rows = read_snapshot(snapshot)
-    assert len(rows) == 1 and rows[0]['arm'] == expected_arm and rows[0]['start'] == expected_start
+    retained, added = read_snapshot(snapshot)
+    assert retained == existing
+    assert (added['session'], added['arm'], added['start']) == (SESSION, expected_arm, expected_start)
     # Backslashes and pipes stay verbatim in snapshots and render distinctly without splitting Markdown cells.
     if expected_arm == 'long-horizon':
-        rendered_pipe = table([dict(rows[0], arm='A|B')])
-        rendered_escaped = table([dict(rows[0], arm=r'A\|B')])
+        rendered_pipe = table([dict(added, arm='A|B')])
+        rendered_escaped = table([dict(added, arm=r'A\|B')])
         assert '| 2026-12-05_run | A\\|B | S4 |' in rendered_pipe
         assert '| 2026-12-05_run | A\\\\\\|B | S4 |' in rendered_escaped
 
