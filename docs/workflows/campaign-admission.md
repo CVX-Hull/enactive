@@ -35,8 +35,9 @@ parity failures surface before paid play, retaining the result with the freeze e
 assess the new attempt.
 
 A frozen campaign brief selects one of two assignment profiles over the same runtime
-(no engine fork, no schema change). Benchmark and Authentic Campaign outcomes are
-compared separately and never pooled.
+(no engine fork, no schema change;
+[owner decision](../decisions/owner-decisions.md#post-attempt3-agency-foresight-controls-and-backlog-2026-12-13)).
+Benchmark and Authentic Campaign outcomes are compared separately and never pooled.
 
 - **Benchmark profile** ([template](../../data/assignments/benchmark-profile.md)): for
   comparative and deciding multi-day benchmarks, use the game's default
@@ -53,11 +54,14 @@ compared separately and never pooled.
   for organic long-horizon play, the player creates the character through the game's
   ordinary, visible, non-Freeform creation screens (profession, traits, scenario and
   stats), and the Curator records the displayed choices as
-  [creation evidence](../contracts/curator.md) (its "Creation evidence" rule). Its turn-1
-  `update_plan` prose commits to two or three concrete behavioral anchors and an
-  observable capability-expansion `aim`. Live evidence, survival and the user's
-  objective keep precedence over stated preferences.
-  Promote anchors to a dedicated bounded `compass` schema field, excluded from
+  [creation evidence](../contracts/curator.md) (its "Creation evidence" rule). On the
+  campaign's first `update_plan`, the player commits in existing prose to two or three
+  concrete behavioral anchors and an observable capability-expansion `aim`; successors
+  preserve or explicitly revise those anchors (carrying anchors held in `situation` into
+  replacement prose and lifecycle summaries, or storing them in `aim` where they persist
+  automatically and also seed briefing retrieval). Live evidence, survival and the user's
+  objective keep precedence over stated preferences, and abandoned aims and failures stay
+  truthful. Promote anchors to a dedicated bounded `compass` schema field, excluded from
   automatic retrieval ranking, only if live Authentic Campaign evidence shows anchors
   drifting across context cuts in plan prose.
 

@@ -9,25 +9,35 @@ Pursue the campaign brief's objective as a person living through it. Play from o
 effects. Live screen evidence and survival keep precedence over any plan or stated
 preference, and the user's objective keeps precedence over both.
 
-## Character creation
+## Character creation (`[GAME-BINDING]`)
 
-Create the character through the game's ordinary, player-visible creation screens:
-profession, traits, scenario and stats as the game normally offers them. Freeform,
-overpowered, cheat or other non-ordinary creation modes are barred. Every choice stays
-visible on screen so the Curator's creation evidence can record it.
+Create the character through the game's ordinary, player-visible creation screens as
+bound by the frozen campaign brief (the normal starting choices the game offers, such as
+scenario, background or profession, traits and stats). Freeform, overpowered, cheat or
+other non-ordinary creation modes are barred. Keep every creation choice visible on
+screen so Curator creation evidence can record it.
 
-## Turn-1 working-state commitment
+## Working-state commitment and continuity
 
-In your first `update_plan`, commit in existing prose, with no new field, to:
+On the campaign's first `update_plan`, commit in existing prose (no new field) to:
 
 1. **Behavioral anchors.** Two or three concrete decision rules covering your posture
    toward conflict and risk, what capability you prioritize, and your hard lines. Each
-   anchor is checkable against later actions. A biography, a mood or a persona that
+   anchor must be checkable against later actions. A biography, a mood or a persona that
    cannot be checked is not an anchor.
 2. **A capability-expansion `aim`.** State an observable expansion of what you can
    reliably accomplish, moving from reactive immediate survival toward durable,
    self-chosen leverage. Name no fixed progression; choose the route from what you
    observe.
+
+Carry anchors across cuts, handoffs and Clean Resume:
+
+- A successor actor preserves or explicitly revises the carried anchors rather than
+  inventing fresh ones from scratch.
+- Because `player_handoff` and `player_finish` replace `situation` with `summary`, carry
+  any anchors stored in `situation` into each replacement `situation` and lifecycle
+  `summary`. Anchors stored in `aim` survive cuts and lifecycle summaries automatically
+  (and also seed briefing retrieval alongside `aim`).
 
 ## Guardrails
 

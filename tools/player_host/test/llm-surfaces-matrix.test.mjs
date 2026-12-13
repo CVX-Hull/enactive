@@ -156,40 +156,61 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
   assert.ok(!Object.hasOwn(item, 'parked_at_cut'));
 });
 
-test('Authentic Campaign profile text keeps cache prefix, stale-plan review and stop precedence', {timeout:60_000}, async () => {
+test('Benchmark and Authentic Campaign prompts preserve system prefix, cut continuity, stale-plan review and stop precedence', {timeout:60_000}, async () => {
   const root = new URL('../../../',import.meta.url);
   const guide = readFileSync(new URL('docs/player-guide.md',root),'utf8').trim();
-  const profile = readFileSync(new URL('data/assignments/authentic-campaign-profile.md',root),'utf8').trim();
+  const benchmark = readFileSync(new URL('data/assignments/benchmark-profile.md',root),'utf8').trim();
+  const authentic = readFileSync(new URL('data/assignments/authentic-campaign-profile.md',root),'utf8').trim();
   const stale = {...emptyWorkingState(), cut_count:2, active_unchanged_cuts:2, revision:2, next_id:2,
     aim:'Build reliable shelter and water',situation:'Inspecting the fixture',
     items:[{id:'p1',text:'Check the next view',status:'active',ready_when:null,abandon_when:'No new capability after two cuts',
       parked_at_cut:null,progress:{decisions:0,rewrites:0,cuts:2},refs:[]}]};
   validateWorkingState(structuredClone(stale));
   assert.ok(!Object.hasOwn(stale,'episode') && !Object.hasOwn(stale,'compass'));
-  const dir = await mkdtemp(join(tmpdir(),'player-profile-surfaces-'));
   const key = {actions:[{type:'key',key:'x',modifiers:[]}]};
-  try {
-    const {result,payloads} = await deliveryScenario(dir,{
-      context:`${guide}\n\n${profile}`, workingState:stale,
-      enabledTools:['computer_observe','computer_input','computer_result','player_handoff'],
-      configuration:{context_cut:{low_mark:12_000,high_mark:18_000,min_free:1},max_context_images:20},
-      playerFetch:async turn => turn >= 3 ? reply(null,[['player_finish',{disposition:'task_complete',
-        report:'Fixture settled',source_ids:[],control_id:null}]]) : reply(null,[['computer_input',key]]),
-    });
-    assert.ok(result.ok, JSON.stringify(result));
-    assert.ok(payloads.length >= 2);
-    const requests = payloads.map(payload => ({messages:payload.messages,tools:payload.tools}));
-    assert.ok(text(requests[0].messages[0]).includes('Two or three concrete decision rules'));
-    for (const request of requests) assert.deepEqual(prefix(request),prefix(requests[0]));
-    const everything = requests.flatMap(texts).join('\n');
-    assert.match(everything,/active_unchanged_cuts: 2\. abandon_when: "No new capability after two cuts"/);
-    assert.match(everything,/Reassess observed capability gains/);
-    assert.doesNotMatch(everything,/"episode"|"compass"/);
-    for (let index = 1; index < requests.length; index++) {
-      const earlier = requests[index - 1].messages;
-      assert.deepEqual(bytes(requests[index].messages.slice(0,earlier.length)),bytes(earlier));
+  const controlId = 'c'.repeat(32);
+  const stopMsg = JSON.stringify({schema:'player-control/1',id:controlId,session:'a'.repeat(32),actor_id:'actor-1',type:'orderly_stop'}) + '\n';
+  const runProfile = async (profile, marker) => {
+    const dir = await mkdtemp(join(tmpdir(),'player-profile-surfaces-'));
+    try {
+      const {result,events,payloads} = await deliveryScenario(dir,{
+        context:guide, prompt:profile, workingState:stale,
+        enabledTools:['computer_observe','computer_input','computer_result','player_handoff'],
+        configuration:{context_cut:{low_mark:5_000,high_mark:12_000,min_free:1},max_context_images:20},
+        playerFetch:async (turn,_init,_payload,control) => {
+          assert.ok(turn <= 6, `unexpected turn loop at turn ${turn}`);
+          if (turn === 1) return reply(null,[['computer_input',key]]);
+          if (turn === 2) return reply(null,[['computer_input',key]],{prompt_tokens:39_995,completion_tokens:5,total_tokens:40_000});
+          if (turn === 3) {
+            control.write(stopMsg);
+            return reply(null,[['computer_input',key]]);
+          }
+          return reply(null,[['player_finish',{disposition:'external_stop_complete',summary:'Carrying anchors into finish.',
+            report:'Fixture settled',source_ids:[],control_id:controlId}]]);
+        },
+      });
+      assert.ok(result.ok, JSON.stringify(result));
+      assert.ok(payloads.length >= 4);
+      const requests = payloads.map(payload => ({messages:payload.messages,tools:payload.tools}));
+      // Assignment profile lives in user prompt (messages[1]), never system prefix (messages[0]).
+      assert.ok(!text(requests[0].messages[0]).includes(marker));
+      assert.ok(text(requests[0].messages[1]).includes(marker));
+      // Context cut applies and preserves the assignment profile in the post-cut user prompt.
+      assert.ok(events.some(event => event.type === 'context-cut' && event.outcome === 'cut'));
+      assert.ok(text(requests.at(-1).messages[1]).includes(marker));
+      for (const request of requests) assert.deepEqual(prefix(request),prefix(requests[0]));
+      const everything = requests.flatMap(texts).join('\n');
+      assert.match(everything,/active_unchanged_cuts: 2\. abandon_when: "No new capability after two cuts"/);
+      assert.match(everything,/Reassess observed capability gains/);
+      assert.match(everything,new RegExp(controlId));
+      assert.doesNotMatch(everything,/"episode"|"compass"/);
+      return prefix(requests[0]);
+    } finally {
+      await rm(dir,{recursive:true,force:true});
     }
-  } finally {
-    await rm(dir,{recursive:true,force:true});
-  }
+  };
+  const benchmarkPrefix = await runProfile(benchmark, 'Benchmark assignment profile');
+  const authenticPrefix = await runProfile(authentic, 'Authentic Campaign assignment profile');
+  // Both profiles run on the exact same system prompt and tool table prefix.
+  assert.deepEqual(benchmarkPrefix, authenticPrefix);
 });

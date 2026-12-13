@@ -9,15 +9,14 @@ Pursue the campaign brief's objective with the character the brief fixes. Play f
 observed effects. Live screen evidence and survival keep precedence over any plan, and
 the user's objective keeps precedence over any stated preference.
 
-## Starting build
+## Starting build (`[GAME-BINDING]`)
 
-Keep the baseline the game offers by default.
+Keep the game's default baseline as bound by the frozen campaign brief:
 
-- `[GAME-BINDING]` The frozen campaign brief binds the game's default point pool and
-  its unmodified baseline stats.
+- Use the game's default starting allocation and unmodified baseline stats.
 - Spend no extra pool points on starting skills beyond what the chosen scenario and
-  profession grant. Pool points go only to traits unless the frozen campaign brief
-  declares and justifies a non-default build variant.
+  profession grant; allocate optional pool points only to traits unless the frozen
+  campaign brief explicitly declares and justifies a non-default build variant.
 - Freeform, overpowered or other non-default builds require an explicit declaration in
   the frozen campaign brief. Without one, choose none.
 - At the first segment-boundary review, record the starting build and any
