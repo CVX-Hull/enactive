@@ -81,10 +81,10 @@ weaken either: once play is live, a viewer failure shows **viewer unavailable**
 
 <a id="spectator-view-api-spectator-view12"></a>
 
-## Spectator view API (`spectator-view/15`)
+## Spectator view API (`spectator-view/16`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/15"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/16"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -755,8 +755,9 @@ spend and deferrals, the Hygiene health card renders `hygiene` (`state`,
 records renders `baseline_published` alongside the runner status fields.
 
 The Curator page also receives `latest_poll` with `source_status` and `status`.
-It reads the last complete `curator-runner-poll/3` row from a bounded suffix of
-the selected run's poll ledger. It projects the poll ID, decision, demand and
+It reads the last complete `curator-runner-poll/4` row from a bounded suffix of
+the selected run's poll ledger and reports other poll schemas as `unsupported`.
+It projects the poll ID, decision and
 coverage delivery timestamps described in the [curator contract](curator.md#live-runner-status).
 The Runner status disclosure shows these values. Session rows expose `poll_id`
 when their matching `curator-runner-examined/3` start is in the bounded examined

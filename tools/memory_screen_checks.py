@@ -517,7 +517,7 @@ def check_schedule(value: object, actors: Sequence[str], *, archived: bool = Fal
 def schedule_from_runner(run: Path) -> dict:
     """The run's recorded covered prefix as a schedule. A sealed historical poll goes through
     `harness/historical/schedule.py`. A current run's schedule has one change for each row of
-    `curator-runner/polls.jsonl` (`curator-runner-poll/3`), then the final `status.json`
+    `curator-runner/polls.jsonl` (`curator-runner-poll/4`), then the final `status.json`
     (`curator-runner-status/3`), whose `covered_prefix` differs from the row before, timed by the poll's `ended_wall`
     and the status file's `updated_wall`. A change whose row shows a restore the row before did not show takes
     coverage away from the moment of that restore (`covered_prefix.restore.wall`). A last line a killed runner left
@@ -575,13 +575,13 @@ def coverage_wait_diagnosis(polls: Sequence[dict], actor: str, start_wall: float
     """Classify an observed interval from scoped opportunities and coverage milestones."""
     decisions, evaluated = [], False
     for poll in polls:
-        decision, demand = poll.get('decision'), poll.get('demand')
-        if not isinstance(decision, dict) or not isinstance(demand, dict) :
+        decision = poll.get('decision')
+        if not isinstance(decision, dict):
             continue
         if decision.get('disposition') not in ('unevaluated', None):
             evaluated = True
         if decision.get('leading_actor') == actor and decision.get('disposition') not in ('unevaluated', 'blocked', None):
-            decisions.append((decision, demand))
+            decisions.append(decision)
     for poll in polls:
         delivery = poll.get('coverage_delivery')
         if (isinstance(delivery, dict) and delivery.get('actor_id') == actor
@@ -594,13 +594,8 @@ def coverage_wait_diagnosis(polls: Sequence[dict], actor: str, start_wall: float
             return 'delivery-lag'
     if not evaluated:
         return None
-    if any(decision['disposition'] in ('regular', 'demand_accelerated', 'ended_tail') for decision, _ in decisions):
+    if any(decision['disposition'] in ('regular', 'ended_tail') for decision in decisions):
         return 'slow-completion'
-    if any(type(decision.get('leading_run_length')) is int and type(decision.get('demand_threshold')) is int
-           and decision['leading_run_length'] >= decision['demand_threshold']
-           and (demand.get('disposition') != 'fresh' or demand.get('actor') != actor)
-           for decision, demand in decisions):
-        return 'missed-demand-hint'
     return 'no-opportunity'
 
 def turn_starts(run: Run) -> dict[str, list[tuple[int, float | None]]]:
@@ -701,8 +696,8 @@ def recorded_deliveries_for_run(run: Run) -> dict[str, tuple[int, list[int], dic
 
 def cut_report(runs: Sequence[Path], model: CutModel, lags: Sequence[int], schedule: object = None, *,
                recorded_deliveries: bool = False) -> dict:
-    """The cut's table. With `coverage` `schedule`, `schedule` is a `curator-coverage-schedule/2` value (`/1` for a sealed historical run) replayed over
-    exactly one run, and its row stands in place of the lag rows."""
+    """The cut's table. With `coverage` `schedule`, an operation-sequence (`/2`) or historical
+    actor-step (`/1`) schedule is replayed over one run and takes the place of the lag rows."""
     if recorded_deliveries and model.briefing_tokens != 0:
         raise ScheduleError(BRIEFING_CONFLICT)
     if (model.coverage == 'schedule') != (schedule is not None):
@@ -872,7 +867,8 @@ def main(argv=None) -> int:
     for name, value in asdict(CutModel()).items():
         cut.add_argument(f"--{name.replace('_', '-')}", type=type(value), default=value,
             **(dict(choices=('steady', 'sessions', 'schedule')) if name == 'coverage' else {}))
-    cut.add_argument('--schedule', type=Path, help='a curator-coverage-schedule/2 file (/1 for a sealed historical run), with --coverage schedule')
+    cut.add_argument('--schedule', type=Path,
+                     help='an operation-sequence (/2) or historical actor-step (/1) schedule, with --coverage schedule')
     cut.add_argument('--recorded-deliveries', action='store_true', help="estimate tokens for each actor's delivered knowledge")
     for command in (store, again, cut):
         command.add_argument('--json', action='store_true')

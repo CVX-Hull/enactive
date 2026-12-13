@@ -786,11 +786,20 @@ def test_invalid_runner_values_never_break_the_projection(tmp_path):
     assert status['examined_ops'] == 10**30  # an integer count is a count, however large
     assert status['drain'] == 'unknown' and status['hygiene'] is None
     assert status['covered_prefix'] == dict(settled_through=3, end='unknown', restore=None)
-    poll = curator_runner.projection(dict(runner_status(), schema='curator-runner-poll/3', ended_wall=1600.0,
+    poll = curator_runner.projection(dict(runner_status(), schema='curator-runner-poll/4', ended_wall=1600.0,
                                           outcome='read'))
-    assert poll['status_schema'] == 'curator-runner-poll/3' and poll['outcome'] == 'read' and poll['ended_wall'] == 1600.0
+    assert poll['status_schema'] == 'curator-runner-poll/4' and poll['outcome'] == 'read' and poll['ended_wall'] == 1600.0
     with pytest.raises(ValueError, match='unsupported curator runner schema'):
         curator_runner.projection(dict(runner_status(), schema='curator-runner-status/2'))
+
+
+def test_latest_poll_rejects_the_previous_schema(tmp_path):
+    directory = tmp_path / 'curator-runner'
+    directory.mkdir()
+    poll = dict(runner_status(), schema='curator-runner-poll/3', poll_id=1,
+                decision=dict(disposition='regular'), demand=dict(disposition='absent'))
+    (directory / 'polls.jsonl').write_text(json.dumps(poll) + '\n')
+    assert curator_runner.latest_poll(tmp_path) == dict(source_status='unsupported', status=None)
 
 
 def test_editorial_resolutions_filters_unsafe_source_ids():

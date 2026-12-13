@@ -383,7 +383,6 @@ async function inspectRenderedPoll(page, api, schema) {
     const row = panel.querySelector('[data-poll-id]');
     if (!row) return {status:panel.querySelector('[data-poll-status]')?.dataset.pollStatus};
     return {id:Number(row.dataset.pollId), decision:row.querySelector('[data-poll-decision]')?.dataset.pollDecision,
-      demand:row.querySelector('[data-poll-demand]')?.dataset.pollDemand,
       endpoint:row.querySelector('[data-poll-endpoint]')?.dataset.pollEndpoint,
       walls:Object.fromEntries(Array.from(row.querySelectorAll('[data-coverage-milestone]'), node =>
         [node.dataset.coverageMilestone, Number(node.dataset.wall)]))};
@@ -392,7 +391,7 @@ async function inspectRenderedPoll(page, api, schema) {
   const delivery = poll.coverage_delivery;
   const walls = Object.fromEntries(Object.entries(delivery || {}).filter(([key, value]) => key.endsWith('_wall') && Number.isFinite(value)));
   return isDeepStrictEqual(rendered, {id:poll.poll_id, decision:poll.decision.disposition,
-    demand:poll.demand.disposition, endpoint:delivery ? delivery.operation_id || '' : undefined, walls});
+    endpoint:delivery ? delivery.operation_id || '' : undefined, walls});
 }
 
 async function observe(page, args, record, contracts) {

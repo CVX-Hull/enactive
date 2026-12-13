@@ -1322,7 +1322,7 @@ def live_hygiene_config(tmp_path, upstream):
 
     path = tmp_path/'runner.json'
     path.write_text(json.dumps(dict(
-        schema='curator-runner-config/4', arm='terra', knowledge_root=str(tmp_path/'knowledge'/'live'),
+        schema='curator-runner-config/5', arm='terra', knowledge_root=str(tmp_path/'knowledge'/'live'),
         upstream=upstream, service_tier='default', trigger_steps=5, ceiling_steps=5,
         host=dict(max_output_tokens=4096, request_timeout_seconds=30),
         hygiene=dict(max_requests=8, wall_seconds=90))))

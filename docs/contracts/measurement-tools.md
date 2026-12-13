@@ -278,11 +278,10 @@ simulated.
   It requires `--briefing-tokens 0`.
 
 **`schedule RUN [--output FILE]`** writes that run's covered prefix, from
-`curator-runner/polls.jsonl` (`curator-runner-poll/3`) and the final `status.json`
-(`curator-runner-status/3`), as a `curator-coverage-schedule/2`. A sealed historical run's
-`curator-runner-poll/1` and `curator-runner-status/2` files are read through
-`harness/historical/schedule.py` and written as `curator-coverage-schedule/1`; a schedule is
-replayed only over a run of its own kind. FILE lies outside RUN.
+`curator-runner/polls.jsonl` (`curator-runner-poll/4`) and the final `status.json`
+(`curator-runner-status/3`), as a `curator-coverage-schedule/2`. Indexed archives
+use the [read-only historical poll reader](#runner-records-and-schedule-replay).
+FILE lies outside RUN.
 
 ## Trace projection
 
@@ -353,7 +352,7 @@ For frame age, match the evaluator's operation by ID and use the source's
 A fact's [`seen` position](curator.md#facts-curator-fact6)
 gives sighting order.
 
-A current run's rows (`curator-runner-poll/3`, `curator-runner-status/3`) hold `ended_wall`
+A current run's rows (`curator-runner-poll/4`, `curator-runner-status/3`) hold `ended_wall`
 (poll) or `updated_wall` (status) beside the bounded `covered_prefix`: `settled_through`,
 an `end` of `{actor_id, op_seq, operation}` or null, and a `restore` of
 `{seq, wall, target_version}` or null. The
@@ -374,8 +373,11 @@ it), including requests that start at that time, so requests between the restore
 poll that reports it are already uncovered, also after an actor turnover. A request without
 a start time inherits the previous request's coverage for its actor, initially zero.
 
-Indexed sealed telemetry-18 runs carry flat `curator-runner-poll/2` rows. The
-historical reader decodes them for the same operation-sequence schedule.
+The [historical reader](../../harness/historical/schedule.py) selects flat poll
+records from the indexed host telemetry version. Telemetry 18 uses
+`curator-runner-poll/2` and telemetry 19 uses `curator-runner-poll/3`. Both use
+`curator-runner-status/3` and produce the same operation-sequence schedule
+format (`curator-coverage-schedule/2`).
 
 A sealed historical run (`curator-runner-poll/1`, `curator-runner-status/2`) is read only
 through `harness/historical/schedule.py`: its changes name `{actor, step, operation}`,
@@ -386,7 +388,7 @@ only over a run of its own kind and a mixed pair is refused.
 `python -m tools.eviction_prefix_replay RUN... [--details] [--schedule FILE] [--coordinated] [--private-briefings]`
 replays the image projection and eviction policies over the recorded requests of current
 (`player-host/19`, telemetry 19, an optional `campaign-run/19` manifest, actors in numeric
-`actor-<N>` order) or sealed historical (`player-host/13`, `/14`, `/17` and `/18`) runs, never mixed in one
+`actor-<N>` order) or indexed historical (`player-host/13`, `/14`, `/17` through `/19`) runs, never mixed in one
 command. When a `broker-refusal` with status `402` and code `spend-reserve-reached` is
 followed by an exact-prefix append carrying a `tail-notice` with `orderly_stop`, the reader
 reuses the refused logical request's image projection and adds a text estimate to the
@@ -397,7 +399,8 @@ counterfactual savings (`*_usd_saved`) and foreground/omission-group cache-write
 over exactly one run, each request's covered turns at its start give, for each recorded cut
 decision, `covered` when they reach the cut's `min_free`, `uncovered-fallback` when they do
 not but the recorded context is past the uncovered high mark, else `held-back`, and the
-request's headroom below the model's input limit. For a current run each actor's result also carries
+request's headroom below the model's input limit. For a current run or a sealed run with flat poll records,
+each actor's result also carries
 `held_cut_intervals`: every run of foreground requests from a recorded `held-back` cut to the cut that
 ended it (a hold nothing ended runs to the actor's last request, keeping its trailing polls and eviction
 rewrites), bounded by the cut events' own recorded walls, with the `curator-runner/polls.jsonl` polls and the
@@ -406,12 +409,13 @@ lies inside it (a repeated version counts once), the covered-prefix `settled_thr
 frontier, and the foreground eviction rewrites with their cache-write tokens. A malformed or partial runner
 row never fails the replay: it is skipped and `runner_join_status` is `partial` (else `complete`). The host
 records a `held-back` cut only when its reason changes, so `held_events` counts records, not requests.
-Current poll evidence gives a `diagnosis` for the interval. `delivery-lag` means a
-matching confirmation was observed before effective adoption. `slow-completion`
-means the runner chose an eligible window without the interval showing delivery lag.
-`missed-demand-hint` means the leading actor met the demand threshold while a fresh
-hint for that actor was absent. `no-opportunity` means the observed polls offered
-no window under those conditions. Insufficient evidence leaves the diagnosis null.
+Current (`curator-runner-poll/4`) and telemetry-19 historical (`curator-runner-poll/3`)
+poll evidence gives a `diagnosis` for the interval; telemetry-18 historical archives lack
+decision fields and leave it null. `delivery-lag` means a matching confirmation was
+observed before effective adoption. `slow-completion` means the runner chose an eligible
+window without the interval showing delivery lag. `no-opportunity` means the observed
+scheduling decisions offered the actor no window. Insufficient evidence leaves the
+diagnosis null.
 The memory screen cut report summarizes these poll observations by actor.
 `--private-briefings` re-renders each current actor's opening and applied-cut briefings from its sealed
 `delivered-knowledge.json` (also used for a cut to the opening snapshot's own version, `null` when empty),

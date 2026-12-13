@@ -25,8 +25,6 @@ from harness.curator.gate import journal  # noqa: E402
 from harness.curator.knowledge import KnowledgeError, Repository  # noqa: E402
 from harness.curator.runner import (  # noqa: E402
     COVERAGE_DELIVERY_FILE,
-    CUT_DEMAND_FILE,
-    CUT_DEMAND_TTL_SECONDS,
     FLEX_DEFERRED,
     FlexEscalation,
     SPEND_REFUSED,
@@ -52,10 +50,9 @@ from tools.curator_host.providers import OPENROUTER  # noqa: E402
 from tools.campaign_package import DELIVERED_DIRECTORY, RUNNER_DIRECTORY, read_lineage_config  # noqa: E402
 from tools.curator_host import runtime as host_runtime  # noqa: E402
 
-CONFIG_SCHEMA = 'curator-runner-config/4'
+CONFIG_SCHEMA = 'curator-runner-config/5'
 REQUIRED = {'schema', 'knowledge_root', 'arm'}
-SETTINGS = ('trigger_steps', 'ceiling_steps', 'poll_seconds', 'watch_seconds', 'op_page_limit', 'change_page_limit',
-            'demand_steps')
+SETTINGS = ('trigger_steps', 'ceiling_steps', 'poll_seconds', 'watch_seconds', 'op_page_limit', 'change_page_limit')
 OPTIONAL = {'service_tier', 'provider', 'flex_escalation', 'hygiene', 'upstream', 'prices', 'host', *SETTINGS}
 HOST = ('effort', 'max_requests', 'max_output_tokens', 'request_timeout_seconds', 'wall_seconds',
         'max_context_images')
@@ -143,8 +140,6 @@ def read_config(path: Path, runtime: Path) -> dict:
     if host['wall_seconds'] <= 30:
         raise ConfigError('host wall_seconds must exceed 30')
     hygiene = _hygiene_settings(data.get('hygiene'))
-    if 'demand_steps' in data and data['demand_steps'] is None:
-        raise ConfigError('demand_steps must be a positive integer at most trigger_steps')
     try:
         settings = Settings(**{name: data[name] for name in SETTINGS if name in data})
         upstream = data.get('upstream', 'https://openrouter.ai')
@@ -511,27 +506,6 @@ def read_small_record(path: Path) -> dict:
     return value
 
 
-def read_cut_demand(path: Path, session: str) -> dict:
-    try:
-        value = read_small_record(path)
-        fields = {'actor', 'demand_generation', 'request_id', 'armed_wall', 'refreshed_wall', 'first_published_wall'}
-        actor, generation, request = (value[key] for key in ('actor', 'demand_generation', 'request_id'))
-        ordinal = actor_id_ordinal(actor)
-        armed, first, refreshed = (value[key] for key in ('armed_wall', 'first_published_wall', 'refreshed_wall'))
-        age = time.time() - refreshed
-        if (set(value) != fields | {'session'} or value['session'] != session or len(actor) > 15
-                or not isinstance(request, str) or not re.fullmatch(r'request-[1-9][0-9]{0,8}', request)
-                or type(generation) is not int or generation != (ordinal - 1) * 10**9 + int(request[8:])
-                or not all(map(wall_seconds, (armed, first, refreshed))) or not armed <= first <= refreshed or age < 0):
-            raise ValueError('Invalid demand observation')
-        disposition = 'fresh' if age < CUT_DEMAND_TTL_SECONDS else 'stale'
-        return dict(disposition=disposition, **{key: value[key] for key in fields})
-    except FileNotFoundError:
-        return dict(disposition='absent')
-    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
-        return dict(disposition='invalid')
-
-
 class DeliveringRunner(Runner):
     """The runner, with one look for a newly confirmed version to deliver after each poll that returned."""
 
@@ -595,8 +569,7 @@ def main(argv: list[str] | None = None) -> int:
             runner = DeliveringRunner(directory, run.name, snapshot=reader, stage=reader.stage, session_call=sessions,
                 hygiene_call=sessions.hygiene, hygiene_check=hygiene_check, hygiene_settings=config['hygiene'],
                 flex_escalation=config['flex_escalation'], look=TagLook(repo), settings=config['settings'],
-                run=run, deliver=deliver, drain_session=session,
-                cut_demand=lambda: read_cut_demand(directory / CUT_DEMAND_FILE, session))
+                run=run, deliver=deliver, drain_session=session)
         except (ConfigError, RunnerError, KnowledgeError, host_runtime.CuratorHostError, OSError, ValueError, KeyError, TypeError) as error:
             print(f'curator_runner: {error}', file=sys.stderr)
             return FAILED

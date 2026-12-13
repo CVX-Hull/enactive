@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 import sys
 
-SPECTATOR_VIEW = 'spectator-view/15'
+SPECTATOR_VIEW = 'spectator-view/16'
 COMPUTER_STATUS = 'computer-status/3'
 COMPUTER_SOURCE = 'computer-source/1'
 COMPUTER_PAUSE = 'computer-pause/1'
@@ -109,7 +109,7 @@ def host_coverage_milestone(value: dict) -> dict | None:
 
 PLAYER_SERVICE_RESULT = 'player-service-result/2'
 CURATOR_RUNNER_STATUS = 'curator-runner-status/3'
-CURATOR_RUNNER_POLL = 'curator-runner-poll/3'
+CURATOR_RUNNER_POLL = 'curator-runner-poll/4'
 CURATOR_RUNNER_VERSION = 'curator-runner-version/2'
 CURATOR_RUNNER_EXAMINED = 'curator-runner-examined/3'
 CURATOR_RUNNER_STOPPED = 'curator-runner-stopped/1'

@@ -22,11 +22,11 @@ from harness.computer.launch import close_group
 from harness.contracts import (
     PLAYER_DRIVER as DRIVER_SCHEMA,
     PLAYER_HOST as HOST_SCHEMA,
-    PLAYER_HOST_INPUTS, PLAYER_HOST_TELEMETRY, coverage_delivery_key, host_coverage_milestone, wall_seconds,
+    PLAYER_HOST_INPUTS, PLAYER_HOST_TELEMETRY, coverage_delivery_key, host_coverage_milestone,
 )
 from harness.computer.protocol import ControlError,canonical,read_json
 from harness.curator.operational_notes import MAX_PERSISTED_BYTES, validate as validate_operational_notes
-from harness.curator.runner import COVERAGE_DELIVERY_FILE, CUT_DEMAND_FILE, CUT_DEMAND_TTL_SECONDS
+from harness.curator.runner import COVERAGE_DELIVERY_FILE
 from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
 from harness.money import format_usd, parse_usd, verified_pre_dispatch_refusal
 from harness.watch_terminal import actor_id_ordinal
@@ -391,22 +391,12 @@ def configured_estimate(amounts) -> float | None:
     return total if isfinite(total) else None
 
 
-def clear_cut_demand(path: Path) -> bool:
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        return False
-    return True
-
-
 class HostEvents:
     """Reconcile reported charges and unpriced attempts with a complete host settlement."""
     def __init__(self,path: Path, *, delivery: CoverageDelivery | None=None):
         self.stream=path.open('rb');self.buffer=b''
         self.delivery = delivery
         self.actor = None
-        self.demand_origin = None
-        self.first_published_wall = None
         self.requests=set();self.settled=None;self.handoff=None;self.player_finish=None;self.last_response_wall=None
         self.usage={};self.error=None;self.started=False
         self.open_tools=set()
@@ -418,56 +408,12 @@ class HostEvents:
         self.successful_response=False
         self.commits=[]
         self.pre_dispatch_refusals=set()
-        self.cut_demand = False
-        self.cut_demand_published = False
-        self.cut_demand_refresh = 0.
         # A present key with value None has a finished attempt and unknown provider cost.
         self.costs={}
 
     def in_flight(self) -> bool:
         settling = self.settled is None and (self.handoff is not None or self.player_finish is not None)
         return bool(self.requests - self.costs.keys() or self.open_tools or self.tool_use_pending or settling)
-
-    def sync_cut_demand(self, path: Path, session: str, *, restored: bool) -> None:
-        if restored:
-            self.cut_demand = False
-        if not self.cut_demand:
-            if self.cut_demand_published:
-                self.cut_demand_published = not clear_cut_demand(path)
-            self.cut_demand_refresh = 0.
-            self.demand_origin = self.first_published_wall = None
-            return
-        if self.demand_origin is None:
-            return
-        now = time.monotonic()
-        if now < self.cut_demand_refresh:
-            return
-        self.cut_demand_refresh = now + 1.
-        try:
-            if path.parent.is_dir():
-                request_id, generation, armed_wall = self.demand_origin
-                refreshed_wall = max(time.time(), armed_wall, self.first_published_wall or 0)
-                first = self.first_published_wall
-                if first is None:
-                    try:
-                        previous = read_json(path, maximum=2048)
-                        recorded = previous.get('first_published_wall') if isinstance(previous, dict) else None
-                        if (wall_seconds(recorded) and armed_wall <= recorded <= refreshed_wall
-                                and all(previous.get(key) == value for key, value in (
-                                    ('session', session), ('actor', self.actor), ('demand_generation', generation)))):
-                            first = recorded
-                    except (OSError, ValueError, RecursionError):
-                        pass
-                if first is None:
-                    first = refreshed_wall
-                atomic_sidecar(path, dict(session=session, actor=self.actor, demand_generation=generation,
-                                         request_id=request_id, armed_wall=armed_wall, refreshed_wall=refreshed_wall,
-                                         first_published_wall=first), replace=True)
-                self.first_published_wall = first
-                self.cut_demand_published = True
-                self.cut_demand_refresh = now + CUT_DEMAND_TTL_SECONDS / 4
-        except OSError:
-            pass
 
     def counted_usd(self) -> Decimal:
         total = Decimal(0)
@@ -547,23 +493,6 @@ class HostEvents:
                 self.uncertain_input=True
             elif kind=='abort':
                 self.abort=value
-            elif kind=='context-cut' and value.get('outcome') in ('held-back', 'cut'):
-                armed = value['outcome'] == 'held-back'
-                if armed and not self.cut_demand:
-                    request = value.get('request_id')
-                    if isinstance(request, str) and re.fullmatch(r'request-[1-9][0-9]{0,8}', request):
-                        try:
-                            ordinal = actor_id_ordinal(self.actor, error=ControlError)
-                            wall = datetime.fromisoformat(value['wall_time']).timestamp()
-                            # Actor and request ordinals are frozen in the trace, so replaying a held edge
-                            # reconstructs its generation without a durable counter file.
-                            generation = (ordinal - 1) * 10**9 + int(request[8:])
-                            self.demand_origin = request, generation, wall
-                        except (KeyError, TypeError, ValueError, OverflowError, OSError):
-                            self.demand_origin = None
-                        self.first_published_wall = None
-                        self.cut_demand_refresh = 0.
-                self.cut_demand = armed
             elif kind=='working-state-commit':
                 self.commits.append(value)
             elif kind=='request-start':
@@ -599,7 +528,6 @@ class HostEvents:
                 self.player_finish=value
             elif kind=='settled':
                 self.tool_use_pending=False
-                self.cut_demand = False
                 self.settled=value
         return True
 
@@ -817,7 +745,6 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
     runner_dir = directory / RUNNER_DIRECTORY
     delivery = CoverageDelivery(runner_dir / COVERAGE_DELIVERY_FILE, session)
     live = LiveKnowledge(live_updates, directory / 'delivered-knowledge.json', session=session, delivery=delivery)
-    demand_hint = runner_dir / CUT_DEMAND_FILE
     live.start(application)
     outcome, last_actor = 'incomplete', None
     actor_count = observed_attempts = unreported_attempts = consecutive_failures = 0
@@ -914,7 +841,6 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                         final_report_deadline = None
                         while child.poll() is None:
                             events.read()
-                            events.sync_cut_demand(demand_hint, session, restored=live.restored)
                             now = time.monotonic()
                             application.host = dict(index=index, model=route['model']['id'], provider=route['model']['provider'],
                                 observed_attempts=observed_attempts + len(events.requests),
@@ -938,7 +864,6 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                                         or (now >= final_report_deadline and not events.in_flight())):
                                     break
                             stopped.wait(.1)
-                    clear_cut_demand(demand_hint)
                     cleanup = record['cleanup'] = close_group(child)
                     record.update(events.finish())
                     if stopped.is_set():
@@ -1004,7 +929,6 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                     runtime.stop('Actor orchestration failed')
                     record['orchestration_error'] = f'{type(exc).__name__}: {str(exc)[:500]}'
                 finally:
-                    clear_cut_demand(demand_hint)
                     live.end()
                     if 'cleanup' not in record:
                         record['cleanup'] = close_group(child) if child else dict(process_absent=True, group_absent=True)

@@ -414,11 +414,9 @@ def curator_inputs(directory):
     poll_file = root / 'polls.jsonl'
     poll = json.loads(poll_file.read_bytes())
     endpoint = '2' * 32
-    poll.update(decision=dict(leading_actor=ACTOR, leading_run_length=20, actor_ended=False,
-                              regular_threshold=40, demand_threshold=20, disposition='demand_accelerated',
+    poll.update(decision=dict(leading_actor=ACTOR, leading_run_length=40, actor_ended=False,
+                              regular_threshold=40, disposition='regular',
                               window_label='water-session'),
-                demand=dict(disposition='fresh', actor=ACTOR, demand_generation=2, request_id='request-2',
-                            armed_wall=stamp - 1, first_published_wall=stamp - .9, refreshed_wall=stamp - .5),
                 coverage_delivery=dict(actor_id=ACTOR, version='v1', operation_id=endpoint,
                     confirmed_wall=stamp - .9, export_ready_wall=stamp - .8, driver_list_ready_wall=stamp - .7,
                     host_staged_wall=stamp - .6, host_adopted_wall=stamp - .5, host_adopted_request_id='request-2',

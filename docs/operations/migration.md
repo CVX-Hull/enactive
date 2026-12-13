@@ -34,11 +34,11 @@ lineage. Preserve the previous stores and draws as sealed evidence. Build new ex
 | Lineage, spend and finish-up | `lineage-head/3`, `lineage-config/2`, `operational-notes-head/1`, `spend-authorization/3` (rolling envelope held by the supervisor-owned `tools/spend_broker.py`), `finish-up-request/1` |
 | Working state and Resume | `player-working-state/5` |
 | Curator store and submissions | `curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `operational-notes/2`, `sleep-consolidation/2` |
-| Curator host and runner | `curator-window-store/1`, `curator-host/3`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/3`, `curator-runner-examined/3` |
+| Curator host and runner | `curator-window-store/1`, `curator-host/3`, `curator-runner-config/5`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/4`, `curator-runner-examined/3` |
 | Delivery and reads | `delivered-knowledge/7`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/2`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
 | Editorial state | `player-hint/2`, `hint-resolution/2`, `curator-hint-resolutions/1`, `delayed-outcome-queue/1` |
 | Computer boundary | `computer-session/2`, `computer-request/4`, `computer-operation/2`, `computer-start/2`, `computer-ready/2`, `computer-status/3`, `player-journal/3` |
-| Closure and spectator | `campaign-receipt/11`, `player-driver/11`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/15`, `trace-projection/4` |
+| Closure and spectator | `campaign-receipt/11`, `player-driver/11`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/16`, `trace-projection/4` |
 | Evaluation records | `dev-run/4`, `run-metrics/2`, `probe-episodes/2` |
 | Actor projection | `player-computer-result/2`, `player-computer-operation/2`, `player-error/2`, `player-transport/2` |
 
@@ -49,8 +49,10 @@ it can index the current actor logs from their original contents.
 Use `--working-state` and `--working-state-out` for live host invocation.
 The [Resume procedure](campaign-run.md#clean-stop-resume) requires exact
 receipt-bound plan bytes. It removes `--allow-telemetry-agenda-fallback`.
-Resume and lineage advance require `player-working-state/5`. Start a fresh lineage for
-older checkpoints and inspect their sealed sessions through the read-only historical readers.
+Resume and lineage advance require `player-working-state/5`. Resume also validates
+`curator-runner-config/5` (without `demand_steps`) and refuses frozen `/4` curator configs
+before launch. Start a fresh lineage for older checkpoints and inspect their sealed
+sessions through the read-only historical readers.
 Isolated read-only [historical readers](../contracts/evaluation-record.md#implementation-rules)
 (`harness/historical/`, invoked via `tools/evaluate.py --historical`)
 accept only individually indexed sessions with their exact version tuples, including

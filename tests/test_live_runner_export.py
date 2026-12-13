@@ -81,7 +81,7 @@ def test_trace_keeps_the_read_identifier_mode():
                                   dict(hygiene=dict(pass_cap_usd='0.2')), dict(hygiene=dict(max_spend_share='0.1'))])
 def test_runner_rejects_retired_spend_fields(tmp_path, extra):
     path = tmp_path / 'runner.json'
-    value = dict(schema='curator-runner-config/4', arm='terra', knowledge_root=str(tmp_path / 'knowledge' / 'stand-in'))
+    value = dict(schema='curator-runner-config/5', arm='terra', knowledge_root=str(tmp_path / 'knowledge' / 'stand-in'))
     path.write_text(json.dumps(value | extra))
     with pytest.raises(live_runner.ConfigError):
         live_runner.read_config(path, tmp_path)
@@ -93,7 +93,7 @@ def test_runner_rejects_retired_spend_fields(tmp_path, extra):
 
 def test_session_passes_supervisor_capability_and_bounded_window_to_current_host(tmp_path, monkeypatch):
     path = tmp_path / 'runner.json'
-    path.write_text(json.dumps(dict(schema='curator-runner-config/4', arm='terra',
+    path.write_text(json.dumps(dict(schema='curator-runner-config/5', arm='terra',
         knowledge_root=str(tmp_path / 'knowledge' / 'stand-in'), upstream='http://127.0.0.1:12345')))
     config = live_runner.read_config(path, tmp_path)
     broker = 'http://127.0.0.1:12345/cap/' + 'a' * 64

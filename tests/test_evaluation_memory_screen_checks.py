@@ -648,8 +648,8 @@ def prefix(end: dict | None, restore: dict | None = None) -> dict:
 
 
 def poll(wall: float, end: dict | None, restore: dict | None = None, outcome: str = 'read') -> dict:
-    """A `curator-runner-poll/3` row: `ended_wall` and the bounded `covered_prefix` beside each other."""
-    return dict(schema='curator-runner-poll/3', session=SESSION, ended_wall=wall, outcome=outcome,
+    """A `curator-runner-poll/4` row: `ended_wall` and the bounded `covered_prefix` beside each other."""
+    return dict(schema='curator-runner-poll/4', session=SESSION, ended_wall=wall, outcome=outcome,
         covered_prefix=prefix(end, restore))
 
 
@@ -668,7 +668,7 @@ def test_the_schedule_command_writes_the_runner_record_as_a_schedule(tmp_path):
     restore = restoring(BASE + 4.25)
     directory = runner_files(run, [poll(BASE + 1, None), poll(BASE + 2, None), poll(BASE + 3, b2),
         poll(BASE + 4, b2, outcome='failed')], status_of(BASE + 5, a1, restore),
-        tail='{"schema": "curator-runner-poll/3", "ended')
+        tail='{"schema": "curator-runner-poll/4", "ended')
     before = (directory / 'polls.jsonl').read_bytes()
     # the restore the status file first shows happened between the last poll and the status: at `restore.wall`
     expected = schedule(change(BASE + 1), change(BASE + 3, 'actor-1', 3, 'b2'), change(BASE + 4.25, 'actor-1', 1, 'a1', restore=True))
@@ -680,7 +680,7 @@ def test_the_schedule_command_writes_the_runner_record_as_a_schedule(tmp_path):
 
 
 @pytest.mark.parametrize('polls, refusal', [
-    ([dict(poll(BASE, None), schema='curator-runner-poll/1')], 'polls.jsonl row 1: unsupported schema; expected curator-runner-poll/3'),
+    ([dict(poll(BASE, None), schema='curator-runner-poll/1')], 'polls.jsonl row 1: unsupported schema; expected curator-runner-poll/4'),
     ([{k: v for k, v in poll(BASE, None).items() if k != 'covered_prefix'}], 'polls.jsonl row 1: no ended_wall and covered prefix'),
     ([poll(BASE, None), {k: v for k, v in poll(BASE, None).items() if k != 'ended_wall'}], 'row 2: no ended_wall'),
     ([poll(BASE + 1, None), poll(BASE, dict(actor_id='actor-1', op_seq=1, operation=opid('a1')))], 'change 2: its time is earlier'),
@@ -836,19 +836,25 @@ def sealed_poll(wall: float, end: dict | None, restore: dict | None = None) -> d
 
 
 # R-TECH-DEBT: indexed archives must decode without reinstating the live legacy reader.
-def test_sealed_flat_poll_is_decoded_only_for_an_indexed_telemetry_18_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize('host, poll_schema', [
+    ('player-host/18', 'curator-runner-poll/2'),
+    ('player-host/19', 'curator-runner-poll/3'),
+])
+def test_sealed_flat_poll_is_decoded_only_for_its_indexed_archive(tmp_path, monkeypatch, host, poll_schema):
     from tools.eviction_prefix_replay import read_runner_rows
 
     run = tmp_path / 'run'
     run.mkdir()
     (run / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/19', session=SESSION, context={})))
-    runner_files(run, [dict(poll(BASE, None), schema='curator-runner-poll/2')],
-                             status_of(BASE + 1, None))
+    directory = runner_files(run, [dict(poll(BASE, None), schema=poll_schema,
+        decision=dict(leading_actor='actor-1', leading_run_length=40, actor_ended=False,
+            regular_threshold=40, disposition='regular', window_label='w1'),
+        coverage_delivery=None)], status_of(BASE + 1, None))
     assert read_runner_rows(run, 'polls.jsonl') == ([], False)
-    with pytest.raises(ScheduleError, match='expected curator-runner-poll/3'):
+    with pytest.raises(ScheduleError, match='expected curator-runner-poll/4'):
         schedule_from_runner(run)
 
-    combination = next(c for c in archive.ARCHIVE_COMBINATIONS if c.versions['host'] == 'player-host/18')
+    combination = next(c for c in archive.ARCHIVE_COMBINATIONS if c.versions['host'] == host)
     index = tmp_path / 'index.json'
     index.write_text(json.dumps(dict(schema=archive.ARCHIVE_INDEX_SCHEMA,
         sessions={SESSION: dict(study='fixture', run='run', versions=combination.versions)})))
@@ -864,20 +870,26 @@ def test_sealed_flat_poll_is_decoded_only_for_an_indexed_telemetry_18_run(tmp_pa
     entry = archive.archive_entry(json.loads((run / 'manifest.json').read_bytes()))
     rows, complete = read_runner_rows(run, 'polls.jsonl', archive=entry)
     assert complete and rows[0]['ended_wall'] == BASE
+    assert ('decision' in rows[0] and 'coverage_delivery' in rows[0]) == (host == 'player-host/19')
+    (directory / 'polls.jsonl').write_text(json.dumps(poll(BASE, None)) + '\n')
+    with pytest.raises(ScheduleError, match=f'expected {poll_schema}'):
+        schedule_from_runner(run)
+    assert read_runner_rows(run, 'polls.jsonl', archive=entry) == ([], False)
 
 
-@pytest.mark.parametrize('disposition, count, demand, delivery, diagnosis', [
-    ('below_threshold', 3, 'absent', None, 'no-opportunity'),
-    ('below_threshold', 15, 'stale', None, 'missed-demand-hint'),
-    ('demand_accelerated', 15, 'fresh', None, 'slow-completion'),
-    ('regular', 25, 'fresh', dict(actor_id='actor-1', confirmed_wall=BASE, host_adopted_wall=None), 'delivery-lag'),
+@pytest.mark.parametrize('disposition, delivery, diagnosis', [
+    ('below_threshold', None, 'no-opportunity'),
+    ('blocked', None, 'no-opportunity'),
+    ('unevaluated', None, None),
+    ('ended_tail', None, 'slow-completion'),
+    ('regular', None, 'slow-completion'),
+    ('regular', dict(actor_id='actor-1', confirmed_wall=BASE, host_adopted_wall=None), 'delivery-lag'),
 ])
-def test_cut_diagnosis_uses_scoped_poll_evidence(disposition, count, demand, delivery, diagnosis):
+def test_cut_diagnosis_uses_scoped_poll_evidence(disposition, delivery, diagnosis):
     from tools.memory_screen_checks import coverage_wait_diagnosis
 
-    row = dict(ended_wall=BASE + 1, decision=dict(disposition=disposition, leading_actor='actor-1',
-        leading_run_length=count, demand_threshold=10), demand=dict(disposition=demand, actor='actor-1'),
-        coverage_delivery=delivery)
+    row = dict(ended_wall=BASE + 1, decision=dict(disposition=disposition, leading_actor='actor-1'),
+               coverage_delivery=delivery)
     assert coverage_wait_diagnosis([row], 'actor-1', BASE, BASE + 2) == diagnosis
 
 

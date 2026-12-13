@@ -836,10 +836,10 @@ def test_malformed_runner_rows_leave_the_base_replay_intact(tmp_path):
     directory = tmp_path / 'curator-runner'
     directory.mkdir()
     (directory / 'polls.jsonl').write_text(
-        '{"schema": "curator-runner-poll/3", "ended_wall": 24, "covered_prefix": {"settled_through": 5, "end": 4}}\n'
-        '{"schema": "curator-runner-poll/3", "ended_wall": 25}\n{not json\n[1]\n'
-        '{"schema": "curator-runner-poll/3", "ended_wall": 26, "covered_prefix": {}}\n'
-        '{"schema": "curator-runner-poll/3", "ended_wall": 27, "covered_prefix": {"settled_through": 7}}\n'
+        '{"schema": "curator-runner-poll/4", "ended_wall": 24, "covered_prefix": {"settled_through": 5, "end": 4}}\n'
+        '{"schema": "curator-runner-poll/4", "ended_wall": 25}\n{not json\n[1]\n'
+        '{"schema": "curator-runner-poll/4", "ended_wall": 26, "covered_prefix": {}}\n'
+        '{"schema": "curator-runner-poll/4", "ended_wall": 27, "covered_prefix": {"settled_through": 7}}\n'
         '{"half')
     (directory / 'versions.jsonl').write_text(
         '{"baseline": false, "first_present_ended_wall": 25}\n'
@@ -850,7 +850,7 @@ def test_malformed_runner_rows_leave_the_base_replay_intact(tmp_path):
     versions, versions_complete = read_runner_rows(tmp_path, 'versions.jsonl')
     assert [row['ended_wall'] for row in polls] == [24, 25, 26, 27] and not polls_complete and versions_complete
     # A file with only an unterminated truncated line is partial, not complete.
-    (directory / 'truncated.jsonl').write_text('{"schema": "curator-runner-poll/3", "ended_wall": 25')
+    (directory / 'truncated.jsonl').write_text('{"schema": "curator-runner-poll/4", "ended_wall": 25')
     assert read_runner_rows(tmp_path, 'truncated.jsonl') == ([], False)
     requests = [cut_row('r1', 'held-back', wall=20), cut_row('r2', 'cut', wall=30)]
     [span] = held_cut_intervals(requests, polls, versions, runner_complete=polls_complete and versions_complete)

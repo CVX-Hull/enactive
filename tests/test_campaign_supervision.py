@@ -58,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_GET(self):
-        body = json.dumps(dict(schema='spectator-view/15', items=[])).encode()
+        body = json.dumps(dict(schema='spectator-view/16', items=[])).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -111,7 +111,7 @@ pathlib.Path(os.environ['FIXTURE_RELEASED']).touch()
 """
 RUNNER_POLLED = """import json, pathlib, sys, time
 _state = pathlib.Path(sys.argv[1]) / 'curator-runner'
-(_state / 'polls.jsonl').write_text(json.dumps(dict(schema='curator-runner-poll/3', poll_id=1, outcome='read',
+(_state / 'polls.jsonl').write_text(json.dumps(dict(schema='curator-runner-poll/4', poll_id=1, outcome='read',
                                                     began_wall=time.time())) + '\\n')
 (_state / 'status.json').write_text(json.dumps(dict(schema='curator-runner-status/3', session=sys.argv[2],
                                                     state='polling')))
@@ -403,7 +403,7 @@ def test_supervised_direct_pause_uses_shared_arbiter_and_private_fence_applies_o
     'clean-game-lock-contention',
 ])
 def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tmp_path, monkeypatch, phase):
-    curator = dict(arm='terra', schema='curator-runner-config/4',
+    curator = dict(arm='terra', schema='curator-runner-config/5',
                    knowledge_root=str(tmp_path / '.runtime/knowledge/fixture'))
     run, profile = package(tmp_path, curator=curator if phase in ('planned-drain', 'clean', 'clean-fsync-failure') else None)
     digest = file_sha256(run / 'manifest.json')
@@ -732,7 +732,7 @@ def test_supervised_viewer_attaches_the_session_sleep_summary(tmp_path, monkeypa
 
 def _handshake(tmp_path, monkeypatch, *, curator=False):
     """A package bound to stand-in services, with the gateway port published for Pause and probes."""
-    config = dict(arm='terra', schema='curator-runner-config/4', knowledge_root=str(tmp_path / '.runtime/knowledge/f'))
+    config = dict(arm='terra', schema='curator-runner-config/5', knowledge_root=str(tmp_path / '.runtime/knowledge/f'))
     run, profile = package(tmp_path, curator=config if curator else None)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
     broker = stand_in_broker()
@@ -983,7 +983,7 @@ def test_broker_holds_dispatch_until_admitted_and_runner_poll_requires_fresh_tim
     (runner_dir / 'status.json').write_text(json.dumps(dict(
         schema='curator-runner-status/3', session=SESSION, state='polling')))
     (runner_dir / 'polls.jsonl').write_text(json.dumps(dict(
-        schema='curator-runner-poll/3', poll_id=1, outcome='read', began_wall=100.0)) + '\n')
+        schema='curator-runner-poll/4', poll_id=1, outcome='read', began_wall=100.0)) + '\n')
     assert guard._runner_polled(runner_dir, SESSION, min_began_wall=200.0) is False
     assert guard._runner_polled(runner_dir, SESSION, min_began_wall=100.0) is True
 

@@ -108,7 +108,7 @@ Node tests: `cd tools/curator_host && npm test`.
 - An interleaved hygiene pass clamps its request output limit to
   `min(host.max_output_tokens, 8,192)`. It sets no dollar cap: its spend is drawn from the shared
   rolling `spend-authorization/3` envelope, which the broker holds and settles. Configurable
-  `hygiene` fields in `curator-runner-config/4` are `enabled`, `min_windows: 3`,
+  `hygiene` fields in `curator-runner-config/5` are `enabled`, `min_windows: 3`,
   `max_unexamined_steps: 25`, `max_requests: 8`, `wall_seconds: 150` (`120 s` host wall) and
   `max_consecutive_failures: 2`, the defaults of `HygieneSettings` in `harness/curator/runner.py`.
 - The host reads its `broker_url` (must be `http://127.0.0.1:<port>/cap/<64 hex>`) from its frozen
@@ -233,7 +233,7 @@ and scientific use requires an approved runtime freeze that includes the explici
 Nothing else Pi sends may be refused: the broker allowlist and the ledger's refusal records are the check
 (the [#454 record](../acceptance/2026-11-08-curator-shadow-454.md#isolation) holds the runs' result).
 
-**Live route escalation.** A fresh session uses `curator-runner-config/4`, with
+**Live route escalation.** A fresh session uses `curator-runner-config/5`, with
 `flex_escalation` omitted or `null` by default. On a Flex-capable arm with the
 Flex tier and its automatic provider pin, set `"flex_escalation": {}` to opt in.
 The three closed keys let the operator set the deferral threshold (`after_deferrals`,

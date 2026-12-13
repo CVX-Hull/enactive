@@ -698,7 +698,7 @@ def test_macos_seatbelt_curator_dress_rehearsal(tmp_path, monkeypatch):
         return curator_script(body['messages'])
 
     with OpenRouterStandIn(player=single_actor_player, curator=tracked_curator, usage=long_context) as stand_in:
-        curator = dict(schema='curator-runner-config/4', arm='terra', service_tier='default',
+        curator = dict(schema='curator-runner-config/5', arm='terra', service_tier='default',
                        knowledge_root=str(tmp_path / '.runtime/knowledge/dress-curator'),
                        upstream=stand_in.origin, trigger_steps=20, ceiling_steps=20,
                        poll_seconds=.1, watch_seconds=.1, hygiene=dict(enabled=False))
@@ -798,7 +798,7 @@ def test_macos_seatbelt_and_compiled_sdl_dress_rehearsal(tmp_path, monkeypatch):
         return curator_script(body['messages'])
 
     with OpenRouterStandIn(player=sdl_player, curator=tracked_curator, usage=long_context) as stand_in:
-        curator = dict(schema='curator-runner-config/4', arm='terra', service_tier='default',
+        curator = dict(schema='curator-runner-config/5', arm='terra', service_tier='default',
                        knowledge_root=str(tmp_path / '.runtime/knowledge/dress-sdl'),
                        upstream=stand_in.origin, trigger_steps=20, ceiling_steps=20,
                        poll_seconds=.1, watch_seconds=.1, hygiene=dict(enabled=False))

@@ -8,18 +8,25 @@ POLLS = 'polls.jsonl'
 STATUS = 'status.json'
 POLL_SCHEMA = 'curator-runner-poll/1'
 STATUS_SCHEMA = 'curator-runner-status/2'
+FLAT_POLL_SCHEMAS = {18: 'curator-runner-poll/2', 19: 'curator-runner-poll/3'}
 
 
 def uses_flat_runner_records(archive) -> bool:
-    return archive is not None and archive.combination.versions['host_telemetry'] == 18
+    return archive is not None and archive.combination.versions['host_telemetry'] in FLAT_POLL_SCHEMAS
 
 
 def read_flat_poll(archive, row: dict) -> dict:
-    schema = 'curator-runner-poll/2'
-    if not uses_flat_runner_records(archive) or not isinstance(row, dict) or row.get('schema') != schema:
+    if not uses_flat_runner_records(archive):
+        raise ScheduleError('archive has no flat curator poll schema')
+    telemetry = archive.combination.versions['host_telemetry']
+    schema = FLAT_POLL_SCHEMAS[telemetry]
+    if not isinstance(row, dict) or row.get('schema') != schema:
         raise ScheduleError(f'unsupported schema; expected {schema}')
-    # Legacy records have neither scheduling decisions nor delivery milestones.
-    return {key: row[key] for key in ('schema', 'began_wall', 'ended_wall', 'outcome', 'covered_prefix') if key in row}
+    keys = ('schema', 'began_wall', 'ended_wall', 'outcome', 'covered_prefix')
+    if telemetry == 19:
+        keys += ('decision', 'coverage_delivery')
+    # The historical joins use poll timing and coverage (plus telemetry-19 decision/delivery diagnostics).
+    return {key: row[key] for key in keys if key in row}
 
 
 SCHEDULE_SCHEMA = 'curator-coverage-schedule/1'
