@@ -414,6 +414,10 @@ def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeyp
             reads.append(('provenance', version))
             return PROVENANCE
 
+        def tag_commit(self, tag):
+            assert tag == version
+            return ('a' if tag == 'v1' else 'b') * 40
+
     class Runner:
         state = 'ended'
 
@@ -434,12 +438,6 @@ def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeyp
     config = dict(knowledge_root=tmp_path, upstream='stand-in', settings={}, hygiene=None, flex_escalation=None)
     monkeypatch.setattr(live_runner, 'read_config', lambda *_: config)
     monkeypatch.setattr(live_runner, 'Repository', lambda *_: repo)
-    def git(path, *args):
-        assert path == tmp_path
-        assert args == ('rev-parse', '--verify', f'refs/tags/{version}^{{commit}}')
-        return (('a' if version == 'v1' else 'b') * 40 + '\n').encode('ascii')
-
-    monkeypatch.setattr(live_runner, '_git', git)
     monkeypatch.setattr(live_runner, 'journal', lambda *_: None)
     monkeypatch.setenv('ENACTIVE_CURATOR_BROKER_URL', 'http://127.0.0.1:9876/cap/' + 'a' * 64)
     monkeypatch.setattr(live_runner, 'delivery_target', lambda *_, **__: (False, None, None, None, None))
