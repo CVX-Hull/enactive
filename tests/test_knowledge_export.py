@@ -232,13 +232,15 @@ def test_the_reader_accepts_coverage_with_an_actor_and_no_step():
 
 @pytest.mark.parametrize('fields', [dict(schema='curator-fact/5'), dict(scope={'game': 'other'}),
                                    dict(record='other')])
-def test_published_export_refuses_old_or_invalid_records_even_if_retired(tmp_path, monkeypatch, fields):
+def test_published_export_refuses_old_or_invalid_records_even_if_retired(tmp_path, fields):
     from harness.curator.knowledge import KnowledgeError, Repository
     from tools.knowledge_export import published
     record = dict(schema='curator-fact/8', record='fact', scope={'game': 'game'}, retired={})
-    monkeypatch.setattr(Repository, 'records', lambda self, version: [record | fields])
+    repo = Repository(tmp_path, 'game')
+    repo.ensure()
+    version = repo.commit({'facts.jsonl': (json.dumps(record | fields) + '\n').encode()}, 'Publish invalid record')
     with pytest.raises(KnowledgeError, match='invalid record'):
-        published(tmp_path/'game', 'v8')
+        published(repo, version)
 
 
 def test_tag_commit_resolves_published_git_tag(tmp_path):
@@ -582,10 +584,10 @@ def test_two_restores_cannot_readmit_a_discarded_publication_with_surviving_evid
     version = builder.commit_version(coverage_session=run, last_step=21)
     assert version == 'v7'
 
-    target = ke._target(builder.path, version, 'pond', 'main', {})
-    assert target.evidence(target.snapshot.positions(old), 'main', target.snapshot) is True
-    assert target.relation(old, 'main') is None
-    assert not target.disclose_old_id(old, set(), False)
+    with ke._target(builder.path, version, 'pond', 'main', {}) as target:
+        assert target.evidence(target.snapshot.positions(old), 'main', target.snapshot) is True
+        assert target.relation(old, 'main') is None
+        assert not target.disclose_old_id(old, set(), False)
     delivered = ke.published(builder.path, version, world='pond', lineage='main')
     assert old['id'] not in json.dumps(delivered)
 
@@ -947,12 +949,12 @@ def test_b2_anchor_display_never_leaks_across_lineages_retracted_or_withheld_fac
     assert filtered['facts'][0]['anchor_display'] == 'camp van'
 
     # Repo-level _project with withholding also never falls back into snapshot history when anchor is withheld.
-    target = knowledge_export._target(builder.path, version, 'world', 'main', {})
-    eligible, _ = target.knowledge()
-    repo_draw = knowledge_export._draw_record(eligible, seed=0)
-    for unit in repo_draw['units']:
-        unit['withheld'] = (unit['id'] == 'van-burned')
-    repo_filtered = knowledge_export._project(eligible, repo_draw, withholds=True, target=target)
+    with knowledge_export._target(builder.path, version, 'world', 'main', {}) as target:
+        eligible, _ = target.knowledge()
+        repo_draw = knowledge_export._draw_record(eligible, seed=0)
+        for unit in repo_draw['units']:
+            unit['withheld'] = (unit['id'] == 'van-burned')
+        repo_filtered = knowledge_export._project(eligible, repo_draw, withholds=True, target=target)
     assert repo_filtered['facts'][0]['anchor_display'] == 'camp van'
 
     # K2 parity: when an anchor key ended historically, filter_delivery under withholding matches repo-level _project.
@@ -967,9 +969,9 @@ def test_b2_anchor_display_never_leaks_across_lineages_retracted_or_withheld_fac
         unit['withheld'] = False
     ended_filtered = knowledge_export.filter_delivery(main_ended_full, ended_draw)
     assert ended_filtered['facts'][0]['anchor_display'] == 'camp van'
-    target_v3 = knowledge_export._target(builder.path, v3, 'world', 'main', {})
-    elig_v3, _ = target_v3.knowledge()
-    repo_ended_filtered = knowledge_export._project(elig_v3, ended_draw, withholds=True, target=target_v3)
+    with knowledge_export._target(builder.path, v3, 'world', 'main', {}) as target_v3:
+        elig_v3, _ = target_v3.knowledge()
+        repo_ended_filtered = knowledge_export._project(elig_v3, ended_draw, withholds=True, target=target_v3)
     assert repo_ended_filtered['facts'][0]['anchor_display'] == 'camp van'
 
 

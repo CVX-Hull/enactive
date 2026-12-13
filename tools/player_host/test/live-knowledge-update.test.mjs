@@ -2,11 +2,13 @@
 // R-REGRESSION for the contract's update rules, with a scripted provider and the real application over MCP.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { constants } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setImmediate, setTimeout as wait } from 'node:timers/promises';
 import { deliveryScenario, emptyKnowledge as empty, knowledge, listUpdate, publishUpdateBatch } from './delivery-scenario.mjs';
 import { updateDelivery, updateEntry, validateKnowledge } from '../knowledge.mjs';
@@ -89,6 +91,63 @@ test('a listed newer version reaches the next request as its own delimited messa
   assert.ok(!sent[0].messages.some(m => messageText(m).includes('KNOWLEDGE UPDATE')));
   assert.equal(sent[1].messages.filter(m => m.role === 'user' && messageText(m) === update.text).length,1,'the update is its own user message');
   for (let i=1;i<sent.length;i++) assert.deepEqual(sent[i].messages.slice(0,sent[i-1].messages.length),sent[i-1].messages,'every request extends the previous one');
+});
+
+for (const fallback of [false, true]) {
+  test(fallback ? 'the one-second poll delivers when the directory watch cannot start'
+    : 'an atomic list replacement wakes the reader before the one-second poll',async t => {
+    const dir = await directory(t), value = newer();
+    // Leave the timer frozen during the atomic-replacement test. Advance it explicitly
+    // in the fallback test, where the watched directory does not exist at startup.
+    t.mock.timers.enable({apis:['setInterval']});
+    const source = fallback ? join(dir,'late') : dir;
+    const list = join(source,'actors/actor-1/knowledge-updates.jsonl');
+    if (!fallback) {
+      await mkdir(dirname(list),{recursive:true});
+      await writeFile(list,'');
+    }
+
+    let initialRead = false, staged = false;
+    const data = JSON.stringify(value), parse = JSON.parse;
+    t.mock.method(JSON,'parse',(text, reviver) => {
+      const decoded = parse(text, reviver);
+      if (decoded?.id === 1 && decoded.ok === !fallback && (fallback || decoded.data === '')) initialRead = true;
+      if (text === data) staged = true;
+      return decoded;
+    });
+    const {result,events} = await deliveryScenario(dir,{knowledgeUpdatesPath:list,playerFetch:play({1:async () => {
+      await waitFor(() => initialRead,'the initial list read');
+      await publishUpdateBatch(source,[value]);
+      if (fallback) {
+        t.mock.timers.tick(999);
+        assert.equal(staged,false);
+        t.mock.timers.tick(1);
+      }
+      await waitFor(() => staged,'the verified update while the first response is held');
+    }},2)});
+    assert.equal(result.ok,true);
+    assert.deepEqual(updates(events).map(e => [e.outcome,e.version,e.receiving_player_request_id]),
+      [['delivered','v3','request-2']]);
+  });
+}
+
+test('the isolated reader exits when its input closes with a directory watch active',async t => {
+  const dir = await directory(t), list = join(dir,'knowledge-updates.jsonl');
+  await writeFile(list,'');
+  const helper = fileURLToPath(new URL('../update-reader.mjs',import.meta.url));
+  const child = spawn(process.execPath,[helper,list],{stdio:['pipe','pipe','ignore']});
+  t.after(() => child.kill('SIGKILL'));
+  const closed = once(child,'close');
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data',chunk => { output += chunk; });
+  child.stdin.write(JSON.stringify({id:1,path:list})+'\n');
+  await waitFor(() => output.includes('"id":1'),'the initial helper read');
+  await writeFile(list+'.tmp','');
+  await rename(list+'.tmp',list);
+  await waitFor(() => output.includes('"changed":true'),'the active watch notification');
+  child.stdin.end();
+  await waitFor(() => child.exitCode !== null,'the helper to exit after stdin closes');
+  assert.deepEqual(await closed,[0,null]);
 });
 
 test('an entry or file that does not verify is refused with its reason and play goes on with the adopted version',async t => {

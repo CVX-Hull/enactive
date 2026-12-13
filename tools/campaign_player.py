@@ -71,9 +71,9 @@ class LiveKnowledge:
     version; the host reads that list. Between actors (after `end`) a version is adopted for the next
     actor's frozen file alone, which `begin` returns.
 
-    The runner also leaves its unbroken covered prefix. The driver lists verified coverage only
-    after adopting the version it names. A restore closes the coverage path for the admission,
-    and a successor's update list starts with that invalidation.
+    The runner also leaves its unbroken covered prefix. The driver lists verified coverage alongside
+    the knowledge entry or after it. A restore closes the coverage path for the admission, and a
+    successor's update list starts with that invalidation.
 
     During a run `start` makes the looks on a daemon thread, so a slow or stalled read of `source` never
     holds up the driver's deadline checks, settlement or handoff. `lock` protects the adopted state
@@ -112,7 +112,7 @@ class LiveKnowledge:
             self.actor_coverage = None
             if self.restored:
                 try:
-                    listing, _, _ = self._prepare_listing(target,self.current_coverage)
+                    listing, _, _ = self._prepare_listing(target,[self.current_coverage])
                     self._replace_listing(listing)
                     self.actor_coverage = self.current_coverage
                 except OSError as exc:
@@ -160,7 +160,8 @@ class LiveKnowledge:
                     self.refused.add(number)
                     print(f'campaign_player: live knowledge v{number} refused: {type(exc).__name__}: {str(exc)[:300]}',
                           file=sys.stderr,flush=True)
-            self._poll_coverage(target,generation)
+            else:
+                self._poll_coverage(target,generation)
 
     def _coverage_entry(self,data: bytes,number: int) -> dict:
         value = strict_loads(data)
@@ -192,12 +193,12 @@ class LiveKnowledge:
             self.coverage_reports.add(report)
             print(f'campaign_player: live coverage refused: {report}',file=sys.stderr,flush=True)
 
-    def _poll_coverage(self,target: Path | None,generation: int) -> None:
+    def _read_coverage(self,target: Path | None,generation: int,number: int) -> tuple[bytes,dict,bool] | None:
         with self.lock:
             if self.closed or self.generation != generation:
                 return
             previous, entry = self.last_coverage_bytes, self.current_coverage
-            restored, actor_coverage, number = self.restored, self.actor_coverage, self.number
+            restored, actor_coverage = self.restored, self.actor_coverage
         try:
             if restored:
                 data = previous
@@ -211,14 +212,24 @@ class LiveKnowledge:
             elif entry is None or target is None or entry == actor_coverage:
                 return
 
-            def adopt() -> None:
-                self.last_coverage_bytes, self.current_coverage = data, entry
-                if target is not None:
-                    self.actor_coverage = entry
-                self.restored = entry['restored']
+            return data, entry, target is not None and entry != actor_coverage
+        except Exception as exc:  # noqa: BLE001 - live coverage is optional and is retried off the driver thread
+            self._report_coverage(exc)
 
-            listing_target = target if entry != actor_coverage else None
-            self._publish_entry(entry,listing_target,generation,adopt)
+    def _adopt_coverage(self,data: bytes,entry: dict,target: Path | None) -> None:
+        self.last_coverage_bytes, self.current_coverage = data, entry
+        if target is not None:
+            self.actor_coverage = entry
+        self.restored = entry['restored']
+
+    def _poll_coverage(self,target: Path | None,generation: int) -> None:
+        coverage = self._read_coverage(target,generation,self.number)
+        if coverage is None:
+            return
+        data, entry, publish = coverage
+        try:
+            self._publish_entries([entry],target if publish else None,generation,
+                                  lambda: self._adopt_coverage(data,entry,target))
         except Exception as exc:  # noqa: BLE001 - live coverage is optional and is retried off the driver thread
             self._report_coverage(exc)
 
@@ -230,7 +241,7 @@ class LiveKnowledge:
         repository=held.value['repository_id']
         if repository is not None and value['repository_id']!=repository:
             raise ControlError('The version comes from another knowledge repository')
-        entry=None
+        entries=[]
         if target is not None:
             (target/'knowledge').mkdir(mode=0o700,exist_ok=True)
             name=f'knowledge/v{number}.json'
@@ -239,14 +250,20 @@ class LiveKnowledge:
                 stream.write(data);stream.flush();os.fsync(stream.fileno())
             temporary.chmod(0o600)
             os.replace(temporary,target/name)
-            entry=dict(schema=UPDATE_ENTRY_SCHEMA,version=value['version'],commit=value['commit'],
-                repository_id=value['repository_id'],file=name,sha256=hashlib.sha256(data).hexdigest(),coverage=value['coverage'])
+            entries.append(dict(schema=UPDATE_ENTRY_SCHEMA,version=value['version'],commit=value['commit'],
+                repository_id=value['repository_id'],file=name,sha256=hashlib.sha256(data).hexdigest(),coverage=value['coverage']))
+
+        coverage = self._read_coverage(target,generation,number)
+        if coverage is not None and coverage[2]:
+            entries.append(coverage[1])
 
         def adopt() -> None:
             application.set_knowledge(knowledge)
             self.current,self.data=knowledge,data
+            if coverage is not None:
+                self._adopt_coverage(coverage[0],coverage[1],target)
 
-        self._publish_entry(entry,target,generation,adopt)
+        self._publish_entries(entries,target,generation,adopt)
 
     @staticmethod
     def _write_listing(path: Path,data: bytes) -> None:
@@ -260,14 +277,14 @@ class LiveKnowledge:
             path.unlink(missing_ok=True)
             raise
 
-    def _prepare_listing(self,target: Path,entry: dict) -> tuple[tuple[Path,Path],bytes,bool]:
+    def _prepare_listing(self,target: Path,entries: list[dict]) -> tuple[tuple[Path,Path],bytes,bool]:
         path = target/UPDATES_FILE
         try:
             prefix, existed = path.read_bytes(), True
         except FileNotFoundError:
             prefix, existed = b'', False
         listing = (target/f'.{UPDATES_FILE}.tmp',path)
-        self._write_listing(listing[0],prefix+(canonical(entry)+'\n').encode('utf-8'))
+        self._write_listing(listing[0],prefix+''.join(canonical(entry)+'\n' for entry in entries).encode('utf-8'))
         return listing,prefix,existed
 
     @staticmethod
@@ -278,12 +295,12 @@ class LiveKnowledge:
             listing[0].unlink(missing_ok=True)
             raise
 
-    def _publish_entry(self,entry: dict | None,target: Path | None,generation: int,adopt: Callable[[],None]) -> None:
-        # The host reads either the old list or the complete new line. Adopt only after the rename,
+    def _publish_entries(self,entries: list[dict],target: Path | None,generation: int,adopt: Callable[[],None]) -> None:
+        # The host reads either the old list or the complete new list. Adopt only after the rename,
         # then roll back on this background thread if the actor stopped while the rename was in flight.
         listing = None
         if target is not None:
-            listing,prefix,existed = self._prepare_listing(target,entry)
+            listing,prefix,existed = self._prepare_listing(target,entries)
         with self.lock:
             stale = self.closed or self.generation != generation
         if stale:
