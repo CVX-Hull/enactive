@@ -15,7 +15,7 @@ import stat
 
 from jsonschema import Draft202012Validator
 
-from harness.contracts import CURATOR_COVERAGE, CURATOR_GATE, DELAYED_OUTCOME_QUEUE, HINT_RESOLUTION
+from harness.contracts import CURATOR_COVERAGE, CURATOR_GATE, DELAYED_OUTCOME_QUEUE, HINT_RESOLUTION, hint_excerpt
 from harness.evaluation.core.sources import MAX_JSON_FILE_BYTES
 from harness.jsonio import strict_loads
 from harness.trace.sidecar import ManifestError, validate
@@ -182,6 +182,22 @@ def read_rooted(root, *parts, maximum=MAX_JSON_FILE_BYTES):
         return contents(fd, maximum)
     return attempt(read)
 
+
+
+def tail_jsonl(root, *parts, maximum=64 << 10):
+    """Recent complete, rooted lines, reading a fixed-size suffix from a regular file."""
+    with opened_directory(root, *parts[:-1]) as directory:
+        fd = os.open(component(parts[-1]), FILE, dir_fd=directory)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('Expected a regular JSONL file')
+        start = max(0, info.st_size - maximum)
+        data = os.pread(fd, maximum, start)
+    finally:
+        os.close(fd)
+    lines = data.split(b'\n')
+    return lines[bool(start):-1]
 
 def rooted_status(root, *parts):
     """The `lstat` of a file of a run package, or None: missing, or behind a symlink."""
@@ -373,20 +389,23 @@ def _editorial_schema(name, definition=None):
     return Draft202012Validator(schema)
 
 
-def resolution_rows(value, *, session_id=None):
+def resolution_rows(value, *, session_id=None, ledger=False):
     if not isinstance(value, list):
         raise ValueError('invalid hint resolution list')
     validator = _editorial_schema('hint-resolution', 'row')
-    rows = []
-    seen = set()
+    rows = {}
     for row in value:
         if (not isinstance(row, dict) or row.get('schema') != HINT_RESOLUTION or not validator.is_valid(row)
-                or not _number(row['recorded_wall']) or row['hint_id'] in seen
+                or not _number(row['recorded_wall']) or not ledger and row['hint_id'] in rows
+                or 'excerpt' in row and row['excerpt'] != hint_excerpt(row['excerpt'])
                 or session_id is not None and row['session_id'] != session_id):
             raise ValueError('invalid hint resolution row')
-        seen.add(row['hint_id'])
-        rows.append(dict(row, hint_id=_safe(row['hint_id']), session_id=_safe(row['session_id'])))
-    return rows
+        rows.pop(row['hint_id'], None)
+        public_row = dict(row, hint_id=_safe(row['hint_id']), session_id=_safe(row['session_id']))
+        if 'excerpt' in row:
+            public_row.update(excerpt=hint_excerpt(public(row['excerpt'])), world=_safe(row['world']))
+        rows[row['hint_id']] = public_row
+    return list(rows.values())
 
 
 def resolution_summary(rows, status):

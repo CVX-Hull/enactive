@@ -81,10 +81,10 @@ weaken either: once play is live, a viewer failure shows **viewer unavailable**
 
 <a id="spectator-view-api-spectator-view12"></a>
 
-## Spectator view API (`spectator-view/13`)
+## Spectator view API (`spectator-view/14`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/13"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/14"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -373,6 +373,7 @@ request number; neither replaces the other.
 | `step` | `tool`, `intent` (`intent_source` is `player_claim`), `keys`, `status` (`ok`, `error`, `refused` or `pending`), `latency_ms`, `arguments_preview`, the request's `reported_provider`, `reported_cost_usd` and token counts, the identifiers, and `result` (mechanical status, reason and receipt dispositions). One request may issue several calls, each carrying the request's cost |
 | `context_cut` | Applied cuts with `outcome: "applied"`, `triggers`, `knowledge_version`, tokens and images before and after, `removed_turns`, `uncovered_turns` and `reason`. They can also record `cut_result` (`target`, `best_effort`, `rescue`), `cumulative_removed_turns`, `briefing_tokens` and `source_ids_count`. Unrecorded values are null. |
 | `coverage_wait` | A span opens on a held-back cut. A repeated reason and covered-operation edge extends the same wait. A different edge, an applied cut, actor settlement, a handoff to a successor actor or the end of the last actor's trace closes the observed span (`ended_by` is `superseded`, `cut`, `settled`, `handoff` or `trace_end`). It remains `active` only at `trace_end`. Fields include `start_request_id`, `end_request_id`, `duration_seconds`, `requests` and `peak_tokens`. |
+| `knowledge_coverage` | A bounded [host milestone](player-host-telemetry.md#telemetry), with stage, actor, version, endpoint, milestone wall, and the adoption request and uncovered-operation count or refusal reason when present. |
 | `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, typed `printed_counts` (`world`, `world_compact`, `leads`, `index`, `article_fact_ids`, `read_ids_world`, `read_ids_tactical`, `handbook`, `stale_premises`, `stale_dependents`) on briefings, and recorded delta counts and preview. |
 | `working_state` | `event` identifies a plan commit (`update_plan`, `cut`, `handoff` or `finish` cause), tail notice, handoff or finish. A commit includes its `ordinal` and digests. |
 | `finding` | `finding_kind` (`stall`, `death`, `custody_stop`, `handoff` or `run_end`), `seq_end`, `source`, `payload` |
@@ -747,6 +748,15 @@ spend and deferrals, the Hygiene health card renders `hygiene` (`state`,
 `last_version`, `pending_count`, where `state` includes `cooldown` and `half-open`), hygiene failure totals and `rate_breaker`
 (`state` and consecutive ingestion failures), and the full runner detail in run
 records renders `baseline_published` alongside the runner status fields.
+
+The Curator page also receives `latest_poll` with `source_status` and `status`.
+It reads the last complete `curator-runner-poll/3` row from a bounded suffix of
+the selected run's poll ledger. It projects the poll ID, decision, demand and
+coverage delivery timestamps described in the [curator contract](curator.md#live-runner-status).
+The Runner status disclosure shows these values. Session rows expose `poll_id`
+when their matching `curator-runner-examined/3` start is in the bounded examined
+suffix. The hint ledger view shows the latest outcome per hint. For `open` and
+`deferred`, it renders the bounded excerpt as a quotation with world and source IDs.
 
 ### Run curator sessions
 

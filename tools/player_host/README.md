@@ -7,7 +7,7 @@ status: active
 # Pi player host
 
 This private package is the Pi-based adapter that implements the host-neutral
-[player-host contract](../../docs/contracts/player-host.md) (`player-host/18`);
+[player-host contract](../../docs/contracts/player-host.md) (`player-host/19`);
 the campaign driver selects it only through the package's frozen `host.argv`.
 The [player interface component](../../docs/components/player-interface.md) describes
 the adapter's place in the run.
@@ -38,7 +38,7 @@ programmatic seam; tests inject `fetch` there. No fake-provider CLI is exposed.
 
 ## Frozen route and serving tier
 
-The closed route requires `schema: "player-host/18"`, `model`, `broker_url`,
+The closed route requires `schema: "player-host/19"`, `model`, `broker_url`,
 `request_timeout_seconds`, `service_tier`, `max_context_images`,
 `context_image_block`, `context_reserve_tokens`, `endpoint_costs`
 and `context_cut`. The block is an integer in `[1, max_context_images]`. The
@@ -559,7 +559,7 @@ Cut projection retains earlier update notices unless their assertions are
 represented in the new briefing or marker. Delivery telemetry records
 `delivered` after a successful priced response (with typed `printed` briefing IDs on `kind: "briefing"`), `undelivered` on a terminal
 delivery failure, `refused` for rejected input, and `empty-suppressed` for
-version adoption with no player-facing changes. Host telemetry version is 18.
+version adoption with no player-facing changes. Host telemetry version is 19.
 
 ## Private Operational Notes
 

@@ -26,8 +26,8 @@ export const DEFAULT_MAX_PAYLOAD_BYTES = 20 << 20;
 const BYTE_CUT_WATERMARK_RATIO = 0.85;
 const BYTE_CUT_TARGET_RATIO = 0.70;
 const WIRE_ENVELOPE_MARGIN = 64 * 1024;
-const PLAYER_HOST = 'player-host/18';
-export const HOST_TELEMETRY = 18;
+const PLAYER_HOST = 'player-host/19';
+export const HOST_TELEMETRY = 19;
 const identity = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 export const validActorId = value => typeof value === 'string' && /^actor-[1-9][0-9]*$/.test(value)
   && Number.isSafeInteger(Number(value.slice(6)));
@@ -1572,6 +1572,29 @@ export async function runHost(options) {
   const pendingKnowledgeUpdates = new Map();
   const pendingCoverageUpdates = [];
   const coveredByVersion = new Map();
+  const stagedCoverageByVersion = new Map();
+  const pendingCoverageEvents = new Map();
+  let adoptedCoverage, requestCoverage;
+  const coverageEvent = (stage, version, operation, extra = {}) => ({
+    stage, actor_id:options.actorId, version, operation_id:operation, milestone_wall:Date.now() / 1000, ...extra,
+  });
+  const stageCoverage = (version, operation) => {
+    pendingCoverageEvents.set(version, coverageEvent('staged', version, operation));
+  };
+  const flushCoverage = () => {
+    for (const event of pendingCoverageEvents.values()) emit('knowledge-coverage', event);
+    pendingCoverageEvents.clear();
+  };
+  const effectiveCoverage = target => {
+    let version = -1, operation = null;
+    for (const [number, endpoint] of coveredByVersion) {
+      if (number > version && number <= (versionNumber(target.version) ?? -1)) {
+        version = number;
+        operation = endpoint;
+      }
+    }
+    return {version, operation};
+  };
   const pendingRefusals = [];
   const failUpdateReads = () => {
     for (const resolve of pendingReads.values()) resolve(null);
@@ -1660,9 +1683,19 @@ export async function runHost(options) {
   };
   // Refusals wait in memory with the version held when they were decided and are recorded when the next
   // request is built (or when the actor ends), so the refresh itself never writes telemetry between events.
-  const refuseUpdate = (entry, reason, extra = {}) => { if (!updatesClosed) pendingRefusals.push({kind:'update', outcome:'refused',
-    version:entry?.version ?? null, previous_version:knowledge.version, coverage:entry?.coverage ?? null, reason, ...extra}); };
-  const flushRefusals = () => { for (const event of pendingRefusals.splice(0)) emit('knowledge-delivery', event); };
+  const refuseUpdate = (entry, reason, extra = {}) => {
+    if (updatesClosed) return;
+    const version = entry?.version ?? null;
+    pendingRefusals.push({delivery:{kind:'update', outcome:'refused', version, previous_version:knowledge.version,
+      coverage:entry?.coverage ?? null, reason, ...extra},
+    coverage:coverageEvent('refused', version, stagedCoverageByVersion.get(version) ?? null, {reason})});
+  };
+  const flushRefusals = () => {
+    for (const event of pendingRefusals.splice(0)) {
+      emit('knowledge-delivery', event.delivery);
+      emit('knowledge-coverage', event.coverage);
+    }
+  };
   const heldNumber = () => versionNumber(knowledge.version) ?? -1;
   // The listed file as the adopted version would be, or the reason it is refused.
   const verifiedUpdate = async entry => {
@@ -1690,7 +1723,13 @@ export async function runHost(options) {
       }
       const coverage = coverageEntry(line);
       if (!coverage) refuseUpdate(null, 'invalid-entry');
-      else if (coverage.session === options.session) pendingCoverageUpdates.push(coverage);
+      else if (coverage.session === options.session && (coverage.restored || coverage.actor_id === options.actorId)) {
+        pendingCoverageUpdates.push(coverage);
+        if (!coverage.restored) {
+          stagedCoverageByVersion.set(coverage.version, coverage.operation_id);
+          stageCoverage(coverage.version, coverage.operation_id);
+        }
+      }
     }
     entries.sort((a, b) => b.number - a.number);
     for (const entry of entries) {
@@ -1703,6 +1742,7 @@ export async function runHost(options) {
       if (entry.number <= heldNumber()) { refuseUpdate(entry, 'not-newer'); continue; }
       if (pendingKnowledgeUpdates.has(entry.number)) { refuseUpdate(entry, 'superseded'); continue; }
       pendingKnowledgeUpdates.set(entry.number, {entry, knowledge:value});
+      if (!stagedCoverageByVersion.has(entry.version)) stageCoverage(entry.version, null);
     }
   };
   // Starts a refresh unless one is outstanding, in which case that one runs once more when it finishes.
@@ -2086,7 +2126,7 @@ export async function runHost(options) {
           settledErrors.set(content, message);
         }
         if (result.isError === true) content.unshift({type:'text', text:'MCP isError: true'});
-        if (configuration.context_cut !== null && (createsOperation || name === 'player_handoff')) {
+        if ((configuration.context_cut !== null || options.knowledgeUpdates) && (createsOperation || name === 'player_handoff')) {
           // The adapter reports pre-submission rejections in text, without a stored operation record.
           const error = result.isError === true ? toolRecord(result) : null;
           if (!(error?.schema === 'player-error/2' && error.submission === 'none')) {
@@ -2316,13 +2356,7 @@ export async function runHost(options) {
         (original.bytePressure || original.projection.projectedBytes >= byteWatermark) && 'wire_bytes'].filter(Boolean);
       for (const trigger of pressure) if (!demand.includes(trigger)) demand.push(trigger);
       if (!demand.length && original.fits) return {plan:original, demand};
-      let coveredVersion = -1, effectiveCoveredOp = null;
-      for (const [version, operation] of coveredByVersion) {
-        if (version > coveredVersion && version <= (versionNumber(target.version) ?? -1)) {
-          coveredVersion = version;
-          effectiveCoveredOp = operation;
-        }
-      }
+      const {version:coveredVersion, operation:effectiveCoveredOp} = effectiveCoverage(target);
       const turns = contextTurns(validated, operationsByResult);
       const boundary = effectiveCoveredOp === null ? -1 : turns.findIndex(turn => turn.creatingOps.includes(effectiveCoveredOp));
       const maxCovered = turns[boundary]?.creatingOps.at(-1) === effectiveCoveredOp ? boundary : boundary - 1;
@@ -2458,7 +2492,13 @@ export async function runHost(options) {
       await imageWire.warm(validated.slice(cutState?.cutMessageIndex ?? 0));
       if (fatal) return messages;
       for (const entry of pendingCoverageUpdates.splice(0)) {
-        if (entry.restored) { cutRestored = true; cutDemand = []; heldCut = undefined; }
+        if (entry.restored && !cutRestored) {
+          cutRestored = true;
+          cutDemand = [];
+          heldCut = undefined;
+          requestCoverage = undefined;
+          emit('knowledge-coverage', coverageEvent('restored', null, null));
+        }
         else if (entry.actor_id === options.actorId) coveredByVersion.set(versionNumber(entry.version), entry.operation_id);
       }
       const candidates = [...pendingKnowledgeUpdates.values()].sort((a, b) => b.entry.number - a.entry.number);
@@ -2524,6 +2564,20 @@ export async function runHost(options) {
           plan.estimate = estimate;
         }
       }
+      if (!cutRestored) {
+        const {version, operation} = effectiveCoverage(target);
+        if (operation !== null && (adoptedCoverage?.version !== version || adoptedCoverage.operation !== operation)) {
+          const seen = new Set();
+          const operations = contextTurns(validated, operationsByResult).flatMap(turn => turn.creatingOps).filter(item => {
+            if (item === UNCOVERED_OPERATION) return true;
+            if (seen.has(item)) return false;
+            seen.add(item);
+            return true;
+          });
+          const count = operations.length - operations.indexOf(operation) - 1;
+          requestCoverage = {version, operation, count};
+        }
+      }
       knowledge = target;
       pendingStallNotice = undefined;
       cutState = plan.state;
@@ -2540,6 +2594,7 @@ export async function runHost(options) {
         value.kind !== 'update' || plan.notices.some(notice => notice.update === value));
       unsentDeliveries.push(...plan.deliveries);
       briefing = null;
+      flushCoverage();
       flushRefusals();
       const nextId = `request-${requests + 1}`;
       if (plan.suppressed) emit('knowledge-delivery', plan.suppressed);
@@ -2737,6 +2792,14 @@ export async function runHost(options) {
             emit('request-start', {request_id:attemptId, purpose:'player', logical_request_id:logicalRequestId, model:model.id, provider:model.provider,
               sdk_after_payload_ms:(attempts === 1 || stalled || midStreamRecovering || brokerTransientRecovering) && payloadReadyAt !== undefined ? fetchEntered - payloadReadyAt : null,
               host_inspection_ms:inspectionMs, ...sizes});
+            if (requestCoverage) {
+              const {version, operation, count} = requestCoverage;
+              emit('knowledge-coverage', coverageEvent('adopted', `v${version}`, operation, {
+                request_id:attemptId, ops_uncovered_at_request_start:count,
+              }));
+              adoptedCoverage = requestCoverage;
+              requestCoverage = undefined;
+            }
             emit('context-manifest', nextContextManifest(attemptId, payload));
             let response;
             emit('request-fetch-start', {request_id:attemptId});
@@ -3113,7 +3176,11 @@ export async function runHost(options) {
     catch { if (!fatal) stop('working-state-persist-failed'); }
     // An outstanding refresh is terminated rather than awaited: a stalled read must not hold up settlement or CLI exit.
     clearInterval(updatesPoll);
+    flushCoverage();
     flushRefusals();
+    if (pendingCoverageUpdates.some(entry => entry.restored) && !cutRestored) {
+      emit('knowledge-coverage', coverageEvent('restored', null, null));
+    }
     updatesClosed = true;
     closeUpdateReader();
     if (briefing) emit('knowledge-undelivered', {...redactDeliveryForTelemetry(briefing), reason:'actor-ended'});

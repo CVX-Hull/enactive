@@ -5,7 +5,7 @@ import { Agent } from '@earendil-works/pi-agent-core';
 import { Type, AssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { stream } from '@earendil-works/pi-ai/api/openai-completions';
 import { retryProviderRequest } from '@earendil-works/pi-ai/utils/provider-retry';
-import { READ_MAX_BYTES, ToolError, listDir, readFile, runWorkbench, submissionDigests, validateSubmission, viewFrame, writeFile } from './workspace-tools.mjs';
+import { READ_MAX_BYTES, ToolError, hasResolutionEntries, listDir, readFile, runWorkbench, submissionDigests, validateSubmission, viewFrame, writeFile } from './workspace-tools.mjs';
 
 export const SCHEMA = 'curator-host/3';
 /** run.mjs's exit code for a `provider-error` stop; harness/curator/session.py's PROVIDER_ERROR_EXIT_CODE. */
@@ -299,7 +299,7 @@ export async function runCurator(options) {
   const validate = async args => {
     const { validation, ...result } = await validateSubmission(root, args,
       { python, env: workbenchEnv, timeoutSeconds: configuration.workbench_timeout_seconds });
-    if (validation) {
+    if (validation?.prefix.length) {
       const checked = validation.prefix.map(({ path, sha256 }) => ({ path, sha256 }));
       const prefix = validation.all_passed ? checked : [];
       if (validation.all_passed) validatedPrefixes.push(prefix);
@@ -311,18 +311,19 @@ export async function runCurator(options) {
   const matchesValidation = current => validatedPrefixes.some(prefix => prefix.length === current.size
     && prefix.every(({ path, sha256 }) => current.get(path) === sha256));
   const requireValidatedSubmissions = async (checkAtFinish = false) => {
-    if (!textOnly && !submissionReplaced) return null;
+    const editorial = checkAtFinish && await hasResolutionEntries(root);
+    if (!textOnly && !submissionReplaced && !editorial) return null;
     const current = await submissionDigests(root);
-    if (!current.size || matchesValidation(current)) return null;
+    if (!editorial && (!current.size || matchesValidation(current))) return null;
     if (!checkAtFinish) {
       throw new ToolError('submissions are new, changed or rejected; run validate_submission on the last submission in directory order and fix every rejection before finish');
     }
     // UTF-8 byte order matches the validator's Unicode order for directory names.
     const names = [...current.keys()].map(path => path.split('/')[1]);
-    const submission = names.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).at(-1);
+    const submission = names.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).at(-1) ?? null;
     const { validation, result } = await validate({ submission });
-    if (!validation?.all_passed) return { ...result, isError: true };
-    if (!matchesValidation(await submissionDigests(root))) {
+    if (!validation?.all_passed || !validation.resolutions.ok) return { ...result, isError: true };
+    if (current.size && !matchesValidation(await submissionDigests(root))) {
       throw new ToolError('submissions changed during validation; call finish again to check the current files');
     }
     return null;
@@ -406,13 +407,13 @@ export async function runCurator(options) {
     { name: 'write_file', label: 'write_file', description: 'Write a text file, replacing it whole, under submissions/, drafts/, resolutions/ or scratch/ only. Parent directories are created.',
       parameters: Type.Object({ path: Type.String({ maxLength: 512 }), content: Type.String({ maxLength: 524288 }) }),
       run: args => writeFile(root, args) },
-    { name: 'validate_submission', label: 'validate_submission', description: 'Check submissions/<submission>/submission.json against the gate without publishing. Every submission before it, in directory-name order, is checked too, from the published version. Returns each one\'s verdict, diagnostics and article scope changes. Allowed at any budget. Use it for an early check or to record a passing prefix before further work.',
-      parameters: Type.Object({ submission: Type.String({ maxLength: 255 }) }),
-      run: async args => (await validate(args)).result },
+    { name: 'validate_submission', label: 'validate_submission', description: 'Check submissions/<submission>/submission.json and its preceding submissions against the gate without publishing. Also check any hint resolutions against eligible hints and published or passing candidate versions. Omit submission to check resolutions against existing publications alone. Allowed at any budget.',
+      parameters: Type.Object({ submission: Type.Optional(Type.String({ maxLength: 255 })) }),
+      run: async args => (await validate({ submission: args.submission ?? null })).result },
     { name: 'run_workbench', label: 'run_workbench', description: 'Run trace analysis from workbench/ with these arguments. Use ["--help"] for trace commands, ["knowledge", "search", "<query>"] to find records, or ["knowledge", "get", "<id>"] to retrieve one.',
       parameters: Type.Object({ args: Type.Array(Type.String({ maxLength: 1000 }), { minItems: 1, maxItems: 40 }) }),
       run: args => runWorkbench(root, args, { python, env: workbenchEnv, timeoutSeconds: configuration.workbench_timeout_seconds }) },
-    { name: 'finish', label: 'finish', description: 'End the session. In a text-only session or after a submission replacement, finish checks any current submissions in directory-name order and ends on the same call when all current files pass. It reuses a passing validation that matches every current submission path and exact bytes. A rejection returns diagnostics so you can repair the submissions and call finish again. With no submission files, finish needs no validation. Everything outside submissions/, drafts/ and resolutions/ is discarded.',
+    { name: 'finish', label: 'finish', description: 'End the session. With hint resolutions, finish checks their structure against eligible hints and the current submission prefix. In a text-only session or after a submission replacement, finish checks current submissions in directory-name order, reusing a passing validation of the exact files when there are no resolutions. A rejection returns diagnostics for repair. Publication and resolution against published facts happen after finish. Everything outside submissions/, drafts/ and resolutions/ is discarded.',
       parameters: Type.Object({ summary: Type.String({ maxLength: MAX_SUMMARY_CHARS }) }),
       run: async args => {
         const failure = await requireValidatedSubmissions(true);

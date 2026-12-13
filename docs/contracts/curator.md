@@ -608,10 +608,13 @@ The optional `demand_steps` is a positive integer at most `trigger_steps`.
 It defaults to half the usual trigger rounded down, with a minimum of one
 (20 with the default 40/60 trigger and ceiling). For a running actor, a held
 context cut lets the campaign driver publish `curator-runner/cut-demand.json`
-atomically with the session, `cut_demand: true` and a wall-clock refresh timestamp.
-The runner uses a matching hint under 60 seconds old at the next live poll to
-lower the ingestion trigger. The driver removes the hint on a cut, restore or
-actor exit. Absent, unreadable or stale hints leave the usual policy in effect.
+atomically with `session`, `actor`, `demand_generation`, `request_id`,
+`armed_wall`, `first_published_wall` and `refreshed_wall`. The generation is
+the request ordinal plus one billion times the preceding actor count. The driver reconstructs it from
+the held edge after restart and keeps it through refreshes. A valid hint under
+60 seconds old lowers the trigger for its own leading actor. The driver removes
+the file on a cut, restore or actor exit. The runner records absent, invalid or
+stale hints and keeps the usual policy for those polls.
 The hint changes scheduling only. Window bounds, ended-actor tails, admission,
 publication and coverage verification follow their ordinary rules.
 
@@ -688,7 +691,32 @@ preserves the streak and uses the same cooldown interval again if the breaker is
 open. The runner replays the same streak and end times from `examined.jsonl` on
 restart.
 
-`status.json`, every row of `polls.jsonl` (`curator-runner-poll/2`), and each
+Each `curator-runner-poll/3` row has an increasing integer `poll_id` rebuilt
+from completed poll rows on restart and an `ended_wall` timestamp. Ingestion
+and hygiene starts in `curator-runner-examined/3` carry that poll ID. The poll
+records three bounded fields.
+
+- `decision` records `leading_actor`, `leading_run_length`, `actor_ended`,
+  `regular_threshold`, `demand_threshold`, and the chosen `window_label` or
+  null. `disposition` is `below_threshold`, `regular`, `demand_accelerated`,
+  `ended_tail`, `blocked` (for example, provider backoff), or `unevaluated`.
+  The label identifies the chosen window and an examined start confirms dispatch.
+- `demand` records `disposition` as `absent`, `fresh`, `stale`, `invalid`, or
+  `unevaluated`. Fresh and stale rows include the verified ephemeral hint fields
+  apart from the session already scoped by the run.
+- `coverage_delivery` is null until the runner confirms coverage or sees a restore.
+  It joins by `actor_id`, `version`, and `operation_id`. It carries
+  `confirmed_wall`, `export_ready_wall` after the atomic export and prefix
+  replacement, `driver_list_ready_wall`, `host_staged_wall`,
+  `host_adopted_wall`, `host_adopted_request_id` and
+  `ops_uncovered_at_request_start`. Refusal uses `host_refused_wall` and
+  `host_refusal_reason`. Restore uses `restore_wall`, `restore_list_ready_wall`
+  and `host_restored_wall`. Each unknown milestone is null. Driver and host
+  timestamps come from the best-effort `coverage-delivery.json` relay. The poll
+  ledger carries durable observations for offline analysis. The supervisor
+  removes the relay after runner close-out.
+
+`status.json`, every row of `polls.jsonl`, and each
 `examined.jsonl` `coverage` object carry the shared bounded `hygiene` summary
 `{state, last_version, pending_count}`: `last_version` is the integer publication
 number of the last published hygiene version (`null` before any hygiene
@@ -702,7 +730,7 @@ window is chosen), `disabled`, `backlog` (above
 `unavailable`, `check-error`, `no-work` (the check did not trigger),
 `digest-seen` (triggered on the digest of the last clean pass) or `eligible` (the
 poll met all hygiene eligibility gates). When an eligible pass dispatches, the
-subsequent `curator-runner-examined/2` `session_kind: "hygiene"` `start` row in
+subsequent `curator-runner-examined/3` `session_kind: "hygiene"` `start` row in
 `examined.jsonl` records `hygiene_trigger` (`digest`: nullable string, `reasons`:
 string array, `counts`: nonnegative integer map by reason). See the [viewer
 projection](spectator-view.md#curator-runner-status) for reading archived status
@@ -832,21 +860,29 @@ already aborted before draft collection keeps its drafts and ages none.
 
 ## Hint resolutions and delayed outcomes
 
-The software appends [`hint-resolution/1` rows](../../schemas/hint-resolution.schema.json)
+The software appends [`hint-resolution/2` rows](../../schemas/hint-resolution.schema.json)
 to `<game>.state/hint-resolutions.jsonl` under the session lock after gating
 submissions. The ledger is separate from the published fact store and retrieval.
 A player dispute never marks a fact contested.
 
 The optional `resolutions/hint-resolutions.json` file holds one
 `curator-hint-resolutions/1` envelope of at most 64 unique hint IDs and 64 KiB.
-Only answered, unrefused `player_hint` calls in the supplied window or prior
-`open` and `deferred` ledger entries are eligible. An `incorporated` row
+Eligible hints include answered, unrefused `player_hint` calls in the window.
+The brief, validator and close-out also use the same prior `open` or `deferred`
+rows that fit the brief and match its verified world. An unknown world matches
+pending rows with `world: null`. Admission can address visible open delayed
+questions in its verified world. Pending rows carry the original `source_ids`,
+`world` and a printable, single-line `excerpt` capped at 256 UTF-8 bytes.
+Terminal rows omit these fields. An `incorporated` row
 requires a gate-published tag and 1–16 unique fact IDs in that tag. A
 `duplicate` row may reference up to 16 facts in the current published tag and
 uses a null publication version. `unsupported` and `deferred` use a null version
 and no fact IDs. Software records `open` for an in-window hint still lacking an
 accepted resolution, unless it already has a terminal editorial outcome.
-Invalid proposals appear in the close-out refusals.
+`validate_submission` and `finish` check the envelope, proposal shape,
+eligible IDs, exact `about` lists and the published or passing prefix versions.
+Diagnostics carry the failing path and rule. After gating, close-out reconciles
+the final publication and fact IDs and records unresolved refusals.
 
 Only an answered, unrefused in-window hint with `kind: "question"` seeds the
 [`delayed-outcome-queue/1`](../../schemas/delayed-outcome-queue.schema.json)
@@ -996,4 +1032,4 @@ A change to a format here migrates its readers and writers in the same change
 | `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/19`, `lineage-head/3` `operational_notes` pins and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/7` validation, `player-knowledge/5` reads and compact query hits, flat `part_of` article hubs, stale-premise grouping, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
-| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/13`) and delivered snapshots |
+| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/14`) and delivered snapshots |

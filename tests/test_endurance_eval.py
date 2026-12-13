@@ -43,7 +43,7 @@ class Campaign:
 
     def event(self, actor, **event):
         if actor not in self.traces:
-            self.traces[actor] = [dict(type='host-start', schema='player-host/18', telemetry_version=18,
+            self.traces[actor] = [dict(type='host-start', schema='player-host/19', telemetry_version=19,
                                        session=self.session, actor_id=actor)]
         self.traces[actor].append(event)
 

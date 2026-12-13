@@ -29,7 +29,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from harness.contracts import PLAYER_WORKING_STATE, SLEEP_CONSOLIDATION as SLEEP_SCHEMA
+from harness.contracts import PLAYER_WORKING_STATE, SLEEP_CONSOLIDATION as SLEEP_SCHEMA, host_coverage_milestone
 from harness.evaluation.core.host import HostFacts, ToolCall, host_facts
 from harness.money import verified_pre_dispatch_refusal
 from harness.evaluation.core.metrics import nearest_rank
@@ -145,6 +145,7 @@ class HostProjection:
     updates: list[Mark] = field(default_factory=list)
     briefings: list[Mark] = field(default_factory=list)
     deliveries: list[Mark] = field(default_factory=list)
+    coverage_milestones: list[Mark] = field(default_factory=list)
     coverage_waits: list[dict] = field(default_factory=list)
     working_state_events: list[Mark] = field(default_factory=list)
     host_diagnostics: list[Mark] = field(default_factory=list)  # provider refusals and cut overflows, as recorded
@@ -716,6 +717,11 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                 kinds = f.get('kinds')
                 if isinstance(kinds, list):
                     out.tail_notice_kinds.update(kind for kind in kinds if kind in TAIL_NOTICE_KINDS)
+            elif event.type == 'knowledge-coverage' and host_telemetry == HOST_TELEMETRY:
+                if (milestone := host_coverage_milestone(f)) is not None and milestone['actor_id'] == actor:
+                    request = milestone.get('request_id')
+                    if request is None or request in started:
+                        out.coverage_milestones.append(Mark(actor, index, event.line, milestone['milestone_wall'], milestone))
             elif event.type in ('knowledge-delivery', 'knowledge-undelivered') and f.get('kind') in ('update', 'briefing'):
                 if (f.get('receiving_player_request_id') or f.get('request_id')) in background:
                     continue

@@ -316,14 +316,14 @@ async function inspectRenderedEditorial(page, api) {
   const rendered = await page.$eval('#cur-hints', panel => {
     const data = (selector, key) => panel.querySelector(selector)?.dataset[key];
     const rows = (selector, keys) => Array.from(panel.querySelectorAll(selector), row => [
-      ...keys.map(key => row.dataset[key]), row.textContent,
+      ...keys.map(key => row.dataset[key]), row.querySelector('q')?.textContent ?? row.textContent,
     ]);
     return {
       sources: [data('[data-hint-resolution-source]', 'hintResolutionSource'),
         data('[data-delayed-outcome-source]', 'delayedOutcomeSource')],
       resolution_counts: rows('[data-hint-outcome-count]', ['hintOutcomeCount']),
       queue_counts: rows('[data-delayed-outcome-count]', ['delayedOutcomeCount']),
-      resolutions: rows('[data-hint-resolution-row]', ['hintResolutionRow', 'outcome', 'version', 'factIds', 'about']),
+      resolutions: rows('[data-hint-resolution-row]', ['hintResolutionRow', 'outcome', 'version', 'factIds', 'about', 'excerpt', 'world', 'sourceIds']),
       questions: rows('[data-delayed-outcome-row]', ['delayedOutcomeRow', 'hintId', 'status', 'age', 'factId', 'version', 'citations']),
     };
   });
@@ -334,7 +334,8 @@ async function inspectRenderedEditorial(page, api) {
       .map(status => [status, `${queue[`${status}_count`] ?? '—'} ${status}`]))
     && isDeepStrictEqual(rendered.resolutions, resolutions.items.map(row => [
       row.hint_id, row.outcome, row.publication_version ?? '', JSON.stringify(row.fact_ids), JSON.stringify(row.about),
-      [row.hint_id, row.outcome, row.publication_version, ...row.fact_ids,
+      row.excerpt ?? '', row.world ?? '', JSON.stringify(row.source_ids ?? []),
+      row.excerpt ?? [row.hint_id, row.outcome, row.publication_version, ...row.fact_ids,
         row.about.length ? `about ${row.about.join(', ')}` : null].filter(Boolean).join(' · '),
     ]))
     && isDeepStrictEqual(rendered.questions, queue.items.map(row => [
@@ -343,6 +344,29 @@ async function inspectRenderedEditorial(page, api) {
       [row.question_text, row.status, `${row.windows_elapsed} window${row.windows_elapsed === 1 ? '' : 's'}`,
         ...(row.resolved_by_fact_id ? [row.resolved_by_fact_id, row.resolved_in_version, row.resolved_citations.join(', ')] : [])].join(' · '),
     ]));
+}
+
+async function inspectRenderedPoll(page, api, schema) {
+  if (!api) return false;
+  const poll = api.status;
+  if (poll && poll.status_schema !== schema) return false;
+  await S.visible(page, '#cur-wal');
+  await page.$eval('#cur-wal', panel => { panel.open = true; });
+  await S.visible(page, '#cur-wal [data-poll-id], #cur-wal [data-poll-status]');
+  const rendered = await page.$eval('#cur-wal', panel => {
+    const row = panel.querySelector('[data-poll-id]');
+    if (!row) return {status:panel.querySelector('[data-poll-status]')?.dataset.pollStatus};
+    return {id:Number(row.dataset.pollId), decision:row.querySelector('[data-poll-decision]')?.dataset.pollDecision,
+      demand:row.querySelector('[data-poll-demand]')?.dataset.pollDemand,
+      endpoint:row.querySelector('[data-poll-endpoint]')?.dataset.pollEndpoint,
+      walls:Object.fromEntries(Array.from(row.querySelectorAll('[data-coverage-milestone]'), node =>
+        [node.dataset.coverageMilestone, Number(node.dataset.wall)]))};
+  });
+  if (!poll) return rendered.status === api.source_status;
+  const delivery = poll.coverage_delivery;
+  const walls = Object.fromEntries(Object.entries(delivery || {}).filter(([key, value]) => key.endsWith('_wall') && Number.isFinite(value)));
+  return isDeepStrictEqual(rendered, {id:poll.poll_id, decision:poll.decision.disposition,
+    demand:poll.demand.disposition, endpoint:delivery ? delivery.operation_id || '' : undefined, walls});
 }
 
 async function observe(page, args, record, contracts) {
@@ -401,6 +425,7 @@ async function observe(page, args, record, contracts) {
           rendered_sleep: null,
           rendered_sleep_matches_api: false,
           rendered_hints_matches_api: false,
+          rendered_poll_matches_api: false,
         };
       }
     }
@@ -448,7 +473,9 @@ async function observe(page, args, record, contracts) {
       const {status, body} = await getJson(page, `/api/view/run/${session}/curator`);
       record.curator.rendered_hints_matches_api = status === 200 && body?.schema === contracts.SPECTATOR_VIEW
         && await inspectRenderedEditorial(page, body);
-      return record.curator.rendered_hints_matches_api;
+      record.curator.rendered_poll_matches_api = status === 200 && body?.schema === contracts.SPECTATOR_VIEW
+        && await inspectRenderedPoll(page, body.latest_poll, contracts.CURATOR_RUNNER_POLL);
+      return record.curator.rendered_hints_matches_api && record.curator.rendered_poll_matches_api;
     }, 'rendered curator editorial parity').catch(() => {});
   }
   await page.screenshot({path: path.join(args.out, 'curator.png'), fullPage: true});
@@ -583,6 +610,7 @@ async function main() {
     && record.rendered_intents?.matches_api === true
     && record.rendered_briefing_text?.matches_api === true
     && record.curator?.rendered_hints_matches_api === true
+    && record.curator?.rendered_poll_matches_api === true
     && sleepOk
     && siblingOk;
   record.captured_ended_at = new Date().toISOString();

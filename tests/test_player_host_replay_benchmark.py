@@ -232,7 +232,7 @@ def test_recorded_briefings_read_delivered_v17_rows(tmp_path, capsys):
     text = 'BEGIN 😀\n' + json.dumps(payload) + '\nEND'
     delivered = dict(type='knowledge-delivery', kind='briefing', outcome='delivered',
                      delivered_knowledge_schema='delivered-knowledge/7', version='v4', text=text)
-    rows = [dict(type='host-start', schema='player-host/18', telemetry_version=18),
+    rows = [dict(type='host-start', schema='player-host/19', telemetry_version=19),
             dict(delivered, outcome='unsent'), delivered]
     path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
     assert replay.main(['--recorded-briefings', str(path)]) == 0

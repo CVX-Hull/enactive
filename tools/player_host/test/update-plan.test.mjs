@@ -15,7 +15,7 @@ import {
 } from '../working-state.mjs';
 import { listUpdate } from './delivery-scenario.mjs';
 import { actorId, emptyKnowledge, fact, model, realDelay, reply, route as fixtureRoute, sessionId, usageRecord } from './host-scenario.mjs';
-const route = () => ({...fixtureRoute(), schema:'player-host/18'});
+const route = () => ({...fixtureRoute(), schema:'player-host/19'});
 import { item as legacyItem, plan } from './plan-fixture.mjs';
 
 const item = (ordinal, fields = {}) => legacyItem(ordinal, {progress:{decisions:0, rewrites:0, cuts:0}, ...fields});

@@ -17,7 +17,7 @@ so a count of operations is a difference of `op_seq`s.
 
 **Its files**, all in the runner's own directory:
 
-- `examined.jsonl` (`curator-runner-examined/2`), the cursor: append-only, one `start` row when a
+- `examined.jsonl` (`curator-runner-examined/3`), the cursor: append-only, one `start` row when a
   session begins and one `end` row when it returns, each naming the window (one actor, `op_seq`
   `first` to `last`, with the operations at both ends) and carrying the bounded `coverage` summary at that
   moment. An `end` row says how the session ended, whether the cursor `advanced`, whether it counts as a
@@ -28,11 +28,12 @@ so a count of operations is a difference of `op_seq`s.
   at that version when it was confirmed, and for a restore the version it restored and the gate's durable
   `{seq, wall, target_version}`. A later row for a version replaces an earlier one. Versions present at the
   runner's first look ever are its `baseline`.
-- `polls.jsonl` (`curator-runner-poll/2`): one row per poll, `O(1)` whatever the run's length: its
+- `polls.jsonl` (`curator-runner-poll/3`): one row per poll, `O(1)` whatever the run's length: its
   outcome and timings, `ended_wall`, `covered_prefix`, `examined_ops`, `unconfirmed_ops`,
-  `unexamined_ops`, `latest_version`, `publication_count`, `drain`, `hygiene` and `rate_breaker`.
+  `unexamined_ops`, `latest_version`, `publication_count`, `drain`, `hygiene` and `rate_breaker`, plus
+  `poll_id`, the scheduling `decision`, the observed `demand` and the latest `coverage_delivery`.
 - `status.json` (`curator-runner-status/3`), replaced atomically at each poll and at each session's start
-  and end: the same fields with `session`, `updated_wall`, `state` and `baseline_published`. Its size
+  and end: the bounded progress fields with `session`, `updated_wall`, `state` and `baseline_published`. Its size
   and the work to build it are constant. Its fields are listed in `Runner.status`.
 - `stopped.json` (`curator-runner-stopped/1`), replaced atomically once when the runner stops for a
   failure; a runner restarted for the same run finds it and does not work again.
@@ -106,6 +107,7 @@ from harness.contracts import (
     CURATOR_RUNNER_STATUS as STATUS_SCHEMA,
     CURATOR_RUNNER_STOPPED as STOPPED_SCHEMA,
     CURATOR_RUNNER_VERSION as VERSION_SCHEMA,
+    coverage_delivery_key, wall_seconds,
 )
 from harness.trace.snapshot import (BoundExceeded, READ_MODEL, ReadModel, ReadRefused, SnapshotError, read_page,
                                     stage_window)
@@ -130,6 +132,7 @@ HYGIENE_BACKOFF_SECONDS = (60, 120, 240, 480, 600)
 FLEX_ESCALATION_REASON = 'consecutive-flex-deferrals'
 SNAPSHOT_FAILURES = 3  # consecutive snapshots that failed or passed their bound
 CUT_DEMAND_FILE = 'cut-demand.json'
+COVERAGE_DELIVERY_FILE = 'coverage-delivery.json'
 CUT_DEMAND_TTL_SECONDS = 60
 HARD_STOP_REASONS = ('broker-revoked', 'cleanup-unconfirmed')
 PENDING_RANGES = 16  # confirmed windows kept beyond a gap in the covered prefix; further ones are not counted
@@ -445,7 +448,7 @@ class Runner:
                  run: Path | None = None, hygiene_call: HygieneSession | None = None,
                  hygiene_check: HygieneCheck | None = None, hygiene_settings: HygieneSettings = HygieneSettings(),
                  flex_escalation: FlexEscalation | None = None, drain_session: str | None = None,
-                 stage: Stager | None = None, cut_demand: Callable[[], bool] | None = None):
+                 stage: Stager | None = None, cut_demand: Callable[[], dict] | None = None):
         """`run` is the live run directory, checked at each poll for the custodian's receipt. `snapshot` reads
         one poll; `stage` (if any) stages a window for the session call."""
         self.directory, self.session, self.run_directory = Path(directory), session, run
@@ -459,9 +462,20 @@ class Runner:
         self.drain_end = None
         self.directory.mkdir(parents=True, exist_ok=True)
         shutil.rmtree(self.directory/SNAPSHOTS, ignore_errors=True)  # a killed runner's staged window
-        _cut(self.directory/POLLS)
+        self.poll_id = 0
+        self.confirmation: tuple[str, float] | None = None
+        for row in _lines(self.directory/POLLS):
+            if (not isinstance(row, dict) or row.get('schema') != POLL_SCHEMA
+                    or type(row.get('poll_id')) is not int or row['poll_id'] <= self.poll_id):
+                raise RunnerError(f'{self.directory/POLLS}: expected increasing {POLL_SCHEMA} poll IDs')
+            self.poll_id = row['poll_id']
+            delivery = row.get('coverage_delivery')
+            if (isinstance(delivery, dict) and coverage_delivery_key(delivery) is not None
+                    and wall_seconds(delivery.get('confirmed_wall'))):
+                self.confirmation = delivery['version'], delivery['confirmed_wall']
         self.rows = _lines(self.directory/EXAMINED)
-        if any(row.get('schema') != EXAMINED_SCHEMA for row in self.rows):
+        if any(row.get('schema') != EXAMINED_SCHEMA or row.get('event') == 'start'
+               and (type(row.get('poll_id')) is not int or not 1 <= row['poll_id'] <= self.poll_id) for row in self.rows):
             raise RunnerError(f'{self.directory/EXAMINED}: not {EXAMINED_SCHEMA}')
         self.versions: dict[str, dict] = {}
         for row in _lines(self.directory/VERSIONS):
@@ -591,10 +605,13 @@ class Runner:
             self.unconfirmed_ops -= window['last'] - window['first'] + 1
             del self.pending_claims[label]
             # A watcher can see a tag before the session returns its publication claim.
-            if record and 'covered_end' in entry and entry['covered_end'] != covered_end:
-                updated = dict(entry, covered_end=covered_end)
-                self.versions[version] = updated
-                self._append(VERSIONS, updated)
+            if record:
+                if self.confirmation is None or number >= _number(self.confirmation[0]):
+                    self.confirmation = version, self.clock.time()
+                if 'covered_end' in entry and entry['covered_end'] != covered_end:
+                    updated = dict(entry, covered_end=covered_end)
+                    self.versions[version] = updated
+                    self._append(VERSIONS, updated)
 
     def covered_prefix(self) -> dict:
         settled = 0 if self.last is None else self.last.settled_through
@@ -761,10 +778,14 @@ class Runner:
         with self.lock:
             _replace(self.directory/STATUS, self.status(), indent=1)
 
+    def coverage_delivery(self) -> dict | None:
+        return None
+
     def _poll_row(self, row: dict, outcome: str, **extra) -> None:
+        delivery = self.coverage_delivery()
         with self.lock:
             self._append(POLLS, dict(row, **extra, schema=POLL_SCHEMA, ended_wall=self.clock.time(), outcome=outcome,
-                                     **self.summary()))
+                                     coverage_delivery=delivery, **self.summary()))
 
     def _finish(self, state: str, reason: str) -> None:
         try:
@@ -830,14 +851,22 @@ class Runner:
 
     def _poll(self, parent: Path) -> bool:
         began = self.clock.time()
-        row = dict(began_wall=began)
+        self.poll_id += 1
+        demand_steps = self.settings.demand_steps or max(1, self.settings.trigger_steps // 2)
+        decision = dict(leading_actor=None, leading_run_length=None, actor_ended=None,
+                        regular_threshold=self.settings.trigger_steps, demand_threshold=demand_steps,
+                        disposition='unevaluated', window_label=None)
+        row = dict(poll_id=self.poll_id, began_wall=began, decision=decision,
+                   demand=dict(disposition='unevaluated'))
         self._read_drain()
         if self.drain is not None and self.clock.monotonic() >= self.drain_end:
+            self._poll_row(row, 'deadline-reached')
             self._finish('ended', 'deadline-reached')
             return False
         if self.drain is None and self.run_directory is not None and os.path.lexists(self.run_directory/RECEIPT):
             self._read_drain()  # re-read the drain request once more before treating the receipt as a non-drain closeout
         if self.drain is not None and self.clock.monotonic() >= self.drain_end:
+            self._poll_row(row, 'deadline-reached')
             self._finish('ended', 'deadline-reached')
             return False
         if self.drain is None and self.run_directory is not None and os.path.lexists(self.run_directory/RECEIPT):
@@ -880,22 +909,47 @@ class Runner:
         self.snapshot_failures = 0
         with self.lock:
             self.last, self.read_wall = read, dict(began=began, ended=self.clock.time())
-        window = None
-        trigger = None
+        actor = read.run[0]['actor_id'] if read.run else None
+        count = len(read.run)
+        decision.update(leading_actor=actor, leading_run_length=count, actor_ended=read.ended)
+        window = trigger = label = None
+        backoff = None
         try:
             if self.drain is None and self.drain_session is not None and self._closing():
+                decision['disposition'] = 'blocked'
                 return True
-            cut_demand = False
-            if self.drain is None and self.cut_demand is not None:
-                try:
-                    cut_demand = self.cut_demand() is True
-                except Exception:  # noqa: BLE001 - a scheduling hint cannot stop ingestion
-                    pass
-            window = choose(read, self.settings, self.session, cut_demand=cut_demand)
-            if window is None and self.drain is None:
-                trigger = self._due_hygiene(read)
-            elif window is not None:
+            if self.drain is None:
+                row['demand'] = dict(disposition='absent')
+                if self.cut_demand is not None:
+                    try:
+                        hint = self.cut_demand()
+                        if not isinstance(hint, dict) or hint.get('disposition') not in ('absent', 'fresh', 'stale', 'invalid'):
+                            raise ValueError('Invalid cut demand observation')
+                        row['demand'] = hint
+                    except Exception:  # noqa: BLE001 - a scheduling hint cannot stop ingestion
+                        row['demand'] = dict(disposition='invalid')
+            hint = row['demand']
+            accelerated = hint['disposition'] == 'fresh' and hint.get('actor') == actor
+            window = choose(read, self.settings, self.session, cut_demand=accelerated)
+            if window is None:
+                decision['disposition'] = 'below_threshold'
+                if self.drain is None:
+                    trigger = self._due_hygiene(read)
+                    if trigger is not None:
+                        label = f'hygiene-{uuid.uuid4().hex[:8]}'
+            else:
                 self.hygiene_state = 'ingestion-due'
+                deferrals, last_deferral = self._flex_streak()
+                if last_deferral is not None:
+                    backoff = last_deferral + FLEX_BACKOFF_SECONDS[min(deferrals, len(FLEX_BACKOFF_SECONDS)) - 1]
+                if backoff is not None and self.clock.time() < backoff:
+                    decision['disposition'] = 'blocked'
+                else:
+                    backoff = None
+                    decision['disposition'] = ('regular' if count >= self.settings.trigger_steps else
+                                               'ended_tail' if read.ended else 'demand_accelerated')
+                    label = f'{window.actor}-{window.first}-{window.last}-{uuid.uuid4().hex[:8]}'
+            decision['window_label'] = label if window is not None else None
         finally:
             self._poll_row(row, 'read', hold_seconds=read.hold_seconds, transaction_seconds=read.transaction_seconds,
                            staging_seconds=read.staging_seconds)
@@ -904,20 +958,17 @@ class Runner:
                 self._finish('ended', 'drained')
                 return False
             if trigger is not None:
-                return self._hygiene_session(read, trigger)
+                return self._hygiene_session(read, trigger, label)
             self._write_status()
             return True
-        deferrals, last_deferral = self._flex_streak()
-        if last_deferral is not None:
-            delay = FLEX_BACKOFF_SECONDS[min(deferrals, len(FLEX_BACKOFF_SECONDS)) - 1]
-            if self.clock.time() < last_deferral + delay:
-                deadline = None if self.drain is None else self.drain['target']['drain_deadline_wall']
-                if deadline is not None and last_deferral + delay >= deadline:
-                    self._finish('stopped', 'provider-backoff')
-                    return False
-                self._write_status()
-                return True
-        return self._session(read, window, parent)
+        if backoff is not None:
+            deadline = None if self.drain is None else self.drain['target']['drain_deadline_wall']
+            if deadline is not None and backoff >= deadline:
+                self._finish('stopped', 'provider-backoff')
+                return False
+            self._write_status()
+            return True
+        return self._session(read, window, parent, label)
 
     def _evaluate_hygiene(self, read: Reading) -> tuple[str, dict | None]:
         """Evaluate hygiene eligibility; return the disposition and the trigger payload when eligible."""
@@ -968,12 +1019,11 @@ class Runner:
         self.hygiene_state, trigger = self._evaluate_hygiene(read)
         return trigger
 
-    def _hygiene_session(self, read: Reading, trigger: dict) -> bool:
-        label = f'hygiene-{uuid.uuid4().hex[:8]}'
+    def _hygiene_session(self, read: Reading, trigger: dict, label: str) -> bool:
         self._look()
         if self.drain_session is not None and self._closing():
             return True
-        start = dict(schema=EXAMINED_SCHEMA, event='start', session_kind='hygiene', label=label, window=None,
+        start = dict(schema=EXAMINED_SCHEMA, event='start', poll_id=self.poll_id, session_kind='hygiene', label=label, window=None,
                      hygiene_trigger=dict(digest=trigger.get('digest'), reasons=trigger.get('reasons', []),
                                           counts=trigger.get('counts', {})),
                      started_wall=self.clock.time(), coverage=self.summary())
@@ -1017,8 +1067,7 @@ class Runner:
         self._write_status()
         return True
 
-    def _session(self, read: Reading, window: Window, parent: Path) -> bool:
-        label = f'{window.actor}-{window.first}-{window.last}-{uuid.uuid4().hex[:8]}'
+    def _session(self, read: Reading, window: Window, parent: Path, label: str) -> bool:
         record = window.record()
         self._look()  # once before the session starts
         if self.drain is None and self.drain_session is not None and self._closing():
@@ -1027,7 +1076,7 @@ class Runner:
             self._finish('ended', 'deadline-reached')
             return False
         first_run, last_run = read.run[0], next(op for op in read.run if op['op_seq'] == window.last)
-        start = dict(schema=EXAMINED_SCHEMA, event='start', label=label, window=record,
+        start = dict(schema=EXAMINED_SCHEMA, event='start', poll_id=self.poll_id, label=label, window=record,
                      first_operation=first_run['operation'], last_operation=last_run['operation'],
                      started_wall=self.clock.time(), coverage=self.summary())
         escalation_reason = self._active_escalation(start['started_wall'])

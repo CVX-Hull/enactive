@@ -49,8 +49,8 @@ class Trace:
     def __init__(self, actor: str, start: float, sealed: bool = False) -> None:
         self.actor, self.wall, self.requests, self.images, self.omitted = actor, start, 0, 0, 0
         self.sealed, self.created = sealed, []  # `created`: the operations the calls made, in order
-        self.events = [dict(type='host-start', schema='player-host/14' if sealed else 'player-host/18',
-            telemetry_version=14 if sealed else 18, session=SESSION, actor_id=actor, wall_time=self.iso(), monotonic_ms=0)]
+        self.events = [dict(type='host-start', schema='player-host/14' if sealed else 'player-host/19',
+            telemetry_version=14 if sealed else 19, session=SESSION, actor_id=actor, wall_time=self.iso(), monotonic_ms=0)]
 
     def opid(self, name: str | None) -> str | None:
         return name if name is None or self.sealed else opid(name)
@@ -648,8 +648,8 @@ def prefix(end: dict | None, restore: dict | None = None) -> dict:
 
 
 def poll(wall: float, end: dict | None, restore: dict | None = None, outcome: str = 'read') -> dict:
-    """A `curator-runner-poll/2` row: `ended_wall` and the bounded `covered_prefix` beside each other."""
-    return dict(schema='curator-runner-poll/2', session=SESSION, ended_wall=wall, outcome=outcome,
+    """A `curator-runner-poll/3` row: `ended_wall` and the bounded `covered_prefix` beside each other."""
+    return dict(schema='curator-runner-poll/3', session=SESSION, ended_wall=wall, outcome=outcome,
         covered_prefix=prefix(end, restore))
 
 
@@ -668,7 +668,7 @@ def test_the_schedule_command_writes_the_runner_record_as_a_schedule(tmp_path):
     restore = restoring(BASE + 4.25)
     directory = runner_files(run, [poll(BASE + 1, None), poll(BASE + 2, None), poll(BASE + 3, b2),
         poll(BASE + 4, b2, outcome='failed')], status_of(BASE + 5, a1, restore),
-        tail='{"schema": "curator-runner-poll/2", "ended')
+        tail='{"schema": "curator-runner-poll/3", "ended')
     before = (directory / 'polls.jsonl').read_bytes()
     # the restore the status file first shows happened between the last poll and the status: at `restore.wall`
     expected = schedule(change(BASE + 1), change(BASE + 3, 'actor-1', 3, 'b2'), change(BASE + 4.25, 'actor-1', 1, 'a1', restore=True))
@@ -680,7 +680,7 @@ def test_the_schedule_command_writes_the_runner_record_as_a_schedule(tmp_path):
 
 
 @pytest.mark.parametrize('polls, refusal', [
-    ([dict(poll(BASE, None), schema='curator-runner-poll/1')], 'polls.jsonl row 1: unsupported schema; expected curator-runner-poll/2'),
+    ([dict(poll(BASE, None), schema='curator-runner-poll/1')], 'polls.jsonl row 1: unsupported schema; expected curator-runner-poll/3'),
     ([{k: v for k, v in poll(BASE, None).items() if k != 'covered_prefix'}], 'polls.jsonl row 1: no ended_wall and covered prefix'),
     ([poll(BASE, None), {k: v for k, v in poll(BASE, None).items() if k != 'ended_wall'}], 'row 2: no ended_wall'),
     ([poll(BASE + 1, None), poll(BASE, dict(actor_id='actor-1', op_seq=1, operation=opid('a1')))], 'change 2: its time is earlier'),
@@ -832,6 +832,53 @@ def sealed_change(wall: float, actor: str | None = None, step: int = 0, operatio
 def sealed_poll(wall: float, end: dict | None, restore: dict | None = None) -> dict:
     return dict(schema='curator-runner-poll/1', began_wall=wall - 0.5, ended_wall=wall, outcome='read',
         coverage=dict(covered_prefix=dict(end=end, restore=restore), lag='unknown', backlog=0, as_of='unknown'))
+
+
+
+# R-TECH-DEBT: indexed archives must decode without reinstating the live legacy reader.
+def test_sealed_flat_poll_is_decoded_only_for_an_indexed_telemetry_18_run(tmp_path, monkeypatch):
+    from tools.eviction_prefix_replay import read_runner_rows
+
+    run = tmp_path / 'run'
+    run.mkdir()
+    (run / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/19', session=SESSION, context={})))
+    runner_files(run, [dict(poll(BASE, None), schema='curator-runner-poll/2')],
+                             status_of(BASE + 1, None))
+    assert read_runner_rows(run, 'polls.jsonl') == ([], False)
+    with pytest.raises(ScheduleError, match='expected curator-runner-poll/3'):
+        schedule_from_runner(run)
+
+    combination = next(c for c in archive.ARCHIVE_COMBINATIONS if c.versions['host'] == 'player-host/18')
+    index = tmp_path / 'index.json'
+    index.write_text(json.dumps(dict(schema=archive.ARCHIVE_INDEX_SCHEMA,
+        sessions={SESSION: dict(study='fixture', run='run', versions=combination.versions)})))
+    monkeypatch.setattr(archive, 'ARCHIVE_INDEX', index)
+    (run / 'actors').mkdir()
+    assert schedule_from_runner(run)['changes'] == [dict(wall=BASE, end=None, restore=False)]
+    from harness.evaluation.core.sources import CONTEXT_SCHEMA
+
+    (run / 'contexts').mkdir()
+    (run / 'contexts' / 'context.json').write_text(json.dumps(dict(
+        schema=CONTEXT_SCHEMA, actor_id='actor-1', summary_is_hint=True)))
+    assert read_lineage([run])[0][0].carry == {'actor-1': frozenset()}
+    entry = archive.archive_entry(json.loads((run / 'manifest.json').read_bytes()))
+    rows, complete = read_runner_rows(run, 'polls.jsonl', archive=entry)
+    assert complete and rows[0]['ended_wall'] == BASE
+
+
+@pytest.mark.parametrize('disposition, count, demand, delivery, diagnosis', [
+    ('below_threshold', 3, 'absent', None, 'no-opportunity'),
+    ('below_threshold', 15, 'stale', None, 'missed-demand-hint'),
+    ('demand_accelerated', 15, 'fresh', None, 'slow-completion'),
+    ('regular', 25, 'fresh', dict(actor_id='actor-1', confirmed_wall=BASE, host_adopted_wall=None), 'delivery-lag'),
+])
+def test_cut_diagnosis_uses_scoped_poll_evidence(disposition, count, demand, delivery, diagnosis):
+    from tools.memory_screen_checks import coverage_wait_diagnosis
+
+    row = dict(ended_wall=BASE + 1, decision=dict(disposition=disposition, leading_actor='actor-1',
+        leading_run_length=count, demand_threshold=10), demand=dict(disposition=demand, actor='actor-1'),
+        coverage_delivery=delivery)
+    assert coverage_wait_diagnosis([row], 'actor-1', BASE, BASE + 2) == diagnosis
 
 
 def test_a_sealed_schedule_with_a_restore_is_timed_by_the_row_before_it_and_replayed(tmp_path, sealed_index):

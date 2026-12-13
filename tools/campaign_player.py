@@ -22,11 +22,11 @@ from harness.computer.launch import close_group
 from harness.contracts import (
     PLAYER_DRIVER as DRIVER_SCHEMA,
     PLAYER_HOST as HOST_SCHEMA,
-    PLAYER_HOST_INPUTS,
+    PLAYER_HOST_INPUTS, PLAYER_HOST_TELEMETRY, coverage_delivery_key, host_coverage_milestone, wall_seconds,
 )
 from harness.computer.protocol import ControlError,canonical,read_json
 from harness.curator.operational_notes import MAX_PERSISTED_BYTES, validate as validate_operational_notes
-from harness.curator.runner import CUT_DEMAND_FILE, CUT_DEMAND_TTL_SECONDS
+from harness.curator.runner import COVERAGE_DELIVERY_FILE, CUT_DEMAND_FILE, CUT_DEMAND_TTL_SECONDS
 from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
 from harness.money import format_usd, parse_usd, verified_pre_dispatch_refusal
 from harness.watch_terminal import actor_id_ordinal
@@ -60,6 +60,56 @@ def write_new(path: Path,value,*,text=False) -> None:
     path.chmod(0o600)
 
 
+class CoverageDelivery:
+    """Best-effort latest delivery from the background list writer and the host telemetry drain."""
+
+    def __init__(self, path: Path, session: str):
+        self.path, self.session = path, session
+        self.lock = threading.Lock()
+        self.latest = {}
+
+    def update(self, identity: dict, **fields) -> None:
+        key = coverage_delivery_key(identity)
+        with self.lock:
+            previous = coverage_delivery_key(self.latest)
+            if key is not None and key != previous:
+                if previous and int(key[1][1:]) < int(previous[1][1:]):
+                    return
+                self.latest = dict(zip(('actor_id', 'version', 'operation_id'), key))
+            for field, value in fields.items():
+                if field in ('driver_list_ready_wall', 'host_staged_wall') and field in self.latest:
+                    value = min(value, self.latest[field])
+                self.latest[field] = value
+            try:
+                atomic_sidecar(self.path, dict(session=self.session, **self.latest), replace=True)
+            except OSError:
+                pass  # telemetry cannot stop play
+
+    def list_ready(self, entries: list[dict], wall: float) -> None:
+        for entry in entries:
+            if entry['schema'] == COVERAGE_ENTRY_SCHEMA:
+                if entry['restored']:
+                    self.update(entry, restore_list_ready_wall=wall)
+                else:
+                    self.update(entry, driver_list_ready_wall=wall)
+
+    def host_event(self, value: dict) -> None:
+        event = host_coverage_milestone(value)
+        if event is None:
+            return
+        stage, wall = event['stage'], event['milestone_wall']
+        if stage == 'restored':
+            self.update(event, host_restored_wall=wall)
+        elif coverage_delivery_key(event) is not None:
+            if stage == 'staged':
+                self.update(event, host_staged_wall=wall)
+            elif stage == 'adopted':
+                self.update(event, host_adopted_wall=wall, host_adopted_request_id=event['request_id'],
+                            ops_uncovered_at_request_start=event['ops_uncovered_at_request_start'])
+            elif stage == 'refused':
+                self.update(event, host_refused_wall=wall, host_refusal_reason=event['reason'])
+
+
 class LiveKnowledge:
     """Newer delivered-knowledge versions for the actors of one run (`live_knowledge_updates`).
 
@@ -83,7 +133,8 @@ class LiveKnowledge:
     Source and publication failures are reported on stderr while play continues with the state
     already held. A refused version is never tried again. Coverage is retried on later looks.
     """
-    def __init__(self,source: Path | None,package: Path,session: str | None=None):
+    def __init__(self,source: Path | None,package: Path,session: str | None=None, *, delivery: CoverageDelivery | None=None):
+        self.delivery = delivery
         self.source=source
         self.session=session
         self.data=package.read_bytes()
@@ -310,10 +361,13 @@ class LiveKnowledge:
         if listing is not None:
             # Keep the background rename outside `self.lock` so it cannot block actor lifecycle calls.
             self._replace_listing(listing)
+            list_ready_wall = time.time()
         with self.lock:
             stale = self.closed or self.generation != generation
             if not stale:
                 adopt()
+        if not stale and listing is not None and self.delivery is not None:
+            self.delivery.list_ready(entries, list_ready_wall)
         if stale and listing is not None:
             # The actor ended (or the driver closed) while `os.replace` was in flight: restore the old actor's
             # list to its prior bytes on this background thread so it never records an unadopted version.
@@ -347,8 +401,12 @@ def clear_cut_demand(path: Path) -> bool:
 
 class HostEvents:
     """Reconcile reported charges and unpriced attempts with a complete host settlement."""
-    def __init__(self,path: Path):
+    def __init__(self,path: Path, *, delivery: CoverageDelivery | None=None):
         self.stream=path.open('rb');self.buffer=b''
+        self.delivery = delivery
+        self.actor = None
+        self.demand_origin = None
+        self.first_published_wall = None
         self.requests=set();self.settled=None;self.handoff=None;self.player_finish=None;self.last_response_wall=None
         self.usage={};self.error=None;self.started=False
         self.open_tools=set()
@@ -377,6 +435,9 @@ class HostEvents:
             if self.cut_demand_published:
                 self.cut_demand_published = not clear_cut_demand(path)
             self.cut_demand_refresh = 0.
+            self.demand_origin = self.first_published_wall = None
+            return
+        if self.demand_origin is None:
             return
         now = time.monotonic()
         if now < self.cut_demand_refresh:
@@ -384,7 +445,25 @@ class HostEvents:
         self.cut_demand_refresh = now + 1.
         try:
             if path.parent.is_dir():
-                atomic_sidecar(path, dict(session=session, cut_demand=True, refreshed_at=time.time()), replace=True)
+                request_id, generation, armed_wall = self.demand_origin
+                refreshed_wall = max(time.time(), armed_wall, self.first_published_wall or 0)
+                first = self.first_published_wall
+                if first is None:
+                    try:
+                        previous = read_json(path, maximum=2048)
+                        recorded = previous.get('first_published_wall') if isinstance(previous, dict) else None
+                        if (wall_seconds(recorded) and armed_wall <= recorded <= refreshed_wall
+                                and all(previous.get(key) == value for key, value in (
+                                    ('session', session), ('actor', self.actor), ('demand_generation', generation)))):
+                            first = recorded
+                    except (OSError, ValueError, RecursionError):
+                        pass
+                if first is None:
+                    first = refreshed_wall
+                atomic_sidecar(path, dict(session=session, actor=self.actor, demand_generation=generation,
+                                         request_id=request_id, armed_wall=armed_wall, refreshed_wall=refreshed_wall,
+                                         first_published_wall=first), replace=True)
+                self.first_published_wall = first
                 self.cut_demand_published = True
                 self.cut_demand_refresh = now + CUT_DEMAND_TTL_SECONDS / 4
         except OSError:
@@ -447,9 +526,12 @@ class HostEvents:
             if not self.started and kind != 'host-start' and not (kind == 'settled' and value.get('ok') is False):
                 raise ControlError('Host event lacks current origin')
             if kind=='host-start':
-                if (self.started or type(value.get('telemetry_version')) is not int or value['telemetry_version']!=18
+                if (self.started or type(value.get('telemetry_version')) is not int or value['telemetry_version']!=PLAYER_HOST_TELEMETRY
                         or value.get('schema')!=HOST_SCHEMA or 'reflection' in value):raise ControlError('Unsupported/repeated current host trace')
                 self.started=True
+                self.actor = value.get('actor_id')
+            elif kind == 'knowledge-coverage' and self.delivery is not None and value.get('actor_id') == self.actor:
+                self.delivery.host_event(value)
             elif kind in ('tool-start','tool-result'):
                 key=tuple(value.get(field) for field in ('request_id','tool_call_id','tool'))
                 if (not all(isinstance(part,str) and part for part in key) or key[0] not in self.requests
@@ -466,7 +548,22 @@ class HostEvents:
             elif kind=='abort':
                 self.abort=value
             elif kind=='context-cut' and value.get('outcome') in ('held-back', 'cut'):
-                self.cut_demand = value['outcome'] == 'held-back'
+                armed = value['outcome'] == 'held-back'
+                if armed and not self.cut_demand:
+                    request = value.get('request_id')
+                    if isinstance(request, str) and re.fullmatch(r'request-[1-9][0-9]{0,8}', request):
+                        try:
+                            ordinal = actor_id_ordinal(self.actor, error=ControlError)
+                            wall = datetime.fromisoformat(value['wall_time']).timestamp()
+                            # Actor and request ordinals are frozen in the trace, so replaying a held edge
+                            # reconstructs its generation without a durable counter file.
+                            generation = (ordinal - 1) * 10**9 + int(request[8:])
+                            self.demand_origin = request, generation, wall
+                        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                            self.demand_origin = None
+                        self.first_published_wall = None
+                        self.cut_demand_refresh = 0.
+                self.cut_demand = armed
             elif kind=='working-state-commit':
                 self.commits.append(value)
             elif kind=='request-start':
@@ -717,8 +814,10 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
     actors = directory / 'actors'
     actors.mkdir(mode=0o700)
     runtime = application.runtime
-    live = LiveKnowledge(live_updates, directory / 'delivered-knowledge.json', session=session)
-    demand_hint = directory / RUNNER_DIRECTORY / CUT_DEMAND_FILE
+    runner_dir = directory / RUNNER_DIRECTORY
+    delivery = CoverageDelivery(runner_dir / COVERAGE_DELIVERY_FILE, session)
+    live = LiveKnowledge(live_updates, directory / 'delivered-knowledge.json', session=session, delivery=delivery)
+    demand_hint = runner_dir / CUT_DEMAND_FILE
     live.start(application)
     outcome, last_actor = 'incomplete', None
     actor_count = observed_attempts = unreported_attempts = consecutive_failures = 0
@@ -810,7 +909,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                         child = subprocess.Popen(arguments, cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=output,
                                                  stderr=errors, start_new_session=True)
                         write_new(target / 'host-process.json', dict(pid=child.pid, pgid=child.pid, argv=arguments))
-                        events = HostEvents(target / 'host.jsonl')
+                        events = HostEvents(target / 'host.jsonl', delivery=delivery)
                         control_sent = False
                         final_report_deadline = None
                         while child.poll() is None:

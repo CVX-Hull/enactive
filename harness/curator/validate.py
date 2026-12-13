@@ -7,11 +7,11 @@ import json
 import os
 from pathlib import Path
 
-from . import check
+from . import check, hint_resolutions
 
 
-def validate(workspace: Path, submission: str, backing: Path | None = None) -> dict:
-    if Path(submission).name != submission or submission in ('', '.', '..'):
+def validate(workspace: Path, submission: str | None, backing: Path | None = None) -> dict:
+    if submission is not None and (Path(submission).name != submission or submission in ('', '.', '..')):
         raise ValueError('submission must be a directory name')
     if backing is None:
         configured = os.environ.get('CURATOR_KNOWLEDGE_BACKING')
@@ -46,13 +46,26 @@ def validate(workspace: Path, submission: str, backing: Path | None = None) -> d
     stamp = knowledge / 'coverage.json'
     base_coverage = json.loads(stamp.read_bytes()) if stamp.is_file() else None
     check.validate_snapshot(records, provenance, metadata['game'], base, history=history, coverage=base_coverage)
-    folder = os.open(workspace / 'submissions', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        return _prefix(folder, submission, records, provenance, metadata['game'], base,
-                       reserved_ids, reserved_state_keys, reservations, session_id, labels, frames, kind, axes, history,
-                       base_coverage, context.get('publication_coverage'))
-    finally:
-        os.close(folder)
+    if submission is None:
+        result = dict(ok=True, all_passed=True, submission=None, prefix=[], diagnostics=[], scope_changes=[])
+    else:
+        folder = os.open(workspace / 'submissions', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            result = _prefix(folder, submission, records, provenance, metadata['game'], base,
+                             reserved_ids, reserved_state_keys, reservations, session_id, labels, frames, kind, axes,
+                             history, base_coverage, context.get('publication_coverage'))
+        finally:
+            os.close(folder)
+    refusals = []
+    proposals = hint_resolutions.collect(workspace / 'resolutions', refusals)
+    versions = set(context['published_hint_versions'])
+    for row in result['prefix']:
+        if row['status'] != 'passed':
+            break
+        versions.add(row['candidate_version'])
+    hint_resolutions.check_proposals(proposals, context['eligible_hints'], versions, refusals)
+    result['resolutions'] = dict(ok=not refusals, diagnostics=[item._asdict() for item in refusals])
+    return result
 
 
 def _prefix(folder: int, submission: str, records: list, provenance: dict, game: str, base: str,
@@ -92,7 +105,7 @@ def _prefix(folder: int, submission: str, records: list, provenance: dict, game:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workspace', required=True, type=Path)
-    parser.add_argument('--submission', required=True)
+    parser.add_argument('--submission')
     parser.add_argument('--backing', type=Path)
     args = parser.parse_args()
     try:

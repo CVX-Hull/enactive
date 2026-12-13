@@ -6,7 +6,7 @@ status: active
 
 # Player host contract
 
-`player-host/18` is the current boundary between the
+`player-host/19` is the current boundary between the
 [campaign driver](../../tools/campaign_player.py) and the program hosting a
 deciding player. The host owns the model/tool loop, player context and ephemeral
 [working state](#working-state). The finite test driver owns original limits, process-group
@@ -56,7 +56,7 @@ zero requires successful settlement, owned MCP closure and any final-file write.
 
 ## Route envelope
 
-The closed route has `schema:"player-host/18"`, `model`, `broker_url`,
+The closed route has `schema:"player-host/19"`, `model`, `broker_url`,
 `max_context_images`, `context_image_block`, `context_reserve_tokens`,
 `context_cut`, `request_timeout_seconds`, `service_tier` and `endpoint_costs`.
 It names a single player lane. The adapter validates the URL
@@ -527,6 +527,11 @@ say when a package may set the field.
 | Reads | Application | `player_knowledge_read` and `player_knowledge_query` answer from the adopted version as `player-knowledge/5` from then on (full records on read with `state_key` and exact-title-first casefolded fallback; compact hits on query with zero-hit fuzzy fallback). Each result names its `version`. |
 | Delivery | Host | A refresh beside play runs at start, on update-list changes, every second and after each player response. It reads the whole unread lines of `--knowledge-updates` and their files in an isolated helper (bounded per read so one stalled file never blocks later updates or CLI exit). It stages verified candidates above its own. Building a player request reads no file and adopts the newest staged candidate that fits within context capacity, if any. |
 | Successor | Driver | A successor's `delivered-knowledge.json` is the latest version adopted in the run, taken from memory, or the package's file when none was. Its update list starts empty. |
+
+The driver timestamps the paired list rename and relays validated host
+[`knowledge-coverage` milestones](player-host-telemetry.md#telemetry) through the
+runner's small atomic `coverage-delivery.json` sidecar. The curator samples it at
+poll time. The host assembles requests from memory.
 
 The append-only JSONL list carries two closed line schemas. A
 `knowledge-update-entry/1` line has exactly `schema`, `version` (`vN`), `commit`,

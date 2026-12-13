@@ -79,6 +79,11 @@ class Run:
     directories: tuple[str, ...]  # each actor's directory name, in the order of `facts.actors`
     path: Path | None = None
     archived: bool = False  # a sealed historical run, read through `harness/historical/`
+    flat_archive: bool = False
+
+    @property
+    def legacy_schedule(self) -> bool:
+        return self.archived and not self.flat_archive
 
 
 def read_lineage(runs: Sequence[Path]) -> tuple[list[Run], list[Actor]]:
@@ -86,12 +91,14 @@ def read_lineage(runs: Sequence[Path]) -> tuple[list[Run], list[Actor]]:
     for run in runs:
         entry = run_archive_entry(run)
         host, names = {}, {}
-        for directory in actor_directories(run, entry is not None):
+        flat_archive = historical_schedule.uses_flat_runner_records(entry)
+        for directory in actor_directories(run, entry is not None and not flat_archive):
             actor, events = read_historical_host(directory / 'host.jsonl', directory.name, entry)
             host[actor], names[actor] = events, directory.name
         facts = host_facts(tuple(host), host)
-        lineage.append(Run(run.name, facts, (read_historical_carry(run) if entry else read_carry(run)), offset,
-            tuple(names[actor] for actor in host), run, entry is not None))
+        carry_reader = read_historical_carry if entry is not None and not flat_archive else read_carry
+        lineage.append(Run(run.name, facts, carry_reader(run), offset,
+            tuple(names[actor] for actor in host), run, entry is not None, flat_archive))
         spans: dict[str, list] = {}
         for request in facts.requests:
             if request.role != 'player':continue
@@ -508,24 +515,30 @@ def check_schedule(value: object, actors: Sequence[str], *, archived: bool = Fal
 
 
 def schedule_from_runner(run: Path) -> dict:
-    """The run's recorded covered prefix as a schedule. A sealed historical run goes through
+    """The run's recorded covered prefix as a schedule. A sealed historical poll goes through
     `harness/historical/schedule.py`. A current run's schedule has one change for each row of
-    `curator-runner/polls.jsonl` (`curator-runner-poll/2`), then the final `status.json`
+    `curator-runner/polls.jsonl` (`curator-runner-poll/3`), then the final `status.json`
     (`curator-runner-status/3`), whose `covered_prefix` differs from the row before, timed by the poll's `ended_wall`
     and the status file's `updated_wall`. A change whose row shows a restore the row before did not show takes
     coverage away from the moment of that restore (`covered_prefix.restore.wall`). A last line a killed runner left
     half written is not read. Reads only."""
-    archived = run_archive_entry(run) is not None
-    if archived:
+    archive = run_archive_entry(run)
+    if archive is not None and not historical_schedule.uses_flat_runner_records(archive):
         return historical_schedule.schedule_from_runner(run)
     directory = run / 'curator-runner'
     data = (directory / POLLS).read_text()
     rows = []
     for number, line in enumerate(data[:data.rfind('\n') + 1].splitlines(), 1):
         try:
-            rows.append((f'{POLLS} row {number}', json.loads(line), POLL_SCHEMA, 'ended_wall'))
+            row = json.loads(line)
         except ValueError:
             raise ScheduleError(f'{POLLS} row {number}: unreadable') from None
+        if archive is not None:
+            try:
+                row = historical_schedule.read_flat_poll(archive, row)
+            except ScheduleError as error:
+                raise ScheduleError(f'{POLLS} row {number}: {error}') from None
+        rows.append((f'{POLLS} row {number}', row, row['schema'] if archive is not None else POLL_SCHEMA, 'ended_wall'))
     try:
         rows.append((STATUS, json.loads((directory / STATUS).read_text()), STATUS_SCHEMA, 'updated_wall'))
     except ValueError:
@@ -556,6 +569,40 @@ def schedule_from_runner(run: Path) -> dict:
     return schedule
 
 
+
+def coverage_wait_diagnosis(polls: Sequence[dict], actor: str, start_wall: float | None = None,
+                            end_wall: float | None = None) -> str | None:
+    """Classify an observed interval from scoped opportunities and coverage milestones."""
+    decisions, evaluated = [], False
+    for poll in polls:
+        decision, demand = poll.get('decision'), poll.get('demand')
+        if not isinstance(decision, dict) or not isinstance(demand, dict) :
+            continue
+        if decision.get('disposition') not in ('unevaluated', None):
+            evaluated = True
+        if decision.get('leading_actor') == actor and decision.get('disposition') not in ('unevaluated', 'blocked', None):
+            decisions.append((decision, demand))
+    for poll in polls:
+        delivery = poll.get('coverage_delivery')
+        if (isinstance(delivery, dict) and delivery.get('actor_id') == actor
+                and _finite(delivery.get('confirmed_wall')) and delivery.get('restore_wall') is None
+                and (start_wall is None or not _finite(delivery.get('host_adopted_wall'))
+                     or delivery['host_adopted_wall'] > start_wall)
+                and (end_wall is None or delivery['confirmed_wall'] <= end_wall)
+                and (not _finite(delivery.get('host_adopted_wall'))
+                     or delivery['host_adopted_wall'] > poll.get('ended_wall', 0))):
+            return 'delivery-lag'
+    if not evaluated:
+        return None
+    if any(decision['disposition'] in ('regular', 'demand_accelerated', 'ended_tail') for decision, _ in decisions):
+        return 'slow-completion'
+    if any(type(decision.get('leading_run_length')) is int and type(decision.get('demand_threshold')) is int
+           and decision['leading_run_length'] >= decision['demand_threshold']
+           and (demand.get('disposition') != 'fresh' or demand.get('actor') != actor)
+           for decision, demand in decisions):
+        return 'missed-demand-hint'
+    return 'no-opportunity'
+
 def turn_starts(run: Run) -> dict[str, list[tuple[int, float | None]]]:
     """Each actor's player requests in turn order, by actor ID: the decision and the start wall of its first attempt
     that has one, since a retry sends the same context again."""
@@ -580,7 +627,7 @@ def schedule_coverage(run: Run, changes: Sequence[dict], requests: dict[str, Seq
     start time it takes the coverage of the request before it. A change without a restore whose placed turns are
     below those of the change placed before it is refused."""
     created, last = {}, {}
-    numbered = {} if run.archived else {operation.seq: operation for operation in read_operations(run.path)[1]}
+    numbered = {} if run.legacy_schedule else {operation.seq: operation for operation in read_operations(run.path)[1]}
     for call in run.facts.calls:
         if call.tool in CREATING_TOOLS and not call.error and call.operation_id is not None and call.decision is not None:
             created.setdefault((call.actor, call.operation_id), call.decision)
@@ -590,10 +637,10 @@ def schedule_coverage(run: Run, changes: Sequence[dict], requests: dict[str, Seq
     for number, change in enumerate(changes, 1):
         end, reach = change['end'], (-1, 0)
         if end is not None:
-            position = run.directories.index(end['actor'] if run.archived else end['actor_id'])
+            position = run.directories.index(end['actor'] if run.legacy_schedule else end['actor_id'])
             actor = run.facts.actors[position]
             operation = end['operation']
-            if not run.archived:
+            if not run.legacy_schedule:
                 held = numbered.get(end['op_seq'])
                 operation = (None if held is None or held.actor != actor
                              or end['operation'] not in (UNKNOWN, held.operation_id) else held.operation_id)
@@ -663,11 +710,22 @@ def cut_report(runs: Sequence[Path], model: CutModel, lags: Sequence[int], sched
     if schedule is not None and len(runs) != 1:
         raise ScheduleError(f'a schedule is replayed over exactly one run; {len(runs)} were given')
     lineage, actors = read_lineage(runs)
-    changes = None if schedule is None else check_schedule(schedule, lineage[0].directories, archived=lineage[0].archived)
+    changes = None if schedule is None else check_schedule(schedule, lineage[0].directories, archived=lineage[0].legacy_schedule)
     sequences, recorded = [], []
     briefings = {}
+    diagnoses = {}
     delivery_totals = dict.fromkeys(DELIVERY_COUNT_KEYS, 0)
     for path, run in zip(runs, lineage):
+        if not run.archived:
+            try:
+                raw = (path / 'curator-runner' / POLLS).read_bytes()
+                polls = [json.loads(line) for line in raw.split(b'\n')[:-1]]
+            except (OSError, ValueError, RecursionError):
+                polls = []
+            polls = [row for row in polls if isinstance(row, dict) and row.get('schema') == POLL_SCHEMA]
+            for actor in run.facts.actors:
+                if (diagnosis := coverage_wait_diagnosis(polls, actor)) is not None:
+                    diagnoses[f'{path.name}/{actor}'] = diagnosis
         deliveries = {}
         if recorded_deliveries:
             deliveries = recorded_deliveries_for_run(run)
@@ -708,6 +766,8 @@ def cut_report(runs: Sequence[Path], model: CutModel, lags: Sequence[int], sched
         table.append(summarise('schedule', [simulate(images, model, None, covered[name], briefing_tokens=briefing,
             delivery_tokens=extras) for name, images, briefing, extras in sequences], total))
         report['schedule'] = dict(read=len(changes), applied=len(changes) - left_out, left_out=left_out)
+    if diagnoses:
+        report['coverage_diagnosis_by_actor'] = diagnoses
     if recorded_deliveries:
         report['deliveries'] = dict(bytes_per_token=DELIVERY_BYTES_PER_TOKEN, briefing_tokens_by_actor=briefings,
             **delivery_totals)
@@ -779,6 +839,8 @@ def render_cut(report: dict) -> str:
         count = report['schedule']
         lines.append(f"schedule: {count['read']} changes read, {count['applied']} applied, {count['left_out']} left out "
             'because no tool result places them')
+    for actor, diagnosis in report.get('coverage_diagnosis_by_actor', {}).items():
+        lines.append(f"coverage diagnosis for {actor} | {diagnosis}")
     if 'deliveries' in report:
         deliveries = report['deliveries']
         briefings = ', '.join(f'{actor} = {tokens}' for actor, tokens in deliveries['briefing_tokens_by_actor'].items())

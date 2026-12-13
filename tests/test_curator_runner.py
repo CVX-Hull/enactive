@@ -2,7 +2,7 @@
 run beside a real `computer-session/2` store with the real bounded reader. No game, no provider.
 
 The runner keeps only bounded aggregates: these tests pin the exact `curator-runner-status/3` and
-`curator-runner-poll/2` wire shapes, that their size does not grow with the run, the `op_seq` windows, the covered
+`curator-runner-poll/3` wire shapes, that their size does not grow with the run, the `op_seq` windows, the covered
 prefix with the gate's durable restore record, and the `curator-drain-request/2` settled-prefix drain.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ SETTINGS = Settings(trigger_steps=20, ceiling_steps=40, poll_seconds=15, watch_s
 STATUS_KEYS = {'schema', 'session', 'updated_wall', 'state', 'covered_prefix', 'examined_ops', 'unconfirmed_ops',
                'unexamined_ops', 'latest_version', 'publication_count', 'baseline_published', 'drain', 'hygiene',
                'rate_breaker'}
-POLL_KEYS = {'schema', 'began_wall', 'ended_wall', 'outcome', 'covered_prefix', 'examined_ops', 'unconfirmed_ops',
+POLL_KEYS = {'poll_id', 'decision', 'demand', 'coverage_delivery', 'schema', 'began_wall', 'ended_wall', 'outcome', 'covered_prefix', 'examined_ops', 'unconfirmed_ops',
              'unexamined_ops', 'latest_version', 'publication_count', 'baseline_published', 'drain', 'hygiene',
              'rate_breaker'}
 
@@ -199,12 +199,15 @@ def test_read_config_rejects_explicit_null_demand_steps(tmp_path):
 def test_cut_demand_sidecar_tracks_the_live_actor_and_rejects_stale_or_foreign_hints(tmp_path):
     hint = tmp_path / 'curator-runner' / live.CUT_DEMAND_FILE
     trace = tmp_path / 'host.jsonl'
-    trace.write_text(json.dumps(dict(type='host-start', schema='player-host/18', telemetry_version=18)) + '\n')
+    trace.write_text(json.dumps(dict(type='host-start', schema='player-host/19', telemetry_version=19, actor_id='actor-1')) + '\n')
     events = HostEvents(trace)
+
+    request = iter(range(1, 5))
 
     def emit(outcome):
         with trace.open('a') as stream:
-            stream.write(json.dumps(dict(type='context-cut', outcome=outcome)) + '\n')
+            stream.write(json.dumps(dict(type='context-cut', outcome=outcome,
+                request_id=f'request-{next(request)}', wall_time='2026-01-01T00:00:00Z')) + '\n')
         events.read()
         events.sync_cut_demand(hint, RUN, restored=False)
 
@@ -214,21 +217,23 @@ def test_cut_demand_sidecar_tracks_the_live_actor_and_rejects_stale_or_foreign_h
         hint.parent.mkdir()
         events.cut_demand_refresh = 0
         events.sync_cut_demand(hint, RUN, restored=False)
-        assert read_cut_demand(hint, RUN)
-        assert not read_cut_demand(hint, 'foreign')
+        assert read_cut_demand(hint, RUN)['disposition'] == 'fresh'
+        assert read_cut_demand(hint, 'foreign') == {'disposition': 'invalid'}
         assert list(hint.parent.iterdir()) == [hint]
         emit('cut')
         assert not hint.exists()
         emit('held-back')
-        assert read_cut_demand(hint, RUN)
+        assert read_cut_demand(hint, RUN)['disposition'] == 'fresh'
         events.sync_cut_demand(hint, RUN, restored=True)
         assert not hint.exists()
         emit('held-back')
-        assert read_cut_demand(hint, RUN)
-        hint.write_text(json.dumps(dict(session=RUN, cut_demand=True, refreshed_at=time.time() - 100)))
-        assert not read_cut_demand(hint, RUN)
+        assert read_cut_demand(hint, RUN)['disposition'] == 'fresh'
+        first = json.loads(hint.read_bytes())
+        assert first['demand_generation'] == 4 and first['request_id'] == 'request-4'
+        hint.write_text(json.dumps(dict(first, first_published_wall=time.time() - 100, refreshed_wall=time.time() - 100)))
+        assert read_cut_demand(hint, RUN)['disposition'] == 'stale'
         hint.write_text('{"cut_demand":')
-        assert not read_cut_demand(hint, RUN)
+        assert read_cut_demand(hint, RUN) == {'disposition': 'invalid'}
     finally:
         events.close()
         clear_cut_demand(hint)
@@ -279,6 +284,8 @@ def test_the_cursor_and_every_aggregate_survive_a_restart_of_the_runner(world):
     world.play(1, 25)  # the oldest 25 beyond the cursor: below the ceiling, all taken
     restarted.poll()
     assert world.calls == [Window(RUN, 'actor-1', 1, 20), Window(RUN, 'actor-1', 21, 45)]
+    assert [row['poll_id'] for row in polls(world)] == [1, 2]
+    assert [row['poll_id'] for row in examined(world) if row['event'] == 'start'] == [1, 2]
     rows = examined(world)
     assert [(r['event'], r['window']['first'], r.get('outcome')) for r in rows] == [
         ('start', 1, None), ('end', 1, 'rejected'), ('start', 21, None), ('end', 21, 'accepted')]
@@ -303,10 +310,14 @@ def test_a_session_started_and_never_ended_reads_as_interrupted_after_a_restart(
 
 def test_rows_of_another_contract_are_refused(world):
     world.directory.mkdir(parents=True)
-    (world.directory/'examined.jsonl').write_text(json.dumps(dict(schema='curator-runner-examined/1', event='start')) + '\n')
-    with pytest.raises(RunnerError, match='curator-runner-examined/2'):
+    (world.directory/'examined.jsonl').write_text(json.dumps(dict(schema='curator-runner-examined/2', event='start')) + '\n')
+    with pytest.raises(RunnerError, match='curator-runner-examined/3'):
         world.runner()
     (world.directory/'examined.jsonl').unlink()
+    (world.directory/'polls.jsonl').write_text(json.dumps(dict(schema='curator-runner-poll/2', outcome='read')) + '\n')
+    with pytest.raises(RunnerError, match='curator-runner-poll/3'):
+        world.runner()
+    (world.directory/'polls.jsonl').unlink()
     (world.directory/'versions.jsonl').write_text(json.dumps(dict(schema='curator-runner-version/1', version='v1')) + '\n')
     with pytest.raises(RunnerError, match='curator-runner-version/2'):
         world.runner()
@@ -441,9 +452,12 @@ def test_status_and_poll_rows_have_exactly_the_bounded_wire_shapes(world):
         1, 1, False, None)
     row = polls(world)[0]
     assert set(row) == POLL_KEYS | {'hold_seconds', 'transaction_seconds', 'staging_seconds'}
-    assert row['schema'] == 'curator-runner-poll/2' and row['outcome'] == 'read'
+    assert row['schema'] == 'curator-runner-poll/3' and row['outcome'] == 'read'
     assert set(row['covered_prefix']) == {'settled_through', 'end', 'restore'}
     assert row['baseline_published'] is False
+    assert row['poll_id'] == examined(world)[0]['poll_id'] == 1
+    assert row['decision']['window_label'] == examined(world)[0]['label']
+    assert row['decision']['disposition'] == 'regular'
     assert row['ended_wall'] >= row['began_wall'] and row['covered_prefix']['settled_through'] == 20
 
 
@@ -476,7 +490,7 @@ def test_no_retired_spend_or_per_actor_or_list_field_remains_anywhere_in_the_rep
     text = json.dumps([status(world), *polls(world)])
     for retired in ('limits', 'cursor"', 'examined"', 'unconfirmed"', 'unexamined"', 'versions"', 'settings', 'budget',
                     'spend', 'snapshot"', 'position', 'as_of', 'after_last_read', 'stop_reason'):
-        assert retired not in text, retired
+        assert f'"{retired.rstrip(chr(34))}"' not in text, retired
     assert [k for k, v in status(world).items() if isinstance(v, list)] == []
 
 
@@ -706,7 +720,7 @@ def test_live_cut_demand_beats_hygiene_and_callback_failure_leaves_normal_schedu
     def hint():
         if not demand:
             raise OSError('unreadable hint')
-        return demand
+        return dict(disposition='fresh', actor='actor-1')
 
     hygiene = Hygiene([TRIGGER])
     runner = world.runner(cut_demand=hint, hygiene_call=hygiene, hygiene_check=hygiene.check,

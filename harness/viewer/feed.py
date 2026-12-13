@@ -198,6 +198,9 @@ def from_host(host: HostProjection, steps: Steps, keys: dict[int, list[str]]) ->
                 briefing_tokens=cut.fields['briefing_tokens'], source_ids_count=cut.fields['source_ids_count']))
         items.append(dict(id=delivery_id, entry_kind='knowledge_delivery', joined_cut_id=joined_cut_id,
             **placed(None, steps.nearest(mark.wall), mark.wall, None), actor=mark.actor, **mark.fields))
+    for mark in host.coverage_milestones:
+        items.append(dict(id=entry_id(trace_anchor(mark.actor_index, mark.line)), entry_kind='knowledge_coverage',
+            **placed(None, steps.nearest(mark.wall), mark.wall, None), actor=mark.actor, **mark.fields))
     for mark in host.cuts:
         if mark.fields['outcome'] != 'applied':
             continue
@@ -296,7 +299,7 @@ def feed(info: RunInfo, connection: sqlite3.Connection, after: int, limit: int) 
     previous = -1
     for item in items:
         item['order'] = previous = max(item['order'], previous + 1)
-    counts = {kind: 0 for kind in ('step', 'context_cut', 'coverage_wait', 'knowledge_delivery', 'working_state', 'finding')}
+    counts = {kind: 0 for kind in ('step', 'context_cut', 'coverage_wait', 'knowledge_delivery', 'knowledge_coverage', 'working_state', 'finding')}
     for item in items:
         counts[item['entry_kind']] += 1
     rows, size = [], 0

@@ -140,6 +140,37 @@ def test_live_delivery_exports_hygiene_then_a_later_ingestion(tmp_path):
     assert Knowledge(directory/'delivered'/f'{ingestion}.json')
 
 
+
+# R-REGRESSION: atomic relay evidence must join the confirmed endpoint across process boundaries.
+def test_poll_delivery_snapshot_joins_only_the_confirmed_endpoint(tmp_path):
+    from tools.campaign_player import COVERAGE_ENTRY_SCHEMA, CoverageDelivery
+
+    fixture = build_two_world_two_lineage_repo(tmp_path / 'repository')
+    version = fixture['version']
+    actor, operation = 'actor-1', 'a' * 32
+    endpoint = dict(actor_id=actor, operation_id=operation, version=version)
+    current = dict(end=dict(actor_id=actor, op_seq=3, operation=operation), restore=None)
+    runner = SimpleNamespace(lock=Lock(), confirmed_numbers=[int(version[1:])], last_hygiene_version=None,
+        covered_prefix=lambda: current, confirmation=(version, 100.),
+        clock=SimpleNamespace(time=lambda: 101.))
+    delivery = live_runner.Delivery(tmp_path, fixture['repo_path'], fixture['worlds'][0], session=SESSION,
+                                   lineage=fixture['lineages'][0])
+    delivery(runner)
+    assert delivery.snapshot(runner)['export_ready_wall'] == 101.
+    relay = CoverageDelivery(delivery.relay, SESSION)
+    relay.list_ready([dict(endpoint, schema=COVERAGE_ENTRY_SCHEMA, restored=False)], 102.)
+    relay.host_event(dict(endpoint, stage='staged', milestone_wall=103.))
+    relay.host_event(dict(endpoint, stage='adopted', milestone_wall=104.,
+                          request_id='request-4', ops_uncovered_at_request_start=2, private_text='withheld'))
+    snapshot = delivery.snapshot(runner)
+    assert [snapshot[k] for k in ('confirmed_wall', 'export_ready_wall', 'driver_list_ready_wall',
+                                  'host_staged_wall', 'host_adopted_wall')] == list(range(100, 105))
+    assert snapshot['host_adopted_request_id'] == 'request-4' and snapshot['ops_uncovered_at_request_start'] == 2
+    assert b'private_text' not in delivery.relay.read_bytes()
+    current['end'] = dict(current['end'], operation='b' * 32)
+    assert delivery.snapshot(runner)['host_adopted_wall'] is None
+
+
 def test_export_git_process_count_is_bounded_across_historical_snapshots(tmp_path, monkeypatch):
     from harness.curator import knowledge
 

@@ -50,7 +50,7 @@ def test_judged_facts_builder_resolves_shared_facts_from_the_recorded_citing_art
         live_knowledge_updates=False,files={'delivered-knowledge.json':hashes['delivered-knowledge.json']},
         private_files={n:hashes['private/'+n] for n in ('knowledge-full.json','units.json')})))
     actor=package/'actors/actor-1';actor.mkdir(parents=True)
-    (actor/'host.jsonl').write_text(json.dumps(dict(type='host-start',schema='player-host/18',telemetry_version=18,session='a'*32,actor_id='actor-1'))+'\n')
+    (actor/'host.jsonl').write_text(json.dumps(dict(type='host-start',schema='player-host/19',telemetry_version=19,session='a'*32,actor_id='actor-1'))+'\n')
     value=build_facts(tmp_path/'memory-measure/result',[package])['admissions']['package']['actor-1']
     route='index' if articles_delivered else 'withheld'
     assert any(f['id']=='fact-3' for f in value[route])
@@ -140,7 +140,7 @@ def test_builder_uses_first_text_exposure_and_last_completed_player_decision(tmp
     (package/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/19', context={},session='a'*32, labels=dict(world=None, lineage=None),
         live_knowledge_updates=False,files={'delivered-knowledge.json':hashes['delivered-knowledge.json']},
         private_files={name:hashes['private/'+name] for name in ('knowledge-full.json','units.json')})))
-    events=[dict(type='host-start',schema='player-host/18',telemetry_version=18,session='a'*32,actor_id='b'*32),
+    events=[dict(type='host-start',schema='player-host/19',telemetry_version=19,session='a'*32,actor_id='b'*32),
             dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/7',kind='briefing',outcome='delivered',text='briefing',
                  printed=dict(world=['brief'],world_compact=[],leads=[],index=[],article_fact_ids={},read_ids=dict(world=[],tactical=[]),handbook=[],stale_premises=[]),
                  receiving_player_request_id='request-1')]
@@ -178,7 +178,7 @@ def test_builder_uses_first_text_exposure_and_last_completed_player_decision(tmp
 
 
 def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_recall_precision(tmp_path):
-    """Under player-host/18 and player-knowledge/5:
+    """Under player-host/19 and player-knowledge/5:
     - `outcome='undelivered'` and missing `outcome` never count as delivered exposure, while archived `/11`
       briefings/reminders without `outcome` still do.
     - Compact `player-knowledge/5` query `hits` are projected by `record_ids` but ignored by `memory_measure`
@@ -207,7 +207,7 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
         files={'delivered-knowledge.json': hashes['delivered-knowledge.json']},
         private_files={name: hashes['private/' + name] for name in ('knowledge-full.json', 'units.json')})))
     events = [
-        dict(type='host-start', schema='player-host/18', telemetry_version=18, session='a' * 32, actor_id='b' * 32),
+        dict(type='host-start', schema='player-host/19', telemetry_version=19, session='a' * 32, actor_id='b' * 32),
         # Undelivered briefing must not credit 'undelivered'.
         dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/7', kind='briefing', outcome='undelivered', text='failed',
              printed=dict(world=['undelivered'],world_compact=[],leads=[],index=[],article_fact_ids={},read_ids=dict(world=[],tactical=[]),handbook=[],stale_premises=[]),

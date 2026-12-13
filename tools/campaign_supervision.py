@@ -28,6 +28,7 @@ from harness.computer.launch import close_group, group_alive
 from harness.computer.protocol import read_json
 from harness.curator.proxy import Price
 from harness.curator.knowledge import Repository
+from harness.curator.runner import COVERAGE_DELIVERY_FILE, CUT_DEMAND_FILE
 from harness.finish_up import CAUSE_BROKER_CRASH, CAUSE_ENVELOPE_EXPIRY, request_finish_up, sync_directory
 from harness.jsonio import canonical, file_sha256
 from harness.money import format_usd, parse_usd
@@ -574,6 +575,7 @@ def _runner_polled(directory: Path, session: str, *, min_began_wall: float = 0.0
             continue
         began = row.get('began_wall') if type(row) is dict else None
         if (type(row) is dict and row.get('schema') == CURATOR_RUNNER_POLL and row.get('outcome') == 'read'
+                and type(row.get('poll_id')) is int and row['poll_id'] > 0
                 and type(began) in (int, float) and began >= min_began_wall):
             return True
     return False
@@ -887,6 +889,11 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                     shutil.rmtree(directory / RUNNER_DIRECTORY / 'snapshots')
                 except FileNotFoundError:
                     pass
+                for name in (CUT_DEMAND_FILE, COVERAGE_DELIVERY_FILE):
+                    try:
+                        (directory / RUNNER_DIRECTORY / name).unlink(missing_ok=True)
+                    except OSError as exc:
+                        print(f'campaign_supervision: curator relay cleanup failed: {type(exc).__name__}', file=sys.stderr, flush=True)
         except (OSError, ValueError) as exc:
             reason = reason or f'Curator cleanup failed: {str(exc)[:240]}'
         try:
