@@ -279,3 +279,31 @@ def test_open_question_remains_resolvable_after_prior_incorporation_and_preserve
         stream.write(b'{"truncated": true')
     loaded = hint_resolutions.latest_resolutions(repo.state)
     assert loaded['q-1']['outcome'] == 'incorporated'
+
+
+def test_malformed_proposals_refuse_with_bounded_structured_diagnostics(tmp_path):
+    repo = Repository(tmp_path / 'knowledge', 'testgame')
+    repo.ensure()
+    secret = 'SECRET-PAYLOAD-TEXT'
+    hints = (dict(hint_id='h1', text='Did it?', kind='lesson', source_ids=[], about=[]),)
+    good = dict(hint_id='h1', about=[], outcome='deferred', publication_version=None, fact_ids=[])
+    proposals = [
+        dict(good, outcome=secret),
+        dict(good, extra=secret),
+        dict(good, fact_ids=[secret]),
+        dict(good, outcome='unsupported', fact_ids=['f1']),
+        {secret: secret},
+    ]
+    refused: list[str] = []
+    rows, _ = hint_resolutions.resolve(repo, 's1', hints, proposals, {}, refused)
+    assert [row['outcome'] for row in rows] == ['open']
+    assert len(refused) == len(proposals)
+    for index, message in enumerate(refused):
+        assert message.startswith(f'resolutions: invalid hint resolution proposal at resolutions[{index}]')
+        assert secret not in message and len(message) < 160
+    assert 'resolutions[0].outcome (enum)' in refused[0]
+    assert 'resolutions[1] (additionalProperties)' in refused[1]
+    assert 'resolutions[2].fact_ids (maxItems)' in refused[2]
+    assert 'resolutions[3].fact_ids' in refused[3]
+    refusal = hint_resolutions.Refusal('k', 'p', 'v')
+    assert (refusal.kind, refusal.path, refusal.validator) == ('k', 'p', 'v')

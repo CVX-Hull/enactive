@@ -226,3 +226,23 @@ def test_judge_instructions_are_populated_and_free_of_retired_symbols():
     for text in judge_texts:
         assert text.strip()
         assert RETIRED.search(text) is None
+
+
+def test_curator_prompt_covers_submission_schema_operations_and_enums():
+    schema = json.loads((ROOT / "schemas/curator-submission.schema.json").read_text())
+    defs = schema["$defs"]
+    prompt = (CURATOR / "prompt.md").read_text()
+    operations = {d["properties"]["op"]["const"] for name, d in defs.items() if name.startswith("op_")}
+    assert {"add_fact", "retire_fact", "supersede_fact", "retag"} <= operations
+    for operation in sorted(operations):
+        assert f"`{operation}`" in prompt, operation
+    reasons = set()
+    for name, d in defs.items():
+        if name.startswith("op_retire_"):
+            kind = d["properties"]["reason_kind"]
+            reasons |= {kind["const"]} if "const" in kind else set(kind["enum"])
+    reasons |= set(defs["op_supersede_fact"]["properties"]["reason_kind"]["enum"])
+    ends = defs["op_retire_fact_ended"]["properties"]["end"]["enum"]
+    assert "absence" in ends
+    for value in sorted(reasons | set(ends)):
+        assert f'"{value}"' in prompt, value

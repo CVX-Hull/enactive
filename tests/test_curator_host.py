@@ -21,7 +21,7 @@ import uuid
 
 import pytest
 
-from harness.curator import check, sandbox
+from harness.curator import check, hint_resolutions, sandbox
 from harness.curator.knowledge import Repository
 from harness.curator.proxy import body_token_bound
 from harness.curator.session import SessionConfig, run_session
@@ -393,8 +393,8 @@ def test_the_prompt_states_the_gate_and_carries_no_game_knowledge():
 
 def test_the_prompt_defines_game_neutral_facts_articles_and_grooming():
     prompt = (shadow.HOST_DIR/'prompt.md').read_text()
-    for needed in ('`subject`', '`text`', '`seen`', '`last_confirmed`', 'retire_fact',
-                   'add_article', 'revise_article', 'retire_article', 'grooming.md', 'hypotheses'):
+    for needed in ('`subject`', '`text`', '`seen`', '`last_confirmed`',
+                   'grooming.md', 'hypotheses'):
         assert needed in prompt, needed
     for path in ('knowledge/coverage.json', 'knowledge/provenance.json', 'grooming.md'):
         assert f'| `{path}` |' in prompt, path
@@ -1563,3 +1563,82 @@ def test_live_hygiene_handles_evicted_frame_before_later_citation_or_first_op(tm
     manifest = json.loads(manifest_text)
     assert manifest['staged_slice'] == expected_slice
     assert json.loads(repo.snapshot(repo.published())['coverage.json'])['last_step'] == expected_coverage_last
+
+
+def _prompt_example(title):
+    prompt = (shadow.HOST_DIR/'prompt.md').read_text()
+    example = re.search(rf'^{re.escape(title)}:\n\n```json\n(.*?)\n```$', prompt, re.M | re.S)
+    assert example is not None, title
+    return json.loads(example[1])
+
+
+def _absence_world(tmp_path):
+    trace_id = '0f1e2d3c4b5a69788796a5b4c3d2e1f0'
+    frames = {f'{trace_id}-{step}': dict(session='yard', actor='actor-1', step=step, order=[1, 1, step])
+              for step in (1, 9)}
+    labels = {trace_id: dict(name='yard', world='fixture-world', session_ordinal=1, lineage='a' * 40,
+                                     parent_checkpoint_sha256=None)}
+    reservations = check.empty_reservations()
+    empty = check.Candidate('v0', [], dict(frames={}, **reservations), reservations)
+
+    def evaluate(data, base, session_id, window_frames, session_labels):
+        return check.evaluate(
+            dict(data, base_version=base.version), base_records=base.records,
+            base_provenance=base.provenance, game='fixture', base_version=base.version,
+            reserved_ids={row['id'] for row in base.records}, reserved_sessions=base.reservations,
+            session_id=session_id, window_frames=window_frames, session_kind='admission',
+            session_labels=session_labels, declared_axes=check.declared_axes(base.provenance, session_labels))
+
+    seed = dict(schema=check.SUBMISSION, base_version='v0', summary='Record lamp', changes=[dict(
+        op='add_fact', fact=dict(schema=check.FACT, record='fact', id='yard-lamp-lit', statement_kind='state',
+                                 state_key='yard-lamp', binds=['world'], text='The yard lamp is lit.', tags=['yard'],
+                                 scope={}, links=[], citations=[f'{trace_id}-1']))])
+    base, errors = evaluate(seed, empty, 'seed-yard', {f'{trace_id}-1': frames[f'{trace_id}-1']}, labels)
+    assert base is not None, errors
+    return trace_id, frames, labels, base, evaluate
+
+
+def test_the_prompt_absence_example_ends_the_stale_reading_and_frees_the_key(tmp_path):
+    example = _prompt_example('Example submission (end an unbracketed stale reading by `absence`, then record its replacement)')
+    trace_id, frames, labels, base, evaluate = _absence_world(tmp_path)
+    later = f'{trace_id}-9'
+    # Same-submission reuse of the key after `ended/absence` passes the gate.
+    candidate, errors = evaluate(example, base, 'end-lamp', {later: frames[later]}, labels)
+    assert candidate is not None, errors
+    states = {row['id']: row['lifecycle_state'] for row in candidate.records}
+    assert states == {'yard-lamp-lit': 'ended', 'yard-lamp-dark': 'active'}
+
+    # Subsequent-submission reuse: retire alone, then add the new reading afterwards.
+    retire_only = dict(example, changes=example['changes'][:1])
+    ended, errors = evaluate(retire_only, base, 'end-lamp', {later: frames[later]}, labels)
+    assert ended is not None, errors
+    follow = dict(example, changes=example['changes'][1:])
+    candidate, errors = evaluate(follow, ended, 'end-lamp-2', {later: frames[later]}, labels)
+    assert candidate is not None, errors
+
+
+@pytest.mark.parametrize('end_frame,window', [('1', 'seed'), ('9', 'missing')])
+def test_absence_retirement_without_later_evidence_is_refused(tmp_path, end_frame, window):
+    example = _prompt_example('Example submission (end an unbracketed stale reading by `absence`, then record its replacement)')
+    trace_id, frames, labels, base, evaluate = _absence_world(tmp_path)
+    retire = dict(example['changes'][0], end_citations=[f'{trace_id}-{end_frame}'])
+    rejected, errors = evaluate(dict(example, changes=[retire]), base, 'end-lamp',
+                                {} if window == 'missing' else {f'{trace_id}-1': frames[f'{trace_id}-1']}, labels)
+    assert rejected is None and errors
+
+
+def test_the_prompt_hint_resolution_example_is_valid_and_malformed_rows_are_refused(tmp_path):
+    prompt = (shadow.HOST_DIR/'prompt.md').read_text()
+    match = re.search(r'^Example `resolutions/hint-resolutions.json`.*?```json\n(.*?)\n```$', prompt, re.M | re.S)
+    assert match is not None
+    document = json.loads(match[1])
+    directory = tmp_path/'resolutions'
+    directory.mkdir()
+    (directory/'hint-resolutions.json').write_text(match[1])
+    refused = []
+    proposals = hint_resolutions.collect(directory, refused)
+    assert refused == [] and {row['outcome'] for row in proposals} == {'incorporated', 'duplicate', 'unsupported', 'deferred'}
+    validator = hint_resolutions._validator('hint-resolution', 'proposal')
+    assert all(validator.is_valid(row) for row in document['resolutions'])
+    bad = [dict(proposals[0], publication_version=None), dict(proposals[3], fact_ids=['x']), dict(proposals[2], extra=1)]
+    assert not any(validator.is_valid(row) for row in bad)
