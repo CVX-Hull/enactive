@@ -52,7 +52,7 @@ def parts_for(letters, omitted='', cut=False):
 
 
 def fixture_route(sealed=False):
-    return dict(schema='player-host/14' if sealed else 'player-host/18', max_context_images=3, context_image_block=2,
+    return dict(schema='player-host/14' if sealed else 'player-host/19', max_context_images=3, context_image_block=2,
                 context_cut=dict(high_mark=6000, low_mark=2000, min_free=1),
                 model=dict(contextWindow=10000, maxTokens=1000,
                            cost=dict(input=1, cacheRead=0.05, cacheWrite=1.25, output=5)))
@@ -95,7 +95,7 @@ def write_run(run, *, sealed=False, number=1, start=BASE, wire=False):
         emit('response-complete', request_id=request_id, purpose=purpose, usage_available=True, usage=tokens,
              reported_cost_usd=str(cost), spent_usd=str(spent), **({'counted_cost_usd': str(cost)} if sealed else {}))
 
-    emit('host-start', telemetry_version=14 if sealed else 18, actor_id=actor, session=SESSION, **{key: route[key] for key in (
+    emit('host-start', telemetry_version=14 if sealed else 19, actor_id=actor, session=SESSION, **{key: route[key] for key in (
         'schema', 'max_context_images', 'context_image_block', 'context_cut')})
     for number, (letters, omitted) in enumerate([
         ('a', ''), ('ab', ''), ('abc', ''), ('abcd', 'ab'), ('abcde', 'ab'), ('abcdef', 'abcd'),
@@ -524,7 +524,7 @@ def test_a_current_and_a_sealed_run_are_never_replayed_together_or_with_the_othe
     with pytest.raises(ValueError, match='host-start and route disagree on schema'):
         read_runs([sealed], False)
     (current / 'route.json').write_text(json.dumps(fixture_route(sealed=True)))
-    with pytest.raises(ValueError, match='expected player-host/18|unsupported host trace version|disagree'):
+    with pytest.raises(ValueError, match='expected player-host/19|unsupported host trace version|disagree'):
         read_runs([current], False)
     # the command takes the schedule from a file and reports a refusal as an error
     (current / 'route.json').write_text(json.dumps(fixture_route()))
@@ -836,10 +836,10 @@ def test_malformed_runner_rows_leave_the_base_replay_intact(tmp_path):
     directory = tmp_path / 'curator-runner'
     directory.mkdir()
     (directory / 'polls.jsonl').write_text(
-        '{"ended_wall": 24, "covered_prefix": {"settled_through": 5, "end": 4}}\n'
-        '{"ended_wall": 25}\n{not json\n[1]\n'
-        '{"ended_wall": 26, "covered_prefix": {}}\n'
-        '{"ended_wall": 27, "covered_prefix": {"settled_through": 7}}\n'
+        '{"schema": "curator-runner-poll/3", "ended_wall": 24, "covered_prefix": {"settled_through": 5, "end": 4}}\n'
+        '{"schema": "curator-runner-poll/3", "ended_wall": 25}\n{not json\n[1]\n'
+        '{"schema": "curator-runner-poll/3", "ended_wall": 26, "covered_prefix": {}}\n'
+        '{"schema": "curator-runner-poll/3", "ended_wall": 27, "covered_prefix": {"settled_through": 7}}\n'
         '{"half')
     (directory / 'versions.jsonl').write_text(
         '{"baseline": false, "first_present_ended_wall": 25}\n'
@@ -850,7 +850,7 @@ def test_malformed_runner_rows_leave_the_base_replay_intact(tmp_path):
     versions, versions_complete = read_runner_rows(tmp_path, 'versions.jsonl')
     assert [row['ended_wall'] for row in polls] == [24, 25, 26, 27] and not polls_complete and versions_complete
     # A file with only an unterminated truncated line is partial, not complete.
-    (directory / 'truncated.jsonl').write_text('{"ended_wall": 25')
+    (directory / 'truncated.jsonl').write_text('{"schema": "curator-runner-poll/3", "ended_wall": 25')
     assert read_runner_rows(tmp_path, 'truncated.jsonl') == ([], False)
     requests = [cut_row('r1', 'held-back', wall=20), cut_row('r2', 'cut', wall=30)]
     [span] = held_cut_intervals(requests, polls, versions, runner_complete=polls_complete and versions_complete)

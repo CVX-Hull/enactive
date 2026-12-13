@@ -20,8 +20,6 @@ import shutil
 import stat
 
 from harness.contracts import CONTAINER_MANIFEST
-from harness.trace.projection import excluded_evidence
-from harness.trace.sidecar import validate
 
 STALE_AFTER = 3
 ABANDON_AFTER = 3
@@ -149,6 +147,8 @@ class Drafts:
         return json.loads((self.root/draft_id/'manifest.json').read_text())
 
     def _write(self, draft_id: str, manifest: dict) -> None:
+        from harness.trace.sidecar import validate
+
         validate(manifest)
         (self.root/draft_id/'manifest.json').write_text(json.dumps(manifest, indent=1, sort_keys=True))
 
@@ -162,6 +162,8 @@ class Drafts:
 
     def checkout(self, target: Path) -> dict[str, str]:
         """Copy open and stale drafts into a workspace's `drafts/`; returns their digests."""
+        from harness.trace.projection import excluded_evidence
+
         before = {}
         for manifest in self.list():
             draft_id = manifest['id']
@@ -182,6 +184,8 @@ class Drafts:
         aborted session) collects without ageing. Raises `UnsafeTree` if `source` itself is
         not a plain directory.
         """
+        from harness.trace.projection import excluded_evidence
+
         report = dict(created=[], renewed=[], aged=[], stale=[], abandoned=[], refused=[])
         parent = open_directory(source)
         try:

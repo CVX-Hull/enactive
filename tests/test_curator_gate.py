@@ -1606,7 +1606,7 @@ def test_retire_wrong_is_terminal_and_checks_evidence_world(tmp_path):
 def validation_workspace(repo, tmp_path, frames, *, kind='admission', incoming=None):
     workspace = tmp_path / 'sess'
     backing = tmp_path / 'sess.backing'
-    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "resolutions").mkdir(parents=True, exist_ok=True)
     base = repo.published()
     snapshots, reserved_ids, reservations, reserved_state_keys = _history(repo)
     repo.export(base, backing)
@@ -1615,7 +1615,7 @@ def validation_workspace(repo, tmp_path, frames, *, kind='admission', incoming=N
     history = temporal.PinnedHistory(snapshots)
     for tag in temporal.required_prefixes(repo.records(base), repo.provenance(base), incoming or {}, base, history):
         (prefixes / f'{tag}.json').write_text(json.dumps(history[tag]))
-    context = dict(base_version=base, reserved_ids=sorted(reserved_ids), reserved_state_keys=sorted(reserved_state_keys), reserved_sessions=reservations,
+    context = dict(base_version=base, eligible_hints={}, published_hint_versions=list(snapshots), reserved_ids=sorted(reserved_ids), reserved_state_keys=sorted(reserved_state_keys), reserved_sessions=reservations,
                    session_kind=kind, window_frames=frames, session_labels=incoming or {},
                    declared_axes=sorted(check.declared_axes(reservations, incoming or {})))
     (backing/'validation-context.json').write_text(json.dumps(context))

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateConfiguration } from '../host.mjs';
 import { brokerUrl, model, route as fixtureRoute, usageRecord, reply, rateLimit, scenario } from './host-scenario.mjs';
-const route = () => ({...fixtureRoute(), schema:'player-host/18'});
+const route = () => ({...fixtureRoute(), schema:'player-host/19'});
 
 test('route is closed, graphical, finite and model/effort exact', ()=>{
   assert.doesNotThrow(()=>validateConfiguration(route(),model.id,'off'));
@@ -173,8 +173,8 @@ test('frozen serving tier uses the SDK payload hook and reports only observed st
   }
 });
 
-test('only player-host/18 is accepted and recall is outside its closed route', () => {
-  for (const change of [{schema:'player-host/15'}, {reflection:null}, {reflection_broker_url:brokerUrl}, {recall:null}, {recall:{}}]) {
+test('only player-host/19 is accepted and recall is outside its closed route', () => {
+  for (const change of [{schema:'player-host/18'}, {schema:'player-host/15'}, {reflection:null}, {reflection_broker_url:brokerUrl}, {recall:null}, {recall:{}}]) {
     assert.throws(() => validateConfiguration({...route(), ...change}, model.id, 'off'), /invalid-configuration/);
   }
 });

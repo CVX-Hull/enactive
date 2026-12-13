@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -18,10 +19,12 @@ ROOT = Path(__file__).resolve().parents[2]
 if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 
+from harness.contracts import COVERAGE_REFUSAL_REASONS, coverage_delivery_key, wall_seconds  # noqa: E402
 from harness.curator import hint_resolutions, hygiene as curator_hygiene  # noqa: E402
 from harness.curator.gate import journal  # noqa: E402
 from harness.curator.knowledge import KnowledgeError, Repository  # noqa: E402
 from harness.curator.runner import (  # noqa: E402
+    COVERAGE_DELIVERY_FILE,
     CUT_DEMAND_FILE,
     CUT_DEMAND_TTL_SECONDS,
     FLEX_DEFERRED,
@@ -377,6 +380,8 @@ class Delivery:
         self.lineage, self.context = lineage, context
         self.session = session
         self.last_prefix = None
+        self.export_ready_wall = None
+        self.relay = Path(directory)/COVERAGE_DELIVERY_FILE
         present = os.listdir(self.directory) if self.directory.is_dir() else []
         self.last = max((int(m[1]) for name in present if (m := VERSION_FILE.fullmatch(name))), default=-1)
         self.reported: dict[str, str] = {}
@@ -415,10 +420,65 @@ class Delivery:
             prefix = self._prefix(runner)
             if prefix is not None and prefix != self.last_prefix:
                 if prefix['restored'] or (self.directory/f"{prefix['version']}.json").is_file():
-                    self._write(COVERED_PREFIX_FILE, prefix)
+                    path = self.directory/COVERED_PREFIX_FILE
+                    try:
+                        previous = read_small_record(path)
+                    except (OSError, ValueError, RecursionError):
+                        previous = None
+                    if previous == prefix:
+                        self.export_ready_wall = path.stat().st_mtime
+                    else:
+                        self._write(COVERED_PREFIX_FILE, prefix)
+                        self.export_ready_wall = runner.clock.time()
                     self.last_prefix = prefix
         except Exception as exc:  # noqa: BLE001 - delivery is beside curation: reported, retried, never fatal
             self._report(COVERED_PREFIX_FILE, exc)
+
+    def snapshot(self, runner: Runner) -> dict | None:
+        with runner.lock:
+            prefix = runner.covered_prefix()
+            restored = prefix['restore']
+            end = prefix['end']
+            number = runner.confirmed_numbers[-1] if end is not None and runner.confirmed_numbers else None
+            version = f'v{number}' if number is not None else None
+            confirmation = runner.confirmation
+            confirmed_wall = confirmation[1] if confirmation and confirmation[0] == version else None
+        try:
+            relay = read_small_record(self.relay)
+        except (OSError, ValueError, RecursionError):
+            relay = {}
+        if relay.get('session') != self.session:
+            relay = {}
+        if version is None and restored is None:
+            return None
+        restore_wall = (wall if restored and wall_seconds(wall := restored.get('wall')) else None)
+        identity = dict(actor_id=end['actor_id'] if end else None, version=version,
+                        operation_id=end['operation'] if end else None)
+        snapshot = dict(identity, confirmed_wall=confirmed_wall,
+                        export_ready_wall=None, driver_list_ready_wall=None, host_staged_wall=None,
+                        host_adopted_wall=None, host_adopted_request_id=None, ops_uncovered_at_request_start=None,
+                        restore_wall=restore_wall, restore_list_ready_wall=None,
+                        host_restored_wall=None, host_refused_wall=None, host_refusal_reason=None)
+        key = coverage_delivery_key(identity)
+        if key is not None and self.last_prefix is not None and key == coverage_delivery_key(self.last_prefix):
+            snapshot['export_ready_wall'] = self.export_ready_wall
+        if key is not None and key == coverage_delivery_key(relay):
+            for field in ('driver_list_ready_wall', 'host_staged_wall', 'host_adopted_wall', 'host_refused_wall'):
+                wall = relay.get(field)
+                if wall_seconds(wall):
+                    snapshot[field] = wall
+            request, count = relay.get('host_adopted_request_id'), relay.get('ops_uncovered_at_request_start')
+            if (snapshot['host_adopted_wall'] is not None and isinstance(request, str)
+                    and re.fullmatch(r'request-[1-9][0-9]{0,8}', request) and type(count) is int and 0 <= count < 10**9):
+                snapshot.update(host_adopted_request_id=request, ops_uncovered_at_request_start=count)
+            if relay.get('host_refusal_reason') in COVERAGE_REFUSAL_REASONS:
+                snapshot['host_refusal_reason'] = relay['host_refusal_reason']
+        if restored:
+            for field in ('restore_list_ready_wall', 'host_restored_wall'):
+                wall = relay.get(field)
+                if wall_seconds(wall) and (restore_wall is None or wall >= restore_wall):
+                    snapshot[field] = wall
+        return snapshot
 
     def _prefix(self, runner: Runner) -> dict | None:
         if self.session is None or not SESSION_ID_RE.fullmatch(self.session):
@@ -439,19 +499,37 @@ class Delivery:
                     operation_id=end['operation'], version=f'v{number}', restored=False)
 
 
-def read_cut_demand(path: Path, session: str) -> bool:
+def read_small_record(path: Path) -> dict:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('Expected a regular file')
+        raw = stream.read(2049)
+    value = json.loads(raw) if len(raw) <= 2048 else None
+    if not isinstance(value, dict):
+        raise ValueError('Expected a bounded object')
+    return value
+
+
+def read_cut_demand(path: Path, session: str) -> dict:
     try:
-        with path.open('rb') as stream:
-            raw = stream.read(513)
-        if len(raw) > 512:
-            return False
-        value = json.loads(raw)
-        if not isinstance(value, dict) or value.get('session') != session or value.get('cut_demand') is not True:
-            return False
-        refreshed = value.get('refreshed_at')
-        return type(refreshed) in (int, float) and 0 <= time.time() - refreshed < CUT_DEMAND_TTL_SECONDS
-    except (OSError, ValueError, OverflowError):
-        return False
+        value = read_small_record(path)
+        fields = {'actor', 'demand_generation', 'request_id', 'armed_wall', 'refreshed_wall', 'first_published_wall'}
+        actor, generation, request = (value[key] for key in ('actor', 'demand_generation', 'request_id'))
+        ordinal = actor_id_ordinal(actor)
+        armed, first, refreshed = (value[key] for key in ('armed_wall', 'first_published_wall', 'refreshed_wall'))
+        age = time.time() - refreshed
+        if (set(value) != fields | {'session'} or value['session'] != session or len(actor) > 15
+                or not isinstance(request, str) or not re.fullmatch(r'request-[1-9][0-9]{0,8}', request)
+                or type(generation) is not int or generation != (ordinal - 1) * 10**9 + int(request[8:])
+                or not all(map(wall_seconds, (armed, first, refreshed))) or not armed <= first <= refreshed or age < 0):
+            raise ValueError('Invalid demand observation')
+        disposition = 'fresh' if age < CUT_DEMAND_TTL_SECONDS else 'stale'
+        return dict(disposition=disposition, **{key: value[key] for key in fields})
+    except FileNotFoundError:
+        return dict(disposition='absent')
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        return dict(disposition='invalid')
 
 
 class DeliveringRunner(Runner):
@@ -463,6 +541,9 @@ class DeliveringRunner(Runner):
 
     def status(self) -> dict:
         return dict(super().status(), session=self.drain_session)
+
+    def coverage_delivery(self) -> dict | None:
+        return self.deliver.snapshot(self) if self.deliver is not None else None
 
     def poll(self) -> bool:
         more = super().poll()

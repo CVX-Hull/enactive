@@ -26,7 +26,7 @@ from harness.application import Application
 from harness.computer.channel import NativeChannel
 from harness.computer.protocol import decode_json, encode_packet, wire_header
 from harness.computer.runtime import ComputerRuntime
-from harness.contracts import (CAMPAIGN_RECEIPT, CAMPAIGN_RUN, COMPUTER_START, COMPUTER_TARGET, CURATOR_COVERAGE, CURATOR_GATE,
+from harness.contracts import (CAMPAIGN_RECEIPT, CAMPAIGN_RUN, COMPUTER_START, COMPUTER_TARGET, CURATOR_COVERAGE, CURATOR_GATE, CURATOR_RUNNER_EXAMINED,
                                DELAYED_OUTCOME_QUEUE, DELIVERED_KNOWLEDGE, HINT_RESOLUTION, PLAYER_HOST, PLAYER_HOST_INPUTS)
 from harness.curator.runner import LiveReader, Runner
 from harness.evaluation.core.pipeline import evaluate
@@ -269,6 +269,8 @@ class LiveRun:
                                read_ids=dict(world=[], tactical=[]), handbook=[], stale_premises=[]),
                   text=f'BEGIN BRIEFING\n{json.dumps(briefing_payload)}\nEND BRIEFING')
         self.advance(2)
+        self.emit('knowledge-coverage', stage='adopted', actor_id=ACTOR, version='v1', operation_id='2' * 32,
+                  milestone_wall=time.time(), request_id='request-2', ops_uncovered_at_request_start=3)
         # The player replaces its plan with `update_plan`: the reached goal closes as done, the water goal becomes
         # active on the delivered fact with its readiness condition kept, and the ridge is parked behind an observable
         # readiness condition at cut count 0, so it reads as parked 0 cuts until the cut below ages it to 1.
@@ -403,7 +405,29 @@ def curator_inputs(directory):
                     resolved_in_version='v1', resolved_citations=[frame])])
     delayed = dict(open_count=0, resolved_count=1, dismissed_count=0, expired_count=0,
                    seeded_in_session=1, resolved_in_session=1)
-    write_lines(root / 'hint-resolutions.jsonl', editorial)
+    pending = dict(schema=HINT_RESOLUTION, hint_id='cellar-lesson', about=['cellar'], outcome='deferred',
+                   publication_version=None, fact_ids=[], session_id='curator-water', recorded_wall=stamp,
+                   excerpt='Check the cellar before moving supplies.', world=labels('live')['world'], source_ids=[frame])
+    write_lines(root / 'hint-resolutions.jsonl', [
+        dict(pending, hint_id=HINT_ID, outcome='open'), *editorial, pending,
+    ])
+    editorial.append(pending)
+    poll_file = root / 'polls.jsonl'
+    poll = json.loads(poll_file.read_bytes())
+    endpoint = '2' * 32
+    poll.update(decision=dict(leading_actor=ACTOR, leading_run_length=20, actor_ended=False,
+                              regular_threshold=40, demand_threshold=20, disposition='demand_accelerated',
+                              window_label='water-session'),
+                demand=dict(disposition='fresh', actor=ACTOR, demand_generation=2, request_id='request-2',
+                            armed_wall=stamp - 1, first_published_wall=stamp - .9, refreshed_wall=stamp - .5),
+                coverage_delivery=dict(actor_id=ACTOR, version='v1', operation_id=endpoint,
+                    confirmed_wall=stamp - .9, export_ready_wall=stamp - .8, driver_list_ready_wall=stamp - .7,
+                    host_staged_wall=stamp - .6, host_adopted_wall=stamp - .5, host_adopted_request_id='request-2',
+                    ops_uncovered_at_request_start=3, restore_wall=None, restore_list_ready_wall=None,
+                    host_restored_wall=None, host_refused_wall=None, host_refusal_reason=None))
+    write_lines(poll_file, [poll])
+    write_lines(root / 'examined.jsonl', [dict(schema=CURATOR_RUNNER_EXAMINED, event='start',
+                                             poll_id=poll['poll_id'], label='water-session')])
     atomic_sidecar(root / 'delayed-outcomes.json', queue)
     summary.update(hint_resolutions=editorial, delayed_outcomes=delayed)
     atomic_sidecar(session, summary)

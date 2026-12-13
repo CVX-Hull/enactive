@@ -715,11 +715,11 @@ def test_delayed_outcome_bounds_and_admission_only_aging(tmp_path):
     queue, counts = editorial.advance(queue, 'hygiene', 'hygiene', [hint(8)], {}, {},
                                       resolutions, evidence, {frame_id(1)})
     assert counts['seeded_in_session'] == counts['resolved_count'] == 0
-    assert counts['dismissed_count'] == 1
+    assert counts['dismissed_count'] == 0
     assert all(row['windows_elapsed'] == 0 for row in queue['open'])
     for i in range(10):
         queue, counts = editorial.advance(queue, f'admission-{i}', 'admission', [], {}, {}, [], {}, set())
-    assert counts['open_count'] == 0 and counts['expired_count'] == 39
+    assert counts['open_count'] == 0 and counts['expired_count'] == 40
     assert queue['history'][-1]['windows_elapsed'] == 10
 
     queue, counts = editorial.advance(queue, 'more-questions', 'admission', [hint(i) for i in range(50, 150)],

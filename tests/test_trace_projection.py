@@ -123,7 +123,7 @@ def make_session(root: Path, name='s1', *, session_id=SESSION_ID) -> Path:
     (actor_dir/'host-process.json').write_text(json.dumps(dict(pid=1, argv=['host', TOKEN])))
     (actor_dir/'prompt.txt').write_text('Play the game.')
     events = [
-        dict(type='host-start', schema='player-host/18', telemetry_version=18),
+        dict(type='host-start', schema='player-host/19', telemetry_version=19),
         dict(type='tool-start', tool_call_id='c1', tool='computer_input',
              arguments=dict(actions=[dict(type='key', key='RIGHT', modifiers=[])], authorization=TOKEN)),
         dict(type='tool-result', tool_call_id='c1', tool='computer_input', wall_time='t',
@@ -157,7 +157,7 @@ def make_long_session(root: Path, name: str = 's1', steps: int = 12, actors: tup
         (actor_dir/'frozen.json').write_text(json.dumps(dict(actor_id=directory)))
         (actor_dir/'prompt.txt').write_text(f'Play the game as {directory}.')
         (actor_dir/'player-final.txt').write_text(f'Actor {directory} report: everything, including the end.')
-        events = [dict(type='host-start', schema='player-host/18', telemetry_version=18)]
+        events = [dict(type='host-start', schema='player-host/19', telemetry_version=19)]
         for step in range(1, steps + 1):
             seq += 1
             sid, op = frame_id(seq, session_id), f'op-{seq}'
@@ -758,7 +758,7 @@ def test_bare_computer_sessions_have_no_package_labels(tmp_path):
     assert entry['actors'][0]['frames'] == 1
 
 
-@pytest.mark.parametrize('schema,telemetry', [('player-host/18', 3), ('player-host/17', 17), ('player-host/15', 15), ('player-host/14', 14)])
+@pytest.mark.parametrize('schema,telemetry', [('player-host/19', 3), ('player-host/18', 18), ('player-host/17', 17), ('player-host/15', 15), ('player-host/14', 14)])
 def test_current_package_rejects_unsupported_host_telemetry(tmp_path, schema, telemetry):
     session = make_session(tmp_path)
     record_package(session, labels=dict(world=None, lineage=None))

@@ -20,7 +20,7 @@ Terms follow the [glossary](../glossary.md). This brief refines the interface ha
 
 - [Computer-control contract](../contracts/computer-control.md) (`computer-request/4`, `computer-receipt/2`, one input sender, permanent Pause, and permanent input stop on partial or unknown delivery).
 - [Player ports contract](../contracts/player-ports.md) (`player-journal/3`, `player-hint/2`, `player-computer-result/2`, `player-knowledge/5`, `player-source-read/2`, required `intent`, optional `cites`, no hidden countdown exposure).
-- [Player host contract](../contracts/player-host.md) (`player-host/18`, `delivered-knowledge/7`, `player-working-state/4`, `player-source-index/2`, pinned immutable run packages).
+- [Player host contract](../contracts/player-host.md) (`player-host/19`, `delivered-knowledge/7`, `player-working-state/4`, `player-source-index/2`, pinned immutable run packages).
 - [Curator contract](../contracts/curator.md) (`curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `curator-coverage/2`).
 
 Nothing in `curator-knowledge/7` accepts program or test files today: `harness/curator/gate.py` enforces that `programs/.keep` and `tests/.keep` are empty and refuses any other entry under `programs/` or `tests/`. The versions listed above and `campaign-run/19` are the live contracts after the Strategic Board, temporal knowledge and Continuity Cutover migrations. The program interface bumps each affected format from its then-current live version in one coordinated [cutover](prospective-curator-gate.md#coordinated-s-migration-cutover-delta-465--468--469).

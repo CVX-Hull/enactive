@@ -158,6 +158,12 @@ ARCHIVE_COMBINATIONS = (
         dict(host=_HOST_3),
         inputs=('player-host-inputs/8', 'delivered-knowledge/6', 'player-knowledge/5'),
         working_state='player-working-state/3'),
+    ArchiveCombination(
+        dict(manifest=ATTEMPT_FOUR_MANIFEST_SCHEMA, receipt='campaign-receipt/11', driver='player-driver/11',
+             host='player-host/18', host_telemetry=18, run_ending=BOUND_TERMINAL_SCHEMA),
+        dict(host=_HOST_3),
+        inputs=('player-host-inputs/8', 'delivered-knowledge/7', 'player-knowledge/5'),
+        working_state='player-working-state/4'),
 )
 #: The manifest versions `read_manifest` names when it refuses one: the archived ones, then the current one.
 MANIFEST_SCHEMAS = tuple(dict.fromkeys(c.versions['manifest'] for c in ARCHIVE_COMBINATIONS))

@@ -40,11 +40,11 @@ async function stageWorkbench(root) {
   await mkdir(schemas, { recursive: true });
   await writeNodeFile(join(root, 'workbench/harness/__init__.py'), '');
   await writeNodeFile(join(curator, '__init__.py'), '');
-  for (const name of ['check.py', 'validate.py', 'temporal.py']) await copyFile(join(REPOSITORY, 'harness/curator', name), join(curator, name));
+  for (const name of ['check.py', 'validate.py', 'temporal.py', 'containers.py', 'hint_resolutions.py']) await copyFile(join(REPOSITORY, 'harness/curator', name), join(curator, name));
   for (const name of ['contracts.py', 'jsonio.py', 'watch_terminal.py', 'finish_up.py']) {
     await copyFile(join(REPOSITORY, 'harness', name), join(root, 'workbench/harness', name));
   }
-  for (const name of ['curator-fact.schema.json', 'curator-submission.schema.json']) {
+  for (const name of ['curator-fact.schema.json', 'curator-submission.schema.json', 'hint-resolution.schema.json']) {
     await copyFile(join(REPOSITORY, 'schemas', name), join(schemas, name));
   }
 }
@@ -83,7 +83,7 @@ function sse(calls, usage = { prompt_tokens: 120, completion_tokens: 15, total_t
 async function workspace(t) {
   const root = await mkdtemp(join(tmpdir(), 'curator-host-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  for (const name of ['trace/frames', 'knowledge', 'submissions', 'drafts', 'scratch', 'workbench']) await mkdir(join(root, name), { recursive: true });
+  for (const name of ['trace/frames', 'knowledge', 'submissions', 'drafts', 'resolutions', 'scratch', 'workbench']) await mkdir(join(root, name), { recursive: true });
   await writeNodeFile(join(root, 'trace/frames/s-2.png'), png);
   await writeNodeFile(join(root, 'brief.md'), '# Session brief');
   return root;
@@ -101,7 +101,7 @@ async function knowledge(root, t = null) {
   await writeNodeFile(join(backing, 'knowledge.json'), JSON.stringify({ schema: GATE.knowledge, game: 'g' }));
   await writeNodeFile(join(backing, 'provenance.json'), JSON.stringify({ frames: {}, frame_clocks: {}, sessions: {}, branches: {}, restores: [] }));
   await writeNodeFile(join(backing, 'validation-context.json'), JSON.stringify({
-    base_version: 'v0', session_id: 'session', reserved_ids: [], reserved_state_keys: [], reserved_sessions: { sessions: {}, branches: {}, restores: [] },
+    base_version: 'v0', session_id: 'session', eligible_hints: {}, published_hint_versions: ['v0'], reserved_ids: [], reserved_state_keys: [], reserved_sessions: { sessions: {}, branches: {}, restores: [] },
     session_kind: 'admission', window_frames: { [FRAME]: { session: 's1', actor: 'actor-1', step: 1, order: [1, 1, 1] } },
     session_labels: { [SEALED]: { name: 's1', world: null, lineage: null, parent_checkpoint_sha256: null, session_ordinal: 1, context: {} } }, declared_axes: [] }));
   return backing;
@@ -436,6 +436,56 @@ test('validate_submission runs the real validator over the ordered prefix', asyn
     [['01', 'rejected', null], ['02', 'passed', 'v1'], ['03', 'passed', 'v2']]);
 });
 
+test('finish returns structural hint diagnostics and accepts a repaired proposal without retaining rejected content', async t => {
+  requirePythonForValidator();
+  const original = {hint_id:'water', about:['water-location'], outcome:'incorporated',
+    publication_version:'v1', fact_ids:['f1']};
+  const proposal = row => ['write_file', {path:'resolutions/hint-resolutions.json',
+    content:JSON.stringify({schema:'curator-hint-resolutions/1', resolutions:[row]})}];
+  const finish = ['finish', {summary:'done'}];
+  const {events, payloads, result} = await session(t, [
+    sse([['write_file', {path:'submissions/01/submission.json', content:addFact('f1', 'v0')}],
+      proposal({...original, about:['private-rejected-text']}), finish]),
+    sse([proposal(original), finish]),
+  ], {python:PYTHON}, async (root, t) => {
+    const backing = await knowledge(root, t);
+    const path = join(backing, 'validation-context.json');
+    const context = JSON.parse(await readFile(path));
+    context.eligible_hints.water = ['water-location'];
+    await writeNodeFile(path, JSON.stringify(context));
+    return backing;
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(events.filter(event => event.type === 'tool-call' && event.name === 'finish').map(event => event.ok), [false, true]);
+  const diagnostics = payloads[1].body.messages.filter(message => message.role === 'tool').at(-1).content;
+  assert.match(JSON.stringify(diagnostics), /about must match the player hint/);
+  assert.doesNotMatch(JSON.stringify(events), /private-rejected-text/);
+});
+
+test('ordinary admission with a rejected submission still finishes when editorial proposals are valid', async t => {
+  requirePythonForValidator();
+  const deferred = {hint_id:'water', about:['water-location'], outcome:'deferred',
+    publication_version:null, fact_ids:[]};
+  const {events, result} = await session(t, [
+    sse([
+      ['write_file', {path:'submissions/01/submission.json', content:addFact('f1', 'v9')}],
+      ['write_file', {path:'resolutions/hint-resolutions.json',
+        content:JSON.stringify({schema:'curator-hint-resolutions/1', resolutions:[deferred]})}],
+      ['finish', {summary:'deferred pending hint despite rejected draft submission'}],
+    ]),
+  ], {python:PYTHON}, async (root, t) => {
+    const backing = await knowledge(root, t);
+    const path = join(backing, 'validation-context.json');
+    const context = JSON.parse(await readFile(path));
+    context.eligible_hints.water = ['water-location'];
+    await writeNodeFile(path, JSON.stringify(context));
+    return backing;
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(events.filter(event => event.type === 'tool-call' && event.name === 'finish').map(event => event.ok), [true]);
+  const [validated] = events.filter(event => event.type === 'submission-validated');
+  assert.equal(validated.all_passed, false);
+});
 test('validate_submission passes a submission directory name that starts with "-" as a value', async t => {
   requirePythonForValidator();
   const root = await workspace(t);

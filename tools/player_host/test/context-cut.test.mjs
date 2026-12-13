@@ -18,7 +18,7 @@ import { compactSourceIds, coverageEntry, cutBriefing, cutMarker, substantiveDel
   CUT_BRIEFING_FACTS, CUT_BRIEFING_SNIPPET_CHARS, validateKnowledge } from '../knowledge.mjs';
 import { contest, knowledge, listUpdate } from './delivery-scenario.mjs';
 import { actorId, article, fact, model, png, position, realDelay, reply, route as fixtureRoute, scenario, sessionId, usageRecord } from './host-scenario.mjs';
-const route = () => ({...fixtureRoute(), schema:'player-host/18'});
+const route = () => ({...fixtureRoute(), schema:'player-host/19'});
 
 const item = (ordinal, fields = {}) => legacyItem(ordinal, {progress:{decisions:0, rewrites:0, cuts:0}, ...fields});
 
@@ -248,6 +248,13 @@ test('dense frames omit the oldest pixels while coverage is pending, then trigge
   const cut = cutEvents(events).find(event => event.outcome === 'cut');
   assert.deepEqual([cut.request_id, cut.triggers, cut.covered_through_operation_id, cut.uncovered_turns],
     ['request-5', ['wire_bytes'], operationId(3), 0]);
+  const milestones = events.filter(event => event.type === 'knowledge-coverage');
+  const [staged, adopted] = milestones;
+  assert.equal(milestones.length, 2);
+  assert.deepEqual([staged.stage, staged.version, staged.operation_id], ['staged', 'v1', operationId(3)]);
+  assert.deepEqual([adopted.stage, adopted.request_id, adopted.ops_uncovered_at_request_start], ['adopted', 'request-5', 1]);
+  assert.ok(staged.milestone_wall <= adopted.milestone_wall);
+  assert.ok(events.indexOf(adopted) > events.indexOf(requests[4]));
   assert.equal(requests[4].image_parts, 1);
   assert.ok(requests[4].payload_bytes <= Math.floor(maxPayloadBytes * 0.70));
 
@@ -435,7 +442,7 @@ test('a high-mark cut delivers a bounded briefing, clears stale usage and warnin
     return observe(n, 1, [3, 4].includes(n) ? 95_000 : n === 5 ? 12_345 : 16);
   }, {contextCut:tokenCut, maxImages:12});
   const start = events.find(event => event.type === 'host-start');
-  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/18', 18, tokenCut]);
+  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/19', 19, tokenCut]);
   assert.ok(start.unsupported_features.includes('compaction'));
   const [held, cut] = cutEvents(events);
   assert.equal(cutEvents(events).length, 2);

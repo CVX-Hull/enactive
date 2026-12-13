@@ -10,6 +10,18 @@ POLL_SCHEMA = 'curator-runner-poll/1'
 STATUS_SCHEMA = 'curator-runner-status/2'
 
 
+def uses_flat_runner_records(archive) -> bool:
+    return archive is not None and archive.combination.versions['host_telemetry'] == 18
+
+
+def read_flat_poll(archive, row: dict) -> dict:
+    schema = 'curator-runner-poll/2'
+    if not uses_flat_runner_records(archive) or not isinstance(row, dict) or row.get('schema') != schema:
+        raise ScheduleError(f'unsupported schema; expected {schema}')
+    # Legacy records have neither scheduling decisions nor delivery milestones.
+    return {key: row[key] for key in ('schema', 'began_wall', 'ended_wall', 'outcome', 'covered_prefix') if key in row}
+
+
 SCHEDULE_SCHEMA = 'curator-coverage-schedule/1'
 
 

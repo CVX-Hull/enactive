@@ -17,9 +17,11 @@ import math
 from pathlib import Path
 
 from harness.contracts import CURATOR_RUNNER_POLL as POLL_SCHEMA, CURATOR_RUNNER_STATUS as SCHEMA
+from harness.contracts import COVERAGE_REFUSAL_REASONS
+from harness.jsonio import strict_loads
 
 from .catalog import ID_LIMIT
-from .curator import read_file, read_rooted
+from .curator import read_file, read_rooted, tail_jsonl
 
 OWN = ('curator-runner', 'status.json')  # where the runner writes it in a run package
 UNKNOWN = 'unknown'
@@ -61,6 +63,25 @@ STATUS = {
 }
 
 
+def _choice(*choices):
+    return lambda value: value if value in choices else UNKNOWN
+
+
+POLL = dict(STATUS, outcome=_text, poll_id=_count, began_wall=_number,
+    decision=dict(leading_actor=_text, leading_run_length=_count, actor_ended=_flag, regular_threshold=_count,
+                  demand_threshold=_count, window_label=_text, disposition=_choice(
+                      'below_threshold', 'regular', 'demand_accelerated', 'ended_tail', 'blocked', 'unevaluated')),
+    demand=dict(disposition=_choice('absent', 'fresh', 'stale', 'invalid', 'unevaluated'), actor=_text,
+                demand_generation=_count, request_id=_text, armed_wall=_number, refreshed_wall=_number,
+                first_published_wall=_number),
+    coverage_delivery=dict(actor_id=_text, version=_text, operation_id=_text, confirmed_wall=_number,
+                           export_ready_wall=_number, driver_list_ready_wall=_number, host_staged_wall=_number,
+                           host_adopted_wall=_number, host_adopted_request_id=_text,
+                           ops_uncovered_at_request_start=_count, restore_wall=_number,
+                           restore_list_ready_wall=_number, host_restored_wall=_number,
+                           host_refused_wall=_number, host_refusal_reason=_choice(*COVERAGE_REFUSAL_REASONS)))
+
+
 def _withheld(value: object) -> bool:
     return isinstance(value, str) and (len(value) > ID_LIMIT or '/' in value or '\\' in value)
 
@@ -90,9 +111,31 @@ def projection(document: dict) -> dict:
     schema = document.get('schema')
     if schema not in (SCHEMA, POLL_SCHEMA):
         raise ValueError(f'unsupported curator runner schema {schema!r}')
-    shape = STATUS if schema == SCHEMA else dict(STATUS, outcome=_text)
+    shape = STATUS if schema == SCHEMA else POLL
     return dict(_project(document, shape), status_schema=schema)
 
+
+
+def latest_poll(run_dir: Path | None, session: str) -> dict:
+    if run_dir is None:
+        return dict(source_status='not_configured', status=None)
+    try:
+        lines = tail_jsonl(run_dir, 'curator-runner', 'polls.jsonl')
+        if not lines:
+            return dict(source_status='empty', status=None)
+        row = strict_loads(lines[-1])
+        if not isinstance(row, dict) or row.get('schema') != POLL_SCHEMA:
+            return dict(source_status='unsupported', status=None)
+        if type(row.get('poll_id')) is not int or row['poll_id'] <= 0 or not all(
+                isinstance(row.get(field), dict) for field in ('decision', 'demand')):
+            return dict(source_status='invalid', status=None)
+        if row.get('session') not in (session, None):
+            return dict(source_status='other_run', status=None)
+        return dict(source_status='available', status=projection(row))
+    except FileNotFoundError:
+        return dict(source_status='missing', status=None)
+    except (OSError, ValueError, RecursionError):
+        return dict(source_status='invalid', status=None)
 
 def status(path: Path | None, now: float, *, expected_sessions: set[str] | None = None) -> dict:
     """The payload of the configured status file. One in a run package's own place is read from that package's root."""

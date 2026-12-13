@@ -11,6 +11,7 @@ import stat
 from typing import Iterator
 
 from harness.contracts import (
+    PLAYER_HOST_TELEMETRY,
     CAMPAIGN_RECEIPT as RECEIPT_SCHEMA,
     CAMPAIGN_RUN as MANIFEST_SCHEMA,
     COMPUTER_OPERATION as OPERATION_SCHEMA,
@@ -33,7 +34,7 @@ from harness.watch_terminal import (DRIVER_SCHEMA as DRIVER_SCHEMA, RECEIPT_SCHE
 from .records import EvaluationError, connect_readonly, loads
 
 #: The current campaign input versions.
-HOST_TELEMETRY = 18
+HOST_TELEMETRY = PLAYER_HOST_TELEMETRY
 CURRENT_INPUTS = (PLAYER_HOST_INPUTS, DELIVERED_KNOWLEDGE, PLAYER_KNOWLEDGE)
 WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/5'
 CONTEXT_SCHEMA = 'player-handoff-context/2'

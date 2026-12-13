@@ -11,7 +11,7 @@ import { INPUT_LIMIT_BYTES, HOST_TELEMETRY, HostError, runHost, validateConfigur
 
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 
-// player-host/18 modes: `run` hosts one actor, `validate` checks route and MCP
+// player-host/19 modes: `run` hosts one actor, `validate` checks route and MCP
 // table offline. Each required flag occurs exactly once and each optional flag at
 // most once; values are non-empty. The flag set is closed.
 function parseFlags(argv, required, optional = new Set()) {

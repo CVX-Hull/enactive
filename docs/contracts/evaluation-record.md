@@ -19,7 +19,7 @@ rule still decide acceptance. No evaluation value reaches the player.
 The evaluator reads one run directory read-only:
 - `session.sqlite3` (`computer-session/2`);
 - `sources/*.png`;
-- each `actors/actor-N/host.jsonl` (`player-host/18`, telemetry 18), including its per-request context
+- each `actors/actor-N/host.jsonl` (`player-host/19`, telemetry 19), including its per-request context
   manifest;
 - `actors/actor-N/frozen.json` (`player-host-inputs/8`) and matching frozen
   `delivered-knowledge/7`;
@@ -69,13 +69,13 @@ name (`sources.run_name`), so the runs of two bundles never share the name `run`
   unsupported version is rejected there too.
 - `harness/computer/protocol.py` keeps its own decoder, because the import contracts
   forbid the computer importing evaluation.
-- `sources.iter_host` is the one offline parser of `host.jsonl` (`player-host/18`, telemetry 18), used by
+- `sources.iter_host` is the one offline parser of `host.jsonl` (`player-host/19`, telemetry 19), used by
   the evaluator, the viewer and `host-summary`. The supervisor's live incremental reader in
   `tools/campaign_player.py` stays separate because evaluation never gates the control path
   ([ADR008](../decisions/008-evaluation-and-spectator.md)). `iter_host` is bounded to 64 MiB
   per line and two million lines per trace, skips blank lines, and rejects a trace that is
   empty (or only blank lines), whose first event is not a `host-start`, or whose
-  `host-start` is not `player-host/18` telemetry 18. For an [archived run](#implementation-rules),
+  `host-start` is not `player-host/19` telemetry 19. For an [archived run](#implementation-rules),
   the parser also accepts the exact host version and session in its manifest's archive
   entry. An unterminated final line that does not parse is an error for `host-summary`.
   The evaluator and viewer ignore it because a trace may still be appending. A malformed

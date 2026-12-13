@@ -238,7 +238,7 @@ def test_runner_polls_status_bytes_and_construction_time_stay_constant_across_a_
     assert last <= 3 * first + 0.02  # a whole poll (read, window, status write) is as cheap at hour 72 as at hour 0
     METRICS.update(runner_poll_early_ms=round(first * 1000, 2), runner_poll_late_ms=round(last * 1000, 2))
     poll_row = json.loads((runner.directory / 'polls.jsonl').read_text().splitlines()[-1])
-    assert poll_row['schema'] == 'curator-runner-poll/2' and len(json.dumps(poll_row)) < 1500
+    assert poll_row['schema'] == 'curator-runner-poll/3' and len(json.dumps(poll_row)) < 1500
     METRICS.update(status_bytes=max(sizes), status_early_us=round(early * 1e6, 1), status_late_us=round(late * 1e6, 1))
     # The terminal status is the same constant size.
     runner._finish('ended', 'drained')

@@ -211,11 +211,21 @@ async function inspectRenderedIntents(page, prefix, summary, schema) {
       ? Object.fromEntries(chips.map(chip => [chip.dataset.printed, Number(chip.dataset.count)]))
       : null];
   }));
+  const renderedCoverage = await page.$$eval('#story [data-kind="knowledge_coverage"]', rows => rows.map(row => {
+    const title = row.querySelector('[data-host-coverage]');
+    return [row.dataset.entry, title ? {
+      stage: title.dataset.hostCoverage || null,
+      version: title.dataset.coverageVersion || null,
+      request_id: title.dataset.coverageRequest || null,
+    } : null];
+  }));
   const remaining = new Map(rendered);
   const remainingDeliveries = new Map(renderedDeliveries);
-  const numericIds = [...rendered, ...renderedDeliveries].map(([id]) => Number(id)).filter(Number.isSafeInteger);
+  const remainingCoverage = new Map(renderedCoverage);
+  const numericIds = [...rendered, ...renderedDeliveries, ...renderedCoverage].map(([id]) => Number(id)).filter(Number.isSafeInteger);
   let after = numericIds.length ? Math.max(0, Math.min(...numericIds) - 1) : 0;
-  let intents = 0, printedChecked = 0, matches = Boolean(summary.host_telemetry), printedMatches = Boolean(summary.host_telemetry), source = null;
+  let intents = 0, printedChecked = 0, coverageChecked = 0, matches = Boolean(summary.host_telemetry),
+    printedMatches = Boolean(summary.host_telemetry), coverageMatches = Boolean(summary.host_telemetry), source = null;
   // Match the visible window by stable entry ID starting at its earliest visible order, so long runs stay bounded.
   for (let i = 0; i < 40; i++) {
     const {status, body} = await getJson(page, `${prefix}/feed?after=${after}&limit=500`);
@@ -223,6 +233,7 @@ async function inspectRenderedIntents(page, prefix, summary, schema) {
     if (status !== 200 || body?.schema !== schema || body.source !== 'host_trace') {
       matches = false;
       printedMatches = false;
+      coverageMatches = false;
       break;
     }
     for (const row of body.items) {
@@ -237,21 +248,34 @@ async function inspectRenderedIntents(page, prefix, summary, schema) {
         printedMatches = printedMatches && isDeepStrictEqual(remainingDeliveries.get(id), row.printed_counts ?? null);
         remainingDeliveries.delete(id);
       }
+      if (remainingCoverage.has(id)) {
+        coverageChecked++;
+        coverageMatches = coverageMatches && isDeepStrictEqual(remainingCoverage.get(id), {
+          stage: row.stage ?? null,
+          version: row.version ?? null,
+          request_id: row.request_id ?? null,
+        });
+        remainingCoverage.delete(id);
+      }
     }
-    if (!remaining.size && !remainingDeliveries.size || body.next == null) {
-      // A visible window with no step/delivery rows cannot certify an API page already carrying them.
+    if (!remaining.size && !remainingDeliveries.size && !remainingCoverage.size || body.next == null) {
+      // A visible window with no step/delivery/coverage rows cannot certify an API page already carrying them.
       if (!rendered.length && body.items.some(row => row.intent)) matches = false;
       if (!renderedDeliveries.length && body.items.some(row => row.printed_counts)) printedMatches = false;
+      if (!renderedCoverage.length && body.items.some(row => row.entry_kind === 'knowledge_coverage')) coverageMatches = false;
       break;
     }
     after = body.next;
   }
   return {source,
-    matches_api: matches && remaining.size === 0 && printedMatches && remainingDeliveries.size === 0,
+    matches_api: matches && remaining.size === 0 && printedMatches && remainingDeliveries.size === 0
+      && coverageMatches && remainingCoverage.size === 0,
     rows_checked: rendered.length - remaining.size,
     intents_checked: intents,
     printed_deliveries_checked: printedChecked,
-    printed_counts_match_api: printedMatches && remainingDeliveries.size === 0};
+    printed_counts_match_api: printedMatches && remainingDeliveries.size === 0,
+    coverage_cards_checked: coverageChecked,
+    coverage_matches_api: coverageMatches && remainingCoverage.size === 0};
 }
 
 async function inspectRenderedBriefingText(page, prefix, schema) {
@@ -316,14 +340,14 @@ async function inspectRenderedEditorial(page, api) {
   const rendered = await page.$eval('#cur-hints', panel => {
     const data = (selector, key) => panel.querySelector(selector)?.dataset[key];
     const rows = (selector, keys) => Array.from(panel.querySelectorAll(selector), row => [
-      ...keys.map(key => row.dataset[key]), row.textContent,
+      ...keys.map(key => row.dataset[key]), row.querySelector('q')?.textContent ?? row.textContent,
     ]);
     return {
       sources: [data('[data-hint-resolution-source]', 'hintResolutionSource'),
         data('[data-delayed-outcome-source]', 'delayedOutcomeSource')],
       resolution_counts: rows('[data-hint-outcome-count]', ['hintOutcomeCount']),
       queue_counts: rows('[data-delayed-outcome-count]', ['delayedOutcomeCount']),
-      resolutions: rows('[data-hint-resolution-row]', ['hintResolutionRow', 'outcome', 'version', 'factIds', 'about']),
+      resolutions: rows('[data-hint-resolution-row]', ['hintResolutionRow', 'outcome', 'version', 'factIds', 'about', 'excerpt', 'world', 'sourceIds']),
       questions: rows('[data-delayed-outcome-row]', ['delayedOutcomeRow', 'hintId', 'status', 'age', 'factId', 'version', 'citations']),
     };
   });
@@ -334,7 +358,8 @@ async function inspectRenderedEditorial(page, api) {
       .map(status => [status, `${queue[`${status}_count`] ?? '—'} ${status}`]))
     && isDeepStrictEqual(rendered.resolutions, resolutions.items.map(row => [
       row.hint_id, row.outcome, row.publication_version ?? '', JSON.stringify(row.fact_ids), JSON.stringify(row.about),
-      [row.hint_id, row.outcome, row.publication_version, ...row.fact_ids,
+      row.excerpt ?? '', row.world ?? '', JSON.stringify(row.source_ids ?? []),
+      row.excerpt ?? [row.hint_id, row.outcome, row.publication_version, ...row.fact_ids,
         row.about.length ? `about ${row.about.join(', ')}` : null].filter(Boolean).join(' · '),
     ]))
     && isDeepStrictEqual(rendered.questions, queue.items.map(row => [
@@ -343,6 +368,29 @@ async function inspectRenderedEditorial(page, api) {
       [row.question_text, row.status, `${row.windows_elapsed} window${row.windows_elapsed === 1 ? '' : 's'}`,
         ...(row.resolved_by_fact_id ? [row.resolved_by_fact_id, row.resolved_in_version, row.resolved_citations.join(', ')] : [])].join(' · '),
     ]));
+}
+
+async function inspectRenderedPoll(page, api, schema) {
+  if (!api) return false;
+  const poll = api.status;
+  if (poll && poll.status_schema !== schema) return false;
+  await S.visible(page, '#cur-wal');
+  await page.$eval('#cur-wal', panel => { panel.open = true; });
+  await S.visible(page, '#cur-wal [data-poll-id], #cur-wal [data-poll-status]');
+  const rendered = await page.$eval('#cur-wal', panel => {
+    const row = panel.querySelector('[data-poll-id]');
+    if (!row) return {status:panel.querySelector('[data-poll-status]')?.dataset.pollStatus};
+    return {id:Number(row.dataset.pollId), decision:row.querySelector('[data-poll-decision]')?.dataset.pollDecision,
+      demand:row.querySelector('[data-poll-demand]')?.dataset.pollDemand,
+      endpoint:row.querySelector('[data-poll-endpoint]')?.dataset.pollEndpoint,
+      walls:Object.fromEntries(Array.from(row.querySelectorAll('[data-coverage-milestone]'), node =>
+        [node.dataset.coverageMilestone, Number(node.dataset.wall)]))};
+  });
+  if (!poll) return rendered.status === api.source_status;
+  const delivery = poll.coverage_delivery;
+  const walls = Object.fromEntries(Object.entries(delivery || {}).filter(([key, value]) => key.endsWith('_wall') && Number.isFinite(value)));
+  return isDeepStrictEqual(rendered, {id:poll.poll_id, decision:poll.decision.disposition,
+    demand:poll.demand.disposition, endpoint:delivery ? delivery.operation_id || '' : undefined, walls});
 }
 
 async function observe(page, args, record, contracts) {
@@ -401,6 +449,7 @@ async function observe(page, args, record, contracts) {
           rendered_sleep: null,
           rendered_sleep_matches_api: false,
           rendered_hints_matches_api: false,
+          rendered_poll_matches_api: false,
         };
       }
     }
@@ -448,7 +497,9 @@ async function observe(page, args, record, contracts) {
       const {status, body} = await getJson(page, `/api/view/run/${session}/curator`);
       record.curator.rendered_hints_matches_api = status === 200 && body?.schema === contracts.SPECTATOR_VIEW
         && await inspectRenderedEditorial(page, body);
-      return record.curator.rendered_hints_matches_api;
+      record.curator.rendered_poll_matches_api = status === 200 && body?.schema === contracts.SPECTATOR_VIEW
+        && await inspectRenderedPoll(page, body.latest_poll, contracts.CURATOR_RUNNER_POLL);
+      return record.curator.rendered_hints_matches_api && record.curator.rendered_poll_matches_api;
     }, 'rendered curator editorial parity').catch(() => {});
   }
   await page.screenshot({path: path.join(args.out, 'curator.png'), fullPage: true});
@@ -583,6 +634,7 @@ async function main() {
     && record.rendered_intents?.matches_api === true
     && record.rendered_briefing_text?.matches_api === true
     && record.curator?.rendered_hints_matches_api === true
+    && record.curator?.rendered_poll_matches_api === true
     && sleepOk
     && siblingOk;
   record.captured_ended_at = new Date().toISOString();

@@ -268,22 +268,39 @@ export async function submissionDigests(root) {
   return digests;
 }
 
+export async function hasResolutionEntries(root) {
+  const folder = await locate(root, 'resolutions');
+  return folder.exists && (await readdir(folder.path)).length > 0;
+}
+
 /** The validator's result, or null when it is not the documented shape. */
 function validationShape(value) {
   const row = entry => entry !== null && typeof entry === 'object' && typeof entry.id === 'string'
     && typeof entry.path === 'string' && (entry.sha256 === null || SHA256.test(entry.sha256))
     && ['passed', 'rejected'].includes(entry.status) && list(entry.diagnostics) && list(entry.scope_changes);
   return value !== null && typeof value === 'object' && typeof value.ok === 'boolean' && typeof value.all_passed === 'boolean'
-    && typeof value.submission === 'string' && list(value.prefix) && value.prefix.length > 0 && value.prefix.every(row)
-    && list(value.diagnostics) && list(value.scope_changes) ? value : null;
+    && list(value.prefix) && value.prefix.every(row)
+    && (value.submission === null ? value.prefix.length === 0 : typeof value.submission === 'string' && value.prefix.length > 0)
+    && list(value.diagnostics) && list(value.scope_changes)
+    && typeof value.resolutions?.ok === 'boolean' && list(value.resolutions.diagnostics)
+    && value.resolutions.diagnostics.length <= 64 && value.resolutions.diagnostics.every(item =>
+      ['kind', 'path', 'validator'].every(key => typeof item?.[key] === 'string' && item[key].length <= 128))
+    ? value : null;
 }
 
 function formatValidation(validation) {
-  const lines = [`submission ${validation.submission}: ${validation.ok ? 'passes' : 'rejected'} (nothing was published)`,
+  const lines = [];
+  if (validation.submission !== null) lines.push(`submission ${validation.submission}: ${validation.ok ? 'passes' : 'rejected'} (nothing was published)`,
     validation.all_passed
       ? 'Every submission up to and including it passes. The host recorded these exact files: if the provider fails before finish, close-out still gates them. Validate again after any change.'
       : 'Not every submission up to it passes. The gate skips a rejected submission without advancing the version, and after a provider error it gates nothing past it. Fix each rejected one and validate again.',
-    'Submissions in gate order:'];
+    'Submissions in gate order:');
+  if (validation.submission === null || !validation.resolutions.ok) {
+    lines.push(`hint resolutions: ${validation.resolutions.ok ? 'pass structural checks' : 'rejected'} (nothing was published)`);
+    for (const { kind, path, validator } of validation.resolutions.diagnostics) {
+      lines.push(`- ${kind} at ${path} (${validator})`);
+    }
+  }
   for (const row of validation.prefix) {
     lines.push(`- ${row.id}: ${row.status}, ${row.base_version ?? '?'} -> ${row.candidate_version ?? '(no new version)'}`);
     for (const diagnostic of row.diagnostics) lines.push(`  diagnostic: ${String(diagnostic)}`);
@@ -300,18 +317,21 @@ function formatValidation(validation) {
  * against the published base with `harness.curator.validate`. Publishes nothing. Returns the tool result and, when
  * the validator ran, its structured result as `validation` (for the host's `submission-validated` event). */
 export async function validateSubmission(root, { submission }, { python, env, timeoutSeconds }) {
-  if (typeof submission !== 'string' || submission.length === 0 || submission.length > 255 || submission === '.'
-      || submission === '..' || /[/\\\u0000-\u001f\u007f]/.test(submission)) {
-    throw new ToolError('submission must be one directory name under submissions/, for example "01"');
+  if (submission !== null) {
+    if (typeof submission !== 'string' || submission.length === 0 || submission.length > 255 || submission === '.'
+        || submission === '..' || /[/\\\u0000-\u001f\u007f]/.test(submission)) {
+      throw new ToolError('submission must be one directory name under submissions/, for example "01"');
+    }
+    const target = await locate(root, `submissions/${submission}/submission.json`);
+    if (!target.exists) throw new ToolError(`no such file: submissions/${submission}/submission.json`);
+    if (!(await lstat(target.path)).isFile()) throw new ToolError(`not a regular file: submissions/${submission}/submission.json`);
   }
-  const target = await locate(root, `submissions/${submission}/submission.json`);
-  if (!target.exists) throw new ToolError(`no such file: submissions/${submission}/submission.json`);
-  if (!(await lstat(target.path)).isFile()) throw new ToolError(`not a regular file: submissions/${submission}/submission.json`);
   requirePython(python);
   const workbench = join(root, 'workbench');
   const childEnv = { ...env, PYTHONPATH: [workbench, env?.PYTHONPATH].filter(Boolean).join(':') };
   // One `--option=value` argument each, so a directory name that starts with "-" stays a value for argparse.
-  const run = await capture(python, ['-m', 'harness.curator.validate', `--workspace=${root}`, `--submission=${submission}`],
+  const run = await capture(python, ['-m', 'harness.curator.validate', `--workspace=${root}`,
+    ...(submission === null ? [] : [`--submission=${submission}`])],
     { cwd: workbench, env: childEnv, timeoutSeconds, limit: VALIDATOR_OUTPUT_BYTES });
   const failed = reason => ({ ...textResult(`validation could not run: ${reason}`, true), validation: null });
   if (run.error) return failed(run.error.code ?? 'error');
@@ -324,5 +344,5 @@ export async function validateSubmission(root, { submission }, { python, env, ti
   let validation;
   try { validation = validationShape(JSON.parse(run.stdout)); } catch { validation = null; }
   if (!validation || validation.submission !== submission) return failed('the validator returned an unexpected result');
-  return { ...textResult(formatValidation(validation)), validation };
+  return { ...textResult(formatValidation(validation), !validation.resolutions.ok), validation };
 }

@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 import sys
 
-SPECTATOR_VIEW = 'spectator-view/13'
+SPECTATOR_VIEW = 'spectator-view/14'
 COMPUTER_STATUS = 'computer-status/3'
 COMPUTER_SOURCE = 'computer-source/1'
 COMPUTER_PAUSE = 'computer-pause/1'
@@ -21,7 +21,8 @@ COMPUTER_RECEIPT = 'computer-receipt/2'
 CAMPAIGN_RUN = 'campaign-run/19'
 PLAYER_DRIVER = 'player-driver/11'
 CAMPAIGN_RECEIPT = 'campaign-receipt/11'
-PLAYER_HOST = 'player-host/18'
+PLAYER_HOST = 'player-host/19'
+PLAYER_HOST_TELEMETRY = 19
 PLAYER_HOST_INPUTS = 'player-host-inputs/8'
 DELIVERED_KNOWLEDGE = 'delivered-knowledge/7'
 PLAYER_KNOWLEDGE = 'player-knowledge/5'
@@ -29,7 +30,7 @@ PLAYER_SOURCE_READ = 'player-source-read/2'
 PLAYER_JOURNAL = 'player-journal/3'
 PLAYER_WORKING_STATE = 'player-working-state/4'
 PLAYER_HINT = 'player-hint/2'
-HINT_RESOLUTION = 'hint-resolution/1'
+HINT_RESOLUTION = 'hint-resolution/2'
 CURATOR_HINT_RESOLUTIONS = 'curator-hint-resolutions/1'
 DELAYED_OUTCOME_QUEUE = 'delayed-outcome-queue/1'
 HINT_KINDS = ('dispute', 'question', 'lesson')
@@ -51,14 +52,66 @@ def valid_hint_about(value: object) -> bool:
             and len(set(value)) == len(value))
 
 
+def hint_excerpt(text: str) -> str:
+    """Single-line printable UTF-8 text, capped by bytes."""
+    text = ' '.join(text.split())
+    text = ''.join(character for character in text if character.isprintable())
+    return ' '.join(text.split()).encode('utf-8')[:256].decode('utf-8', errors='ignore').strip()
+
 def valid_hint_kind(value: object) -> bool:
     return type(value) is str and value in HINT_KINDS
 
+def wall_seconds(value: object) -> bool:
+    return type(value) in (int, float) and 0 <= value <= 1e12
+
+
+def coverage_delivery_key(value: dict) -> tuple[str, str, str] | None:
+    actor, version, operation = (value.get(key) for key in ('actor_id', 'version', 'operation_id'))
+    if (isinstance(actor, str) and re.fullmatch(r'actor-[1-9][0-9]{0,8}', actor)
+            and isinstance(version, str) and re.fullmatch(r'v[1-9][0-9]{0,15}', version)
+            and isinstance(operation, str) and re.fullmatch(r'[0-9a-f]{32}', operation)):
+        return actor, version, operation
+    return None
+
+
+COVERAGE_REFUSAL_REASONS = (
+    'invalid-entry', 'not-newer', 'superseded', 'repository-mismatch', 'file-unreadable', 'sha256-mismatch',
+    'invalid-delivered-knowledge', 'entry-mismatch', 'update-check-failed', 'context-capacity',
+)
+
+
+def host_coverage_milestone(value: dict) -> dict | None:
+    """Project the closed host event fields carried into spectator and driver telemetry."""
+    stage, actor = value.get('stage'), value.get('actor_id')
+    version, operation, wall = (value.get(key) for key in ('version', 'operation_id', 'milestone_wall'))
+    if (not isinstance(actor, str) or not re.fullmatch(r'actor-[1-9][0-9]{0,8}', actor)
+            or version is not None and (not isinstance(version, str) or not re.fullmatch(r'v[1-9][0-9]{0,15}', version))
+            or operation is not None and coverage_delivery_key(value) is None or not wall_seconds(wall)):
+        return None
+    result = dict(stage=stage, actor_id=actor, version=version, operation_id=operation, milestone_wall=wall)
+    if stage == 'adopted':
+        request, count = value.get('request_id'), value.get('ops_uncovered_at_request_start')
+        if (coverage_delivery_key(value) is None or not isinstance(request, str)
+                or not re.fullmatch(r'request-[1-9][0-9]{0,8}', request) or type(count) is not int or not 0 <= count < 10**9):
+            return None
+        result.update(request_id=request, ops_uncovered_at_request_start=count)
+    elif stage == 'refused':
+        if value.get('reason') not in COVERAGE_REFUSAL_REASONS:
+            return None
+        result['reason'] = value['reason']
+    elif stage == 'restored':
+        if version is not None or operation is not None:
+            return None
+    elif stage != 'staged':
+        return None
+    return result
+
+
 PLAYER_SERVICE_RESULT = 'player-service-result/2'
 CURATOR_RUNNER_STATUS = 'curator-runner-status/3'
-CURATOR_RUNNER_POLL = 'curator-runner-poll/2'
+CURATOR_RUNNER_POLL = 'curator-runner-poll/3'
 CURATOR_RUNNER_VERSION = 'curator-runner-version/2'
-CURATOR_RUNNER_EXAMINED = 'curator-runner-examined/2'
+CURATOR_RUNNER_EXAMINED = 'curator-runner-examined/3'
 CURATOR_RUNNER_STOPPED = 'curator-runner-stopped/1'
 CURATOR_GATE = 'curator-gate/3'
 CURATOR_COVERAGE = 'curator-coverage/2'

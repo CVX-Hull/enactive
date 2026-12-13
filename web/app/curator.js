@@ -54,6 +54,32 @@ function RunnerCard({runner}) {
       <${RunnerDetail} data=${runner} compact /></dl></section>`;
 }
 
+function LatestPoll({read}) {
+  const poll = read.status;
+  if (!poll) return html`<p class="note" data-poll-status=${read.source_status}>Poll ${label(read.source_status)}.</p>`;
+  const {decision, demand, coverage_delivery: delivery} = poll;
+  const stages = [
+    ['confirmed_wall', 'Runner confirmation'], ['export_ready_wall', 'Export ready'],
+    ['driver_list_ready_wall', 'Driver list ready'], ['host_staged_wall', 'Host staged'],
+    ['host_adopted_wall', 'Host adopted'], ['host_refused_wall', 'Host refused'],
+    ['restore_wall', 'Runner restore'], ['restore_list_ready_wall', 'Restore list ready'], ['host_restored_wall', 'Host restored'],
+  ];
+  return html`<dl class="kv" data-poll-id=${poll.poll_id}>
+    <dt>Decision</dt><dd data-poll-decision=${decision.disposition}>${label(decision.disposition)}
+      ${decision.leading_actor ? ` · ${decision.leading_actor} · ${decision.leading_run_length} operations` : ''}
+      ${` · thresholds ${decision.regular_threshold} regular / ${decision.demand_threshold} demand`}
+      ${decision.actor_ended === true ? ' · actor ended' : ''}${decision.window_label ? ` · ${decision.window_label}` : ''}</dd>
+    <dt>Cut demand</dt><dd data-poll-demand=${demand.disposition}>${label(demand.disposition)}
+      ${demand.actor && demand.actor !== 'unknown' ? ` · ${demand.actor} · ${demand.request_id} · generation ${demand.demand_generation}` : ''}
+      ${isNumber(demand.armed_wall) ? ` · armed ${wall(demand.armed_wall)} · first published ${wall(demand.first_published_wall)} · refreshed ${wall(demand.refreshed_wall)}` : ''}</dd>
+    ${delivery && delivery !== 'unknown' ? html`
+      <dt>Coverage endpoint</dt><dd data-poll-endpoint=${delivery.operation_id || ''}>${[delivery.actor_id, delivery.version, delivery.operation_id].filter(Boolean).join(' · ') || 'unavailable'}</dd>
+      ${stages.filter(([key]) => isNumber(delivery[key])).map(([key, name]) => html`<dt>${name}</dt><dd data-coverage-milestone=${key} data-wall=${delivery[key]}>${wall(delivery[key])}
+        ${key === 'host_adopted_wall' && delivery.host_adopted_request_id ? ` · ${delivery.host_adopted_request_id} · ${delivery.ops_uncovered_at_request_start} uncovered operations` : ''}
+        ${key === 'host_refused_wall' && delivery.host_refusal_reason ? ` · ${label(delivery.host_refusal_reason)}` : ''}</dd>`)}` : null}
+  </dl>`;
+}
+
 /** Card 2: ingestion against interleaved hygiene, the tiers sessions ran at, and flex deferrals; limits when recorded. */
 function SpendCard({spend}) {
   const tiers = spend ? Object.entries(spend.applied_tiers || {}) : [];
@@ -106,8 +132,8 @@ function SessionsTable({sessions, selected, open, omitted, awaitSummary}) {
   const isSelected = r => selected !== null && selected !== undefined && (selected === r.id || selected === r.key);
   if (!sessions.length) return html`<${Insufficient}>No curator session was recorded for this run.<//>`;
   return html`<div class="scroll"><table class="data" id="cur-sessions"><thead><tr><th>Session</th><th>Kind</th><th>Window</th><th class="num">Duration</th><th class="num">Cost</th><th>Tier</th><th>HTTP</th><th>Verdicts</th><th>Drafts</th><th>Outcome</th></tr></thead>
-    <tbody>${sessions.map(r => html`<tr class=${isSelected(r) ? 'sel' : ''} data-session=${r.id}>
-      <td><button type="button" class="link" aria-pressed=${isSelected(r)} onClick=${() => open(r.id)}>${r.label || r.id}</button></td>
+    <tbody>${sessions.map(r => html`<tr class=${isSelected(r) ? 'sel' : ''} data-session=${r.id} data-session-poll=${r.poll_id}>
+      <td><button type="button" class="link" aria-pressed=${isSelected(r)} onClick=${() => open(r.id)}>${r.label || r.id}</button>${r.poll_id ? html` <small>Poll ${r.poll_id}</small>` : null}</td>
       <td><span class=${`kindbadge ${r.session_kind || 'unknown'}`}>${KINDS[r.session_kind] || 'unknown'}</span></td><td>${windowText(r, awaitSummary)}</td>
       <td class="num">${secs(r.wall_seconds)}</td><td class="num">${usd2(r.cost_usd)}${r.settled ? '' : html` <span class="state watch">open</span>`}</td>
       <td>${(r.applied_service_tiers || []).join(', ') || r.requested_service_tier || '—'}
@@ -191,7 +217,9 @@ function EditorialPanel({resolutions, queue}) {
       <h3>Hint resolutions</h3>
       <p>${Object.entries(resolutions.counts).map(([status, n]) => html`<span data-hint-outcome-count=${status}>${n} ${status}</span> `)}</p>
       ${resolutions.items.map(row => html`<p class="wrapany" data-hint-resolution-row=${row.hint_id} data-outcome=${row.outcome}
-        data-version=${row.publication_version ?? ''} data-fact-ids=${JSON.stringify(row.fact_ids)} data-about=${JSON.stringify(row.about)}>${row.hint_id} · ${resolutionText(row)}${row.about.length ? ` · about ${row.about.join(', ')}` : ''}</p>`)}
+        data-excerpt=${row.excerpt ?? ''} data-world=${row.world ?? ''} data-source-ids=${JSON.stringify(row.source_ids ?? [])}
+        data-version=${row.publication_version ?? ''} data-fact-ids=${JSON.stringify(row.fact_ids)} data-about=${JSON.stringify(row.about)}>${row.hint_id} · ${resolutionText(row)}${row.about.length ? ` · about ${row.about.join(', ')}` : ''}${row.excerpt !== undefined ? html`<br /><q>${row.excerpt}</q> · ${row.world ?? 'world unknown'}
+          ${row.source_ids.length ? ` · sources ${row.source_ids.join(', ')}` : ''}` : null}</p>`)}
       ${resolutions.omitted ? html`<p class="note">${resolutions.omitted} rows omitted.</p>` : null}
       ${resolutions.source_status === 'available' || resolutions.source_status === 'session_summaries' ? null : html`<p>No hint resolution record available.</p>`}
     </section>
@@ -228,9 +256,9 @@ export function CuratorTab({csess}) {
     <${Panel} title="Sessions" note=${`${plural(data.sessions.length, 'session')} · window and hygiene · open one for its detail`} span="s12" className="sessions">
       <div class="sessionswrap"><${SessionsTable} sessions=${data.sessions} selected=${csess} open=${open} omitted=${data.sessions_omitted} awaitSummary=${awaitSummary} />
         ${csess ? html`<${SessionDrawer} run=${run} id=${csess} close=${close} awaitSummary=${awaitSummary} key=${csess} />` : null}</div><//>`}
-    <${Disclosure} id="cur-wal" title="Runner status" note="the curator runner's bounded status, read without a lock">${() => html`<${Panel} span="s12">
-      <details class="runnerbox"><summary>Every runner status figure</summary><${RunnerDetail} data=${runner} /></details><//>`}<//>
     <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`${gateNote} · ${draftNote}`}>${() => html`<${GateRows} gates=${gates} drafts=${drafts} sessionVerdicts=${sessionVerdicts} sessionDrafts=${sessionDrafts} />`}<//>
+    <${Disclosure} id="cur-wal" title="Runner status" note="the curator runner's bounded status, read without a lock">${() => html`<${Panel} span="s12">
+      <h3>Latest poll</h3><${LatestPoll} read=${data.latest_poll} /><details class="runnerbox"><summary>Every runner status figure</summary><${RunnerDetail} data=${runner} /></details><//>`}<//>
     <${Disclosure} id="cur-sleep" title="Sleep consolidation" note="after the Wake range closes, outside its packages">${() => html`<${Panel} span="s12"><${SleepReceipt} sleep=${data.sleep_consolidation} /><//>`}<//>
     <${Disclosure} id="cur-hints" title="Hint resolutions & delayed outcomes">${() => html`<${EditorialPanel} resolutions=${data.hint_resolutions} queue=${data.delayed_outcomes} />`}<//>
     </section>`;

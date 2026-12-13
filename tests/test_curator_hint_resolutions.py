@@ -165,16 +165,18 @@ def test_resolve_enforces_gate_accepted_publication_and_in_window_citations(tmp_
     proposals = [
         dict(hint_id='h1', about=['lock'], outcome='incorporated', publication_version='v99', fact_ids=['f1']),
     ]
-    rows, facts = hint_resolutions.resolve(repo, 's1', hints, proposals, {}, refused)
+    rows, facts = hint_resolutions.resolve(repo, 's1', hints, proposals, {}, refused, worlds={}, active_world=None, session_kind='admission',
+        queue=hint_resolutions.read_queue(repo.state))
     assert rows[0]['outcome'] == 'open'
     assert facts == {}
-    assert any('did not pass the gate' in msg for msg in refused)
+    assert any('publication did not pass validation' in msg for msg in refused)
 
     refused.clear()
     proposals = [
         dict(hint_id='h1', about=['lock'], outcome='incorporated', publication_version=version, fact_ids=['f1']),
     ]
-    rows, facts = hint_resolutions.resolve(repo, 's2', hints, proposals, {}, refused)
+    rows, facts = hint_resolutions.resolve(repo, 's2', hints, proposals, {}, refused, worlds={}, active_world=None, session_kind='admission',
+        queue=hint_resolutions.read_queue(repo.state))
     assert refused == []
     assert rows[0]['outcome'] == 'incorporated' and rows[0]['publication_version'] == version
     assert 'f1' in facts['h1']
@@ -244,14 +246,16 @@ def test_open_question_remains_resolvable_after_prior_incorporation_and_preserve
     refused: list[str] = []
     bad_about = [dict(hint_id='q-1', about=['other-key'], outcome='deferred',
                       publication_version=None, fact_ids=[])]
-    rows, _ = hint_resolutions.resolve(repo, 's1', (hint,), bad_about, {}, refused)
+    rows, _ = hint_resolutions.resolve(repo, 's1', (hint,), bad_about, {}, refused, worlds={}, active_world=None, session_kind='admission',
+        queue=hint_resolutions.read_queue(repo.state))
     assert any('about must match' in msg for msg in refused)
     assert rows[0]['outcome'] == 'open' and rows[0]['about'] == ['cellar']
 
     # m4: explicit deferred is not reset to open on re-encounter.
     prior_deferred = {'q-1': dict(schema=HINT_RESOLUTION, hint_id='q-1', about=['cellar'], outcome='deferred',
                                   publication_version=None, fact_ids=[], session_id='s1', recorded_wall=1.0)}
-    rows_reseen, _ = hint_resolutions.resolve(repo, 's2', (hint,), [], prior_deferred, [])
+    rows_reseen, _ = hint_resolutions.resolve(repo, 's2', (hint,), [], prior_deferred, [], worlds={}, active_world=None, session_kind='admission',
+        queue=hint_resolutions.read_queue(repo.state))
     assert rows_reseen == []
 
     # M2: an open queue question stays resolvable even if prior ledger already recorded incorporated.
@@ -260,12 +264,11 @@ def test_open_question_remains_resolvable_after_prior_incorporation_and_preserve
     queue, _ = hint_resolutions.advance(
         hint_resolutions.read_queue(repo.state), 's1', 'admission',
         [hint], {'q-1': 'w1'}, {}, [], {}, set(), active_world='w1')
-    open_questions = {row['hint_id']: row for row in queue['open']}
     refused.clear()
     proposals = [dict(hint_id='q-1', about=['cellar'], outcome='incorporated',
                       publication_version=version, fact_ids=['f1'])]
     rows2, facts2 = hint_resolutions.resolve(repo, 's3', (), proposals, prior_inc, refused,
-                                             open_questions=open_questions)
+                                             worlds={}, active_world='w1', session_kind='admission', queue=queue)
     assert refused == []
     assert rows2[0]['outcome'] == 'incorporated'
     resolved_queue, _ = hint_resolutions.advance(
@@ -281,6 +284,36 @@ def test_open_question_remains_resolvable_after_prior_incorporation_and_preserve
     assert loaded['q-1']['outcome'] == 'incorporated'
 
 
+
+# R-REGRESSION and R-PRIVATE-DATA: the ledger must preserve scoped, bounded quoted data.
+def test_pending_excerpt_and_world_are_preserved_and_other_world_is_ineligible(tmp_path):
+    repo = Repository(tmp_path / 'knowledge', 'testgame')
+    repo.ensure()
+    repo.state.mkdir(parents=True, exist_ok=True)
+    frame = '0' * 32 + '-1'
+    hint = dict(hint_id='pending', kind='lesson', about=['cellar'], text='Read\n\u0000 ' + 'é' * 200, source_ids=[frame])
+    queue = hint_resolutions.read_queue(repo.state)
+    opened, _ = hint_resolutions.resolve(repo, 's1', (hint,), [], {}, [],
+        worlds={'pending': 'world-a'}, active_world='world-a', session_kind='admission', queue=queue)
+    row = opened[0]
+    assert row['excerpt'].startswith('Read ') and len(row['excerpt'].encode()) == 255
+    assert row['source_ids'] == [frame] and row['world'] == 'world-a'
+    hint_resolutions.append(repo.state, opened)
+    prior = hint_resolutions.latest_resolutions(repo.state)
+    proposal = dict(hint_id='pending', about=['cellar'], outcome='deferred', publication_version=None, fact_ids=[])
+    for world in ('world-b', None):
+        refused = []
+        rows, _ = hint_resolutions.resolve(repo, 's2', (), [proposal], prior, refused,
+            worlds={}, active_world=world, session_kind='hygiene', queue=queue)
+        assert not rows and 'eligible as pending' in refused[0]
+    rows, _ = hint_resolutions.resolve(repo, 's2', (), [proposal], prior, [],
+        worlds={}, active_world='world-a', session_kind='hygiene', queue=queue)
+    assert rows[0]['outcome'] == 'deferred'
+    assert all(rows[0][field] == row[field] for field in ('excerpt', 'world', 'source_ids'))
+    hint_resolutions.append(repo.state, [dict(row, schema='hint-resolution/1')])
+    with pytest.raises(ValueError, match='Invalid hint resolution ledger row'):
+        hint_resolutions.latest_resolutions(repo.state)
+
 def test_malformed_proposals_refuse_with_bounded_structured_diagnostics(tmp_path):
     repo = Repository(tmp_path / 'knowledge', 'testgame')
     repo.ensure()
@@ -295,7 +328,8 @@ def test_malformed_proposals_refuse_with_bounded_structured_diagnostics(tmp_path
         {secret: secret},
     ]
     refused: list[str] = []
-    rows, _ = hint_resolutions.resolve(repo, 's1', hints, proposals, {}, refused)
+    rows, _ = hint_resolutions.resolve(repo, 's1', hints, proposals, {}, refused, worlds={}, active_world=None, session_kind='admission',
+        queue=hint_resolutions.read_queue(repo.state))
     assert [row['outcome'] for row in rows] == ['open']
     assert len(refused) == len(proposals)
     for index, message in enumerate(refused):

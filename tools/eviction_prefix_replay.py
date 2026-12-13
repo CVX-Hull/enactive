@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Replay the image projections of current (player-host/18, telemetry 18) and sealed historical (player-host/13, /14
-and /17) runs without a provider or the game. A run is read as the kind its manifest says: a current run's actors
+"""Replay the image projections of current (player-host/19, telemetry 19) and sealed historical (player-host/13, /14,
+/17 and /18) runs without a provider or the game. A run is read as the kind its manifest says: a current run's actors
 `actor-<N>` in numeric order, a sealed run through `harness/historical/`; one command never mixes the two kinds.
 `--schedule FILE` (`curator-coverage-schedule/2` for a current run, `/1` for a sealed one; one run) replays each
 request's covered prefix from the recorded curator coverage to project each recorded cut, its uncovered-cut fallback
@@ -33,10 +33,12 @@ from harness.evaluation.core.records import EvaluationError  # noqa: E402
 from harness.evaluation.core.sources import (  # noqa: E402
     HOST_SCHEMA, HOST_TELEMETRY, HostEvent, attempt_purpose, read_json_file, read_manifest, run_name,
 )
+from harness.contracts import CURATOR_RUNNER_POLL
+from harness.historical import schedule as historical_schedule
 from harness.historical import iter_historical_host, run_archive_entry  # noqa: E402
 from harness.watch_terminal import list_actor_dirs  # noqa: E402
 from tools.memory_screen_checks import (  # noqa: E402
-    check_schedule, read_lineage, schedule_coverage, turn_starts,
+    check_schedule, coverage_wait_diagnosis, read_lineage, schedule_coverage, turn_starts,
 )
 from tools.player_host_replay_benchmark import IMAGE_CHARS, chars, tokens  # noqa: E402
 from tools.player_host.image_wire import lossless_webp  # noqa: E402
@@ -557,7 +559,7 @@ def read_actor(path, route, archive):
         if host[key] != route[key]:
             raise ValueError(f'host-start and route disagree on {key}')
     telemetry = host['telemetry_version']
-    if sealed and telemetry not in (13, 14, 17):
+    if sealed and telemetry not in (13, 14, 17, 18):
         raise ValueError(f'unsupported manifest replay from sealed telemetry {telemetry}')
     if not sealed and (host['schema'], telemetry) != (HOST_SCHEMA, HOST_TELEMETRY):
         raise ValueError(f'unsupported manifest replay: expected {HOST_SCHEMA} telemetry {HOST_TELEMETRY}')
@@ -866,7 +868,7 @@ def read_run_traces(run, schedule=None):
     if archive is None and (run / 'manifest.json').exists():
         read_manifest(run)
     actors = {}
-    for name in actor_names(run, archive is not None):
+    for name in actor_names(run, archive is not None and not historical_schedule.uses_flat_runner_records(archive)):
         directory = run / 'actors' / name
         try:
             route = read_json_file(directory / 'route.json') if (directory / 'route.json').exists() else read_json_file(run / 'route.json')
@@ -877,7 +879,7 @@ def read_run_traces(run, schedule=None):
     if schedule is not None:
         lineage, _ = read_lineage([run])
         placed = lineage[0]
-        changes = check_schedule(schedule, placed.directories, archived=placed.archived)
+        changes = check_schedule(schedule, placed.directories, archived=placed.legacy_schedule)
         by_actor, left_out = schedule_coverage(placed, changes, turn_starts(placed))
         for actor_id, limits in by_actor.items():
             actors[run / 'actors' / placed.directories[placed.facts.actors.index(actor_id)]].coverage = limits
@@ -885,7 +887,7 @@ def read_run_traces(run, schedule=None):
     return actors, replayed
 
 
-def read_runner_rows(run, name):
+def read_runner_rows(run, name, *, archive=None):
     """`(rows, complete)` of `curator-runner/<name>`: the complete JSON-object lines (a half-written last line is not
     read) and whether every non-empty line was one; `([], True)` when the file is absent. A malformed or non-object
     line is skipped and makes `complete` false, never an error: the runner files are a join, not the base replay."""
@@ -907,14 +909,19 @@ def read_runner_rows(run, name):
             row = json.loads(line)
         except ValueError:
             row = None
-        if isinstance(row, dict):
+        if name == 'polls.jsonl' and archive is not None:
+            try:
+                row = historical_schedule.read_flat_poll(archive, row)
+            except ValueError:
+                row = None
+        if isinstance(row, dict) and (name != 'polls.jsonl' or archive is not None or row.get('schema') == CURATOR_RUNNER_POLL):
             rows.append(row)
         else:
             complete = False
     return rows, complete
 
 
-def held_cut_intervals(requests, polls, versions, *, runner_complete=True):
+def held_cut_intervals(requests, polls, versions, *, runner_complete=True, actor=None):
     """Maximal runs of consecutive foreground requests whose recorded cut was `held-back`, joined with the curator
     runner's polls, its published coverage versions and the foreground eviction rewrites inside each run.
     `requests` are the detail rows of one actor (with `wall` and, where a cut was recorded, `cut_wall`), `polls` the
@@ -980,6 +987,7 @@ def held_cut_intervals(requests, polls, versions, *, runner_complete=True):
             first_request_id=requests[span['first']]['request_id'], last_held_request_id=requests[span['last']]['request_id'],
             held_events=sum(1 for row in rows if row.get('cut') and row['cut']['outcome'] == 'held-back'), closed_by=span.get('closed_by'),
             start_wall=start, end_wall=end, polls=len(valid_prefixes), runner_join_status=status,
+            diagnosis=coverage_wait_diagnosis(inside, actor, start, end) if actor is not None else None,
             settled_through=[min(settled), max(settled)] if settled else None,
             covered_prefix_end=valid_prefixes[-1]['end'] if valid_prefixes else None,
             published_versions=published,
@@ -1199,12 +1207,13 @@ def read_runs(paths, details, schedule=None, *, coordinated=False, wire_encoding
             except (EvaluationError, KeyError, OSError, TypeError, ValueError) as error:
                 raise ValueError(f'{directory}: {error}') from error
             result['billing_calibration'] = asdict(calibration)
-            if run_archive_entry(path) is None:
-                polls, polls_complete = read_runner_rows(path, 'polls.jsonl')
-                versions, versions_complete = read_runner_rows(path, 'versions.jsonl')
+            archive = run_archive_entry(path)
+            if archive is None or historical_schedule.uses_flat_runner_records(archive):
+                polls, polls_complete = read_runner_rows(path, 'polls.jsonl', archive=archive)
+                versions, versions_complete = read_runner_rows(path, 'versions.jsonl', archive=archive)
                 result['held_cut_intervals'] = held_cut_intervals(
-                    result['requests'], polls, versions, runner_complete=polls_complete and versions_complete)
-                if private_briefings:
+                    result['requests'], polls, versions, runner_complete=polls_complete and versions_complete, actor=directory.name)
+                if private_briefings and archive is None:
                     result['private_briefings'] = verify_private_briefings(
                         reconstruct_private_briefings(directory), actor.manifests)
             breakdown[directory.name] = result

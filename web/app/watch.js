@@ -419,7 +419,7 @@ function WorkingStateCard({entry}) {
 const isContinuity = e => e.entry_kind === 'working_state' || (e.entry_kind === 'finding' && e.finding_kind === 'handoff')
   || (e.entry_kind === 'step' && (isReadTool(e.tool) || e.tool === 'player_handoff'));
 const FILTERS = [['all', 'All', () => true], ['cuts', 'Cuts & Waits', e => e.entry_kind === 'context_cut' || e.entry_kind === 'coverage_wait'],
-  ['memory', 'Memory', e => e.entry_kind === 'knowledge_delivery'], ['working-state', 'Working State & Reads', isContinuity], ['alerts', 'Alerts', isAlertEntry]];
+  ['memory', 'Memory', e => ['knowledge_delivery', 'knowledge_coverage'].includes(e.entry_kind)], ['working-state', 'Working State & Reads', isContinuity], ['alerts', 'Alerts', isAlertEntry]];
 const WINDOW = 60, MORE = 120;
 
 const searchText = e => [e.intent, e.tool, e.tool && toolLabel(e.tool), e.summary, e.knowledge_version, e.reason, e.cut_result, e.cut_result && label(e.cut_result),
@@ -484,16 +484,21 @@ function DeliveryCard({entry}) {
     ${preview.length ? html`<span class="meta">${preview.slice(0, 2).map(p => `${label(p.bucket)}: ${p.text || p.title || p.subject || p.id}`).join(' · ')}${preview.length > 2 ? ` · +${preview.length - 2}` : ''}</span>` : null}
     <span class="meta num">${entry.covered_step !== null && entry.covered_step !== undefined ? `covers through step ${entry.covered_step}` : 'coverage unrecorded'}</span>`;
 }
+function CoverageCard({entry}) {
+  return html`<span class="mtitle" data-host-coverage=${entry.stage} data-coverage-version=${entry.version ?? ''} data-coverage-request=${entry.request_id ?? ''}>Coverage ${label(entry.stage)}${entry.version ? ` · ${entry.version}` : ''}</span>
+    <span class="meta num">${entry.operation_id || ''}${entry.request_id ? ` · ${entry.request_id} · ${entry.ops_uncovered_at_request_start} uncovered operations` : ''}
+      ${entry.reason ? label(entry.reason) : ''}</span>`;
+}
 const OPS = {upsert: 'Threads updated', set_status: 'Status changed', clear_completed: 'Completed threads cleared'};
 function FindingCard({entry, numbers}) {
   const handoff = entry.finding_kind === 'handoff';
   return html`<span class="mtitle">${handoff && numbers ? `Handoff ${numbers.get(entry.payload && entry.payload.actor) || ''} → next actor` : findingText({kind: entry.finding_kind, payload: entry.payload})}</span>
     <span class="cardrow"><${Pv} source=${entry.source} /><span class="meta num">${entry.seq === null ? '' : `#${entry.seq}`}</span></span>`;
 }
-const CARDS = {step: StepCard, context_cut: CutCard, coverage_wait: WaitCard, knowledge_delivery: DeliveryCard, working_state: WorkingStateCard, finding: FindingCard};
+const CARDS = {step: StepCard, context_cut: CutCard, coverage_wait: WaitCard, knowledge_delivery: DeliveryCard, knowledge_coverage: CoverageCard, working_state: WorkingStateCard, finding: FindingCard};
 const KLASS = e => (e.entry_kind === 'step' ? `step${isAlertEntry(e) ? ' bad' : ''}${isReadTool(e.tool) ? ' read' : ''}`
   : e.entry_kind === 'context_cut' ? `cut ${cutTone(e)}` : e.entry_kind === 'coverage_wait' ? `wait${e.active ? ' active' : ''}`
-  : e.entry_kind === 'knowledge_delivery' ? `memory ${deliveryTone(e.delivery_kind)}` : e.entry_kind === 'working_state' ? 'plan'
+  : e.entry_kind === 'knowledge_delivery' ? `memory ${deliveryTone(e.delivery_kind)}` : e.entry_kind === 'knowledge_coverage' ? 'memory' : e.entry_kind === 'working_state' ? 'plan'
   : e.finding_kind === 'handoff' ? 'handoff' : `alert ${e.finding_kind === 'death' || e.finding_kind === 'custody_stop' ? 'severe' : ''}`);
 
 function StoryFeed() {

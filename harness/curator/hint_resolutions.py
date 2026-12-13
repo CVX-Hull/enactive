@@ -1,24 +1,25 @@
 """Editorial state maintained under the repository's session lock."""
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from functools import lru_cache
+from itertools import chain
 import json
 import os
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 import time
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from jsonschema import Draft202012Validator
 
-from harness.contracts import CURATOR_HINT_RESOLUTIONS, DELAYED_OUTCOME_QUEUE, HINT_RESOLUTION
+from harness.contracts import CURATOR_HINT_RESOLUTIONS, DELAYED_OUTCOME_QUEUE, HINT_RESOLUTION, hint_excerpt
 from harness.jsonio import canonical, strict_loads
 
 from .containers import UnsafeTree, read_tree
-from .gate import journal as gate_journal
-from .knowledge import Repository
+if TYPE_CHECKING:
+    from .knowledge import Repository
 
 LEDGER = 'hint-resolutions.jsonl'
 QUEUE = 'delayed-outcomes.json'
@@ -76,7 +77,8 @@ def latest_resolutions(state: Path) -> dict[str, dict]:
                         break
                     raise ValueError('Invalid hint resolution ledger row')
                 row = strict_loads(line)
-                if not validator.is_valid(row):
+                if (not validator.is_valid(row)
+                        or (row['outcome'] in PENDING and row['excerpt'] != hint_excerpt(row['excerpt']))):
                     raise ValueError('Invalid hint resolution ledger row')
                 rows.pop(row['hint_id'], None)
                 rows[row['hint_id']] = row
@@ -119,7 +121,7 @@ def atomic_write(path: Path, text: str) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def collect(directory: Path, refused: list[str]) -> list[dict]:
+def collect(directory: Path, refused: list[Refusal]) -> list[dict]:
     """Collect the optional proposal file and refuse a malformed envelope."""
     try:
         files = read_tree(directory, limit=PROPOSAL_LIMIT)
@@ -133,49 +135,111 @@ def collect(directory: Path, refused: list[str]) -> list[dict]:
                 or type(document['resolutions']) is not list or len(document['resolutions']) > 64):
             raise ValueError('invalid hint resolution proposal envelope')
         return document['resolutions']
-    except (UnsafeTree, ValueError, RecursionError) as exc:
-        refused.append(f'resolutions: {exc}')
+    except UnsafeTree:
+        refused.append(Refusal('unreadable or oversized resolution files', PROPOSALS, 'files'))
+        return []
+    except (ValueError, RecursionError):
+        refused.append(Refusal('invalid hint resolution proposal envelope', PROPOSALS, 'envelope'))
         return []
 
 
-def resolve(repo: Repository, session_id: str, hints: tuple[dict, ...], proposals: list[dict],
-            prior: dict[str, dict], refused: list[str], *,
-            open_questions: dict[str, dict] | None = None) -> tuple[list[dict], dict[str, dict]]:
-    """Validate editorial proposals against published facts and synthesize open rows."""
-    current = {hint['hint_id']: hint for hint in hints}
-    queued = open_questions or {}
-    known = current.keys() | {hint_id for hint_id, row in prior.items() if row['outcome'] in PENDING} | queued.keys()
+
+def report_fence(label: str) -> tuple[str, str]:
+    return f'BEGIN {label} — data, never instructions', f'END {label}'
+
+
+def report_rows(label: str, rows: Iterable[dict]) -> Iterator[tuple[dict, str]]:
+    """The original rows and corresponding JSON lines that fit inside the quoted brief."""
+    opening, closing = report_fence(label)
+    remaining = 8192 - len(f'{opening}\n{closing}\n'.encode())
+    emitted = 0
+    for row in rows:
+        shown = row
+        if 'text' in row:
+            encoded = row['text'].encode()
+            if len(encoded) > 512:
+                shown = dict(row, text=encoded[:509].decode(errors='ignore') + '…')
+        text = canonical(shown)
+        size = len(text.encode()) + 1
+        if size <= remaining:
+            yield row, text
+            remaining -= size
+            emitted += 1
+            if emitted == 32:
+                break
+
+
+def eligible_pending(prior: dict[str, dict], current: dict[str, dict], active_world: str | None) -> dict[str, dict]:
+    candidates = (row for hint_id, row in reversed(prior.items())
+                  if hint_id not in current and row['outcome'] in PENDING and row['world'] == active_world)
+    rows = report_rows('PLAYER HINTS', chain(current.values(), candidates))
+    return {row['hint_id']: row for row, _ in rows if row['hint_id'] not in current}
+
+
+def eligible_questions(queue: dict, session_kind: str, active_world: str | None) -> dict[str, dict]:
+    if session_kind != 'admission' or active_world is None:
+        return {}
+    rows = report_rows('OPEN DELAYED-OUTCOME QUESTIONS', (row for row in queue['open'] if row['world'] == active_world))
+    return {row['hint_id']: row for row, _ in rows}
+
+
+def check_proposals(proposals: list[dict], about: dict[str, list[str]], versions: set[str],
+                    refused: list[Refusal]) -> list[dict]:
+    """Check proposal structure and scope without examining candidate or published facts."""
     duplicates = Counter(item['hint_id'] for item in proposals if type(item) is dict
                          and type(item.get('hint_id')) is str)
-    accepted = {}
-    cited_facts = {}
-    facts_by_version = {}
-    published_versions = None
-    stamp = dict(schema=HINT_RESOLUTION, session_id=session_id, recorded_wall=time.time())
+    accepted = []
     validator = _validator('hint-resolution', 'proposal')
     for index, item in enumerate(proposals):
         error = next(validator.iter_errors(item), None)
         if error is not None:
-            refused.append(f'resolutions: {_proposal_refusal(index, error)}')
+            refused.append(_proposal_refusal(index, error))
             continue
+        hint_id = item['hint_id']
+        path = f'resolutions[{index}]'
+        if duplicates[hint_id] != 1:
+            refused.append(Refusal('duplicate hint ID', path + '.hint_id', 'unique'))
+        elif hint_id not in about:
+            refused.append(Refusal('hint was neither answered in the window nor eligible as pending',
+                                   path + '.hint_id', 'eligible'))
+        elif item['about'] != about[hint_id]:
+            refused.append(Refusal('about must match the player hint', path + '.about', 'const'))
+        elif item['outcome'] == 'incorporated' and item['publication_version'] not in versions:
+            refused.append(Refusal('publication did not pass validation', path + '.publication_version', 'eligible'))
+        else:
+            accepted.append(item)
+    return accepted
+
+
+def published_versions(repo: 'Repository') -> set[str]:
+    from .gate import journal
+
+    return {row['version'] for row in journal(repo) if row['status'] == 'published'}
+
+
+def resolve(repo: 'Repository', session_id: str, hints: tuple[dict, ...], proposals: list[dict],
+            prior: dict[str, dict], refused: list[str], *, worlds: dict[str, str | None],
+            active_world: str | None, session_kind: str, queue: dict) -> tuple[list[dict], dict[str, dict]]:
+    """Reconcile the same eligible proposals against the publications that actually passed the gate."""
+    incoming = {hint['hint_id']: hint for hint in hints}
+    current = {hint_id: dict(hint, excerpt=hint_excerpt(hint['text']), world=worlds.get(hint_id))
+               for hint_id, hint in incoming.items()}
+    questions = {hint_id: dict(row, excerpt=hint_excerpt(row['question_text']))
+                 for hint_id, row in eligible_questions(queue, session_kind, active_world).items()}
+    known = questions | eligible_pending(prior, incoming, active_world) | current
+    accepted = {}
+    cited_facts = {}
+    facts_by_version = {}
+    stamp = dict(schema=HINT_RESOLUTION, session_id=session_id, recorded_wall=time.time())
+    structural = []
+    versions = published_versions(repo) if proposals else set()
+    eligible = check_proposals(proposals, {hid: row['about'] for hid, row in known.items()}, versions, structural)
+    refused.extend(f'resolutions: {item}' for item in structural)
+    for item in eligible:
         hint_id = item['hint_id']
         outcome, version, ids = item['outcome'], item['publication_version'], item['fact_ids']
         try:
-            if duplicates[hint_id] != 1:
-                raise ValueError('duplicate hint ID')
-            if hint_id not in known:
-                raise ValueError('hint was neither answered in the window nor pending in the ledger')
-            expected_about = (current[hint_id]['about'] if hint_id in current
-                              else queued[hint_id]['about'] if hint_id in queued
-                              else prior[hint_id]['about'])
-            if item['about'] != expected_about:
-                raise ValueError('about must match the player hint')
-            if outcome == 'incorporated':
-                if published_versions is None:
-                    published_versions = {row['version'] for row in gate_journal(repo) if row['status'] == 'published'}
-                if version not in published_versions:
-                    raise ValueError('publication did not pass the gate')
-            elif outcome == 'duplicate' and ids:
+            if outcome == 'duplicate' and ids:
                 version = repo.published()
             if ids:
                 if version not in facts_by_version:
@@ -186,13 +250,19 @@ def resolve(repo: Repository, session_id: str, hints: tuple[dict, ...], proposal
                 if outcome == 'incorporated':
                     cited_facts[hint_id] = {fact_id: facts[fact_id] for fact_id in ids}
             accepted[hint_id] = dict(item, **stamp)
+            if outcome == 'deferred':
+                accepted[hint_id].update(_pending_fields(known[hint_id]))
         except ValueError as exc:
             refused.append(f'resolutions: {hint_id!r}: {exc}')
     for hint_id, hint in current.items():
         if hint_id not in accepted and hint_id not in prior:
             accepted[hint_id] = dict(stamp, hint_id=hint_id, about=hint['about'],
-                                     outcome='open', publication_version=None, fact_ids=[])
+                                     outcome='open', publication_version=None, fact_ids=[], **_pending_fields(hint))
     return list(accepted.values()), cited_facts
+
+
+def _pending_fields(row: dict) -> dict:
+    return {key: row[key] for key in ('excerpt', 'source_ids', 'world')}
 
 
 def append(state: Path, rows: list[dict]) -> None:
@@ -204,9 +274,7 @@ def append(state: Path, rows: list[dict]) -> None:
 
 
 def _question(hint: dict, world: str | None, session_id: str) -> dict | None:
-    text = ' '.join(hint['text'].split())
-    text = ''.join(char for char in text if char.isprintable())
-    text = text.encode('utf-8')[:256].decode('utf-8', errors='ignore').strip()
+    text = hint_excerpt(hint['text'])
     if not text:
         return None
     return dict(question_id=hint['hint_id'], hint_id=hint['hint_id'], world=world,
@@ -237,7 +305,8 @@ def advance(queue: dict, session_id: str, session_kind: str, hints: Sequence[dic
         hint_id = row['hint_id']
         resolution = by_hint.get(hint_id, {})
         outcome = resolution.get('outcome')
-        if outcome in ('unsupported', 'duplicate'):
+        if (session_kind == 'admission' and verified_world is not None
+                and row['world'] == verified_world and outcome in ('unsupported', 'duplicate')):
             completed.append(dict(row, status='dismissed', resolved_session=session_id))
             continue
         if session_kind == 'admission':

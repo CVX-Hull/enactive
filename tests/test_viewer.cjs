@@ -99,6 +99,8 @@ test('a plan commit in the story opens its own plan, and the playhead shows the 
   await open();
   const commit = '#story [aria-label="Open the plan of commit r1"]';
   await S.visible(page, commit);
+  await S.visible(page, '#story [data-host-coverage="adopted"]');
+  assert.match(await text('#story [data-kind="knowledge_coverage"]'), /Coverage adopted.*v1.*request-2.*3 uncovered operations/is);
   assert.match(await text('#story'), /Plan notice\s*parked recheck/);
   await page.click(commit);
   await S.visible(page, '[data-plan-focus]');
@@ -185,6 +187,19 @@ test('Curator renders runner, session and gate records and reports the observed 
   assert.ok((await text('#cur-runner')).includes(CURATOR_RUNNER_STATUS));
   const data = await fx.view('live', 'curator');
   assert.equal(data.runner.status.status_schema, CURATOR_RUNNER_STATUS);
+  await disclosure('#cur-wal');
+  await S.visible(page, '[data-poll-decision]');
+  assert.equal(await page.$eval('[data-poll-decision]', row => row.dataset.pollDecision),
+    data.latest_poll.status.decision.disposition);
+  assert.equal(await page.$eval('[data-poll-demand]', row => row.dataset.pollDemand), data.latest_poll.status.demand.disposition);
+  assert.equal(await page.$eval('[data-coverage-milestone="host_adopted_wall"]', row => Number(row.dataset.wall)),
+    data.latest_poll.status.coverage_delivery.host_adopted_wall);
+  await disclosure('#cur-hints');
+  await S.visible(page, '[data-hint-resolution-row="cellar-lesson"]');
+  const pending = data.hint_resolutions.items.find(row => row.hint_id === 'cellar-lesson');
+  assert.deepEqual(await page.$eval('[data-hint-resolution-row="cellar-lesson"]', row =>
+    [row.querySelector('q').textContent, row.dataset.world, JSON.parse(row.dataset.sourceIds)]),
+  [pending.excerpt, pending.world, pending.source_ids]);
   const closeOut = await fx.get('/api/view/curator-sources/session?source=Sessions');
   assert.equal(closeOut.source_status, 'available');
   assert.equal(closeOut.header.id, 'curator-water');

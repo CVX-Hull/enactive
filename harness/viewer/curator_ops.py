@@ -11,11 +11,12 @@ import re
 import stat
 import threading
 
+from harness.contracts import CURATOR_RUNNER_EXAMINED
 from harness.jsonio import strict_loads
 
 from . import curator, curator_runner, telemetry
 from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo, ViewError
-from .curator import read_rooted, rooted_entries, rooted_status
+from .curator import read_rooted, rooted_entries, rooted_status, tail_jsonl
 from .frame import FrameSources
 from .telemetry import count, usd, usd_sum, usd_text
 
@@ -348,7 +349,8 @@ def editorial(info: RunInfo, *, hint_ids=None, sessions=None):
         hint_status, _, payload = read_rooted(root, runner, 'hint-resolutions.jsonl', maximum=256 << 10)
         if hint_status in ('empty', 'available'):
             try:
-                rows = curator.resolution_rows([strict_loads(line) for line in (payload or b'').splitlines()])
+                data = payload or b''
+                rows = curator.resolution_rows([strict_loads(line) for line in data.split(b'\n')[:-1]], ledger=True)
                 hint_status = 'available'
             except (ValueError, RecursionError):
                 hint_status = 'invalid'
@@ -385,6 +387,21 @@ def editorial(info: RunInfo, *, hint_ids=None, sessions=None):
     return curator.resolution_summary(rows, hint_status), queue or curator.queue_summary(queue_status)
 
 
+
+def examined_starts(run_dir: Path) -> dict:
+    try:
+        starts = {}
+        for line in tail_jsonl(run_dir, 'curator-runner', 'examined.jsonl', maximum=2 << 20):
+            row = strict_loads(line)
+            if not isinstance(row, dict) or row.get('schema') != CURATOR_RUNNER_EXAMINED:
+                return {}
+            label = _safe(row.get('label'))
+            if row.get('event') == 'start' and label and (poll_id := count(row.get('poll_id'))):
+                starts[label] = poll_id
+        return starts
+    except (OSError, ValueError, RecursionError):
+        return {}
+
 def run_curator(info: RunInfo, sources: FrameSources, now: float, is_live: bool) -> dict:
     found = index(info)
     ids = {r['session_id'] for r in found.rows if r['session_id'] is not None}
@@ -394,7 +411,10 @@ def run_curator(info: RunInfo, sources: FrameSources, now: float, is_live: bool)
         expected = {info.session, info.run, *found.groups}
         runner = curator_runner.status(sources.curator_runner_status, now, expected_sessions=expected)
     resolutions, delayed = editorial(info, sessions=found.rows)
-    return dict(runner=runner, spend=found.spend, hint_resolutions=resolutions, delayed_outcomes=delayed, sessions=found.rows[-MAX_SESSIONS:],
+    poll_ids = examined_starts(info.run_dir) if info.run_dir is not None else {}
+    latest_poll = curator_runner.latest_poll(info.run_dir, info.session)
+    sessions = [dict(row, poll_id=poll_ids.get(row['label'])) for row in found.rows[-MAX_SESSIONS:]]
+    return dict(runner=runner, latest_poll=latest_poll, spend=found.spend, hint_resolutions=resolutions, delayed_outcomes=delayed, sessions=sessions,
                 sessions_omitted=max(0, len(found.rows) - MAX_SESSIONS),
                 sleep_consolidation=telemetry.sleep_consolidation(info, sources.sleep_consolidation),
                 session_verdicts=sum(row['verdicts_summary']['total'] for row in found.rows),
@@ -444,4 +464,4 @@ def run_curator_session(info: RunInfo, session_id: str) -> dict:
     if found is None:
         raise ViewError(404, 'unknown_curator_session')
     parts = (*SESSIONS, found['group'], found['label'])
-    return dict(session=dict(found, **_detail(_json(info.run_dir, *parts, 'summary.json'))))
+    return dict(session=dict(found, poll_id=examined_starts(info.run_dir).get(found['label']), **_detail(_json(info.run_dir, *parts, 'summary.json'))))
