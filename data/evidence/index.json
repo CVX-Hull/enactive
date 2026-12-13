@@ -2098,6 +2098,42 @@
       },
       "visibility": "private"
     },
+    "post-continuity-1339-c1fc460a-campaign": {
+      "availability": "present",
+      "bytes": 5749961,
+      "cited_by": [
+        "docs/acceptance/2026-12-13-post-continuity-multi-day-validation-c1fc460a-1339.md"
+      ],
+      "files": 265,
+      "manifest_sha256": "8bb3f906f6315b51fcf467cc9dc8fd63dc123a26edebc8dc8f3f33bf4ed6a24d",
+      "note": "#1339 Stage 2 Option A Attempt 3 campaign bundle (c1fc460a, post-continuity-multi-day-1339-r3, revoked auth-1339-r3, Q4 receipts, curator-knowledge/7 v0..v19, lineage-head/3, live spectator-probe/1, dev-run/4, run-metrics/2, OpenRouter key reconciliation, final save/memorial/graveyard)",
+      "sources": {
+        "auth-1339-r3": ".runtime/spend-authorizations/auth-1339-r3@c1fc460a",
+        "final-graveyard": ".runtime/user/graveyard@c1fc460a",
+        "final-memorial": ".runtime/user/memorial@c1fc460a",
+        "final-save": ".runtime/user/save/Archdale@c1fc460a",
+        "knowledge": ".runtime/knowledge/post-continuity-multi-day-1339-r3@c1fc460a",
+        "lineage": ".runtime/lineages/52fd92844a916ffd5d8a96e814b0d892@c1fc460a",
+        "receipts": ".runtime/campaigns/post-continuity-1339-r3-staging/receipts@c1fc460a",
+        "spectator-probes": ".runtime/campaigns/post-continuity-1339-r3-staging/probes@c1fc460a",
+        "staging": ".runtime/campaigns/post-continuity-1339-r3-staging/staging-files@c1fc460a"
+      },
+      "visibility": "private"
+    },
+    "post-continuity-1339-c1fc460a-s01": {
+      "availability": "present",
+      "bytes": 153092691,
+      "cited_by": [
+        "docs/acceptance/2026-12-13-post-continuity-multi-day-validation-c1fc460a-1339.md"
+      ],
+      "files": 828,
+      "manifest_sha256": "61b65fa70f554ab2b3c70ff995b46767040c40c6d27f5017c9bc58dc1504a25a",
+      "note": "#1339 Stage 2 Option A Attempt 3 Session 1 (e4f923d8, post-continuity-1339-r3-s01, Morgan Hale in Archdale, halted cleanly under Stop Rule 3 natural character death at 0.6144 h)",
+      "sources": {
+        ".": ".runtime/computer-sessions/post-continuity-1339-r3-s01@c1fc460a"
+      },
+      "visibility": "private"
+    },
     "post-gate-design-backlog-grooming": {
       "availability": "present",
       "bytes": 3989689,
