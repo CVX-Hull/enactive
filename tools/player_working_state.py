@@ -16,7 +16,7 @@ _VALIDATOR = Draft202012Validator(_SCHEMA)
 
 
 def empty_working_state() -> dict:
-    return dict(schema=SCHEMA, cut_count=0, revision=0, next_id=1, aim=None, situation='', episode=None,
+    return dict(schema=SCHEMA, cut_count=0, active_unchanged_cuts=0, revision=0, next_id=1, aim=None, situation='',
                 items=[], recent_closed=[])
 
 
@@ -53,18 +53,20 @@ def _bounded_text(text):
 
 def _semantics(state):
     items, recent = state['items'], state['recent_closed']
-    continuity = (state['aim'], state['episode']['text'] if state['episode'] is not None else None)
+    active = sum(item['status'] == 'active' for item in items)
+    unchanged = state['active_unchanged_cuts']
     ids = [row['id'] for row in (*items, *recent)]
     if (len(ids) != len(set(ids)) or any(_ordinal(identity) >= state['next_id'] for identity in ids)
             or state['cut_count'] > state['revision'] or _byte_length(state['situation']) > SITUATION_MAX_BYTES
-            or any(text is not None and _byte_length(text) > 320 for text in continuity)
+            or state['aim'] is not None and _byte_length(state['aim']) > 320
+            or unchanged > state['cut_count'] or not active and unchanged != 0
             or any(older['cut_age'] < newer['cut_age'] for newer, older in zip(recent, recent[1:]))
-            or sum(item['status'] == 'active' for item in items) > 1
+            or active > 1
             or any(not _bounded_text(row['text']) for row in (*items, *recent))):
         raise ValueError('invalid-working-state')
     for item in items:
         ready, anchor = item['ready_when'], item['parked_at_cut']
-        if ready is not None and not _bounded_text(ready):
+        if any(text is not None and not _bounded_text(text) for text in (ready, item['abandon_when'])):
             raise ValueError('invalid-working-state')
         if item['status'] == 'parked':
             if ready is None or type(anchor) is not int or not 0 <= anchor <= state['cut_count']:

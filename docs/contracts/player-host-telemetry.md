@@ -65,7 +65,7 @@ events. See the [stream-start decision](../decisions/owner-decisions.md#player-s
 
 In telemetry version 19, `working-state-commit.commit_sha256` is the SHA-256 of the
 exact bytes of `working-state-commits/v<ordinal>.json`, and `state_sha256` is the
-digest of the committed `player-working-state/4` state it holds. Each envelope names
+digest of the committed `player-working-state/5` state it holds. Each envelope names
 its `cause` and its parent commit digest. On a persistence failure, the host settles
 with `working-state-persist-failed` before emitting the commit event. Evidence readers
 report absence in older runs as `not recorded`. The private directory follows the

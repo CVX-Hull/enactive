@@ -86,12 +86,13 @@ def test_player_guide_states_pin_kind_effects_and_parked_item_review():
     assert "grants no retrieval access by itself; `player_source` checks prior disclosure and retained bytes" in guide
     assert "list stale ones you no longer intend to pursue in `closed`" in guide
     assert "verify an item's `ready_when` condition before making it `active` again" in guide
-    # Readiness is status-neutral: retained on a kept ID, cleared on an active row only by an explicit null.
-    assert "a `parked` item requires one, and an `active` item may keep one" in guide
-    assert "omitting `ready_when` retains its prior condition" in guide
-    assert "send `ready_when: null` to clear it from an `active` item" in guide
-    assert "parked item's `parked_cuts`: the number of context cuts since it was parked (`0`" in guide
-    assert not re.search(r"recheck_when|stop_when|parked_at_cut", guide)
+    assert "`ready_when` is an observable condition for pursuing an item. A parked item requires one." in guide
+    assert "When you keep an item's `id`, omit either condition to retain its value." in guide
+    assert "Use `null` to clear `abandon_when` or an active item's `ready_when`." in guide
+    assert "cuts since parking (`parked_cuts`)" in guide
+    assert ("When `strategic-review` flags an unchanged active item, reassess observed capability gains, obstacles and "
+            "alternatives against its `abandon_when` and your `aim`." in guide)
+    assert not re.search(r"\b(?:episode|recheck_when|stop_when|parked_at_cut)\b", guide)
 
 
 def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):

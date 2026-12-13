@@ -234,6 +234,7 @@
         "text",
         "status",
         "ready_when",
+        "abandon_when",
         "parked_at_cut",
         "progress",
         "refs"
@@ -253,6 +254,17 @@
         },
         "ready_when": {
           "description": "Observable advisory readiness condition, required when parked. At most 160 UTF-8 bytes.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/ready_text"
+            }
+          ]
+        },
+        "abandon_when": {
+          "description": "Observable advisory condition for abandoning the item. At most 160 UTF-8 bytes.",
           "oneOf": [
             {
               "type": "null"
@@ -346,19 +358,23 @@
       "required": [
         "schema",
         "cut_count",
+        "active_unchanged_cuts",
         "revision",
         "next_id",
         "aim",
         "situation",
-        "episode",
         "items",
         "recent_closed"
       ],
       "properties": {
         "schema": {
-          "const": "player-working-state/4"
+          "const": "player-working-state/5"
         },
         "cut_count": {
+          "$ref": "#/$defs/uint"
+        },
+        "active_unchanged_cuts": {
+          "description": "Consecutive applied cuts without a change to the active item. Host-owned.",
           "$ref": "#/$defs/uint"
         },
         "revision": {
@@ -379,16 +395,6 @@
         },
         "situation": {
           "$ref": "#/$defs/situation"
-        },
-        "episode": {
-          "oneOf": [
-            {
-              "type": "null"
-            },
-            {
-              "$ref": "#/$defs/episode"
-            }
-          ]
         },
         "items": {
           "type": "array",
@@ -504,16 +510,6 @@
         "situation": {
           "$ref": "#/$defs/situation"
         },
-        "episode": {
-          "oneOf": [
-            {
-              "type": "null"
-            },
-            {
-              "$ref": "#/$defs/aim_text"
-            }
-          ]
-        },
         "items": {
           "type": "array",
           "maxItems": 6,
@@ -539,6 +535,17 @@
               },
               "ready_when": {
                 "description": "Observable condition. Omit to keep on the same id; null clears on active.",
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/item_text"
+                  }
+                ]
+              },
+              "abandon_when": {
+                "description": "Observable condition for abandoning the item. At most 160 UTF-8 bytes. Omit to keep on the same id; null clears.",
                 "oneOf": [
                   {
                     "type": "null"
@@ -725,26 +732,6 @@
       "maxLength": 320,
       "pattern": "[^\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]",
       "description": "Nonblank text, at most 320 UTF-8 bytes."
-    },
-    "episode": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "text",
-        "cut_age"
-      ],
-      "properties": {
-        "text": {
-          "$ref": "#/$defs/aim_text"
-        },
-        "cut_age": {
-          "enum": [
-            0,
-            1
-          ],
-          "type": "integer"
-        }
-      }
     },
     "progress": {
       "type": "object",

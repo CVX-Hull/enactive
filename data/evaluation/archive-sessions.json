@@ -2479,6 +2479,18 @@
         "receipt": "campaign-receipt/11",
         "run_ending": "campaign-watch-terminal/5"
       }
+    },
+    "e4f923d8bfbeeb56a3e85079ad0b382b": {
+      "run": "post-continuity-1339-c1fc460a-s01",
+      "study": "post-continuity-1339-c1fc460a-s01",
+      "versions": {
+        "driver": "player-driver/11",
+        "host": "player-host/19",
+        "host_telemetry": 19,
+        "manifest": "campaign-run/19",
+        "receipt": "campaign-receipt/11",
+        "run_ending": "campaign-watch-terminal/5"
+      }
     }
   }
 }

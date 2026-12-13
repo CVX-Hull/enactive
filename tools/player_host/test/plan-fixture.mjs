@@ -2,7 +2,7 @@ import { emptyWorkingState, validateWorkingState } from '../working-state.mjs';
 
 export const item = (ordinal, {status = 'parked', ...fields} = {}) => ({
   id:`p${ordinal}`, text:`Task ${ordinal}`, status,
-  ready_when:status === 'parked' ? 'When the next observation arrives' : null,
+  ready_when:status === 'parked' ? 'When the next observation arrives' : null, abandon_when:null,
   parked_at_cut:status === 'parked' ? 0 : null, progress:{decisions:0, rewrites:0, cuts:0}, refs:[], ...fields,
 });
 

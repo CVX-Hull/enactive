@@ -32,13 +32,13 @@ lineage. Preserve the previous stores and draws as sealed evidence. Build new ex
 | --- | --- |
 | Admission and host | `campaign-run/19`, `player-host/19` with telemetry 19, `player-host-inputs/8` |
 | Lineage, spend and finish-up | `lineage-head/3`, `lineage-config/2`, `operational-notes-head/1`, `spend-authorization/3` (rolling envelope held by the supervisor-owned `tools/spend_broker.py`), `finish-up-request/1` |
-| Working state and Resume | `player-working-state/4` |
+| Working state and Resume | `player-working-state/5` |
 | Curator store and submissions | `curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `operational-notes/2`, `sleep-consolidation/2` |
 | Curator host and runner | `curator-window-store/1`, `curator-host/3`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/3`, `curator-runner-examined/3` |
 | Delivery and reads | `delivered-knowledge/7`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/2`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
 | Editorial state | `player-hint/2`, `hint-resolution/2`, `curator-hint-resolutions/1`, `delayed-outcome-queue/1` |
 | Computer boundary | `computer-session/2`, `computer-request/4`, `computer-operation/2`, `computer-start/2`, `computer-ready/2`, `computer-status/3`, `player-journal/3` |
-| Closure and spectator | `campaign-receipt/11`, `player-driver/11`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/14`, `trace-projection/4` |
+| Closure and spectator | `campaign-receipt/11`, `player-driver/11`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/15`, `trace-projection/4` |
 | Evaluation records | `dev-run/4`, `run-metrics/2`, `probe-episodes/2` |
 | Actor projection | `player-computer-result/2`, `player-computer-operation/2`, `player-error/2`, `player-transport/2` |
 
@@ -49,16 +49,14 @@ it can index the current actor logs from their original contents.
 Use `--working-state` and `--working-state-out` for live host invocation.
 The [Resume procedure](campaign-run.md#clean-stop-resume) requires exact
 receipt-bound plan bytes. It removes `--allow-telemetry-agenda-fallback`.
-Sessions and lineages sealed before the current continuity cutover (`player-working-state/3` and older,
-`player-host/17` and older, `delivered-knowledge/6` and older) never Resume or advance:
-`tools/campaign_resume.py` explicitly refuses pre-cutover `/3` checkpoints without
-converting them, so start a fresh lineage and inspect sealed sessions only through the
-read-only historical readers.
+Resume and lineage advance require `player-working-state/5`. Start a fresh lineage for
+older checkpoints and inspect their sealed sessions through the read-only historical readers.
 Isolated read-only [historical readers](../contracts/evaluation-record.md#implementation-rules)
 (`harness/historical/`, invoked via `tools/evaluate.py --historical`)
 accept only individually indexed sessions with their exact version tuples, including
 sealed `player-journal/2` (`player-hint/1`) for the bound terminal and
-Attempt 4 archives and the six pre-Wave 2 `campaign-run/14` sessions and the nine `campaign-run/15` sessions
+Attempt 4 archives, frozen `player-working-state/4` plans for the three indexed
+post-continuity sessions, and the six pre-Wave 2 `campaign-run/14` sessions and the nine `campaign-run/15` sessions
 (seven Wave 2, one Wave 4, one Wave 6), with their sealed `player-host/13` and `/14`
 traces, `computer-session/1` stores, `curator-runner-status/2` and `curator-runner-poll/1`
 schedules. The 192 historical `dev-run/3` rows and their `run-metrics/1` rows are kept

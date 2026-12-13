@@ -371,17 +371,18 @@ function upgradeKnowledgeToCurrent(value) {
 }
 
 function upgradeWorkingStateToCurrent(state) {
-  if (!state || state.schema === 'player-working-state/4') return state;
+  if (!state || state.schema === 'player-working-state/5') return state;
   const items = state.items.map(row => {
     const {stop_when: _retired, ...rest} = row;
     const parked = row.status === 'parked';
     return {...rest,
       ready_when:row.ready_when ?? (parked ? 'Resume when ready.' : null),
+      abandon_when:row.abandon_when ?? null,
       parked_at_cut:parked ? (row.parked_at_cut ?? state.cut_count) : null,
       progress:row.progress ?? {decisions:0, rewrites:0, cuts:0}};
   });
-  return {schema:'player-working-state/4', cut_count:state.cut_count, revision:state.revision, next_id:state.next_id,
-    aim:state.aim ?? null, situation:state.situation, episode:state.episode ?? null,
+  return {schema:'player-working-state/5', cut_count:state.cut_count, active_unchanged_cuts:0,
+    revision:state.revision, next_id:state.next_id, aim:state.aim ?? null, situation:state.situation,
     items, recent_closed:state.recent_closed};
 }
 

@@ -272,7 +272,7 @@ def test_advance_cli_completes_a_deferred_advancement_and_is_idempotent(tmp_path
 def test_closeout_checkpoint_carries_current_board_commit(tmp_path, launched, retired):
     lineage, run = launched
     item = dict(id='p1', text='Survey the entrance.', status='parked', ready_when='When the light returns',
-                parked_at_cut=1, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+                abandon_when=None, parked_at_cut=1, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     state = dict(empty_working_state(), cut_count=3, revision=5, next_id=2, items=[item])
     if retired:
         old_item = dict(id='p1', text=item['text'], status='parked', recheck_when=item['ready_when'],

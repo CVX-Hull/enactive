@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 import sys
 
-SPECTATOR_VIEW = 'spectator-view/14'
+SPECTATOR_VIEW = 'spectator-view/15'
 COMPUTER_STATUS = 'computer-status/3'
 COMPUTER_SOURCE = 'computer-source/1'
 COMPUTER_PAUSE = 'computer-pause/1'
@@ -28,7 +28,7 @@ DELIVERED_KNOWLEDGE = 'delivered-knowledge/7'
 PLAYER_KNOWLEDGE = 'player-knowledge/5'
 PLAYER_SOURCE_READ = 'player-source-read/2'
 PLAYER_JOURNAL = 'player-journal/3'
-PLAYER_WORKING_STATE = 'player-working-state/4'
+PLAYER_WORKING_STATE = 'player-working-state/5'
 PLAYER_HINT = 'player-hint/2'
 HINT_RESOLUTION = 'hint-resolution/2'
 CURATOR_HINT_RESOLUTIONS = 'curator-hint-resolutions/1'

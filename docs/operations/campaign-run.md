@@ -30,7 +30,7 @@ Its manifest binds the exact clean source commit and SHA256 of eight required in
 other than `delivered-knowledge.json` are each at most 1 MiB. Create the knowledge file in the
 [export step](#freeze-delivered-knowledge), including for empty knowledge, alongside the
 frozen same-lineage `player-source-index/2` (`source-index.json`) and starting
-`player-working-state/4` (`working-state.json`, empty when starting fresh).
+`player-working-state/5` (`working-state.json`, empty when starting fresh).
 It also freezes native executable/adapter bytes, bounded initial target files,
 shared-lock path, explicit `player-journal/3` store (`player_store`), player host argv, effort,
 loopback port, the per-operation `operation_bounds`, the `recovery` rate breakers, the
@@ -189,9 +189,9 @@ and blinds all raw world and lineage labels before drawing units. `--empty --pac
 coverage and takes the same selection options. Then run
 `python -m tools.source_index --package DIR [--world WORLD --lineage LINEAGE] [--extra-run PRIOR_RUN ...] [--prior-working-state FILE]`
 to freeze `source-index.json` (`player-source-index/2`). The command also writes
-`working-state.json`: an empty `player-working-state/4` when `--prior-working-state` is
+`working-state.json`: an empty `player-working-state/5` when `--prior-working-state` is
 omitted (a fresh lineage, or a parent checkpoint whose `board_tip` is null), or a bare
-`player-working-state/4` JSON file passed through `--prior-working-state` when the parent
+`player-working-state/5` JSON file passed through `--prior-working-state` when the parent
 checkpoint's `board_tip` is non-null. Verify `.runtime/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`
 with `tools.player_working_state.read_board_commit(path, session=envelope['session'], tip=board_tip)`
 (the same binding the custodian uses, including when closeout carried an earlier session's commit
@@ -566,7 +566,7 @@ wins; terminal or Pause evidence refuses it). Launch claims follow three distinc
    plan forward), write its bare working state via
    `serialize_working_state(...)` (passing the commit envelope itself fails validation), and
    pass that bare working state file to `tools.source_index --prior-working-state`; if `board_tip`
-   is null, omit `--prior-working-state` so an empty `player-working-state/4` is written. Pre-cutover `player-working-state/3` checkpoints are refused cleanly without conversion; start a fresh lineage after a working-state schema cutover.
+   is null, omit `--prior-working-state` so an empty `player-working-state/5` is written. Resume requires a current working-state checkpoint. Start a fresh lineage after a working-state schema cutover.
 2. `tools/campaign_package.freeze_manifest` writes `manifest.json` (generating its own fresh
    `lineage.claim_id`) and `lineage-config/2` without acquiring a launch claim; multiple candidate
    packages may be prepared against the same parent checkpoint.

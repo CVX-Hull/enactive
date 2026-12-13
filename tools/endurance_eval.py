@@ -19,6 +19,7 @@ from harness.historical import (iter_historical_host, read_historical_knowledge,
                                 read_historical_plans, run_archive_entry)
 from harness.historical.archive import ArchiveSession
 from harness.historical.evaluation import briefing_shown_ids as archived_briefing_shown_ids
+from harness.historical.working_state import archived_cut_fields
 from harness.jsonio import canonical, strict_loads
 from harness.trace.projection import tool_result, tool_result_values
 from harness.trace.stores import sealed
@@ -622,8 +623,25 @@ def _matches_cut(commit, event, line):
             or after['cut_count'] != event.get('working_state_cut_count')):
         return False
     recent_closed = [dict(row, cut_age=1) for row in before['recent_closed'] if row['cut_age'] == 0]
-    return after == dict(before, revision=before['revision'] + 1, cut_count=before['cut_count'] + 1,
-                         recent_closed=recent_closed)
+    items = []
+    for prior, current in zip(before['items'], after['items']):
+        progress = prior.get('progress')
+        if progress is not None:
+            decisions = current['progress']['decisions']
+            if decisions < progress['decisions'] or (prior['status'] != 'active' and decisions != progress['decisions']):
+                return False
+            prior = dict(prior, progress=dict(progress, decisions=decisions, cuts=progress['cuts'] + 1))
+        items.append(prior)
+    if len(items) != len(before['items']):
+        return False
+    expected = dict(before, revision=before['revision'] + 1, cut_count=before['cut_count'] + 1,
+                    items=items, recent_closed=recent_closed)
+    if before['schema'] == PLAYER_WORKING_STATE:
+        expected['active_unchanged_cuts'] = (before['active_unchanged_cuts'] + 1
+                                             if any(item['status'] == 'active' for item in items) else 0)
+    else:
+        expected.update(archived_cut_fields(before))
+    return after == expected
 
 
 @dataclass
@@ -640,7 +658,7 @@ class BoardLifecycle:
         for identity, item in _items(state).items():
             row = dict(item_id=identity, before=before, successor=successor,
                        boundary=_boundary(before, successor), status=item['status'],
-                       ready_when=item['ready_when'], recovery=None)
+                       ready_when=item.get('ready_when'), abandon_when=item.get('abandon_when'), recovery=None)
             self.carries.append(row)
             self.pending[identity] = row
 
@@ -666,8 +684,9 @@ class BoardLifecycle:
                 refs.append(entry)
                 if new:
                     earned.append(ref)
-            anchor = item['parked_at_cut']
-            rows.append(dict(id=identity, status=item['status'], ready_when=item['ready_when'],
+            anchor = item.get('parked_at_cut')
+            rows.append(dict(id=identity, status=item['status'], ready_when=item.get('ready_when'),
+                             abandon_when=item.get('abandon_when'),
                              parked_at_cut=anchor, parked_cuts=None if anchor is None else state['cut_count'] - anchor,
                              progress=item.get('progress'), refs=refs))
         if cause == 'update_plan':
@@ -690,7 +709,7 @@ class BoardLifecycle:
                     self.pending.pop(identity, None)
         if cause != 'final' or state != self.state:
             self.snapshots.append(dict(at=point, cause=cause, revision=state['revision'], aim=state.get('aim'),
-                                       episode=state.get('episode'), items=rows))
+                                       active_unchanged_cuts=state.get('active_unchanged_cuts'), items=rows))
         self.state = state
         return earned
 

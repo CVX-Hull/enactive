@@ -57,17 +57,22 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
   assert.match(hint.description, /fallible report.*dispute never marks a fact contested/);
   const update = description('update_plan');
   assert.match(update,/omit IDs for new items/);
-  assert.match(update,/Update when a goal, premise, or readiness condition changes/);
+  assert.match(update,/Update when a goal, premise, or condition changes/);
   assert.match(update,/Continue play if unchanged/);
   assert.match(update,/At handoff or finish, summary suffices if items are unchanged/);
   assert.match(update,/Never pair with computer_input, player_handoff, or player_finish/);
   const planParameters = tool('update_plan').parameters;
   const planInput = {name:'update_plan', parameters:Type.Unsafe(planParameters)};
-  const validatePlan = item => validateToolArguments(planInput, {name:'update_plan',
-    arguments:{intent:'Review the item', situation:'Waiting for a signal', items:[item]}});
+  const validatePlan = (item, fields = {}) => validateToolArguments(planInput, {name:'update_plan',
+    arguments:{intent:'Review the item', situation:'Waiting for a signal', items:[item], ...fields}});
   const parked = {id:'p1', text:'Wait for the signal', status:'parked'};
   assert.deepEqual(validatePlan(parked).items, [parked]);
+  const withAbandon = {...parked, abandon_when:'The signal stops'};
+  assert.deepEqual(validatePlan(withAbandon).items, [withAbandon]);
   assert.throws(() => validatePlan({...parked, ready_when:null}), /Validation failed/);
+  for (const fields of [{active_unchanged_cuts:2},{episode:null}]) {
+    assert.throws(() => validatePlan(parked, fields), /Validation failed/);
+  }
   for (const field of ['stop_when', 'parked_at_cut']) {
     assert.throws(() => validatePlan({...parked, [field]:0}), /Validation failed/);
   }

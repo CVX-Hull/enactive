@@ -134,6 +134,7 @@ async function inspectRenderedWorkingState(page, summary, workingState, events) 
   const parkedItems = (plan?.items ?? []).filter(item => item.status === 'parked');
   const parkedCountsValid = parkedItems.every(item => Number.isSafeInteger(item.parked_cuts) && item.parked_cuts >= 0);
   const expectedItems = (plan?.items ?? []).map(item => [item.id, item.status, item.text, item.ready_when || null,
+    item.abandon_when ?? null,
     ...['decisions', 'rewrites', 'cuts'].map(key => String(item.progress[key])),
     item.status === 'parked' ? [String(item.parked_cuts),
       `${item.parked_cuts} ${item.parked_cuts === 1 ? 'cut' : 'cuts'} parked`] : null]);
@@ -158,17 +159,15 @@ async function inspectRenderedWorkingState(page, summary, workingState, events) 
       sha: text('[data-plan-sha]'),
       aim: text('[data-plan-aim]'),
       situation: text('[data-plan-situation]'),
-      episode: text('[data-plan-episode]') === null ? null : {
-        text: text('[data-plan-episode]'),
-        cut_age: Number(dock.querySelector('[data-plan-episode]').dataset.cutAge),
-      },
+      active_unchanged_cuts: text('[data-plan-unchanged-cuts]'),
       aim_changed: Boolean(dock?.querySelector('[data-plan-aim-changed]')),
-      episode_changed: Boolean(dock?.querySelector('[data-plan-episode-changed]')),
+      unchanged_cuts_diff: [text('[data-plan-unchanged-cuts-before]'), text('[data-plan-unchanged-cuts-after]')],
       items: [...(dock?.querySelectorAll('[data-plan-item]') ?? [])].map(row => {
         const parked = row.querySelector('[data-plan-parked-cuts]');
         return [
           row.dataset.planItem, row.dataset.status, row.querySelector('.plan-text')?.textContent,
           row.querySelector('[data-plan-ready]')?.textContent ?? null,
+          row.querySelector('[data-plan-abandon]')?.textContent ?? null,
           ...['decisions', 'rewrites', 'cuts'].map(key => row.querySelector(`[data-plan-progress] [data-${key}]`)?.textContent),
           parked ? [parked.dataset.planParkedCuts, parked.textContent] : null,
         ];
@@ -181,22 +180,25 @@ async function inspectRenderedWorkingState(page, summary, workingState, events) 
   const activeItem = plan?.items.find(item => item.status === 'active');
   const expectedActive = plan ? (activeItem ? `active ${activeItem.text}` : 'No active item.') : null;
   const active = rendered.degraded ? rendered.active.slice(0, -rendered.degraded.length).trimEnd() : rendered.active;
-  const hasDiff = Boolean(plan?.diff_from_previous && workingState.snapshots[plan.diff_from_previous.from_index]);
+  const before = workingState.snapshots[plan?.diff_from_previous?.from_index];
+  const hasDiff = Boolean(before);
+  const unchangedCutsChanged = hasDiff && plan.diff_from_previous.active_unchanged_cuts_changed;
   return {
     dock_matches_api: rendered.dock === Boolean(summary.working_state) && active === expectedActive,
     snapshot_matches_api: rendered.sha === (plan?.working_state_sha256 ?? null)
       && rendered.situation === (plan ? plan.situation || 'No situation recorded.' : null)
       && rendered.aim === (plan?.aim ?? null)
-      && isDeepStrictEqual(rendered.episode, plan?.episode ?? null)
+      && rendered.active_unchanged_cuts === (plan ? String(plan.active_unchanged_cuts) : null)
       && rendered.aim_changed === (hasDiff && Boolean(plan.diff_from_previous.aim_changed))
-      && rendered.episode_changed === (hasDiff && Boolean(plan.diff_from_previous.episode_changed))
+      && isDeepStrictEqual(rendered.unchanged_cuts_diff, unchangedCutsChanged
+        ? [String(before.active_unchanged_cuts), String(plan.active_unchanged_cuts)] : [null, null])
       && parkedCountsValid && isDeepStrictEqual(rendered.items, expectedItems),
     commits_match_api: isDeepStrictEqual(rendered.events, expectedEvents),
     plan_items_checked: rendered.items.length,
     parked_cuts_checked: rendered.items.filter(item => item.at(-1) !== null).length,
     commits_checked: rendered.events.length,
     aim_changed_checked: rendered.aim_changed,
-    episode_changed_checked: rendered.episode_changed,
+    active_unchanged_cuts_changed_checked: unchangedCutsChanged,
   };
 }
 

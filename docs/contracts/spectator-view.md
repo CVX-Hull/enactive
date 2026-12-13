@@ -81,10 +81,10 @@ weaken either: once play is live, a viewer failure shows **viewer unavailable**
 
 <a id="spectator-view-api-spectator-view12"></a>
 
-## Spectator view API (`spectator-view/14`)
+## Spectator view API (`spectator-view/15`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/14"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/15"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -150,7 +150,7 @@ digest is available. Missing events remain unavailable.
 
 ### Working-state snapshots
 
-The snapshot route reads canonical `player-working-state/4` bytes in the current
+The snapshot route reads canonical `player-working-state/5` bytes in the current
 run format. `available` indicates a supported run manifest. `snapshots` lists
 only readable, schema-valid states whose bytes match the recorded SHA-256. For
 the admission opening and actor openings, the binding is the run manifest or
@@ -161,24 +161,29 @@ optional newline and reject symlinks.
 Each snapshot has `source` (`opening`, `actor-opening`, `commit` or `actor-final`),
 the actor and its ordinal when applicable, `sealed_at`, a
 `wall_time` when the trace recorded one, `commit` (null except for a `commit`
-snapshot), `schema`, `revision`, `cut_count`, `aim`, `situation`, `episode`, flat `items`, `recent_closed` and the
+snapshot), `schema`, `revision`, `cut_count`, `active_unchanged_cuts`, `aim`, `situation`, flat `items`, `recent_closed` and the
 `working_state_sha256` of the original bytes. Each item has `id`, `text`, `status`
 (`active` or `parked`), `ready_when` (required on a `parked` item, nullable on an
-`active` one), the persisted `parked_at_cut` anchor (null on an `active` item), the
+`active` one), `abandon_when` (nullable for either status), the persisted
+`parked_at_cut` anchor (null on an `active` item), the
 derived `parked_cuts` (`cut_count - parked_at_cut` on every `parked` item, including `0`;
 null on an `active` item), host-owned `progress: {decisions, rewrites, cuts}`, and its typed `refs`, each with the premise status evaluated
 against the knowledge the actor held at that time. A state whose `parked` item lacks
 `ready_when` or has an anchor above `cut_count`, whose `active` item has an anchor, or
-that carries any other field is invalid and withheld. Cut commits use the applied cut event's `knowledge_version`. Actor openings
+that carries any other field is invalid and withheld. The viewer also withholds prior schema versions and states
+whose `active_unchanged_cuts` exceeds `cut_count` or is nonzero without an active item.
+Cut commits use the applied cut event's `knowledge_version`. Actor openings
 use the actor's digest-bound frozen `delivered-knowledge.json`. Free text passes through the
 viewer's host-path withholding. `diff_from_previous` identifies the earlier
 snapshot with different bytes by `from_index` and lists added, removed (with
 `closed_as`) and changed items with the changed persisted fields, plus newly closed rows.
-`aim_changed`, `situation_changed`, and `episode_changed` indicate prose/slot changes. Copies with the same digest keep their individual source
+`aim_changed`, `situation_changed`, and `active_unchanged_cuts_changed` indicate changes to those fields.
+Copies with the same digest keep their individual source
 labels. The comparison never reconstructs content: it compares persisted fields only, so a
 cut compared to its immediate predecessor increments `progress.cuts` on every surviving item (including parked items), while a re-park's new `parked_at_cut`
 is a changed field (across omitted pages, `diff_from_previous` compares against the
-earlier surviving snapshot named by `from_index`). Watch renders `aim`, `episode` (with `cut_age`), each item's `ready_when`, host-owned `progress` counters, and each `parked` item's
+earlier surviving snapshot named by `from_index`). Watch renders `aim`, `active_unchanged_cuts`,
+each item's `ready_when`, `abandon_when`, host-owned `progress` counters, and each `parked` item's
 `parked_cuts` (`0 cuts parked`, `1 cut parked`, …).
 
 A `commit` snapshot reads a session-level `working-state-commits/v<N>.json`

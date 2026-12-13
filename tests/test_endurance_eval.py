@@ -5,6 +5,7 @@ import shutil
 
 import pytest
 
+from harness.jsonio import canonical
 from tests.test_trace_stores import Run
 from tools import endurance_eval
 from tools.player_working_state import empty_working_state, serialize_working_state, working_state_sha256
@@ -256,8 +257,8 @@ def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_
     actor = 'actor-1'
     source = f'{first.session}-1'
     item = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the status light turns green.',
-                parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[dict(kind='source_id', id=source)])
-    active = dict(id='p2', text='Inspect the nearby entrance.', status='active', ready_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+                abandon_when=None, parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[dict(kind='source_id', id=source)])
+    active = dict(id='p2', text='Inspect the nearby entrance.', status='active', ready_when=None, abandon_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     initial = empty_working_state()
     parked = dict(initial, revision=1, next_id=3, items=[item, active])
     resumed = dict(parked, revision=2, items=[dict(item, status='active', parked_at_cut=None)],
@@ -299,12 +300,14 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
     campaign = Campaign(tmp_path/'admission')
     actor = 'actor-1'
     parked = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the light turns green.',
-                  parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+                  abandon_when=None, parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     closed = dict(id='p2', text='Inspect the panel.', closed_as='done', cut_age=0)
     initial = dict(empty_working_state(), revision=1, next_id=3, situation='At the panel.',
                    items=[parked], recent_closed=[closed])
-    first_cut = dict(initial, revision=2, cut_count=1, recent_closed=[dict(closed, cut_age=1)])
-    second_cut = dict(first_cut, revision=3, cut_count=2, recent_closed=[])
+    first_cut = dict(initial, revision=2, cut_count=1, recent_closed=[dict(closed, cut_age=1)],
+                     items=[dict(parked, progress=dict(decisions=0, rewrites=0, cuts=1))])
+    second_cut = dict(first_cut, revision=3, cut_count=2, recent_closed=[],
+                      items=[dict(parked, progress=dict(decisions=0, rewrites=0, cuts=2))])
     campaign.board('working-state.json', initial)
     campaign.turn(actor, 'request-1')
     parent = campaign.commit(actor, None, first_cut, cause='cut')
@@ -312,9 +315,9 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
     current = first_cut
     if second_boundary not in {'held-back', 'missing-commit'}:
         if second_boundary == 'changed-items':
-            second_cut = dict(second_cut, items=[dict(parked, text='Replace the panel.')])
+            second_cut = dict(second_cut, items=[dict(second_cut['items'][0], text='Replace the panel.')])
         if second_boundary == 'changed-parking-anchor':
-            second_cut = dict(second_cut, items=[dict(parked, parked_at_cut=2)])
+            second_cut = dict(second_cut, items=[dict(second_cut['items'][0], parked_at_cut=2)])
         if second_boundary == 'skipped-revision':
             second_cut = dict(second_cut, revision=4)
         parent = campaign.commit(actor, None, second_cut, parent=parent, cause='cut')
@@ -354,7 +357,7 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
 def test_intra_session_actor_handoff_carries_and_recovers(tmp_path):
     campaign = Campaign(tmp_path/'admission')
     item = dict(id='p1', text='Open the access panel.', status='parked', ready_when='When the light turns green.',
-                parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+                abandon_when=None, parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
     resumed = dict(initial, revision=2, items=[dict(item, status='active', parked_at_cut=None)])
     campaign.board('working-state.json', initial)
@@ -380,12 +383,15 @@ def test_intra_session_actor_handoff_carries_and_recovers(tmp_path):
 def test_readiness_only_edit_does_not_count_as_carry_progress(tmp_path):
     campaign = Campaign(tmp_path/'admission')
     actor = 'actor-1'
-    item = dict(id='p1', text='Open the access panel.', status='active', ready_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+    item = dict(id='p1', text='Open the access panel.', status='active', ready_when=None, abandon_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
     initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
-    cut = dict(initial, revision=2, cut_count=1)
-    advised = dict(item, ready_when='When the light turns green.')
-    ready_edit = dict(cut, revision=3, items=[advised])
-    progressed = dict(ready_edit, revision=4, items=[dict(advised, text='Check the panel latch.')])
+    carried = dict(item, progress=dict(decisions=1, rewrites=0, cuts=1))
+    cut = dict(initial, revision=2, cut_count=1, active_unchanged_cuts=1, items=[carried])
+    advised = dict(carried, ready_when='When the light turns green.', abandon_when='The panel loses power.',
+                   progress=dict(decisions=2, rewrites=1, cuts=1))
+    ready_edit = dict(cut, revision=3, active_unchanged_cuts=0, items=[advised])
+    progressed = dict(ready_edit, revision=4, items=[dict(advised, text='Check the panel latch.',
+                                                         progress=dict(decisions=3, rewrites=2, cuts=1))])
     campaign.board('working-state.json', initial)
     campaign.turn(actor, 'request-1')
     parent = campaign.commit(actor, None, cut, cause='cut')
@@ -411,7 +417,7 @@ def test_inherited_source_premises_use_authoritative_local_rows_at_observation(t
     with campaign.run.store.connection as db:
         db.execute("UPDATE sources SET state='evicted', created_wall=1000, metadata=? WHERE id=?",
                    (json.dumps(dict(state='retained', created_wall=1)), evicted))
-    item = dict(id='p1', text='Inspect the panel.', status='active', ready_when=None, parked_at_cut=None,
+    item = dict(id='p1', text='Inspect the panel.', status='active', ready_when=None, abandon_when=None, parked_at_cut=None,
                 progress=dict(decisions=0, rewrites=0, cuts=0),
                 refs=[dict(kind='source_id', id=identity) for identity in (retained, evicted, future, missing)])
     initial = dict(empty_working_state(), revision=1, next_id=2, items=[item])
@@ -532,16 +538,22 @@ def test_shown_standalone_facts_counts_compact_world_rows_but_not_articles_or_po
     assert endurance_eval._shown_standalone_facts(dict(printed=printed), snapshot) == 3
 
 
-def test_archived_player_host_18_uses_current_working_state_and_delivery_readers(tmp_path):
-    """An indexed player-host/18 session still carries current player-working-state/4 and delivered-knowledge/7."""
+def test_archived_player_host_18_uses_frozen_working_state_and_current_delivery_reader(tmp_path):
+    """An indexed player-host/18 session combines frozen player-working-state/4 with current delivered-knowledge/7."""
     session = 'd0895e9bf0bd45ac8bde22ce7978a84c'
     campaign = Campaign(tmp_path/'attempt2-archive', session=session)
     manifest = json.loads((campaign.path/'manifest.json').read_text())
-    write(campaign.path/'manifest.json', dict(manifest, context={}))
     actor = 'actor-1'
-    opening = empty_working_state()
-    campaign.board('working-state.json', opening)
-    campaign.board(f'actors/{actor}/working-state.json', opening)
+    opening = dict(schema='player-working-state/4', cut_count=0, revision=0, next_id=1, aim=None,
+                   situation='', episode=None, items=[], recent_closed=[])
+    raw = canonical(opening).encode()
+    bindings = {'working-state.json': hashlib.sha256(raw).hexdigest()}
+    actor_dir = campaign.path/'actors'/actor
+    actor_dir.mkdir(parents=True)
+    write(campaign.path/'manifest.json', dict(manifest, context={}, files=bindings))
+    write(actor_dir/'frozen.json', dict(schema='player-host-inputs/8', session=session, actor_id=actor, files=bindings))
+    (campaign.path/'working-state.json').write_bytes(raw)
+    (actor_dir/'working-state.json').write_bytes(raw)
     campaign.traces[actor] = [dict(type='host-start', schema='player-host/18', telemetry_version=18,
                                    session=session, actor_id=actor)]
     campaign.turn(actor, 'request-1')
@@ -552,9 +564,19 @@ def test_archived_player_host_18_uses_current_working_state_and_delivery_readers
                    outcome='delivered', version='v1', delivered_knowledge_schema='delivered-knowledge/7',
                    printed=printed)
     updated = dict(opening, revision=1, aim='Hold position until dawn.')
-    campaign.commit(actor, 'request-1', updated)
+    state_sha = hashlib.sha256(canonical(updated).encode()).hexdigest()
+    record = dict(session=session, actor=actor, ordinal=1, parent_sha256=None, cause='update_plan',
+                  request_id='request-1', tool_call_id='call-1', state_sha256=state_sha, state=updated)
+    raw_commit = canonical(record).encode()
+    commits = campaign.path/'working-state-commits'
+    commits.mkdir()
+    (commits/'v1.json').write_bytes(raw_commit)
+    campaign.event(actor, type='working-state-commit', actor_id=actor, ordinal=1, cause='update_plan',
+                   request_id='request-1', tool_call_id='call-1', state_sha256=state_sha,
+                   commit_sha256=hashlib.sha256(raw_commit).hexdigest())
     campaign.operation(actor, 'request-1', PRESS, clock='Spring, day 61 8:00:00 AM')
-    campaign.board(f'actors/{actor}/working-state-final.json', updated)
+    campaign.event(actor, type='player-finish', request_id='request-1', working_state_sha256=state_sha)
+    (actor_dir/'working-state-final.json').write_bytes(canonical(updated).encode())
     result = endurance_eval.evaluate([campaign.seal()])
     assert result['sessions'][0]['session'] == session
     assert result['exposure']['hands_on_decisions'] == 1
