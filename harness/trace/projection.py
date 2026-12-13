@@ -133,7 +133,7 @@ def history_summary(result, by: str) -> dict:
     if isinstance(result, dict) and not result.get('isError'):
         recorded = result.get('history')
         if not isinstance(recorded, dict):
-            value = next((v for v in _result_values(result) if isinstance(v, dict)), result)
+            value = next((v for v in tool_result_values(result) if isinstance(v, dict)), result)
             records = value.get('records')
             if (value.get('schema') == PLAYER_KNOWLEDGE and value.get('resolution') == 'history'
                     and value.get('grants_authority') is False and value.get('resolved_from') is None
@@ -161,7 +161,8 @@ def _arguments(tool: str, arguments) -> dict:
     return kept
 
 
-def _result_values(result):
+def tool_result_values(result):
+    """Read JSON text values followed by the structured operation record when present."""
     values = []
     parts = result.get('content') if isinstance(result, dict) else None
     for part in parts if isinstance(parts, list) else []:
@@ -176,10 +177,10 @@ def _result_values(result):
     return values
 
 
-def _result(result) -> dict:
-    """The outcome of a tool call: error flag plus allowlisted fields of its JSON text."""
+def tool_result(result) -> dict:
+    """Project a tool call's error flag and allowlisted result fields."""
     out = dict(error=bool(isinstance(result, dict) and result.get('isError')))
-    for value in _result_values(result):
+    for value in tool_result_values(result):
         if isinstance(value, dict):
             out.update(_pick(value, RESULT_FIELDS))
             source = value.get('source')
@@ -528,7 +529,7 @@ def _tools(host: Path, expected=LIVE_HOST, arguments=_arguments, *, omit_event=N
         elif kind in ('tool-result', 'tool-refused'):
             start = starts.pop(event.get('tool_call_id'), {})
             tool = event.get('tool') or start.get('tool')
-            outcome = _result(event.get('result')) if kind == 'tool-result' else dict(
+            outcome = tool_result(event.get('result')) if kind == 'tool-result' else dict(
                 refused=True, reason=event.get('reason') if isinstance(event.get('reason'), str) else None)
             if by := history_mode(tool, start.get('arguments')):
                 outcome = history_summary(event.get('result'), by)

@@ -18,7 +18,7 @@ from harness.curator.operational_notes import MAX_PERSISTED_BYTES
 from harness.jsonio import strict_loads
 from harness.money import verified_pre_dispatch_refusal
 from harness.trace import snapshot
-from harness.trace.projection import KEY_PATTERN, _result, notes_pattern, notes_text
+from harness.trace.projection import KEY_PATTERN, tool_result, notes_pattern, notes_text
 from harness.watch_terminal import actor_id_ordinal
 
 PROMPT = ('input', 'cacheRead', 'cacheWrite')
@@ -199,7 +199,7 @@ def closed_attempts(run, path, offset, operations, state, *, actor_ended, expect
                 if kind == 'response-complete' and event.get('purpose') == 'player':
                     response = event
                 elif kind == 'tool-result' and event.get('tool') in OPERATION_TOOLS:
-                    result = _result(event.get('result'))
+                    result = tool_result(event.get('result'))
                     identity = result.get('operation_id')
                     if isinstance(identity, str) and not _not_submitted(result):
                         answered.add(identity)
@@ -343,7 +343,7 @@ def _trace_evidence(run, path, byte_range, operations, observations, private):
                 if not isinstance(call, str) or len(call) > 128:
                     call = None
                 if kind == 'tool-result' and (name := _text(tool, private)):
-                    result = _result(event.get('result'))
+                    result = tool_result(event.get('result'))
                     identity = result.get('operation_id')
                     if tool in OPERATION_TOOLS and isinstance(identity, str) and identity in by_id:
                         answered[call] = by_id[identity]

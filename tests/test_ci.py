@@ -265,7 +265,7 @@ class ModelsLineTests(unittest.TestCase):
     def test_commented_models_line_does_not_count(self):
         self.assertIsNotNone(ci.check_pr_models_line(_pull_request_body("<!--\nModels: hidden\n-->")))
 
-    def run_main(self, event_name, event):
+    def run_main(self, event_name, event, *argv):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             (directory / "event").write_text(json.dumps(event))
@@ -275,23 +275,28 @@ class ModelsLineTests(unittest.TestCase):
             choice = ci.Plan("full", "stub")
             with patch.dict(os.environ, environment), patch.object(ci, "choose", return_value=choice):
                 try:
-                    ci.main()
+                    ci.main(argv)
                 except SystemExit as error:
                     return str(error), None
                 return None, (directory / "output").read_text()
 
     def test_main_fails_pull_request_without_models_before_writing_output(self):
-        message, output = self.run_main("pull_request", _pull_request_body("No models here"))
+        message, output = self.run_main("pull_request", _pull_request_body("No models here"), "--check-models")
         self.assertIn("`Models:`", message)
         self.assertIsNone(output)
 
     def test_main_passes_pull_request_with_models(self):
-        message, output = self.run_main("pull_request", _pull_request_body("Models: lead A"))
+        message, output = self.run_main("pull_request", _pull_request_body("Models: lead A"), "--check-models")
         self.assertIsNone(message)
         self.assertEqual(output, "profile=full\nscale=0\n")
 
     def test_main_ignores_models_for_push(self):
-        message, output = self.run_main("push", dict(ref="refs/heads/main"))
+        message, output = self.run_main("push", dict(ref="refs/heads/main"), "--check-models")
+        self.assertIsNone(message)
+        self.assertEqual(output, "profile=full\nscale=0\n")
+
+    def test_main_skips_models_check_without_flag(self):
+        message, output = self.run_main("pull_request", _pull_request_body("No models here"))
         self.assertIsNone(message)
         self.assertEqual(output, "profile=full\nscale=0\n")
 
@@ -377,7 +382,8 @@ class WorkflowPolicyTests(unittest.TestCase):
                 self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
                 self.assertEqual(checkout["with"], {"fetch-depth": "0"})  # the selector compares complete history
                 selector = next(step for step in steps if step.get("id") == "validation")
-                self.assertEqual(selector["run"], "python tools/ci.py")
+                expected = "python tools/ci.py --check-models" if lane == "structure-and-python" else "python tools/ci.py"
+                self.assertEqual(selector["run"], expected)
                 self.assertNotIn("if", selector)
                 checks = steps[-1]
                 self.assertEqual(checks["env"]["VALIDATION_PROFILE"], "${{ steps.validation.outputs.profile }}")

@@ -451,7 +451,7 @@ class Lineage:
         path = self.path / 'notes-head.json'
         if not boundary._present(path):
             return None
-        notes = validate_operational_notes_head(boundary._object(path, limit=4096))
+        notes = validate_operational_notes_head(boundary.read_json_object(path, limit=4096))
         if notes['lineage_key'] != self.key:
             raise ValueError('Notes pointer lineage key mismatch')
         return notes

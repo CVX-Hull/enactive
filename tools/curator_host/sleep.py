@@ -622,7 +622,7 @@ def closed_campaign(path: Path) -> tuple[Path, dict]:
     run = path.resolve(strict=True)
     if not (run/'manifest.json').exists() and (run/'run').is_dir():
         run = (run/'run').resolve(strict=True)
-    manifest = boundary._object(run/'manifest.json', CAMPAIGN_RUN)
+    manifest = boundary.read_json_object(run/'manifest.json', CAMPAIGN_RUN)
     if not is_hex32(manifest.get('session')):
         raise ValueError(f'{run}: invalid campaign session identity')
     return run, manifest
@@ -717,7 +717,7 @@ def _read_shadow_seed(path, *, world, label, key, expected=None):
 def _shadow_base(manifest, lineage_dir, seed_path, *, world, label, key):
     tip = None
     if lineage_dir is not None:
-        head = lineage_head.validate_head(boundary._object(lineage_dir/'head.json', limit=16384))
+        head = lineage_head.validate_head(boundary.read_json_object(lineage_dir/'head.json', limit=16384))
         if head['lineage_key'] != key:
             raise ValueError('Replay lineage head differs from the campaign manifest')
         parent = (manifest.get('lineage') or {}).get('parent_checkpoint_sha256')
@@ -772,7 +772,7 @@ def shadow_replay(run: Path, *, settings: sleep_model.ModelSettings, lineage_dir
         if base is None and trace_range is not None:
             actor_dir = run/'actors'/actor
             frozen = actor_dir/'frozen.json'
-            if frozen.is_file() and (base := boundary._object(frozen).get('operational_notes_sha256')):
+            if frozen.is_file() and (base := boundary.read_json_object(frozen).get('operational_notes_sha256')):
                 current, base = _read_shadow_seed(actor_dir/'operational-notes.json', world=world, label=label,
                                                   key=key, expected=base)
         grounded = sum(item.grounded for item in observations.values())

@@ -171,13 +171,13 @@ class DocumentTests(unittest.TestCase):
         path.write_text(self.active + f"\n| {big} |\n\n<!--\n| A |\n| --- |\n| {big} |\n-->\n\n    | A |\n    | --- |\n    | {big} |\n")
         self.assertEqual(documents.check_structure(self.root), [])
 
-    def test_structure_ignores_tables_and_headings_inside_fences(self):
+    def test_structure_ignores_tables_inside_fences(self):
         path = self.root / "docs/design/example.md"
         path.parent.mkdir()
         for fence, other in (("```", "~~~"), ("~~~", "```")):
             with self.subTest(fence=fence):
                 path.write_text(self.active + f"\n{fence}markdown\n{other}\n"
-                                f"| H |\n| --- |\n| {'x' * 1001} |\n## Proposed\n{fence}\n")
+                                f"| H |\n| --- |\n| {'x' * 1001} |\n{fence}\n")
                 self.assertEqual(documents.check_structure(self.root), [])
 
     def test_structure_ignores_front_matter_and_malformed_yaml(self):
@@ -185,10 +185,10 @@ class DocumentTests(unittest.TestCase):
         path.parent.mkdir()
         table = f"| H |\n| --- |\n| {'x' * 1001} |"
         header = self.active.replace("review_trigger: boundary change",
-                                     f"review_trigger: |-\n  ## Proposed\n  | {'x' * 1001} |")
+                                     f"review_trigger: |-\n  | H |\n  | --- |\n  | {'x' * 1001} |")
         path.write_text(header)
         self.assertEqual(documents.check_structure(self.root), [])
-        path.write_text(self.active.replace("owner: maintainer", "owner: [broken") + f"\n{table}\n\n## Proposed\n")
+        path.write_text(self.active.replace("owner: maintainer", "owner: [broken") + f"\n{table}\n")
         self.assertEqual(documents.check_structure(self.root), [])
 
     def test_table_cell_cap_exemptions(self):
@@ -214,27 +214,6 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertTrue(errors[0].startswith("README.md:10:"))
         self.assertTrue(errors[1].startswith("tools/player_host/README.md:10:"))
-
-    def test_active_design_notes_reject_proposed_sections(self):
-        path = self.root / "docs/design/example.md"
-        path.parent.mkdir()
-        for heading in ("## Proposed\n", "## pRoPoSeD next step\n", "Proposed\n--------\n"):
-            with self.subTest(heading=heading.splitlines()[0]):
-                path.write_text(self.active + f"\n{heading}")
-                errors = documents.check_structure(self.root)
-                self.assertEqual(len(errors), 1)
-                for detail in ("docs/design/example.md:8:", "## Proposed", documents.RECORD_RULE):
-                    self.assertIn(detail, errors[0])
-
-    def test_proposed_heading_rule_only_checks_active_design_notes_and_level_two(self):
-        design = self.root / "docs/design/example.md"
-        design.parent.mkdir()
-        for header in (self.active.replace("active", "proposed"), HISTORICAL):
-            design.write_text(header + "\n## Proposed\n")
-            self.assertEqual(documents.check_structure(self.root), [])
-        design.write_text(self.active + "\n### Proposed\n## Proposedly\n\n<!--\n## Proposed\n-->\n\n    ## Proposed\n")
-        (self.root / "docs/nested/page.md").write_text(self.active + "\n## Proposed\n")
-        self.assertEqual(documents.check_structure(self.root), [])
 
     def test_main_runs_check_structure(self):
         import contextlib

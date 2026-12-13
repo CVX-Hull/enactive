@@ -127,9 +127,8 @@ log row per owner decision and a reviewer's attention to tense; no check enforce
   that is built and described in components and contracts. The change that adds the
   deciding row to the log changes the note's status. The pull request that finishes
   an adopted design retires its note to `historical` and sets `replacement` to the
-  current documentation. `tools/documents.py` keeps active working notes separate
-  from unbuilt proposals by refusing `## Proposed` headings in `status: active` pages
-  directly under `docs/design/`.
+  current documentation. C-REVIEW checks that the note's front-matter status and
+  content reflect this lifecycle.
 - **An issue has one current description**, replaced when things change
   ([work items](../workflows/work-items.md#status-fields-and-dates)). GitHub keeps its
   edit history.
@@ -157,6 +156,8 @@ C-REVIEW applies these rules to changed pages.
 A person reviewing has little attention to spend and an agent pays for every word it
 reads ([R-UNREADABLE-DOCS](../risks.md#development-risks)).
 
+- **Keep acceptance-record `scope:` concise.** Summarize what the record covers in a
+  short phrase and put the full summary in the body.
 - **A design note and a dated record open with "At a glance"**: the question, the
   answer, what is not known, and the owner decisions needed, each in a line or two. A
   reader who trusts the page stops there; the rest is the evidence.

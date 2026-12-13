@@ -2297,9 +2297,9 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
     from collections import Counter
     import harness.evaluation.core.sources as sources
     sessions = historical_index.archive_sessions()
-    assert len(sessions) == 187 and all(len(key) == 32 and set(key) <= set('0123456789abcdef') for key in sessions)
+    assert len(sessions) == 189 and all(len(key) == 32 and set(key) <= set('0123456789abcdef') for key in sessions)
     assert all(key == item.session for key, item in sessions.items())
-    assert len({(item.study, item.run) for item in sessions.values()}) == 187
+    assert len({(item.study, item.run) for item in sessions.values()}) == 189
     spend_limit = ('campaign-run/6','campaign-receipt/4','player-driver/4','player-host/4',4,'campaign-watch-terminal/4')
     memory_adoption = ('campaign-run/7','campaign-receipt/5','player-driver/5','player-host/5',5,'campaign-watch-terminal/4')
     pre_world = ('campaign-run/10', 'campaign-receipt/7', 'player-driver/7', 'player-host/8', 8, 'campaign-watch-terminal/4')
@@ -2313,7 +2313,7 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
     assert Counter(tuple(item.combination.versions.values()) for item in sessions.values()) == {
         OLD_MANIFEST: 30, OLD_TERMINAL: 22, CURRENT_TERMINAL: 2, spend_limit: 1, memory_adoption: 80, pre_world: 12,
         PRE_CONTEXT_CUT: 2, SEVEN_DAY_896: 11, MULTI_DAY_ARCHIVE: 5, agenda_archive: 6, board_archive: 9,
-        BOUND_TERMINAL_ARCHIVE: 4, attempt_four_archive: 3}
+        BOUND_TERMINAL_ARCHIVE: 4, attempt_four_archive: 3, coverage_archive: 2}
     # A combination names the fields read from exactly the records the reader takes in an old version.
     # The frozen reader decodes the last pre-cutover versions in full, so only older records name their fields;
     # a bound-terminal combination's terminal, receipt and driver summary are verified and read whole.

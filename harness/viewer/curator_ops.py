@@ -412,7 +412,7 @@ def run_curator(info: RunInfo, sources: FrameSources, now: float, is_live: bool)
         runner = curator_runner.status(sources.curator_runner_status, now, expected_sessions=expected)
     resolutions, delayed = editorial(info, sessions=found.rows)
     poll_ids = examined_starts(info.run_dir) if info.run_dir is not None else {}
-    latest_poll = curator_runner.latest_poll(info.run_dir, info.session)
+    latest_poll = curator_runner.latest_poll(info.run_dir)
     sessions = [dict(row, poll_id=poll_ids.get(row['label'])) for row in found.rows[-MAX_SESSIONS:]]
     return dict(runner=runner, latest_poll=latest_poll, spend=found.spend, hint_resolutions=resolutions, delayed_outcomes=delayed, sessions=sessions,
                 sessions_omitted=max(0, len(found.rows) - MAX_SESSIONS),

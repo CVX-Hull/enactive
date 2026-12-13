@@ -22,7 +22,7 @@ from PIL import Image
 import pytest
 
 from harness.historical import memory_reader
-from harness.trace.projection import ProjectionError, _private_event, _result, project, verified_world
+from harness.trace.projection import ProjectionError, _private_event, tool_result, project, verified_world
 from harness.trace.snapshot import _STAGED_SCHEMA
 from harness.trace.stores import STAGED_SCHEMA
 
@@ -257,7 +257,7 @@ def test_a_short_result_projects_its_operation_and_frame_from_the_full_record_be
     shown = dict(schema='player-computer-result/2', status='completed', source_id=frame, width=4, height=4)
     record = dict(schema='player-computer-operation/1', operation_id='op2', status='completed', token=TOKEN,
                   source=dict(source_id=frame), receipts=[dict(reason=TOKEN)])
-    outcome = _result(dict(isError=False, content=[dict(type='text', text=json.dumps(shown))], structuredContent=record))
+    outcome = tool_result(dict(isError=False, content=[dict(type='text', text=json.dumps(shown))], structuredContent=record))
     assert outcome == dict(error=False, schema='player-computer-operation/1', operation_id='op2',
                            status='completed', source_id=frame)
     assert TOKEN not in json.dumps(outcome)

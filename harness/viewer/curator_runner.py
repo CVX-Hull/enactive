@@ -116,7 +116,7 @@ def projection(document: dict) -> dict:
 
 
 
-def latest_poll(run_dir: Path | None, session: str) -> dict:
+def latest_poll(run_dir: Path | None) -> dict:
     if run_dir is None:
         return dict(source_status='not_configured', status=None)
     try:
@@ -129,8 +129,6 @@ def latest_poll(run_dir: Path | None, session: str) -> dict:
         if type(row.get('poll_id')) is not int or row['poll_id'] <= 0 or not all(
                 isinstance(row.get(field), dict) for field in ('decision', 'demand')):
             return dict(source_status='invalid', status=None)
-        if row.get('session') not in (session, None):
-            return dict(source_status='other_run', status=None)
         return dict(source_status='available', status=projection(row))
     except FileNotFoundError:
         return dict(source_status='missing', status=None)

@@ -426,7 +426,7 @@ class _HostDecoder:
     def decode(self, number: int, line: bytes, *, commit: bool = True) -> HostEvent | None:
         """One line's event, or None for a blank line. `commit=False` decodes a line that may still change (an
         unterminated tail): it is checked but leaves the count and the purpose index as they were."""
-        from harness.trace.projection import _result_values
+        from harness.trace.projection import tool_result_values
         path = self.path
         self.parse_failed = False
         if len(line) > MAX_HOST_LINE_BYTES:
@@ -481,7 +481,7 @@ class _HostDecoder:
                 raise EvaluationError(f'{path}:{number}: expected delivery schema {inputs[1]}')
         if inputs is not None and event['type'] == 'tool-result' and event.get('tool') in (
                 'player_knowledge_query', 'player_knowledge_read'):
-            for value in _result_values(event.get('result')):
+            for value in tool_result_values(event.get('result')):
                 schema = value.get('schema') if isinstance(value, dict) else None
                 if isinstance(schema, str) and schema.startswith('player-knowledge/') and schema != inputs[2]:
                     raise EvaluationError(f'{path}:{number}: expected knowledge result schema {inputs[2]}')
