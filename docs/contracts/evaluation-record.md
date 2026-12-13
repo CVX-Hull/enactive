@@ -36,7 +36,14 @@ The evaluator reads one run directory read-only:
 - the run's `player-journal/3` public call and hint store.
 
 Open SQLite read-only with a bounded busy timeout (`records.connect_readonly`, for run
-inputs and evaluation records alike). A store whose file and directory are writable (a live
+inputs and evaluation records alike). A live run store is read under the shared
+`store-read.lock` admission protocol (`snapshot.admitted`). A run directory without
+`store-read.lock` (such as a sealed evidence bundle, where `.lock` files are excluded at
+seal time) is read lock-free (`closed_store=True`) only when its verified
+`watch-terminal.json` and bound `campaign-receipt/11` `receipt.json` record
+`store_seal.sealed: true` with a non-negative integer `settled_through`, and every page
+read from `session.sqlite3` matches `sealed=True`, `settled_through`, and the manifest's
+`session`. A store whose file and directory are writable (a live
 run, or a record a live pass is extending) opens with `mode=ro`, so rows still in its
 write-ahead log are read. A sealed store, whose file or directory is not writable (a
 `chmod a-w` evidence bundle), opens with `mode=ro&immutable=1`, because a write-ahead-log

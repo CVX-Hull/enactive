@@ -30,6 +30,32 @@ def config(key):
                 storage=dict(DEFAULT_STORAGE_POLICY), recovery={}, finish_up={'grace_seconds': 60})
 
 
+def test_lineage_labels_accept_40_printable_ascii_characters(tmp_path):
+    world, label = ' ' + 'W' * 38 + '~', 'L' * 40
+    key = heads.lineage_key(world, label)
+    assert key == hashlib.sha256(canonical([world, label], sort_keys=True).encode()).hexdigest()[:32]
+    lineage = heads.Lineage(tmp_path, key)
+    settings = dict(config(key), world=world)
+    assert heads.validate_lineage_config(settings) == settings
+    lineage.write_config(settings)
+    assert lineage.read_config() == settings
+
+
+@pytest.mark.parametrize('label', ['x' * 41, '', '   ', 'world\n', 'world\x7f', 'caf\u00e9', 5])
+def test_lineage_labels_reject_invalid_values(tmp_path, label):
+    with pytest.raises(ValueError, match='world label'):
+        heads.lineage_key(label, 'lineage')
+    with pytest.raises(ValueError, match='lineage label'):
+        heads.lineage_key('world', label)
+    lineage = heads.Lineage(tmp_path, 'survivor')
+    settings = dict(config(lineage.key), world=label)
+    with pytest.raises(ValueError, match='world label'):
+        heads.validate_lineage_config(settings)
+    with pytest.raises(ValueError, match='world label'):
+        lineage.write_config(settings)
+    assert not (lineage.path / 'config.json').exists()
+
+
 @pytest.fixture
 def lineage_run(tmp_path):
     lineage = heads.Lineage(tmp_path / '.runtime', 'survivor')
