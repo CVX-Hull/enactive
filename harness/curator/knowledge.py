@@ -324,7 +324,7 @@ class Repository:
         _number(version)
         ref = f'refs/tags/{version}'
         files = _git(self.path, 'ls-tree', '--name-only', ref, 'coverage.json')
-        return json.loads(self._show(ref, 'coverage.json')) if files else None
+        return strict_loads(self._show(ref, 'coverage.json'), KnowledgeError) if files else None
 
     def tag_commit(self, version: str) -> str:
         """Resolve an exact published version tag to its commit ID."""
@@ -346,7 +346,7 @@ class Repository:
 
     def snapshots(self) -> LazySnapshots:
         """Pin the published Git history for lazy or batched reads of multiple versions."""
-        return self._lazy_snapshots(self._verified_tags())
+        return LazySnapshots(self.path, self._verified_tags())
 
     def _verified_tags(self) -> list[tuple[str, bytes, bytes]]:
         """Read version tags by object ID and verify the chain of published commits.
@@ -383,9 +383,6 @@ class Repository:
                 verified.append((version, oid, headers[0][5:]))
                 parents = [oid]
         return verified
-
-    def _lazy_snapshots(self, tags: list[tuple[str, bytes, bytes]]) -> 'LazySnapshots':
-        return LazySnapshots(self.path, tags)
 
     def reconcile(self) -> None:
         """Discard unpublished work and return the writer to the highest tag."""

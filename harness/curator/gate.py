@@ -178,7 +178,7 @@ def _failed_publication(repo: Repository, version: str) -> tuple[str, str | None
 @dataclass(frozen=True)
 class _ValidatedHistory:
     game: str
-    commits: dict[str, bytes]
+    commits: dict[str, str]
     origins: dict[str, tuple[str, str, str]]
     identities: set[str]
     state_keys: set[str]
@@ -193,9 +193,8 @@ def published_history(repo: Repository) -> tuple[Mapping[str, dict[str, bytes]],
 def _history(repo: Repository) -> tuple[Mapping[str, dict[str, bytes]], set[str], dict, set[str]]:
     """Verify every tagged commit on each call, read snapshot files lazily, and validate new tags in causal order."""
     required = {'knowledge.json', 'facts.jsonl', 'provenance.json', 'programs/.keep', 'tests/.keep'}
-    tags = repo._verified_tags()
-    commits = {version: oid for version, oid, _ in tags}
-    snapshots = repo._lazy_snapshots(tags)
+    snapshots = repo.snapshots()
+    commits = {version: snapshots.commit(version) for version in snapshots}
 
     cached = repo._validated_history
     if cached is not None and cached.game != repo.game:

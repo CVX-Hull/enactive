@@ -489,10 +489,11 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
             # The shared candidate check reports conflicting labels in its normal stage.
             timeline = provenance
         active_labels = next(reversed(labels.values()), {})
+        active_world = verified_world(active_labels)
         by_id = {r['id']: r for r in records if r['record'] == 'fact'}
         visible = [record for record in records
                    if check.current(record) or check.ended_still_alive(record, active_labels, timeline, by_id)]
-        _stage_knowledge(workspace / 'knowledge', backing, visible, active_labels.get('world'))
+        _stage_knowledge(workspace / 'knowledge', backing, visible, active_world)
         if session_kind == 'hygiene':
             _stage_origins(workspace / 'knowledge', records, timeline, version, history, active_labels)
         for name in WRITABLE:
@@ -506,7 +507,6 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
                 worlds[hint['hint_id']] = verified_world(entry)
         pending = [row for hid, row in reversed(hint_resolutions.latest_resolutions(repo.state).items())
                    if hid not in player_hints and row['outcome'] in hint_resolutions.PENDING]
-        active_world = verified_world(active_labels)
         questions = ([row for row in hint_resolutions.read_queue(repo.state)['open'] if row['world'] == active_world]
                      if session_kind == 'admission' and active_world is not None else [])
         hinted = (hint_sources(workspace/'trace', trace_manifest, window_frames)

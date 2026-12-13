@@ -122,7 +122,7 @@ HEADER = '// Generated from harness/contracts.py — run: python -m harness.cont
 def render_js() -> bytes:
     mapping = json.dumps(CONTRACTS, indent=2)
     exports = '\n'.join(f'export const {name} = CONTRACTS.{name};' for name in CONTRACTS)
-    fields = dict(WORLD_LABEL_PATTERN=WORLD_LABEL_PATTERN, MAX_SOURCE_IMAGE_BYTES=MAX_SOURCE_IMAGE_BYTES,
+    fields = dict(MAX_SOURCE_IMAGE_BYTES=MAX_SOURCE_IMAGE_BYTES,
                   MAX_CURATOR_ARTIFACT_BYTES=MAX_CURATOR_ARTIFACT_BYTES)
     shared = '\n'.join(f'export const {name} = {json.dumps(value)};' for name, value in fields.items())
     return f'{HEADER}\nexport const CONTRACTS = Object.freeze({mapping});\n\n{exports}\n\n{shared}\n'.encode('utf-8')
