@@ -633,3 +633,90 @@ console.log(JSON.stringify(digests));
         assert (part['role'], part['kind']) == ('user', 'text')
         expected[request] = {field: part[field] for field in ('bytes', 'sha256')}
     assert reconstructed == expected
+
+
+# --- held cuts joined with the curator runner, and private briefings re-rendered from sealed artifacts -----------
+
+def cut_row(request_id, outcome=None, *, wall, event='append-or-retry', retry=False, write=0):
+    return dict(request_id=request_id, wall=wall, event=event, retry=retry, cache_write_tokens=write,
+                cut=None if outcome is None else dict(outcome=outcome))
+
+
+def test_held_cut_intervals_join_polls_published_versions_and_eviction_rewrites():
+    from tools.eviction_prefix_replay import held_cut_intervals
+    requests = [cut_row('r1', wall=10), cut_row('r2', 'held-back', wall=20),
+                cut_row('r3', wall=30, event='image-eviction', write=900),
+                cut_row('r3-retry', wall=31, retry=True, event='image-eviction', write=5),
+                cut_row('r4', 'cut', wall=40), cut_row('r5', 'held-back', wall=50)]
+    polls = [dict(ended_wall=5, covered_prefix=dict(settled_through=1)),
+             dict(ended_wall=25, covered_prefix=dict(settled_through=3)),
+             dict(ended_wall=38, covered_prefix=dict(settled_through=7)),
+             dict(ended_wall=60, covered_prefix=dict(settled_through=9))]
+    versions = [dict(version='v0', baseline=True, first_present_ended_wall=15, restore=None),
+                dict(version='v1', baseline=False, first_present_ended_wall=24, restore=None),
+                dict(version='v1', baseline=False, first_present_ended_wall=24, restore=None),
+                dict(version='v2', baseline=False, first_present_ended_wall='unknown', restore=None)]
+    closed, open_hold = held_cut_intervals(requests, polls, versions)
+    assert (closed['first_request_id'], closed['closed_by'], closed['held_events'], closed['polls']) == ('r2', 'cut', 1, 2)
+    assert (closed['start_wall'], closed['end_wall'], closed['settled_through']) == (20, 40, [3, 7])
+    assert [v['version'] for v in closed['published_versions']] == ['v1']
+    assert (closed['eviction_rewrites'], closed['eviction_rewrite_cache_write_tokens']) == (2, 905)
+    assert (open_hold['first_request_id'], open_hold['closed_by'], open_hold['polls']) == ('r5', None, 0)
+    assert open_hold['published_versions'] == []
+
+
+def test_private_briefing_verification_never_assumes_equality():
+    from tools.eviction_prefix_replay import verify_private_briefings
+    found = dict(bytes=10, sha256='a' * 64, briefing_chars=4)
+    manifest = lambda **part: dict(parts=[dict(role='system', kind='text'), dict(role='user', kind='text', **part)])
+    rows = verify_private_briefings(
+        dict(ok=found, wrong=found, absent=found, image=found),
+        dict(ok=manifest(bytes=10, sha256='a' * 64), wrong=manifest(bytes=10, sha256='b' * 64),
+             image=dict(parts=[dict(role='system', kind='text'), dict(role='user', kind='image')])))
+    assert {key: row['matches'] for key, row in rows.items()} == dict(ok=True, wrong=False, absent=None, image=None)
+
+
+def test_private_briefing_reconstruction_matches_the_producers_and_keeps_text_private(tmp_path):
+    from pathlib import Path
+    import shutil
+    import subprocess
+    from tools.eviction_prefix_replay import reconstruct_private_briefings, verify_private_briefings
+    from tools.player_working_state import empty_working_state, serialize_working_state
+    root = Path(__file__).resolve().parents[1]
+    if shutil.which('node') is None or not (root / 'tools' / 'player_host' / 'node_modules').is_dir():
+        pytest.skip('node and the installed player-host packages are unavailable')
+    knowledge = json.loads((root / 'tests' / 'fixtures' / 'empty-delivered-knowledge.json').read_text())
+    state = empty_working_state()
+    run = tmp_path / 'run'
+    actor = run / 'actors' / 'actor-1'
+    (actor / 'knowledge').mkdir(parents=True)
+    (run / 'working-state-commits').mkdir()
+    (actor / 'prompt.txt').write_text('Play carefully.')
+    (actor / 'delivered-knowledge.json').write_text(json.dumps(knowledge))
+    (actor / 'knowledge' / 'v1.json').write_text(json.dumps(knowledge))
+    (actor / 'working-state.json').write_bytes(serialize_working_state(state) + b'\n')
+    (run / 'working-state-commits' / 'v2.json').write_text(json.dumps(dict(ordinal=2, cause='cut', state=state)))
+    events = [dict(type='request-start', request_id='request-1'),
+              dict(type='context-cut', request_id='request-9', outcome='cut', knowledge_version='v1',
+                   working_state_revision=2)]
+    (actor / 'host.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
+    found = reconstruct_private_briefings(actor)
+    assert set(found) == {'request-1', 'request-9'}
+    script = ("import {openingBriefing} from './tools/player_host/knowledge.mjs';"
+              "import {parseWorkingState, boardEvidence} from './tools/player_host/working-state.mjs';"
+              "import {readFileSync} from 'node:fs';"
+              "const k = JSON.parse(readFileSync(process.argv[1]));"
+              "const w = parseWorkingState(readFileSync(process.argv[2]));"
+              "console.log(JSON.stringify(openingBriefing(k, {workingState:w, evidence:boardEvidence(k)}).text));")
+    text = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script, str(actor / 'delivered-knowledge.json'),
+                                               str(actor / 'working-state.json')], cwd=root, text=True))
+    message = 'Play carefully.\n\n' + text
+    assert found['request-1'] == dict(bytes=len(message.encode()), sha256=sha256(message.encode()).hexdigest(),
+                                      briefing_chars=len(text))
+    assert 'text' not in found['request-1']
+    manifests = {}
+    manifests['request-1'] = dict(parts=[dict(role='system', kind='text'),
+                                         dict(role='user', kind='text', bytes=found['request-1']['bytes'],
+                                              sha256=found['request-1']['sha256'])])
+    assert {k: v['matches'] for k, v in verify_private_briefings(found, manifests).items()} == {
+        'request-1': True, 'request-9': None}

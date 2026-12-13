@@ -161,7 +161,11 @@ Derived from readings:
   still an event, with `setup: true`, but `stall.longest` and `stall.count` count only
   streaks after setup;
 - `ineffective_repeat`: the same binding-declared movement input on three or more
-  consecutive decisions, with under 1% pixel change in the binding's map region;
+  consecutive decisions, with under 1% pixel change in the binding's map region. It is
+  an ambiguous low-change signal, not a stall and not proof that play was ineffective:
+  it also fires during an ordinary stationary melee exchange or any other repeated
+  movement input whose map region barely changes. A reader needs the surrounding
+  frames to judge it;
 - `vital_change`, `threat_change`;
 - `milestone`;
 - `death`;

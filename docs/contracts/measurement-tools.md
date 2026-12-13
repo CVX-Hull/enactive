@@ -86,6 +86,13 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
   exposure are recorded separately. A missing adopted snapshot is marked separately.
   `--knowledge-dir` can supply matching delivered `vN.json` snapshots from the actor's
   recorded repository.
+  `shown_standalone_facts` counts the distinct unfiled (standalone) facts of the adopted
+  snapshot, that is facts no article claim cites, printed in `printed.world` or `printed.index`;
+  it is the same union the host's briefing counts against its 24 standalone slots
+  (`tools/player_host/knowledge.mjs`), so World Situation rows count as well as Tactical Index
+  rows. Without the typed `printed` payload, or without the snapshot, it falls back to the
+  printed index (`printed.index`, else the delivery's `index_ids`). A Node-rendered briefing
+  checked against this count is in `tests/test_endurance_eval.py`.
 - **Interrupted goals (`interrupted_goals`).** Opening, committed and final
   working-state snapshots report parked item IDs, each row's recorded `ready_when`, its
   `parked_at_cut` anchor and derived `parked_cuts`, references by kind and premise status,
@@ -373,7 +380,7 @@ its poll time is `ended_wall` with the prefix under `coverage`, and a newly obse
 applies at the preceding row's time (its own row's for the first). A schedule is replayed
 only over a run of its own kind and a mixed pair is refused.
 
-`python -m tools.eviction_prefix_replay RUN... [--details] [--schedule FILE] [--coordinated]`
+`python -m tools.eviction_prefix_replay RUN... [--details] [--schedule FILE] [--coordinated] [--private-briefings]`
 replays the image projection and eviction policies over the recorded requests of current
 (`player-host/18`, telemetry 18, an optional `campaign-run/19` manifest, actors in numeric
 `actor-<N>` order) or sealed historical (`player-host/13`, `/14`, and `/17`) runs, never mixed in one
@@ -387,7 +394,17 @@ counterfactual savings (`*_usd_saved`) and foreground/omission-group cache-write
 over exactly one run, each request's covered turns at its start give, for each recorded cut
 decision, `covered` when they reach the cut's `min_free`, `uncovered-fallback` when they do
 not but the recorded context is past the uncovered high mark, else `held-back`, and the
-request's headroom below the model's input limit. With `--coordinated`, the replay also
+request's headroom below the model's input limit. For a current run each actor's result also carries
+`held_cut_intervals`: every run of foreground requests from a recorded `held-back` cut to the cut that
+ended it, with the `curator-runner/polls.jsonl` polls and the non-baseline `versions.jsonl` versions whose
+wall time lies inside it (a repeated version counts once), the covered-prefix `settled_through` range, and
+the foreground eviction rewrites with their cache-write tokens. The host records a `held-back` cut only when
+its reason changes, so `held_events` counts records, not requests. `--private-briefings` re-renders each
+current actor's opening and applied-cut briefings from its sealed `delivered-knowledge.json`,
+`knowledge/vN.json` and `working-state-commits/` with the repository's own `knowledge.mjs` and
+`working-state.mjs`, and reports bytes, SHA-256 and briefing characters per request with `matches` against the
+`context-manifest` user text part (`null` when the manifest lacks it). It emits digests and lengths only, never
+the private working state; public host traces stay redacted. With `--coordinated`, the replay also
 evaluates fixed-cap, fixed-stride policies that reset at recorded covered cuts and reports
 hard body-limit (`20 MiB`), projection-limit (`20 MiB - 64 KiB`), and `85%` `wire_bytes`
 cut-watermark crossings under fixed cut timing. Separate from replay flags,

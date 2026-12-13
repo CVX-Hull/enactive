@@ -755,6 +755,7 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         endpoint = (response.get('reported_provider') or '').casefold()
         reference_key = endpoint, projection['protected_images']
         detail = dict(request_id=request_id, logical_request_id=logical, retry=retry, event=event_class,
+                      wall=event.wall,
                       previous_part_count=len(previous), part_count=len(observed), reused_prefix_parts=reuse,
                       first_change=first_change(previous, observed), evicted_images=len(evicted),
                       newly_omitted_images=len(introduced_omissions),
@@ -884,7 +885,159 @@ def read_run_traces(run, schedule=None):
     return actors, replayed
 
 
-def read_runs(paths, details, schedule=None, *, coordinated=False, wire_encodings=None):
+def read_runner_rows(run, name):
+    """Complete JSON lines of `curator-runner/<name>` (a half-written last line is not read); [] when absent."""
+    path = run / 'curator-runner' / name
+    if not path.is_file():
+        return []
+    data = path.read_text()
+    return [json.loads(line) for line in data[:data.rfind('\n') + 1].splitlines() if line.strip()]
+
+
+def held_cut_intervals(requests, polls, versions):
+    """Maximal runs of consecutive foreground requests whose recorded cut was `held-back`, joined with the curator
+    runner's polls, its published coverage versions and the foreground eviction rewrites inside each run.
+    `requests` are the detail rows of one actor (with `wall`), `polls` the rows of `polls.jsonl` and `versions` the
+    rows of `versions.jsonl`. A poll or version is joined by its wall time lying in the interval from the first
+    held request's wall to the wall of the request that ends the hold (or the last held request). Rows without a
+    wall are never joined by time. A version listed more than once is counted once. The host records a `held-back`
+    cut only when its reason changes, so `held_events` counts those records, not requests. `closed_by` is the outcome of the cut that ended the hold, else null."""
+    intervals, current = [], None
+    for index, row in enumerate(requests):
+        held = bool(row.get('cut')) and row['cut']['outcome'] == 'held-back' and not row['retry']
+        if held and current is None:
+            current = dict(first=index, last=index)
+        elif held:
+            current['last'] = index
+        elif current is not None and not row['retry']:
+            if row.get('cut'):
+                current['closed_by'] = row['cut']['outcome']
+                current['end'] = index
+                intervals.append(current)
+                current = None
+    if current is not None:
+        intervals.append(current)
+    result = []
+    for span in intervals:
+        rows = requests[span['first']:span.get('end', span['last']) + 1]
+        walls = [row['wall'] for row in rows if row.get('wall') is not None]
+        start, end = (min(walls), max(walls)) if walls else (None, None)
+
+        def within(wall, start=start, end=end):
+            return start is not None and isinstance(wall, (int, float)) and start <= wall <= end
+        inside = [poll for poll in polls if within(poll.get('ended_wall'))]
+        published = list({row['version']: dict(version=row['version'],
+                                               first_present_ended_wall=row['first_present_ended_wall'],
+                                               restore=row['restore'] is not None)
+                          for row in versions if not row.get('baseline')
+                          and within(row.get('first_present_ended_wall'))}.values())
+        settled = [poll['covered_prefix']['settled_through'] for poll in inside
+                   if isinstance(poll.get('covered_prefix'), dict)]
+        rewrites = [row for row in rows if row['event'].startswith('image-eviction')]
+        result.append(dict(
+            first_request_id=requests[span['first']]['request_id'], last_held_request_id=requests[span['last']]['request_id'],
+            held_events=sum(1 for row in rows if row.get('cut') and row['cut']['outcome'] == 'held-back'), closed_by=span.get('closed_by'),
+            start_wall=start, end_wall=end, polls=len(inside),
+            settled_through=[min(settled), max(settled)] if settled else None,
+            published_versions=published,
+            eviction_rewrites=len(rewrites),
+            eviction_rewrite_cache_write_tokens=sum(row.get('cache_write_tokens', 0) for row in rewrites)))
+    return result
+
+
+PRIVATE_BRIEFING_SCRIPT = """
+import {readFileSync as read, existsSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {join} from 'node:path';
+import {cutKnowledge, openingBriefing, validateKnowledge} from './tools/player_host/knowledge.mjs';
+import {boardEvidence, parseWorkingState} from './tools/player_host/working-state.mjs';
+
+const [actorDirectory, runDirectory] = process.argv.slice(1);
+const file = (directory, name) => read(join(directory, name));
+const data = (directory, name) => JSON.parse(file(directory, name));
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const prompt = file(actorDirectory, 'prompt.txt').toString();
+const identify = briefing => {
+  const text = prompt + '\\n\\n' + briefing.text;
+  return {bytes:Buffer.byteLength(text), sha256:sha(text), briefing_chars:briefing.text.length};
+};
+const committed = revision => {
+  const record = data(runDirectory, 'working-state-commits/v' + revision + '.json');
+  return parseWorkingState(Buffer.from(JSON.stringify(record.state)));
+};
+const toolRecord = result => result.structuredContent
+  ?? JSON.parse(result.content?.find(part => part.type === 'text')?.text ?? 'null');
+const remember = (set, value, limit) => {
+  set.delete(value);
+  set.add(value);
+  if (set.size > limit) set.delete(set.values().next().value);
+};
+const sources = new Set(), recentIntents = new Set(), recentReadIds = new Set(), calls = new Map();
+let boundary = validateKnowledge(data(actorDirectory, 'delivered-knowledge.json'));
+const opening = parseWorkingState(file(actorDirectory, 'working-state.json'));
+const digests = {};
+const first = file(actorDirectory, 'host.jsonl').toString().trim().split('\\n').map(line => JSON.parse(line));
+const firstRequest = first.find(event => event.type === 'request-start')?.request_id;
+digests[firstRequest] = identify(openingBriefing(boundary, {workingState:opening, evidence:boardEvidence(boundary)}));
+for (const event of first) {
+  const {type, tool_call_id, tool, result, arguments:args} = event;
+  if (type === 'tool-start') calls.set(tool_call_id, args);
+  if (type === 'tool-result' && result?.isError !== true && tool !== 'player_handoff') {
+    let record;
+    try { record = toolRecord(result); } catch { record = null; }
+    const start = calls.get(tool_call_id);
+    if (['computer_input', 'computer_observe', 'computer_result'].includes(tool)
+        && record?.status === 'completed' && record.source?.source_id) sources.add(record.source.source_id);
+    if (tool === 'player_source' && record?.status === 'available') sources.add(record.source_id);
+    if (['refused', 'rejected'].includes(record?.status) || result.history) continue;
+    if (start?.intent?.trim()) remember(recentIntents, start.intent, 5);
+    if (record?.schema?.startsWith('player-knowledge/') && record.resolution !== 'history') {
+      const rows = tool === 'player_knowledge_read' ? record.records : record.hits;
+      for (const row of rows?.slice(0, tool === 'player_knowledge_read' ? 8 : 3).reverse() ?? []) {
+        remember(recentReadIds, row.id, 8);
+      }
+    }
+  }
+  if (type === 'context-cut' && event.outcome === 'cut') {
+    const knowledge = validateKnowledge(data(actorDirectory, 'knowledge/' + event.knowledge_version + '.json'));
+    const {briefing} = cutKnowledge(boundary, knowledge, {workingState:committed(event.working_state_revision),
+      recentIntents:[...recentIntents], recentReadIds:[...recentReadIds], evidence:boardEvidence(knowledge, sources)});
+    digests[event.request_id] = identify(briefing);
+    boundary = knowledge;
+  }
+}
+console.log(JSON.stringify(digests));
+"""
+
+
+def reconstruct_private_briefings(actor_directory):
+    """Re-render an actor's opening and applied-cut briefings from its sealed artifacts with the repository's own
+    JS producers (`knowledge.mjs`, `working-state.mjs`), as `{request_id: {bytes, sha256, briefing_chars}}` for the
+    prompt-plus-briefing message. The private working state stays in the sealed run: only lengths and digests are
+    returned, never briefing text. A current run's actor directory is `<run>/actors/<actor>`."""
+    import subprocess  # noqa: PLC0415
+    root = Path(__file__).resolve().parents[1]
+    done = subprocess.run(['node', '--input-type=module', '-e', PRIVATE_BRIEFING_SCRIPT, str(actor_directory),
+                           str(actor_directory.parent.parent)], cwd=root, capture_output=True, text=True, timeout=120)
+    if done.returncode:
+        raise ValueError(f'{actor_directory}: briefing reconstruction failed: {done.stderr[-500:]}')
+    return json.loads(done.stdout)
+
+
+def verify_private_briefings(reconstructed, manifests):
+    """Each reconstructed briefing against the provider-bound `context-manifest` user text part (the second part)
+    of its request. `matches` is true only for equal byte counts and SHA-256; a request the manifests lack, or whose
+    part is not user text, is `null` (unverified), never assumed equal."""
+    rows = {}
+    for request_id, found in reconstructed.items():
+        parts = manifests.get(request_id, {}).get('parts', [])
+        part = parts[1] if len(parts) > 1 and (parts[1]['role'], parts[1]['kind']) == ('user', 'text') else None
+        rows[request_id] = dict(found, matches=None if part is None else
+                                (part['bytes'], part['sha256']) == (found['bytes'], found['sha256']))
+    return rows
+
+
+def read_runs(paths, details, schedule=None, *, coordinated=False, wire_encodings=None, private_briefings=False):
     if schedule is not None and len(paths) != 1:
         raise ValueError(f'a schedule is replayed over exactly one run; {len(paths)} were given')
     kinds = {run_archive_entry(path) is not None for path in paths}
@@ -911,6 +1064,12 @@ def read_runs(paths, details, schedule=None, *, coordinated=False, wire_encoding
             except (EvaluationError, KeyError, OSError, TypeError, ValueError) as error:
                 raise ValueError(f'{directory}: {error}') from error
             result['billing_calibration'] = asdict(calibration)
+            if run_archive_entry(path) is None:
+                result['held_cut_intervals'] = held_cut_intervals(
+                    result['requests'], read_runner_rows(path, 'polls.jsonl'), read_runner_rows(path, 'versions.jsonl'))
+                if private_briefings:
+                    result['private_briefings'] = verify_private_briefings(
+                        reconstruct_private_briefings(directory), actor.manifests)
             breakdown[directory.name] = result
         run_actors = list(breakdown.values())
         all_actors.extend(run_actors)
@@ -1107,6 +1266,9 @@ def main(argv=None):
     parser.add_argument('runs', metavar='RUN_DIR', nargs='+', type=Path)
     parser.add_argument('--details', action='store_true', help='also emit every foreground attempt and its exact manifest diff')
     parser.add_argument('--schedule', type=Path, help='a curator-coverage-schedule file (/2 current, /1 sealed) replayed over the one run')
+    parser.add_argument('--private-briefings', action='store_true',
+                        help='re-render each current actor\'s opening and cut briefings from its sealed artifacts and check '
+                             'their lengths and SHA-256 against the context manifests (digests only; no briefing text)')
     parser.add_argument('--coordinated', action='store_true', help='compare fixed image strides between recorded covered cuts')
     parser.add_argument('--wire-codec', choices=['lossless_webp'], help='add a wire codec to the coordinated one-block candidate')
     parser.add_argument('--wire-transcoding', action='store_true', help='benchmark lossless wire encoding of sealed PNGs')
@@ -1121,7 +1283,8 @@ def main(argv=None):
         schedule = None if args.schedule is None else json.loads(args.schedule.read_text())
         wire_encodings = lossless_wire_sizes(args.runs, args.evidence_manifests) if args.wire_codec else None
         output = (benchmark_wire(args.runs, args.evidence_manifests) if args.wire_transcoding else
-                  read_runs(args.runs, args.details, schedule, coordinated=args.coordinated, wire_encodings=wire_encodings))
+                  read_runs(args.runs, args.details, schedule, coordinated=args.coordinated, wire_encodings=wire_encodings,
+                             private_briefings=args.private_briefings))
     except (EvaluationError, OSError, ValueError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
     print(json.dumps(output, indent=2, sort_keys=True,

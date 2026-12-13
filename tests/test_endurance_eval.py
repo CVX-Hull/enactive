@@ -1,6 +1,7 @@
 """Synthetic scoring and read-only input checks for the endurance evaluator."""
 import hashlib
 import json
+import shutil
 
 import pytest
 
@@ -461,3 +462,57 @@ def test_briefing_row_includes_world_situation_articles_in_listed_world_articles
     assert len(row['omissions']) == 1
     assert row['omissions'][0]['fact_id'] == 'world-fact'
     assert row['omissions'][0]['listed_world_articles'] == ['world-art']
+
+
+def test_shown_standalone_facts_counts_world_situation_and_index_rows_like_the_host(tmp_path):
+    """Node renders the briefing; Python's count of unfiled facts printed in either section must equal the host's."""
+    import subprocess  # noqa: PLC0415
+    from tools import campaign_resume  # noqa: PLC0415
+    root = campaign_resume.ROOT
+    if shutil.which('node') is None or not (root/'tools'/'player_host'/'node_modules').is_dir():
+        pytest.skip('node and the installed player-host packages are unavailable')
+    script = """
+import { fact, article, position } from './tools/player_host/test/host-scenario.mjs';
+import { knowledge } from './tools/player_host/test/delivery-scenario.mjs';
+import { openingBriefing, validateKnowledge } from './tools/player_host/knowledge.mjs';
+const bound = {scope:{game:'example', world:null}, branch_relation:'same'};
+const value = {...knowledge('v1'), articles:[], facts:[]};
+value.articles.push(article('article-a', {body:[{text:'Claim', facts:['filed-a']}], last_confirmed:position(1)}));
+value.facts.push(fact('filed-a', {...bound, cited_by_articles:['article-a']}));
+for (let n = 0; n < 5; n++) value.facts.push(fact(`state-${n}`, {...bound, statement_kind:'state', state_key:`key-${n}`, seen:position(n + 2)}));
+for (let n = 0; n < 7; n++) value.facts.push(fact(`plain-${n}`, {tags:[`topic-${n}`], seen:position(n + 10)}));
+const briefing = openingBriefing(validateKnowledge(value));
+const filed = new Set(value.articles.flatMap(a => a.body.flatMap(c => c.facts)));
+const unfiled = new Set(value.facts.map(f => f.id).filter(id => !filed.has(id)));
+const shown = [...briefing.printed.world, ...briefing.printed.index].filter(id => unfiled.has(id));
+console.log(JSON.stringify({value, printed:briefing.printed, text:briefing.text, expected:new Set(shown).size,
+  index:briefing.printed.index.length}));
+"""
+    done = subprocess.run(['node', '--input-type=module', '-e', script], cwd=root, capture_output=True, text=True,
+                          timeout=60)
+    assert done.returncode == 0, done.stderr[-1500:]
+    found = json.loads(done.stdout)
+    printed = found['printed']
+    # The fixture must put standalone facts in World Situation as well as the Tactical Index.
+    assert any(identity.startswith('state-') for identity in printed['world'])
+    assert found['expected'] > found['index'] > 0
+    campaign = Campaign(tmp_path/'admission')
+    actor = 'actor-1'
+    write(campaign.path/'delivered-knowledge.json', found['value'])
+    campaign.turn(actor, 'request-1')
+    campaign.event(actor, type='knowledge-delivery', kind='briefing', receiving_player_request_id='request-1',
+                   outcome='delivered', version='v1', delivered_knowledge_schema=found['value']['schema'],
+                   printed=printed, text=found['text'])
+    result = endurance_eval.evaluate([campaign.seal()])
+    row = result['briefing_omissions']['briefings'][0]
+    assert row['shown_standalone_facts'] == found['expected']
+    assert row['printed_counts']['index'] == found['index']
+
+
+def test_shown_standalone_facts_without_a_snapshot_falls_back_to_the_printed_index():
+    printed = dict(world=['a'], index=['b', 'c'])
+    assert endurance_eval._shown_standalone_facts(dict(printed=printed), None) == 2
+    assert endurance_eval._shown_standalone_facts(dict(index_ids=['x']), None) == 1
+    snapshot = dict(facts=[dict(id='a'), dict(id='b'), dict(id='f')],
+                    articles=[dict(body=[dict(facts=['f'])])])
+    assert endurance_eval._shown_standalone_facts(dict(printed=dict(world=['a', 'f'], index=['b'])), snapshot) == 2
