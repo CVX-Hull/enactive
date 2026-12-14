@@ -487,10 +487,10 @@ def test_the_prompt_world_article_example_passes_the_curator_gate(tmp_path, cont
             declared_axes=check.declared_axes(base.provenance, session_labels),
         )
 
-    door_id = 'west-corridor-north-door-open'
+    door_id = 'west-corridor-north-door-locked'
     passage_id = 'west-corridor-side-passage-blocked'
     readings = [
-        (door_id, 'west-corridor-north-door', 'The north door is open.'),
+        (door_id, 'west-corridor-north-door', 'The north door is locked.'),
         (passage_id, 'west-corridor-side-passage', 'The side passage is blocked.'),
     ]
     changes = [
@@ -519,12 +519,12 @@ def test_the_prompt_world_article_example_passes_the_curator_gate(tmp_path, cont
 
     later_frame = f'{trace_id}-3'
     replacement = dict(
-        schema=check.FACT, record='fact', id='west-corridor-north-door-closed',
-        statement_kind='state', state_key='west-corridor-north-door', text='The north door is closed.',
+        schema=check.FACT, record='fact', id='west-corridor-north-door-broken',
+        statement_kind='state', state_key='west-corridor-north-door', text='The north door is broken open.',
         tags=['access'], links=[], citations=[later_frame],
     )
     transition = dict(schema=check.SUBMISSION, base_version=candidate.version,
-                      summary='Record the closed north door',
+                      summary='Record the broken north door',
                       changes=[dict(op='supersede_fact', ids=[door_id], reason_kind='changed', fact=replacement)])
     rejected, errors = evaluate(transition, candidate, 'update-corridor', {later_frame: frames[later_frame]}, labels)
     assert rejected is None
@@ -533,7 +533,7 @@ def test_the_prompt_world_article_example_passes_the_curator_gate(tmp_path, cont
 
     transition['changes'].append(dict(
         op='edit_article', slug=article['slug'],
-        set_lead="The west corridor's north door is closed and its side passage is blocked.",
+        set_lead="The west corridor's north door is broken open and its side passage is blocked.",
         replace_claims=[dict(index=0, old_text=article['body'][0]['text'], old_facts=[door_id],
                              text=replacement['text'], facts=[replacement['id']])],
     ))
@@ -651,7 +651,8 @@ SUMMARY_FIELDS = {'window', 'coverage', 'schema', 'kind', 'arm', 'model', 'effor
                   'sandbox', 'errors', 'refused', 'submissions', 'accepted', 'rejected', 'unresolved', 'verdicts', 'drafts', 'published_after', 'hint_resolutions', 'delayed_outcomes',
                   'requests', 'time_to_first_request_seconds', 'first_request_prompt_tokens', 'requested_service_tier', 'applied_service_tiers',
                   'tokens', 'host_reported_cost_usd', 'host_cost_complete', 'escalation_reason',
-                  'tool_calls', 'host_end', 'model_status', 'broker_refusals', 'published_before', 'session_kind'}
+                  'tool_calls', 'tool_failures', 'finish_diagnostics', 'host_end', 'model_status', 'broker_refusals',
+                  'published_before', 'session_kind'}
 
 
 @native
@@ -670,6 +671,8 @@ def test_a_dry_run_writes_a_complete_summary_per_session_and_per_run(tmp_path, m
     assert (session['accepted'], session['rejected']) == (1, 0)
     assert session['verdicts'][0]['status'] == 'published' and session['drafts']['created'] == ['notes']
     assert session['tool_calls']['by_name']['write_file'] == 2 and session['tool_calls']['failed'] == 1
+    assert [(row['name'], row['kind']) for row in session['tool_failures']] == [('read_file', 'refused')]
+    assert session['finish_diagnostics'] == dict(calls=1, rejected=0, continuation_notes=0)
     assert session['time_to_first_request_seconds'] > 0 and session['host_end'] == dict(reason='finished', ok=True)
     assert session['memory']['passed'] is False and Path(session['record']).is_dir()
     run = json.loads((out/'summary.json').read_text())
@@ -934,6 +937,29 @@ def test_host_cost_is_canonical_and_tracks_every_attempt(other_end):
         rows.insert(1, dict(type='request-end', request_id='request-2', **other_end))
     summary = runtime.telemetry([*rows, host_end])
     assert summary['host_reported_cost_usd'] == '0.0000001' and summary['host_cost_complete'] is False
+
+
+def test_the_summary_keeps_bounded_failure_diagnostics_for_an_unfinished_session():
+    """#1402: a session that ended without finish after rejected finish calls says why in its summary."""
+    call = lambda name, ok=True, **extra: dict(type='tool-call', request_id='request-1', name=name, ok=ok, bytes=1, **extra)  # noqa: E731
+    rows = [call('read_file', False, error_kind='refused', error='no such file: notes.txt'),
+            *[call('run_workbench', False, error_kind='nonzero-exit', error='exit code 1') for _ in range(20)],
+            call('write_file'),
+            call('finish', False, error_kind='submission-rejected', error='1 of 1 submissions rejected; first 01: ' + 'x' * 400),
+            dict(type='continuation-note', request_id='request-2', count=1),
+            call('finish', False, error_kind='Not A Code', error=7),
+            dict(type='continuation-note', request_id='request-3', count=2),
+            dict(type='host-end', reason='ended-without-finish', ok=False)]
+    summary = runtime.telemetry(rows)
+    assert summary['tool_calls']['failed'] == 23 and summary['host_end'] == dict(reason='ended-without-finish', ok=False)
+    failures = summary['tool_failures']
+    assert len(failures) == runtime.MAX_TOOL_FAILURES
+    assert [row['name'] for row in failures[-2:]] == ['finish', 'finish']
+    assert failures[-2]['kind'] == 'submission-rejected' and len(failures[-2]['error']) == runtime.TOOL_FAILURE_CHARS
+    assert failures[-1] == dict(request_id='request-1', name='finish', kind='unclassified', error=None)
+    assert summary['finish_diagnostics'] == dict(calls=2, rejected=2, continuation_notes=2)
+    clean = runtime.telemetry([call('finish'), dict(type='host-end', reason='finished', ok=True)])
+    assert clean['tool_failures'] == [] and clean['finish_diagnostics'] == dict(calls=1, rejected=0, continuation_notes=0)
 
 
 @native

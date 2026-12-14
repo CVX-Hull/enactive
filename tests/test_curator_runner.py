@@ -494,6 +494,23 @@ def test_broker_gateway_exhaustion_counts_as_a_provider_failure_and_retries_the_
     assert runner.poll() and runner.cursor > 0 and runner.session_failures() == 0
 
 
+def test_an_unfinished_session_with_failure_diagnostics_is_an_ordinary_aborted_failure(world):
+    """#1402: the additive summary diagnostics change neither the outcome nor the retry rule."""
+    world.play(1, 20)
+    unfinished = _outcome(dict(
+        run_state='completed', session_state='aborted', session_id='w-1', broker_refusals=[],
+        sandbox=dict(stopped=None, returncode=1, survivors=[]),
+        host_end=dict(reason='ended-without-finish', ok=False),
+        tool_calls=dict(count=3, failed=2, by_name={'finish': 2, 'write_file': 1}, bytes=10),
+        tool_failures=[dict(request_id='request-2', name='finish', kind='submission-rejected', error='1 of 1 submissions rejected')] * 2,
+        finish_diagnostics=dict(calls=2, rejected=2, continuation_notes=2)))
+    assert (unfinished.state, unfinished.stop, unfinished.error, unfinished.provider_error) == ('aborted', None, None, False)
+    assert 'tool_failures' not in unfinished.details and 'finish_diagnostics' not in unfinished.details
+    world.outcomes = [lambda window: unfinished]
+    runner = world.runner()
+    assert runner.poll() and runner.cursor == 0 and runner.session_failures() == 1
+
+
 def test_a_broker_reservation_refusal_stops_cleanly_without_moving_the_cursor(world):
     world.play(1, 20)
     policy = _outcome(dict(run_state='broker-refusal', session_state='sealed',

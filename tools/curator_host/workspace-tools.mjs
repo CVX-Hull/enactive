@@ -241,8 +241,11 @@ export async function runWorkbench(root, { args }, { python, env, timeoutSeconds
     { cwd: join(root, 'workbench'), env, timeoutSeconds, limit: WORKBENCH_OUTPUT_BYTES });
   const notes = [truncated ? `[output truncated at ${WORKBENCH_OUTPUT_BYTES} bytes; narrow the query]` : '',
     timedOut ? `[timed out after ${timeoutSeconds} s]` : '', error ? `[could not run: ${error.code ?? 'error'}]` : ''].filter(Boolean);
-  return textResult([`exit code: ${code ?? 'none'}`, out ? `--- stdout ---\n${out}` : '', err ? `--- stderr ---\n${err}` : '', ...notes]
+  const result = textResult([`exit code: ${code ?? 'none'}`, out ? `--- stdout ---\n${out}` : '', err ? `--- stderr ---\n${err}` : '', ...notes]
     .filter(Boolean).join('\n'), code !== 0);
+  // The host's failure telemetry gets the exit status and notes only, never the output.
+  return code === 0 ? result : { ...result, failure: { kind: timedOut ? 'timeout' : 'nonzero-exit',
+    error: [`exit code ${code ?? 'none'}`, ...notes].join(' ') } };
 }
 
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -333,16 +336,20 @@ export async function validateSubmission(root, { submission }, { python, env, ti
   const run = await capture(python, ['-m', 'harness.curator.validate', `--workspace=${root}`,
     ...(submission === null ? [] : [`--submission=${submission}`])],
     { cwd: workbench, env: childEnv, timeoutSeconds, limit: VALIDATOR_OUTPUT_BYTES });
-  const failed = reason => ({ ...textResult(`validation could not run: ${reason}`, true), validation: null });
-  if (run.error) return failed(run.error.code ?? 'error');
-  if (run.timedOut) return failed(`timed out after ${timeoutSeconds} s`);
-  if (run.truncated) return failed(`the validator wrote more than ${VALIDATOR_OUTPUT_BYTES} bytes`);
+  const failed = (reason, telemetryError) => ({
+    ...textResult(`validation could not run: ${reason}`, true),
+    validation: null,
+    failure: { kind: 'validation-unavailable', error: telemetryError },
+  });
+  if (run.error) return failed(run.error.code ?? 'error', `validator error ${run.error.code ?? 'error'}`);
+  if (run.timedOut) return failed(`timed out after ${timeoutSeconds} s`, `validator timed out after ${timeoutSeconds} s`);
+  if (run.truncated) return failed(`the validator wrote more than ${VALIDATOR_OUTPUT_BYTES} bytes`, 'validator output exceeded limit');
   if (run.code !== 0) {
     const detail = run.stderr.trim().split('\n').at(-1)?.slice(0, 2000) || `exit code ${run.code}`;
-    return failed(detail);
+    return failed(detail, `validator exit code ${run.code}`);
   }
   let validation;
   try { validation = validationShape(JSON.parse(run.stdout)); } catch { validation = null; }
-  if (!validation || validation.submission !== submission) return failed('the validator returned an unexpected result');
+  if (!validation || validation.submission !== submission) return failed('the validator returned an unexpected result', 'unexpected validator result');
   return { ...textResult(formatValidation(validation), !validation.resolutions.ok), validation };
 }

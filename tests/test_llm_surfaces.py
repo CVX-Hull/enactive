@@ -270,6 +270,35 @@ ASSIGNMENTS = ROOT / "data/assignments"
 CDDA_TERMS = re.compile(r"\b(?:CDDA|Cataclysm|zombie|kevlar|crowbar|forge|smelt\w*|tech tree)\b", re.I)
 
 
+def test_curator_surfaces_share_finish_churn_and_creation_obligations():
+    """#1402: unfinished replies, transient binary state churn and starting-location creation evidence."""
+    prompt, grooming = _flat(CURATOR / "prompt.md"), _flat(CURATOR / "grooming.md")
+    contract, surfaces = _flat(ROOT / "docs/contracts/curator.md"), _flat(ROOT / "docs/contracts/llm-surfaces.md")
+    for text in (prompt, grooming, contract):
+        assert "transient binary local state" in text
+        assert "durable or tactically consequential" in text
+        assert "starting location" in text and "summary shows none" in text
+    for text in (prompt, grooming):
+        assert "finish" in text
+        assert CDDA_TERMS.search(text) is None
+    assert "#unfinished-sessions-and-failure-diagnostics" in surfaces
+    assert "### Unfinished sessions and failure diagnostics" in (ROOT / "docs/contracts/curator.md").read_text()
+    # The prompt's world-article example models a durable condition, not a toggled one.
+    assert "north-door-locked" in prompt and "north-door-open" not in prompt
+    reply = subprocess.run(
+        ["node", "--input-type=module", "-e",
+         "const host = await import(process.argv[1]); console.log(JSON.stringify("
+         "{note: host.CONTINUATION_NOTE, max: host.MAX_CONTINUATION_NOTES}));",
+         (CURATOR / "host.mjs").as_uri()],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    )
+    note = json.loads(reply.stdout)
+    assert note["max"] == 2
+    named = set(re.findall(r"\b(finish|write_file|validate_submission|list_dir|read_file|run_workbench|view_frame)\b", note["note"]))
+    assert named == {"finish", "write_file"}
+    assert CDDA_TERMS.search(note["note"]) is None and RETIRED.search(note["note"]) is None
+
+
 def _flat(path):
     return " ".join(path.read_text().split())
 

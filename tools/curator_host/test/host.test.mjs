@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as realDelay } from 'node:timers/promises';
-import { FLEX_DEFERRED_EXIT_CODE, PROVIDER_ERROR_EXIT_CODE, REQUEST_BODY_BUDGET_BYTES, SCHEMA, USD_PATTERN, budgetNote, instructionsFor, readingClosedAt, runCurator, validBrokerUrl, validUsd, validateConfiguration } from '../host.mjs';
+import { CONTINUATION_NOTE, FLEX_DEFERRED_EXIT_CODE, MAX_CONTINUATION_NOTES, PROVIDER_ERROR_EXIT_CODE, REQUEST_BODY_BUDGET_BYTES, SCHEMA, TOOL_FAILURE_CHARS, USD_PATTERN, budgetNote, instructionsFor, readingClosedAt, runCurator, validBrokerUrl, validUsd, validateConfiguration } from '../host.mjs';
 import { WRITABLE_DIRECTORIES, listDir, readFile as readTool, validateSubmission, viewFrame, writeFile as writeTool } from '../workspace-tools.mjs';
 
 // The repository root, whose harness/curator validator and schemas the validation tests stage into workbench/.
@@ -456,7 +456,10 @@ test('finish returns structural hint diagnostics and accepts a repaired proposal
     return backing;
   });
   assert.equal(result.ok, true);
-  assert.deepEqual(events.filter(event => event.type === 'tool-call' && event.name === 'finish').map(event => event.ok), [false, true]);
+  const finishes = events.filter(event => event.type === 'tool-call' && event.name === 'finish');
+  assert.deepEqual(finishes.map(event => event.ok), [false, true]);
+  assert.equal(finishes[0].error_kind, 'resolutions-rejected');
+  assert.equal(finishes[0].error, '1 hint resolution diagnostics; first: about must match the player hint at resolutions[0].about (const)');
   const diagnostics = payloads[1].body.messages.filter(message => message.role === 'tool').at(-1).content;
   assert.match(JSON.stringify(diagnostics), /about must match the player hint/);
   assert.doesNotMatch(JSON.stringify(events), /private-rejected-text/);
@@ -570,7 +573,9 @@ test('each note states whether the reply it asks for may still read', () => {
   assert.deepEqual(full, [false, false, false, false, true, true]);
 });
 
-test('finish checks a replacement against its current bytes', async t => {
+test('finish checks a replacement against its current bytes, and a reply without a tool call after its rejection is answered', async t => {
+  // The #1402 path: finish rejects a replaced submission, the model replies without a tool call, and the
+  // host answers with a continuation note instead of ending the session unfinished.
   requirePythonForValidator();
   const config = { ...configuration(), max_requests: 8 };
   const path = 'submissions/01/submission.json';
@@ -580,15 +585,75 @@ test('finish checks a replacement against its current bytes', async t => {
     sse([['write_file', { path, content: initial }], ['validate_submission', { submission: '01' }]]),
     sse([['write_file', { path, content: replacement }], ['finish', { summary: 'replacement' }]]),
     sse([]),
+    sse([['write_file', { path, content: addFact('repaired', 'v0') }], ['finish', { summary: 'repaired' }]]),
   ];
   const { root, result, events, payloads } = await session(t, replies, { python: PYTHON, configuration: config }, knowledge);
-  assert.deepEqual(result, { ok: false, reason: 'ended-without-finish', requests: 3, tool_calls: 4 });
-  assert.equal(events.find(event => event.type === 'tool-call' && event.name === 'finish').ok, false);
+  assert.deepEqual(result, { ok: true, reason: 'finished', requests: 4, tool_calls: 6 });
+  const finishes = events.filter(event => event.type === 'tool-call' && event.name === 'finish');
+  assert.deepEqual(finishes.map(event => event.ok), [false, true]);
+  assert.equal(finishes[0].error_kind, 'submission-rejected');
+  assert.match(finishes[0].error, /^1 of 1 submissions rejected; first 01 \(\d+ diagnostics/);
+  assert.ok(finishes[0].error.length <= TOOL_FAILURE_CHARS);
+  assert.ok(!('error_kind' in finishes[1]) && !('error' in finishes[1]));
   assert.match(JSON.stringify(payloads[2].body.messages), /based on v7 but the published version is v0/);
-  const [passed, rejected] = events.filter(event => event.type === 'submission-validated');
-  const digest = await sha256(join(root, path));
-  assert.notEqual(passed.prefix[0].sha256, digest);
-  assert.deepEqual(rejected.rejected, [{path, sha256: digest}]);
+  assert.deepEqual(events.filter(event => event.type === 'continuation-note').map(({ request_id, count }) => [request_id, count]),
+    [['request-4', 1]]);
+  assert.ok(payloads[3].body.messages.some(message => bodyText(message) === CONTINUATION_NOTE));
+  const [passed, rejected, repaired] = events.filter(event => event.type === 'submission-validated');
+  assert.notEqual(passed.prefix[0].sha256, rejected.rejected[0].sha256);
+  assert.deepEqual(rejected.rejected.map(row => row.path), [path]);
+  assert.deepEqual(repaired.prefix, [{ path, sha256: await sha256(join(root, path)) }]);
+});
+
+test('a failed tool call records a bounded classification and reason, never its output', async t => {
+  requirePythonForValidator();
+  // A workbench that prints and exits 3; no validator is staged, so validation cannot run.
+  const { events, result } = await session(t, [
+    sse([['read_file', { path: 'missing.txt' }], ['run_workbench', { args: ['steps'] }],
+      ['write_file', { path: 'submissions/01/submission.json', content: addFact('f1', 'v0') }],
+      ['validate_submission', { submission: '01' }], ['list_dir', {}]]),
+    sse([['finish', { summary: 'done' }]]),
+  ], { python: PYTHON }, async root => {
+    await mkdir(join(root, 'workbench/harness/trace'), { recursive: true });
+    for (const name of ['harness/__init__.py', 'harness/trace/__init__.py']) await writeNodeFile(join(root, 'workbench', name), '');
+    await writeNodeFile(join(root, 'workbench/harness/trace/workbench.py'),
+      'import sys\nprint("workbench-output-" * 20)\nprint("workbench-output-", file=sys.stderr)\nsys.exit(3)\n');
+  });
+  assert.equal(result.ok, true);
+  const calls = events.filter(event => event.type === 'tool-call');
+  assert.deepEqual(calls.map(({ name, ok, error_kind }) => [name, ok, error_kind]), [
+    ['read_file', false, 'refused'], ['run_workbench', false, 'nonzero-exit'], ['write_file', true, undefined],
+    ['validate_submission', false, 'validation-unavailable'], ['list_dir', true, undefined], ['finish', true, undefined]]);
+  assert.equal(calls[0].error, 'no such file: missing.txt');
+  assert.equal(calls[1].error, 'exit code 3');
+  assert.match(calls[3].error, /^validator exit code /);
+  assert.ok(calls.every(call => call.error === undefined || call.error.length <= TOOL_FAILURE_CHARS));
+  assert.doesNotMatch(JSON.stringify(events), /workbench-output-/);
+});
+
+test('validation telemetry omits submitted values, and SDK-rejected calls are accounted once', async t => {
+  requirePythonForValidator();
+  const secret = 'SECRET_MARKER_VALUE_12345';
+  const badSubmission = JSON.stringify({
+    schema: 'curator-submission/5', base_version: 'v0',
+    operations: [{ op: 'add_fact', fact: { schema: 'curator-fact/8', record: 'fact', id: secret, statement_kind: secret } }],
+  });
+  const { result, events } = await session(t, [
+    sse([['write_file', { path: 'submissions/01/submission.json', content: addFact('ok', 'v0') }]]),
+    sse([['write_file', { path: 'submissions/01/submission.json', content: badSubmission }], ['finish', { summary: 'bad' }]]),
+    sse([['finish', {}], ['no_such_tool', { secret }]]),
+    sse([['write_file', { path: 'submissions/01/submission.json', content: addFact('fixed', 'v0') }], ['finish', { summary: 'fixed' }]]),
+  ], { python: PYTHON, configuration: { ...configuration(), max_requests: 8 } }, knowledge);
+  assert.equal(result.ok, true);
+  const calls = events.filter(event => event.type === 'tool-call');
+  const rejectedFinish = calls.find(call => call.name === 'finish' && call.error_kind === 'submission-rejected');
+  assert.ok(rejectedFinish);
+  assert.doesNotMatch(JSON.stringify(events), new RegExp(secret));
+  const invalidFinish = calls.filter(call => call.name === 'finish' && call.error_kind === 'invalid-arguments');
+  const unknownTool = calls.filter(call => call.name === 'no_such_tool' && call.error_kind === 'unknown-tool');
+  assert.equal(invalidFinish.length, 1);
+  assert.equal(unknownTool.length, 1);
+  assert.equal(result.tool_calls, calls.length);
 });
 
 async function runHost(t, respond, args, config = configuration(), prepare = undefined) {
@@ -1071,9 +1136,49 @@ test('the original request deadline also covers the second attempt', async t => 
   } finally { controller.abort(); }
 });
 
-test('ending without finish is a failure', async t => {
-  const { result } = await session(t, [sse([])]);
-  assert.deepEqual([result.ok, result.reason], [false, 'ended-without-finish']);
+test('ending without finish is a failure after a bounded number of continuation notes', async t => {
+  const { result, events, payloads } = await session(t, [sse([]), sse([]), sse([])]);
+  assert.deepEqual(result, { ok: false, reason: 'ended-without-finish', requests: 3, tool_calls: 0 });
+  assert.deepEqual(events.filter(event => event.type === 'continuation-note').map(event => event.count),
+    Array.from({ length: MAX_CONTINUATION_NOTES }, (_, index) => index + 1));
+  // Each note is appended at the tail: every request extends the one before it.
+  for (const [previous, next] of [[0, 1], [1, 2]]) {
+    const earlier = payloads[previous].body.messages;
+    assert.equal(JSON.stringify(payloads[next].body.messages.slice(0, earlier.length)), JSON.stringify(earlier));
+  }
+  assert.equal(payloads[2].body.messages.filter(message => bodyText(message) === CONTINUATION_NOTE).length, 2);
+  assert.doesNotMatch(CONTINUATION_NOTE, /`|\b(?:CDDA|Cataclysm)\b/);
+
+  // No note is sent once the request budget is spent: a no-tool reply at the request ceiling stops as request-limit.
+  const limited = await session(t, [sse([]), sse([])], { configuration: { ...configuration(), max_requests: 2 } });
+  assert.deepEqual(limited.result, { ok: false, reason: 'request-limit', requests: 2, tool_calls: 0 });
+  assert.equal(limited.events.filter(event => event.type === 'continuation-note').length, 1);
+
+  // Hygiene exhaustion classifies as request-limit whether the 8th reply calls a tool or not.
+  const hygieneConfig = { ...configuration(), text_only: true, max_requests: 8 };
+  const hygieneNoTool = await session(t, [
+    sse([['list_dir', {}]]), sse([['list_dir', {}]]), sse([['list_dir', {}]]), sse([['list_dir', {}]]),
+    sse([['write_file', { path: 'drafts/a.txt', content: 'a' }]]), sse([['write_file', { path: 'drafts/b.txt', content: 'b' }]]),
+    sse([['write_file', { path: 'drafts/c.txt', content: 'c' }]]), sse([]),
+  ], { configuration: hygieneConfig });
+  assert.deepEqual(hygieneNoTool.result, { ok: false, reason: 'request-limit', requests: 8, tool_calls: 7 });
+  assert.equal(hygieneNoTool.events.filter(event => event.type === 'continuation-note').length, 0);
+
+  // Context capacity stops before emitting or counting a continuation note.
+  const fullConfig = configuration();
+  const fullUsage = { prompt_tokens: fullConfig.model.contextWindow - fullConfig.model.maxTokens, completion_tokens: 10, total_tokens: fullConfig.model.contextWindow, cost: 0.0001 };
+  const atCapacity = await session(t, [sse([], fullUsage), sse([])], { configuration: fullConfig });
+  assert.deepEqual(atCapacity.result, { ok: false, reason: 'context-capacity', requests: 1, tool_calls: 0 });
+  assert.equal(atCapacity.events.filter(event => event.type === 'continuation-note').length, 0);
+
+  // An expired monotonic wall deadline prevents queuing or dispatching a continuation note.
+  const expired = await session(t, [() => {
+    const until = performance.now() + 1050;
+    while (performance.now() < until) { /* hold loop past 1 s wall deadline */ }
+    return sse([]);
+  }, sse([])], { configuration: { ...configuration(), wall_seconds: 1 } });
+  assert.deepEqual(expired.result, { ok: false, reason: 'host-timeout', requests: 1, tool_calls: 0 });
+  assert.equal(expired.events.filter(event => event.type === 'continuation-note').length, 0);
 });
 
 const noteOf = body => body.messages.at(-1);

@@ -117,7 +117,9 @@ Node tests: `cd tools/curator_host && npm test`.
   `drafts/`, `resolutions/`, `scratch/`; no `..`, absolute path or link), `run_workbench` and `finish`.
   The sandbox enforces the same limits, so the host's refusals are a courtesy to the model.
 - The host stops after `finish`, the request limit, a provider error, the wall limit or
-  context capacity. A session that ends without `finish` fails.
+  context capacity. When the model replies without calling a tool while requests remain,
+  the host appends a fixed continuation note at the tail (at most twice) before stopping
+  with `ended-without-finish`. A session that ends without `finish` fails.
 - A pre-header transport failure or HTTP 502–504 or 520–524 gets at most one retry after one
   second. HTTP 429 gets that same single retry only with a valid `Retry-After` of at
   most 60 seconds (seconds or a canonical HTTP date), unless `x-should-retry: false` suppresses
@@ -130,7 +132,8 @@ Node tests: `cd tools/curator_host && npm test`.
   limits. No resources are renewed. OpenRouter documents the
   [server retry instruction](https://openrouter.ai/docs/api_reference/errors-and-debugging#retry-after-header).
 - Telemetry is JSON lines on stdout: `host-start`, `request-start`, `request-end` (tokens, cached,
-  reasoning and the provider's reported `cost`), `tool-call` (name, ok, duration, bytes) and
+  reasoning and the provider's reported `cost`), `tool-call` (name, ok, duration, bytes, plus
+  `error_kind` and bounded `error` on failure), `continuation-note` and
   `host-end`. Failed requests add bounded `failure` diagnostics: a known SDK error signature
   or explicit unknown, stream phase/chunk count and an allowlisted finish reason. Raw HTTP
   error bodies and SDK/provider error messages are not emitted. The SDK consumes error events

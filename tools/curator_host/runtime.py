@@ -237,6 +237,20 @@ def _lines(path: Path) -> list[dict]:
     return rows
 
 
+MAX_TOOL_FAILURES = 16
+TOOL_FAILURE_CHARS = 200
+TOOL_FAILURE_KIND = re.compile(r'[a-z][a-z0-9-]{0,39}')
+
+
+def _tool_failure(call: dict) -> dict:
+    """One failed `tool-call` event as a bounded summary row: which call, its classification and its reason."""
+    text = lambda key, limit: call[key][:limit] if isinstance(call.get(key), str) else None  # noqa: E731
+    kind = call.get('error_kind')
+    return dict(request_id=text('request_id', 64), name=text('name', 64),
+                kind=kind if isinstance(kind, str) and TOOL_FAILURE_KIND.fullmatch(kind) else 'unclassified',
+                error=text('error', TOOL_FAILURE_CHARS))
+
+
 def telemetry(rows: list[dict]) -> dict:
     """Digest of the host's JSON-lines telemetry."""
     start = next((r for r in rows if r.get('type') == 'host-start'), None)
@@ -262,6 +276,8 @@ def telemetry(rows: list[dict]) -> dict:
     by_name: dict[str, int] = {}
     for call in calls:
         by_name[call['name']] = by_name.get(call['name'], 0) + 1
+    failed = [call for call in calls if not call.get('ok')]
+    finishes = [call for call in calls if call.get('name') == 'finish']
     applied_tiers = sorted({r['applied_service_tier'] for r in ends if isinstance(r.get('applied_service_tier'), str)})
     return dict(
         requests=len(starts), time_to_first_request_seconds=round(starts[0]['monotonic_ms'] / 1000, 3) if starts else None,
@@ -272,8 +288,11 @@ def telemetry(rows: list[dict]) -> dict:
                     cache_write=total('cache_write_tokens'), reasoning=total('reasoning_tokens')),
         host_reported_cost_usd=format_usd(sum(costs)) if costs else None,
         host_cost_complete=all(isinstance(r.get('request_id'), str) and r['request_id'] in priced_attempts for r in starts),
-        tool_calls=dict(count=len(calls), failed=sum(1 for c in calls if not c.get('ok')), by_name=by_name,
+        tool_calls=dict(count=len(calls), failed=len(failed), by_name=by_name,
                         bytes=sum(c.get('bytes', 0) for c in calls)),
+        tool_failures=[_tool_failure(call) for call in failed[-MAX_TOOL_FAILURES:]],
+        finish_diagnostics=dict(calls=len(finishes), rejected=sum(1 for call in finishes if not call.get('ok')),
+                                continuation_notes=sum(1 for r in rows if r.get('type') == 'continuation-note')),
         host_end=dict(reason=end.get('reason'), ok=end.get('ok')) if end else None,
         broker_refusals=[r['code'] for r in rows if r.get('type') == 'broker-refusal' and isinstance(r.get('code'), str)],
         model_status=sorted({r['status'] for r in ends if r.get('status') is not None}),
