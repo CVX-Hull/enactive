@@ -969,22 +969,26 @@ status records carry no editorial rows.
 
 ### Unfinished sessions and failure diagnostics
 
-Only a passing `finish` ends a session cleanly. When a reply calls no tool and requests
-remain, the host appends a fixed continuation note at the request tail, at most twice per
-session. A session that still ends without `finish` exits with code 1 as
-`ended-without-finish` and is aborted.
+Only a passing `finish` ends a session cleanly. When a reply calls no tool and requests, wall
+time and context headroom remain, the host appends a fixed continuation note at the request
+tail, at most twice per session, and counts each note when its request starts. A no-tool reply
+at the request ceiling stops as `request-limit` so validated-prefix close-out rules apply
+([Session close-out](#session-close-out)). A session that still ends without `finish` exits with
+code 1 as `ended-without-finish` and is aborted without publishing any submission.
 
-Every failed `tool-call` event in `host-output.log` carries `error_kind` and, when known, an
-`error` of at most 200 characters:
+Every failed `tool-call` event in `host-output.log` (including pre-execution argument or
+unknown-tool refusals) carries `error_kind` and, when known, a bounded structural `error` of at
+most 200 characters that never copies submitted field values or raw validator/workbench stderr:
 
 | `error_kind` | Cause | `error` |
 | --- | --- | --- |
 | `refused` | A tool refused the call | The refusal message |
+| `invalid-arguments`, `unknown-tool` | Pre-execution tool validation failed | Fixed structural label, never argument text |
 | `internal` | An unexpected host failure | The error class name |
 | `nonzero-exit`, `timeout` | `run_workbench` failed | Exit status and notes, never the output |
-| `validation-unavailable` | The validator could not run | Its reason |
-| `submission-rejected` | `finish` found a rejected submission it requires to pass | Rejection count and the first gate diagnostic |
-| `resolutions-rejected` | Hint resolutions failed structural checks | Diagnostic count and the first `kind`, `path` and `validator` |
+| `validation-unavailable` | The validator could not run | Bounded exit status or timeout reason, never stderr |
+| `submission-rejected` | `finish` found a rejected submission it requires to pass | Rejection count, submission ID, diagnostic count and safe path prefix |
+| `resolutions-rejected` | Hint resolutions failed structural checks | Diagnostic count and safe `kind`, `path` and `validator` tokens |
 | `unclassified` | A failed result without a classification | None |
 
 The `curator-shadow/2` session summary keeps every existing key and adds `tool_failures`

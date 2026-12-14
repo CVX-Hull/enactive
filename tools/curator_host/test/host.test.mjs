@@ -592,12 +592,12 @@ test('finish checks a replacement against its current bytes, and a reply without
   const finishes = events.filter(event => event.type === 'tool-call' && event.name === 'finish');
   assert.deepEqual(finishes.map(event => event.ok), [false, true]);
   assert.equal(finishes[0].error_kind, 'submission-rejected');
-  assert.match(finishes[0].error, /^1 of 1 submissions rejected; first 01: .*based on v7 but the published version is v0/);
+  assert.match(finishes[0].error, /^1 of 1 submissions rejected; first 01 \(\d+ diagnostics/);
   assert.ok(finishes[0].error.length <= TOOL_FAILURE_CHARS);
   assert.ok(!('error_kind' in finishes[1]) && !('error' in finishes[1]));
   assert.match(JSON.stringify(payloads[2].body.messages), /based on v7 but the published version is v0/);
   assert.deepEqual(events.filter(event => event.type === 'continuation-note').map(({ request_id, count }) => [request_id, count]),
-    [['request-3', 1]]);
+    [['request-4', 1]]);
   assert.ok(payloads[3].body.messages.some(message => bodyText(message) === CONTINUATION_NOTE));
   const [passed, rejected, repaired] = events.filter(event => event.type === 'submission-validated');
   assert.notEqual(passed.prefix[0].sha256, rejected.rejected[0].sha256);
@@ -626,9 +626,34 @@ test('a failed tool call records a bounded classification and reason, never its 
     ['validate_submission', false, 'validation-unavailable'], ['list_dir', true, undefined], ['finish', true, undefined]]);
   assert.equal(calls[0].error, 'no such file: missing.txt');
   assert.equal(calls[1].error, 'exit code 3');
-  assert.match(calls[3].error, /^validation could not run: /);
+  assert.match(calls[3].error, /^validator exit code /);
   assert.ok(calls.every(call => call.error === undefined || call.error.length <= TOOL_FAILURE_CHARS));
   assert.doesNotMatch(JSON.stringify(events), /workbench-output-/);
+});
+
+test('validation telemetry omits submitted values, and SDK-rejected calls are accounted once', async t => {
+  requirePythonForValidator();
+  const secret = 'SECRET_MARKER_VALUE_12345';
+  const badSubmission = JSON.stringify({
+    schema: 'curator-submission/5', base_version: 'v0',
+    operations: [{ op: 'add_fact', fact: { schema: 'curator-fact/8', record: 'fact', id: secret, statement_kind: secret } }],
+  });
+  const { result, events } = await session(t, [
+    sse([['write_file', { path: 'submissions/01/submission.json', content: addFact('ok', 'v0') }]]),
+    sse([['write_file', { path: 'submissions/01/submission.json', content: badSubmission }], ['finish', { summary: 'bad' }]]),
+    sse([['finish', {}], ['no_such_tool', { secret }]]),
+    sse([['write_file', { path: 'submissions/01/submission.json', content: addFact('fixed', 'v0') }], ['finish', { summary: 'fixed' }]]),
+  ], { python: PYTHON, configuration: { ...configuration(), max_requests: 8 } }, knowledge);
+  assert.equal(result.ok, true);
+  const calls = events.filter(event => event.type === 'tool-call');
+  const rejectedFinish = calls.find(call => call.name === 'finish' && call.error_kind === 'submission-rejected');
+  assert.ok(rejectedFinish);
+  assert.doesNotMatch(JSON.stringify(events), new RegExp(secret));
+  const invalidFinish = calls.filter(call => call.name === 'finish' && call.error_kind === 'invalid-arguments');
+  const unknownTool = calls.filter(call => call.name === 'no_such_tool' && call.error_kind === 'unknown-tool');
+  assert.equal(invalidFinish.length, 1);
+  assert.equal(unknownTool.length, 1);
+  assert.equal(result.tool_calls, calls.length);
 });
 
 async function runHost(t, respond, args, config = configuration(), prepare = undefined) {
@@ -1124,10 +1149,36 @@ test('ending without finish is a failure after a bounded number of continuation 
   assert.equal(payloads[2].body.messages.filter(message => bodyText(message) === CONTINUATION_NOTE).length, 2);
   assert.doesNotMatch(CONTINUATION_NOTE, /`|\b(?:CDDA|Cataclysm)\b/);
 
-  // No note is sent once the request budget is spent: the session ends unfinished at its limit.
+  // No note is sent once the request budget is spent: a no-tool reply at the request ceiling stops as request-limit.
   const limited = await session(t, [sse([]), sse([])], { configuration: { ...configuration(), max_requests: 2 } });
-  assert.deepEqual(limited.result, { ok: false, reason: 'ended-without-finish', requests: 2, tool_calls: 0 });
+  assert.deepEqual(limited.result, { ok: false, reason: 'request-limit', requests: 2, tool_calls: 0 });
   assert.equal(limited.events.filter(event => event.type === 'continuation-note').length, 1);
+
+  // Hygiene exhaustion classifies as request-limit whether the 8th reply calls a tool or not.
+  const hygieneConfig = { ...configuration(), text_only: true, max_requests: 8 };
+  const hygieneNoTool = await session(t, [
+    sse([['list_dir', {}]]), sse([['list_dir', {}]]), sse([['list_dir', {}]]), sse([['list_dir', {}]]),
+    sse([['write_file', { path: 'drafts/a.txt', content: 'a' }]]), sse([['write_file', { path: 'drafts/b.txt', content: 'b' }]]),
+    sse([['write_file', { path: 'drafts/c.txt', content: 'c' }]]), sse([]),
+  ], { configuration: hygieneConfig });
+  assert.deepEqual(hygieneNoTool.result, { ok: false, reason: 'request-limit', requests: 8, tool_calls: 7 });
+  assert.equal(hygieneNoTool.events.filter(event => event.type === 'continuation-note').length, 0);
+
+  // Context capacity stops before emitting or counting a continuation note.
+  const fullConfig = configuration();
+  const fullUsage = { prompt_tokens: fullConfig.model.contextWindow - fullConfig.model.maxTokens, completion_tokens: 10, total_tokens: fullConfig.model.contextWindow, cost: 0.0001 };
+  const atCapacity = await session(t, [sse([], fullUsage), sse([])], { configuration: fullConfig });
+  assert.deepEqual(atCapacity.result, { ok: false, reason: 'context-capacity', requests: 1, tool_calls: 0 });
+  assert.equal(atCapacity.events.filter(event => event.type === 'continuation-note').length, 0);
+
+  // An expired monotonic wall deadline prevents queuing or dispatching a continuation note.
+  const expired = await session(t, [() => {
+    const until = performance.now() + 1050;
+    while (performance.now() < until) { /* hold loop past 1 s wall deadline */ }
+    return sse([]);
+  }, sse([])], { configuration: { ...configuration(), wall_seconds: 1 } });
+  assert.deepEqual(expired.result, { ok: false, reason: 'host-timeout', requests: 1, tool_calls: 0 });
+  assert.equal(expired.events.filter(event => event.type === 'continuation-note').length, 0);
 });
 
 const noteOf = body => body.messages.at(-1);

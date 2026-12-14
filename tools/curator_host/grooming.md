@@ -93,6 +93,6 @@ consequential, such as broken, barricaded, locked or newly blocked access.
 
 Use `curator-submission/5` and `curator-fact/8`. Call `finish` after writing. It checks all
 current submissions in directory order and ends in the same call when they pass. Repair any
-reported rejections and call `finish` again; rewrite a submission without an operation that cannot
-be repaired. A reply without a tool call does not end the session. Use `validate_submission` for
-an early check or to record a passing prefix while work continues.
+reported rejections and call `finish` again; when other valid operations remain, rewrite a
+submission without an irreparable operation. A reply without a tool call does not end the
+session. Use `validate_submission` for an early check or to record a passing prefix while work continues.
