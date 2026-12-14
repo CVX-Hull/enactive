@@ -1,4 +1,4 @@
-"""Free checks for the memory screen (#590) on sealed evidence. Read-only: no game, no model call, no git process.
+"""Free checks for the memory screen (#590) on sealed evidence. Read-only: no game or model call.
 
   python -m tools.memory_screen_checks store REPOSITORY... [--find LABEL=REGEX ...] [--runs RUNS...] [--json]
   python -m tools.memory_screen_checks replay RUNS... --loss LABEL:need=FRAME[,record=ID][,fact=ID] ...
@@ -9,8 +9,8 @@
 
 `store` lists every published version of a curator knowledge repository (its facts, articles and the bytes of `facts.jsonl`)
 and, for each --find pattern, the facts whose ID or text matches: the version and session that first published
-each, the frames it cites and whether a later version changed or dropped it. It reads the repository's loose
-objects itself, so nothing is written into a sealed directory; a packed repository is refused.
+each, the frames it cites and whether a later version changed or dropped it. It uses read-only Git commands
+to resolve loose and packed objects and tags.
 
 `replay` places a known loss on the lineage's request sequence: the request that returned the frame at which play
 needed the fact, when the player's own record was written, when a briefing at each actor's start would first have
@@ -38,8 +38,8 @@ import math
 from pathlib import Path
 import re
 from typing import Sequence
-import zlib
 
+from harness.curator.knowledge import KnowledgeError, Repository, _knowledge_metadata, parse_records
 from harness.curator.runner import POLL_SCHEMA, POLLS, STATUS, STATUS_SCHEMA, UNKNOWN
 from harness.evaluation.core.host import LARGE_REWRITE_CACHE_TOKENS, HostFacts, frame_source, host_facts
 from harness.evaluation.core.metrics import nearest_rank
@@ -134,63 +134,52 @@ def day(seconds: int | None) -> str | None:
     return None if seconds is None else f'day {seconds // 86400 + 1} {seconds % 86400 // 3600:02d}:{seconds % 3600 // 60:02d}'
 
 
-# --- the curator's knowledge repository, read without git ----------------------------------------------------------
+# --- the curator's knowledge repository --------------------------------------------------------------------------
 
 class StoreError(ValueError):
-    """The repository cannot be read without changing it."""
-
-
-def _object(objects: Path, identity: str) -> tuple[str, bytes]:
-    path = objects / identity[:2] / identity[2:]
-    if not path.is_file():
-        raise StoreError(f'{objects}: object {identity} is not a loose object; packed repositories are not read')
-    head, _, body = zlib.decompress(path.read_bytes()).partition(b'\0')
-    return head.split()[0].decode(), body
-
-
-def _entries(objects: Path, tree: str) -> dict[str, str]:
-    kind, body = _object(objects, tree)
-    if kind != 'tree':
-        raise StoreError(f'{objects}: {tree} is a {kind}, not a tree')
-    entries, at = {}, 0
-    while at < len(body):
-        space, end = body.index(b' ', at), body.index(b'\0', at)
-        entries[body[space + 1:end].decode()] = body[end + 1:end + 21].hex()
-        at = end + 21
-    return entries
+    """The repository could not be read as a versioned knowledge store."""
 
 
 def read_versions(repository: Path) -> list[dict]:
     """Every curator-knowledge/7 snapshot: facts and articles separately, with its byte size."""
-    objects, tags = repository / '.git' / 'objects', repository / '.git' / 'refs' / 'tags'
-    if not tags.is_dir():
-        raise StoreError(f'{repository}: no loose version tags')
+    repository = Path(repository)
+    try:
+        history = Repository(repository.parent, repository.name).snapshots()
+    except KnowledgeError as error:
+        raise StoreError(f'{repository}: {error}') from error
+    if not history:
+        raise StoreError(f'{repository}: no version tags')
     versions = []
-    for tag in sorted((p for p in tags.iterdir() if re.fullmatch(r'v\d+', p.name)), key=lambda p: int(p.name[1:])):
-        commit = tag.read_text().strip()
-        kind, body = _object(objects, commit)
-        if kind != 'commit':
-            raise StoreError(f'{repository}: {tag.name} is a {kind}, not a commit')
-        files = _entries(objects, body.split(b'\n', 1)[0].split()[1].decode())
-        message = f'{repository} {tag.name}: unsupported knowledge schema: expected curator-knowledge/7; start a new repository'
-        try:
-            metadata = json.loads(_object(objects, files['knowledge.json'])[1])
-        except (KeyError, StoreError, OSError, ValueError, RecursionError) as error:
-            raise StoreError(message) from error
-        if not isinstance(metadata, dict) or metadata.get('schema') != 'curator-knowledge/7':
-            raise StoreError(message)
-        data = _object(objects, files['facts.jsonl'])[1]
-        records = [json.loads(line) for line in data.decode('utf-8').split('\n') if line.strip()]
-        for record in records:
-            if not isinstance(record, dict) or record.get('schema') != 'curator-fact/8':
-                raise StoreError(f'{repository} {tag.name}: unsupported record schema; expected curator-fact/8')
-            if record.get('record') not in ('fact', 'article'):
-                raise StoreError(f'{repository} {tag.name}: unsupported record kind; expected fact or article')
-        message_lines = body.partition(b'\n\n')[2].decode('utf-8').splitlines()
-        session = next((line.removeprefix('session: ') for line in message_lines if line.startswith('session: ')), None)
-        versions.append(dict(version=tag.name, commit=commit, session=session, bytes=len(data),
-                             facts=[r for r in records if r['record'] == 'fact'],
-                             articles=[r for r in records if r['record'] == 'article']))
+    try:
+        with history.reading():
+            for tag in history:
+                files = history[tag]
+                message = f'{repository} {tag}: unsupported knowledge schema: expected curator-knowledge/7; start a new repository'
+                if 'knowledge.json' not in files:
+                    raise StoreError(message)
+                try:
+                    _knowledge_metadata(files['knowledge.json'])
+                except KnowledgeError as error:
+                    raise StoreError(message) from error
+                if 'facts.jsonl' not in files:
+                    raise StoreError(f'{repository} {tag}: missing facts.jsonl')
+                data = files['facts.jsonl']
+                try:
+                    records = parse_records(data)
+                except (KnowledgeError, ValueError, RecursionError) as error:
+                    raise StoreError(f'{repository} {tag}: unreadable snapshot: {error}') from error
+                for record in records:
+                    if not isinstance(record, dict) or record.get('schema') != 'curator-fact/8':
+                        raise StoreError(f'{repository} {tag}: unsupported record schema; expected curator-fact/8')
+                    if record.get('record') not in ('fact', 'article'):
+                        raise StoreError(f'{repository} {tag}: unsupported record kind; expected fact or article')
+                message_lines = history.commit_message(tag).splitlines()
+                session = next((line.removeprefix('session: ') for line in message_lines if line.startswith('session: ')), None)
+                versions.append(dict(version=tag, commit=history.commit(tag), session=session, bytes=len(data),
+                                     facts=[r for r in records if r['record'] == 'fact'],
+                                     articles=[r for r in records if r['record'] == 'article']))
+    except KnowledgeError as error:
+        raise StoreError(f'{repository}: {error}') from error
     return versions
 
 

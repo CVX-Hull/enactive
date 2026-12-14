@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const S = require('./fixtures/spectator/support.cjs');
-const {PROBE_SCHEMA, openReadOnlyPage} = require('../tools/spectator_probe.cjs');
+const {PROBE_SCHEMA, openReadOnlyPage, inspectRenderedPoll} = require('../tools/spectator_probe.cjs');
 
 let fx, out;
 before(async () => {
@@ -110,4 +110,32 @@ test('readOnlyGuard aborts unexpected same-origin mutations before transmission'
       assert.equal(state.paused, false);
     } finally { await page.close().catch(() => {}); }
   } finally { await browser.close().catch(() => {}); }
+});
+
+
+test('the rendered poll omits absent or unknown delivery and compares present endpoints exactly', async () => {
+  const browser = await S.launch();
+  try {
+    const page = await browser.newPage();
+    const schema = 'fixture-poll-schema';
+    const poll = {status_schema: schema, poll_id: 19, decision: {disposition: 'defer'}, coverage_delivery: null};
+    // Markup mirrors web/app/curator.js LatestPoll when coverage_delivery is null or 'unknown'.
+    await page.setContent(`<details id="cur-wal"><summary>Latest poll</summary>
+      <dl data-poll-id="19"><dt>Decision</dt><dd data-poll-decision="defer">Defer</dd></dl>
+    </details>`);
+    assert.equal(await inspectRenderedPoll(page, {status: poll}, schema), true);
+
+    poll.coverage_delivery = 'unknown';
+    assert.equal(await inspectRenderedPoll(page, {status: poll}, schema), true);
+
+    poll.coverage_delivery = {operation_id: 'abc', confirmed_wall: 42};
+    assert.equal(await inspectRenderedPoll(page, {status: poll}, schema), false);
+    await page.$eval('[data-poll-id]', row => {
+      row.insertAdjacentHTML('beforeend', '<dt>Coverage endpoint</dt><dd data-poll-endpoint="abc">abc</dd>'
+        + '<dt>Confirmation</dt><dd data-coverage-milestone="confirmed_wall" data-wall="42">42</dd>');
+    });
+    assert.equal(await inspectRenderedPoll(page, {status: poll}, schema), true);
+    poll.coverage_delivery.operation_id = 'different';
+    assert.equal(await inspectRenderedPoll(page, {status: poll}, schema), false);
+  } finally { await browser.close(); }
 });

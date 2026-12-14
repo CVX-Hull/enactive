@@ -389,9 +389,10 @@ async function inspectRenderedPoll(page, api, schema) {
   });
   if (!poll) return rendered.status === api.source_status;
   const delivery = poll.coverage_delivery;
-  const walls = Object.fromEntries(Object.entries(delivery || {}).filter(([key, value]) => key.endsWith('_wall') && Number.isFinite(value)));
+  const hasDelivery = Boolean(delivery && delivery !== 'unknown' && typeof delivery === 'object');
+  const walls = Object.fromEntries(Object.entries(hasDelivery ? delivery : {}).filter(([key, value]) => key.endsWith('_wall') && Number.isFinite(value)));
   return isDeepStrictEqual(rendered, {id:poll.poll_id, decision:poll.decision.disposition,
-    endpoint:delivery ? delivery.operation_id || '' : undefined, walls});
+    ...(hasDelivery ? {endpoint:delivery.operation_id || ''} : {}), walls});
 }
 
 async function observe(page, args, record, contracts) {
@@ -645,4 +646,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 2; });
-module.exports = {PROBE_SCHEMA, parse, sleepMatchesRendered, openReadOnlyPage};
+module.exports = {PROBE_SCHEMA, parse, sleepMatchesRendered, openReadOnlyPage, inspectRenderedPoll};

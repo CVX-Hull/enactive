@@ -254,8 +254,9 @@ tokens, with the same image treatment.
 
 ### Memory screen checks
 
-**`store`** reads every published version of a curator knowledge repository from its
-loose objects without a Git process. It reports each version's session, its facts and
+**`store`** reads every published version of a curator knowledge repository (loose or
+packed objects and tags) through the knowledge repository's read-only snapshot reader
+without modifying the repository. It reports each version's session, its facts and
 articles (all and current), its bytes and the facts whose text matches a pattern. It
 reads `curator-knowledge/7` repositories of `curator-fact/8` records only, so it refuses
 older stores.
