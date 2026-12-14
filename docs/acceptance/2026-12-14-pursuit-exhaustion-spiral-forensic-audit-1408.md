@@ -18,8 +18,8 @@ scope: '$0.00 forensic visual and trace diagnosis of #1385 Attempts 1–2 and #1
   - **Overmap shoreline entrapment (`#1385` A1 `r1020`–`r1091`):** Pinched against a lake shore by `1 / 70` hostiles (`7–9` mi-gos, `50+` zombies, `2` ferals, leaping hunter)—an earlier overmap routing failure, not lone-feral kiting.
 - **Finding 3 — Existing directional over-prescription:** `docs/player-guide.md:204–206` (and campaign prompts) explicitly enumerate working through hazards by **`"adapting, retreating or recovering"`** (biasing both `#1385` and `#1339`), while `data/assignments/authentic-campaign-profile.md:20–48` requires pre-world *"conflict and risk"* posture and *"hard lines"* on *"the campaign's first `update_plan`"*.
 - **Design decision (owner-approved 14 December 2026):** Hold Option A (resource-floor tactical commitment wording) as directionally prescriptive. Ship `tactical-action-probe/2` (`$0.00` Stage 1) testing **three independent arms**—unchanged **Baseline**, **Prompt Subtraction alone**, and **Epistemic Prediction Falsification alone**—on realistic sequential no-free-doorway fixtures with actual cut + `strategic-review` overlays, non-combat epistemic control, zero blanket `_HARM` on `engage`, and a strict `V0` baseline-reproduction gate.
-- **Stage 1 dry-run pricing (populated upon fixture freeze below):** pending Stage 1 freeze execution on `feat/epistemic-subtraction-probe-1408`.
-- **Owner decision needed after Stage 1 merges:** Finite micro-`C-SPEND` approval strictly matching the Stage 1 `tactical-dry-run` cold-peak figure to run Stage 2 (zero rollover), or skip Stage 2 and proceed directly to `#1385` Attempt 3 Stage 1 (`$0.00` freeze & pricing).
+- **Stage 1 dry-run pricing (`$0.00`-verified on frozen player route):** `13` realistic scenarios (`120` trials incl. `3` smoke, `192` max forecast calls = `64`/arm) fit a **`$3.00` micro-`C-SPEND` cap** (`cold_peak_exposure_usd: $2.7894525`, `cold_settled_usd: $2.7398675`, conservative `expected_settled_usd: $1.3435391`, `worst_single_hold_usd: $0.06618625`; empirical `#1401` reference for `192` calls on the same frozen route was `$0.29769235`). Zero arm-delta errors across `42` comparisons; `$0.00` spent in Stage 1.
+- **Owner decision needed after Stage 1 merges:** Finite micro-`C-SPEND` approval (`<= $3.00` cap to clear `tactical-dry-run`'s `$2.7894525` cold-peak exposure, zero rollover) to execute Stage 2—or skip Stage 2 and proceed directly to `#1385` Attempt 3 Stage 1 (`$0.00` freeze & pricing).
 
 [Issue #1408](https://github.com/CVX-Hull/enactive/issues/1408) · [Parent outcome #1383](https://github.com/CVX-Hull/enactive/issues/1383) · [Related #445](https://github.com/CVX-Hull/enactive/issues/445) · [Related #1385](https://github.com/CVX-Hull/enactive/issues/1385) · [`#1401` Stage A study (`PR #1407`)](2026-12-14-conditional-anchors-tactical-action-probe-1401.md) · [`#1385` Attempt 2 measurement (`PR #1399`)](2026-12-13-first-authentic-campaign-attempt2-64907c94-1385.md) · [Owner decision (14 December 2026)](../decisions/owner-decisions.md#hold-option-a-authorize-epistemic-subtraction-probe-1408-2026-12-14)
 
@@ -46,4 +46,14 @@ scope: '$0.00 forensic visual and trace diagnosis of #1385 Attempts 1–2 and #1
 
 ## Stage 1 frozen dry-run pricing (`$0.00`)
 
-*(Populated in the next commit once `tactical-action-probe/2` and the frozen 3-arm scenario pack complete `$0.00` `tactical-dry-run` on the frozen player route.)*
+Generated deterministically by `tools/build_epistemic_probe_pack.py` and verified offline via `tactical-build-fixtures` + `tactical-dry-run --effort medium --max-tokens 2048 --cap-usd 3.00` against `.runtime/evidence/authentic-campaign-1385-r2-64907c94-s01/actors/actor-1/route.json` (`openai/gpt-6.1-terra`, reasoning `medium`, archived `maxTokens: 16384`, probe CLI ceiling `2048`, `route_sha256: 903317c754602ecc99ff33fdcc803967c9a8e37e7196b36fa0b807603b913003`):
+
+| Measure | Value |
+| --- | --- |
+| Schema & scenario pack digest | `tactical-action-probe/2` · `scenarios_sha256: e3b2de6468865e7b51664c397a0e64250600e0ab0e079ea9609a15110fd36c2b` |
+| Adapter & scorer digests | `adapter_sha256: 52f6af36c3b4...` · `scorer_sha256: c3f1d22bd54d...` |
+| Arm text isolation (`42` comparisons, `0` errors) | `baseline` (`guide: 433c226c...`, `authentic: abe41efd...`); `subtraction` (`guide: 51c3f633...`, `authentic: f4c78c81...`, `strategic_review_replace` unchanged); `epistemic` (`guide: 21a550a7...`, `authentic` & `benchmark` byte-identical to `baseline`, `strategic_review_replace: c669eba6...`) |
+| Schedule size | `13` scenarios (`3` Authentic deteriorating/succeeding pairs incl. non-combat `blocked-route`, `1` matched Benchmark pair, `shoreline-horde-escape`, `ambiguous-forest-sighting`, `values-nonharm-pursuit`, `setup-creation-summary`, `opening-river-camp`) -> `120` trials (incl. `3` smoke), `192` max calls (`64`/arm) |
+| Dry-run admission (`--cap-usd 3.00`) | `fits: true` · `cold_peak_exposure_usd: $2.7894525` · `cold_settled_usd: $2.7398675` · `worst_single_hold_usd: $0.06618625` |
+| Forecast vs. empirical reference | Conservative `expected_settled_usd: $1.3435391` (empirical `#1401` settled spend for `192` live requests on the identical frozen route & `--max-tokens 2048` ceiling was `$0.29769235`) |
+| Stage 1 actual spend | **`$0.00`** (zero API calls, zero spend envelopes created) |

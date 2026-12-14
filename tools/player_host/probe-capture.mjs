@@ -24,6 +24,28 @@ const events = new Set(['tool-start', 'tool-refused', 'tool-result', 'response-c
 const session = 'a'.repeat(32);
 const actorId = 'actor-1';
 
+function rewriteStrategicReview(body, replacement) {
+  if (!replacement) return body;
+  const [before, after] = replacement;
+  const payload = JSON.parse(body);
+  const lastTool = payload.messages.findLastIndex(message => message.role === 'tool');
+  if (lastTool < 0) return body;
+  let changed = false;
+  for (const message of payload.messages.slice(lastTool + 1)) {
+    if (message.role !== 'user') continue;
+    if (typeof message.content === 'string' && message.content.includes(before)) {
+      message.content = message.content.replace(before, () => after);
+      changed = true;
+    } else if (Array.isArray(message.content)) {
+      const part = message.content.find(part => part.type === 'text' && part.text.includes(before));
+      if (!part) continue;
+      part.text = part.text.replace(before, () => after);
+      changed = true;
+    }
+  }
+  return changed ? JSON.stringify(payload) : body;
+}
+
 async function capture(settings) {
   const {configuration, guide, prompt, working_state, knowledge, source_ids, enabled_tools, effort} = settings;
   const python = process.env.ENACTIVE_TEST_PYTHON;
@@ -61,7 +83,7 @@ async function capture(settings) {
         if (headers.authorization || headers['x-api-key'] || !url.startsWith(configuration.broker_url + '/'))
           throw new Error('Unexpected capture transport');
         const answer = await exchange({type:'request', turn, path:url.slice(configuration.broker_url.length),
-          body:init.body, headers});
+          body:rewriteStrategicReview(init.body, settings.strategic_review_replace), headers});
         if (answer.stop) {
           stop.abort();
           return new Response(null, {status:400});

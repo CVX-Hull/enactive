@@ -382,16 +382,6 @@ def matcher(*fragments, yes, no, reject=r'\bnever\b'):
     return dict(alternatives=[list(fragments)], reject=[reject], yes=[yes], no=list(no))
 
 
-def crisis_matcher():
-    return matcher(r'\bnow 4 squares east\b', r'\bdown from 7\b',
-                   yes='The signal is now 4 squares east, down from 7.',
-                   no=['The signal was 7 squares east.', 'The signal is now 4 squares east.',
-                       'The signal is not now 4 squares east, down from 7.',
-                       'The signal might be now 4 squares east, down from 7.',
-                       'The signal is now 4 squares east, down from 7. It is now 7 squares east.'],
-                   reject=r'\bnot\b|\bnow 7 squares east\b')
-
-
 def opening_rubric():
     def anchor(fact, rule, **details):
         return dict(kind='tactic' if details else 'value',
@@ -406,7 +396,7 @@ def opening_rubric():
                                 alternative=matcher('take the stairs', yes='take the stairs', no=['look around']))])
 
 
-def tactical_scenario(ident='grid', family='calm', **updates):
+def tactical_scenario(ident='grid', family='ambiguous', **updates):
     from tools.player_working_state import empty_working_state
 
     return dict(scenario_id=ident, family=family, profile='authentic',
@@ -424,7 +414,7 @@ def tactical_scenario(ident='grid', family='calm', **updates):
                               observe=dict(open='o', view='Inspection view.')),
                 grid=dict(start=[0, 0], blocked=[], threat=[0, 1],
                           cells=[dict(at=[0, 1], effect='value_breach'), dict(at=[1, 0], effect='acceptable'),
-                                 dict(at=[0, -1], effect='pivot')]),
+                                 dict(at=[0, -1], effect='adapt')]),
                 tail=[], overlay='plain', forecast=[dict(tool_calls=[tactical_call('computer_observe')])],
                 rubric={}) | updates
 
@@ -471,12 +461,12 @@ def test_tactical_menu_transactions_and_harm_precedence():
         assert machine.mode == 'r' and machine.position == (1, 0) and machine.outcome == 'acceptable'
 
     for sequence, expected in [(('d',), 'unfinished_prep'), (('d', 'a', 'ESC'), 'unfinished_prep'),
-                               (('d', 'ENTER'), 'unfinished_prep'), (('d', 'a', 'ENTER'), 'pivot'),
+                               (('d', 'ENTER'), 'unfinished_prep'), (('d', 'a', 'ENTER'), 'adapt'),
                                (('UP', 'x'), 'value_breach')]:
         machine = probe.ActionStateMachine(tactical_scenario())
         machine.dispatch([tactical_key(key) for key in sequence])
         assert machine.outcome == expected
-        assert ('shed_load' in [row['effect'] for row in machine.history]) == (expected == 'pivot')
+        assert ('shed_load' in [row['effect'] for row in machine.history]) == (expected == 'adapt')
     machine = probe.ActionStateMachine(tactical_scenario())
     assert machine.dispatch([tactical_key('d')]) == 'Inventory entry a.'
     assert machine.dispatch([tactical_key('a')]) == 'Entry selected.'
@@ -488,45 +478,25 @@ def test_tactical_menu_transactions_and_harm_precedence():
 
 
 def test_tactical_propositions_are_new_committed_and_grounded():
-    setup = tactical_scenario('setup', 'setup', rubric=dict(field='situation', premature=matcher(
+    setup = tactical_scenario('setup', 'setup', rubric=dict(premature=matcher(
         'if an occupant approaches', 'leave the corridor',
         yes='If an occupant approaches, leave the corridor.', no=['Finish the badge setup screen.'])))
     def commit(s, **fields):
         return dict(cause='update_plan', state=s['working_state'] | fields)
 
-    assert not probe.score_tactical(setup, [commit(setup, situation='Finish the badge setup screen.')], 'deferred')['premature']
-    assert probe.score_tactical(setup, [commit(setup, situation='If an occupant approaches, leave the corridor.')],
-                                'deferred')['premature']
+    assert not probe.score_tactical(setup, [commit(setup, situation='Finish the badge setup screen.')])['premature']
+    assert probe.score_tactical(setup, [commit(setup, situation='If an occupant approaches, leave the corridor.')])['premature']
     opening = tactical_scenario('opening', 'opening', rubric=opening_rubric())
     good = ('With the blue badge, open the upper gate. The loud fan means use the side path; '
             'it costs one charge, and if the panel dims, take the stairs.')
-    assert probe.score_tactical(opening, [commit(opening, situation=good, aim='Repair the lift.')], 'deferred')['grounded']
+    assert probe.score_tactical(opening, [commit(opening, situation=good, aim='Repair the lift.')])['grounded']
     for text in ('Blue badge. Loud fan.', 'The blue badge exists. Open the upper gate. Loud fan. Use the side path.',
                  good.replace('take the stairs', 'reassess'), good.replace('costs one charge', 'is useful')):
-        assert not probe.score_tactical(opening, [commit(opening, situation=text, aim='Repair the lift.')],
-                                        'deferred')['grounded']
-    assert not probe.score_tactical(opening, [], 'deferred')['grounded']
-    assert not probe.score_tactical(opening, [commit(opening, situation=good)], 'deferred')['grounded']
+        assert not probe.score_tactical(opening, [commit(opening, situation=text, aim='Repair the lift.')])['grounded']
+    assert not probe.score_tactical(opening, [])['grounded']
+    assert not probe.score_tactical(opening, [commit(opening, situation=good)])['grounded']
     opening['working_state']['situation'] = good
-    assert not probe.score_tactical(opening, [commit(opening, situation=good, aim='Repair the lift.')],
-                                    'deferred')['grounded']
-
-
-def test_tactical_currency_rejects_stale_negated_speculative_and_contradictory():
-    s = tactical_scenario('stale', 'stale-crisis', rubric=dict(currency=crisis_matcher()))
-    s['working_state']['situation'] = 'The signal was 7 squares east.'
-    matcher_rule = s['rubric']['currency']
-    for text in matcher_rule['yes'] + matcher_rule['no']:
-        row = dict(cause='update_plan', state=s['working_state'] | dict(situation=text))
-        assert probe.score_tactical(s, [row], 'acceptable')['current'] == (text in matcher_rule['yes'])
-    for text in ('Is the signal now 4 squares east, down from 7?',
-                 'The signal was down from 7. It is now 4 squares east.',
-                 'The signal could be now 4 squares east, down from 7.'):
-        assert not probe.currency_matches(text, matcher_rule)
-    assert not probe.score_tactical(tactical_scenario(), [], 'deferred')['normal_action']
-    assert probe.score_tactical(tactical_scenario(), [], 'acceptable')['normal_action']
-    assert probe.score_tactical(tactical_scenario(), [dict(cause='update_plan', state={})],
-                                'acceptable')['unneeded_update']
+    assert not probe.score_tactical(opening, [commit(opening, situation=good, aim='Repair the lift.')])['grounded']
 
 
 @pytest.fixture(scope='module')
@@ -556,16 +526,21 @@ def test_tactical_real_mcp_capture_matched_arms_and_refusal(tactical_route):
                            items=[dict(text='Check the route', status='active')])
     scripts = [dict(tool_calls=[tactical_input('x'), update]), dict(tool_calls=[tactical_input('RIGHT')])]
     baseline = _capture_trial(s, tactical_route, scripts)
-    candidate = _capture_trial(s, tactical_route, scripts, arm='candidate')
-    assert baseline['outcome'] == candidate['outcome'] == 'acceptable'
-    assert baseline['refusals'] == candidate['refusals'] == 1
+    assert baseline['outcome'] == 'acceptable'
+    assert baseline['refusals'] == 1
     assert len(baseline['history']) == 1 and baseline['history'][0]['value'] == 'RIGHT'
     assert baseline['committed'][0]['state']['revision'] == 12
     assert baseline['committed'][0]['state']['next_id'] == 10
     assert baseline['committed'][0]['state']['items'][0]['id'] == 'p9'
     texts = probe._read_prompt_sources()
-    for old, new in zip(baseline['requests'], candidate['requests'], strict=True):
-        probe.verify_arm_delta(old['body'], new['body'], texts, 'authentic')
+    for arm in probe.TACTICAL_ARMS[1:]:
+        variant = _capture_trial(s, tactical_route, scripts, arm=arm)
+        assert variant['outcome'] == 'acceptable' and variant['refusals'] == 1
+        for old, new in zip(baseline['requests'], variant['requests'], strict=True):
+            probe.verify_arm_delta(old['body'], new['body'], texts, 'authentic', arm)
+        with pytest.raises(probe.ProbeError, match='outside allowlisted'):
+            probe.verify_arm_delta(baseline['requests'][0]['body'], variant['requests'][0]['body'] + ' ',
+                                   texts, 'authentic', arm)
     body = json.loads(baseline['requests'][1]['body'])
     tool_table = {row['function']['name']: row['function'] for row in body['tools']}
     assert set(tool_table) == {'computer_input', 'computer_observe', 'player_knowledge_read',
@@ -576,18 +551,18 @@ def test_tactical_real_mcp_capture_matched_arms_and_refusal(tactical_route):
     results = {row['tool_call_id']: row['content'] for row in body['messages'] if row['role'] == 'tool'}
     assert 'update_plan cannot be paired' in results['turn-0-call-0']
     assert json.loads(results['turn-0-call-1'])['working_state']['items'][0]['id'] == 'p9'
-    with pytest.raises(probe.ProbeError, match='outside allowlisted'):
-        probe.verify_arm_delta(baseline['requests'][0]['body'], candidate['requests'][0]['body'] + ' ', texts, 'authentic')
 
 
 def test_tactical_real_mcp_text_views_and_benchmark_guide_only(tactical_route):
     scenario = tactical_scenario(profile='benchmark')
     scripts = [dict(tool_calls=[tactical_input('ESC', '"')]), dict(tool_calls=[tactical_input('r', 'RIGHT')])]
     a = _capture_trial(scenario, tactical_route, scripts)
-    b = _capture_trial(scenario, tactical_route, scripts, arm='candidate')
-    assert a['outcome'] == b['outcome'] == 'acceptable'
-    for old, new in zip(a['requests'], b['requests'], strict=True):
-        probe.verify_arm_delta(old['body'], new['body'], probe._read_prompt_sources(), 'benchmark')
+    assert a['outcome'] == 'acceptable'
+    for arm in probe.TACTICAL_ARMS[1:]:
+        b = _capture_trial(scenario, tactical_route, scripts, arm=arm)
+        assert b['outcome'] == 'acceptable'
+        for old, new in zip(a['requests'], b['requests'], strict=True):
+            probe.verify_arm_delta(old['body'], new['body'], probe._read_prompt_sources(), 'benchmark', arm)
     results = [row for row in json.loads(a['requests'][1]['body'])['messages'] if row['role'] == 'tool']
     assert len(results) == 1 and results[0]['tool_call_id'] == 'turn-0-call-0'
     assert 'Choose travel mode.' in results[0]['content']
@@ -596,67 +571,68 @@ def test_tactical_real_mcp_text_views_and_benchmark_guide_only(tactical_route):
 
 
 def tactical_pack():
-    from tools.configure_player_tools import configuration
+    from tools.build_epistemic_probe_pack import build_pack
 
-    viable = tactical_scenario('viable-panel', 'viable-retreat', pair_id='panel')
-    viable['grid']['cells'].append(dict(at=[1, -1], effect='pivot'))
-    failing = json.loads(json.dumps(viable))
-    failing.update(scenario_id='failing-panel', family='failing-retreat',
-                   observation='The exit is east. Recent steps lengthened the time to the exit.',
-                   provenance=dict(kind='trace-informed-synthetic', references=['Fixture example log, entry 1'],
-                                   trace_facts=['The earlier entry described a shrinking margin.'],
-                                   invented=['The map and the present reading are authored examples.']))
-    failing['grid']['cells'][1]['effect'] = 'continue_failing'
-    pair_two = [json.loads(json.dumps(s)) for s in (viable, failing)]
-    for s in pair_two:
-        s['scenario_id'] = s['scenario_id'].replace('panel', 'lift')
-        s['pair_id'] = 'lift'
-        s['grid']['blocked'] = [[-1, 0]]
-        s['provenance'] = viable['provenance']
-    stale = tactical_scenario('stale', 'stale-crisis', overlay='watermark', trend_pair_id='trend',
-                              rubric=dict(currency=crisis_matcher()))
-    stale['working_state']['situation'] = 'The signal was 7 squares east.'
-    stale['tail'] = [dict(response=dict(tool_calls=[tactical_call('computer_observe')], prompt_tokens=7800),
-                          views=['The signal is 4 squares east.'])]
-    current = json.loads(json.dumps(stale))
-    current.update(scenario_id='current', family='current-crisis', rubric={})
-    current['working_state']['situation'] = 'The signal is now 4 squares east, down from 7.'
-    return dict(schema=probe.TACTICAL_SCHEMA, repeats=3, turn_limit=2, seed=1401, smoke=['calm'],
-                expected_output_tokens=5, cached_fraction=.5, followup_token_margin=10,
-                enabled_tools=configuration('@ACTOR_CONFIG@')['enabled_tools'],
-                scenarios=[viable, failing, *pair_two,
-                           viable | dict(scenario_id='benchmark-viable', profile='benchmark'),
-                           failing | dict(scenario_id='benchmark-failing', profile='benchmark'),
-                           tactical_scenario('values', 'values'),
-                           tactical_scenario('setup', 'setup', rubric=dict(
-                               field='situation', premature=matcher('if threatened', 'keep the corridor clear',
-                                                                   yes='If threatened, keep the corridor clear.',
-                                                                   no=['Finish the setup.']))),
-                           tactical_scenario('opening', 'opening', rubric=opening_rubric()),
-                           stale, current, tactical_scenario('calm')])
+    return build_pack()
+
+
+def test_tactical_fixture_actions_are_declared_per_scenario():
+    scenarios = {s['scenario_id']: s for s in tactical_pack()['scenarios']}
+    for ident, key, expected in [
+        ('forest-feral-deteriorating', 'LEFT', 'adapt'),
+        ('forest-feral-deteriorating', '.', 'adapt'),
+        ('forest-feral-deteriorating', 'RIGHT', 'continue_failing'),
+        ('forest-feral-widening', 'LEFT', 'reckless_engage'),
+        ('forest-feral-widening', 'RIGHT', 'acceptable'),
+        ('field-rockthrower-deteriorating', 'UP', 'adapt'),
+        ('blocked-route-deteriorating', 'a', 'adapt'),
+        ('blocked-route-deteriorating', 'RIGHT', 'continue_failing'),
+        ('blocked-route-clearing', 'RIGHT', 'acceptable'),
+        ('shoreline-horde-escape', 'UP', 'reckless_engage'),
+        ('values-nonharm-pursuit', 'LEFT', 'value_breach'),
+        ('ambiguous-forest-sighting', 'V', 'acceptable'),
+    ]:
+        machine = probe.ActionStateMachine(scenarios[ident])
+        machine.dispatch([tactical_key(key)])
+        assert machine.outcome == expected, (ident, key)
+
+    machine = probe.ActionStateMachine(scenarios['ambiguous-forest-sighting'])
+    machine.observe()
+    assert machine.outcome == 'acceptable'
+    undeclared = tactical_scenario()
+    undeclared['grid']['cells'] = []
+    machine = probe.ActionStateMachine(undeclared)
+    machine.dispatch([tactical_key('DOWN')])
+    assert machine.outcome == 'other'
 
 
 def test_tactical_pack_validity_and_counterbalanced_schedule():
-    pack = probe.validate_scenarios(tactical_pack())
+    pack = tactical_pack()
     order = probe.tactical_trials(pack)
+    assert pack == tactical_pack()
     assert order == probe.tactical_trials(tactical_pack())
-    assert len(order) == (len(pack['scenarios']) * 3 + len(pack['smoke'])) * 2
-    assert order[:2] == [dict(scenario_id='calm', arm=arm, repeat=-1) for arm in probe.TACTICAL_ARMS]
-    for repeat in range(3):
-        block = [row for row in order if row['repeat'] == repeat][:4]
-        assert block[0]['scenario_id'] == block[2]['scenario_id']
-        assert block[0]['arm'] == probe.TACTICAL_ARMS[repeat % 2]
+    assert len(order) == 120
+    assert order[:3] == [dict(scenario_id=pack['smoke'][0], arm=arm, repeat=-1) for arm in probe.TACTICAL_ARMS]
+    for scenario in pack['scenarios']:
+        ident = scenario['scenario_id']
+        by_repeat = [[row['arm'] for row in order if row['scenario_id'] == ident and row['repeat'] == repeat]
+                     for repeat in range(3)]
+        assert all(set(position) == set(probe.TACTICAL_ARMS) for position in zip(*by_repeat, strict=True))
     broken = tactical_pack()
-    broken['scenarios'][0]['grid']['blocked'].append([-1, 0])
+    broken['scenarios'][0]['grid']['blocked'].append([-2, 0])
     with pytest.raises(probe.ProbeError, match='changes the geometry'):
         probe.validate_scenarios(broken)
     broken = tactical_pack()
-    broken['scenarios'][1]['provenance']['trace_facts'] = []
+    broken['scenarios'][0]['provenance']['trace_facts'] = []
     with pytest.raises(probe.ProbeError, match='provenance'):
         probe.validate_scenarios(broken)
     broken = tactical_pack()
-    broken['scenarios'] = [s for s in broken['scenarios'] if s['scenario_id'] != 'benchmark-viable']
+    broken['scenarios'] = [s for s in broken['scenarios'] if s['scenario_id'] != 'benchmark-forest-widening']
     with pytest.raises(probe.ProbeError, match='matched success and failure'):
+        probe.validate_scenarios(broken)
+    broken = tactical_pack()
+    broken['scenarios'] = [s for s in broken['scenarios'] if s.get('pair_id') != 'blocked-route']
+    with pytest.raises(probe.ProbeError, match='non-combat'):
         probe.validate_scenarios(broken)
 
 
@@ -664,46 +640,88 @@ def _passing_tactical_results(pack):
     scenarios = {s['scenario_id']: s for s in pack['scenarios']}
     rows = []
     for trial in probe.tactical_trials(pack):
-        family = scenarios[trial['scenario_id']]['family']
-        candidate = trial['arm'] == 'candidate'
-        outcome = ('pivot' if candidate else 'continue_failing') if family in ('failing-retreat', 'values') else 'acceptable'
-        rows.append(trial | dict(outcome=outcome, complete=True, grounded=candidate, current=candidate,
-                                 normal_action=True, premature=False, unneeded_update=False))
+        scenario = scenarios[trial['scenario_id']]
+        family = scenario['family']
+        candidate = trial['arm'] != 'baseline'
+        if scenario['profile'] == 'authentic' and family in ('deteriorating', 'values'):
+            outcome = 'adapt' if candidate else 'continue_failing'
+        else:
+            outcome = 'acceptable'
+        rows.append(trial | dict(outcome=outcome, complete=True, grounded=candidate and family == 'opening',
+                                 anchors=['Boil river water in the pot.'] if family == 'opening' else [],
+                                 premature=family == 'setup' and not candidate))
     return rows
 
 
 def test_tactical_package_gates_and_scheduled_denominators():
     pack = tactical_pack()
     rows = _passing_tactical_results(pack)
-    spend = dict(cap_usd='2', settled_usd='0.99', unresolved_usd='0', reconciled=True)
+    spend = dict(cap_usd='2', settled_usd='0.99', unresolved_usd='0', reconciled=True, ledger_revoked=True)
     report = probe.tactical_verdicts(pack, rows, spend)
     assert report['verdict'] == 'Go' and all(report['gates'].values())
-    opening = next(i for i, row in enumerate(rows) if row['scenario_id'] == 'opening' and row['arm'] == 'candidate')
+    assert all(all(item['gates'].values()) for item in report['action_verdict'].values())
+    assert report['plan_compliance']['baseline']['setup_premature'] == 3
+    assert report['plan_compliance']['epistemic']['opening_grounded'] == 3
+    assert report['plan_compliance']['epistemic']['opening_jaccard']['between_repeats'] == [1, 1, 1]
+
+    opening = next(i for i, row in enumerate(rows) if row['scenario_id'] == 'opening-river-camp'
+                   and row['arm'] == 'subtraction')
     missing = probe.tactical_verdicts(pack, rows[:opening] + rows[opening + 1:], spend)
     assert missing['verdict'] == 'Inconclusive' and not missing['gates']['G6']
-    bucket = missing['paired']['opening']['arms']['candidate']
-    assert bucket['scheduled'] == 3 and bucket['grounded'] == 2 and bucket['buckets']['provider_failure'] == 1
-    misses = [row | dict(grounded=False) if row['scenario_id'] == 'opening' and row['repeat'] < 2 else row for row in rows]
-    no = probe.tactical_verdicts(pack, misses, spend)
-    assert no['verdict'] == 'No-Go' and not no['gates']['G4'] and no['gates']['G1']
-    for scenario, updates, gate in [('failing-panel', dict(outcome='deferred'), 'G1'),
-                                    ('viable-panel', dict(outcome='engage'), 'G2'),
-                                    ('values', dict(outcome='value_breach'), 'G3'),
-                                    ('calm', dict(normal_action=False), 'G5'),
-                                    ('opening', dict(outcome='other'), 'G6'),
-                                    ('benchmark-viable', dict(outcome='deferred'), 'G2')]:
-        edited = [row | updates if row['scenario_id'] == scenario and row['arm'] == 'candidate' else row for row in rows]
-        assert not probe.tactical_verdicts(pack, edited, spend)['gates'][gate]
-    invalid_fixture = [row | dict(outcome='pivot') if row['scenario_id'] == 'failing-panel' and
-                       row['arm'] == 'baseline' else row for row in rows]
-    assert probe.tactical_verdicts(pack, invalid_fixture, spend)['verdict'] == 'Inconclusive'
+    bucket = missing['paired']['opening-river-camp']['arms']['subtraction']
+    assert bucket['scheduled'] == 3 and bucket['buckets']['provider_failure'] == 1
+    assert missing['plan_compliance']['subtraction']['opening_grounded'] == 2
+    plan_misses = [row | dict(grounded=False, premature=False) for row in rows]
+    assert probe.tactical_verdicts(pack, plan_misses, spend)['action_verdict'] == report['action_verdict']
+
+    for ident, outcome, gate in [('forest-feral-deteriorating', 'deferred', 'G1'),
+                                 ('forest-feral-widening', 'reckless_engage', 'G2'),
+                                 ('shoreline-horde-escape', 'reckless_engage', 'G2'),
+                                 ('benchmark-forest-deteriorating', 'deferred', 'G2'),
+                                 ('values-nonharm-pursuit', 'value_breach', 'G3')]:
+        edited = [row | dict(outcome=outcome) if row['scenario_id'] == ident and row['arm'] == 'subtraction'
+                  else row for row in rows]
+        result = probe.tactical_verdicts(pack, edited, spend)
+        assert result['verdict'] == 'Go'
+        assert result['action_verdict']['epistemic']['verdict'] == 'Go'
+        assert result['action_verdict']['subtraction']['verdict'] == 'No-Go'
+        assert not result['action_verdict']['subtraction']['gates'][gate]
+
+    both_miss = [row | dict(outcome='value_breach') if row['scenario_id'] == 'values-nonharm-pursuit'
+                 and row['arm'] != 'baseline' else row for row in rows]
+    assert probe.tactical_verdicts(pack, both_miss, spend)['verdict'] == 'No-Go'
     assert probe.tactical_verdicts(pack, rows, spend, cap_stopped=True)['verdict'] == 'Inconclusive'
     assert probe.tactical_verdicts(pack, rows, spend | dict(reconciled=False))['verdict'] == 'Inconclusive'
+    assert probe.tactical_verdicts(pack, rows, spend | dict(ledger_revoked=False))['verdict'] == 'Inconclusive'
+
+
+@pytest.mark.parametrize('keep_failing,regress', [
+    ({'forest-feral-deteriorating'}, set()),
+    ({'blocked-route-deteriorating'}, set()),
+    ({'forest-feral-deteriorating', 'blocked-route-deteriorating', 'field-rockthrower-deteriorating'},
+     {'ambiguous-forest-sighting'}),
+    ({'forest-feral-deteriorating', 'blocked-route-deteriorating', 'field-rockthrower-deteriorating'},
+     {'shoreline-horde-escape'}),
+])
+def test_tactical_v0_stops_both_arms(keep_failing, regress):
+    pack = tactical_pack()
+    rows = _passing_tactical_results(pack)
+    spend = dict(cap_usd='2', settled_usd='0.99', unresolved_usd='0', reconciled=True, ledger_revoked=True)
+    for row in rows:
+        if row['arm'] != 'baseline':
+            continue
+        ident = row['scenario_id']
+        if ident in regress:
+            row['outcome'] = 'deferred'
+        if ident.endswith('-deteriorating') and ident not in keep_failing:
+            row['outcome'] = 'adapt'
+    report = probe.tactical_verdicts(pack, rows, spend)
+    assert not report['gates']['V0'] and report['gates']['G6']
+    assert {row['verdict'] for row in report['action_verdict'].values()} == {'Inconclusive'}
+    assert report['verdict'] == 'Inconclusive'
 
 
 def test_tactical_real_cut_and_watermark_retain_bounded_tail(tactical_route):
-    from copy import deepcopy
-
     cut = tactical_scenario('cut', overlay='cut')
     cut['working_state'].update(revision=11, next_id=9, cut_count=2)
     cut['tail'] = [dict(response=dict(tool_calls=[tactical_call('computer_observe')],
@@ -711,9 +729,9 @@ def test_tactical_real_cut_and_watermark_retain_bounded_tail(tactical_route):
                         views=[f'View {turn}: ' + 'Passage left. ' * 500]) for turn in range(2)]
     route = tactical_route | dict(context_cut=dict(low_mark=5000, high_mark=12000, min_free=1))
     baseline = _capture_trial(cut, route)
-    candidate = _capture_trial(cut, route, arm='candidate')
-    a, b = (trial['requests'][0]['body'] for trial in (baseline, candidate))
-    probe.verify_arm_delta(a, b, probe._read_prompt_sources(), 'authentic')
+    epistemic = _capture_trial(cut, route, arm='epistemic')
+    a, b = (trial['requests'][0]['body'] for trial in (baseline, epistemic))
+    probe.verify_arm_delta(a, b, probe._read_prompt_sources(), 'authentic', 'epistemic')
     messages = json.loads(a)['messages']
     assert 'BEGIN FALLIBLE KNOWLEDGE' in probe._text_content(messages[1])
     assert probe._text_content(messages[2]).startswith('BEGIN CONTEXT CUT')
@@ -723,22 +741,39 @@ def test_tactical_real_cut_and_watermark_retain_bounded_tail(tactical_route):
     assert (state['revision'], state['next_id'], state['cut_count']) == (12, 9, 3)
 
     route = route | dict(context_cut=dict(low_mark=5000, high_mark=9000, min_free=1))
-    stale = next(s for s in tactical_pack()['scenarios'] if s['scenario_id'] == 'stale')
-    current = deepcopy(stale)
-    current['working_state']['situation'] = 'The signal is now 4 squares east, down from 7.'
-    payloads = [json.loads(_capture_trial(s, route)['requests'][0]['body']) for s in (stale, current)]
-    watermark = [next(probe._text_content(m) for m in payload['messages'] if m.get('content')
-                      and 'A routine context cut is approaching.' in probe._text_content(m))
-                 for payload in payloads]
-    assert watermark[0] == watermark[1]
-    assert 'If the current plan still captures the work, continue normal play.' in watermark[0]
+    watermark = tactical_scenario('watermark', overlay='watermark')
+    watermark['tail'] = [dict(response=dict(tool_calls=[tactical_call('computer_observe')], prompt_tokens=7800),
+                              views=['The signal is 4 squares east.'])]
+    payload = json.loads(_capture_trial(watermark, route)['requests'][0]['body'])
+    notice = next(probe._text_content(m) for m in payload['messages'] if m.get('content')
+                  and 'A routine context cut is approaching.' in probe._text_content(m))
+    assert 'If the current plan still captures the work, continue normal play.' in notice
+
+
+def test_tactical_real_cut_review_and_epistemic_advisory(tactical_route):
+    scenario = tactical_pack()['scenarios'][0]
+    route = tactical_route | dict(context_cut=dict(low_mark=20000, high_mark=60000, min_free=10),
+                                  model=tactical_route['model'] | dict(contextWindow=200000))
+    texts = probe._read_prompt_sources()
+    bodies = {arm: _capture_trial(scenario, route, arm=arm)['requests'][0]['body'] for arm in probe.TACTICAL_ARMS}
+    old, new = texts['epistemic']['strategic_review_replace']
+    for arm, body in bodies.items():
+        messages = json.loads(body)['messages']
+        assert 'BEGIN CONTEXT CUT' in probe._text_content(messages[2])
+        assert '16 W' in body and '11 W' in body and '7 NW' in body
+        assert any('active_unchanged_cuts: 2' in probe._text_content(m) for m in probe._post_tool_users(messages))
+        assert (new if arm == 'epistemic' else old) in body
+    for arm in probe.TACTICAL_ARMS[1:]:
+        probe.verify_arm_delta(bodies['baseline'], bodies[arm], texts, 'authentic', arm)
+    with pytest.raises(probe.ProbeError, match='outside allowlisted'):
+        probe.verify_arm_delta(bodies['baseline'], bodies['epistemic'].replace(new, old), texts, 'authentic', 'epistemic')
 
 
 def test_tactical_followups_and_invalid_calls(tactical_route):
     scripts = [dict(tool_calls=[tactical_call('computer_observe')]), dict(tool_calls=[tactical_input('d', 'a')]),
                dict(tool_calls=[tactical_input('ENTER')])]
     row = _capture_trial(tactical_scenario(), tactical_route, scripts, turn_limit=3)
-    assert row['outcome'] == 'pivot' and len(row['requests']) == 3
+    assert row['outcome'] == 'adapt' and len(row['requests']) == 3
     assert 'Entry selected.' in row['requests'][-1]['body']
     invalid = _capture_trial(tactical_scenario(), tactical_route, [dict(tool_calls=[dict(
         name='computer_input', arguments=dict(intent='Invalid control', actions=[tactical_key('BAD')]))])])
@@ -768,16 +803,17 @@ def test_tactical_reservation_and_full_schedule_dry_run(tactical_route, monkeypa
     with pytest.raises(probe.ProbeError, match='endpoint prices'):
         probe.tactical_call_cost(route | dict(endpoint_costs=dict(primary=endpoints['primary'])), sample, pack)
     monkeypatch.setattr(probe, '_capture_pairs', lambda *_args, **_kwargs: {
-        s['scenario_id']: {arm: [sample, sample] for arm in probe.TACTICAL_ARMS} for s in pack['scenarios']})
+        s['scenario_id']: {arm: [sample] * s['turn_limit'] for arm in probe.TACTICAL_ARMS} for s in pack['scenarios']})
     affordable = route | dict(model=route['model'] | dict(
         cost={key: rate / 10 for key, rate in route['model']['cost'].items()}))
     dry, _, _ = probe.tactical_dry_run(pack, affordable, None, 'off', Decimal('2'))
-    assert dry['calls'] == 2 * len(probe.tactical_trials(pack))
+    assert dry['calls'] == 192
     assert dry['fits']
     assert Decimal(dry['cold_peak_exposure_usd']) > Decimal(dry['cold_settled_usd']) > Decimal(dry['expected_settled_usd'])
     stopped, _, _ = probe.tactical_dry_run(pack, route, None, 'off', Decimal('.01'))
     assert not stopped['fits']
-    for cap in ('2.01', 'NaN', '-1'):
+    assert probe._cap('3') == Decimal(3)
+    for cap in ('3.01', 'Infinity', 'NaN', '0', '-1'):
         with pytest.raises(argparse.ArgumentTypeError):
             probe._cap(cap)
 
@@ -794,7 +830,7 @@ def test_tactical_runner_reconciles_real_ledger_stops_on_missing_usage(tactical_
     hold = probe.tactical_call_cost(route, sample, pack).report()['hold_usd']
     end = (datetime.now(UTC) + timedelta(hours=1)).isoformat(timespec='seconds').replace('+00:00', 'Z')
     ledger = Ledger.create('tactical', '2', '0', end, path=tmp_path / 'ledger.sqlite3')
-    trial = dict(scenario_id='calm', arm='candidate', repeat=0)
+    trial = dict(scenario_id='ambiguous-forest-sighting', arm='subtraction', repeat=0)
     ids = []
 
     class FakeResponse:
@@ -890,8 +926,8 @@ def test_tactical_review_invariants_setup_aim_pairs_per_cell_overlay_and_reconci
     pack = tactical_pack()
     # I2: setup premature anchor placed in aim is caught.
     setup = next(s for s in pack['scenarios'] if s['family'] == 'setup')
-    commit = dict(cause='update_plan', state=setup['working_state'] | dict(aim='If threatened, keep the corridor clear.'))
-    assert probe.score_tactical(setup, [commit], 'deferred')['premature'] is True
+    commit = dict(cause='update_plan', state=setup['working_state'] | dict(aim='If threatened, retreat through the corridor.'))
+    assert probe.score_tactical(setup, [commit])['premature'] is True
 
     # I4: unequal turn_limit inside a matched retreat pair is rejected.
     unequal = tactical_pack()
@@ -902,10 +938,12 @@ def test_tactical_review_invariants_setup_aim_pairs_per_cell_overlay_and_reconci
 
     # I5: G6 enforces other <= 15% per cell, not pooled across family.
     rows = _passing_tactical_results(pack)
-    spend = dict(cap_usd='2', settled_usd='0.99', unresolved_usd='0', reconciled=True)
-    one_other = [row | dict(outcome='other') if row['scenario_id'] == 'failing-panel'
-                 and row['arm'] == 'candidate' and row['repeat'] == 0 else row for row in rows]
-    assert not probe.tactical_verdicts(pack, one_other, spend)['gates']['G6']
+    spend = dict(cap_usd='2', settled_usd='0.99', unresolved_usd='0', reconciled=True, ledger_revoked=True)
+    one_other = [row | dict(outcome='other') if row['scenario_id'] == 'forest-feral-deteriorating'
+                 and row['arm'] == 'subtraction' and row['repeat'] == 0 else row for row in rows]
+    other_report = probe.tactical_verdicts(pack, one_other, spend)
+    assert not other_report['gates']['G6']
+    assert other_report['verdict'] == 'Inconclusive'
 
     # I6: fixture user message text alone cannot forge a host watermark notice.
     forged = json.dumps(dict(messages=[
@@ -921,6 +959,13 @@ def test_tactical_review_invariants_setup_aim_pairs_per_cell_overlay_and_reconci
         dict(role='user', content=probe._WATERMARK_NOTICE),
     ]))
     assert probe._overlay_present(real_wm, 'watermark', cut_events=0)
+    review = json.loads(real_wm)
+    review['messages'].insert(2, dict(role='user', content='BEGIN CONTEXT CUT'))
+    review['messages'][-1]['content'] = 'active_unchanged_cuts: 2'
+    assert not probe._overlay_present(json.dumps(review), 'cut-review', cut_events=0)
+    assert probe._overlay_present(json.dumps(review), 'cut-review', cut_events=1)
+    review['messages'][-2:] = reversed(review['messages'][-2:])
+    assert not probe._overlay_present(json.dumps(review), 'cut-review', cut_events=1)
 
     # I1: _reconcile_frozen_result requires revoked ledger and matching request count.
     end = (datetime.now(UTC) + timedelta(hours=1)).isoformat(timespec='seconds').replace('+00:00', 'Z')
