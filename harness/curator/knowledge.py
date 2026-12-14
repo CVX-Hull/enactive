@@ -41,12 +41,13 @@ def _environment() -> dict[str, str]:
     environment['GIT_TERMINAL_PROMPT'] = '0'
     environment['GIT_NO_REPLACE_OBJECTS'] = '1'
     environment['GIT_NO_LAZY_FETCH'] = '1'
+    environment['GIT_OPTIONAL_LOCKS'] = '0'
     return environment
 
 
 def _git(cwd: Path, *args: str) -> bytes:
     try:
-        done = subprocess.run(['git', '--no-optional-locks', *IDENTITY, *args], cwd=cwd, env=_environment(),
+        done = subprocess.run(['git', *IDENTITY, *args], cwd=cwd, env=_environment(),
                               capture_output=True, check=False)
     except OSError as error:
         raise KnowledgeError(f'git {args[0]} could not run: {error}') from error
@@ -141,7 +142,7 @@ class _GitObjects:
 @contextmanager
 def _git_objects(path: Path) -> Iterator[_GitObjects]:
     try:
-        with subprocess.Popen(['git', '--no-optional-locks', *IDENTITY, 'cat-file', '--batch'], cwd=path, env=_environment(),
+        with subprocess.Popen(['git', *IDENTITY, 'cat-file', '--batch'], cwd=path, env=_environment(),
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
             yield _GitObjects(process.stdin, process.stdout)
     except OSError as error:
