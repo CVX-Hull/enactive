@@ -603,7 +603,7 @@ order, runs the plan update and refuses the paired call with `plan-update-barrie
 Tools still run sequentially. Event notices append at the tail and repeat only when
 their condition changes. They include `premise-degraded`, `parked-recheck`,
 `resume-degraded`, `stall-detected`, `pre-cut-watermark` (token-growth gated, decoupled from `image_peak`),
-`strategic-review` (no active item or at least two consecutive cuts with the active item unchanged) and advisory `recurrence-cue` (multi-action cycle recurrence excluding single-key repeats). The watermark announces
+`strategic-review` (no active item, at least two consecutive cuts with the active item unchanged, or every four cuts spanned by the same active ID since its last review, activation, or four-cut-aligned carried opening) and advisory `recurrence-cue` (multi-action cycle recurrence excluding single-key repeats). The watermark announces
 a routine cut, calls for the same conditional plan update, and reminds the player to
 review `parked_cuts`, close stale parked items it no longer intends to pursue and verify
 `ready_when` before reactivating one. The host carries `active_unchanged_cuts` across handoff and

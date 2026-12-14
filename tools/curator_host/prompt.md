@@ -207,7 +207,8 @@ fluent). An article keeps its slug across revisions (`<slug>@<version>`).
     `state_key` when world-bound).
 - Record durable origin details, such as observed starting skills or equipment, as dated
   `observation` facts. When a character creation or start summary is visible, keep the exact
-  displayed build label, ratings (with their labels), starting skills and other closeout-relevant
+  displayed build label, ratings (with their labels), gameplay traits (or record none when the
+  summary shows that none are selected), starting skills and other closeout-relevant
   specifics together with the eligible summary frame citation. Use the verified fact for exact
   closeout details in later sessions and retain the frame for direct evidence when needed.
   The gameplay briefing holds at most 24 facts, so keep the summary directly searchable.
