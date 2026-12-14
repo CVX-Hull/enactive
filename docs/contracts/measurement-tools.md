@@ -23,9 +23,46 @@ their numbers for latency and delivery counts.
 | `control-summary` | `control-analysis/1` | Per `computer-session/2` database: original native dispositions and the timing distributions between intent, send and receipt. |
 | `python -m tools.memory_measure` | files under `.runtime/memory-measure/<run>/`; text, or `--json` | The [memory measure's](#memory-measure-commands) packets, judge answers, agreement and use measures. It calls no model and spends nothing. |
 | `python -m tools.process_measures` | files under `.runtime/memory-measure/<run>/`; text, or `--json` | The game-neutral process measures: `milestones packets` and `milestones events` freeze each admission's milestones; `packets`, `events`, `agreement` and `measure` judge windows and report `process-measures/2`. It calls no model and spends nothing; see [process measures](#process-measures-process-measures2). |
-| `python -m tools.strategic_planning_probe` | JSON `strategic-planning-probe/2` (`dry-run`, `score`) and `tactical-action-probe/1` (`tactical-*`) | `$0` offline Layer 2 `do_context` probe (`dry-run`, `score`; no network or model calls), plus the paired offline text-only tactical action probe (`tactical-schema`, `tactical-build-fixtures`, `tactical-capture`, `tactical-dry-run`, `tactical-run`, `tactical-score`). `tactical-capture` and `tactical-score --responses` run `$0` through `tools/player_host/probe-capture.mjs` and the real MCP server (checking allowlisted prompt deltas and host overlays); `tactical-dry-run` computes forecast cold-peak headroom (`<= $2.00` cap); `tactical-score --result` scores recorded trials (`V0` + `G1`–`G6`) and reconciles closed, revoked ledger accounting; `tactical-run` binds its loopback `SpendBroker` capability to the dedicated `spend-authorization/3` ledger via `/status` before dispatching. |
+| `python -m tools.strategic_planning_probe` | JSON `strategic-planning-probe/2` (`dry-run`, `score`) and `tactical-action-probe/2` (`tactical-*`) | Offline Layer 2 `do_context` probe (`dry-run`, `score`) and the [paired text-only tactical probe](#tactical-action-probe-tactical-action-probe2). |
 | `python -m tools.memory_reads` | text, or `--json` | For sealed historical traces, per memory read (`player_memory_query`, `player_memory_read`, `player_memory_context`) in `player-host` traces: the records returned, whether the reading actor already held each, each record's age, and the actor's calls before and after, with later calls that type a record's words, fetch a source it cites or name it marked as references. It lists and counts; it does not judge use. |
 | `python -m tools.memory_screen_checks` | text, or `--json`; `schedule` writes `curator-coverage-schedule/2` (`/1` for a sealed historical run) | Four [subcommands](#memory-screen-checks) for the [coverage-gated cut](player-host.md#coverage-gated-context-cut): `store`, `replay`, `cut` and `schedule`. |
+
+### Tactical action probe (`tactical-action-probe/2`)
+
+`python -m tools.build_epistemic_probe_pack --out PACK.json` generates and validates
+the deterministic 13-scenario pack for #1408. `tactical-schema` prints the pack
+schema. `tactical-build-fixtures` freezes a validated pack and its arm texts with
+the route, effort and output ceiling. Each matched deteriorating and succeeding
+pair shares a grid, controls, carried state and context overlay. Successive text
+observations show the trend. The fixture declares action effects by cell or key,
+so approaching a threat can be a useful adaptation or a harmful choice depending
+on the scenario.
+
+`tactical-capture` and `tactical-score --responses` use the real player host and
+MCP server over scripted text evidence at $0. The opening and forecast requests
+compare `subtraction` and `epistemic` independently with `baseline`. Subtraction
+changes the guide's hazards sentence and the Authentic anchor timing and wording.
+Epistemic changes the guide and the host's post-tool strategic-review wording in
+the capture adapter. Capture checks raw request bytes outside those spans. A
+`cut-review` fixture requires a successful host cut event, the cut marker, and an
+active-item review in a post-tool user message.
+
+`tactical-dry-run` forecasts the full counterbalanced schedule, including three
+separate smoke trials for this pack, and checks cold-peak exposure against the
+configured cap. The cap defaults to $2.00 and accepts values up to $3.00.
+`tactical-run` binds the loopback spend capability to its dedicated ledger via
+`/status` before dispatching. `tactical-score --result` requires a closed, revoked
+ledger and reconciles request counts, charges and external usage.
+
+The shared `V0` gate requires baseline reproduction of continued failure on
+distinct deteriorating scenarios and acceptable decisions on the Authentic
+controls. The shared `G6` gate requires complete trials, reconciled spend within
+cap and at most 15% `other` outcomes in each scenario/arm cell. Either gate
+failing makes both `action_verdict` entries and the overall verdict
+`Inconclusive`. Each intervention otherwise receives its own decision from
+`G1` (adaptation), `G2` (control non-regression) and `G3` (value adherence).
+`plan_compliance` reports premature setup anchors, grounded opening plans and
+opening Jaccard similarity for each arm.
 
 ### Endurance evaluation (`endurance-eval/3`)
 

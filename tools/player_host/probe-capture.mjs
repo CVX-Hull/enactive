@@ -20,9 +20,48 @@ async function exchange(value) {
   return receive();
 }
 
-const events = new Set(['tool-start', 'tool-refused', 'tool-result', 'response-complete', 'context-cut']);
+const events = new Set(['tool-start', 'tool-refused', 'tool-result', 'response-complete', 'context-cut', 'tail-notice']);
 const session = 'a'.repeat(32);
 const actorId = 'actor-1';
+
+function rewriteReviewText(text, before, after) {
+  let changed = false;
+  const rewritten = text.split('\n').map(line => {
+    if (line.includes('active_unchanged_cuts:') && line.includes('abandon_when:') && line.endsWith(before)) {
+      changed = true;
+      return line.slice(0, -before.length) + after;
+    }
+    return line;
+  }).join('\n');
+  return changed ? rewritten : null;
+}
+
+function rewriteStrategicReview(body, replacement) {
+  if (!replacement) return body;
+  const [before, after] = replacement;
+  const payload = JSON.parse(body);
+  let changed = false;
+  for (const message of payload.messages.slice(2)) {
+    if (message.role !== 'user') continue;
+    if (typeof message.content === 'string') {
+      const next = rewriteReviewText(message.content, before, after);
+      if (next !== null) {
+        message.content = next;
+        changed = true;
+      }
+    } else if (Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part.type !== 'text') continue;
+        const next = rewriteReviewText(part.text, before, after);
+        if (next !== null) {
+          part.text = next;
+          changed = true;
+        }
+      }
+    }
+  }
+  return changed ? JSON.stringify(payload) : body;
+}
 
 async function capture(settings) {
   const {configuration, guide, prompt, working_state, knowledge, source_ids, enabled_tools, effort} = settings;
@@ -61,7 +100,7 @@ async function capture(settings) {
         if (headers.authorization || headers['x-api-key'] || !url.startsWith(configuration.broker_url + '/'))
           throw new Error('Unexpected capture transport');
         const answer = await exchange({type:'request', turn, path:url.slice(configuration.broker_url.length),
-          body:init.body, headers});
+          body:rewriteStrategicReview(init.body, settings.strategic_review_replace), headers});
         if (answer.stop) {
           stop.abort();
           return new Response(null, {status:400});

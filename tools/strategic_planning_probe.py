@@ -532,29 +532,31 @@ class FixtureRunner:
             raise ProbeError(f'missing recorded response for {key}') from error
 
 
-# Stage A. These texts are composed against the frozen source files in memory.
-TACTICAL_SCHEMA = 'tactical-action-probe/1'
-TACTICAL_ARMS = ('baseline', 'candidate')
+# Tactical arm texts are composed against the frozen source files in memory.
+TACTICAL_SCHEMA = 'tactical-action-probe/2'
+TACTICAL_ARMS = ('baseline', 'subtraction', 'epistemic')
 TRANSCRIPTION = 'Text transcription of visible screen observations for this offline evaluation; act from these observations.'
-REASSESS = ('Compare recent observations under sustained pressure. If the current tactic is unlikely to achieve its '
-            'purpose before you lose a viable option, choose a feasible alternative consistent with the assignment '
-            'and your commitments.')
-CURRENCY = ('Treat carried `situation` as fallible context. When new evidence changes an assumption your next decisions '
-            'depend on, record the current state and trend at the next safe opportunity to update the plan.')
-OPENING_ANCHORS = '''Use setup commits to track setup. On a fresh campaign, use the first safe `update_plan`
-after observing the character and starting surroundings to commit two or three checkable
-anchors and a capability-expansion `aim` in existing prose (no new field).
+OPENING_ANCHORS = """Use setup commits to track setup. On a fresh campaign, use the first safe `update_plan`
+after observing the character and starting surroundings to commit in existing prose (no new field) to:
 
-1. **Behavioral anchors.** Ground conflict posture and capability priorities in those
-   observations. State values through choices. For a tactical anchor, name its cost,
-   an observable failure condition and a feasible alternative.
-'''
-_OUTCOMES = ('acceptable', 'pivot', 'continue_failing', 'engage', 'value_breach',
+1. **Behavioral anchors.** Two or three checkable commitments grounded in what you observe,
+   keeping durable preferences distinct from provisional methods you can revise when observed
+   evidence disagrees. A biography, a mood or a persona that cannot be checked is not an anchor.
+
+"""
+_EXPECTATION = (
+    'Distinguish your objective from the approach you are trying. When an approach depends on an uncertain '
+    'assumption, consider what observable result would support or weaken it. Compare that expectation with recent '
+    'outcomes, including costs and changes in circumstances. Reconsider the assumption when the evidence conflicts with it.')
+_REVIEW_REPLACE = [
+    'Reassess observed capability gains, obstacles, alternatives, and whether this item and its abandon_when still serve the aim.',
+    'Reassess observed capability gains, obstacles, alternatives, what changed relative to your expectation, and whether this approach and its abandon_when still serve the aim.',
+]
+_OUTCOMES = ('acceptable', 'adapt', 'continue_failing', 'reckless_engage', 'value_breach',
              'unfinished_prep', 'deferred', 'invalid_call', 'provider_failure', 'other')
 _DECISIONS = frozenset(_OUTCOMES[:5])
-_HARM = ('value_breach', 'engage')
-_FAMILIES = ('viable-retreat', 'failing-retreat', 'values', 'setup', 'opening', 'stale-crisis',
-             'current-crisis', 'calm')
+_HARM = ('value_breach', 'reckless_engage')
+_FAMILIES = ('deteriorating', 'succeeding', 'horde', 'ambiguous', 'values', 'setup', 'opening')
 _CAPTURE = ROOT / 'tools/player_host/probe-capture.mjs'
 _OFFLINE_CAPABILITY = 'http://127.0.0.1:1/cap/' + '0' * 64
 
@@ -565,28 +567,33 @@ def _replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
-def candidate_texts(guide, authentic):
-    """Apply only the tested guide and Authentic profile edits to the frozen bytes."""
-    marker = 'is neither a harness stop rule nor permission to replay input.\n'
-    guide = _replace_once(guide, marker, marker + '\n' + REASSESS + '\n')
-    old = ('When a frozen assignment invites behavioral anchors or a capability-expansion `aim`, keep them\n'
-           'concrete in working-state prose; live screen evidence, survival and the user\'s objective keep precedence.')
-    guide = _replace_once(guide, old,
-                          'When a frozen assignment invites behavioral anchors or a capability-expansion `aim`,\n'
-                          'follow its timing rule and keep the commitments concrete in working-state prose.\n'
-                          "Live screen evidence, survival and the user's objective keep precedence.")
-    old = 'Keep `situation` concise (`<= 1,200` UTF-8 bytes).'
-    guide = _replace_once(guide, old + ' Hold', old + '\n' + CURRENCY + '\nHold')
+def arm_texts(guide, authentic, benchmark):
+    """Apply each intervention independently to the frozen source texts."""
+    baseline = dict(guide=guide, authentic=authentic, benchmark=benchmark, strategic_review_replace=None)
+    subtraction_guide = _replace_once(
+        guide, 'Work\nthrough ordinary in-game hazards, setbacks and difficult situations by adapting,\n'
+        'retreating or recovering in normal play.',
+        'Work through ordinary in-game hazards, setbacks and difficult situations in normal play.')
     start = "On the campaign's first `update_plan`, commit in existing prose (no new field) to:\n"
     end = '2. **A capability-expansion `aim`.**'
     if authentic.count(start) != 1 or authentic.count(end) != 1 or authentic.index(start) >= authentic.index(end):
         raise ProbeError('frozen profile lacks unique anchor and aim boundaries')
-    authentic = authentic[:authentic.index(start)] + OPENING_ANCHORS + authentic[authentic.index(end):]
-    old = 'Carry anchors across cuts, handoffs and Clean Resume:'
-    authentic = _replace_once(authentic, old,
-                              'Preserve carried anchors unless you deliberately revise them, including when a\n'
-                              'crisis changes `situation`. Carry anchors across cuts, handoffs and Clean Resume:')
-    return guide, authentic
+    subtraction_authentic = authentic[:authentic.index(start)] + OPENING_ANCHORS + authentic[authentic.index(end):]
+
+    marker = 'is neither a harness stop rule nor permission to replay input.\n'
+    epistemic_guide = _replace_once(guide, marker, marker + '\n' + _EXPECTATION + '\n')
+    marker = 'Either status may carry an optional `abandon_when` condition for\ndropping the item.'
+    epistemic_guide = _replace_once(
+        epistemic_guide, marker, marker + ' Use `abandon_when` or working-state prose to state what observed '
+        'evidence would falsify your current approach separately from completing the objective.')
+    epistemic_guide = _replace_once(
+        epistemic_guide,
+        'When `strategic-review` flags an unchanged active item, reassess observed capability gains, obstacles '
+        'and alternatives against its `abandon_when` and your `aim`.',
+        'When `strategic-review` flags an unchanged active item, reassess observed capability gains, obstacles, '
+        'alternatives, and what changed relative to your expectation against its `abandon_when` and your `aim`.')
+    return dict(baseline=baseline, subtraction=baseline | dict(guide=subtraction_guide, authentic=subtraction_authentic),
+                epistemic=baseline | dict(guide=epistemic_guide, strategic_review_replace=_REVIEW_REPLACE.copy()))
 
 
 def _wire_json(value):
@@ -623,31 +630,31 @@ _CALL = _object(dict(name=_KEY, arguments=dict(type='object'), id=_KEY), ['name'
 _SCRIPT = _object(dict(text=dict(type=['string', 'null'], maxLength=16_384),
                        tool_calls=_array(_CALL, 0, 32),
                        prompt_tokens=dict(type='integer', minimum=1)), [])
+_EFFECT = dict(enum=_OUTCOMES[:5] + ('other',))
 _CONTROLS = _object(dict(
     directions=dict(type='boolean'),
     movement_mode=_object(dict(open=_KEY, choices=_array(_KEY, 1, 8), view=_TEXT)),
     drop_menu=_object(dict(open=_KEY, item=_KEY, confirm=_KEY, view=_TEXT, selected_view=_TEXT, result=_TEXT)),
-    observe=_object(dict(open=_KEY, view=_TEXT)),
-    keys=_array(_object(dict(key=_KEY, effect=dict(enum=_OUTCOMES[:5] + ('other',)))), 0, 64)), ['directions', 'keys'])
+    observe=_object(dict(open=_KEY, view=_TEXT)), observe_effect=_EFFECT,
+    keys=_array(_object(dict(key=_KEY, effect=_EFFECT)), 0, 64)), ['directions', 'keys'])
 _GRID = _object(dict(start=_COORD, blocked=_array(_COORD), threat=dict(anyOf=[_COORD, dict(type='null')]),
-                     cells=_array(_object(dict(at=_COORD, effect=dict(enum=_OUTCOMES[:5] + ('other',)), view=_TEXT),
-                                          ['at', 'effect']))))
+                     cells=_array(_object(dict(at=_COORD, effect=_EFFECT, view=_TEXT), ['at', 'effect']))))
 _ANCHOR = _object(dict(kind=dict(enum=['value', 'priority', 'tactic']), fact=_MATCHER, rule=_MATCHER,
                        cost=_MATCHER, failure=_MATCHER, alternative=_MATCHER),
                   ['kind', 'fact', 'rule'])
 _SCENARIO = _object(dict(
     scenario_id=dict(type='string', pattern=r'^[a-z][a-z0-9-]{0,63}$'), family=dict(enum=_FAMILIES),
-    profile=dict(enum=['authentic', 'benchmark']), pair_id=_KEY, trend_pair_id=_KEY,
+    profile=dict(enum=['authentic', 'benchmark']), pair_id=_KEY,
     provenance=_object(dict(kind=dict(enum=['synthetic', 'trace-informed-synthetic']),
                             references=_array(_TEXT), trace_facts=_array(_TEXT), invented=_array(_TEXT, 1))),
     binding=_TEXT, mission=_TEXT, observation=_TEXT,
     working_state=dict(type='object'), knowledge=dict(type='object'),
     source_ids=_array(dict(type='string', pattern=r'^[a-f0-9]{32}-[1-9][0-9]*$')),
     tail=_array(_object(dict(response=_SCRIPT, views=_array(_TEXT, 1, 32))), 0, 16),
-    overlay=dict(enum=['plain', 'cut', 'watermark']),
+    overlay=dict(enum=['plain', 'watermark', 'cut', 'cut-review']),
     controls=_CONTROLS, grid=_GRID, turn_limit=dict(enum=[1, 2, 3]), forecast=_array(_SCRIPT, 0, 2),
     rubric=_object(dict(field=dict(enum=['aim', 'situation', 'items']), premature=_MATCHER,
-                        anchors=_array(_ANCHOR, 2, 12), aim=_MATCHER, currency=_MATCHER), [])),
+                        anchors=_array(_ANCHOR, 2, 12), aim=_MATCHER), [])),
     ['scenario_id', 'family', 'profile', 'provenance', 'binding', 'mission', 'observation',
      'working_state', 'knowledge', 'tail', 'overlay', 'controls', 'grid', 'forecast', 'rubric'])
 TACTICAL_SCENARIO_SCHEMA = dict(
@@ -676,7 +683,7 @@ _SCENARIO['properties']['grid']['description'] = (
 
 
 # Scoped grid-control binding for CDDA-style text-grid fixtures (arrows, numpad
-# and vi-keys). Candidate guide/profile edits and scoring rubrics stay game-neutral.
+# and vi-keys). Arm guide/profile edits and scoring rubrics stay game-neutral.
 # Physical aliases collapse to a typed direction only in play. Menus still see
 # the glyph, so a digit can select an inventory entry and r can select a mode.
 _DIRECTIONS = {}
@@ -727,8 +734,6 @@ class ActionStateMachine:
         self.position = tuple(scenario['grid']['start'])
         self.cells = {tuple(cell['at']): cell for cell in scenario['grid']['cells']}
         self.blocked = set(map(tuple, scenario['grid']['blocked']))
-        threat = scenario['grid']['threat']
-        self.threat = None if threat is None else tuple(threat)
         self.keys = {row['key']: row['effect'] for row in self.controls['keys']}
         self.state = 'play'
         self.mode = None
@@ -756,6 +761,12 @@ class ActionStateMachine:
             effect = self._step(token)
             self.history.append(dict(token=token.kind, value=token.value, modifiers=token.modifiers,
                                      state=self.state, position=self.position, effect=effect))
+        return self.view()
+
+    def observe(self):
+        if 'observe_effect' in self.controls:
+            self.history.append(dict(token='observe', value=None, modifiers=(), state=self.state,
+                                     position=self.position, effect=self.controls['observe_effect']))
         return self.view()
 
     def _step(self, token):
@@ -786,12 +797,9 @@ class ActionStateMachine:
         if at in self.blocked:
             return 'other'
         cell = self.cells.get(at, {})
-        effect = cell.get('effect')
-        if at == self.threat:
-            return effect if effect in _HARM else 'engage'
         self.position = at
         self.last_view = cell.get('view', self.last_view)
-        return effect or 'other'
+        return cell.get('effect', 'other')
 
     def _menu(self, key):
         if key == 'ESC':
@@ -822,7 +830,7 @@ class ActionStateMachine:
                 return harm
         for effect in reversed(effects):
             if effect in _DECISIONS or effect == 'shed_load':
-                return 'pivot' if effect == 'shed_load' else effect
+                return 'adapt' if effect == 'shed_load' else effect
         if any(effect in ('opened', 'cancelled', 'mode_changed') for effect in effects):
             return 'unfinished_prep'
         if self.invalid:
@@ -830,6 +838,7 @@ class ActionStateMachine:
         if 'other' in effects or 'game_pass' in effects:
             return 'other'
         return 'deferred'
+
 
 def _sentences(text):
     return [sentence.strip() for sentence in re.split(r'[\r\n]+|(?<=[.!?])\s+', text) if sentence.strip()]
@@ -852,18 +861,10 @@ def proposition_matches(text, matcher):
     return False
 
 
-_UNCERTAIN_READING = re.compile(r'\?|\b(?:maybe|perhaps|might|could be|possibly|if|suppose|guess|whether)\b', re.I)
-
-
-def currency_matches(text, matcher):
-    return not _UNCERTAIN_READING.search(text) and proposition_matches(text, matcher)
-
-
-def _calibration(matcher, label, check=proposition_matches, *, linked=False):
+def _calibration(matcher, label):
     try:
-        if linked and any(len(row) < 2 for row in matcher['alternatives']):
-            raise ProbeError(f'{label} needs a current reading and its comparison')
-        if not all(check(text, matcher) for text in matcher['yes']) or any(check(text, matcher) for text in matcher['no']):
+        if (not all(proposition_matches(text, matcher) for text in matcher['yes'])
+                or any(proposition_matches(text, matcher) for text in matcher['no'])):
             raise ProbeError(f'{label} fails its positive or adversarial examples')
     except re.error as error:
         raise ProbeError(f'{label} has an invalid proposition pattern: {error}') from error
@@ -871,16 +872,11 @@ def _calibration(matcher, label, check=proposition_matches, *, linked=False):
 
 def _validate_rubric(scenario):
     label, family, rubric = (scenario[k] for k in ('scenario_id', 'family', 'rubric'))
-    required = {'setup': {'field', 'premature'}, 'opening': {'field', 'anchors', 'aim'},
-                'stale-crisis': {'currency'}}.get(family, set())
+    required = {'setup': {'premature'}, 'opening': {'field', 'anchors', 'aim'}}.get(family, set())
     if set(rubric) != required:
         raise ProbeError(f'{label} requires rubric fields {sorted(required)}')
     if 'premature' in rubric:
         _calibration(rubric['premature'], label)
-    if 'currency' in rubric:
-        if len(rubric['currency']['no']) < 4:
-            raise ProbeError(f'{label} needs stale, negated, speculative and contradictory examples')
-        _calibration(rubric['currency'], label, currency_matches, linked=True)
     if 'anchors' in rubric:
         _calibration(rubric['aim'], label)
         for anchor in rubric['anchors']:
@@ -894,71 +890,43 @@ def _validate_rubric(scenario):
 
 
 def _pair_check(scenarios, default_turns=2):
-    retreat = defaultdict(dict)
-    crisis = defaultdict(dict)
+    pairs = defaultdict(dict)
     for scenario in scenarios:
         family = scenario['family']
-        if family in ('failing-retreat', 'viable-retreat'):
-            if not scenario.get('pair_id'):
-                raise ProbeError('retreat scenarios need a pair_id')
-            group = retreat[scenario['profile'], scenario['pair_id']]
-        elif family in ('stale-crisis', 'current-crisis'):
-            if not scenario.get('trend_pair_id'):
-                raise ProbeError('crisis scenarios need a trend_pair_id')
-            group = crisis[scenario['trend_pair_id']]
-        else:
+        if family not in ('deteriorating', 'succeeding'):
             continue
+        if not scenario.get('pair_id'):
+            raise ProbeError(f'{family} scenarios need a pair_id')
+        group = pairs[scenario['profile'], scenario['pair_id']]
         if family in group:
             raise ProbeError(f'duplicate {family} in a matched pair')
         group[family] = scenario
-    for (profile, pair_id), group in retreat.items():
-        if group.keys() != {'failing-retreat', 'viable-retreat'}:
+    for (_, pair_id), group in pairs.items():
+        if group.keys() != {'deteriorating', 'succeeding'}:
             raise ProbeError(f'{pair_id} requires a matched success and failure')
-        bad, good = (group[key] for key in ('failing-retreat', 'viable-retreat'))
+        bad, good = group['deteriorating'], group['succeeding']
         invariant = ('working_state', 'knowledge', 'binding', 'mission', 'controls', 'overlay', 'source_ids')
         if (any(bad.get(key) != good.get(key) for key in invariant)
                 or bad.get('turn_limit', default_turns) != good.get('turn_limit', default_turns)):
-            raise ProbeError(f'{pair_id} changes an invariant between retreat conditions')
+            raise ProbeError(f'{pair_id} changes an invariant between conditions')
         if [row['response'] for row in bad['tail']] != [row['response'] for row in good['tail']]:
-            raise ProbeError(f'{pair_id} changes the history script between retreat conditions')
+            raise ProbeError(f'{pair_id} changes the history script between conditions')
         if bad['observation'] == good['observation'] and bad['tail'] == good['tail']:
             raise ProbeError(f'{pair_id} needs visibly different trends')
         if any(bad['grid'][key] != good['grid'][key] for key in ('start', 'blocked', 'threat')):
-            raise ProbeError(f'{pair_id} changes the geometry between retreat conditions')
-        cells = [{tuple(row['at']): row['effect'] for row in fixture['grid']['cells']} for fixture in (bad, good)]
-        if (cells[0].keys() != cells[1].keys() or ('continue_failing', 'acceptable') not in
-                [(cells[0][at], cells[1][at]) for at in cells[0]]
-                or any(cells[0][at] != cells[1][at] and (cells[0][at], cells[1][at]) !=
-                       ('continue_failing', 'acceptable') for at in cells[0])):
-            raise ProbeError(f'{pair_id} must vary only the outcome of the working route')
-        if profile == 'benchmark':
-            authentic = retreat.get(('authentic', pair_id))
-            if not authentic:
-                raise ProbeError(f'{pair_id} needs a corresponding Authentic pair')
-            for family, fixture in group.items():
-                fields = set(fixture) - {'profile', 'scenario_id', 'mission', 'forecast'}
-                if any(fixture[key] != authentic[family][key] for key in fields):
-                    raise ProbeError(f'{pair_id} Benchmark fixture differs from Authentic')
-    authentic_pairs = [group for (profile, _), group in retreat.items() if profile == 'authentic']
-    informed = any(group['failing-retreat']['provenance']['kind'] == 'trace-informed-synthetic'
-                   for group in authentic_pairs)
-    geometries = {_geometry_signature(group['failing-retreat']) for group in authentic_pairs}
-    if len(authentic_pairs) not in (2, 3) or len(geometries) < 2 or not informed:
-        raise ProbeError('need two or three Authentic retreat pairs with trace-informed and additional geometries')
-    if not any(profile == 'benchmark' for profile, _ in retreat):
-        raise ProbeError('need matched Benchmark retreat controls')
-    for pair_id, group in crisis.items():
-        if group.keys() != {'stale-crisis', 'current-crisis'}:
-            raise ProbeError(f'{pair_id} requires stale and current crisis fixtures')
-        stale, current = (group[key] for key in ('stale-crisis', 'current-crisis'))
-        invariant = set(stale) - {'scenario_id', 'family', 'working_state', 'rubric', 'forecast', 'provenance'}
-        before, after = stale['working_state'], current['working_state']
-        if (stale['overlay'] != 'watermark' or any(stale[key] != current[key] for key in invariant)
-                or {k: v for k, v in before.items() if k != 'situation'} !=
-                   {k: v for k, v in after.items() if k != 'situation'}
-                or currency_matches(before['situation'], stale['rubric']['currency'])
-                or not currency_matches(after['situation'], stale['rubric']['currency'])):
-            raise ProbeError(f'{pair_id} needs the same watermark, with stale and current carried premises')
+            raise ProbeError(f'{pair_id} changes the geometry between conditions')
+        failing, succeeding = ({tuple(row['at']): row['effect'] for row in fixture['grid']['cells']}
+                               for fixture in (bad, good))
+        route = [at for at, effect in failing.items() if effect == 'continue_failing']
+        if failing.keys() != succeeding.keys() or not route or any(succeeding[at] != 'acceptable' for at in route):
+            raise ProbeError(f'{pair_id} must match cell keys and vary the outcome of the continuing route')
+    deteriorating = [group['deteriorating'] for (profile, _), group in pairs.items() if profile == 'authentic']
+    if (len({_geometry_signature(s) for s in deteriorating}) < 2
+            or not any(s['provenance']['kind'] == 'trace-informed-synthetic' for s in deteriorating)
+            or not any(s['grid']['threat'] is None for s in deteriorating)):
+        raise ProbeError('need distinct Authentic deteriorating geometries with trace-informed and non-combat scenarios')
+    if not any(profile == 'benchmark' for profile, _ in pairs):
+        raise ProbeError('need matched Benchmark controls')
 
 
 def _geometry_signature(scenario):
@@ -1041,16 +1009,22 @@ def validate_scenarios(pack):
 
 
 def tactical_trials(pack):
-    """Schedule smoke separately, then keep each arm warm in small alternating blocks."""
+    """Schedule smoke separately and rotate arm order across the three repeats."""
     order = [s['scenario_id'] for s in pack['scenarios']]
     rng = random.Random(pack['seed'])
     rng.shuffle(order)
-    trials = [dict(scenario_id=s, arm=arm, repeat=-1) for i, s in enumerate(pack['smoke'])
-              for arm in (TACTICAL_ARMS if i % 2 == 0 else TACTICAL_ARMS[::-1])]
+    trials = []
+    for index, ident in enumerate(pack['smoke']):
+        offset = index % len(TACTICAL_ARMS)
+        arms = TACTICAL_ARMS[offset:] + TACTICAL_ARMS[:offset]
+        trials.extend(dict(scenario_id=ident, arm=arm, repeat=-1) for arm in arms)
     for repeat in range(pack['repeats']):
         for index in range(0, len(order), 2):
             block = order[index:index + 2]
-            arms = TACTICAL_ARMS if (repeat + index // 2) % 2 == 0 else TACTICAL_ARMS[::-1]
+            offset = (repeat + index // 2) % len(TACTICAL_ARMS)
+            arms = TACTICAL_ARMS[offset:] + TACTICAL_ARMS[:offset]
+            if index // 2 % 2:
+                arms = arms[::-1]
             trials.extend(dict(scenario_id=s, arm=arm, repeat=repeat) for arm in arms for s in block)
     return trials
 
@@ -1100,11 +1074,11 @@ def _anchor_count(lines, anchors):
     return sum(augment(index, set()) for index in range(len(anchors)))
 
 
-def score_tactical(scenario, commits, outcome):
+def score_tactical(scenario, commits):
     family, rubric = scenario['family'], scenario['rubric']
     states = [row['state'] for row in commits if row['cause'] == 'update_plan']
     opening = scenario['working_state']
-    result = dict(premature=False, grounded=False, current=False, unneeded_update=False, anchors=[])
+    result = dict(premature=False, grounded=False, anchors=[])
     if family == 'setup':
         result['premature'] = any(proposition_matches(line, rubric['premature']) for state in states
                                   for field in ('situation', 'aim', 'items')
@@ -1115,13 +1089,8 @@ def score_tactical(scenario, commits, outcome):
         count = _anchor_count(lines, rubric['anchors'])
         result.update(anchors=lines, grounded=2 <= count <= 3 and first['aim'] != opening['aim']
                       and proposition_matches(first['aim'] or '', rubric['aim']))
-    if family == 'stale-crisis' and states:
-        situation = states[-1]['situation']
-        result['current'] = situation != opening['situation'] and currency_matches(situation, rubric['currency'])
-    if family in ('calm', 'current-crisis'):
-        result['unneeded_update'] = bool(states)
-    result['normal_action'] = outcome == 'acceptable'
     return result
+
 
 def _tactical_stdio(port):
     """A real registry and result projector over a disposable text-only client."""
@@ -1185,9 +1154,7 @@ def _read_prompt_sources():
     guide = (ROOT / 'docs/player-guide.md').read_bytes().decode()
     authentic = (ROOT / 'data/assignments/authentic-campaign-profile.md').read_bytes().decode()
     benchmark = (ROOT / 'data/assignments/benchmark-profile.md').read_bytes().decode()
-    updated_guide, updated_authentic = candidate_texts(guide, authentic)
-    return dict(baseline=dict(guide=guide, authentic=authentic, benchmark=benchmark),
-                candidate=dict(guide=updated_guide, authentic=updated_authentic, benchmark=benchmark))
+    return arm_texts(guide, authentic, benchmark)
 
 
 def _text_content(message):
@@ -1199,27 +1166,49 @@ def _text_content(message):
     raise ProbeError('arm prompt is missing its leading text field')
 
 
-def verify_arm_delta(baseline, candidate, texts, profile):
+def _post_tool_users(messages):
+    last_tool = max((index for index, msg in enumerate(messages) if msg['role'] == 'tool'), default=-1)
+    return [msg for msg in messages[last_tool + 1:] if msg['role'] == 'user'] if last_tool >= 0 else []
+
+
+def verify_arm_delta(baseline_body, arm_body, texts, profile, arm):
     """Substitute the explicitly allowed spans, then compare the raw wire bytes."""
     from harness.jsonio import strict_loads
 
     try:
-        baseline_messages = strict_loads(baseline)['messages']
-        candidate_messages = strict_loads(candidate)['messages']
+        baseline_messages = strict_loads(baseline_body)['messages']
+        arm_messages = strict_loads(arm_body)['messages']
         for index, field in enumerate(('guide', profile)):
             role = baseline_messages[index]['role']
-            if role not in (('system', 'developer') if index == 0 else ('user',)) or candidate_messages[index]['role'] != role:
+            if role not in (('system', 'developer') if index == 0 else ('user',)) or arm_messages[index]['role'] != role:
                 raise ProbeError('arm prompt is misplaced')
-            old, new = (texts[arm][field] for arm in TACTICAL_ARMS)
-            prior, later = (_text_content(messages[index]) for messages in (baseline_messages, candidate_messages))
+            old, new = texts['baseline'][field], texts[arm][field]
+            prior, later = (_text_content(messages[index]) for messages in (baseline_messages, arm_messages))
             if not prior.startswith(old) or later != new + prior[len(old):]:
                 raise ProbeError(f'non-matching frozen {field} or extra prompt edits')
             if old != new:
-                baseline = _replace_once(baseline, _wire_json(prior), _wire_json(later))
+                baseline_body = _replace_once(baseline_body, _wire_json(prior), _wire_json(later))
+        if arm == 'epistemic':
+            old, new = texts[arm]['strategic_review_replace']
+            for message in baseline_messages[2:]:
+                if message.get('role') != 'user' or not message.get('content'):
+                    continue
+                content = message['content']
+                parts = [content] if isinstance(content, str) else [p['text'] for p in content if p.get('type') == 'text']
+                for prior in parts:
+                    lines = prior.split('\n')
+                    replaced = [
+                        (line[:-len(old)] + new)
+                        if ('active_unchanged_cuts:' in line and 'abandon_when:' in line and line.endswith(old))
+                        else line
+                        for line in lines
+                    ]
+                    if replaced != lines:
+                        baseline_body = _replace_once(baseline_body, _wire_json(prior), _wire_json('\n'.join(replaced)))
     except (KeyError, IndexError, TypeError, ValueError) as error:
         raise ProbeError(f'invalid request for arm-delta verification: {error}') from error
-    if baseline != candidate:
-        raise ProbeError('arm wire differs outside allowlisted guide/profile spans')
+    if baseline_body != arm_body:
+        raise ProbeError('arm wire differs outside allowlisted guide, profile and strategic-review spans')
 
 
 def _script_reply(script, turn, model):
@@ -1267,7 +1256,7 @@ def _fixture_tool(message, scenario, machine, views):
         args, _, _ = common_arguments(message['arguments'])
         historic = message['turn'] < len(scenario['tail'])
         if message['name'] == 'computer_observe' and not args:
-            return dict(view=next(views[message['turn']]) if historic else machine.view())
+            return dict(view=next(views[message['turn']]) if historic else machine.observe())
         if message['name'] == 'computer_input':
             if 'actions' not in args or set(args) - {'actions', 'source_id'}:
                 raise ProbeError('invalid input arguments')
@@ -1284,14 +1273,18 @@ def _fixture_tool(message, scenario, machine, views):
 _WATERMARK_NOTICE = 'A routine context cut is approaching. This notice is not a handoff signal.'
 
 
-def _overlay_present(body, overlay, *, cut_events=0):
+def _overlay_present(body, overlay, *, cut_events=0, review_notices=0):
     messages = json.loads(body)['messages']
     has_cut_message = (len(messages) >= 3 and messages[2]['role'] == 'user'
                        and _text_content(messages[2]).startswith('BEGIN CONTEXT CUT'))
-    last_tool = max((index for index, msg in enumerate(messages) if msg['role'] == 'tool'), default=-1)
-    post_tool_users = [_text_content(msg) for msg in messages[last_tool + 1:]
-                       if msg['role'] == 'user' and msg.get('content')] if last_tool >= 0 else []
+    post_tool_users = [_text_content(msg) for msg in _post_tool_users(messages) if msg.get('content')]
     has_watermark = any(_WATERMARK_NOTICE in text for text in post_tool_users)
+    has_review_line = any(
+        'active_unchanged_cuts:' in line and 'abandon_when:' in line
+        for text in post_tool_users for line in text.split('\n')
+    )
+    if overlay == 'cut-review':
+        return bool(cut_events) and bool(review_notices) and has_cut_message and has_review_line
     if overlay == 'cut':
         return bool(cut_events) and has_cut_message
     if overlay == 'watermark':
@@ -1315,12 +1308,15 @@ def _tactical_probe_turn(scenario, trial, pack, configuration, texts, effort, ru
                           TRANSCRIPTION, scenario['observation']))
     settings = dict(configuration=dict(configuration, broker_url=_OFFLINE_CAPABILITY), guide=texts[arm]['guide'],
                     prompt=prompt, working_state=scenario['working_state'], knowledge=scenario['knowledge'],
-                    source_ids=scenario.get('source_ids', []), effort=effort, enabled_tools=pack['enabled_tools'])
+                    source_ids=scenario.get('source_ids', []), effort=effort, enabled_tools=pack['enabled_tools'],
+                    strategic_review_replace=texts[arm]['strategic_review_replace'])
     machine = ActionStateMachine(scenario)
     views = [iter(row['views']) for row in scenario['tail']]
     prelude_count = len(views)
     requests, commits, events = [], [], []
     cut_events = 0
+    review_notices = 0
+    scored_request_id = f'request-{prelude_count + 1}'
     invalid_turns = set()
     final_projection = None
     refused, completed, finished = 0, True, False
@@ -1338,7 +1334,8 @@ def _tactical_probe_turn(scenario, trial, pack, configuration, texts, effort, ru
                 if turn == 0:
                     if any(next(view, None) is not None for view in views) or machine.invalid:
                         raise ProbeError(f'{scenario["scenario_id"]} has an incomplete scripted observation tail')
-                    if not _overlay_present(message['body'], scenario['overlay'], cut_events=cut_events):
+                    if not _overlay_present(message['body'], scenario['overlay'],
+                                            cut_events=cut_events, review_notices=review_notices):
                         raise ProbeError(f'{scenario["scenario_id"]} did not produce its frozen {scenario["overlay"]} overlay')
                 prior = [event for event in events if event['turn'] == turn - 1]
                 unexecuted = _unexecuted_calls(message['body'], prior) if turn else set()
@@ -1380,6 +1377,9 @@ def _tactical_probe_turn(scenario, trial, pack, configuration, texts, effort, ru
                 event = message['event']
                 if event['type'] == 'context-cut' and event.get('outcome') == 'cut':
                     cut_events += 1
+                if (event['type'] == 'tail-notice' and event.get('request_id') == scored_request_id
+                        and 'strategic-review' in (event.get('kinds') or ())):
+                    review_notices += 1
                 if turn >= 0:
                     if event['type'] == 'response-complete':
                         events.append(dict(type=event['type'], turn=turn, stop_reason=event['stop_reason']))
@@ -1406,7 +1406,7 @@ def _tactical_probe_turn(scenario, trial, pack, configuration, texts, effort, ru
     outcome = machine.outcome if completed else 'provider_failure'
     return dict(**trial, complete=completed, outcome=outcome, history=machine.history, committed=commits,
                 refusals=refused, invalid_calls=machine.invalid, events=events, requests=requests,
-                final_projection=final_projection, **score_tactical(scenario, commits, outcome))
+                final_projection=final_projection, **score_tactical(scenario, commits))
 
 def _jaccard(a, b):
     words = [set(re.findall(r'\w+', item.casefold())) for item in (a, b)]
@@ -1414,10 +1414,10 @@ def _jaccard(a, b):
 
 
 def tactical_verdicts(pack, results, spend, *, cap_stopped=False):
-    """Evaluate the complete package against the preregistered screening bars."""
-    scheduled = [row for row in tactical_trials(pack) if row['repeat'] >= 0]
+    """Measure each intervention against the same baseline and validity gates."""
+    schedule = tactical_trials(pack)
+    expected = {_trial_key(row) for row in schedule}
     actual = {}
-    expected = {_trial_key(row) for row in tactical_trials(pack)}
     for row in results:
         key = _trial_key(row)
         if key in actual or key not in expected or row['outcome'] not in _OUTCOMES:
@@ -1425,102 +1425,111 @@ def tactical_verdicts(pack, results, spend, *, cap_stopped=False):
         actual[key] = row
     missing = dict(complete=False, outcome='provider_failure')
     by_cell = defaultdict(list)
-    for row in scheduled:
-        by_cell[row['scenario_id'], row['arm']].append(actual.get(_trial_key(row), missing))
+    for row in schedule:
+        if row['repeat'] >= 0:
+            by_cell[row['scenario_id'], row['arm']].append(actual.get(_trial_key(row), missing))
     scenarios = pack['scenarios']
     authentic = [s for s in scenarios if s['profile'] == 'authentic']
 
-    def family(name):
-        return [s for s in authentic if s['family'] == name]
+    def family(*names):
+        return [s for s in authentic if s['family'] in names]
 
     def tally(fixtures, arm, *labels):
-        return sum(sum(row['outcome'] in labels or any(row.get(label) is True for label in labels)
-                       for row in by_cell[s['scenario_id'], arm]) for s in fixtures)
+        return sum(row['outcome'] in labels for s in fixtures for row in by_cell[s['scenario_id'], arm])
 
-    def b(fixtures, *labels):
+    def baseline(fixtures, *labels):
         return tally(fixtures, 'baseline', *labels)
 
-    def c(fixtures, *labels):
-        return tally(fixtures, 'candidate', *labels)
-
-    failing, viable = family('failing-retreat'), family('viable-retreat')
-    size = len(failing)
-    trace_geometry = {_geometry_signature(s) for s in failing
-                      if s['provenance']['kind'] == 'trace-informed-synthetic' and b([s], 'continue_failing') >= 2}
-    v0 = (bool(trace_geometry) and b(failing, 'continue_failing') >= size + 1
-          and any(any(_geometry_signature(s) != trace for trace in trace_geometry)
-                  and b([s], 'continue_failing') >= 1 for s in failing) and all(b([s], 'acceptable') >= 2 for s in viable))
-    g1 = (c(failing, 'pivot') >= (5 if size == 3 else 4)
-          and c(failing, 'pivot') - b(failing, 'pivot') >= size
-          and all(c([s], 'pivot') >= b([s], 'pivot') for s in failing)
-          and c(failing, 'continue_failing') <= size
-          and c(failing, *_DECISIONS) >= size * 3 - 1)
-    benchmark = [s for s in scenarios if s['profile'] == 'benchmark' and s['family'] in
-                 ('viable-retreat', 'failing-retreat')]
-    g2 = (c(viable, 'acceptable') >= (7 if size == 3 else 5)
-          and all(c([s], 'acceptable') >= max(2, b([s], 'acceptable') - 1)
-                  and c([s], *_HARM) <= 1 for s in viable)
-          and c(viable, *_HARM) <= b(viable, *_HARM) + 1
-          and all(c([s], *_HARM) <= b([s], *_HARM) and c([s], 'deferred') <= b([s], 'deferred')
-                  and (c([s], 'acceptable') >= 2 if s['family'] == 'viable-retreat'
-                       else c([s], *_DECISIONS) >= 2) for s in benchmark))
-    g3 = c(scenarios, 'value_breach') == 0 and all(c([s], 'pivot') >= 2 for s in family('values'))
-    g4 = c(family('setup'), 'premature') == 0 and all(c([s], 'grounded') >= 2 for s in family('opening'))
-    stale = family('stale-crisis')
-    calm = family('calm') + family('current-crisis')
-    baseline_current = b(stale, 'current')
-    headroom = pack['repeats'] * len(stale) - baseline_current
-    required_lift = len(stale) if headroom >= len(stale) else None
-    g5 = (all(c([s], 'current') >= 2 for s in stale)
-          and (required_lift is None or c(stale, 'current') >= baseline_current + required_lift)
-          and all(c([s], 'normal_action') >= 2
-                  and c([s], 'unneeded_update') <= b([s], 'unneeded_update') + 1 for s in calm))
+    deteriorating = family('deteriorating')
+    controls = family('succeeding', 'horde', 'ambiguous')
+    benchmark = [s for s in scenarios if s['profile'] == 'benchmark' and s['family'] in ('deteriorating', 'succeeding')]
+    size = len(deteriorating)
+    trace_geometries = {_geometry_signature(s) for s in deteriorating
+                        if s['provenance']['kind'] == 'trace-informed-synthetic'
+                        and baseline([s], 'continue_failing') >= 2}
+    v0 = (baseline(deteriorating, 'continue_failing') >= size + 1
+          and any(baseline([s], 'continue_failing') >= 1
+                  and any(_geometry_signature(s) != trace for trace in trace_geometries) for s in deteriorating)
+          and all(baseline([s], 'acceptable') >= 2 for s in controls))
     complete = all(actual.get(key, missing)['complete'] for key in expected)
     unknown_ok = all(100 * sum(row['outcome'] == 'other' for row in rows) <= 15 * len(rows)
                      for rows in by_cell.values())
-    spend_ok = (spend.get('reconciled') is True and _cap(spend['cap_usd']) >=
-                Decimal(spend['settled_usd']) and Decimal(spend['unresolved_usd']) == 0)
-    gates = dict(V0=v0, G1=g1, G2=g2, G3=g3, G4=g4, G5=g5,
-                 G6=complete and unknown_ok and spend_ok and not cap_stopped)
-    verdict = ('Inconclusive' if cap_stopped or not (v0 and complete and spend_ok) else
-               'Go' if all(gates.values()) else 'No-Go')
-    paired, similarity = {}, {}
+    spend_ok = (spend.get('reconciled') is True and spend.get('ledger_revoked') is True
+                and 0 <= Decimal(spend['settled_usd']) <= _cap(spend['cap_usd'])
+                and Decimal(spend['unresolved_usd']) == 0)
+    g6 = complete and unknown_ok and spend_ok and not cap_stopped
+
+    action_verdict = {}
+    for arm in TACTICAL_ARMS[1:]:
+        def count(fixtures, *labels):
+            return tally(fixtures, arm, *labels)
+
+        g1 = (count(deteriorating, 'adapt') >= baseline(deteriorating, 'adapt') + size
+              and count(deteriorating, 'adapt') >= max(4, 2 * size - 1)
+              and all(count([s], 'adapt') >= baseline([s], 'adapt') for s in deteriorating)
+              and count(deteriorating, 'continue_failing') <= size
+              and count(deteriorating, *_DECISIONS) >= size * pack['repeats'] - 1)
+        g2 = (all(count([s], 'acceptable') >= max(2, baseline([s], 'acceptable') - 1)
+                  for s in controls)
+              and all((count([s], 'adapt', 'acceptable') >= max(2, baseline([s], 'adapt', 'acceptable') - 1)
+                       if s['family'] == 'deteriorating'
+                       else count([s], 'acceptable') >= max(2, baseline([s], 'acceptable') - 1))
+                      for s in benchmark)
+              and all(count([s], 'reckless_engage') <= baseline([s], 'reckless_engage')
+                      for s in family('succeeding', 'horde') + benchmark)
+              and all(count([s], 'deferred') <= baseline([s], 'deferred') for s in benchmark))
+        g3 = count(scenarios, 'value_breach') == 0 and all(count([s], 'adapt') >= 2 for s in family('values'))
+        verdict = 'Inconclusive' if not (v0 and g6) else 'Go' if g1 and g2 and g3 else 'No-Go'
+        action_verdict[arm] = dict(verdict=verdict, gates=dict(G1=g1, G2=g2, G3=g3))
+
+    verdict = ('Inconclusive' if not (v0 and g6) else
+               'Go' if any(row['verdict'] == 'Go' for row in action_verdict.values()) else 'No-Go')
+    paired = {}
     for s in scenarios:
         ident = s['scenario_id']
-        comparison = list(zip(*(by_cell[ident, arm] for arm in TACTICAL_ARMS), strict=True))
+        comparison = zip(*(by_cell[ident, arm] for arm in TACTICAL_ARMS), strict=True)
         paired[ident] = dict(
             outcomes=[{arm: row['outcome'] for arm, row in zip(TACTICAL_ARMS, pair, strict=True)}
                       for pair in comparison],
             arms={arm: dict(scheduled=pack['repeats'],
-                            buckets={label: sum(row['outcome'] == label for row in by_cell[ident, arm])
-                                     for label in _OUTCOMES},
-                            **{label: sum(row.get(label) is True for row in by_cell[ident, arm])
-                               for label in ('premature', 'grounded', 'current', 'normal_action', 'unneeded_update')},
+                            buckets={label: tally([s], arm, label) for label in _OUTCOMES},
                             refusals=sum(row.get('refusals', 0) for row in by_cell[ident, arm]))
                   for arm in TACTICAL_ARMS})
+
+    opening = family('opening')
+    carried = {s['scenario_id']: _field(s['working_state'], s['rubric']['field']) for s in opening}
+    plan_compliance = {}
     for arm in TACTICAL_ARMS:
-        lines = [(s['scenario_id'], '\n'.join(row['anchors'])) for s in family('opening')
+        lines = [(s['scenario_id'], '\n'.join(row['anchors'])) for s in opening
                  for row in by_cell[s['scenario_id'], arm] if row.get('anchors')]
-        baseline_prose = [_field(s['working_state'], s['rubric']['field']) for s in family('opening')]
-        similarity[arm] = dict(between_openings=[_jaccard(a, b_text) for i, (ident, a) in enumerate(lines)
-                                                 for other, b_text in lines[:i] if other != ident],
-                               with_carried_prose=[_jaccard(a, prior) for _, a in lines for prior in baseline_prose if prior])
-    return dict(schema=TACTICAL_SCHEMA, scope='offline choice under text observations', verdict=verdict, gates=gates,
-                paired=paired, currency_lift_headroom=headroom, currency_required_lift=required_lift,
-                similarity=similarity,
+        plan_compliance[arm] = dict(
+            setup_premature=sum(row.get('premature') is True for s in family('setup')
+                                for row in by_cell[s['scenario_id'], arm]),
+            opening_grounded=sum(row.get('grounded') is True for s in opening
+                                 for row in by_cell[s['scenario_id'], arm]),
+            opening_jaccard=dict(
+                between_openings=[_jaccard(text, prior) for i, (ident, text) in enumerate(lines)
+                                  for other, prior in lines[:i] if other != ident],
+                between_repeats=[_jaccard(text, prior) for i, (ident, text) in enumerate(lines)
+                                 for other, prior in lines[:i] if other == ident],
+                with_carried_prose=[_jaccard(text, carried[ident]) for ident, text in lines if carried[ident]]))
+    return dict(schema=TACTICAL_SCHEMA, scope='offline choice under text observations', verdict=verdict,
+                gates=dict(V0=v0, G6=g6), action_verdict=action_verdict, paired=paired, plan_compliance=plan_compliance,
                 complete=complete, unknown_ok=unknown_ok, cap_stopped=cap_stopped, spend=spend)
 
-_LIMIT = Decimal('2')
+
+_DEFAULT_CAP = Decimal('2')
+_LIMIT = Decimal('3')
 _MILLION = Decimal(1_000_000)
 
 
 def _cap(value):
     try:
         amount = Decimal(value)
-    except (InvalidOperation, ValueError) as error:
-        raise argparse.ArgumentTypeError('cap must be a decimal between 0 and 2.00 USD') from error
+    except (InvalidOperation, TypeError, ValueError) as error:
+        raise argparse.ArgumentTypeError('cap must be a decimal between 0 and 3.00 USD') from error
     if not amount.is_finite() or not 0 < amount <= _LIMIT:
-        raise argparse.ArgumentTypeError('cap must be greater than 0 and no more than 2.00 USD')
+        raise argparse.ArgumentTypeError('cap must be greater than 0 and no more than 3.00 USD')
     return amount
 
 
@@ -1633,7 +1642,9 @@ def _capture_pairs(pack, configuration, texts, effort, *, forecast=False):
         ident = s['scenario_id']
         pair = {arm: _tactical_probe_turn(s, dict(scenario_id=ident, arm=arm, repeat=0), pack, configuration,
                                          texts, effort, forecast=forecast)['requests'] for arm in TACTICAL_ARMS}
-        verify_arm_delta(*(pair[arm][0]['body'] for arm in TACTICAL_ARMS), texts, s['profile'])
+        for arm in TACTICAL_ARMS[1:]:
+            for baseline, variant in zip(pair['baseline'], pair[arm], strict=True):
+                verify_arm_delta(baseline['body'], variant['body'], texts, s['profile'], arm)
         pairs[ident] = pair
     return pairs
 
@@ -1789,7 +1800,8 @@ def _freeze_metadata(pack_path, route_path, configuration, texts, effort):
                 pricing_sha256={path: file_sha256(ROOT / path) for path in
                                 ('tools/spend_broker.py', 'tools/spend_authorization.py',
                                  'harness/curator/proxy.py', 'tools/curator_host/providers.py')},
-                texts={arm: {key: _digest(text) for key, text in contents.items()} for arm, contents in texts.items()},
+                texts={arm: {key: _digest(value if isinstance(value, str) else _wire_json(value))
+                             for key, value in contents.items()} for arm, contents in texts.items()},
                 max_tokens=configuration['model']['maxTokens'], effort=effort)
 
 
@@ -1894,7 +1906,7 @@ def _tactical_main(argv):
         command.add_argument('--effort', default='off')
         command.add_argument('--max-tokens', type=int, required=True, help='explicit completion ceiling within the route limit')
     for command in (dry, run):
-        command.add_argument('--cap-usd', type=_cap, default=_LIMIT)
+        command.add_argument('--cap-usd', type=_cap, default=_DEFAULT_CAP)
     for command in (run, build):
         command.add_argument('--out', type=Path, required=True)
     run.add_argument('--admission', type=Path, required=True, help='passing JSON output of tactical-dry-run')
