@@ -845,3 +845,15 @@ def test_tactical_runner_reconciles_real_ledger_stops_on_missing_usage(tactical_
     assert small(trial, sample) is None
     assert small.stopped == 'next broker hold would exceed cap'
     assert ledger_small.status()['holds'] == [] and len(ids) == 2
+
+
+def test_tactical_anchor_count_uses_maximum_bipartite_matching():
+    rubric = opening_rubric()
+    lines = [
+        'With the blue badge open the upper gate; past the loud fan use the side path, which costs one charge, and if the panel dims take the stairs.',
+        'Use the blue badge to open the upper gate before leaving.',
+    ]
+    # Line 0 matches both value and tactic anchors while line 1 matches only the value anchor.
+    assert probe._anchor_count(lines, rubric['anchors']) == 2
+    # A single sentence matching both still counts only once.
+    assert probe._anchor_count(lines[:1], rubric['anchors']) == 1

@@ -1068,18 +1068,26 @@ def _new_prose(before, after, field):
 
 
 def _anchor_count(lines, anchors):
-    # Each distinct rule needs its own proposition. Multiple matches to the
-    # same clause cannot inflate coverage.
-    used = set()
-    count = 0
-    for anchor in anchors:
-        for index, line in enumerate(lines):
-            if index not in used and all(proposition_matches(line, matcher)
-                                         for key, matcher in anchor.items() if key != 'kind'):
-                used.add(index)
-                count += 1
-                break
-    return count
+    # Each distinct rule needs its own proposition. Use maximum bipartite
+    # matching so an earlier anchor cannot greedily starve a stricter one.
+    adj = [
+        [index for index, line in enumerate(lines)
+         if all(proposition_matches(line, matcher) for key, matcher in anchor.items() if key != 'kind')]
+        for anchor in anchors
+    ]
+    matched = {}
+
+    def augment(anchor_index, seen):
+        for line_index in adj[anchor_index]:
+            if line_index in seen:
+                continue
+            seen.add(line_index)
+            if line_index not in matched or augment(matched[line_index], seen):
+                matched[line_index] = anchor_index
+                return True
+        return False
+
+    return sum(augment(index, set()) for index in range(len(anchors)))
 
 
 def score_tactical(scenario, commits, outcome):
