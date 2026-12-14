@@ -1,4 +1,4 @@
-"""Free checks for the memory screen (#590) on sealed evidence. Read-only: no game, no model call, no git process.
+"""Free checks for the memory screen (#590) on sealed evidence. Read-only: no game or model call.
 
   python -m tools.memory_screen_checks store REPOSITORY... [--find LABEL=REGEX ...] [--runs RUNS...] [--json]
   python -m tools.memory_screen_checks replay RUNS... --loss LABEL:need=FRAME[,record=ID][,fact=ID] ...
@@ -9,8 +9,8 @@
 
 `store` lists every published version of a curator knowledge repository (its facts, articles and the bytes of `facts.jsonl`)
 and, for each --find pattern, the facts whose ID or text matches: the version and session that first published
-each, the frames it cites and whether a later version changed or dropped it. It reads the repository's loose
-objects itself, so nothing is written into a sealed directory; a packed repository is refused.
+each, the frames it cites and whether a later version changed or dropped it. It uses read-only Git commands
+to resolve loose and packed objects and tags.
 
 `replay` places a known loss on the lineage's request sequence: the request that returned the frame at which play
 needed the fact, when the player's own record was written, when a briefing at each actor's start would first have
@@ -35,10 +35,11 @@ from collections import deque
 from dataclasses import asdict, dataclass
 import json
 import math
+import os
 from pathlib import Path
 import re
+import subprocess
 from typing import Sequence
-import zlib
 
 from harness.curator.runner import POLL_SCHEMA, POLLS, STATUS, STATUS_SCHEMA, UNKNOWN
 from harness.evaluation.core.host import LARGE_REWRITE_CACHE_TOKENS, HostFacts, frame_source, host_facts
@@ -134,61 +135,64 @@ def day(seconds: int | None) -> str | None:
     return None if seconds is None else f'day {seconds // 86400 + 1} {seconds % 86400 // 3600:02d}:{seconds % 3600 // 60:02d}'
 
 
-# --- the curator's knowledge repository, read without git ----------------------------------------------------------
+# --- the curator's knowledge repository --------------------------------------------------------------------------
 
 class StoreError(ValueError):
-    """The repository cannot be read without changing it."""
-
-
-def _object(objects: Path, identity: str) -> tuple[str, bytes]:
-    path = objects / identity[:2] / identity[2:]
-    if not path.is_file():
-        raise StoreError(f'{objects}: object {identity} is not a loose object; packed repositories are not read')
-    head, _, body = zlib.decompress(path.read_bytes()).partition(b'\0')
-    return head.split()[0].decode(), body
-
-
-def _entries(objects: Path, tree: str) -> dict[str, str]:
-    kind, body = _object(objects, tree)
-    if kind != 'tree':
-        raise StoreError(f'{objects}: {tree} is a {kind}, not a tree')
-    entries, at = {}, 0
-    while at < len(body):
-        space, end = body.index(b' ', at), body.index(b'\0', at)
-        entries[body[space + 1:end].decode()] = body[end + 1:end + 21].hex()
-        at = end + 21
-    return entries
+    """The repository could not be read as a versioned knowledge store."""
 
 
 def read_versions(repository: Path) -> list[dict]:
     """Every curator-knowledge/7 snapshot: facts and articles separately, with its byte size."""
-    objects, tags = repository / '.git' / 'objects', repository / '.git' / 'refs' / 'tags'
-    if not tags.is_dir():
-        raise StoreError(f'{repository}: no loose version tags')
-    versions = []
-    for tag in sorted((p for p in tags.iterdir() if re.fullmatch(r'v\d+', p.name)), key=lambda p: int(p.name[1:])):
-        commit = tag.read_text().strip()
-        kind, body = _object(objects, commit)
-        if kind != 'commit':
-            raise StoreError(f'{repository}: {tag.name} is a {kind}, not a commit')
-        files = _entries(objects, body.split(b'\n', 1)[0].split()[1].decode())
-        message = f'{repository} {tag.name}: unsupported knowledge schema: expected curator-knowledge/7; start a new repository'
+    # Keep inherited Git routing/config overrides out, and forbid object replacement and lazy fetching.
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null',
+               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1')
+    git_dir = repository / '.git'
+
+    def read_git(*arguments: str) -> bytes:
         try:
-            metadata = json.loads(_object(objects, files['knowledge.json'])[1])
-        except (KeyError, StoreError, OSError, ValueError, RecursionError) as error:
+            result = subprocess.run(['git', '--no-optional-locks', f'--git-dir={git_dir}', *arguments],
+                                    env=env, capture_output=True, check=True)
+        except subprocess.CalledProcessError as error:
+            detail = error.stderr.decode('utf-8', 'replace').strip()
+            raise StoreError(f'{repository}: git {" ".join(arguments)} failed: {detail}') from error
+        except OSError as error:
+            raise StoreError(f'{repository}: could not run git: {error}') from error
+        if arguments[0] == 'for-each-ref' and result.stderr:
+            # Git can warn about broken refs and still exit successfully.
+            raise StoreError(f'{repository}: {result.stderr.decode("utf-8", "replace").strip()}')
+        return result.stdout
+
+    refs = read_git('for-each-ref', '--format=%(refname:strip=2) %(objectname) %(objecttype)', 'refs/tags/v*')
+    tags = [line.split() for line in refs.decode('utf-8', 'replace').splitlines()]
+    tags = sorted((tag for tag in tags if re.fullmatch(r'v[0-9]+', tag[0])), key=lambda tag: int(tag[0][1:]))
+    if not tags:
+        raise StoreError(f'{repository}: no version tags')
+    versions = []
+    for tag, commit, kind in tags:
+        if kind != 'commit':
+            raise StoreError(f'{repository}: {tag} is a {kind}, not a commit')
+        body = read_git('cat-file', 'commit', commit)
+        message = f'{repository} {tag}: unsupported knowledge schema: expected curator-knowledge/7; start a new repository'
+        try:
+            metadata = json.loads(read_git('cat-file', 'blob', f'{commit}:knowledge.json'))
+        except (ValueError, RecursionError) as error:
             raise StoreError(message) from error
         if not isinstance(metadata, dict) or metadata.get('schema') != 'curator-knowledge/7':
             raise StoreError(message)
-        data = _object(objects, files['facts.jsonl'])[1]
-        records = [json.loads(line) for line in data.decode('utf-8').split('\n') if line.strip()]
+        data = read_git('cat-file', 'blob', f'{commit}:facts.jsonl')
+        try:
+            records = [json.loads(line) for line in data.decode('utf-8').split('\n') if line.strip()]
+            message_lines = body.partition(b'\n\n')[2].decode('utf-8').splitlines()
+        except (ValueError, RecursionError) as error:
+            raise StoreError(f'{repository} {tag}: unreadable snapshot: {error}') from error
         for record in records:
             if not isinstance(record, dict) or record.get('schema') != 'curator-fact/8':
-                raise StoreError(f'{repository} {tag.name}: unsupported record schema; expected curator-fact/8')
+                raise StoreError(f'{repository} {tag}: unsupported record schema; expected curator-fact/8')
             if record.get('record') not in ('fact', 'article'):
-                raise StoreError(f'{repository} {tag.name}: unsupported record kind; expected fact or article')
-        message_lines = body.partition(b'\n\n')[2].decode('utf-8').splitlines()
+                raise StoreError(f'{repository} {tag}: unsupported record kind; expected fact or article')
         session = next((line.removeprefix('session: ') for line in message_lines if line.startswith('session: ')), None)
-        versions.append(dict(version=tag.name, commit=commit, session=session, bytes=len(data),
+        versions.append(dict(version=tag, commit=commit, session=session, bytes=len(data),
                              facts=[r for r in records if r['record'] == 'fact'],
                              articles=[r for r in records if r['record'] == 'article']))
     return versions
