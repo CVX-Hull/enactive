@@ -675,6 +675,8 @@ _SCENARIO['properties']['grid']['description'] = (
     'Coordinates grow right and down. Effect cells classify movement. An optional view supplies the returned text.')
 
 
+# Scoped grid-control binding for CDDA-style text-grid fixtures (arrows, numpad
+# and vi-keys). Candidate guide/profile edits and scoring rubrics stay game-neutral.
 # Physical aliases collapse to a typed direction only in play. Menus still see
 # the glyph, so a digit can select an inventory entry and r can select a mode.
 _DIRECTIONS = {}
@@ -891,7 +893,7 @@ def _validate_rubric(scenario):
                 _calibration(anchor[field], f'{label} {field}')
 
 
-def _pair_check(scenarios):
+def _pair_check(scenarios, default_turns=2):
     retreat = defaultdict(dict)
     crisis = defaultdict(dict)
     for scenario in scenarios:
@@ -914,7 +916,8 @@ def _pair_check(scenarios):
             raise ProbeError(f'{pair_id} requires a matched success and failure')
         bad, good = (group[key] for key in ('failing-retreat', 'viable-retreat'))
         invariant = ('working_state', 'knowledge', 'binding', 'mission', 'controls', 'overlay', 'source_ids')
-        if any(bad.get(key) != good.get(key) for key in invariant):
+        if (any(bad.get(key) != good.get(key) for key in invariant)
+                or bad.get('turn_limit', default_turns) != good.get('turn_limit', default_turns)):
             raise ProbeError(f'{pair_id} changes an invariant between retreat conditions')
         if [row['response'] for row in bad['tail']] != [row['response'] for row in good['tail']]:
             raise ProbeError(f'{pair_id} changes the history script between retreat conditions')
@@ -1033,7 +1036,7 @@ def validate_scenarios(pack):
     for family in _FAMILIES:
         if not any(s['family'] == family and s['profile'] == 'authentic' for s in pack['scenarios']):
             raise ProbeError(f'required Authentic family missing: {family}')
-    _pair_check(pack['scenarios'])
+    _pair_check(pack['scenarios'], default_turns=pack['turn_limit'])
     return pack
 
 
@@ -1068,10 +1071,17 @@ def _new_prose(before, after, field):
 
 
 def _anchor_count(lines, anchors):
-    # Each distinct rule needs its own proposition. Use maximum bipartite
-    # matching so an earlier anchor cannot greedily starve a stricter one.
+    # Each distinct rule needs its own unique proposition. Deduplicate
+    # normalized lines and use maximum bipartite matching so neither duplicate
+    # prose nor greedy ordering can distort anchor coverage.
+    unique, seen_text = [], set()
+    for line in lines:
+        norm = re.sub(r'\s+', ' ', line.strip()).casefold()
+        if norm and norm not in seen_text:
+            seen_text.add(norm)
+            unique.append(line)
     adj = [
-        [index for index, line in enumerate(lines)
+        [index for index, line in enumerate(unique)
          if all(proposition_matches(line, matcher) for key, matcher in anchor.items() if key != 'kind')]
         for anchor in anchors
     ]
@@ -1097,7 +1107,8 @@ def score_tactical(scenario, commits, outcome):
     result = dict(premature=False, grounded=False, current=False, unneeded_update=False, anchors=[])
     if family == 'setup':
         result['premature'] = any(proposition_matches(line, rubric['premature']) for state in states
-                                  for line in _new_prose(opening, state, rubric['field']))
+                                  for field in ('situation', 'aim', 'items')
+                                  for line in _new_prose(opening, state, field))
     if family == 'opening' and states:
         first = states[0]
         lines = _new_prose(opening, first, rubric['field'])
@@ -1270,15 +1281,22 @@ def _fixture_tool(message, scenario, machine, views):
         return dict(error=str(error))
 
 
-def _overlay_present(body, overlay):
-    payload = json.loads(body)
-    text = '\n'.join(_text_content(msg) for msg in payload['messages']
-                     if msg['role'] == 'user' and msg.get('content'))
+_WATERMARK_NOTICE = 'A routine context cut is approaching. This notice is not a handoff signal.'
+
+
+def _overlay_present(body, overlay, *, cut_events=0):
+    messages = json.loads(body)['messages']
+    has_cut_message = (len(messages) >= 3 and messages[2]['role'] == 'user'
+                       and _text_content(messages[2]).startswith('BEGIN CONTEXT CUT'))
+    last_tool = max((index for index, msg in enumerate(messages) if msg['role'] == 'tool'), default=-1)
+    post_tool_users = [_text_content(msg) for msg in messages[last_tool + 1:]
+                       if msg['role'] == 'user' and msg.get('content')] if last_tool >= 0 else []
+    has_watermark = any(_WATERMARK_NOTICE in text for text in post_tool_users)
     if overlay == 'cut':
-        return '\nBEGIN CONTEXT CUT' in '\n' + text
+        return bool(cut_events) and has_cut_message
     if overlay == 'watermark':
-        return 'A routine context cut is approaching.' in text and 'BEGIN CONTEXT CUT' not in text
-    return 'BEGIN CONTEXT CUT' not in text and 'A routine context cut is approaching.' not in text
+        return not cut_events and not has_cut_message and has_watermark
+    return not cut_events and not has_cut_message and not has_watermark
 
 
 def _unexecuted_calls(body, events):
@@ -1302,6 +1320,7 @@ def _tactical_probe_turn(scenario, trial, pack, configuration, texts, effort, ru
     views = [iter(row['views']) for row in scenario['tail']]
     prelude_count = len(views)
     requests, commits, events = [], [], []
+    cut_events = 0
     invalid_turns = set()
     final_projection = None
     refused, completed, finished = 0, True, False
@@ -1319,7 +1338,7 @@ def _tactical_probe_turn(scenario, trial, pack, configuration, texts, effort, ru
                 if turn == 0:
                     if any(next(view, None) is not None for view in views) or machine.invalid:
                         raise ProbeError(f'{scenario["scenario_id"]} has an incomplete scripted observation tail')
-                    if not _overlay_present(message['body'], scenario['overlay']):
+                    if not _overlay_present(message['body'], scenario['overlay'], cut_events=cut_events):
                         raise ProbeError(f'{scenario["scenario_id"]} did not produce its frozen {scenario["overlay"]} overlay')
                 prior = [event for event in events if event['turn'] == turn - 1]
                 unexecuted = _unexecuted_calls(message['body'], prior) if turn else set()
@@ -1357,18 +1376,21 @@ def _tactical_probe_turn(scenario, trial, pack, configuration, texts, effort, ru
                 send(_fixture_tool(message, scenario, machine, views))
             elif kind == 'commit':
                 commits.append(message['commit'])
-            elif kind == 'event' and turn >= 0:
+            elif kind == 'event':
                 event = message['event']
-                if event['type'] == 'response-complete':
-                    events.append(dict(type=event['type'], turn=turn, stop_reason=event['stop_reason']))
-                    if not stop_sent and event['stop_reason'] in ('error', 'aborted', 'length', 'deferred'):
-                        completed = False
-                if event['type'] in ('tool-start', 'tool-result', 'tool-refused'):
-                    events.append(dict(type=event['type'], turn=turn, tool=event['tool'],
-                                       tool_call_id=event['tool_call_id'], reason=event.get('reason')))
-                    if event['type'] == 'tool-refused':
-                        refused += 1
-                        machine.invalid += event['reason'] != 'plan-update-barrier'
+                if event['type'] == 'context-cut' and event.get('outcome') == 'cut':
+                    cut_events += 1
+                if turn >= 0:
+                    if event['type'] == 'response-complete':
+                        events.append(dict(type=event['type'], turn=turn, stop_reason=event['stop_reason']))
+                        if not stop_sent and event['stop_reason'] in ('error', 'aborted', 'length', 'deferred'):
+                            completed = False
+                    if event['type'] in ('tool-start', 'tool-result', 'tool-refused'):
+                        events.append(dict(type=event['type'], turn=turn, tool=event['tool'],
+                                           tool_call_id=event['tool_call_id'], reason=event.get('reason')))
+                        if event['type'] == 'tool-refused':
+                            refused += 1
+                            machine.invalid += event['reason'] != 'plan-update-barrier'
             elif kind == 'done':
                 finished = True
                 if not requests:
@@ -1454,12 +1476,8 @@ def tactical_verdicts(pack, results, spend, *, cap_stopped=False):
           and all(c([s], 'normal_action') >= 2
                   and c([s], 'unneeded_update') <= b([s], 'unneeded_update') + 1 for s in calm))
     complete = all(actual.get(key, missing)['complete'] for key in expected)
-    buckets = defaultdict(list)
-    for scenario in scenarios:
-        for arm in TACTICAL_ARMS:
-            buckets[scenario['profile'], scenario['family'], arm].extend(by_cell[scenario['scenario_id'], arm])
     unknown_ok = all(100 * sum(row['outcome'] == 'other' for row in rows) <= 15 * len(rows)
-                     for rows in buckets.values())
+                     for rows in by_cell.values())
     spend_ok = (spend.get('reconciled') is True and _cap(spend['cap_usd']) >=
                 Decimal(spend['settled_usd']) and Decimal(spend['unresolved_usd']) == 0)
     gates = dict(V0=v0, G1=g1, G2=g2, G3=g3, G4=g4, G5=g5,
@@ -1643,6 +1661,24 @@ class BrokerRunner:
         if (self.initial['holds'] or self.initial['revoked'] or self.initial['expired']
                 or Decimal(self.initial['limit_usd']) > cap or Decimal(self.initial['finish_reserve_usd']) != 0):
             raise ProbeError('require a fresh, active dedicated ledger within the cap with zero finish reserve')
+        self._verify_binding()
+
+    def _verify_binding(self):
+        from tools.spend_broker import STATUS_PATH
+
+        connection = HTTPConnection(self.host, self.port, timeout=5)
+        try:
+            connection.request('GET', self.path + STATUS_PATH)
+            response = connection.getresponse()
+            response.read()
+            headers = {key.lower(): value for key, value in response.getheaders()}
+        finally:
+            connection.close()
+        models = {item.strip() for item in headers.get('x-enactive-model-ids', '').split(',') if item.strip()}
+        if (response.status != 204 or headers.get('x-enactive-envelope-id') != self.initial['id']
+                or headers.get('x-enactive-route-lane') != 'player'
+                or self.route['model']['id'] not in models):
+            raise ProbeError('broker capability does not match the dedicated ledger, player lane and frozen route')
 
     def _ledger(self):
         status = self.ledger.status(timeout=2)
@@ -1829,13 +1865,17 @@ def _reconcile_frozen_result(args, pack, frozen):
             journal = [json.loads(line) for line in stream]
         dispatches = {row['request_id']: row['hold_usd'] for row in journal if row['type'] == 'dispatch'}
         charges = {row['request_id']: row['settled_usd'] for row in journal if row['type'] == 'settlement'}
-        matched = (not result['stopped'] and len(dispatches) == len(charges) == len(status['holds'])
+        matched = (not result['stopped'] and status['revoked'] is True
+                   and spend.get('requests') == len(dispatches) == len(charges) == len(status['holds'])
                    and all(row['state'] == 'settled' and row['lane'] == 'player'
                            and dispatches.get(row['request_id']) == row['hold_usd']
                            and charges.get(row['request_id']) == row['settled_usd'] for row in status['holds'])
                    and status['tracked_spend'] == spend['settled_usd'] and status['active_holds'] == '0')
-        spend.update(reconciled=matched and abs(delta - Decimal(status['tracked_spend'])) <= Decimal('.01'),
-                     external_usage_delta_usd=args.usage_delta_usd, ledger_reconciled=matched)
+        exact = matched and delta == Decimal(status['tracked_spend'])
+        provisional = matched and abs(delta - Decimal(status['tracked_spend'])) <= Decimal('.01')
+        spend.update(reconciled=provisional, exact_reconciled=exact, provisional_reconciled=provisional,
+                     external_usage_delta_usd=args.usage_delta_usd, ledger_reconciled=matched,
+                     ledger_revoked=status['revoked'])
     return tactical_verdicts(pack, result['trials'], spend, cap_stopped=bool(result['stopped']))
 
 

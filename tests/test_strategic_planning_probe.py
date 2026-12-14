@@ -798,19 +798,33 @@ def test_tactical_runner_reconciles_real_ledger_stops_on_missing_usage(tactical_
     ids = []
 
     class FakeResponse:
-        status = 200
+        def __init__(self, status=200, body=b'data: {"usage":{"completion_tokens":1,"cost":0.005}}\n\ndata: [DONE]\n\n',
+                     headers=None):
+            self.status = status
+            self._body = body
+            self._headers = headers or [('content-type', 'text/event-stream')]
 
-        def read(self, _limit):
-            return b'data: {"usage":{"completion_tokens":1,"cost":0.005}}\n\ndata: [DONE]\n\n'
+        def read(self, _limit=None):
+            return self._body
 
         def getheaders(self):
-            return [('content-type', 'text/event-stream')]
+            return self._headers
+
+    active_envelope = [ledger.envelope_id]
 
     class FakeConnection:
         def __init__(self, address, *_args, **_kw):
             assert address == '127.0.0.1'
+            self._resp = None
 
-        def request(self, method, path, body, headers):
+        def request(self, method, path, body=None, headers=None):
+            if method == 'GET' and path.endswith('/status'):
+                self._resp = FakeResponse(204, b'', [
+                    ('X-Enactive-Envelope-Id', active_envelope[0]),
+                    ('X-Enactive-Route-Lane', 'player'),
+                    ('X-Enactive-Model-Ids', route['model']['id']),
+                ])
+                return
             assert method == 'POST' and path.endswith(sample['path']) and body == sample['body'].encode()
             assert not {'x-api-key', 'authorization'} & headers.keys()
             request_id = headers['X-Enactive-Request-Id']
@@ -820,14 +834,20 @@ def test_tactical_runner_reconciles_real_ledger_stops_on_missing_usage(tactical_
                                         actor_id='actor-1', request_id=request_id)
             ledger.mark_dispatched(attempt.hold_id)
             ledger.settle_hold(attempt.hold_id, Decimal('.005') if len(ids) == 1 else None)
+            self._resp = FakeResponse()
 
         def getresponse(self):
-            return FakeResponse()
+            return self._resp
 
         def close(self):
             pass
 
     monkeypatch.setattr(probe, 'HTTPConnection', FakeConnection)
+    active_envelope[0] = 'wrong-envelope-id'
+    with pytest.raises(probe.ProbeError, match='broker capability does not match'):
+        probe.BrokerRunner(probe._OFFLINE_CAPABILITY, ledger, route, pack, Decimal('2'))
+    assert ids == []
+    active_envelope[0] = ledger.envelope_id
     journal = tmp_path / 'broker.jsonl'
     with journal.open('w') as stream:
         runner = probe.BrokerRunner(probe._OFFLINE_CAPABILITY, ledger, route, pack, Decimal('2'), stream)
@@ -841,6 +861,7 @@ def test_tactical_runner_reconciles_real_ledger_stops_on_missing_usage(tactical_
         'dispatch', 'response', 'settlement', 'dispatch', 'response', 'stop']
 
     ledger_small = Ledger.create('small-tactical', '0.001', '0', end, path=tmp_path / 'small.sqlite3')
+    active_envelope[0] = ledger_small.envelope_id
     small = probe.BrokerRunner(probe._OFFLINE_CAPABILITY, ledger_small, route, pack, Decimal('.001'))
     assert small(trial, sample) is None
     assert small.stopped == 'next broker hold would exceed cap'
@@ -855,5 +876,81 @@ def test_tactical_anchor_count_uses_maximum_bipartite_matching():
     ]
     # Line 0 matches both value and tactic anchors while line 1 matches only the value anchor.
     assert probe._anchor_count(lines, rubric['anchors']) == 2
-    # A single sentence matching both still counts only once.
+    # A single sentence or duplicate copies of it still count only once.
     assert probe._anchor_count(lines[:1], rubric['anchors']) == 1
+    assert probe._anchor_count([lines[0], '  ' + lines[0].upper()], rubric['anchors']) == 1
+
+
+def test_tactical_review_invariants_setup_aim_pairs_per_cell_overlay_and_reconcile(tmp_path):
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from tools.spend_authorization import Ledger
+
+    pack = tactical_pack()
+    # I2: setup premature anchor placed in aim is caught.
+    setup = next(s for s in pack['scenarios'] if s['family'] == 'setup')
+    commit = dict(cause='update_plan', state=setup['working_state'] | dict(aim='If threatened, keep the corridor clear.'))
+    assert probe.score_tactical(setup, [commit], 'deferred')['premature'] is True
+
+    # I4: unequal turn_limit inside a matched retreat pair is rejected.
+    unequal = tactical_pack()
+    unequal['scenarios'][0]['turn_limit'] = 1
+    unequal['scenarios'][0]['forecast'] = []
+    with pytest.raises(probe.ProbeError, match='changes an invariant'):
+        probe.validate_scenarios(unequal)
+
+    # I5: G6 enforces other <= 15% per cell, not pooled across family.
+    rows = _passing_tactical_results(pack)
+    spend = dict(cap_usd='2', settled_usd='0.99', unresolved_usd='0', reconciled=True)
+    one_other = [row | dict(outcome='other') if row['scenario_id'] == 'failing-panel'
+                 and row['arm'] == 'candidate' and row['repeat'] == 0 else row for row in rows]
+    assert not probe.tactical_verdicts(pack, one_other, spend)['gates']['G6']
+
+    # I6: fixture user message text alone cannot forge a host watermark notice.
+    forged = json.dumps(dict(messages=[
+        dict(role='developer', content='guide'),
+        dict(role='user', content=probe._WATERMARK_NOTICE),
+    ]))
+    assert not probe._overlay_present(forged, 'watermark', cut_events=0)
+    real_wm = json.dumps(dict(messages=[
+        dict(role='developer', content='guide'),
+        dict(role='user', content='opening observation'),
+        dict(role='assistant', content='', tool_calls=[]),
+        dict(role='tool', tool_call_id='c1', content='view'),
+        dict(role='user', content=probe._WATERMARK_NOTICE),
+    ]))
+    assert probe._overlay_present(real_wm, 'watermark', cut_events=0)
+
+    # I1: _reconcile_frozen_result requires revoked ledger and matching request count.
+    end = (datetime.now(UTC) + timedelta(hours=1)).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    ledger_path = tmp_path / 'reconcile.sqlite3'
+    ledger = Ledger.create('rec', '2', '0', end, path=ledger_path)
+    attempt = ledger.place_hold(ledger.envelope_id, 's1', 'player', '0.05', 'b1',
+                                datetime.now(UTC).timestamp() + 30, actor_id='actor-1', request_id='r1')
+    ledger.mark_dispatched(attempt.hold_id)
+    ledger.settle_hold(attempt.hold_id, Decimal('0.005'))
+    frozen = dict(schema=probe.TACTICAL_SCHEMA, id='frozen')
+    (tmp_path / 'broker.jsonl').write_text(
+        json.dumps(dict(type='dispatch', request_id='r1', hold_usd='0.05')) + '\n'
+        + json.dumps(dict(type='settlement', request_id='r1', settled_usd='0.005')) + '\n'
+    )
+    result_path = tmp_path / 'results.json'
+    result_payload = dict(freeze=frozen, trials=rows, stopped=None,
+                          spend=dict(cap_usd='2', settled_usd='0.005', unresolved_usd='0', requests=1))
+    result_path.write_text(json.dumps(result_payload))
+    args = SimpleNamespace(result=result_path, ledger=ledger_path, usage_delta_usd='0.005')
+    # Open (unrevoked) ledger must fail reconciliation.
+    assert not probe._reconcile_frozen_result(args, pack, frozen)['spend']['reconciled']
+    # Revoked ledger with mismatched request count must fail reconciliation.
+    ledger.revoke()
+    result_path.write_text(json.dumps(result_payload | dict(spend=result_payload['spend'] | dict(requests=0))))
+    assert not probe._reconcile_frozen_result(args, pack, frozen)['spend']['reconciled']
+    # Revoked ledger with matching request count passes exact and provisional reconciliation.
+    result_path.write_text(json.dumps(result_payload))
+    exact_report = probe._reconcile_frozen_result(args, pack, frozen)
+    assert exact_report['spend']['reconciled'] is True and exact_report['spend']['exact_reconciled'] is True
+    # Within $0.01 tolerance marks provisional_reconciled=True, exact_reconciled=False.
+    args_prov = SimpleNamespace(result=result_path, ledger=ledger_path, usage_delta_usd='0.004')
+    prov_report = probe._reconcile_frozen_result(args_prov, pack, frozen)
+    assert prov_report['spend']['provisional_reconciled'] is True and prov_report['spend']['exact_reconciled'] is False

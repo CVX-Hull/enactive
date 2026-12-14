@@ -1258,9 +1258,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self.refuse(401, 'unknown-capability', 'Unknown broker capability')
         if self.broker._is_revoked(token):
             return self.refuse(402, 'broker-revoked', 'This broker capability is revoked')
+        capability = self.broker._tokens[token]
+        route = self.broker.routes[capability.route]
         self.close_connection = True
         self.send_response(204)
         self.send_header('connection', 'close')
+        self.send_header('X-Enactive-Envelope-Id', self.broker.ledger.envelope_id)
+        self.send_header('X-Enactive-Route-Lane', capability.lane)
+        self.send_header('X-Enactive-Model-Ids', ','.join(sorted(route.prices)))
         self.end_headers()
 
     def do_POST(self):
