@@ -1879,7 +1879,8 @@ export async function runHost(options) {
     catch { throw new HostError('invalid-working-state'); }
     const openingActive = activeItem();
     if (openingActive) {
-      reviewedActiveSpan = {id:openingActive.id, cuts:openingActive.progress.cuts >= ACTIVE_SPAN_REVIEW_CUTS ? openingActive.progress.cuts : 0};
+      reviewedActiveSpan = {id:openingActive.id,
+        cuts:Math.floor(openingActive.progress.cuts / ACTIVE_SPAN_REVIEW_CUTS) * ACTIVE_SPAN_REVIEW_CUTS};
     }
     requireThat(!boardTip || (boardTip.ordinal === workingState.revision
       && boardTip.state_sha256 === workingStateSha256(workingState)), 'invalid-board-tip');

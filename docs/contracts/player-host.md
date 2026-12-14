@@ -436,13 +436,18 @@ carried/resumed empty plan, or when parked items or `aim` exist without an activ
 (1) after at least two consecutive cuts with the active item unchanged (`active_unchanged_cuts >= 2`),
 once per actor for each active ID and count until the item changes (including on opening
 a carried handoff or Clean Resume plan with `active_unchanged_cuts >= 2`); and
-(2) periodically every four cuts that the same active ID spans since its last active
-`strategic-review`, activation, or carried opening with `progress.cuts >= 4` (`progress.cuts >= last_span_cut + 4`),
-even when intermediate rewrites reset `active_unchanged_cuts` to zero. When both conditions
-hold on the same turn, the host emits one `strategic-review` notice and updates both deduplication
-markers on dispatch. It reports the active item,
-the count, live progress and its `abandon_when`, and prompts reassessment of observed capability gains,
-obstacles, alternatives and fit with the aim. It is non-blocking.
+(2) periodically when the active item's cumulative `progress.cuts` reaches at least four cuts
+beyond the host's in-memory span baseline for that active ID, even when intermediate rewrites
+reset `active_unchanged_cuts` to zero. That span baseline is initialized on actor opening to the
+four-cut grid floor `Math.floor(progress.cuts / 4) * 4` (so a carried item never fires on opening
+from the span rule alone, a carried item at `3` cuts fires on cut `4`, and a carried item at `6`
+cuts fires on cut `8` across actor boundaries), set to the item's current `progress.cuts` whenever
+an item becomes newly active (including re-activating a parked item), cleared when no item is
+active, and updated to the item's current `progress.cuts` on dispatch of any active
+`strategic-review`. When both conditions hold on the same turn, the host emits one
+`strategic-review` notice and updates both deduplication markers on dispatch. It reports the
+active item, the count, live progress and its `abandon_when`, and prompts reassessment of
+observed capability gains, obstacles, alternatives and fit with the aim. It is non-blocking.
 `recurrence-cue` is a strictly advisory, non-blocking,
 game-neutral multi-action cycle recurrence notice (requiring at least two distinct non-`wait`
 actions per batch, excluding single-repeated-key travel runs with or without wall-time waits,

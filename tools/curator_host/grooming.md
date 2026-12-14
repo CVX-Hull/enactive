@@ -72,8 +72,8 @@ do not churn renames or cosmetic restatements, and never retire active world fac
   (avoid reusing archived draft IDs, and reserve the top-level draft name `manifest.json` in every ASCII case spelling).
 - **Changed-reading cues, durable origins & view-scoped keys:** keep observed origin details in
   dated `observation` records and completed milestones in dated `observation` or `outcome` records.
-  Keep exact character or start summary labels, ratings, gameplay traits (or explicit none when
-  none are selected) and starting skills together with an
+  Keep exact character or start summary labels, ratings, gameplay traits (or record none when
+  the summary shows that none are selected) and starting skills together with an
   eligible summary frame citation. Use the existing verified record for closeout details when
   it already answers the question. When amending an incomplete record, use eligible trace or
   carried evidence and retain the summary citation.

@@ -459,6 +459,27 @@ test('carried and re-activated items respect the four-cut same-ID span baseline 
   const run4 = await replay(t,turns4,{workingState:carried4,cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
   assert.deepEqual(notices(run4.events,'strategic-review').map(event => event.request_id),['request-9']);
 
+  // Carried item with 6 cuts (grid floor 4) fires at cut 8 (after 2 cuts), preventing cross-actor starvation.
+  const carried6 = plan([item(1,{status:'active',abandon_when:'Done',progress:{decisions:18,rewrites:6,cuts:6}})],
+    {cut_count:6,active_unchanged_cuts:0,revision:7});
+  const run6 = await replay(t,[turn(), triggerCut(), rewrite(7), triggerCut(), rewrite(8), reply(null,[finish])],
+    {workingState:carried6,cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
+  assert.deepEqual(notices(run6.events,'strategic-review').map(event => event.request_id),['request-5']);
+
+  // Carried item with cuts >= 4 AND active_unchanged_cuts >= 2 fires once on opening and updates span baseline.
+  const carriedStale = plan([item(1,{status:'active',abandon_when:'Done',progress:{decisions:12,rewrites:1,cuts:5}})],
+    {cut_count:5,active_unchanged_cuts:2,revision:6});
+  const runStale = await replay(t,[reply(null,[read]), reply(null,[read]), reply(null,[finish])],
+    {workingState:carriedStale});
+  assert.deepEqual(notices(runStale.events,'strategic-review').map(event => event.request_id),['request-1']);
+
+  // Simultaneous unchangedDue and spanDue at cut 4 emits one notice and does not duplicate on rewrite in cut 4.
+  const simultaneous = plan([item(1,{status:'active',abandon_when:'No gain',progress:{decisions:9,rewrites:2,cuts:2}})],
+    {cut_count:2,active_unchanged_cuts:0,revision:3});
+  const runSim = await replay(t,[turn(), triggerCut(), turn(), triggerCut(), rewrite(4), reply(null,[read]), reply(null,[finish])],
+    {workingState:simultaneous,cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
+  assert.deepEqual(notices(runSim.events,'strategic-review').map(event => event.request_id),['request-5']);
+
   // Re-activating a parked item that already had 6 prior cuts does not fire immediately on activation.
   const parked6 = plan([
     item(1,{status:'parked',ready_when:'Path clear',abandon_when:'Blocked',parked_at_cut:6,progress:{decisions:20,rewrites:5,cuts:6}}),

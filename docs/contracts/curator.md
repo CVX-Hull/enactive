@@ -230,10 +230,11 @@ govern the fields.
   falsification and the closed evidence interval of each original premise, also enforcing
   any recorded exclusive end on a keyed premise. Branch applicability remains uncertain.
 - **Creation evidence.** Keep exact displayed character or start summary labels, ratings,
-  gameplay traits (or explicit none when none are selected) and starting skills in a searchable
-  dated observation with the eligible summary frame citation. Later admissions can use the verified
-  text for closeout and retrieve the frame when direct evidence is needed. The gameplay briefing
-  lists at most 24 standalone facts ([Six-tier briefing](player-host.md#six-tier-briefing)).
+  gameplay traits (or record none when the summary shows that none are selected) and starting
+  skills in a searchable dated observation with the eligible summary frame citation. Later
+  admissions can use the verified text for closeout and retrieve the frame when direct evidence
+  is needed. The gameplay briefing lists at most 24 standalone facts
+  ([Six-tier briefing](player-host.md#six-tier-briefing)).
 - **Control facts.** A fact about using a control or interface states the visible starting
   mode or screen, the exact observed input actions (keys with modifiers, text, or clicks) and
   the observed result. A finding that lacks one of these stays in a draft. A key listing shown
