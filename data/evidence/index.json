@@ -528,6 +528,56 @@
       },
       "visibility": "private"
     },
+    "authentic-campaign-1385-r2-64907c94-campaign": {
+      "availability": "present",
+      "bytes": 14235136,
+      "cited_by": [
+        "docs/acceptance/2026-12-13-first-authentic-campaign-attempt2-64907c94-1385.md"
+      ],
+      "files": 250,
+      "manifest_sha256": "73319cdc0c63f667f0f6c5bee9e2d8b61fa78b9d31c65aa4c65c4848cf2a5342",
+      "note": "#1385 First Authentic Campaign Attempt 2 campaign bundle (Q4 receipts, revoked auth-1385-r2 ledger, curator-knowledge/7 v0..v53, lineage-head/3, spectator-probes, evaluation records, OpenRouter reconciliation, final save/memorial/graveyard)",
+      "sources": {
+        "auth-1385-r2": ".runtime/spend-authorizations/auth-1385-r2@64907c94",
+        "final-graveyard": ".runtime/user/graveyard@64907c94",
+        "final-memorial": ".runtime/user/memorial@64907c94",
+        "final-save": ".runtime/user/save@64907c94",
+        "knowledge": ".runtime/knowledge/authentic-campaign-first-1385-r2/cdda@64907c94",
+        "lineage": ".runtime/lineages/bef0bde8778f345312dffbbe1d9cf99a@64907c94",
+        "receipts": "q4-receipts@64907c94",
+        "spectator-probes": "spectator-probes@64907c94",
+        "staging": "campaign-staging@64907c94"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-1385-r2-64907c94-s01": {
+      "availability": "present",
+      "bytes": 191372694,
+      "cited_by": [
+        "docs/acceptance/2026-12-13-first-authentic-campaign-attempt2-64907c94-1385.md"
+      ],
+      "files": 1250,
+      "manifest_sha256": "6360afb013a455fc4fa2a5544185c027e1f267c78224163490774c93a7664b25",
+      "note": "#1385 First Authentic Campaign Attempt 2 Session 1 (authentic-campaign-first-1385-r2-s01, launch_sha 64907c94, orderly_stop at Spring day 61 11:21:12 AM)",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-first-1385-r2-s01@64907c94"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-1385-r2-64907c94-s02": {
+      "availability": "present",
+      "bytes": 42453470,
+      "cited_by": [
+        "docs/acceptance/2026-12-13-first-authentic-campaign-attempt2-64907c94-1385.md"
+      ],
+      "files": 254,
+      "manifest_sha256": "6a72c4dd2e22eb08cba2dfae34a11374fec5557c579031a65f721680cdebc41c",
+      "note": "#1385 First Authentic Campaign Attempt 2 Session 2 Clean Resume #1 (authentic-campaign-first-1385-r2-s02, launch_sha 64907c94, completed via Stop Rule 3 death at Spring day 61 11:23:56 AM)",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-first-1385-r2-s02@64907c94"
+      },
+      "visibility": "private"
+    },
     "campaign-1060-comparative-deep-dive": {
       "availability": "present",
       "bytes": 67166,
