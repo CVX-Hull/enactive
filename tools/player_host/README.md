@@ -34,7 +34,9 @@ Exit zero requires direct finish or completed-handoff settlement below, no fatal
 failure latch, successful owned MCP closure, and any required final-file write.
 Ordinary terminal assistant text alone fails as `incomplete-terminal-response`.
 `runHost(options)` is the
-programmatic seam; tests inject `fetch` there. No fake-provider CLI is exposed.
+programmatic seam; tests and the offline `tactical-action-probe/1` wire-capture adapter
+(`probe-capture.mjs`, used by `tools/strategic_planning_probe.py`) inject `fetch` there.
+No fake-provider CLI is exposed.
 
 ## Frozen route and serving tier
 
