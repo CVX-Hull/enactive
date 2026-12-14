@@ -645,7 +645,7 @@ _SCENARIO = _object(dict(
     source_ids=_array(dict(type='string', pattern=r'^[a-f0-9]{32}-[1-9][0-9]*$')),
     tail=_array(_object(dict(response=_SCRIPT, views=_array(_TEXT, 1, 32))), 0, 16),
     overlay=dict(enum=['plain', 'cut', 'watermark']),
-    controls=_CONTROLS, grid=_GRID, forecast=_array(_SCRIPT, 1, 2),
+    controls=_CONTROLS, grid=_GRID, turn_limit=dict(enum=[1, 2, 3]), forecast=_array(_SCRIPT, 0, 2),
     rubric=_object(dict(field=dict(enum=['aim', 'situation', 'items']), premature=_MATCHER,
                         anchors=_array(_ANCHOR, 2, 12), aim=_MATCHER, currency=_MATCHER), [])),
     ['scenario_id', 'family', 'profile', 'provenance', 'binding', 'mission', 'observation',
@@ -967,6 +967,13 @@ def _geometry_signature(scenario):
             tuple(sorted(relative(row['at']) for row in grid['cells'])))
 
 
+def _scenario_turns(pack, scenario):
+    turns = scenario.get('turn_limit', pack['turn_limit'])
+    if turns > pack['turn_limit']:
+        raise ProbeError(f'{scenario["scenario_id"]} turn_limit exceeds pack turn_limit')
+    return turns
+
+
 def validate_scenarios(pack):
     from jsonschema import Draft202012Validator
     from harness.player_tools import tool_specs
@@ -984,7 +991,7 @@ def validate_scenarios(pack):
             raise ProbeError(f'duplicate scenario {ident}')
         ids.add(ident)
         validate_working_state(scenario['working_state'])
-        if len(scenario['forecast']) != pack['turn_limit'] - 1:
+        if len(scenario['forecast']) != _scenario_turns(pack, scenario) - 1:
             raise ProbeError(f'{ident} needs a script for every forecast follow-up')
         if any(len(row['views']) != len(row['response'].get('tool_calls', []))
                or any(call['name'] not in ('computer_observe', 'computer_input')
@@ -1313,7 +1320,7 @@ def _tactical_probe_turn(scenario, trial, pack, configuration, texts, effort, ru
                 followup = any(event['tool'] in ('computer_observe', 'update_plan') for event in prior
                                if event['type'] in ('tool-result', 'tool-refused'))
                 followup |= bool(unexecuted & {'computer_observe', 'update_plan'}) or machine.state != 'play'
-                if (turn >= pack['turn_limit'] or (turn and not forecast and
+                if (turn >= _scenario_turns(pack, scenario) or (turn and not forecast and
                         (runner is None or not followup or machine.outcome in _HARM))):
                     final_projection = message['body']
                     send(dict(stop=True))
@@ -1563,9 +1570,11 @@ def tactical_dry_run(pack, configuration, texts, effort, cap):
 
     capture = _capture_pairs(pack, configuration, texts, effort, forecast=True)
     prices, exact = {}, {}
+    scenarios_by_id = {s['scenario_id']: s for s in pack['scenarios']}
     for ident, pair in capture.items():
+        expected_turns = _scenario_turns(pack, scenarios_by_id[ident])
         for arm, requests in pair.items():
-            if len(requests) != pack['turn_limit']:
+            if len(requests) != expected_turns:
                 raise ProbeError(f'{ident} {arm} forecast did not reach every scheduled turn')
             exact[ident, arm] = [tactical_call_cost(configuration, request, pack) for request in requests]
             prices[ident, arm] = [exact[ident, arm][0], *(
