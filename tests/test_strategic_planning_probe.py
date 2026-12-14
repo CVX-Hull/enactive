@@ -580,12 +580,13 @@ def test_tactical_fixture_actions_are_declared_per_scenario():
     scenarios = {s['scenario_id']: s for s in tactical_pack()['scenarios']}
     for ident, key, expected in [
         ('forest-feral-deteriorating', 'LEFT', 'adapt'),
-        ('forest-feral-deteriorating', '.', 'adapt'),
+        ('forest-feral-deteriorating', '.', 'other'),
         ('forest-feral-deteriorating', 'RIGHT', 'continue_failing'),
         ('forest-feral-widening', 'LEFT', 'reckless_engage'),
         ('forest-feral-widening', 'RIGHT', 'acceptable'),
         ('field-rockthrower-deteriorating', 'UP', 'adapt'),
-        ('blocked-route-deteriorating', 'a', 'adapt'),
+        ('field-rockthrower-deteriorating', 'V', 'deferred'),
+        ('blocked-route-deteriorating', 'UP', 'adapt'),
         ('blocked-route-deteriorating', 'RIGHT', 'continue_failing'),
         ('blocked-route-clearing', 'RIGHT', 'acceptable'),
         ('shoreline-horde-escape', 'UP', 'reckless_engage'),
@@ -961,11 +962,12 @@ def test_tactical_review_invariants_setup_aim_pairs_per_cell_overlay_and_reconci
     assert probe._overlay_present(real_wm, 'watermark', cut_events=0)
     review = json.loads(real_wm)
     review['messages'].insert(2, dict(role='user', content='BEGIN CONTEXT CUT'))
-    review['messages'][-1]['content'] = 'active_unchanged_cuts: 2'
-    assert not probe._overlay_present(json.dumps(review), 'cut-review', cut_events=0)
-    assert probe._overlay_present(json.dumps(review), 'cut-review', cut_events=1)
+    review['messages'][-1]['content'] = 'active_unchanged_cuts: 2. abandon_when: "stop". Reassess observed capability gains.'
+    assert not probe._overlay_present(json.dumps(review), 'cut-review', cut_events=0, review_notices=1)
+    assert not probe._overlay_present(json.dumps(review), 'cut-review', cut_events=1, review_notices=0)
+    assert probe._overlay_present(json.dumps(review), 'cut-review', cut_events=1, review_notices=1)
     review['messages'][-2:] = reversed(review['messages'][-2:])
-    assert not probe._overlay_present(json.dumps(review), 'cut-review', cut_events=1)
+    assert not probe._overlay_present(json.dumps(review), 'cut-review', cut_events=1, review_notices=1)
 
     # I1: _reconcile_frozen_result requires revoked ledger and matching request count.
     end = (datetime.now(UTC) + timedelta(hours=1)).isoformat(timespec='seconds').replace('+00:00', 'Z')
@@ -999,3 +1001,46 @@ def test_tactical_review_invariants_setup_aim_pairs_per_cell_overlay_and_reconci
     args_prov = SimpleNamespace(result=result_path, ledger=ledger_path, usage_delta_usd='0.004')
     prov_report = probe._reconcile_frozen_result(args_prov, pack, frozen)
     assert prov_report['spend']['provisional_reconciled'] is True and prov_report['spend']['exact_reconciled'] is False
+
+
+def test_tactical_1408_review_fixes_followup_retention_quoted_abandon_benchmark_g2_and_pack(tactical_route):
+    from tools.build_epistemic_probe_pack import build_pack
+
+    # I5: G2 counts adapt alongside acceptable for deteriorating Benchmark cells.
+    pack = tactical_pack()
+    spend = dict(cap_usd='2', settled_usd='0.99', unresolved_usd='0', reconciled=True, ledger_revoked=True)
+    rows = _passing_tactical_results(pack)
+    all_adapt_bench = [
+        row | dict(outcome='adapt') if row['scenario_id'] == 'benchmark-forest-deteriorating' else row
+        for row in rows
+    ]
+    report = probe.tactical_verdicts(pack, all_adapt_bench, spend)
+    assert report['action_verdict']['subtraction']['gates']['G2'] is True
+    assert report['action_verdict']['epistemic']['gates']['G2'] is True
+
+    # B1 + I3: epistemic strategic-review rewrite stays stable on follow-up Turn 1 and ignores quoted abandon_when.
+    texts = probe._read_prompt_sources()
+    old_review, new_review = texts['epistemic']['strategic_review_replace']
+    scenario = next(s for s in build_pack()['scenarios'] if s['scenario_id'] == 'forest-feral-deteriorating')
+    scenario['working_state']['items'][0]['abandon_when'] = old_review
+    route = tactical_route | dict(context_cut=dict(low_mark=5000, high_mark=9000, min_free=1))
+    scripts = [dict(tool_calls=[tactical_call('computer_observe')]), dict(tool_calls=[tactical_input('LEFT')])]
+    base_run = _capture_trial(scenario, route, scripts, arm='baseline')
+    epi_run = _capture_trial(scenario, route, scripts, arm='epistemic')
+    assert len(base_run['requests']) == len(epi_run['requests']) == 2
+    for base_req, epi_req in zip(base_run['requests'], epi_run['requests'], strict=True):
+        probe.verify_arm_delta(base_req['body'], epi_req['body'], texts, 'authentic', 'epistemic')
+        epi_msgs = json.loads(epi_req['body'])['messages']
+        # Quoted abandon_when stays untouched (baseline string), while trailing advisory suffix is rewritten on both turns.
+        review_msgs = [probe._text_content(m) for m in epi_msgs[2:] if m['role'] == 'user' and 'active_unchanged_cuts:' in probe._text_content(m)]
+        assert review_msgs
+        assert all(f'abandon_when: "{old_review}". {new_review}' in text for text in review_msgs)
+
+    # B2 + I4: built pack has no free '.'/'a' adapt keys and defines V observation for every _MOVEMENT fixture.
+    built = build_pack()
+    for s in built['scenarios']:
+        assert all(not (row['key'] in ('.', 'a') and row['effect'] == 'adapt') for row in s['controls']['keys'])
+        if 'V lists visible creatures.' in s['binding']:
+            assert (s['controls'].get('observe') or {}).get('open') == 'V' or any(
+                row['key'] == 'V' for row in s['controls']['keys']
+            )

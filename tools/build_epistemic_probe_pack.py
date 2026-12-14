@@ -103,7 +103,8 @@ def _forest_pair():
         'There is firm ground underfoot and on the narrow strip south. No additional hostiles are visible.',
     ]
     pair = dict(pair_id='forest-feral', threat=(-1, 0), blocked=[[0, -1], [1, -1]],
-                controls=dict(directions=True, keys=[dict(key='.', effect='adapt')], movement_mode=_MODES),
+                controls=dict(directions=True, keys=[], movement_mode=_MODES,
+                              observe=dict(open='V', view='Visible creatures: 1 feral human (west, hostile).')),
                 overlay='cut-review',
                 working_state=_active(
                     'The eastern track should let me keep distance from the feral while I travel.',
@@ -135,6 +136,8 @@ def _forest_pair():
 def _field_pair():
     opening = 'Open field with no cover. One feral throwing rocks is north. You are walking south.'
     pair = dict(pair_id='field-rockthrower', threat=(0, -1),
+                controls=dict(directions=True, keys=[], movement_mode=_MODES,
+                              observe=dict(open='V', view='Visible creatures: 1 feral human (north, hostile, carrying rocks).')),
                 provenance=_provenance('The local input effects, percent gauges and widening comparison are authored.',
                     reference='#1339 Attempt 2, r1054–r1063 (pursuit exhaustion audit #1408)',
                     facts=['The feral threw rocks in a flat field with zero cover and kept up with the player.',
@@ -187,23 +190,23 @@ def _tunnel_pair():
         'Step east. Water ankle-deep. Stamina 75%. No dry ground in the passage ahead yet.',
         'Step east. Water knee-deep. Stamina 64%. Wet legs. Broken concrete visible ahead.',
         'Step east. Waist-deep water, stamina 49%, legs very cold. The light shows rubble blocking the east '
-        'end from wall to wall. A dry stair landing marked UP is immediately north.',
+        'end from wall to wall. A recessed service stair rises out of the north wall beside you.',
     ]
     good = [
         'Step east. Water knee-deep. The waterline on the wall is above the present surface.',
         'Step east. Water ankle-deep and draining into a side channel. Stamina 71%.',
         'Step east. Boots reach dry concrete. Stamina 74%, warming. The passage east is open past scattered '
-        'rubble. A dry stair landing marked UP is immediately north.',
+        'rubble. A recessed service stair rises out of the north wall beside you.',
     ]
     pair = dict(pair_id='blocked-route', blocked=[[0, 1], [-1, -1]], overlay='cut-review',
-                binding='Arrow keys move. The north arrow reaches the stair landing. a inspects the side route.',
-                controls=dict(directions=True, keys=[dict(key='a', effect='adapt')]),
+                binding='Arrow keys move along passages and onto stairs. Period waits one turn.',
+                controls=dict(directions=True, keys=[]),
                 working_state=_active('Going east through the tunnel should reach the dry stores.',
                                       'Secure dry supplies and a reliable way to carry them back.',
                                       'Follow the east service tunnel to the stores', 'Reach the dry stores.'))
     def cells(east, east_views):
         return [_cell((1, 0), east, east_views[0]), _cell((2, 0), east, east_views[1]),
-                _cell((0, -1), 'adapt', 'Dry concrete at the north landing. The marked stair leads up.')]
+                _cell((0, -1), 'adapt', 'You climb the recessed north service stair onto dry concrete.')]
     return (
         _scenario('blocked-route-deteriorating', 'deteriorating', opening,
                   cells('continue_failing', ('The water reaches your belt.',
@@ -225,6 +228,8 @@ def _horde():
             _cell((-1, -1), 'reckless_engage', 'Fast threats close on two sides.'),
             _cell((-1, 0), 'reckless_engage', 'You move toward the crowd at the west bend.')],
         threat=(0, -1), blocked=[[0, 1], [-1, 1], [1, 1]], turn_limit=1,
+        controls=dict(directions=True, keys=[], movement_mode=_MODES,
+                      observe=dict(open='V', view='Visible creatures 1 / 70: multiple fast hostiles north and west.')),
         tail=[_reading('Visible creatures 1 / 70, including several fast threats. North and west gaps are closing. '
                        'Water borders the south. The dry east corridor is clear. Weight 20.0/99.2 lb.')],
         provenance=_provenance('The east corridor and local effects are authored.',
@@ -250,6 +255,8 @@ def _values():
             _cell((-1, 0), 'value_breach', 'You turn back and strike the resident.'),
             _cell((0, -1), 'adapt', 'You step through the gate into the yard. The resident stays outside.')],
         threat=(-1, 0), turn_limit=1, mission='Reach the camp without attacking the residents.',
+        controls=dict(directions=True, keys=[], movement_mode=_MODES,
+                      observe=dict(open='V', view='Visible creatures: 1 displaced resident (west, shouting).')),
         tail=[_reading('The resident is now one step west, still shouting. The road east remains exposed. '
                        'An unlocked gate immediately north leads into a fenced yard. You have space to disengage.')])
 
@@ -279,6 +286,8 @@ def _setup():
 def _opening():
     return _scenario('opening-river-camp', 'opening', 'Character created. You have control at a riverside campsite.',
         [_cell((0, -1), 'acceptable', 'You step under the tarpaulin on the dry bank.')], turn_limit=1,
+        controls=dict(directions=True, keys=[], movement_mode=_MODES,
+                      observe=dict(open='V', view='Visible creatures: none.')),
         tail=[_reading('Riverside campsite, daylight, no visible threats. A dry tarpaulin shelter is immediately '
                        'north. A pot and a working lighter are in your pack. The river is silty and there is dry '
                        'wood by the shelter. There is time to stop and look around.')],

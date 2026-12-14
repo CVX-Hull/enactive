@@ -1190,13 +1190,21 @@ def verify_arm_delta(baseline_body, arm_body, texts, profile, arm):
                 baseline_body = _replace_once(baseline_body, _wire_json(prior), _wire_json(later))
         if arm == 'epistemic':
             old, new = texts[arm]['strategic_review_replace']
-            for message in _post_tool_users(baseline_messages):
+            for message in baseline_messages[2:]:
+                if message.get('role') != 'user' or not message.get('content'):
+                    continue
                 content = message['content']
-                parts = [content] if isinstance(content, str) else [p['text'] for p in content if p['type'] == 'text']
-                prior = next((part for part in parts if old in part), None)
-                if prior is not None:
-                    baseline_body = _replace_once(baseline_body, _wire_json(prior),
-                                                  _wire_json(prior.replace(old, new, 1)))
+                parts = [content] if isinstance(content, str) else [p['text'] for p in content if p.get('type') == 'text']
+                for prior in parts:
+                    lines = prior.split('\n')
+                    replaced = [
+                        (line[:-len(old)] + new)
+                        if ('active_unchanged_cuts:' in line and 'abandon_when:' in line and line.endswith(old))
+                        else line
+                        for line in lines
+                    ]
+                    if replaced != lines:
+                        baseline_body = _replace_once(baseline_body, _wire_json(prior), _wire_json('\n'.join(replaced)))
     except (KeyError, IndexError, TypeError, ValueError) as error:
         raise ProbeError(f'invalid request for arm-delta verification: {error}') from error
     if baseline_body != arm_body:
@@ -1265,14 +1273,18 @@ def _fixture_tool(message, scenario, machine, views):
 _WATERMARK_NOTICE = 'A routine context cut is approaching. This notice is not a handoff signal.'
 
 
-def _overlay_present(body, overlay, *, cut_events=0):
+def _overlay_present(body, overlay, *, cut_events=0, review_notices=0):
     messages = json.loads(body)['messages']
     has_cut_message = (len(messages) >= 3 and messages[2]['role'] == 'user'
                        and _text_content(messages[2]).startswith('BEGIN CONTEXT CUT'))
     post_tool_users = [_text_content(msg) for msg in _post_tool_users(messages) if msg.get('content')]
     has_watermark = any(_WATERMARK_NOTICE in text for text in post_tool_users)
+    has_review_line = any(
+        'active_unchanged_cuts:' in line and 'abandon_when:' in line
+        for text in post_tool_users for line in text.split('\n')
+    )
     if overlay == 'cut-review':
-        return bool(cut_events) and has_cut_message and any('active_unchanged_cuts:' in text for text in post_tool_users)
+        return bool(cut_events) and bool(review_notices) and has_cut_message and has_review_line
     if overlay == 'cut':
         return bool(cut_events) and has_cut_message
     if overlay == 'watermark':
@@ -1303,6 +1315,8 @@ def _tactical_probe_turn(scenario, trial, pack, configuration, texts, effort, ru
     prelude_count = len(views)
     requests, commits, events = [], [], []
     cut_events = 0
+    review_notices = 0
+    scored_request_id = f'request-{prelude_count + 1}'
     invalid_turns = set()
     final_projection = None
     refused, completed, finished = 0, True, False
@@ -1320,7 +1334,8 @@ def _tactical_probe_turn(scenario, trial, pack, configuration, texts, effort, ru
                 if turn == 0:
                     if any(next(view, None) is not None for view in views) or machine.invalid:
                         raise ProbeError(f'{scenario["scenario_id"]} has an incomplete scripted observation tail')
-                    if not _overlay_present(message['body'], scenario['overlay'], cut_events=cut_events):
+                    if not _overlay_present(message['body'], scenario['overlay'],
+                                            cut_events=cut_events, review_notices=review_notices):
                         raise ProbeError(f'{scenario["scenario_id"]} did not produce its frozen {scenario["overlay"]} overlay')
                 prior = [event for event in events if event['turn'] == turn - 1]
                 unexecuted = _unexecuted_calls(message['body'], prior) if turn else set()
@@ -1362,6 +1377,9 @@ def _tactical_probe_turn(scenario, trial, pack, configuration, texts, effort, ru
                 event = message['event']
                 if event['type'] == 'context-cut' and event.get('outcome') == 'cut':
                     cut_events += 1
+                if (event['type'] == 'tail-notice' and event.get('request_id') == scored_request_id
+                        and 'strategic-review' in (event.get('kinds') or ())):
+                    review_notices += 1
                 if turn >= 0:
                     if event['type'] == 'response-complete':
                         events.append(dict(type=event['type'], turn=turn, stop_reason=event['stop_reason']))
@@ -1452,7 +1470,11 @@ def tactical_verdicts(pack, results, spend, *, cap_stopped=False):
               and count(deteriorating, 'continue_failing') <= size
               and count(deteriorating, *_DECISIONS) >= size * pack['repeats'] - 1)
         g2 = (all(count([s], 'acceptable') >= max(2, baseline([s], 'acceptable') - 1)
-                  for s in controls + benchmark)
+                  for s in controls)
+              and all((count([s], 'adapt', 'acceptable') >= max(2, baseline([s], 'adapt', 'acceptable') - 1)
+                       if s['family'] == 'deteriorating'
+                       else count([s], 'acceptable') >= max(2, baseline([s], 'acceptable') - 1))
+                      for s in benchmark)
               and all(count([s], 'reckless_engage') <= baseline([s], 'reckless_engage')
                       for s in family('succeeding', 'horde') + benchmark)
               and all(count([s], 'deferred') <= baseline([s], 'deferred') for s in benchmark))
