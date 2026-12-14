@@ -56,7 +56,11 @@ not introduce a new stale citation.
 
 Review the deterministic **Hygiene worklist** sections. Prioritize discoverability, evidence
 repair and eligible merges. A hygiene pass that finds nothing worth changing may submit nothing:
-do not churn renames or cosmetic restatements, and never retire active world facts.
+do not churn renames or cosmetic restatements, and never retire active world facts. Location and
+layout articles record lasting topology, landmarks, containers, obstacles and durable conditions:
+do not rewrite them for a transient binary local state toggled during ordinary movement, such as a
+door, gate, curtain or switch opened and closed, unless the change is durable or tactically
+consequential, such as broken, barricaded, locked or newly blocked access.
 
 - **Structural signals:** split oversized articles (advisory cutoff `8,192` UTF-8 bytes) into
   topical current-state articles; untangle high bibliographic coupling (`>50%` overlap); prune
@@ -73,8 +77,9 @@ do not churn renames or cosmetic restatements, and never retire active world fac
 - **Changed-reading cues, durable origins & view-scoped keys:** keep observed origin details in
   dated `observation` records and completed milestones in dated `observation` or `outcome` records.
   Keep exact character or start summary labels, ratings, gameplay traits (or record none when
-  the summary shows that none are selected) and starting skills together with an
-  eligible summary frame citation. Use the existing verified record for closeout details when
+  the summary shows that none are selected), starting skills and the displayed starting location
+  (or a statement that the summary shows none) together with an eligible creation or start summary
+  frame citation, not a frame from after play began. Use the existing verified record for closeout details when
   it already answers the question. When amending an incomplete record, use eligible trace or
   carried evidence and retain the summary citation.
   Give each replaceable proposition one view-scoped `state_key` anchored under its entity key for
@@ -88,5 +93,6 @@ do not churn renames or cosmetic restatements, and never retire active world fac
 
 Use `curator-submission/5` and `curator-fact/8`. Call `finish` after writing. It checks all
 current submissions in directory order and ends in the same call when they pass. Repair any
-reported rejections and call `finish` again. Use `validate_submission` for an early check or
-to record a passing prefix while work continues.
+reported rejections and call `finish` again; rewrite a submission without an operation that cannot
+be repaired. A reply without a tool call does not end the session. Use `validate_submission` for
+an early check or to record a passing prefix while work continues.

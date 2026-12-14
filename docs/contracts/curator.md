@@ -230,8 +230,10 @@ govern the fields.
   falsification and the closed evidence interval of each original premise, also enforcing
   any recorded exclusive end on a keyed premise. Branch applicability remains uncertain.
 - **Creation evidence.** Keep exact displayed character or start summary labels, ratings,
-  gameplay traits (or record none when the summary shows that none are selected) and starting
-  skills in a searchable dated observation with the eligible summary frame citation. Later
+  gameplay traits (or record none when the summary shows that none are selected), starting
+  skills and the displayed starting location (or a statement that the summary shows none) in a
+  searchable dated observation citing the eligible creation or start summary frames, not frames
+  from after play began. Later
   admissions can use the verified text for closeout and retrieve the frame when direct evidence
   is needed. The gameplay briefing lists at most 24 standalone facts
   ([Six-tier briefing](player-host.md#six-tier-briefing)).
@@ -285,7 +287,13 @@ facts of that one world or unbound facts. Every claim traces through a fact to a
 By default the curator records volatile world state as standalone keyed `state` facts, and
 writes articles for reusable procedures, mechanics and enduring references. Short current world
 articles remain available. A submission that changes or ends a world fact cited by a current
-world article updates that article in the same submission.
+world article updates that article in the same submission. A location or layout article records
+lasting topology, landmarks, containers, obstacles and durable conditions. The curator does not
+record, supersede or revise for a transient binary local state toggled during ordinary movement
+(a door, gate, curtain or switch opened and closed) unless the change is durable or tactically
+consequential, such as broken, barricaded, locked or newly blocked access. The
+[shared instructions](../../tools/curator_host/prompt.md) and
+[`grooming.md`](../../tools/curator_host/grooming.md) carry this rule. The gate does not check it.
 
 <a id="submissions-curator-submission3"></a>
 
@@ -959,6 +967,30 @@ status records carry no editorial rows.
   result or a close-out error. Without a result it collects nothing, and exit and
   survivors are recorded as null.
 
+### Unfinished sessions and failure diagnostics
+
+Only a passing `finish` ends a session cleanly. When a reply calls no tool and requests
+remain, the host appends a fixed continuation note at the request tail, at most twice per
+session. A session that still ends without `finish` exits with code 1 as
+`ended-without-finish` and is aborted.
+
+Every failed `tool-call` event in `host-output.log` carries `error_kind` and, when known, an
+`error` of at most 200 characters:
+
+| `error_kind` | Cause | `error` |
+| --- | --- | --- |
+| `refused` | A tool refused the call | The refusal message |
+| `internal` | An unexpected host failure | The error class name |
+| `nonzero-exit`, `timeout` | `run_workbench` failed | Exit status and notes, never the output |
+| `validation-unavailable` | The validator could not run | Its reason |
+| `submission-rejected` | `finish` found a rejected submission it requires to pass | Rejection count and the first gate diagnostic |
+| `resolutions-rejected` | Hint resolutions failed structural checks | Diagnostic count and the first `kind`, `path` and `validator` |
+| `unclassified` | A failed result without a classification | None |
+
+The `curator-shadow/2` session summary keeps every existing key and adds `tool_failures`
+(the last 16 failed calls as `request_id`, `name`, `kind` and `error`) and
+`finish_diagnostics` (`calls`, `rejected` and `continuation_notes`).
+
 ### Collection follows no link
 
 The host could replace a directory with a link, and a process that escaped the stop
@@ -1025,8 +1057,8 @@ A change to a format here migrates its readers and writers in the same change
 | `harness/curator/session.py`, `type_usage.py`, `hygiene.py`, `containers.py` | Record schemas, tag usage, deterministic hygiene worklist, provenance, gate results, staged workbench, session and draft manifests |
 | `harness/curator/window.py`, `harness/trace/projection.py` | Session labels, `context`, frame positions and coverage stamps, from `trace-projection/4` |
 | `harness/curator/runner.py`, `tools/curator_host/live_runner.py` | Version tags, `last_admission` stamp, `provider-error` outcomes and gate results |
-| `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes and `provider-error` exit `75` |
-| `tools/curator_host/runtime.py`, `shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, `operational-notes/2`, `sleep-consolidation/2` summaries and offline Wake error-token density |
+| `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes, `provider-error` exit `75`, continuation notes and failed `tool-call` diagnostics |
+| `tools/curator_host/runtime.py`, `shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, session summary `tool_failures` and `finish_diagnostics`, `operational-notes/2`, `sleep-consolidation/2` summaries and offline Wake error-token density |
 | `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/5` and `curator-fact/8` shapes to the curator (including interleaved `hygiene`) |
 | `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/19`, `lineage-head/3` `operational_notes` pins and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/7` validation, `player-knowledge/5` reads and compact query hits, flat `part_of` article hubs, stale-premise grouping, ranking and projections |

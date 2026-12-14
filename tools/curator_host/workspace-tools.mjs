@@ -241,8 +241,11 @@ export async function runWorkbench(root, { args }, { python, env, timeoutSeconds
     { cwd: join(root, 'workbench'), env, timeoutSeconds, limit: WORKBENCH_OUTPUT_BYTES });
   const notes = [truncated ? `[output truncated at ${WORKBENCH_OUTPUT_BYTES} bytes; narrow the query]` : '',
     timedOut ? `[timed out after ${timeoutSeconds} s]` : '', error ? `[could not run: ${error.code ?? 'error'}]` : ''].filter(Boolean);
-  return textResult([`exit code: ${code ?? 'none'}`, out ? `--- stdout ---\n${out}` : '', err ? `--- stderr ---\n${err}` : '', ...notes]
+  const result = textResult([`exit code: ${code ?? 'none'}`, out ? `--- stdout ---\n${out}` : '', err ? `--- stderr ---\n${err}` : '', ...notes]
     .filter(Boolean).join('\n'), code !== 0);
+  // The host's failure telemetry gets the exit status and notes only, never the output.
+  return code === 0 ? result : { ...result, failure: { kind: timedOut ? 'timeout' : 'nonzero-exit',
+    error: [`exit code ${code ?? 'none'}`, ...notes].join(' ') } };
 }
 
 const SHA256 = /^[0-9a-f]{64}$/;

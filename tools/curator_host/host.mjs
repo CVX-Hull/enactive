@@ -17,6 +17,13 @@ const MAX_CONTEXT_IMAGES = 16;
 const MAX_SUMMARY_CHARS = 2000;
 const NARRATION_BYTES = 1024;
 const MAX_SSE_EVENT_CHARS = 32 << 20; // the proxy caps the entire upstream response at 32 MiB
+/** The longest `error` a failed `tool-call` event carries. */
+export const TOOL_FAILURE_CHARS = 200;
+/** How many times a reply that calls no tool is answered with `CONTINUATION_NOTE` before the session ends unfinished. */
+export const MAX_CONTINUATION_NOTES = 2;
+export const CONTINUATION_NOTE = 'Your reply called no tool, so the session is still open. A session that ends without a passing finish '
+  + 'is aborted: nothing is gated and only drafts are kept. Call finish now. If finish returned diagnostics, repair each rejected '
+  + 'submission with write_file (remove an operation you cannot support and keep its finding in a draft), then call finish again.';
 /** The canonical wire form of a USD amount: no sign, exponent, padding or trailing newline (no `m` flag). */
 export const USD_PATTERN = /^(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?$/;
 export const validUsd = value => typeof value === 'string' && USD_PATTERN.test(value);
@@ -161,6 +168,26 @@ export function budgetNote({ requests, maxRequests, elapsedSeconds = 0, wallSeco
   return { share, readingClosed, text: status + clock };
 }
 
+const bounded = value => String(value).slice(0, TOOL_FAILURE_CHARS);
+
+/** Why a validation refused, for telemetry: the check that failed, its rejection count and its first
+ * diagnostic, bounded. Never the submitted content. `submissionsRequired` says whether a rejected
+ * submission refuses (`finish` after a replacement or in a text-only session) or only resolutions do. */
+function validationFailure(validation, result, submissionsRequired) {
+  if (!validation) return { kind: 'validation-unavailable', error: bounded(result.content?.[0]?.text ?? 'validation could not run') };
+  const rejected = validation.prefix.filter(row => row.status === 'rejected');
+  if (submissionsRequired && rejected.length) {
+    return { kind: 'submission-rejected', error: bounded(`${rejected.length} of ${validation.prefix.length} submissions rejected; `
+      + `first ${rejected[0].id}: ${rejected[0].diagnostics[0] ?? 'no diagnostic'}`) };
+  }
+  if (!validation.resolutions.ok) {
+    const { diagnostics } = validation.resolutions;
+    return { kind: 'resolutions-rejected', error: bounded(`${diagnostics.length} hint resolution diagnostics`
+      + (diagnostics.length ? `; first: ${diagnostics[0].kind} at ${diagnostics[0].path} (${diagnostics[0].validator})` : '')) };
+  }
+  return null;
+}
+
 function resultBytes(result) {
   let total = 0;
   for (const part of result.content ?? []) {
@@ -291,7 +318,7 @@ export async function runCurator(options) {
   const maxRetryDelayMs = MAX_RETRY_DELAY_MS[configuration.service_tier];
   let agent, fatal, finished, brokerRefused = null, flexDeferred = false, streamRateLimitAt;
   let usedFlexSseRetry = false;
-  let requests = 0, toolCalls = 0, requestId, requestTimer, inFlight = false;
+  let requests = 0, toolCalls = 0, continuationNotes = 0, requestId, requestTimer, inFlight = false;
   let appliedServiceTier, appendedImages = 0, lastRequestPayloadBytes = 0, pendingAppendedBytes = 0;
   const seenImageHashes = new Map();
   const validatedPrefixes = [];
@@ -324,7 +351,7 @@ export async function runCurator(options) {
     const submission = names.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).at(-1) ?? null;
     const { validation, result } = await validate({ submission });
     if (!validation || (requireAllPassed && !validation.all_passed) || !validation.resolutions.ok) {
-      return { ...result, isError: true };
+      return { ...result, isError: true, failure: validationFailure(validation, result, requireAllPassed) };
     }
     if (requireAllPassed && current.size && !matchesValidation(await submissionDigests(root))) {
       throw new ToolError('submissions changed during validation; call finish again to check the current files');
@@ -412,7 +439,10 @@ export async function runCurator(options) {
       run: args => writeFile(root, args) },
     { name: 'validate_submission', label: 'validate_submission', description: 'Check submissions/<submission>/submission.json and its preceding submissions against the gate without publishing. Also check any hint resolutions against eligible hints and published or passing candidate versions. Omit submission to check resolutions against existing publications alone. Allowed at any budget.',
       parameters: Type.Object({ submission: Type.Optional(Type.String({ maxLength: 255 })) }),
-      run: async args => (await validate({ submission: args.submission ?? null })).result },
+      run: async args => {
+        const { validation, result } = await validate({ submission: args.submission ?? null });
+        return result.isError ? { ...result, failure: validationFailure(validation, result, false) } : result;
+      } },
     { name: 'run_workbench', label: 'run_workbench', description: 'Run trace analysis from workbench/ with these arguments. Use ["--help"] for trace commands, ["knowledge", "search", "<query>"] to find records, or ["knowledge", "get", "<id>"] to retrieve one.',
       parameters: Type.Object({ args: Type.Array(Type.String({ maxLength: 1000 }), { minItems: 1, maxItems: 40 }) }),
       run: args => runWorkbench(root, args, { python, env: workbenchEnv, timeoutSeconds: configuration.workbench_timeout_seconds }) },
@@ -441,12 +471,15 @@ export async function runCurator(options) {
         if (!(error instanceof ToolError)) {
           result = { content: [{ type: 'text', text: 'the tool failed' }], details: undefined, isError: true };
         } else result = { content: [{ type: 'text', text: `refused: ${error.message}` }], details: undefined, isError: true };
-        result.failure = error instanceof ToolError ? error.message.slice(0, 200) : error.name;
+        result.failure = error instanceof ToolError ? { kind: 'refused', error: bounded(error.message) }
+          : { kind: 'internal', error: bounded(error?.name ?? 'Error') };
       }
       toolCalls++;
       const outBytes = resultBytes(result);
       if (tool.name !== 'view_frame') pendingAppendedBytes += outBytes + 256;
-      const { appendedFrames, duplicateFrames, cappedFrames, failure, submissionReplaced: replaced, ...toolResult } = result;
+      const { appendedFrames, duplicateFrames, cappedFrames, failure: reported, submissionReplaced: replaced, ...toolResult } = result;
+      // Every failed call says why: the tool's own classification, or `unclassified` for a result that gave none.
+      const failure = result.isError === true ? (reported ?? { kind: 'unclassified' }) : null;
       submissionReplaced ||= replaced === true;
       const toolArguments = tool.name === 'read_file' ? { path: args.path,
         ...(args.offset !== undefined ? { offset: args.offset } : {}),
@@ -455,7 +488,7 @@ export async function runCurator(options) {
           duplicate_frames: duplicateFrames ?? [], capped_frames: cappedFrames ?? [] } : {};
       emit('tool-call', { request_id: requestId ?? null, tool_call_id: toolCallId, name: tool.name, ok: result.isError !== true,
         duration_ms: Math.round((performance.now() - before) * 1000) / 1000, bytes: outBytes,
-        ...toolArguments, ...(failure ? { error: failure } : {}) });
+        ...toolArguments, ...(failure ? { error_kind: failure.kind, ...(failure.error ? { error: failure.error } : {}) } : {}) });
       return toolResult;
     },
   }));
@@ -496,7 +529,18 @@ export async function runCurator(options) {
             return withPlacedNotes(messages, placedNotes);
           } catch { stop('context-projection-failed'); return messages; }
         },
-        finishTurn: () => (fatal || finished || brokerRefused || flexDeferred ? { action: 'end' } : undefined),
+        finishTurn: turn => {
+          if (fatal || finished || brokerRefused || flexDeferred) return { action: 'end' };
+          // A reply that calls no tool would end the loop without finish and abort the session's work, often
+          // right after finish returned diagnostics. While requests remain, answer it with a bounded note.
+          if (turn.toolResults.length === 0 && turn.message.stopReason === 'stop'
+              && continuationNotes < MAX_CONTINUATION_NOTES && requests < configuration.max_requests) {
+            continuationNotes++;
+            emit('continuation-note', { request_id: requestId ?? null, count: continuationNotes });
+            agent.followUp({ role: 'user', timestamp: Date.now(), content: [{ type: 'text', text: CONTINUATION_NOTE }] });
+          }
+          return undefined;
+        },
         streamFn: (streamModel, context, streamOptions) => {
           if (fatal) return failureStream(streamModel, fatal);
           if (requests >= configuration.max_requests) { stop('request-limit'); return failureStream(streamModel, fatal); }
