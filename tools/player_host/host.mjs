@@ -37,6 +37,8 @@ const STOP_TEXT = `Automation control: orderly stop requested. ${STOP_OBLIGATION
 const STOP_REFUSAL = `Undelivered: the accepted automation stop supersedes this unsent call, and other unsent calls from the same batch may be refused too. ${STOP_OBLIGATION}`;
 export const STALL_REPEAT_LIMIT = 3;
 export const PRE_CUT_WATERMARK_RATIO = 0.8;
+export const ACTIVE_UNCHANGED_REVIEW_CUTS = 2;
+export const ACTIVE_SPAN_REVIEW_CUTS = 4;
 const RECURRENCE_WINDOW = 12;
 const PLAN_BARRED_TOOLS = new Set(['computer_input', 'player_handoff', 'player_finish']);
 const PLAN_BARRIER_REFUSAL = 'Undelivered: update_plan cannot be paired with computer_input, player_handoff, or player_finish in the same response. Read the update_plan result before issuing the next call.';
@@ -1483,7 +1485,7 @@ export async function runHost(options) {
   let pendingWorkingState;
   let accruedActiveDecisions = 0, pendingStallNotice, streak, previousCapture;
   let pendingRecurrence, pendingStrategicReview, reviewedWithoutActive = false;
-  let reviewedActive;
+  let reviewedActive, reviewedActiveSpan;
   const recurrence = createRecurrenceTracker();
   const resetRecurrence = () => { recurrence.reset(); pendingRecurrence = undefined; };
   const activeItem = () => workingState.items.find(item => item.status === 'active');
@@ -1533,9 +1535,13 @@ export async function runHost(options) {
     const bytes = serializeWorkingStateCommit(record);
     try { options.persistWorkingStateCommit?.(ordinal, bytes); }
     catch { throw new HostError('working-state-persist-failed'); }
+    const prevActiveId = activeItem()?.id;
     boardTip = {commit_sha256:sha256Hex(bytes), ordinal, state_sha256};
     workingState = state;
+    const nextActive = activeItem();
     if (state.active_unchanged_cuts === 0) reviewedActive = undefined;
+    if (!nextActive) reviewedActiveSpan = undefined;
+    else if (nextActive.id !== prevActiveId) reviewedActiveSpan = {id:nextActive.id, cuts:nextActive.progress.cuts};
     accruedActiveDecisions = 0;
     emit('working-state-commit', {actor_id:options.actorId, cause, request_id, tool_call_id, ...boardTip});
     return state_sha256;
@@ -1871,6 +1877,10 @@ export async function runHost(options) {
     if (options.signal?.aborted) stop('cancelled');
     try { workingState = validateWorkingState(options.workingState ?? emptyWorkingState()); }
     catch { throw new HostError('invalid-working-state'); }
+    const openingActive = activeItem();
+    if (openingActive) {
+      reviewedActiveSpan = {id:openingActive.id, cuts:openingActive.progress.cuts >= ACTIVE_SPAN_REVIEW_CUTS ? openingActive.progress.cuts : 0};
+    }
     requireThat(!boardTip || (boardTip.ordinal === workingState.revision
       && boardTip.state_sha256 === workingStateSha256(workingState)), 'invalid-board-tip');
     const configuration = validateConfiguration(options.configuration, options.model, options.effort);
@@ -2547,7 +2557,10 @@ export async function runHost(options) {
       if (!active && !reviewedWithoutActive && (pendingStrategicReview || applied || workingState.items.length > 0 || workingState.aim !== null || workingState.revision > 0 || boardTip)) {
         advisory.push({kind:'strategic-review', text:`${pendingStrategicReview ?? 'There is no active item.'} Consider whether to set an active item or continue gathering evidence.`});
       }
-      if (active && workingState.active_unchanged_cuts >= 2 && reviewedActive !== activeReviewKey(active)) {
+      const unchangedDue = Boolean(active && workingState.active_unchanged_cuts >= ACTIVE_UNCHANGED_REVIEW_CUTS && reviewedActive !== activeReviewKey(active));
+      const lastSpanCut = active && reviewedActiveSpan?.id === active.id ? reviewedActiveSpan.cuts : 0;
+      const spanDue = Boolean(active && active.progress.cuts >= lastSpanCut + ACTIVE_SPAN_REVIEW_CUTS);
+      if (unchangedDue || spanDue) {
         const condition = active.abandon_when == null ? 'none set' : JSON.stringify(active.abandon_when);
         advisory.push({kind:'strategic-review', text:`${liveProgress()} active_unchanged_cuts: ${workingState.active_unchanged_cuts}. abandon_when: ${condition}. Reassess observed capability gains, obstacles, alternatives, and whether this item and its abandon_when still serve the aim.`});
       }
@@ -2782,8 +2795,10 @@ export async function runHost(options) {
               noticeSteps = steps;
               if (kinds.includes('strategic-review')) {
                 const active = activeItem();
-                if (active) reviewedActive = activeReviewKey(active);
-                else {
+                if (active) {
+                  reviewedActive = activeReviewKey(active);
+                  reviewedActiveSpan = {id:active.id, cuts:active.progress.cuts};
+                } else {
                   reviewedWithoutActive = true;
                   pendingStrategicReview = undefined;
                 }

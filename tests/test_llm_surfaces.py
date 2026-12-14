@@ -130,6 +130,7 @@ def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):
         assert symbol in prompt
     assert "view_frame(" not in hygiene["messages"][0]["content"]
     assert grooming.splitlines()[0] in hygiene["messages"][0]["content"]
+    assert "gameplay traits" in prompt and "gameplay traits" in grooming
     assert "canonical `seq` 1 to 4" in briefs["rolling"]
     assert "canonical `seq` 5 to 6" in briefs["tail"]
     assert source_id in briefs["rolling"] and source_id in briefs["tail"]

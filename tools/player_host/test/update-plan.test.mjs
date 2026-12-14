@@ -414,6 +414,65 @@ test('carried plan with active_unchanged_cuts >= 2 fires strategic-review once o
   assert.match(resultText(payloads[0].messages.at(-1)),/active_unchanged_cuts: 2.*abandon_when: "Exit sealed"/);
 });
 
+test('periodic same-ID strategic-review fires every four cuts even across rewrites without duplicating within a cut', async t => {
+  const high = {...usageRecord,prompt_tokens:39_995,total_tokens:40_000};
+  const turn = () => reply(null,[read]);
+  const rewrite = n => reply(null,[['update_plan',args([active({id:'p1',text:`Step ${n}`,abandon_when:'No gain'})])]]);
+  const triggerCut = () => reply(null,[read],high);
+  const workingState = applyUpdatePlan(initial,args([active({abandon_when:'No gain'})]),evidence).state;
+  const turns = [turn()];
+  for (let cut = 1; cut <= 8; cut++) {
+    turns.push(triggerCut(), rewrite(cut));
+  }
+  // Extra read inside cut 8 after rewrite verifies no duplicate fire on the same cut.
+  turns.push(reply(null,[read]), reply(null,[finish]));
+  const {events,payloads,commits} = await replay(t,turns,
+    {workingState,cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
+  const cutRecords = commits.filter(({record}) => record.cause === 'cut').map(({record}) => record);
+  assert.equal(cutRecords.length, 8);
+  assert.ok(cutRecords.every(record => record.state.active_unchanged_cuts === 1));
+  const reviewReqs = notices(events,'strategic-review').map(event => event.request_id);
+  // Cuts apply on requests 3, 5, 7, 9 (cut 4), 11, 13, 15, 17 (cut 8); review fires on 9 and 17 only.
+  assert.deepEqual(reviewReqs, ['request-9','request-17']);
+  assert.match(resultText(payloads[8].messages.at(-1)),/Active item p1: .* 3 rewrites, 4 cuts\. active_unchanged_cuts: 1\. abandon_when: "No gain"/);
+  assert.match(resultText(payloads[16].messages.at(-1)),/Active item p1: .* 7 rewrites, 8 cuts\. active_unchanged_cuts: 1\. abandon_when: "No gain"/);
+});
+
+test('carried and re-activated items respect the four-cut same-ID span baseline without opening spam', async t => {
+  const high = {...usageRecord,prompt_tokens:39_995,total_tokens:40_000};
+  const turn = () => reply(null,[read]);
+  const rewrite = n => reply(null,[['update_plan',args([active({id:'p1',text:`Carry ${n}`,abandon_when:'Done'})])]]);
+  const triggerCut = () => reply(null,[read],high);
+  // Carried item with 3 cuts (< 4) fires on cut 4 (request-3).
+  const carried3 = plan([item(1,{status:'active',abandon_when:'Done',progress:{decisions:10,rewrites:3,cuts:3}})],
+    {cut_count:3,active_unchanged_cuts:0,revision:4});
+  const run3 = await replay(t,[turn(), triggerCut(), rewrite(4), reply(null,[finish])],
+    {workingState:carried3,cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
+  assert.deepEqual(notices(run3.events,'strategic-review').map(event => event.request_id),['request-3']);
+
+  // Carried item with 4 cuts (>= 4) does not spam on opening; fires after 4 more cuts (cut 8).
+  const carried4 = plan([item(1,{status:'active',abandon_when:'Done',progress:{decisions:12,rewrites:4,cuts:4}})],
+    {cut_count:4,active_unchanged_cuts:0,revision:5});
+  const turns4 = [turn()];
+  for (let i = 1; i <= 4; i++) turns4.push(triggerCut(), rewrite(4 + i));
+  turns4.push(reply(null,[finish]));
+  const run4 = await replay(t,turns4,{workingState:carried4,cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
+  assert.deepEqual(notices(run4.events,'strategic-review').map(event => event.request_id),['request-9']);
+
+  // Re-activating a parked item that already had 6 prior cuts does not fire immediately on activation.
+  const parked6 = plan([
+    item(1,{status:'parked',ready_when:'Path clear',abandon_when:'Blocked',parked_at_cut:6,progress:{decisions:20,rewrites:5,cuts:6}}),
+    item(2,{status:'active',abandon_when:'No lead',progress:{decisions:2,rewrites:0,cuts:0}}),
+  ],{cut_count:6,active_unchanged_cuts:0,revision:7});
+  const reactivate = ['update_plan',args([
+    active({id:'p1',text:'Resume p1',abandon_when:'Blocked'}),
+    parked({id:'p2',text:'Pause p2',ready_when:'Need lead',abandon_when:'No lead'}),
+  ])];
+  const runReactivate = await replay(t,[reply(null,[reactivate]), reply(null,[read]), reply(null,[finish])],
+    {workingState:parked6});
+  assert.deepEqual(notices(runReactivate.events,'strategic-review'),[]);
+});
+
 test('multi-action recurrence catches a repeated cycle and respects the reset and cooldown', () => {
   const tracker = createRecurrenceTracker();
   const sample = n => [{type:'key',key:'x',modifiers:n % 2 ? ['ALT','CTRL'] : ['CTRL','ALT']},

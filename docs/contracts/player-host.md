@@ -431,9 +431,16 @@ condition has changed, and to continue normal play when the plan still captures 
 when no item is `active` after a cut, after closing/omitting/parking the active item, on a
 carried/resumed empty plan, or when parked items or `aim` exist without an active item
 (premise invalidation is handled separately by `premise-degraded`, `parked-recheck`, and
-`resume-degraded`). It also fires after at least two consecutive cuts with the active item
-unchanged, once per actor for each active ID and count until the item changes (including on opening
-a carried handoff or Clean Resume plan with `active_unchanged_cuts >= 2`). It reports the active item,
+`resume-degraded`). It also fires for an active item in two cases
+([13 December post-Stage-2 hardening](../decisions/owner-decisions.md#post-1385-stage2-hardening-and-ruling-2026-12-13)):
+(1) after at least two consecutive cuts with the active item unchanged (`active_unchanged_cuts >= 2`),
+once per actor for each active ID and count until the item changes (including on opening
+a carried handoff or Clean Resume plan with `active_unchanged_cuts >= 2`); and
+(2) periodically every four cuts that the same active ID spans since its last active
+`strategic-review`, activation, or carried opening with `progress.cuts >= 4` (`progress.cuts >= last_span_cut + 4`),
+even when intermediate rewrites reset `active_unchanged_cuts` to zero. When both conditions
+hold on the same turn, the host emits one `strategic-review` notice and updates both deduplication
+markers on dispatch. It reports the active item,
 the count, live progress and its `abandon_when`, and prompts reassessment of observed capability gains,
 obstacles, alternatives and fit with the aim. It is non-blocking.
 `recurrence-cue` is a strictly advisory, non-blocking,
