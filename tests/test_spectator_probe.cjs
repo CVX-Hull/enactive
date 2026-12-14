@@ -113,15 +113,19 @@ test('readOnlyGuard aborts unexpected same-origin mutations before transmission'
 });
 
 
-test('the rendered poll omits an absent delivery and compares present endpoints exactly', async () => {
+test('the rendered poll omits absent or unknown delivery and compares present endpoints exactly', async () => {
   const browser = await S.launch();
   try {
     const page = await browser.newPage();
     const schema = 'fixture-poll-schema';
     const poll = {status_schema: schema, poll_id: 19, decision: {disposition: 'defer'}, coverage_delivery: null};
+    // Markup mirrors web/app/curator.js LatestPoll when coverage_delivery is null or 'unknown'.
     await page.setContent(`<details id="cur-wal"><summary>Latest poll</summary>
       <dl data-poll-id="19"><dt>Decision</dt><dd data-poll-decision="defer">Defer</dd></dl>
     </details>`);
+    assert.equal(await inspectRenderedPoll(page, {status: poll}, schema), true);
+
+    poll.coverage_delivery = 'unknown';
     assert.equal(await inspectRenderedPoll(page, {status: poll}, schema), true);
 
     poll.coverage_delivery = {operation_id: 'abc', confirmed_wall: 42};

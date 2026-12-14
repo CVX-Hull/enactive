@@ -35,12 +35,11 @@ from collections import deque
 from dataclasses import asdict, dataclass
 import json
 import math
-import os
 from pathlib import Path
 import re
-import subprocess
 from typing import Sequence
 
+from harness.curator.knowledge import KnowledgeError, Repository, _knowledge_metadata, parse_records
 from harness.curator.runner import POLL_SCHEMA, POLLS, STATUS, STATUS_SCHEMA, UNKNOWN
 from harness.evaluation.core.host import LARGE_REWRITE_CACHE_TOKENS, HostFacts, frame_source, host_facts
 from harness.evaluation.core.metrics import nearest_rank
@@ -143,58 +142,44 @@ class StoreError(ValueError):
 
 def read_versions(repository: Path) -> list[dict]:
     """Every curator-knowledge/7 snapshot: facts and articles separately, with its byte size."""
-    # Keep inherited Git routing/config overrides out, and forbid object replacement and lazy fetching.
-    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-    env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null',
-               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1')
-    git_dir = repository / '.git'
-
-    def read_git(*arguments: str) -> bytes:
-        try:
-            result = subprocess.run(['git', '--no-optional-locks', f'--git-dir={git_dir}', *arguments],
-                                    env=env, capture_output=True, check=True)
-        except subprocess.CalledProcessError as error:
-            detail = error.stderr.decode('utf-8', 'replace').strip()
-            raise StoreError(f'{repository}: git {" ".join(arguments)} failed: {detail}') from error
-        except OSError as error:
-            raise StoreError(f'{repository}: could not run git: {error}') from error
-        if arguments[0] == 'for-each-ref' and result.stderr:
-            # Git can warn about broken refs and still exit successfully.
-            raise StoreError(f'{repository}: {result.stderr.decode("utf-8", "replace").strip()}')
-        return result.stdout
-
-    refs = read_git('for-each-ref', '--format=%(refname:strip=2) %(objectname) %(objecttype)', 'refs/tags/v*')
-    tags = [line.split() for line in refs.decode('utf-8', 'replace').splitlines()]
-    tags = sorted((tag for tag in tags if re.fullmatch(r'v[0-9]+', tag[0])), key=lambda tag: int(tag[0][1:]))
-    if not tags:
+    repository = Path(repository)
+    try:
+        history = Repository(repository.parent, repository.name).snapshots()
+    except KnowledgeError as error:
+        raise StoreError(f'{repository}: {error}') from error
+    if not history:
         raise StoreError(f'{repository}: no version tags')
     versions = []
-    for tag, commit, kind in tags:
-        if kind != 'commit':
-            raise StoreError(f'{repository}: {tag} is a {kind}, not a commit')
-        body = read_git('cat-file', 'commit', commit)
-        message = f'{repository} {tag}: unsupported knowledge schema: expected curator-knowledge/7; start a new repository'
-        try:
-            metadata = json.loads(read_git('cat-file', 'blob', f'{commit}:knowledge.json'))
-        except (ValueError, RecursionError) as error:
-            raise StoreError(message) from error
-        if not isinstance(metadata, dict) or metadata.get('schema') != 'curator-knowledge/7':
-            raise StoreError(message)
-        data = read_git('cat-file', 'blob', f'{commit}:facts.jsonl')
-        try:
-            records = [json.loads(line) for line in data.decode('utf-8').split('\n') if line.strip()]
-            message_lines = body.partition(b'\n\n')[2].decode('utf-8').splitlines()
-        except (ValueError, RecursionError) as error:
-            raise StoreError(f'{repository} {tag}: unreadable snapshot: {error}') from error
-        for record in records:
-            if not isinstance(record, dict) or record.get('schema') != 'curator-fact/8':
-                raise StoreError(f'{repository} {tag}: unsupported record schema; expected curator-fact/8')
-            if record.get('record') not in ('fact', 'article'):
-                raise StoreError(f'{repository} {tag}: unsupported record kind; expected fact or article')
-        session = next((line.removeprefix('session: ') for line in message_lines if line.startswith('session: ')), None)
-        versions.append(dict(version=tag, commit=commit, session=session, bytes=len(data),
-                             facts=[r for r in records if r['record'] == 'fact'],
-                             articles=[r for r in records if r['record'] == 'article']))
+    try:
+        with history.reading():
+            for tag in history:
+                files = history[tag]
+                message = f'{repository} {tag}: unsupported knowledge schema: expected curator-knowledge/7; start a new repository'
+                if 'knowledge.json' not in files:
+                    raise StoreError(message)
+                try:
+                    _knowledge_metadata(files['knowledge.json'])
+                except KnowledgeError as error:
+                    raise StoreError(message) from error
+                if 'facts.jsonl' not in files:
+                    raise StoreError(f'{repository} {tag}: missing facts.jsonl')
+                data = files['facts.jsonl']
+                try:
+                    records = parse_records(data)
+                except (KnowledgeError, ValueError, RecursionError) as error:
+                    raise StoreError(f'{repository} {tag}: unreadable snapshot: {error}') from error
+                for record in records:
+                    if not isinstance(record, dict) or record.get('schema') != 'curator-fact/8':
+                        raise StoreError(f'{repository} {tag}: unsupported record schema; expected curator-fact/8')
+                    if record.get('record') not in ('fact', 'article'):
+                        raise StoreError(f'{repository} {tag}: unsupported record kind; expected fact or article')
+                message_lines = history.commit_message(tag).splitlines()
+                session = next((line.removeprefix('session: ') for line in message_lines if line.startswith('session: ')), None)
+                versions.append(dict(version=tag, commit=history.commit(tag), session=session, bytes=len(data),
+                                     facts=[r for r in records if r['record'] == 'fact'],
+                                     articles=[r for r in records if r['record'] == 'article']))
+    except KnowledgeError as error:
+        raise StoreError(f'{repository}: {error}') from error
     return versions
 
 

@@ -3,7 +3,9 @@ from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 
 import pytest
@@ -159,7 +161,7 @@ def test_store_reads_each_version_and_changes_nothing(tmp_path):
     assert [found['id'] for found in report['found']['tank']] == ['roof-tank'] and report['found']['rations'] == []
     assert before == sorted((str(path), path.stat().st_mtime_ns) for path in repository.rglob('*'))
     (repository / '.git' / 'refs' / 'tags' / 'v3').write_text('f' * 40 + '\n')
-    with pytest.raises(StoreError, match='refs/tags/v3'):
+    with pytest.raises(StoreError, match='v3'):
         read_versions(repository)
 
 
@@ -172,18 +174,28 @@ def test_store_reads_packed_versions_and_changes_nothing(tmp_path, capsys):
     tags = git_dir / 'refs' / 'tags'
     assert list(objects.glob('[0-9a-f][0-9a-f]/*'))
     assert (tags / 'v0').is_file()
-    subprocess.run(['git', '-C', str(repository), 'gc', '--aggressive'], check=True)
+    git_env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    git_env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null')
+    subprocess.run(['git', '-C', str(repository), 'gc'], env=git_env, check=True)
     assert list((objects / 'pack').glob('*.pack'))
     assert not list(objects.glob('[0-9a-f][0-9a-f]/*'))
     assert not list(tags.glob('v*'))
     assert 'refs/tags/v0' in (git_dir / 'packed-refs').read_text()
 
-    before = {path: path.stat().st_mtime_ns for path in [repository, *repository.rglob('*')]}
-    assert read_versions(repository) == expected_versions
-    assert store_report([repository], [], []) == expected_report
-    assert main(['store', str(repository), '--json']) == 0
-    assert json.loads(capsys.readouterr().out) == expected_report
-    assert {path: path.stat().st_mtime_ns for path in [repository, *repository.rglob('*')]} == before
+    all_paths = sorted([repository, *repository.rglob('*')], key=lambda p: len(p.parts), reverse=True)
+    modes = {path: path.stat().st_mode for path in all_paths}
+    try:
+        for path in all_paths:
+            path.chmod(modes[path] & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+        before = {path: path.stat().st_mtime_ns for path in all_paths}
+        assert read_versions(repository) == expected_versions
+        assert store_report([repository], [], []) == expected_report
+        assert main(['store', str(repository), '--json']) == 0
+        assert json.loads(capsys.readouterr().out) == expected_report
+        assert {path: path.stat().st_mtime_ns for path in all_paths} == before
+    finally:
+        for path in reversed(all_paths):
+            path.chmod(modes[path])
 
 
 def test_replay_places_the_need_the_record_and_the_fact(tmp_path):

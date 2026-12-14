@@ -40,12 +40,13 @@ def _environment() -> dict[str, str]:
     environment['GIT_CONFIG_SYSTEM'] = '/dev/null'
     environment['GIT_TERMINAL_PROMPT'] = '0'
     environment['GIT_NO_REPLACE_OBJECTS'] = '1'
+    environment['GIT_NO_LAZY_FETCH'] = '1'
     return environment
 
 
 def _git(cwd: Path, *args: str) -> bytes:
     try:
-        done = subprocess.run(['git', *IDENTITY, *args], cwd=cwd, env=_environment(),
+        done = subprocess.run(['git', '--no-optional-locks', *IDENTITY, *args], cwd=cwd, env=_environment(),
                               capture_output=True, check=False)
     except OSError as error:
         raise KnowledgeError(f'git {args[0]} could not run: {error}') from error
@@ -140,7 +141,7 @@ class _GitObjects:
 @contextmanager
 def _git_objects(path: Path) -> Iterator[_GitObjects]:
     try:
-        with subprocess.Popen(['git', *IDENTITY, 'cat-file', '--batch'], cwd=path, env=_environment(),
+        with subprocess.Popen(['git', '--no-optional-locks', *IDENTITY, 'cat-file', '--batch'], cwd=path, env=_environment(),
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
             yield _GitObjects(process.stdin, process.stdout)
     except OSError as error:
@@ -166,15 +167,21 @@ def parse_records(data: bytes) -> list[dict]:
 class LazySnapshots(Mapping[str, dict[str, bytes]]):
     """Published versions pinned to a verified Git commit chain, with lazy, hash-checked files."""
 
-    def __init__(self, path: Path, tags: list[tuple[str, bytes, bytes]], cache: int = 32):
+    def __init__(self, path: Path, tags: list[tuple[str, bytes, bytes]], cache: int = 32,
+                 messages: Mapping[str, str] | None = None):
         self.path, self.limit = path, cache
         self._tags = {version: (commit, tree) for version, commit, tree in tags}
+        self._messages = dict(messages or {})
         self.recent: dict[str, dict[str, bytes]] = {}
         self.open: _GitObjects | None = None
 
     def commit(self, version: str) -> str:
         """Return the pinned commit ID for a version in this mapping."""
         return self._tags[version][0].decode('ascii')
+
+    def commit_message(self, version: str) -> str:
+        """Return the pinned commit message body for a version in this mapping."""
+        return self._messages[version]
 
     @contextmanager
     def reading(self) -> Iterator[LazySnapshots]:
@@ -349,14 +356,18 @@ class Repository:
 
     def snapshots(self) -> LazySnapshots:
         """Pin the published Git history for lazy or batched reads of multiple versions."""
-        return LazySnapshots(self.path, self._verified_tags())
+        tags, messages = self._verified_tags_with_messages()
+        return LazySnapshots(self.path, tags, messages=messages)
 
     def _verified_tags(self) -> list[tuple[str, bytes, bytes]]:
+        return self._verified_tags_with_messages()[0]
+
+    def _verified_tags_with_messages(self) -> tuple[list[tuple[str, bytes, bytes]], dict[str, str]]:
         """Read version tags by object ID and verify the chain of published commits.
 
         Only commit objects are read; each tag's snapshot bytes stay in Git until a caller asks for them."""
         if not (self.path / '.git').exists():
-            return []
+            return [], {}
         refs = _git(self.path, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags', 'refs/replace')
         tags = {}
         for line in refs.splitlines():
@@ -366,14 +377,15 @@ class Repository:
             version = ref.removeprefix(b'refs/tags/').decode('utf-8')
             if _VERSION.fullmatch(version):
                 tags[version] = oid
-        verified = []
+        verified, messages = [], {}
         with _git_objects(self.path) as objects:
             parents = []
             for number, version in enumerate(sorted(tags, key=_number)):
                 oid = tags[version]
                 try:
                     commit = objects.read(oid, b'commit')
-                    headers = commit.split(b'\n\n', 1)[0].split(b'\n')
+                    head, _, body = commit.partition(b'\n\n')
+                    headers = head.split(b'\n')
                     commit_parents = []
                     for line in headers[1:]:
                         if not line.startswith(b'parent '):
@@ -381,11 +393,12 @@ class Repository:
                         commit_parents.append(line[7:])
                     if version != f'v{number}' or not headers[0].startswith(b'tree ') or commit_parents != parents:
                         raise KnowledgeError('version tags do not form a consecutive commit history')
+                    messages[version] = body.decode('utf-8')
                 except (ValueError, OSError, RecursionError) as error:
                     raise KnowledgeError(f'incompatible history at {version}: {error}') from error
                 verified.append((version, oid, headers[0][5:]))
                 parents = [oid]
-        return verified
+        return verified, messages
 
     def reconcile(self) -> None:
         """Discard unpublished work and return the writer to the highest tag."""
