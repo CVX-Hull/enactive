@@ -578,6 +578,68 @@
       },
       "visibility": "private"
     },
+    "authentic-campaign-1385-r3-a09e8060-campaign": {
+      "availability": "present",
+      "bytes": 44197207,
+      "cited_by": [
+        "docs/acceptance/2026-12-15-first-authentic-campaign-attempt3-a09e8060-1385.md"
+      ],
+      "files": 765,
+      "manifest_sha256": "8a8b3634310160597e7448be724ae0c087b602bf618621114d099ffc1356bd7c",
+      "note": "#1385 Attempt 3 campaign bundle (a09e8060, Q5 Pass + Stop Rule 6, 3094 decisions, 51.70h, 119 Curator publications, USD 26.50871095 exact OpenRouter spend, 0 memorials)",
+      "sources": {
+        "auth-1385-r3": ".runtime/spend-authorizations/auth-1385-r3@a09e8060",
+        "final-save": ".runtime/user/save@a09e8060",
+        "knowledge": ".runtime/knowledge/authentic-campaign-first-1385-r3/cdda@a09e8060",
+        "lineage": ".runtime/lineages/b9c13f4f3c41deab5a1f2ab30cdbd16a@a09e8060",
+        "receipts": "receipts/authentic-campaign-1385-r3@a09e8060",
+        "spectator-probes": "spectator-probes/authentic-campaign-1385-r3@a09e8060",
+        "staging": "staging/authentic-campaign-1385-r3@a09e8060"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-1385-r3-a09e8060-s01": {
+      "availability": "present",
+      "bytes": 61754625,
+      "cited_by": [
+        "docs/acceptance/2026-12-15-first-authentic-campaign-attempt3-a09e8060-1385.md"
+      ],
+      "files": 565,
+      "manifest_sha256": "d41d0cf8d362d6e9ddd34fd2c2c41fff9aa423ab3a06c7027ce31749214c82d1",
+      "note": "#1385 Attempt 3 Session 1 (94dfba35, orderly_stop, 430 decisions, 0.785h, pin_all_frames=true)",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-first-1385-r3-s01@a09e8060"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-1385-r3-a09e8060-s02": {
+      "availability": "present",
+      "bytes": 97511380,
+      "cited_by": [
+        "docs/acceptance/2026-12-15-first-authentic-campaign-attempt3-a09e8060-1385.md"
+      ],
+      "files": 607,
+      "manifest_sha256": "552fb176a90521bd58c24f91b9bc79ad9f66672a905910b3d48b122f32606219",
+      "note": "#1385 Attempt 3 Session 2 (fd32abc1, Clean Resume #1, orderly_stop, 464 decisions, 0.615h, pin_all_frames=true)",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-first-1385-r3-s02@a09e8060"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-1385-r3-a09e8060-s03": {
+      "availability": "present",
+      "bytes": 385762573,
+      "cited_by": [
+        "docs/acceptance/2026-12-15-first-authentic-campaign-attempt3-a09e8060-1385.md"
+      ],
+      "files": 2622,
+      "manifest_sha256": "9e498a5cc0c6d7eeb576e576972e29de6c7103b0a4814a78476378422a7b9ef2",
+      "note": "#1385 Attempt 3 Session 3 (5bfd8653, Clean Resume #2, Stop Rule 6 orderly_stop, 2200 decisions, 50.299h, pin_all_frames=true)",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-first-1385-r3-s03@a09e8060"
+      },
+      "visibility": "private"
+    },
     "campaign-1060-comparative-deep-dive": {
       "availability": "present",
       "bytes": 67166,
