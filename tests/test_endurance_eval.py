@@ -775,7 +775,8 @@ def test_verified_zero_commit_aborted_actor_and_cut_boundary_clearing(tmp_path):
     'settled-ok-true', 'cleanup-signal', 'bad-recovery', 'trace-settled-mismatch', 'board-tip-mismatch',
     'declared-missing-board-tip', 'successor-frozen-mismatch', 'successor-state-mismatch',
     'successor-missing-receipt', 'successor-missing-host', 'successor-post-settled-commit',
-    'successor-swapped-commits', 'actor-local-commit-path',
+    'successor-swapped-commits', 'actor-local-commit-path', 'foreign-predecessor-commit-actor',
+    'successor-orchestration-error', 'successor-duplicate-host-start', 'stray-root-v4-commit',
 ])
 def test_aborted_actor_verification_fails_closed_on_missing_or_tampered_evidence(tmp_path, tamper):
     campaign, tip1, v1, v3, _ = _aborted_actor_fixture(tmp_path)
@@ -859,8 +860,70 @@ def test_aborted_actor_verification_fails_closed_on_missing_or_tampered_evidence
         dst = run / 'actors/actor-1/working-state-commits/v1.json'
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dst))
+    elif tamper == 'foreign-predecessor-commit-actor':
+        v1_path = run / 'working-state-commits/v1.json'
+        rec = json.loads(v1_path.read_text())
+        rec['actor'] = 'actor-2'
+        write(v1_path, rec)
+        new_sha = _sha(v1_path.read_bytes())
+        host1 = run / 'actors/actor-1/host.jsonl'
+        rows1 = [json.loads(line) for line in host1.read_text().splitlines()]
+        for row in rows1:
+            if row.get('type') == 'working-state-commit':
+                row['actor_id'] = 'actor-2'
+                row['commit_sha256'] = new_sha
+            elif row.get('type') == 'settled':
+                row['board_tip']['commit_sha256'] = new_sha
+        host1.write_text(''.join(json.dumps(r) + '\n' for r in rows1))
+        dr1 = json.loads((run / 'actors/actor-1/driver-receipt.json').read_text())
+        dr1['settled']['board_tip']['commit_sha256'] = new_sha
+        write(run / 'actors/actor-1/driver-receipt.json', dr1)
+        v2_path = run / 'working-state-commits/v2.json'
+        rec2 = json.loads(v2_path.read_text())
+        rec2['parent_sha256'] = new_sha
+        write(v2_path, rec2)
+        new_sha2 = _sha(v2_path.read_bytes())
+        v3_path = run / 'working-state-commits/v3.json'
+        rec3 = json.loads(v3_path.read_text())
+        rec3['parent_sha256'] = new_sha2
+        write(v3_path, rec3)
+        new_sha3 = _sha(v3_path.read_bytes())
+        host2 = run / 'actors/actor-2/host.jsonl'
+        rows2 = [json.loads(line) for line in host2.read_text().splitlines()]
+        for row in rows2:
+            if row.get('type') == 'working-state-commit' and row.get('ordinal') == 2:
+                row['commit_sha256'] = new_sha2
+            elif row.get('type') == 'working-state-commit' and row.get('ordinal') == 3:
+                row['commit_sha256'] = new_sha3
+            elif row.get('type') == 'settled':
+                row['board_tip']['commit_sha256'] = new_sha3
+        host2.write_text(''.join(json.dumps(r) + '\n' for r in rows2))
+        dr2 = json.loads((run / 'actors/actor-2/driver-receipt.json').read_text())
+        dr2['settled']['board_tip']['commit_sha256'] = new_sha3
+        write(run / 'actors/actor-2/driver-receipt.json', dr2)
+        drv = json.loads((run / 'driver.json').read_text())
+        drv['board_tip']['commit_sha256'] = new_sha3
+        write(run / 'driver.json', drv)
+    elif tamper == 'successor-orchestration-error':
+        dr2 = json.loads((run / 'actors/actor-2/driver-receipt.json').read_text())
+        dr2['orchestration_error'] = 'Custody stopped before host launch'
+        write(run / 'actors/actor-2/driver-receipt.json', dr2)
+    elif tamper == 'successor-duplicate-host-start':
+        host2 = run / 'actors/actor-2/host.jsonl'
+        rows2 = [json.loads(line) for line in host2.read_text().splitlines()]
+        rows2.insert(1, dict(type='host-start', schema='player-host/19', telemetry_version=19,
+                             session=campaign.session, actor_id='actor-99'))
+        host2.write_text(''.join(json.dumps(r) + '\n' for r in rows2))
+    elif tamper == 'stray-root-v4-commit':
+        v4 = dict(v3, revision=4, situation='Unannounced tail commit.')
+        write(run / 'working-state-commits/v4.json', dict(
+            session=campaign.session, actor='actor-2', ordinal=4,
+            parent_sha256=json.loads((run / 'actors/actor-2/driver-receipt.json').read_text())['settled']['board_tip']['commit_sha256'],
+            cause='update_plan', request_id='request-3', tool_call_id='call-3',
+            state_sha256=working_state_sha256(v4), state=v4))
 
-    if tamper in ('settled-ok-true', 'cleanup-signal', 'bad-recovery', 'board-tip-mismatch'):
+    if tamper in ('settled-ok-true', 'cleanup-signal', 'bad-recovery', 'board-tip-mismatch',
+                  'foreign-predecessor-commit-actor', 'successor-orchestration-error'):
         _reseal_driver_chain(run)
 
     goals = endurance_eval.evaluate([run])['interrupted_goals']
@@ -952,6 +1015,16 @@ def test_malformed_frozen_files_and_symlink_actor_dir_exit_cleanly(tmp_path):
     with pytest.raises(ValueError, match='must not be a symlink|regular actor trace'):
         endurance_eval.evaluate([path2])
     assert endurance_eval.main([str(path2)]) == 2
+
+    campaign3 = Campaign(tmp_path / 'bad-lineage')
+    campaign3.turn('actor-1', 'request-1')
+    path3 = campaign3.seal()
+    manifest3 = json.loads((path3 / 'manifest.json').read_text())
+    manifest3['lineage'] = ['oops']
+    write(path3 / 'manifest.json', manifest3)
+    with pytest.raises(ValueError, match='lineage must be an object or null'):
+        endurance_eval.evaluate([path3])
+    assert endurance_eval.main([str(path3)]) == 2
 
 
 def test_recurrence_packed_packet_inclusion_visibility():
@@ -1048,18 +1121,21 @@ def test_recurrence_packed_packet_inclusion_visibility():
     assert (unanchored['prior_eligible_recurrences'], unanchored['prior_packed_sleep_inclusions'],
             unanchored['prior_unanchored_eligible_recurrences']) == (1, 0, 1)
 
-    # 6. Conflicting packed_packet vs request_json must raise ValueError instead of trusting summary.
-    bad_summary = dict(packed_summary, observation_sources=['s-1', 's-fake'])
-    ad_conflict = admission('3' * 32, [dict(
-        actor='actor-1', op_seq_range=[1, 10], prompt_fits=True,
-        request_json=request_body, packed_packet=bad_summary,
-    )])
-    with pytest.raises(ValueError, match='disagrees with request_json'):
-        endurance_eval._recurrence([
-            make_turn(0, ad_conflict, 'actor-1', 'request-1', 1,
-                      signal=dict(at=dict(session='3' * 32, actor='actor-1', request_id='request-1', trace_line=1),
-                                  signature=['refusal', 'computer_input', 'c'], source_id='s-fake', op_seq=2)),
-            make_turn(1, ad2, 'actor-1', 'request-1', 2,
-                      signal=dict(at=dict(session='2' * 32, actor='actor-1', request_id='request-1', trace_line=1),
-                                  signature=['refusal', 'computer_input', 'c'], source_id='target-src', op_seq=9)),
-        ])
+    # 6. Conflicting packed_packet vs request_json (sources or unchanged count) and missing request_json on fitting segment must raise ValueError.
+    for bad_seg in (
+        dict(actor='actor-1', op_seq_range=[1, 10], prompt_fits=True, request_json=request_body,
+             packed_packet=dict(packed_summary, observation_sources=['s-1', 's-fake'])),
+        dict(actor='actor-1', op_seq_range=[1, 10], prompt_fits=True, request_json=request_body,
+             packed_packet=dict(packed_summary, unchanged_observations=999)),
+        dict(actor='actor-1', op_seq_range=[1, 10], prompt_fits=True, request_json=None),
+    ):
+        ad_conflict = admission('3' * 32, [bad_seg])
+        with pytest.raises(ValueError, match='disagrees with request_json|missing request_json'):
+            endurance_eval._recurrence([
+                make_turn(0, ad_conflict, 'actor-1', 'request-1', 1,
+                          signal=dict(at=dict(session='3' * 32, actor='actor-1', request_id='request-1', trace_line=1),
+                                      signature=['refusal', 'computer_input', 'c'], source_id='s-fake', op_seq=2)),
+                make_turn(1, ad2, 'actor-1', 'request-1', 2,
+                          signal=dict(at=dict(session='2' * 32, actor='actor-1', request_id='request-1', trace_line=1),
+                                      signature=['refusal', 'computer_input', 'c'], source_id='target-src', op_seq=9)),
+            ])

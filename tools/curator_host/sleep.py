@@ -716,12 +716,15 @@ def _read_shadow_seed(path, *, world, label, key, expected=None):
 
 
 def _shadow_base(manifest, lineage_dir, seed_path, *, world, label, key):
+    lineage = manifest.get('lineage')
+    if lineage is not None and not isinstance(lineage, dict):
+        raise ValueError('Campaign manifest lineage must be an object or null')
     tip = None
     if lineage_dir is not None:
         head = lineage_head.validate_head(boundary.read_json_object(lineage_dir/'head.json', limit=16384))
         if head['lineage_key'] != key:
             raise ValueError('Replay lineage head differs from the campaign manifest')
-        parent = (manifest.get('lineage') or {}).get('parent_checkpoint_sha256')
+        parent = lineage.get('parent_checkpoint_sha256') if lineage is not None else None
         if seed_path is None and parent is not None and head['checkpoint_sha256'] == parent:
             tip = head['checkpoint']['notes_tip']
             if tip is not None:

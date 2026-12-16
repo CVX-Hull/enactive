@@ -219,8 +219,9 @@ def _episode_order(observations, anchor_count: int):
     def _resolve_seq(target_seq: int) -> list[int]:
         if target_seq in by_seq:
             return [target_seq]
-        # An unframed operation (e.g. adverse settlement carried in nearby_operations) is represented
-        # by the nearest retained observations immediately bracketing it.
+        # Only unframed adverse anchors (carried in nearby_operations) bracket to nearest retained observations.
+        if target_seq not in adverse:
+            return []
         before = max((s for s in retained_seqs if s < target_seq), default=None)
         after = min((s for s in retained_seqs if s > target_seq), default=None)
         return [s for s in (before, after) if s is not None]
