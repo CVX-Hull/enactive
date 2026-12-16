@@ -7,9 +7,11 @@ tooling over sealed traces and imports from here, never the reverse.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -240,6 +242,48 @@ def _lines(path: Path) -> list[dict]:
 MAX_TOOL_FAILURES = 16
 TOOL_FAILURE_CHARS = 200
 TOOL_FAILURE_KIND = re.compile(r'[a-z][a-z0-9-]{0,39}')
+TRANSIENT_BROKER_REFUSALS = frozenset(('rate-breaker-open', 'concurrency-limit'))
+RETRYABLE_GATEWAY_REFUSALS = frozenset(('upstream-failed', 'upstream-stall'))
+MAX_BROKER_RETRY_AFTER_SECONDS = 3600.0
+
+
+def has_policy_broker_refusal(rows: list[dict]) -> bool:
+    """Return whether any logged broker-refusal event carried an HTTP 4xx policy refusal status."""
+    return any(
+        row.get('type') == 'broker-refusal'
+        and type(row.get('status')) is int
+        and 400 <= row['status'] < 500
+        for row in rows
+    )
+
+
+def _parse_iso_wall(value: object) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def broker_retry_after(rows: list[dict], *, now: float | None = None) -> float | None:
+    """Return the remaining bounded Retry-After delay in seconds from the latest transient broker refusal."""
+    for row in reversed(rows):
+        if row.get('type') != 'broker-refusal' or row.get('code') not in TRANSIENT_BROKER_REFUSALS:
+            continue
+        value = row.get('retry_after')
+        if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= MAX_BROKER_RETRY_AFTER_SECONDS:
+            delay = float(value)
+            if now is not None and type(now) in (int, float) and math.isfinite(now):
+                refusal_wall = _parse_iso_wall(row.get('wall_time'))
+                if refusal_wall is not None:
+                    return max(0.0, min(delay, refusal_wall + delay - float(now)))
+            return delay
+        return None
+    return None
 
 
 def _tool_failure(call: dict) -> dict:

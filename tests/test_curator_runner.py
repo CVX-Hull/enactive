@@ -1114,3 +1114,455 @@ def test_runner_confirms_only_the_verified_prefix_of_a_published_window(tmp_path
     assert runner.unconfirmed_ops == 0
     reader.model.close()
     run.store.connection.close()
+
+
+# ---------------------------------------------------------------- route-aware flex backoff & broker Retry-After (#1415)
+def test_flex_escalation_skips_post_threshold_flex_backoff_immediately(world):
+    world.play(1, 200)
+    routes = []
+
+    def session(reading, window, label, **route):
+        routes.append(route)
+        if not route:
+            return Outcome('sealed', stop=live.FLEX_DEFERRED)
+        return Outcome('sealed', ({'operation': 'submission', 'status': 'published', 'version': world.publish(window)},),
+                       session_id=label)
+
+    runner = world.runner(flex_escalation=FlexEscalation(after_deferrals=2, cooldown_windows=2, cooldown_seconds=600))
+    runner.session_call = session
+    # Deferral 1 -> blocked during the initial 30s Flex backoff.
+    assert runner.poll() and len(routes) == 1 and routes[0] == {}
+    assert runner.poll() and len(routes) == 1 and polls(world)[-1]['decision']['disposition'] == 'blocked'
+    # Advance past the 30s Flex backoff; deferral 2 hits after_deferrals=2.
+    world.clock.now += 35
+    assert runner.poll() and len(routes) == 2 and routes[1] == {}
+    # Next poll (only a few seconds later, well under 60s) skips Flex backoff and escalates immediately.
+    assert runner.poll() and len(routes) == 3 and routes[2] == {'escalation_reason': live.FLEX_ESCALATION_REASON}
+    assert polls(world)[-1]['decision']['disposition'] == 'regular'
+    assert runner.cursor == 40
+    # Second cooldown window also skips backoff and stays escalated.
+    assert runner.poll() and len(routes) == 4 and routes[3] == {'escalation_reason': live.FLEX_ESCALATION_REASON}
+    assert runner.cursor == 80
+    # Cooldown window cap (2) reached: next poll probes flex again; if deferred, waits 30s before retry.
+    assert runner.poll() and len(routes) == 5 and routes[4] == {}
+    assert runner.poll() and len(routes) == 5 and polls(world)[-1]['decision']['disposition'] == 'blocked'
+
+
+def test_active_escalation_cooldown_skips_flex_backoff_even_after_deferral_or_abort(world):
+    world.play(1, 160)
+    routes = []
+    outcomes = iter([
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        Outcome('sealed', stop=live.FLEX_DEFERRED),  # hypothetical deferral inside active cooldown
+        Outcome('aborted', ()),
+        Outcome('sealed', ()),
+    ])
+
+    def session(reading, window, label, **route):
+        routes.append(route)
+        return next(outcomes)
+
+    runner = world.runner(flex_escalation=FlexEscalation(after_deferrals=2, cooldown_windows=2, cooldown_seconds=600))
+    runner.session_call = session
+    assert runner.poll() and routes[-1] == {}
+    world.clock.now += 35
+    assert runner.poll() and routes[-1] == {}
+    # Immediate escalation; cooldown window 1 deferred, then aborted, then succeeded — never sleeps on Flex backoff.
+    for _ in range(3):
+        assert runner.poll() and routes[-1] == {'escalation_reason': live.FLEX_ESCALATION_REASON}
+    assert len(routes) == 5 and runner.cursor == 40
+
+
+def test_flex_backoff_remains_enforced_when_escalation_is_disabled_or_below_threshold(world):
+    world.play(1, 80)
+    world.outcomes = [lambda w: Outcome('sealed', stop=live.FLEX_DEFERRED)] * 3 + ['accepted']
+    runner = world.runner(flex_escalation=FlexEscalation(after_deferrals=3, cooldown_windows=1, cooldown_seconds=100))
+    assert runner.poll() and len(world.calls) == 1
+    world.clock.now += 35
+    assert runner.poll() and len(world.calls) == 2
+    # 2 deferrals < after_deferrals=3 -> 60s Flex backoff still blocks at +40s.
+    world.clock.now += 40
+    assert runner.poll() and len(world.calls) == 2 and polls(world)[-1]['decision']['disposition'] == 'blocked'
+    world.clock.now += 30
+    assert runner.poll() and len(world.calls) == 3
+    # At 3 deferrals == after_deferrals=3, next poll escalates immediately without waiting 120s.
+    assert runner.poll() and len(world.calls) == 4 and runner.cursor == 40
+
+    # With escalation disabled, 2nd deferral waits full 60s.
+    no_esc = World(world.directory.parent/'no-esc')
+    no_esc.play(1, 80)
+    no_esc.outcomes = [lambda w: Outcome('sealed', stop=live.FLEX_DEFERRED)] * 2 + ['accepted']
+    plain = no_esc.runner(flex_escalation=None)
+    assert plain.poll() and len(no_esc.calls) == 1
+    no_esc.clock.now += 35
+    assert plain.poll() and len(no_esc.calls) == 2
+    no_esc.clock.now += 40
+    assert plain.poll() and len(no_esc.calls) == 2 and polls(no_esc)[-1]['decision']['disposition'] == 'blocked'
+    no_esc.clock.now += 30
+    assert plain.poll() and len(no_esc.calls) == 3 and plain.cursor == 40
+
+
+def test_broker_retry_after_propagates_from_host_log_through_outcome_without_changing_summary_keys(tmp_path):
+    from tools.curator_host import runtime as host_runtime
+    from tests.test_curator_host import SUMMARY_FIELDS
+
+    def run_summary(code, *, retry_after=None, run_state='broker-refusal', extra=None):
+        rec = tmp_path / f'{code}-{retry_after}-{run_state}'
+        rec.mkdir(exist_ok=True)
+        event = dict(type='broker-refusal', request_id='request-1', actor_id='actor-1', code=code, status=503)
+        if retry_after is not None:
+            event['retry_after'] = retry_after
+        rows = [
+            dict(type='host-start', requested_service_tier='flex'),
+            event,
+            dict(type='request-end', request_id='request-1', status=503, stop_reason='stop'),
+            dict(type='host-end', reason=run_state, ok=True),
+        ]
+        (rec / 'host-output.log').write_text('\n'.join(json.dumps(r) for r in rows) + '\n')
+        t = host_runtime.telemetry(rows)
+        assert 'broker_retry_after' not in t and 'retry_after' not in t
+        summary = dict(
+            schema=host_runtime.SCHEMA, kind='session', arm='terra', model='m', effort='medium',
+            lineage='l', trace_session='s', window=None, coverage=None, memory={}, started_wall=1.0,
+            run_state=run_state, wall_seconds=1.0, session_id='sid', record=str(rec), session_state='sealed',
+            sandbox=dict(stopped=None, returncode=0, survivors=[]), errors=[], refused=[],
+            submissions=0, accepted=0, rejected=0, unresolved=False, verdicts=[], drafts={},
+            published_after='v0', hint_resolutions=None, delayed_outcomes=None, published_before='v0',
+            session_kind='admission', escalation_reason=None, **t,
+        )
+        if extra:
+            summary.update(extra)
+        assert set(summary) == SUMMARY_FIELDS
+        return _outcome(summary)
+
+    breaker = run_summary('rate-breaker-open', retry_after=60)
+    assert breaker.refused is True and breaker.stop is None and breaker.retry_after_seconds == 60.0
+    conc = run_summary('concurrency-limit', retry_after=2)
+    assert conc.refused is True and conc.stop is None and conc.retry_after_seconds == 2.0
+    missing = run_summary('rate-breaker-open', retry_after=None)
+    assert missing.refused is True and missing.stop is None and missing.retry_after_seconds is None
+    bad = run_summary('rate-breaker-open', retry_after=-1)
+    assert bad.refused is True and bad.stop is None and bad.retry_after_seconds is None
+    policy = run_summary('reserve-protected', retry_after=60)
+    assert policy.refused is False and policy.stop == live.SPEND_REFUSED and policy.retry_after_seconds is None
+    survivors = run_summary('rate-breaker-open', retry_after=60,
+                            extra=dict(sandbox=dict(stopped=None, returncode=0, survivors=[999])))
+    assert survivors.stop == 'cleanup-unconfirmed' and survivors.refused is False and survivors.retry_after_seconds is None
+
+
+def test_runner_respects_broker_retry_after_for_ingestion_and_hygiene_and_replays_across_restart(world):
+    world.play(1, 20)
+    hygiene = Hygiene([TRIGGER])
+    runner = world.runner(hygiene_call=hygiene, hygiene_check=hygiene.check,
+                          hygiene_settings=HygieneSettings(min_windows=1, max_unexamined_steps=10))
+    world.outcomes = [
+        lambda w: Outcome('sealed', refused=True, error='broker-refusal', retry_after_seconds=60.0),
+        'accepted',
+    ]
+    # Poll 1: ingestion hits rate-breaker-open with Retry-After 60s -> lock-refused, no failure/deferral.
+    assert runner.poll() and len(world.calls) == 1
+    assert runner.cursor == 0 and runner.session_failures() == 0 and runner.flex_deferrals() == 0
+    assert status(world)['rate_breaker'] == dict(state='closed', failures=0, open_until_wall=None)
+    end_row = examined(world)[-1]
+    assert end_row['outcome'] == 'lock-refused' and end_row['failed'] is False
+    assert end_row['details']['broker_retry_after_seconds'] == 60.0
+
+    # Poll 2 (inside 60s): ingestion blocked, no subprocess launched.
+    world.clock.now += 20
+    assert runner.poll() and len(world.calls) == 1 and polls(world)[-1]['decision']['disposition'] == 'blocked'
+
+    # Restart mid-cooldown: deadline replays from examined.jsonl and still blocks ingestion.
+    restarted = world.runner(hygiene_call=hygiene, hygiene_check=hygiene.check,
+                             hygiene_settings=HygieneSettings(min_windows=1, max_unexamined_steps=10))
+    assert restarted.poll() and len(world.calls) == 1 and polls(world)[-1]['decision']['disposition'] == 'blocked'
+
+    # Advance past 60s: ingestion runs and succeeds; hygiene now has 1 confirmed window.
+    world.clock.now = end_row['ended_wall'] + 60
+    assert restarted.poll() and len(world.calls) == 2 and restarted.cursor == 20
+
+    # Hygiene hits rate-breaker-open with Retry-After 45s -> neither fails hygiene nor drops pending_count.
+    hygiene_outcomes = iter([
+        Outcome('sealed', refused=True, error='broker-refusal', retry_after_seconds=45.0),
+        Outcome('sealed', ({'operation': 'submission', 'status': 'published', 'version': 'v9'},)),
+    ])
+    restarted.hygiene_call = lambda reading, label, **route: hygiene.calls.append(label) or next(hygiene_outcomes)
+    assert restarted.poll() and len(hygiene.calls) == 1
+    assert restarted.hygiene_failures() == 0 and status(world)['hygiene']['pending_count'] == 1
+    hyg_end = examined(world)[-1]
+    assert hyg_end['session_kind'] == 'hygiene' and hyg_end['outcome'] == 'lock-refused'
+    assert hyg_end['details']['broker_retry_after_seconds'] == 45.0
+
+    # During 45s broker cooldown, eligible hygiene is withheld as 'unavailable' (and an ingestion window also waits).
+    world.clock.now += 10
+    assert restarted.poll() and len(hygiene.calls) == 1 and status(world)['hygiene']['state'] == 'unavailable'
+    world.play(1, 20)
+    assert restarted.poll() and len(world.calls) == 2 and polls(world)[-1]['decision']['disposition'] == 'blocked'
+
+    # After 45s, ingestion dispatches and clears the route cooldown.
+    world.clock.now = hyg_end['ended_wall'] + 45
+    world.outcomes = ['accepted']
+    assert restarted.poll() and len(world.calls) == 3 and restarted.cursor == 40
+    # Next poll with small backlog runs hygiene normally.
+    assert restarted.poll() and len(hygiene.calls) == 2 and restarted.cursor == 40
+
+
+def test_broker_retry_after_is_route_scoped_and_guard_prevents_expired_cooldown_leak(world):
+    world.play(1, 160)
+    routes = []
+    outcomes = iter([
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        # Escalated default session gets rate-breaker-open for 120s, while cooldown_seconds=30 expires sooner.
+        Outcome('sealed', refused=True, error='broker-refusal', retry_after_seconds=120.0),
+        Outcome('sealed', ()),  # flex re-probe after cooldown expires
+    ])
+
+    def session(reading, window, label, **route):
+        routes.append(route)
+        return next(outcomes)
+
+    runner = world.runner(flex_escalation=FlexEscalation(after_deferrals=2, cooldown_windows=2, cooldown_seconds=30))
+    runner.session_call = session
+    assert runner.poll() and routes[-1] == {}
+    world.clock.now += 35
+    assert runner.poll() and routes[-1] == {}
+    # Escalated default session hits rate-breaker-open for 120s.
+    assert runner.poll() and routes[-1] == {'escalation_reason': live.FLEX_ESCALATION_REASON}
+    assert examined(world)[-1]['details']['escalation_reason'] == live.FLEX_ESCALATION_REASON
+    # While cooldown is still active (+10s < 30s), default route IS blocked.
+    world.clock.now += 10
+    assert runner.poll() and len(routes) == 3 and polls(world)[-1]['decision']['disposition'] == 'blocked'
+    # Once escalation cooldown expires (+25s >= 30s), flex route is NOT blocked by default's 120s breaker!
+    world.clock.now += 25
+    assert runner.poll() and len(routes) == 4 and routes[-1] == {} and runner.cursor == 40
+
+    # Reverse direction: flex route has an active 120s broker backoff, yet reaching after_deferrals escalates to default immediately.
+    w2 = World(world.directory.parent / 'flex-to-default')
+    w2.play(1, 80)
+    r2_routes = []
+    r2_outcomes = iter([
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        Outcome('sealed', refused=True, error='broker-refusal', retry_after_seconds=120.0),
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        Outcome('sealed', ()),
+    ])
+    r2 = w2.runner(flex_escalation=FlexEscalation(after_deferrals=2, cooldown_windows=1, cooldown_seconds=20))
+    r2.session_call = lambda reading, window, label, **route: r2_routes.append(route) or next(r2_outcomes)
+    assert r2.poll() and r2_routes[-1] == {}
+    w2.clock.now += 35
+    assert r2.poll() and r2_routes[-1] == {}
+    # Flex broker Retry-After (120s) blocks while still on flex (deferrals=1 < 2).
+    assert r2.poll() and len(r2_routes) == 2 and polls(w2)[-1]['decision']['disposition'] == 'blocked'
+    # Advance past the 120s flex broker backoff: 2nd flex deferral hits after_deferrals=2.
+    w2.clock.now += 125
+    assert r2.poll() and r2_routes[-1] == {}
+    assert r2.poll() and r2_routes[-1] == {'escalation_reason': live.FLEX_ESCALATION_REASON}
+
+    # Boundary guard: if flex's broker backoff is still active AND cooldown expires between _poll() and _session(),
+    # _session() catches the expired cooldown and refuses to launch on flex.
+    w3 = World(world.directory.parent / 'boundary-guard')
+    w3.play(1, 80)
+    r3_calls = []
+    r3 = w3.runner(flex_escalation=FlexEscalation(after_deferrals=1, cooldown_windows=2, cooldown_seconds=10))
+    r3.broker_backoff_until[False] = w3.clock.now + 500.0
+    # Seed an active escalation whose flex_cooldown_until sits right between _poll()'s check and _session()'s started_wall.
+    r3.rows.append(dict(schema=live.EXAMINED_SCHEMA, event='start', poll_id=1, label='s1',
+                        window=dict(session=RUN, actor='actor-1', first=1, last=20),
+                        started_wall=w3.clock.now,
+                        details=dict(flex_cooldown_until=w3.clock.now + 2.5)))
+    r3.poll_id = 1
+    r3.session_call = lambda *a, **k: r3_calls.append(a) or Outcome('sealed', ())
+    assert r3.poll() and r3_calls == [] and r3.state == 'polling'
+
+
+def test_published_outcome_with_transient_refusal_advances_cursor_and_honors_retry_after(world):
+    world.play(1, 80)
+    world.outcomes = [
+        lambda w: Outcome('sealed', ({'operation': 'submission', 'status': 'published', 'version': world.publish(w)},),
+                          refused=True, error='broker-refusal', retry_after_seconds=50.0),
+        'accepted',
+    ]
+    runner = world.runner()
+    assert runner.poll() and runner.cursor == 40 and runner.session_failures() == 0
+    assert runner.poll() and len(world.calls) == 1 and polls(world)[-1]['decision']['disposition'] == 'blocked'
+    world.clock.now += 55
+    assert runner.poll() and len(world.calls) == 2 and runner.cursor == 80
+
+
+def test_drain_honors_broker_retry_after_and_escalates_without_post_threshold_sleep(world):
+    # (a) Drain stops cleanly as provider-backoff when broker Retry-After >= drain_deadline_wall.
+    world.play(1, 20)
+    run = world.directory.parent / 'live-a'
+    run.mkdir()
+    runner = world.runner(run=run, drain_session='a' * 32)
+    write_request(world, 20, op(20), world.clock.now + 100)
+    world.outcomes = [lambda w: Outcome('sealed', refused=True, error='broker-refusal', retry_after_seconds=200.0)]
+    assert runner.poll()
+    assert not runner.poll()
+    assert runner.reason == 'provider-backoff' and status(world)['drain']['state'] == 'provider-limited'
+
+    # (b) Drain waits within deadline on short Retry-After and finishes drained.
+    w2 = World(world.directory.parent / 'live-b-runner')
+    w2.play(1, 20)
+    run2 = world.directory.parent / 'live-b'
+    run2.mkdir()
+    r2 = w2.runner(run=run2, drain_session='a' * 32)
+    write_drain_request(w2.directory / 'drain-request.json', 'a' * 32, 20, op(20), w2.clock.now + 420)
+    w2.outcomes = [lambda w: Outcome('sealed', refused=True, error='broker-refusal', retry_after_seconds=30.0), 'accepted']
+    assert r2.poll() and len(w2.calls) == 1
+    assert r2.poll() and len(w2.calls) == 1 and polls(w2)[-1]['decision']['disposition'] == 'blocked'
+    w2.clock.now += 35
+    assert r2.poll() and len(w2.calls) == 2 and r2.cursor == 20
+    assert not r2.poll() and r2.reason == 'drained'
+
+    # (c) Drain with after_deferrals=2 escalates immediately without sleeping 60s.
+    w3 = World(world.directory.parent / 'live-c-runner')
+    w3.play(1, 20)
+    run3 = world.directory.parent / 'live-c'
+    run3.mkdir()
+    r3 = w3.runner(run=run3, drain_session='a' * 32,
+                   flex_escalation=FlexEscalation(after_deferrals=2, cooldown_windows=2, cooldown_seconds=600))
+    routes = []
+
+    def session3(reading, window, label, **route):
+        routes.append(route)
+        if not route.get('escalation_reason'):
+            return Outcome('sealed', stop=live.FLEX_DEFERRED)
+        return Outcome('sealed', ({'operation': 'submission', 'status': 'published', 'version': w3.publish(window)},),
+                       session_id=label)
+
+    r3.session_call = session3
+    write_drain_request(w3.directory / 'drain-request.json', 'a' * 32, 20, op(20), w3.clock.now + 420)
+    assert r3.poll() and [r.get('escalation_reason') for r in routes] == [None]
+    w3.clock.now += 35
+    assert r3.poll() and [r.get('escalation_reason') for r in routes] == [None, None]
+    # Next poll must escalate immediately without 60s backoff sleep.
+    assert r3.poll() and routes[-1].get('escalation_reason') == live.FLEX_ESCALATION_REASON
+    assert 'drain_deadline' in routes[-1]
+    assert not r3.poll() and r3.reason == 'drained'
+
+
+def test_drain_waits_for_escalation_expiry_when_default_blocked_past_deadline_and_flex_is_free(world):
+    world.play(1, 20)
+    run = world.directory.parent / 'live-esc-expiry'
+    run.mkdir()
+    runner = world.runner(run=run, drain_session='a' * 32,
+                          flex_escalation=FlexEscalation(after_deferrals=2, cooldown_windows=2, cooldown_seconds=40))
+    routes = []
+    outcomes = iter([
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        # Escalated default session gets 110s broker backoff (expires at +110), while escalation expires at +40.
+        Outcome('sealed', refused=True, error='broker-refusal', retry_after_seconds=110.0),
+    ])
+
+    def session(reading, window, label, **route):
+        routes.append(route)
+        nxt = next(outcomes, None)
+        if nxt is not None:
+            return nxt
+        return Outcome('sealed', ({'operation': 'submission', 'status': 'published', 'version': world.publish(window)},),
+                       session_id=label)
+
+    runner.session_call = session
+    assert runner.poll() and routes[-1].get('escalation_reason') is None
+    world.clock.now += 35
+    assert runner.poll() and routes[-1].get('escalation_reason') is None
+    # Escalates immediately at t0; flex_cooldown_until = t0 + 40; default broker backoff = t0 + 110.
+    assert runner.poll() and routes[-1].get('escalation_reason') == live.FLEX_ESCALATION_REASON
+    esc_start = examined(world)[-2]['started_wall']
+    # Drain deadline at esc_start + 80 (< default backoff esc_start + 110, > esc expiry esc_start + 40).
+    write_drain_request(world.directory / 'drain-request.json', 'a' * 32, 20, op(20), esc_start + 80)
+    # Must NOT stop drain prematurely with provider-backoff because Flex becomes eligible at esc_start + 40.
+    assert runner.poll() and polls(world)[-1]['decision']['disposition'] == 'blocked'
+    assert runner.state != 'stopped'
+    world.clock.now = esc_start + 41
+    assert runner.poll() and routes[-1].get('escalation_reason') is None and runner.cursor == 20
+    assert not runner.poll() and runner.reason == 'drained'
+
+
+def test_unvalidated_submissions_interrupted_by_transient_broker_refusal_keeps_retry_after_and_no_failure(tmp_path):
+    from tools.curator_host import live_runner, runtime as host_runtime
+
+    rec = tmp_path / 'rec-unval'
+    rec.mkdir()
+    (rec / 'host-output.log').write_text(
+        json.dumps(dict(type='broker-refusal', code='rate-breaker-open', status=503,
+                        retry_after=60, wall_time='2026-12-15T10:00:00.000Z')) + '\n'
+    )
+    summary = dict(
+        session_id='s-unval', session_state='aborted', run_state='aborted',
+        verdicts=[], broker_refusals=['rate-breaker-open'],
+        host_end=dict(reason='unvalidated-submissions', ok=False),
+        sandbox=dict(stopped=None, returncode=1, survivors=[]),
+        record=str(rec), host_reported_cost_usd=None, requested_service_tier='flex',
+        applied_service_tiers=[], escalation_reason=None,
+    )
+    # Close-out finishes 45s after refusal -> remaining delay is 15s (not 60s).
+    close_now = host_runtime._parse_iso_wall('2026-12-15T10:00:45.000Z')
+    outcome = live_runner._outcome(summary, now=close_now)
+    assert outcome.refused is True and outcome.stop is None
+    assert outcome.retry_after_seconds == pytest.approx(15.0)
+    assert live.classify(outcome) == ('lock-refused', False, False)
+
+    # Policy refusal under unvalidated-submissions still escalates to SPEND_REFUSED.
+    rec_pol = tmp_path / 'rec-pol'
+    rec_pol.mkdir()
+    (rec_pol / 'host-output.log').write_text(
+        json.dumps(dict(type='broker-refusal', code='reserve-protected', status=402,
+                        wall_time='2026-12-15T10:00:00.000Z')) + '\n'
+    )
+    policy_summary = dict(summary, broker_refusals=['reserve-protected'], record=str(rec_pol))
+    policy_outcome = live_runner._outcome(policy_summary, now=close_now)
+    assert policy_outcome.stop == live.SPEND_REFUSED and policy_outcome.refused is False
+    assert policy_outcome.retry_after_seconds is None
+
+    # Elapsed refusal past Retry-After clamps remaining wait to 0.0.
+    late_now = host_runtime._parse_iso_wall('2026-12-15T10:02:00.000Z')
+    assert host_runtime.broker_retry_after(host_runtime._lines(rec / 'host-output.log'), now=late_now) == 0.0
+
+    # Retried 502/504 gateway failure followed by 503 rate-breaker-open must stay transient lock-refused (not SPEND_REFUSED).
+    for gw_status, gw_code in ((502, 'upstream-failed'), (504, 'upstream-stall')):
+        rec_gw = tmp_path / f'rec-{gw_code}'
+        rec_gw.mkdir()
+        (rec_gw / 'host-output.log').write_text(
+            json.dumps(dict(type='broker-refusal', code=gw_code, status=gw_status,
+                            wall_time='2026-12-15T09:59:58.000Z')) + '\n'
+            + json.dumps(dict(type='broker-refusal', code='rate-breaker-open', status=503,
+                              retry_after=60, wall_time='2026-12-15T10:00:00.000Z')) + '\n'
+        )
+        for run_state, host_reason in (('broker-refusal', 'broker-refusal'), ('aborted', 'unvalidated-submissions')):
+            gw_summary = dict(summary, run_state=run_state, broker_refusals=[gw_code, 'rate-breaker-open'],
+                              host_end=dict(reason=host_reason, ok=run_state == 'broker-refusal'), record=str(rec_gw))
+            gw_out = live_runner._outcome(gw_summary, now=close_now)
+            assert gw_out.stop is None and gw_out.refused is True
+            assert gw_out.retry_after_seconds == pytest.approx(15.0)
+            assert live.classify(gw_out) == ('lock-refused', False, False)
+
+
+def test_drain_stops_when_escalation_expires_before_default_backoff_and_flex_is_blocked_past_deadline(world):
+    world.play(1, 20)
+    run = world.directory.parent / 'live-both-blocked'
+    run.mkdir()
+    runner = world.runner(run=run, drain_session='a' * 32,
+                          flex_escalation=FlexEscalation(after_deferrals=2, cooldown_windows=2, cooldown_seconds=40))
+    routes = []
+    outcomes = iter([
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        # Escalated default session gets 60s broker backoff (expires at +60); escalation expires at +40.
+        Outcome('sealed', refused=True, error='broker-refusal', retry_after_seconds=60.0),
+    ])
+    runner.session_call = lambda reading, window, label, **route: (routes.append(route), next(outcomes))[1]
+    assert runner.poll()
+    world.clock.now += 35
+    assert runner.poll()
+    assert runner.poll() and routes[-1].get('escalation_reason') == live.FLEX_ESCALATION_REASON
+    esc_start = examined(world)[-2]['started_wall']
+    # Flex route also has a broker backoff until esc_start + 100 (> drain deadline esc_start + 80).
+    runner.broker_backoff_until[False] = esc_start + 100
+    write_drain_request(world.directory / 'drain-request.json', 'a' * 32, 20, op(20), esc_start + 80)
+    # Default won't be eligible at +60 (escalation expired at +40), and Flex is blocked until +100 > +80 -> stop drain!
+    assert not runner.poll()
+    assert runner.reason == 'provider-backoff' and status(world)['drain']['state'] == 'provider-limited'

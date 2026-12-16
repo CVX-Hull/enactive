@@ -93,6 +93,7 @@ from __future__ import annotations
 from bisect import bisect_right, insort
 from dataclasses import dataclass, field, replace
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -129,6 +130,7 @@ NOT_RUN = ('lock-refused', 'not-started', 'host-unavailable')  # endings in whic
 SESSION_FAILURES = 2  # consecutive failed sessions that open the rate breaker and stop the runner
 FLEX_BACKOFF_SECONDS = (30, 60, 120, 240, 300)
 HYGIENE_BACKOFF_SECONDS = (60, 120, 240, 480, 600)
+MAX_BROKER_RETRY_AFTER_SECONDS = 3600.0
 FLEX_ESCALATION_REASON = 'consecutive-flex-deferrals'
 SNAPSHOT_FAILURES = 3  # consecutive snapshots that failed or passed their bound
 COVERAGE_DELIVERY_FILE = 'coverage-delivery.json'
@@ -243,6 +245,7 @@ class Outcome:
     error: str | None = None
     details: dict = field(default_factory=dict)
     provider_error: bool = False
+    retry_after_seconds: float | None = None
 
 
 # Read one poll: `(after, limit, *, upto, closed, bound) -> Reading`, where `after` is the examined cursor.
@@ -372,7 +375,8 @@ class Coverage:
 
 def classify(outcome: Outcome) -> tuple[str, bool, bool]:
     """How a session ended, whether the cursor advances over its window, and whether it failed."""
-    if outcome.refused:
+    if (outcome.refused
+            and not any(v.get('status') in ('published', 'unknown') for v in outcome.verdicts)):
         return 'lock-refused', False, False
     if (outcome.stop == FLEX_DEFERRED
             and not any(v.get('status') in ('published', 'unknown') for v in outcome.verdicts)):
@@ -399,6 +403,12 @@ def classify(outcome: Outcome) -> tuple[str, bool, bool]:
 
 def _number(version: str) -> int:
     return int(version[1:])
+
+
+def _valid_retry_after(value: object) -> float | None:
+    if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+        return min(float(value), MAX_BROKER_RETRY_AFTER_SECONDS)
+    return None
 
 
 def _cut(path: Path) -> bytes:
@@ -509,13 +519,25 @@ class Runner:
         self.latest_version: int | None = None
         self.publication_count = 0
         self.baseline_published = False
+        self.broker_backoff_until: dict[bool, float] = {False: 0.0, True: 0.0}
         for index, row in enumerate(self.rows):
             if row['event'] == 'end':
                 self._account_end(row, row.get('session_kind') == 'hygiene', index)
         for version, entry in sorted(self.versions.items(), key=lambda item: _number(item[0])):
             self._absorb(version, entry, record_confirmation=False)
 
+    def _account_broker_backoff(self, row: dict) -> None:
+        details = row.get('details') or {}
+        escalated_route = bool(details.get('escalation_reason'))
+        retry_after = _valid_retry_after(details.get('broker_retry_after_seconds'))
+        if retry_after is not None and retry_after > 0 and wall_seconds(row.get('ended_wall')):
+            self.broker_backoff_until[escalated_route] = max(
+                self.broker_backoff_until[escalated_route], row['ended_wall'] + retry_after)
+        elif row['outcome'] not in (*NOT_RUN, 'interrupted'):
+            self.broker_backoff_until[escalated_route] = 0.0
+
     def _account_end(self, row: dict, hygiene: bool, index: int) -> None:
+        self._account_broker_backoff(row)
         if hygiene:
             for verdict in row['verdicts']:
                 if verdict.get('status') == 'published' and verdict.get('version'):
@@ -679,7 +701,7 @@ class Runner:
             count += 1
         return count, last
 
-    def _active_escalation(self, now: float) -> str | None:
+    def _active_escalation_deadline(self, now: float) -> float | None:
         settings = self.flex_escalation
         if settings is None:
             return None
@@ -694,8 +716,50 @@ class Runner:
             else:
                 deadline = (row.get('details') or {}).get('flex_cooldown_until')
                 if deadline is not None:
-                    return FLEX_ESCALATION_REASON if now < deadline else None
+                    return deadline if now < deadline else None
         return None
+
+    def _active_escalation(self, now: float) -> str | None:
+        return FLEX_ESCALATION_REASON if self._active_escalation_deadline(now) is not None else None
+
+    def _ingestion_escalation(self, now: float) -> tuple[str | None, float | None]:
+        """Return `(escalation_reason, flex_cooldown_until)` for the next ingestion session at `now`."""
+        reason = self._active_escalation(now)
+        if reason is not None:
+            return reason, None
+        policy = self.flex_escalation
+        if policy is not None and self.flex_deferrals() >= policy.after_deferrals:
+            return FLEX_ESCALATION_REASON, now + policy.cooldown_seconds
+        return None, None
+
+    def _flex_backoff(self) -> float | None:
+        deferrals, last_deferral = self._flex_streak()
+        if last_deferral is None:
+            return None
+        return last_deferral + FLEX_BACKOFF_SECONDS[min(deferrals, len(FLEX_BACKOFF_SECONDS)) - 1]
+
+    def _broker_backoff(self, now: float, *, escalated: bool) -> float | None:
+        deadline = self.broker_backoff_until.get(escalated, 0.0)
+        return deadline if now < deadline else None
+
+    def _next_dispatch_wall(self, now: float, *, escalated: bool, backoff: float) -> float:
+        """Earliest wall time an ingestion route can dispatch, allowing escalation expiry back to Flex."""
+        if not escalated:
+            return backoff
+        esc_deadline = self._active_escalation_deadline(now)
+        if esc_deadline is None or esc_deadline >= backoff:
+            return backoff
+        policy = self.flex_escalation
+        if policy is not None and self.flex_deferrals() >= policy.after_deferrals:
+            return backoff
+        flex_candidates = [esc_deadline]
+        flex_backoff = self._flex_backoff()
+        if flex_backoff is not None:
+            flex_candidates.append(flex_backoff)
+        flex_broker = self._broker_backoff(esc_deadline, escalated=False)
+        if flex_broker is not None:
+            flex_candidates.append(flex_broker)
+        return max(flex_candidates)
 
     # The publication watch ------------------------------------------------------------------------
 
@@ -914,10 +978,14 @@ class Runner:
                         label = f'hygiene-{uuid.uuid4().hex[:8]}'
             else:
                 self.hygiene_state = 'ingestion-due'
-                deferrals, last_deferral = self._flex_streak()
-                if last_deferral is not None:
-                    backoff = last_deferral + FLEX_BACKOFF_SECONDS[min(deferrals, len(FLEX_BACKOFF_SECONDS)) - 1]
-                if backoff is not None and self.clock.time() < backoff:
+                now = self.clock.time()
+                escalation_reason, _ = self._ingestion_escalation(now)
+                escalated = escalation_reason is not None
+                flex_backoff = None if escalated else self._flex_backoff()
+                broker_backoff = self._broker_backoff(now, escalated=escalated)
+                candidates = [ts for ts in (flex_backoff, broker_backoff) if ts is not None and now < ts]
+                if candidates:
+                    backoff = max(candidates)
                     decision['disposition'] = 'blocked'
                 else:
                     backoff = None
@@ -937,7 +1005,7 @@ class Runner:
             return True
         if backoff is not None:
             deadline = None if self.drain is None else self.drain['target']['drain_deadline_wall']
-            if deadline is not None and backoff >= deadline:
+            if deadline is not None and self._next_dispatch_wall(now, escalated=escalated, backoff=backoff) >= deadline:
                 self._finish('stopped', 'provider-backoff')
                 return False
             self._write_status()
@@ -986,12 +1054,31 @@ class Runner:
             return 'no-work', None
         if raw_digest is not None and raw_digest == self.hygiene_digest:
             return 'digest-seen', None
+        now = self.clock.time()
+        if self._broker_backoff(now, escalated=self._active_escalation(now) is not None) is not None:
+            return 'unavailable', None
         return 'eligible', validated
 
     def _due_hygiene(self, read: Reading) -> dict | None:
         """Return the deterministic hygiene trigger payload when an interleaved hygiene pass is eligible."""
         self.hygiene_state, trigger = self._evaluate_hygiene(read)
         return trigger
+
+    def _recorded_outcome(self, outcome: Outcome, escalation_reason: str | None,
+                          *, extra_details: dict | None = None) -> Outcome:
+        details = dict(outcome.details)
+        if extra_details:
+            details.update(extra_details)
+        retry_after = _valid_retry_after(outcome.retry_after_seconds)
+        if retry_after is not None and retry_after > 0:
+            details['broker_retry_after_seconds'] = retry_after
+        if escalation_reason is not None and details.get('escalation_reason') is None:
+            details['escalation_reason'] = escalation_reason
+        return Outcome(
+            state=outcome.state, verdicts=outcome.verdicts, session_id=outcome.session_id,
+            refused=outcome.refused, stop=outcome.stop, error=outcome.error, details=details,
+            provider_error=outcome.provider_error, retry_after_seconds=outcome.retry_after_seconds,
+        )
 
     def _hygiene_session(self, read: Reading, trigger: dict, label: str) -> bool:
         self._look()
@@ -1002,6 +1089,10 @@ class Runner:
                                           counts=trigger.get('counts', {})),
                      started_wall=self.clock.time(), coverage=self.summary())
         escalation_reason = self._active_escalation(start['started_wall'])
+        if self._broker_backoff(start['started_wall'], escalated=escalation_reason is not None) is not None:
+            self.state = 'polling'
+            self._write_status()
+            return True
         with self.lock:
             self.rows.append(start)
             self._append(EXAMINED, start)
@@ -1026,14 +1117,11 @@ class Runner:
                 name, failed = 'rejected', True
             elif outcome.stop == REQUEST_LIMIT and not outcome.verdicts:
                 name = REQUEST_LIMIT
-        details = dict(outcome.details)
+        extra = {}
         if (not failed and outcome.stop != REQUEST_LIMIT and name in ('accepted', 'nothing-submitted')
                 and isinstance(trigger.get('digest'), str)):
-            details['hygiene_digest'] = trigger['digest']
-        annotated = Outcome(state=outcome.state, verdicts=outcome.verdicts, session_id=outcome.session_id,
-                            refused=outcome.refused, stop=outcome.stop, error=outcome.error, details=details,
-                            provider_error=outcome.provider_error)
-        self._end(label, annotated, (name, False, failed))
+            extra['hygiene_digest'] = trigger['digest']
+        self._end(label, self._recorded_outcome(outcome, escalation_reason, extra_details=extra), (name, False, failed))
         if outcome.stop in HARD_STOP_REASONS:
             self._finish('stopped', outcome.stop)
             return False
@@ -1053,11 +1141,20 @@ class Runner:
         start = dict(schema=EXAMINED_SCHEMA, event='start', poll_id=self.poll_id, label=label, window=record,
                      first_operation=first_run['operation'], last_operation=last_run['operation'],
                      started_wall=self.clock.time(), coverage=self.summary())
-        escalation_reason = self._active_escalation(start['started_wall'])
-        policy = self.flex_escalation
-        if escalation_reason is None and policy is not None and self.flex_deferrals() >= policy.after_deferrals:
-            escalation_reason = FLEX_ESCALATION_REASON
-            start['details'] = dict(flex_cooldown_until=start['started_wall'] + policy.cooldown_seconds)
+        escalation_reason, cooldown_until = self._ingestion_escalation(start['started_wall'])
+        escalated = escalation_reason is not None
+        broker_backoff = self._broker_backoff(start['started_wall'], escalated=escalated)
+        if broker_backoff is not None:
+            deadline = None if self.drain is None else self.drain['target']['drain_deadline_wall']
+            if deadline is not None and self._next_dispatch_wall(
+                    start['started_wall'], escalated=escalated, backoff=broker_backoff) >= deadline:
+                self._finish('stopped', 'provider-backoff')
+                return False
+            self.state = 'polling'
+            self._write_status()
+            return True
+        if cooldown_until is not None:
+            start['details'] = dict(flex_cooldown_until=cooldown_until)
         with self.lock:
             self.rows.append(start)
             self._append(EXAMINED, start)
@@ -1079,9 +1176,10 @@ class Runner:
             stop.set()
             watcher.join()
         self._look()  # once after it returns
-        how = classify(outcome)
+        recorded = self._recorded_outcome(outcome, escalation_reason)
+        how = classify(recorded)
         verified_operation = next((op['operation'] for op in read.run if op['op_seq'] == verified_last), None)
-        self._end(label, outcome, how, verified=(verified_last, verified_operation))
+        self._end(label, recorded, how, verified=(verified_last, verified_operation))
         if outcome.stop == SPEND_REFUSED:
             self._finish('stopped', SPEND_REFUSED)
             return False

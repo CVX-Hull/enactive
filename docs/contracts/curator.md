@@ -628,22 +628,52 @@ An active actor's leading run becomes eligible for ingestion at `trigger_steps`
 A nonempty tail from an ended actor is eligible at any length.
 
 The runner waits 30, 60, 120, 240, then at most 300 seconds after consecutive
-ingestion deferrals. It keeps staging reads, writing status and checking for
+ingestion deferrals when the next eligible ingestion session stays on `flex`.
+It keeps staging reads, writing status and checking for
 closure on the normal poll cadence. A deferred session without publication
 keeps the cursor in place. A deferral with validated publication retains the
 normal close-out record and coverage. An ingestion success clears the backoff.
 
-With escalation enabled, the first eligible ingestion session after the
-configured number of backed-off deferrals starts a cooldown on `default`.
+With escalation enabled, poll scheduling and session start share the same
+escalation check: once an active cooldown holds or the configured
+`after_deferrals` streak is reached, the runner skips the Flex-route exponential
+backoff and starts the escalated `default` session immediately
+([15 December grooming decision](../decisions/owner-decisions.md#grooming-post-1385-attempt3-and-curator-policy-2026-12-15)).
 Session boundaries freeze the tier. Eligible interleaved text-only hygiene
 inherits `default` during the cooldown, with zero retries. Hygiene changes
 neither the expiry nor the completed ingestion window count. The runner
 re-probes `flex` at the next session boundary once either cooldown limit is
 reached. The shared spend broker's rolling budget still applies.
+For future multi-day campaign freezes, the approved zero-schema config challenger
+sets `flex_escalation.after_deferrals` to `2` alongside lineage
+`curator.drain_seconds: 420` (while leaving player frame eviction unchanged).
+
+When the spend broker refuses admission with HTTP `503` `rate-breaker-open` (or,
+defensively, `concurrency-limit`, which the broker currently applies only to
+foreground lanes), the host records any valid bounded `retry_after` seconds
+from the HTTP `Retry-After` header on the `broker-refusal` event in
+`host-output.log` and ends the session without retrying. The adapter derives the
+remaining bounded wait from the refusal event's `wall_time` at close-out (even
+when an interrupted unchecked submission causes `unvalidated-submissions`,
+keeping unchecked submissions out of publication). Unless the session already
+produced a validated publication or unknown gate verdict (which retains its
+normal outcome and cursor advancement), the runner classifies that refusal as a
+non-failing `lock-refused` outcome (`failed: false`, neither advancing the
+cursor nor counting toward `SESSION_FAILURES` or the Flex deferral streak, and
+leaving the spend broker's persisted breaker intact), records any positive
+remaining delay in `details.broker_retry_after_seconds` on the completed
+`examined.jsonl` `end` row (omitting `0.0` when already elapsed), and withholds
+both ingestion and eligible interleaved hygiene
+dispatches on that broker route (configured vs. escalated `default`) until that
+deadline passes (replaying completed `examined.jsonl` `end` rows on restart; if
+the runner exits before writing `end`, the spend broker's persisted breaker
+remains authoritative).
 
 Session summaries and examined end details record the frozen
 `requested_service_tier`, observed `applied_service_tiers` and nullable
-`escalation_reason` (`consecutive-flex-deferrals` when escalated). The examined
+`escalation_reason` (`consecutive-flex-deferrals` when escalated), plus
+`broker_retry_after_seconds` in examined end details after a bounded transient
+broker refusal. The examined
 start of an escalation records its expiry so a runner restart can recover the
 cooldown.
 
@@ -656,7 +686,14 @@ earlier of the configured drain allowance and the original wall deadline less th
 closeout reserve. The runner verifies that sealed prefix against the closed store.
 An in-flight session can settle within the same deadline. The runner then considers
 each actor ended so short tails can produce covering windows. It applies the original
-Flex policy and starts no hygiene pass in drain.
+Flex policy (skipping Flex backoff when `default` escalation is already eligible,
+honoring route-scoped broker `Retry-After` cooldowns, ending drain cleanly with
+`provider-backoff` / `drain.state: "provider-limited"` when no route will become
+unblocked before `drain_deadline_wall`, and continuing to wait when an active
+escalation cooldown expires back to an eligible `flex` route before that
+deadline) and starts no hygiene pass in drain. The multi-day
+freeze config challenger pairs `after_deferrals: 2` with `curator.drain_seconds: 420`
+([15 December grooming decision](../decisions/owner-decisions.md#grooming-post-1385-attempt3-and-curator-policy-2026-12-15)).
 
 `curator-runner-status/3` sets `drain` to `null` until a drain request is
 accepted, then records `{state, target_settled_through, target_last_operation,
@@ -708,7 +745,7 @@ records two bounded fields.
 - `decision` records `leading_actor`, `leading_run_length` (capped at the
   configured read ceiling), `actor_ended`, `regular_threshold`, and the chosen
   `window_label` or null. `disposition` is `below_threshold`, `regular`, `ended_tail`, `blocked`
-  (for example, provider backoff), or `unevaluated`. The label identifies the
+  (for example, Flex or broker `Retry-After` backoff), or `unevaluated`. The label identifies the
   chosen window and an examined start confirms dispatch.
 - `coverage_delivery` is null until the runner confirms coverage or sees a restore.
   It joins by `actor_id`, `version`, and `operation_id`. It carries
@@ -733,7 +770,7 @@ as `not-evaluated`. An active hygiene breaker reports `cooldown` or `half-open`.
 Otherwise evaluated `read` polls report `ingestion-due` (a
 window is chosen), `disabled`, `backlog` (above
 `max_unexamined_steps`), `min-windows` (`pending_count` below `min_windows`),
-`unavailable`, `check-error`, `no-work` (the check did not trigger),
+`unavailable` (including an active route-scoped broker `Retry-After` cooldown), `check-error`, `no-work` (the check did not trigger),
 `digest-seen` (triggered on the digest of the last clean pass) or `eligible` (the
 poll met all hygiene eligibility gates). When an eligible pass dispatches, the
 subsequent `curator-runner-examined/3` `session_kind: "hygiene"` `start` row in
@@ -1061,7 +1098,7 @@ A change to a format here migrates its readers and writers in the same change
 | `harness/curator/session.py`, `type_usage.py`, `hygiene.py`, `containers.py` | Record schemas, tag usage, deterministic hygiene worklist, provenance, gate results, staged workbench, session and draft manifests |
 | `harness/curator/window.py`, `harness/trace/projection.py` | Session labels, `context`, frame positions and coverage stamps, from `trace-projection/4` |
 | `harness/curator/runner.py`, `tools/curator_host/live_runner.py` | Version tags, `last_admission` stamp, `provider-error` outcomes and gate results |
-| `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes, `provider-error` exit `75`, continuation notes and failed `tool-call` diagnostics |
+| `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes, `provider-error` exit `75`, `broker-refusal` `retry_after`, continuation notes and failed `tool-call` diagnostics |
 | `tools/curator_host/runtime.py`, `shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, session summary `tool_failures` and `finish_diagnostics`, `operational-notes/2`, `sleep-consolidation/2` summaries and offline Wake error-token density |
 | `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/5` and `curator-fact/8` shapes to the curator (including interleaved `hygiene`) |
 | `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/19`, `lineage-head/3` `operational_notes` pins and Wake-boundary fenced prompt rendering |
