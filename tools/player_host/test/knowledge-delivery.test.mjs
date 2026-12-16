@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { plan, item } from './plan-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
@@ -8,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { contest, knowledge } from './delivery-scenario.mjs';
-import { cutBriefing, openingBriefing, rankOverflowEntries, representsUpdate, substantiveDelta, updateDelivery,
-  parseDeliveredKnowledgeJson, redactDeliveryForTelemetry, validateKnowledge, CUT_DELTA_CHARS, CUT_BRIEFING_CHARS,
-  CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
+import { briefingSeedTerms, cutBriefing, openingBriefing, rankOverflowEntries, representsUpdate, substantiveDelta,
+  updateDelivery, parseDeliveredKnowledgeJson, redactDeliveryForTelemetry, validateKnowledge, CUT_DELTA_CHARS,
+  CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
 import { article, fact, model, position, reply, route, usageRecord, eventStream } from './host-scenario.mjs';
 import { runHost, withPlacedNotices } from '../host.mjs';
 
@@ -550,4 +551,115 @@ test('read IDs resolve to current records before hop propagation, without matchi
   }
   const data = payloadOf(cutBriefing(validateKnowledge(value), {recentReadIds:['retired-evidence']}));
   assert.equal(data.leads[0].id, 'article-a');
+});
+
+test('briefing seed filtering preserves A-23 and can while filtering English prose stopwords', () => {
+  assert.deepEqual(briefingSeedTerms('Check A-23 for a metal can or is it no good'),
+    ['check', 'a', '23', 'metal', 'can', 'good']);
+  const value = {...knowledge(), articles:[], facts:[
+    fact('noise', {subject:'For after or is no', text:'For after or is no the to', seen:position(1)}),
+    fact('target-a23', {subject:'A-23', text:'Storage locker at A-23.', seen:position(2)}),
+    fact('target-can', {subject:'Metal can', text:'Empty tin can for boiling.', seen:position(3)}),
+    ...Array.from({length:25}, (_, n) => fact(`filler-${n}`, {text:`Routine entry ${n}.`, seen:position(n + 4)})),
+  ]};
+  validateKnowledge(value);
+  // Default rankOverflowEntries keeps full-token parity (including stopwords); briefing mode filters prose stopwords.
+  assert.equal(rankOverflowEntries(value, 'for after or is no')[0].id, 'noise');
+  assert.deepEqual(
+    rankOverflowEntries(value, 'for after or is no', [], undefined, {filterStopwords:true}).map(r => r.id),
+    rankOverflowEntries(value, '', [], undefined, {filterStopwords:true}).map(r => r.id),
+  );
+  for (const filterStopwords of [false, true]) {
+    assert.equal(rankOverflowEntries(value, 'A-23', [], undefined, {filterStopwords})[0].id, 'target-a23');
+    assert.equal(rankOverflowEntries(value, 'can', [], undefined, {filterStopwords})[0].id, 'target-can');
+  }
+  assert.equal(rankOverflowEntries(value, 'A-23 for is no', [], undefined, {filterStopwords:true})[0].id, 'target-a23');
+  assert.equal(rankOverflowEntries(value, 'can for is no', [], undefined, {filterStopwords:true})[0].id, 'target-can');
+  const briefing = cutBriefing(value, {workingState:plan([item(1, {text:'Inspect A-23 and can for water'})])});
+  const shown = new Set(briefing.printed.index);
+  assert.ok(shown.has('target-a23') && shown.has('target-can'));
+  assert.ok(!shown.has('noise'));
+});
+
+test('one-hop graph expansion uses 10 seeds so seeds 9 and 10 contribute while seed 11 does not', () => {
+  const value = {...knowledge(), articles:[], facts:[]};
+  const filler = count => Array.from({length:count}, (_, i) => `word${i}`).join(' ');
+  for (let n = 1; n <= 11; n++) {
+    const seedId = `seed-${n}`, targetId = `target-${n}`;
+    value.facts.push(fact(seedId, {
+      subject:n === 1 ? 'Lantern' : 'Other',
+      text:`Lantern ${filler(n * 3)}`,
+      links:[{rel:'see_also', target:targetId}],
+      seen:position(20 - n),
+    }));
+    value.articles.push(article(targetId, {
+      title:`Target ${n}`,
+      lead:'Unrelated prose.',
+      body:[{text:'No query words here.', facts:[seedId]}],
+      backlinks:[{rel:'see_also', source:seedId}],
+      last_confirmed:position(20 - n),
+    }));
+    value.facts[value.facts.length - 1].cited_by_articles.push(targetId);
+  }
+  validateKnowledge(value);
+  const ranked = rankOverflowEntries(value, 'lantern', [], [...value.articles, ...value.facts]).map(r => r.id);
+  const target9 = ranked.indexOf('target-9');
+  const target10 = ranked.indexOf('target-10');
+  const target11 = ranked.indexOf('target-11');
+  assert.ok(target9 < target11 && target10 < target11, `expected target-9 (${target9}) and target-10 (${target10}) before target-11 (${target11})`);
+});
+
+test('rankOverflowEntries matches Python Knowledge.query order across A-23, can, 10 seeds, and shadowed records', () => {
+  const filler = count => Array.from({length:count}, (_, i) => `pad${i}`).join(' ');
+  const value = {...knowledge(), articles:[], facts:[]};
+  // 12 lantern seeds with distinct lengths to exercise the 10-seed boundary + link expansion.
+  for (let n = 1; n <= 12; n++) {
+    const seedId = `lseed-${n}`, artId = `lart-${n}`;
+    value.facts.push(fact(seedId, {
+      subject:n <= 2 ? 'Lantern' : 'Item',
+      text:`Lantern ${filler(n * 2)}`,
+      links:[{rel:'see_also', target:artId}],
+      seen:position(30 - n),
+    }));
+    value.articles.push(article(artId, {
+      title:`Lantern Hub ${n}`, lead:'Unrelated destination.',
+      body:[{text:'Supporting detail.', facts:[seedId]}],
+      backlinks:[{rel:'see_also', source:seedId}],
+      last_confirmed:position(30 - n),
+    }));
+    value.facts.at(-1).cited_by_articles.push(artId);
+  }
+  // Hyphenated code A-23, container word `can`, English stopwords, Unicode, and shadowed competitor.
+  value.facts.push(
+    fact('shelter-a23', {subject:'A-23 layout', text:'Sector A-23 has a locker.', tags:['a-23'], seen:position(40)}),
+    fact('tin-can', {subject:'Metal can', text:'A metal can holds water for boiling.', tags:['container'], seen:position(41)}),
+    fact('prose-stop', {subject:'After or is', text:'For after or is no the to.', seen:position(42)}),
+    fact('eclair-fact', {subject:'Éclair', text:'Sweet éclair pastry.', seen:position(43)}),
+    fact('general-shadowed', {
+      subject:'A-23 can', text:'Old A-23 can note.', scope:{game:'example'},
+      links:[{rel:'contradicts', target:'narrow-shadow'}], shadowed_by:['narrow-shadow'], seen:position(44),
+    }),
+    fact('narrow-shadow', {
+      subject:'A-23 can', text:'Mode-specific A-23 can note.', scope:{game:'example', mode:'hard'},
+      backlinks:[{rel:'contradicts', source:'general-shadowed'}], seen:position(45),
+    }),
+  );
+  validateKnowledge(value);
+  const queries = ['A-23', 'can', 'for after or is no', 'lantern', 'ÉCLAIR', 'A-23 can'];
+  const python = process.env.ENACTIVE_TEST_PYTHON;
+  assert.ok(python);
+  const pyHits = JSON.parse(execFileSync(python, ['-c', `
+import json, sys
+from harness.player.knowledge import Knowledge
+data = json.load(sys.stdin)
+k = Knowledge.from_dict(data['value'])
+print(json.dumps({q: [h['id'] for h in k.query(q)['hits']] for q in data['queries']}))
+`], {cwd:fileURLToPath(new URL('../../..', import.meta.url)), input:JSON.stringify({value, queries}), encoding:'utf8'}));
+  const delivered = [...value.articles, ...value.facts];
+  for (const query of queries) {
+    const expected = pyHits[query];
+    const actual = rankOverflowEntries(value, query, [], delivered).slice(0, expected.length).map(r => r.id);
+    assert.deepEqual(actual, expected, `parity mismatch on query ${JSON.stringify(query)}`);
+    assert.ok(!actual.includes('general-shadowed'), `shadowed record leaked on ${query}`);
+  }
 });

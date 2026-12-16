@@ -635,18 +635,34 @@ export function cutMarker({removedTurns, coveredThroughOperationId, knowledgeVer
 }
 
 const folded = text => text.toLowerCase().replaceAll('ß', 'ss').replaceAll('ς', 'σ');
-const STOPWORDS = new Set((
-  'and the when after with for from to in on of or is are be if as at by it this that not no but can will would should until while where before into all any more most some such than only just now has have do does did was were their then there these they so yet nor each other too very a an'
+const BRIEFING_STOPWORDS = new Set((
+  'and the when after with for from to in on of or is are be if as at by it this that not no but will would should until while where before into all any more most some such than only just now has have do does did was were their then there these they so yet nor each other too very a an'
 ).split(' '));
-const terms = text => tokenTerms(folded(text), STOPWORDS);
+const foldTerm = word => {
+  for (const [suffix, replacement] of [['ies', 'y'], ['ing', ''], ['ed', ''], ['s', '']]) {
+    if (word.endsWith(suffix) && !word.endsWith('ss') && [...word].length - suffix.length >= 3)
+      return word.slice(0, -suffix.length) + replacement;
+  }
+  return word;
+};
 const tokenTerms = (text, stopwords) => text.split(/[^\p{L}\p{N}]+/u)
-  .filter(word => word && !stopwords?.has(word)).map(word => {
-    for (const [suffix, replacement] of [['ies', 'y'], ['ing', ''], ['ed', ''], ['s', '']]) {
-      if (word.endsWith(suffix) && !word.endsWith('ss') && [...word].length - suffix.length >= 3)
-        return word.slice(0, -suffix.length) + replacement;
+  .filter(word => word && !stopwords?.has(word)).map(foldTerm).filter(word => !stopwords?.has(word));
+const terms = text => tokenTerms(folded(text), null);
+export function briefingSeedTerms(text) {
+  const normalized = folded(text);
+  const out = [];
+  for (const match of normalized.matchAll(/\b([a-z])-(\d+)\b|([\p{L}\p{N}]+)/gu)) {
+    if (match[1]) {
+      out.push(match[1], match[2]);
+    } else {
+      const raw = match[3];
+      if (BRIEFING_STOPWORDS.has(raw)) continue;
+      const term = foldTerm(raw);
+      if (!BRIEFING_STOPWORDS.has(term)) out.push(term);
     }
-    return word;
-  }).filter(word => !stopwords?.has(word));
+  }
+  return out;
+}
 
 function weightedTerms(item) {
   const tags = item.tags.join(' ');
@@ -674,10 +690,12 @@ function readingsByKey(facts) {
   return keys;
 }
 
+const QUERY_SEEDS = 10;
+
 /** Score all delivered records, then rank the visible top-level entries. */
-export function rankOverflowEntries(knowledge, queryText = '', exactIds = [], candidates = tiered(topLevelEntries(knowledge))) {
+export function rankOverflowEntries(knowledge, queryText = '', exactIds = [], candidates = tiered(topLevelEntries(knowledge)), {filterStopwords = false} = {}) {
   const records = [...knowledge.articles, ...knowledge.facts];
-  const query = [...new Set(terms(queryText))];
+  const query = [...new Set((filterStopwords ? briefingSeedTerms : terms)(queryText))];
   const entries = candidates.filter(item => !item.shadowed_by.length);
   if ((!query.length && !exactIds.length) || !entries.length) return entries;
   const index = records.map(weightedTerms);
@@ -716,7 +734,7 @@ export function rankOverflowEntries(knowledge, queryText = '', exactIds = [], ca
   const combined = [...scores];
   const seeds = records.map((item, i) => i).filter(i =>
     scores[i] > 0 && graph[i].size && !records[i].shadowed_by.length)
-    .sort((a, b) => scores[b] - scores[a] || a - b).slice(0, 8);
+    .sort((a, b) => scores[b] - scores[a] || a - b).slice(0, QUERY_SEEDS);
   for (const i of seeds) {
     const spread = 0.35 * scores[i] / Math.sqrt(graph[i].size);
     for (const j of graph[i]) {
@@ -873,7 +891,7 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
   const worldCandidates = records.filter(item => !grouped.has(item.id)
     && (priority(item) < 4 || (worldBound(item) && !filed.has(item.id))));
   const rankable = worldCandidates.filter(item => priority(item) !== 0);
-  const rankedWorld = rankOverflowEntries(knowledge, seeds.text, [...boardIds], rankable);
+  const rankedWorld = rankOverflowEntries(knowledge, seeds.text, [...boardIds], rankable, {filterStopwords: true});
   const protectedEntries = [
     ...worldCandidates.filter(item => priority(item) === 0),
     ...rankedWorld,
@@ -944,7 +962,7 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], workingSta
       - Number(tacticalArticles > 0) - Number(tactical.length > tacticalArticles) > maxChars;
   const order = overflow ? rankOverflowEntries(knowledge,
     [...recentIntents, seeds.text].join(' '),
-    [...boardIds, ...resolveRefs(knowledge, recentReadIds)], tactical) : tactical;
+    [...boardIds, ...resolveRefs(knowledge, recentReadIds)], tactical, {filterStopwords: true}) : tactical;
   const reservedReadId = overflow ? tacticalIdSpace : 0;
   const omitted = new Set(tactical.map(item => item.id));
   let size = base + reservedWorldReads;

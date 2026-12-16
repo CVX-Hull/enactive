@@ -442,3 +442,196 @@ def test_998_probes_use_production_snippets_and_full_rank_without_mutation():
     assert detail['latest_fact_rank_at_10'] is None
     assert detail['latest_fact_full_rank'] == 13
     assert json.dumps(value) == json.dumps(knowledge.value) == before
+
+
+def test_rank_bounded_1hop_controls_addition_target_degree_and_fuzzy_fallback():
+    from test_player_knowledge_query import article as player_article, document, fact as player_fact
+
+    world = dict(scope={'game': 'example', 'world': None}, branch_relation='same')
+    # Two seeds match 'lantern'; art-shared receives two incoming hops, while art-hub has higher target degree than art-leaf.
+    facts = [
+        player_fact('seed-a', 'Lantern fuel check.', 'Lantern', step=1,
+                    links=[dict(rel='see_also', target='art-shared'), dict(rel='see_also', target='art-leaf')]),
+        player_fact('seed-b', 'Lantern spare wick check.', 'Lantern', step=2,
+                    links=[dict(rel='see_also', target='art-shared'), dict(rel='see_also', target='art-hub')]),
+        player_fact('hub-p1', 'Unrelated.', step=3),
+        player_fact('hub-p2', 'Unrelated.', step=4),
+        player_fact('hub-p3', 'Unrelated.', step=5),
+        player_fact('shadowed-lantern', 'Lantern shadowed.', 'Lantern', step=6, **world,
+                    links=[dict(rel='contradicts', target='narrow-lantern')], shadowed_by=['narrow-lantern']),
+        player_fact('narrow-lantern', 'Unrelated.', step=7, scope={'game': 'example', 'world': None, 'mode': 'hard'},
+                    branch_relation='same'),
+    ]
+    articles = [
+        player_article('art-shared', 'Shared', 'Lead.', ('Claim.', ['seed-a'])),
+        player_article('art-leaf', 'Leaf', 'Lead.', ('Claim.', ['seed-a'])),
+        player_article('art-hub', 'Hub', 'Lead.', ('Claim.', ['seed-b', 'hub-p1', 'hub-p2', 'hub-p3'])),
+    ]
+    doc = document(articles, facts)
+    reader = bench.production.Knowledge.from_dict(doc)
+
+    assert bench.rank_bounded_1hop(reader, 'lantern', mode='max')[:2] == ['seed-a', 'seed-b']
+    degree_rank = bench.rank_bounded_1hop(reader, 'lantern', mode='target_degree')
+    assert degree_rank.index('art-leaf') < degree_rank.index('art-hub')
+    combined_rank = bench.rank_bounded_1hop(reader, 'lantern', mode='combined')
+    assert 'shadowed-lantern' not in combined_rank
+    assert combined_rank.index('art-leaf') < combined_rank.index('art-hub')
+    # Zero-hit queries fall back to char-trigram fuzzy matching.
+    assert bench.rank_bounded_1hop(reader, 'lanter', mode='max')[:2] == ['seed-a', 'seed-b']
+    with pytest.raises(ValueError, match='unsupported bounded-1hop mode'):
+        bench.rank_bounded_1hop(reader, 'lantern', mode='invalid')
+
+
+def test_fts5_index_supports_porter_weights_facets_and_empty_queries():
+    from test_player_knowledge_query import article as player_article, document, fact as player_fact
+
+    world = dict(scope={'game': 'example', 'world': None}, branch_relation='same')
+    facts = [
+        player_fact('f-jug', 'Empty jug at A-23.', 'A-23 jug', step=1, kind='state', state_key='jug-state',
+                    tags=['container'], **world),
+        player_fact('f-craft', 'Craft spear from wood.', 'Spear craft', step=2, kind='observation',
+                    tags=['craft', 'spear']),
+        player_fact('f-fence', 'Perimeter check recorded here.', None, step=3),
+        player_fact('f-zombie-shadow', 'Zombies spotted near fence.', 'Zombies', step=4, **world,
+                    links=[dict(rel='contradicts', target='f-zombie-narrow')], shadowed_by=['f-zombie-narrow']),
+        player_fact('f-zombie-narrow', 'Zombie spotted at fence.', 'Fence', step=5,
+                    scope={'game': 'example', 'world': None, 'mode': 'hard'}, branch_relation='same'),
+    ]
+    articles = [
+        player_article('a-zombie', 'Zombies', 'Watch.', ('Perimeter check.', ['f-craft']),
+                       tags=['threat']),
+    ]
+    doc = document(articles, facts)
+    with bench.FTS5Index(doc) as idx:
+        assert idx.search('') == [] and idx.search('?!') == []
+        # Porter stemming conflates 'zombie' and 'Zombies'; shadowed record is excluded.
+        z_hits = idx.search('zombie')
+        assert z_hits[0] == 'a-zombie' and 'f-zombie-shadow' not in z_hits
+        # Query-inferred facets (Arm 4b) and explicit/oracle facets (Arm 4c).
+        assert idx.search('A-23 state jug', facets=True)[0] == 'f-jug'
+        assert idx.search('craft wood', facets={'gold_ids': ['f-craft']})[0] == 'f-craft'
+        assert idx.search('perimeter check', facets=False)[0] == 'f-fence'
+        assert idx.search('perimeter check', facets={'kinds': {'article'}})[0] == 'a-zombie'
+
+
+def test_evaluate_adjudicated_queries_semantic_gate_and_attempt3_cli(tmp_path, capsys):
+    from test_player_knowledge_query import article as player_article, document, fact as player_fact
+
+    doc = document(
+        [player_article('a1', 'Water', 'Boil water.', ('Boil safely.', ['f1']))],
+        [
+            player_fact('f1', 'Boil murky water for 10 minutes.', 'Water', step=1),
+            player_fact('f-stale', 'Old murky water check.', 'Water', step=2, needs_review=True),
+            player_fact('f-can', 'Metal tin can boils water.', 'Can', step=3),
+            player_fact('f-a23', 'Sector A-23 locker has tools.', 'A-23', step=4),
+        ],
+    )
+    # 5 available queries + 2 unavailable queries so +3 recovered @10 and +5 pp @3 can be checked cleanly.
+    queries = [
+        dict(number=1, version='v1', query='water', acceptable_fact_ids=['f1'], acceptable_article_ids=['a1'],
+             read_proxies=[{'target': 'f1'}], stale_competitors=[]),
+        dict(number=2, version='v1', query='can', acceptable_fact_ids=['f-can'], acceptable_article_ids=[],
+             read_proxies=[], stale_competitors=[]),
+        dict(number=3, version='v1', query='A-23', acceptable_fact_ids=['f-a23'], acceptable_article_ids=[],
+             read_proxies=[], stale_competitors=[]),
+        dict(number=4, version='v1', query='boil', acceptable_fact_ids=['f1'], acceptable_article_ids=[],
+             read_proxies=[], stale_competitors=[]),
+        dict(number=5, version='v1', query='locker', acceptable_fact_ids=['f-a23'], acceptable_article_ids=[],
+             read_proxies=[], stale_competitors=[]),
+        dict(number=6, version='v1', query='missing one', acceptable_fact_ids=[], acceptable_article_ids=[],
+             read_proxies=[], stale_competitors=[]),
+        dict(number=7, version='v1', query='missing two', acceptable_fact_ids=[], acceptable_article_ids=[],
+             read_proxies=[], stale_competitors=[]),
+    ]
+    orders_ref = [['f-stale', 'a1', 'f1'], ['f1', 'a1', 'f-a23', 'f-can'], ['f1'], ['f1'], [], [], ['f1']]
+    orders_good = [['f1', 'a1'], ['f-can'], ['f-a23'], ['f1'], ['f-a23'], [], []]
+    orders_small = [['f1', 'a1'], ['f-can'], ['f-a23'], ['f1'], ['f1'], [], []]
+    res = bench.evaluate_adjudicated_queries(
+        queries,
+        {'ref': orders_ref, 'good': orders_good, 'small': orders_small},
+        snapshots={'v1': doc},
+        reference='ref',
+    )
+    ref_o = res['arms']['ref']['overall']
+    assert ref_o['fact_hits'] == [1, 2, 3]
+    assert ref_o['article_hits'] == [0, 1, 1]
+    assert ref_o['stale'] == 1 and ref_o['flagged'] == 1
+    assert ref_o['correct_abstentions'] == 1 and ref_o['abstentions'] == 2
+    assert ref_o['abstention_precision'] == 0.5
+    assert ref_o['unavailable_abstention_rate'] == 0.5
+    assert ref_o['read_proxy_mrr'] == round(1 / 3, 6)
+    # `good` vs `ref` recovers only 2 @10 (#3, #5) -> gate is False even with +60 pp @3 lift.
+    assert res['arms']['good']['vs_reference']['10']['recovered'] == [3, 5]
+    assert res['arms']['good']['vs_reference']['gate'] is False
+    # Recovering >= 3 @10 (#2, #3, #5) AND >= +5 pp @3 passes the semantic gate.
+    orders_ref2 = [['f-stale', 'a1', 'f1'], ['f1'], ['f1'], ['f1'], ['f1'], [], []]
+    res2 = bench.evaluate_adjudicated_queries(queries, {'ref': orders_ref2, 'good': orders_good}, reference='ref')
+    gate = res2['arms']['good']['vs_reference']
+    assert gate['10']['recovered'] == [2, 3, 5] and gate['lift_available_pp'] == 60.0 and gate['gate'] is True
+    assert res['arms']['small']['vs_reference']['gate'] is False
+
+    # Exercise CLI mode `--attempt3-adjudications ... --attempt3-snapshots ...`
+    adj_path = tmp_path / 'adjudications.json'
+    snap_dir = tmp_path / 'snapshots'
+    snap_dir.mkdir()
+    adj_path.write_text(json.dumps({'queries': queries}))
+    (snap_dir / 'v1.json').write_text(json.dumps(doc))
+    assert bench.main(['--attempt3-adjudications', str(adj_path), '--attempt3-snapshots', str(snap_dir), '--json']) == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out['schema'] == 'attempt3-lexical-benchmark/1'
+    assert set(cli_out['arms']) == {
+        'bm25_1hop', 'bounded_max', 'bounded_target_degree', 'bounded_combined',
+        'fts5', 'fts5_facets', 'fts5_oracle',
+    }
+    assert bench.main(['--attempt3-adjudications', str(adj_path), '--attempt3-snapshots', str(snap_dir), '--markdown']) == 0
+    assert 'Attempt 3 lexical retrieval evaluation' in capsys.readouterr().out
+
+
+def test_python_and_js_knowledge_rank_identical_orders_on_parity_fixture():
+    import shutil
+    from test_player_knowledge_query import article as player_article, document, fact as player_fact
+
+    node = shutil.which('node')
+    assert node is not None
+    facts = []
+    articles = []
+    for n in range(1, 12):
+        sid, aid = f'seed-{n}', f'art-{n}'
+        pad = ' '.join(f'pad{i}' for i in range(n * 2))
+        facts.append(player_fact(sid, f'Lantern {pad}.', 'Lantern' if n == 1 else 'Item', step=n,
+                                 links=[dict(rel='see_also', target=aid)]))
+        articles.append(player_article(aid, f'Target {n}', 'Lead.', ('Claim.', [sid])))
+    facts.extend([
+        player_fact('f-a23', 'Sector A-23 locker.', 'A-23', step=20, tags=['a-23']),
+        player_fact('f-can', 'Metal tin can.', 'Metal can', step=21, tags=['container']),
+        player_fact('f-stop', 'For after or is no.', 'After or', step=22),
+        player_fact('f-eclair', 'Sweet éclair pastry.', 'Éclair', step=23),
+        player_fact('f-shadow', 'Old A-23 can.', 'A-23 can', step=24, scope={'game': 'example'},
+                    links=[dict(rel='contradicts', target='f-narrow')], shadowed_by=['f-narrow']),
+        player_fact('f-narrow', 'Mode A-23 can.', 'A-23 can', step=25,
+                    scope={'game': 'example', 'mode': 'hard'}),
+    ])
+    doc = document(articles, facts)
+    reader = bench.production.Knowledge.from_dict(doc)
+    queries = ['A-23', 'can', 'for after or is no', 'lantern', 'ÉCLAIR', 'A-23 can']
+    py_orders = {q: [hit['id'] for hit in reader.query(q)['hits']] for q in queries}
+
+    script = (
+        "import { pathToFileURL } from 'node:url';"
+        "const mod = await import(pathToFileURL('tools/player_host/knowledge.mjs').href);"
+        "const { doc, queries } = JSON.parse(await new Promise(r => {"
+        "  let s=''; process.stdin.on('data', d => s += d); process.stdin.on('end', () => r(s));"
+        "}));"
+        "const all = [...doc.articles, ...doc.facts];"
+        "console.log(JSON.stringify(Object.fromEntries(queries.map(q => [q, mod.rankOverflowEntries(doc, q, [], all).slice(0, 10).map(x => x.id)]))));"
+    )
+    js_orders = json.loads(subprocess.run(
+        [node, '--input-type=module', '-e', script],
+        cwd=Path(__file__).resolve().parents[1],
+        input=json.dumps({'doc': doc, 'queries': queries}),
+        text=True, capture_output=True, check=True,
+    ).stdout)
+    for query in queries:
+        expected = py_orders[query]
+        assert js_orders[query][:len(expected)] == expected, query
+        assert 'f-shadow' not in js_orders[query][:len(expected)]
