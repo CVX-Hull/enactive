@@ -18,6 +18,19 @@ The user reviews purpose, outcomes and tradeoffs; maintainers need clear contrac
 and evidence; contributors need reproducible entry points; upstream compatibility
 requires a small understood patch and preserved provenance.
 
+Over the longer term, the project aims to make authentic, self-directed gameplay
+understandable and enjoyable as an emergent narrative grounded in enacted
+commitments, constraints, decisions, consequences, and discoveries—not limited to
+games where the player controls a single character, since systemic, strategy,
+colony, management, and other play processes also produce a reviewable story
+([decision](decisions/owner-decisions.md#emergent-narrative-vision-customization-and-1424-two-start-2026-12-16)).
+Narrative quality never enters the playing agent's objective, curated knowledge, or
+gameplay rewards: authentic play stays primary (`P-TRUTH`), and any future
+chronicle or narrator remains strictly read-only downstream of recorded evidence
+([ADR 008](decisions/008-evaluation-and-spectator.md)). The
+[current design and execution constraints](#constraints-assumptions-and-decisions)
+remain in force.
+
 ## Scope of use and what is guaranteed
 
 Enactive is a local gameplay player. It runs a game on a personal computer that is
