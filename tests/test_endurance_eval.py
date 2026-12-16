@@ -607,6 +607,11 @@ def _freeze_actor(campaign, actor, state, *, board_tip=None):
 def _seal_with_driver(campaign, settled_by_actor, recovery_by_actor=None, cleanup_by_actor=None):
     recovery_by_actor = recovery_by_actor or {}
     cleanup_by_actor = cleanup_by_actor or {}
+    ws_root = campaign.path / 'working-state.json'
+    if ws_root.is_file():
+        manifest = json.loads((campaign.path / 'manifest.json').read_text())
+        manifest.setdefault('files', {})['working-state.json'] = _sha(ws_root.read_bytes())
+        write(campaign.path / 'manifest.json', manifest)
     previous = None
     index_rows = []
     for idx, (actor, events) in enumerate(campaign.traces.items(), 1):
@@ -641,6 +646,20 @@ def _seal_with_driver(campaign, settled_by_actor, recovery_by_actor=None, cleanu
     return index_rows
 
 
+def _reseal_driver_chain(run):
+    rows = [json.loads(line) for line in (run / 'actors.jsonl').read_text().splitlines() if line.strip()]
+    for row in rows:
+        row['sha256'] = _sha((run / row['ref']).read_bytes())
+    (run / 'actors.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    drv = json.loads((run / 'driver.json').read_text())
+    drv['actor_index_sha256'] = _sha((run / 'actors.jsonl').read_bytes())
+    write(run / 'driver.json', drv)
+    receipt = json.loads((run / 'receipt.json').read_text())
+    receipt['manifest_sha256'] = _sha((run / 'manifest.json').read_bytes())
+    receipt['driver_ref']['sha256'] = _sha((run / 'driver.json').read_bytes())
+    write(run / 'receipt.json', receipt)
+
+
 def _aborted_actor_fixture(tmp_path):
     campaign = Campaign(tmp_path / 'admission')
     p1 = dict(id='p1', text='Check the supply room.', status='parked', ready_when='When the hallway is quiet.',
@@ -658,7 +677,7 @@ def _aborted_actor_fixture(tmp_path):
         dict(p2_progressed, status='parked', ready_when='After checking the room.', parked_at_cut=0),
         p3,
     ])
-    campaign.board('working-state.json', opening)
+    (campaign.path / 'working-state.json').write_bytes(serialize_working_state(opening))
     _freeze_actor(campaign, 'actor-1', opening)
     campaign.turn('actor-1', 'request-1')
     tip1_commit = campaign.commit('actor-1', 'request-1', v1)
@@ -723,7 +742,7 @@ def test_verified_zero_commit_aborted_actor_and_cut_boundary_clearing(tmp_path):
     opening = dict(empty_working_state(), next_id=2, items=[p1])
     cut1 = dict(opening, revision=1, cut_count=1, items=[dict(p1, progress=dict(decisions=0, rewrites=0, cuts=1))])
     resumed = dict(cut1, revision=2, items=[dict(cut1['items'][0], status='active', parked_at_cut=None)])
-    campaign.board('working-state.json', opening)
+    (campaign.path / 'working-state.json').write_bytes(serialize_working_state(opening))
     _freeze_actor(campaign, 'actor-1', opening)
     campaign.turn('actor-1', 'request-1')
     _freeze_actor(campaign, 'actor-2', opening)
@@ -754,10 +773,12 @@ def test_verified_zero_commit_aborted_actor_and_cut_boundary_clearing(tmp_path):
 @pytest.mark.parametrize('tamper', [
     'missing-driver', 'manifest-digest', 'driver-digest', 'actor-index-digest', 'driver-receipt-digest',
     'settled-ok-true', 'cleanup-signal', 'bad-recovery', 'trace-settled-mismatch', 'board-tip-mismatch',
-    'successor-frozen-mismatch', 'successor-state-mismatch',
+    'declared-missing-board-tip', 'successor-frozen-mismatch', 'successor-state-mismatch',
+    'successor-missing-receipt', 'successor-missing-host', 'successor-post-settled-commit',
+    'successor-swapped-commits', 'actor-local-commit-path',
 ])
 def test_aborted_actor_verification_fails_closed_on_missing_or_tampered_evidence(tmp_path, tamper):
-    campaign, tip1, v1, _v2, _ = _aborted_actor_fixture(tmp_path)
+    campaign, tip1, v1, v3, _ = _aborted_actor_fixture(tmp_path)
     run = campaign.path
     if tamper == 'missing-driver':
         (run / 'driver.json').unlink()
@@ -800,6 +821,10 @@ def test_aborted_actor_verification_fails_closed_on_missing_or_tampered_evidence
         lines = host.read_text().splitlines()
         lines[-1] = json.dumps(dr['settled'])
         host.write_text('\n'.join(lines) + '\n')
+    elif tamper == 'declared-missing-board-tip':
+        frozen = json.loads((run / 'actors/actor-1/frozen.json').read_text())
+        frozen['files']['board-tip.json'] = '0' * 64
+        write(run / 'actors/actor-1/frozen.json', frozen)
     elif tamper == 'successor-frozen-mismatch':
         frozen = json.loads((run / 'actors/actor-2/frozen.json').read_text())
         frozen['files']['working-state.json'] = '0' * 64
@@ -807,19 +832,36 @@ def test_aborted_actor_verification_fails_closed_on_missing_or_tampered_evidence
     elif tamper == 'successor-state-mismatch':
         altered = dict(v1, situation='Tampered successor opening.')
         _freeze_actor(campaign, 'actor-2', altered)
+    elif tamper == 'successor-missing-receipt':
+        (run / 'actors/actor-2/driver-receipt.json').unlink()
+    elif tamper == 'successor-missing-host':
+        (run / 'actors/actor-2/host.jsonl').unlink()
+    elif tamper == 'successor-post-settled-commit':
+        v4 = dict(v3, revision=4, items=[
+            dict(v3['items'][0], status='parked', ready_when='Later.', parked_at_cut=0),
+            v3['items'][1],
+            dict(v3['items'][2], status='active', parked_at_cut=None),
+        ])
+        c4 = campaign.commit('actor-2', 'request-3', v4, parent=json.loads((run / 'actors/actor-2/driver-receipt.json').read_text())['settled']['board_tip']['commit_sha256'])
+        late_event = dict(type='working-state-commit', actor_id='actor-2', ordinal=4, cause='update_plan',
+                          request_id='request-3', tool_call_id='call-request-3', commit_sha256=c4,
+                          state_sha256=working_state_sha256(v4))
+        host = run / 'actors/actor-2/host.jsonl'
+        host.write_text(host.read_text() + json.dumps(late_event) + '\n')
+    elif tamper == 'successor-swapped-commits':
+        host = run / 'actors/actor-2/host.jsonl'
+        rows = [json.loads(line) for line in host.read_text().splitlines()]
+        commit_idxs = [i for i, row in enumerate(rows) if row.get('type') == 'working-state-commit']
+        rows[commit_idxs[0]], rows[commit_idxs[1]] = rows[commit_idxs[1]], rows[commit_idxs[0]]
+        host.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    elif tamper == 'actor-local-commit-path':
+        src = run / 'working-state-commits/v1.json'
+        dst = run / 'actors/actor-1/working-state-commits/v1.json'
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
 
-    if tamper in ('settled-ok-true', 'cleanup-signal', 'bad-recovery'):
-        # Keep driver-receipt.json digest aligned in actors.jsonl/driver.json/receipt.json to test receipt semantics directly.
-        dr_sha = _sha((run / 'actors/actor-1/driver-receipt.json').read_bytes())
-        rows = [json.loads(line) for line in (run / 'actors.jsonl').read_text().splitlines()]
-        rows[0]['sha256'] = dr_sha
-        (run / 'actors.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
-        drv = json.loads((run / 'driver.json').read_text())
-        drv['actor_index_sha256'] = _sha((run / 'actors.jsonl').read_bytes())
-        write(run / 'driver.json', drv)
-        receipt = json.loads((run / 'receipt.json').read_text())
-        receipt['driver_ref']['sha256'] = _sha((run / 'driver.json').read_bytes())
-        write(run / 'receipt.json', receipt)
+    if tamper in ('settled-ok-true', 'cleanup-signal', 'bad-recovery', 'board-tip-mismatch'):
+        _reseal_driver_chain(run)
 
     goals = endurance_eval.evaluate([run])['interrupted_goals']
     assert goals['aborted_actor_boundaries'] == []
@@ -829,38 +871,87 @@ def test_aborted_actor_verification_fails_closed_on_missing_or_tampered_evidence
     assert goals['successor_recoveries'] == 0
 
 
-def test_aborted_actor_fails_closed_on_unannounced_predecessor_next_commit(tmp_path):
+def test_zero_commit_abort_rejects_fabricated_opening_board(tmp_path):
     campaign = Campaign(tmp_path / 'admission')
     opening = empty_working_state()
-    p1 = dict(id='p1', text='Check gate.', status='active', ready_when=None,
-              abandon_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
-    v1 = dict(opening, revision=1, next_id=2, items=[p1])
-    campaign.board('working-state.json', opening)
+    fabricated = dict(opening, next_id=2, items=[
+        dict(id='p1', text='Fabricated.', status='active', ready_when=None, abandon_when=None,
+             parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[]),
+    ])
+    (campaign.path / 'working-state.json').write_bytes(serialize_working_state(opening))
     _freeze_actor(campaign, 'actor-1', opening)
     campaign.turn('actor-1', 'request-1')
-    tip1_commit = campaign.commit('actor-1', 'request-1', v1)
-    tip1 = dict(ordinal=1, commit_sha256=tip1_commit, state_sha256=working_state_sha256(v1))
-    _freeze_actor(campaign, 'actor-2', v1)
+    _freeze_actor(campaign, 'actor-2', opening)
     campaign.turn('actor-2', 'request-1')
-    campaign.board('actors/actor-2/working-state-final.json', v1)
+    campaign.board('actors/actor-2/working-state-final.json', opening)
     _seal_with_driver(
         campaign,
         settled_by_actor={
-            'actor-1': dict(type='settled', ok=False, reason='request-timeout', board_tip=tip1),
-            'actor-2': dict(type='settled', ok=True, reason='task_complete', board_tip=tip1),
+            'actor-1': dict(type='settled', ok=False, reason='provider-error', board_tip=None),
+            'actor-2': dict(type='settled', ok=True, reason='task_complete', board_tip=None),
         },
-        recovery_by_actor={'actor-1': dict(reason='request-timeout', successor_index=2)},
+        recovery_by_actor={'actor-1': dict(reason='provider-error', successor_index=2)},
     )
-    # Write an unannounced v2.json naming actor-1 -> must fail closed.
-    v2 = dict(v1, revision=2, situation='Unannounced write.')
-    write(campaign.path / 'working-state-commits/v2.json', dict(
-        session=campaign.session, actor='actor-1', ordinal=2, parent_sha256=tip1_commit,
-        cause='update_plan', request_id='request-2', tool_call_id='call-2',
-        state_sha256=working_state_sha256(v2), state=v2))
+    _freeze_actor(campaign, 'actor-1', fabricated)
+    _freeze_actor(campaign, 'actor-2', fabricated)
     goals = endurance_eval.evaluate([campaign.path])['interrupted_goals']
     assert goals['aborted_actor_boundaries'] == []
     assert goals['aborted_actor_carry_opportunities'] == []
-    assert goals['aborted_actor_successor_recoveries'] == 0
+
+
+def test_aborted_actor_fails_closed_on_unannounced_or_foreign_next_commit(tmp_path):
+    for bogus_actor in ('actor-1', 'actor-99', 'actor-2'):
+        campaign = Campaign(tmp_path / f'admission-{bogus_actor}')
+        opening = empty_working_state()
+        p1 = dict(id='p1', text='Check gate.', status='active', ready_when=None,
+                  abandon_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+        v1 = dict(opening, revision=1, next_id=2, items=[p1])
+        (campaign.path / 'working-state.json').write_bytes(serialize_working_state(opening))
+        _freeze_actor(campaign, 'actor-1', opening)
+        campaign.turn('actor-1', 'request-1')
+        tip1_commit = campaign.commit('actor-1', 'request-1', v1)
+        tip1 = dict(ordinal=1, commit_sha256=tip1_commit, state_sha256=working_state_sha256(v1))
+        _freeze_actor(campaign, 'actor-2', v1)
+        campaign.turn('actor-2', 'request-1')
+        campaign.board('actors/actor-2/working-state-final.json', v1)
+        _seal_with_driver(
+            campaign,
+            settled_by_actor={
+                'actor-1': dict(type='settled', ok=False, reason='request-timeout', board_tip=tip1),
+                'actor-2': dict(type='settled', ok=True, reason='task_complete', board_tip=tip1),
+            },
+            recovery_by_actor={'actor-1': dict(reason='request-timeout', successor_index=2)},
+        )
+        v2 = dict(v1, revision=2, situation='Unannounced write.')
+        write(campaign.path / 'working-state-commits/v2.json', dict(
+            session=campaign.session, actor=bogus_actor, ordinal=2, parent_sha256=tip1_commit,
+            cause='update_plan', request_id='request-2', tool_call_id='call-2',
+            state_sha256=working_state_sha256(v2), state=v2))
+        goals = endurance_eval.evaluate([campaign.path])['interrupted_goals']
+        assert goals['aborted_actor_boundaries'] == []
+        assert goals['aborted_actor_carry_opportunities'] == []
+        assert goals['aborted_actor_successor_recoveries'] == 0
+
+
+def test_malformed_frozen_files_and_symlink_actor_dir_exit_cleanly(tmp_path):
+    campaign = Campaign(tmp_path / 'bad-frozen')
+    campaign.turn('actor-1', 'request-1')
+    path = campaign.seal()
+    write(path / 'actors/actor-1/frozen.json', dict(schema='player-host-inputs/8', session=campaign.session,
+                                                    actor_id='actor-1', files=None))
+    with pytest.raises(ValueError, match='frozen files must be a mapping'):
+        endurance_eval.evaluate([path])
+    assert endurance_eval.main([str(path)]) == 2
+
+    campaign2 = Campaign(tmp_path / 'symlink-actor')
+    campaign2.turn('actor-1', 'request-1')
+    path2 = campaign2.seal()
+    moved = tmp_path / 'external-actor'
+    shutil.move(str(path2 / 'actors/actor-1'), str(moved))
+    (path2 / 'actors/actor-1').symlink_to(moved)
+    with pytest.raises(ValueError, match='must not be a symlink|regular actor trace'):
+        endurance_eval.evaluate([path2])
+    assert endurance_eval.main([str(path2)]) == 2
 
 
 def test_recurrence_packed_packet_inclusion_visibility():
@@ -878,22 +969,35 @@ def test_recurrence_packed_packet_inclusion_visibility():
             turn.signals.append(signal)
         return turn
 
+    request_body = json.dumps(dict(messages=[
+        dict(role='system', content='s'),
+        dict(role='user', content=json.dumps(dict(
+            notes=[],
+            observations=[
+                dict(source_id='s-1', op_seq=1, nearby_operations=[]),
+                dict(source_id='s-2', op_seq=2, nearby_operations=['op_seq 5: observe settled as completed']),
+            ],
+            context=[dict(source_id='s-ctx', op_seq=4, nearby_operations=[])],
+        ))),
+    ]))
+    packed_summary = dict(
+        sampler='stock',
+        observation_count=2,
+        context_count=1,
+        observation_sources=['s-1', 's-2'],
+        observation_op_seqs=[1, 2],
+        context_sources=['s-ctx'],
+        context_op_seqs=[4],
+        nearby_op_seqs=[5],
+        unchanged_observations=0,
+        total_unchanged_observations=0,
+    )
     ad1 = admission('1' * 32, [dict(
         actor='actor-1',
         op_seq_range=[1, 10],
         prompt_fits=True,
-        packed_packet=dict(
-            sampler='stock',
-            observation_count=2,
-            context_count=1,
-            observation_sources=['s-1', 's-2'],
-            observation_op_seqs=[1, 2],
-            context_sources=['s-ctx'],
-            context_op_seqs=[4],
-            nearby_op_seqs=[5],
-            unchanged_observations=0,
-            total_unchanged_observations=0,
-        ),
+        request_json=request_body,
+        packed_packet=packed_summary,
     )])
     ad2 = admission('2' * 32, [])
 
@@ -944,23 +1048,18 @@ def test_recurrence_packed_packet_inclusion_visibility():
     assert (unanchored['prior_eligible_recurrences'], unanchored['prior_packed_sleep_inclusions'],
             unanchored['prior_unanchored_eligible_recurrences']) == (1, 0, 1)
 
-    # 6. Fallback when a mocked segment omits packed_packet (request_json fallback & empty fallback).
-    fallback_body = json.dumps(dict(messages=[
-        dict(role='system', content='s'),
-        dict(role='user', content=json.dumps(dict(
-            notes=[],
-            observations=[dict(source_id='s-fb', op_seq=3, nearby_operations=['op_seq 4: observe settled as completed'])],
-            context=[],
-        ))),
-    ]))
-    ad_fb = admission('3' * 32, [dict(actor='actor-1', op_seq_range=[1, 10], prompt_fits=True, request_json=fallback_body)])
-    fb = endurance_eval._recurrence([
-        make_turn(0, ad_fb, 'actor-1', 'request-1', 1,
-                  signal=dict(at=dict(session='3' * 32, actor='actor-1', request_id='request-1', trace_line=1),
-                              signature=['refusal', 'computer_input', 'fb'], source_id='s-fb', op_seq=3)),
-        make_turn(1, ad2, 'actor-1', 'request-1', 2,
-                  signal=dict(at=dict(session='2' * 32, actor='actor-1', request_id='request-1', trace_line=1),
-                              signature=['refusal', 'computer_input', 'fb'], source_id='target-src', op_seq=9)),
-    ])
-    fb_entry, = fb['recurrence_packets'][0]['prior_eligible_sleep_ranges']
-    assert fb_entry['packed_observation_count'] == 1 and fb_entry['prior_included_in_packet'] is True
+    # 6. Conflicting packed_packet vs request_json must raise ValueError instead of trusting summary.
+    bad_summary = dict(packed_summary, observation_sources=['s-1', 's-fake'])
+    ad_conflict = admission('3' * 32, [dict(
+        actor='actor-1', op_seq_range=[1, 10], prompt_fits=True,
+        request_json=request_body, packed_packet=bad_summary,
+    )])
+    with pytest.raises(ValueError, match='disagrees with request_json'):
+        endurance_eval._recurrence([
+            make_turn(0, ad_conflict, 'actor-1', 'request-1', 1,
+                      signal=dict(at=dict(session='3' * 32, actor='actor-1', request_id='request-1', trace_line=1),
+                                  signature=['refusal', 'computer_input', 'c'], source_id='s-fake', op_seq=2)),
+            make_turn(1, ad2, 'actor-1', 'request-1', 2,
+                      signal=dict(at=dict(session='2' * 32, actor='actor-1', request_id='request-1', trace_line=1),
+                                  signature=['refusal', 'computer_input', 'c'], source_id='target-src', op_seq=9)),
+        ])

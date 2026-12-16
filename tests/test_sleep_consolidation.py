@@ -1973,6 +1973,24 @@ def test_offline_episode_and_balanced_samplers_preserve_windows_and_handle_edge_
         assert sleep_model.prepare(settings, seed=seed, observations=ungrounded, token_budget=200_000,
                                    sampler=sampler) is None
 
+    # Unframed adverse settlement carried in nearby_operations at op 21 brackets retained ops 20 and 22.
+    nearby_adverse = {
+        f'n-{seq:03}': sleep_gate.Observation(
+            '0' * 32, seq, '1' * 64, float(seq),
+            verified_evidence=('input settled as completed',),
+            mechanically_grounded=True,
+            frame_changed=True,
+            nearby_operations=('op_seq 21: input settled as partial',) if seq == 20 else (),
+        )
+        for seq in range(1, 101) if seq != 21
+    }
+    for sampler in ('balanced', 'episode'):
+        wire, _ = sleep_model.prepare(settings, seed=seed, observations=nearby_adverse, token_budget=200_000,
+                                      sampler=sampler)
+        packet = json.loads(json.loads(wire)['messages'][1]['content'])
+        seqs = {row['op_seq'] for row in supplied_rows(packet)}
+        assert {1, 100, 20, 22} <= seqs
+
     with pytest.raises(ValueError, match='Unsupported Sleep sampler'):
         sleep_model.request_body(settings, seed, observations, 200_000, sampler='trace')
     with pytest.raises(ValueError, match='Unsupported Sleep sampler'):

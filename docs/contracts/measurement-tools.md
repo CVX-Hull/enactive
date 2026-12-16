@@ -107,7 +107,8 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
   visibility (`packed_observation_count`, `packed_context_count`,
   `prior_evidence_has_identity`, `prior_in_observations`, `prior_in_context`,
   `prior_in_nearby`, and `prior_included_in_packet`) derived from the prior
-  segment's `packed_packet`, matching `(source_id, op_seq)` per entry so null
+  segment's validated `request_json` (checked for consistency against
+  `packed_packet` when present), matching `(source_id, op_seq)` per entry so null
   identities and mismatched pairs never count as included. The summary also
   reports `prior_eligible_recurrences`, `prior_packed_sleep_inclusions`, and
   `prior_unanchored_eligible_recurrences`.
@@ -164,9 +165,13 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
   a fail-closed check verifies the `receipt.json` to `driver.json` to
   `actors.jsonl` to `actors/<actor>/driver-receipt.json` digest chain, failed
   final `settled` trace parity, clean process and group absence (`signals: []`),
-  `recovery` naming `successor_index`, committed Board tip equality, absence of
-  a predecessor-authored `v{ordinal+1}.json`, and the same-session successor's
-  `frozen.json`-verified opening state equality; verified transitions appear
+  `recovery` naming `successor_index`, opening-Board binding to
+  `manifest.json` (`files['working-state.json']`) or the previously verified tip,
+  root `working-state-commits/` chain and Board tip equality (requiring any
+  existing root `v{ordinal+1}.json` to bind to a verified later actor's
+  announcement), and the same-session successor's `driver-receipt.json`,
+  `frozen.json`-verified opening state equality, valid `host-start`, root commit
+  chain, and terminal `settled` trace parity; verified transitions appear
   separately under `aborted_actor_boundaries`,
   `aborted_actor_carry_opportunities` (`classification: 'verified_aborted_actor_recovery'`),
   and `aborted_actor_successor_recoveries`.

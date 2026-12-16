@@ -350,32 +350,77 @@ def _boundary(prior, later):
     return 'context-cut'
 
 
+def _parse_packed_request(raw):
+    try:
+        body = strict_loads(raw)
+        messages = body['messages']
+        packet = strict_loads(messages[1]['content'])
+        if not isinstance(packet, dict):
+            raise ValueError('Sleep packet must be a JSON object')
+        obs_rows = packet['observations']
+        ctx_rows = packet['context']
+        if not isinstance(obs_rows, list) or not isinstance(ctx_rows, list):
+            raise ValueError('Sleep packet observations and context must be lists')
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise ValueError(f'Invalid Sleep shadow replay request_json: {exc}') from exc
+
+    def _rows_to_pairs(rows, label):
+        pairs = []
+        for row in rows:
+            if (not isinstance(row, dict) or not isinstance(row.get('source_id'), str)
+                    or type(row.get('op_seq')) is not int):
+                raise ValueError(f'Invalid Sleep packet {label} entry')
+            pairs.append((row['source_id'], row['op_seq']))
+        return pairs
+
+    obs_pairs = _rows_to_pairs(obs_rows, 'observation')
+    ctx_pairs = _rows_to_pairs(ctx_rows, 'context')
+    nearby_seqs = set()
+    for row in (*obs_rows, *ctx_rows):
+        nearby = row.get('nearby_operations', ())
+        if not isinstance(nearby, list):
+            raise ValueError('Invalid Sleep packet nearby_operations')
+        for entry in nearby:
+            if not isinstance(entry, str):
+                raise ValueError('Invalid Sleep packet nearby_operations entry')
+            if match := sleep._NEARBY_OP_SEQ.match(entry):
+                nearby_seqs.add(int(match.group(1)))
+    return obs_pairs, ctx_pairs, nearby_seqs, len(obs_rows), len(ctx_rows)
+
+
 def _segment_packet_index(segment):
-    packed = segment.get('packed_packet')
-    if isinstance(packed, dict):
-        obs_pairs = list(zip(packed.get('observation_sources', ()), packed.get('observation_op_seqs', ())))
-        ctx_pairs = list(zip(packed.get('context_sources', ()), packed.get('context_op_seqs', ())))
-        nearby_seqs = set(packed.get('nearby_op_seqs', ()))
-        obs_count = packed.get('observation_count', len(obs_pairs))
-        ctx_count = packed.get('context_count', len(ctx_pairs))
-        return obs_pairs, ctx_pairs, nearby_seqs, obs_count, ctx_count
     raw = segment.get('request_json')
-    if raw:
-        try:
-            packet = strict_loads(strict_loads(raw)['messages'][1]['content'])
-        except (KeyError, IndexError, TypeError, ValueError):
-            return [], [], set(), 0, 0
-        obs_rows = packet.get('observations', ())
-        ctx_rows = packet.get('context', ())
-        obs_pairs = [(row['source_id'], row['op_seq']) for row in obs_rows]
-        ctx_pairs = [(row['source_id'], row['op_seq']) for row in ctx_rows]
-        nearby_seqs = set()
-        for row in (*obs_rows, *ctx_rows):
-            for entry in row.get('nearby_operations', ()):
-                if match := sleep._NEARBY_OP_SEQ.match(entry):
-                    nearby_seqs.add(int(match.group(1)))
-        return obs_pairs, ctx_pairs, nearby_seqs, len(obs_rows), len(ctx_rows)
-    return [], [], set(), 0, 0
+    packed = segment.get('packed_packet')
+    if raw is None:
+        if packed is not None:
+            if (not isinstance(packed, dict) or packed.get('observation_count', 0) != 0
+                    or packed.get('context_count', 0) != 0
+                    or packed.get('observation_sources', []) != []
+                    or packed.get('observation_op_seqs', []) != []
+                    or packed.get('context_sources', []) != []
+                    or packed.get('context_op_seqs', []) != []
+                    or packed.get('nearby_op_seqs', []) != []):
+                raise ValueError('Sleep shadow replay packed_packet disagrees with empty request_json')
+        return [], [], set(), 0, 0
+    if not isinstance(raw, str) or not raw:
+        raise ValueError('Sleep shadow replay request_json must be a non-empty string or null')
+    obs_pairs, ctx_pairs, nearby_seqs, obs_count, ctx_count = _parse_packed_request(raw)
+    if packed is not None:
+        if not isinstance(packed, dict):
+            raise ValueError('Sleep shadow replay packed_packet must be an object')
+        obs_sources = [src for src, _ in obs_pairs]
+        obs_seqs = [seq for _, seq in obs_pairs]
+        ctx_sources = [src for src, _ in ctx_pairs]
+        ctx_seqs = [seq for _, seq in ctx_pairs]
+        if (packed.get('observation_count') != obs_count
+                or packed.get('context_count') != ctx_count
+                or packed.get('observation_sources') != obs_sources
+                or packed.get('observation_op_seqs') != obs_seqs
+                or packed.get('context_sources') != ctx_sources
+                or packed.get('context_op_seqs') != ctx_seqs
+                or packed.get('nearby_op_seqs') != sorted(nearby_seqs)):
+            raise ValueError('Sleep shadow replay packed_packet disagrees with request_json')
+    return obs_pairs, ctx_pairs, nearby_seqs, obs_count, ctx_count
 
 
 def _matches_prior_entry(pairs, source_id, op_seq):
@@ -469,6 +514,35 @@ def _recurrence(turns):
                 prior_unanchored_eligible_recurrences=prior_unanchored)
 
 
+def _safe_actor_dir(run: Path, actor: str, *, allow_missing: bool = False) -> Path:
+    """Verify actors/<actor> containment without traversing symlinks."""
+    root = run.resolve()
+    actors_root = run / 'actors'
+    actor_dir = actors_root / actor
+    if actors_root.is_symlink():
+        raise ValueError(f'{actors_root}: actor directory root must not be a symlink')
+    if actor_dir.is_symlink():
+        raise ValueError(f'{actor_dir}: actor directory must not be a symlink')
+    if not actor_dir.exists():
+        if allow_missing:
+            return actor_dir
+        raise ValueError(f'{actor_dir}: missing actor directory')
+    if not actors_root.is_dir() or not actor_dir.is_dir() or not actor_dir.resolve().is_relative_to(root):
+        raise ValueError(f'{actor_dir}: invalid actor directory')
+    return actor_dir
+
+
+def _safe_root_commits_dir(run: Path) -> Path | None:
+    commits_dir = run / 'working-state-commits'
+    if commits_dir.is_symlink():
+        raise ValueError(f'{commits_dir}: commits directory must not be a symlink')
+    if not commits_dir.exists():
+        return None
+    if not commits_dir.is_dir() or not commits_dir.resolve().is_relative_to(run.resolve()):
+        raise ValueError(f'{commits_dir}: invalid commits directory')
+    return commits_dir
+
+
 class Knowledge:
     """Snapshots are keyed by the recorded repository and version, never by latest timestamp."""
 
@@ -499,12 +573,21 @@ class Knowledge:
     def _actor_snapshots(self, admission, actor):
         archive = admission.archive
         frozen_schema, delivery_schema = archive.combination.inputs[:2] if archive else (PLAYER_HOST_INPUTS, DELIVERED_KNOWLEDGE)
-        actor_dir = admission.run/'actors'/actor
+        actor_dir = _safe_actor_dir(admission.run, actor, allow_missing=True)
         initial = next((path for path in (actor_dir/'delivered-knowledge.json',
                                           admission.run/'delivered-knowledge.json') if path.is_file()), None)
         frozen = actor_dir/'frozen.json'
-        package = _json(frozen, frozen_schema) if frozen.is_file() else admission.manifest
-        known_digest = package.get('files', {}).get('delivered-knowledge.json')
+        if frozen.exists() or frozen.is_symlink():
+            package = _json(frozen, frozen_schema)
+            files = package.get('files')
+            if not isinstance(files, dict):
+                raise ValueError(f'{frozen}: frozen files must be a mapping')
+        else:
+            package = admission.manifest
+            files = package.get('files', {})
+            if not isinstance(files, dict):
+                raise ValueError(f'{admission.run / "manifest.json"}: manifest files must be a mapping')
+        known_digest = files.get('delivered-knowledge.json')
         reader = read_historical_knowledge if admission.uses_archived_delivery else sources.read_bound_knowledge
         start = (reader(initial.parent, known_digest, delivery_schema, strict=True)
                  if initial and known_digest else self.load(initial, delivery_schema) if initial else None)
@@ -928,8 +1011,14 @@ def _verified_driver_index(admission):
 
 def _read_opening_board_tip(actor_dir, frozen_files, opening_state):
     tip_path = actor_dir / 'board-tip.json'
-    if not tip_path.exists() and not tip_path.is_symlink():
+    declared = 'board-tip.json' in frozen_files
+    exists = tip_path.exists() or tip_path.is_symlink()
+    if declared and not exists:
+        raise ValueError('Declared opening board-tip.json is missing')
+    if not exists:
         return None
+    if not declared:
+        raise ValueError('Undeclared opening board-tip.json')
     bt_bytes = boundary._bytes(tip_path, 16384)
     if hashlib.sha256(bt_bytes).hexdigest() != frozen_files.get('board-tip.json'):
         raise ValueError('Opening board-tip differs from frozen digest')
@@ -943,15 +1032,51 @@ def _read_opening_board_tip(actor_dir, frozen_files, opening_state):
     return bt
 
 
+def _later_actor_announces_commit(admission, next_actor, expected_tip):
+    actor_dir = _safe_actor_dir(admission.run, next_actor)
+    host_path = actor_dir / 'host.jsonl'
+    if host_path.is_symlink() or not host_path.is_file():
+        return False
+    found = False
+    settled_seen = False
+    with host_path.open('rb') as stream:
+        while raw := stream.readline(32 * 1024 * 1024 + 1):
+            if len(raw) > 32 * 1024 * 1024 or not raw.endswith(b'\n'):
+                return False
+            if not raw.strip():
+                continue
+            event = strict_loads(raw)
+            if not isinstance(event, dict):
+                return False
+            kind = event.get('type')
+            if kind == 'settled':
+                settled_seen = True
+            elif kind == 'working-state-commit' and not settled_seen:
+                if (event.get('actor_id') == next_actor
+                        and event.get('ordinal') == expected_tip['ordinal']
+                        and event.get('commit_sha256') == expected_tip['commit_sha256']
+                        and event.get('state_sha256') == expected_tip['state_sha256']):
+                    found = True
+    return found
+
+
 def _verify_aborted_actor(admission, actor, actor_commits, initial, session_tip, driver_index):
     """Fail-closed verification for an aborted current actor lacking working-state-final.json."""
     if driver_index is None or actor not in driver_index or initial is None:
         return None
-    actor_dir = admission.run / 'actors' / actor
-    final_path = actor_dir / 'working-state-final.json'
-    if final_path.exists() or final_path.is_symlink():
-        return None
     try:
+        actor_dir = _safe_actor_dir(admission.run, actor)
+        final_path = actor_dir / 'working-state-final.json'
+        if final_path.exists() or final_path.is_symlink():
+            return None
+        actor_local_commits = actor_dir / 'working-state-commits'
+        if actor_local_commits.exists() or actor_local_commits.is_symlink():
+            return None
+        commits_dir = _safe_root_commits_dir(admission.run)
+        manifest_files = admission.manifest.get('files')
+        if not isinstance(manifest_files, dict) or not is_hex64(manifest_files.get('working-state.json')):
+            return None
+
         dr_entry = driver_index[actor]
         dr_bytes = boundary._bytes(admission.run / dr_entry['ref'], 1024 * 1024)
         dr_sha256 = hashlib.sha256(dr_bytes).hexdigest()
@@ -978,6 +1103,7 @@ def _verify_aborted_actor(admission, actor, actor_commits, initial, session_tip,
             return None
         trace_commits = []
         settled_count = 0
+        first_event = None
         last_event = None
         last_kind = None
         with host_path.open('rb') as stream:
@@ -989,6 +1115,8 @@ def _verify_aborted_actor(admission, actor, actor_commits, initial, session_tip,
                 event = strict_loads(raw)
                 if not isinstance(event, dict):
                     return None
+                if first_event is None:
+                    first_event = event
                 last_event = event
                 last_kind = event.get('type')
                 if last_kind == 'settled':
@@ -997,6 +1125,10 @@ def _verify_aborted_actor(admission, actor, actor_commits, initial, session_tip,
                     if settled_count > 0:
                         return None
                     trace_commits.append((event.get('ordinal'), event.get('commit_sha256'), event.get('state_sha256')))
+        if (not isinstance(first_event, dict) or first_event.get('type') != 'host-start'
+                or (first_event.get('schema'), first_event.get('telemetry_version')) != sleep.LIVE_HOST
+                or first_event.get('session') != admission.session or first_event.get('actor_id') != actor):
+            return None
         if settled_count != 1 or last_kind != 'settled' or last_event != settled:
             return None
         if trace_commits != [(c['tip']['ordinal'], c['tip']['commit_sha256'], c['tip']['state_sha256'])
@@ -1011,30 +1143,44 @@ def _verify_aborted_actor(admission, actor, actor_commits, initial, session_tip,
         if not isinstance(files, dict):
             return None
         opening_bytes = boundary._bytes(actor_dir / 'working-state.json', MAX_BYTES + 1)
-        if hashlib.sha256(opening_bytes).hexdigest() != files.get('working-state.json'):
+        opening_sha256 = hashlib.sha256(opening_bytes).hexdigest()
+        if opening_sha256 != files.get('working-state.json'):
             return None
         opening_state = parse_working_state(opening_bytes)
         if opening_state != initial:
             return None
 
         bt = _read_opening_board_tip(actor_dir, files, opening_state)
-        if bt is not None:
-            opening_tip = bt
-        elif opening_state['revision'] == 0:
-            if session_tip is not None:
+        if dr_entry['index'] == 1:
+            if opening_sha256 != manifest_files['working-state.json']:
                 return None
-            opening_tip = None
+            if opening_state['revision'] == 0:
+                if bt is not None or session_tip is not None:
+                    return None
+                opening_tip = None
+            else:
+                if bt is None:
+                    return None
+                opening_tip = bt
         else:
-            if (dr_entry['index'] == 1 or session_tip is None
-                    or session_tip['ordinal'] != opening_state['revision']
-                    or session_tip['state_sha256'] != working_state_sha256(opening_state)):
-                return None
-            opening_tip = session_tip
+            if opening_state['revision'] == 0:
+                if session_tip is not None or bt is not None or opening_sha256 != manifest_files['working-state.json']:
+                    return None
+                opening_tip = None
+            else:
+                if (session_tip is None or session_tip['ordinal'] != opening_state['revision']
+                        or session_tip['state_sha256'] != working_state_sha256(opening_state)):
+                    return None
+                if bt is not None and bt != session_tip:
+                    return None
+                opening_tip = session_tip
 
         expected_ord = opening_state['revision']
         expected_parent = opening_tip['commit_sha256'] if opening_tip is not None else None
         for index, commit in enumerate(actor_commits):
             expected_ord += 1
+            if commits_dir is None or commit['path'] != commits_dir / f'v{expected_ord}.json':
+                return None
             parent_sha = commit['parent_sha256']
             if index == 0 and parent_sha is None:
                 parent_sha = strict_loads(boundary._bytes(commit['path'], MAX_COMMIT_BYTES)).get('parent_sha256')
@@ -1059,13 +1205,28 @@ def _verify_aborted_actor(admission, actor, actor_commits, initial, session_tip,
                     or final_state['revision'] != final_tip['ordinal']):
                 return None
             next_ordinal = final_tip['ordinal'] + 1
-        for candidate_path in (
-            admission.run / 'working-state-commits' / f'v{next_ordinal}.json',
-            actor_dir / 'working-state-commits' / f'v{next_ordinal}.json',
-        ):
+        if commits_dir is not None:
+            candidate_path = commits_dir / f'v{next_ordinal}.json'
             if candidate_path.exists() or candidate_path.is_symlink():
-                next_record = strict_loads(boundary._bytes(candidate_path, MAX_COMMIT_BYTES))
-                if not isinstance(next_record, dict) or next_record.get('actor') == actor:
+                next_bytes = boundary._bytes(candidate_path, MAX_COMMIT_BYTES)
+                next_record = strict_loads(next_bytes)
+                if not isinstance(next_record, dict):
+                    return None
+                next_actor = next_record.get('actor')
+                expected_next_parent = final_tip['commit_sha256'] if final_tip is not None else None
+                if (next_actor not in driver_index
+                        or driver_index[next_actor]['index'] <= dr_entry['index']
+                        or next_record.get('session') != admission.session
+                        or next_record.get('ordinal') != next_ordinal
+                        or next_record.get('parent_sha256') != expected_next_parent
+                        or not is_hex64(next_record.get('state_sha256'))):
+                    return None
+                next_tip = dict(
+                    ordinal=next_ordinal,
+                    commit_sha256=hashlib.sha256(next_bytes).hexdigest(),
+                    state_sha256=next_record['state_sha256'],
+                )
+                if not _later_actor_announces_commit(admission, next_actor, next_tip):
                     return None
 
         return dict(
@@ -1082,12 +1243,28 @@ def _verify_aborted_actor(admission, actor, actor_commits, initial, session_tip,
 
 
 def _verify_aborted_successor(admission, actor, initial, verified_abort, driver_index):
-    """Verify successor opening working-state.json against its frozen digest and the aborted state."""
+    """Verify successor receipt, host trace, commit chain, and opening Board equality."""
     if (verified_abort is None or driver_index is None or actor not in driver_index
             or actor_id_ordinal(actor) != verified_abort['successor_index'] or initial is None):
         return None
-    actor_dir = admission.run / 'actors' / actor
     try:
+        actor_dir = _safe_actor_dir(admission.run, actor)
+        actor_local_commits = actor_dir / 'working-state-commits'
+        if actor_local_commits.exists() or actor_local_commits.is_symlink():
+            return None
+        commits_dir = _safe_root_commits_dir(admission.run)
+
+        dr_entry = driver_index[actor]
+        dr_bytes = boundary._bytes(admission.run / dr_entry['ref'], 1024 * 1024)
+        if hashlib.sha256(dr_bytes).hexdigest() != dr_entry['sha256']:
+            return None
+        dr = strict_loads(dr_bytes)
+        if not isinstance(dr, dict) or dr.get('actor_id') != actor or dr.get('index') != dr_entry['index']:
+            return None
+        dr_settled = dr.get('settled')
+        if not isinstance(dr_settled, dict) or dr_settled.get('type') != 'settled':
+            return None
+
         frozen = strict_loads(boundary._bytes(actor_dir / 'frozen.json', 1024 * 1024))
         if (not isinstance(frozen, dict) or frozen.get('schema') != PLAYER_HOST_INPUTS
                 or frozen.get('session') != admission.session or frozen.get('actor_id') != actor):
@@ -1101,7 +1278,53 @@ def _verify_aborted_successor(admission, actor, initial, verified_abort, driver_
             return None
         if parse_working_state(opening_bytes) != initial or initial != verified_abort['state']:
             return None
-        return opening_sha256
+        bt = _read_opening_board_tip(actor_dir, files, initial)
+        if bt is not None and bt != verified_abort['board_tip']:
+            return None
+
+        host_path = actor_dir / 'host.jsonl'
+        if host_path.is_symlink() or not host_path.is_file():
+            return None
+        first_event = None
+        last_event = None
+        settled_count = 0
+        settled_line = None
+        expected_ord = initial['revision']
+        last_tip = verified_abort['board_tip']
+        with host_path.open('rb') as stream:
+            for line_no, raw in enumerate(stream, 1):
+                if len(raw) > 32 * 1024 * 1024 or not raw.endswith(b'\n'):
+                    return None
+                if not raw.strip():
+                    continue
+                event = strict_loads(raw)
+                if not isinstance(event, dict):
+                    return None
+                if first_event is None:
+                    first_event = event
+                last_event = event
+                kind = event.get('type')
+                if kind == 'settled':
+                    settled_count += 1
+                    settled_line = line_no
+                elif kind == 'working-state-commit':
+                    if settled_count > 0 or commits_dir is None:
+                        return None
+                    expected_ord += 1
+                    if event.get('actor_id') != actor or event.get('ordinal') != expected_ord:
+                        return None
+                    next_tip = {k: event.get(k) for k in ('ordinal', 'commit_sha256', 'state_sha256')}
+                    parent = last_tip['commit_sha256'] if last_tip is not None else None
+                    read_board_commit(commits_dir / f'v{expected_ord}.json', session=admission.session,
+                                      tip=next_tip, parent=parent, event=event)
+                    last_tip = next_tip
+        if (not isinstance(first_event, dict) or first_event.get('type') != 'host-start'
+                or (first_event.get('schema'), first_event.get('telemetry_version')) != sleep.LIVE_HOST
+                or first_event.get('session') != admission.session or first_event.get('actor_id') != actor):
+            return None
+        if settled_count != 1 or last_event != dr_settled or dr_settled.get('board_tip') != last_tip:
+            return None
+        return opening_sha256, settled_line
     except (OSError, ValueError, UnicodeDecodeError, TypeError, KeyError, RecursionError):
         return None
 
@@ -1140,8 +1363,9 @@ def _knowledge_and_board(admissions, turns, knowledge):
             board.start_actor(initial, actor_point, start, local_sources, admission.opening_walls.get(actor),
                               can_resume=same_admission or admission.resumed)
             if same_admission and verified_abort is not None and not admission.uses_archived_plans:
-                opening_sha256 = _verify_aborted_successor(admission, actor, initial, verified_abort, driver_index)
-                if opening_sha256 is not None:
+                verified_successor = _verify_aborted_successor(admission, actor, initial, verified_abort, driver_index)
+                if verified_successor is not None:
+                    opening_sha256, _ = verified_successor
                     board.register_aborted_actor_carries(verified_abort, actor_point, initial, opening_sha256)
             verified_abort = None
             snapshot = start

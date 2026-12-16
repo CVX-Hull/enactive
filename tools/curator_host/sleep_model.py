@@ -33,6 +33,7 @@ OFFLINE_SAMPLERS = ('stock', 'balanced', 'episode')
 _SAMPLER_ANCHORS = dict(balanced=12, episode=6)
 _ADVERSE_SETTLEMENT = re.compile(r' settled as (?:refused|unknown|partial)\b')
 _REFUSAL_EVIDENCE = re.compile(r'(?:Same request: )?\w+ (?:refused\b|reported (?:refused|an error|unknown|partial)\b)')
+_NEARBY_OP_SEQ = re.compile(r'^op_seq (\d+):')
 PROVENANCE_FIELDS = ('root_cause', 'rationale', 'predicted_vs_observed')
 # A well-formed anchor for a citation outside the supplied packet; the gate refuses it as `unverified_source`.
 UNSUPPLIED_DIGEST = '0' * 64
@@ -164,13 +165,18 @@ def _episode_order(observations, anchor_count: int):
     by_seq = defaultdict(list)
     for row in rows:
         by_seq[row[1].op_seq].append(row)
+    retained_seqs = sorted(by_seq)
 
     unchanged = {seq for seq, items in by_seq.items() if any(item.frame_changed is False for _, item in items)}
-    adverse = {
-        seq for seq, items in by_seq.items()
-        if any(_ADVERSE_SETTLEMENT.search(text)
-               for _, item in items for text in (*item.verified_evidence, *item.nearby_operations))
-    }
+    adverse = set()
+    for seq, items in by_seq.items():
+        for _, item in items:
+            if any(_ADVERSE_SETTLEMENT.search(text) for text in item.verified_evidence):
+                adverse.add(seq)
+            for text in item.nearby_operations:
+                if _ADVERSE_SETTLEMENT.search(text):
+                    match = _NEARBY_OP_SEQ.match(text)
+                    adverse.add(int(match.group(1)) if match else seq)
     refused = {
         seq for seq, items in by_seq.items()
         if any(_REFUSAL_EVIDENCE.match(text) for _, item in items for text in item.fallible_evidence)
@@ -210,13 +216,28 @@ def _episode_order(observations, anchor_count: int):
     for _, group in groupby(sorted(runs, key=rank, reverse=True), rank):
         ordered_runs.extend(_spread(list(group)))
 
+    def _resolve_seq(target_seq: int) -> list[int]:
+        if target_seq in by_seq:
+            return [target_seq]
+        # An unframed operation (e.g. adverse settlement carried in nearby_operations) is represented
+        # by the nearest retained observations immediately bracketing it.
+        before = max((s for s in retained_seqs if s < target_seq), default=None)
+        after = min((s for s in retained_seqs if s > target_seq), default=None)
+        return [s for s in (before, after) if s is not None]
+
     windows = []
     for run in ordered_runs:
         end = run[-1]
         flagged = sorted((adverse | refused).intersection(run))
         pivot = flagged[0] if flagged else end
-        seqs = (pivot, pivot - 1, pivot + 1, end, end + 1) if flagged else (end, end + 1, end - 1, end - 2, end - 3)
-        windows.append([row for seq in dict.fromkeys(seqs) if seq in by_seq for row in by_seq[seq]])
+        raw_seqs = ((pivot, pivot - 1, pivot + 1, end, end + 1, run[0] - 1) if flagged
+                    else (end, end + 1, end - 1, end - 2, end - 3))
+        resolved = []
+        for target_seq in dict.fromkeys(raw_seqs):
+            for s in _resolve_seq(target_seq):
+                if s not in resolved:
+                    resolved.append(s)
+        windows.append([row for seq in resolved[:5] for row in by_seq[seq]])
 
     for window in windows:
         if len(seen) + sum(source not in seen for source, _ in window) <= MAX_PROMPT_OBSERVATIONS:
