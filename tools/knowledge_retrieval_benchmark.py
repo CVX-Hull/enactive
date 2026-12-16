@@ -29,6 +29,7 @@ adds no `player_knowledge_read` call counted over either the top 5 or the top 10
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import copy
 from dataclasses import dataclass
 import hashlib
@@ -40,13 +41,18 @@ import sqlite3
 import statistics
 import sys
 import time
+from typing import Any
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 
-from harness.historical.benchmark_knowledge import project_delivered_v2, project_delivered_v3  # noqa: E402
+from harness.historical.benchmark_knowledge import (  # noqa: E402
+    project_delivered_v2,
+    project_delivered_v3,
+    project_delivered_v4,
+)
 from harness.jsonio import canonical  # noqa: E402
 from harness.player import knowledge as production  # noqa: E402
 
@@ -763,8 +769,117 @@ _GAME_SCOPE_TERMS = frozenset(('recipe', 'control', 'key', 'craft'))
 _FTS_TOKEN_RE = re.compile(r'[^\W_]+')
 
 
+class _HistoricalKnowledge:
+    """Read-only in-memory adapter over historical `delivered-knowledge/1..6` projections."""
+
+    _one_hop = production.Knowledge._one_hop
+    _bm25 = production.Knowledge._bm25
+    query = production.Knowledge.query
+    _query_result = production.Knowledge._query_result
+
+    def __init__(self, value: dict):
+        self.value = value
+        self.records = list(value['articles']) + list(value['facts'])
+        self._index = [production._weighted_terms(r) for r in self.records]
+        self._trigrams = [production._record_trigrams(r) for r in self.records]
+        self._position = {r['id']: i for i, r in enumerate(self.records)}
+        state_keys: dict[str, list[int]] = defaultdict(list)
+        for i, r in enumerate(self.records):
+            if 'body' not in r and 'state_key' in r:
+                state_keys[r['state_key']].append(i)
+        self._neighbours = production._graph(self.records, self._position, state_keys)
+
+
+def _project_historical_readonly(doc: dict) -> dict:
+    """Project `delivered-knowledge/1,5,6` in memory without mutating `doc` or changing its schema string."""
+    projected = copy.deepcopy(doc)
+    schema = projected.get('schema')
+    if schema == 'delivered-knowledge/1':
+        titles = {a['title']: a['id'] for a in projected['articles']}
+        cited: dict[str, list[str]] = defaultdict(list)
+        for article in projected['articles']:
+            for claim in article.get('body', ()):
+                for fid in claim.get('facts', ()):
+                    cited[fid].append(article['id'])
+        for article in projected['articles']:
+            article.setdefault('tags', [])
+            article.setdefault('needs_review', False)
+            article.setdefault('shadowed_by', [])
+            article.setdefault('unverified_branch', False)
+            article.setdefault('lifecycle_state', 'active')
+            article.setdefault('scope', {'game': 'cdda'})
+            article.setdefault('revision', f"{article['id']}@{projected['version']}")
+            raw_links = article.get('links', [])
+            if raw_links and isinstance(raw_links[0], str):
+                article['links'] = [
+                    dict(rel='see_also', target=titles[title])
+                    for title in dict.fromkeys(raw_links)
+                    if title in titles and titles[title] != article['id']
+                ]
+        for fact in projected['facts']:
+            fact_type = fact.get('type', 'observation')
+            bound = fact_type == 'world_observation'
+            fact.setdefault('tags', [fact_type.replace('_', '-')])
+            fact.setdefault('needs_review', False)
+            fact.setdefault('shadowed_by', [])
+            fact.setdefault('unverified_branch', False)
+            fact.setdefault('lifecycle_state', 'active')
+            fact.setdefault('scope', {'game': 'cdda', 'world': None} if bound else {'game': 'cdda'})
+            fact.setdefault('links', [])
+            fact.setdefault('statement_kind', 'state' if bound else 'observation')
+            fact.setdefault('cited_by_articles', list(dict.fromkeys(cited.get(fact['id'], ()))))
+        return projected
+
+    for article in projected['articles']:
+        article.setdefault('tags', [])
+        article.setdefault('needs_review', False)
+        article.setdefault('shadowed_by', [])
+        article.setdefault('unverified_branch', False)
+        article.setdefault('lifecycle_state', 'active')
+        article.setdefault('scope', {'game': 'cdda'})
+        article.setdefault('links', [])
+        article.setdefault('revision', f"{article['id']}@{projected['version']}")
+    for fact in projected['facts']:
+        fact.setdefault('tags', [])
+        fact.setdefault('needs_review', False)
+        fact.setdefault('shadowed_by', [])
+        fact.setdefault('unverified_branch', False)
+        fact.setdefault('lifecycle_state', 'active')
+        fact.setdefault('scope', {'game': 'cdda'})
+        fact.setdefault('links', [])
+        fact.setdefault('statement_kind', 'observation')
+        fact.setdefault('cited_by_articles', [])
+    return projected
+
+
+def _open_snapshot_reader(
+    doc: dict,
+    where: str,
+) -> tuple[production.Knowledge | _HistoricalKnowledge, dict]:
+    schema = doc.get('schema')
+    if schema == production.SCHEMA:
+        reader = production.Knowledge.from_dict(doc, where)
+        return reader, reader.value
+    if schema == 'delivered-knowledge/2':
+        derived, _ = project_delivered_v2(doc, where)
+        projected = dict(derived.document, schema=schema)
+        return _HistoricalKnowledge(projected), projected
+    if schema == 'delivered-knowledge/3':
+        derived = project_delivered_v3(doc)
+        projected = dict(derived.document, schema=schema)
+        return _HistoricalKnowledge(projected), projected
+    if schema == 'delivered-knowledge/4':
+        derived = project_delivered_v4(doc)
+        projected = dict(derived.document, schema=schema)
+        return _HistoricalKnowledge(projected), projected
+    if schema in ('delivered-knowledge/1', 'delivered-knowledge/5', 'delivered-knowledge/6'):
+        projected = _project_historical_readonly(doc)
+        return _HistoricalKnowledge(projected), projected
+    raise ValueError(f'{where}: unsupported delivered-knowledge schema {schema!r}')
+
+
 def rank_bounded_1hop(
-    reader: production.Knowledge,
+    reader: production.Knowledge | _HistoricalKnowledge,
     query: str,
     *,
     mode: str = 'max',
@@ -828,10 +943,10 @@ def _record_facets(record: dict) -> tuple[str, str, frozenset[str], str]:
 class FTS5Index:
     """Stdlib in-memory SQLite FTS5 (`porter unicode61`, title/metadata/body weights 3/2/1) + lexical facets."""
 
-    def __init__(self, delivered: dict | production.Knowledge):
+    def __init__(self, delivered: dict | production.Knowledge | _HistoricalKnowledge):
         self.records = (
             list(delivered.records)
-            if isinstance(delivered, production.Knowledge)
+            if isinstance(delivered, (production.Knowledge, _HistoricalKnowledge))
             else list(delivered['articles']) + list(delivered['facts'])
         )
         self._by_id = {record['id']: i for i, record in enumerate(self.records)}
@@ -908,10 +1023,14 @@ class FTS5Index:
         return ranked if limit is None else ranked[:limit]
 
 
-def _snapshot_flags(snapshot: dict | production.Knowledge | None) -> set[str]:
+def _snapshot_doc(snapshot: dict | production.Knowledge | _HistoricalKnowledge) -> dict:
+    return snapshot.value if isinstance(snapshot, (production.Knowledge, _HistoricalKnowledge)) else snapshot
+
+
+def _snapshot_flags(snapshot: dict | production.Knowledge | _HistoricalKnowledge | None) -> set[str]:
     if snapshot is None:
         return set()
-    doc = snapshot.value if isinstance(snapshot, production.Knowledge) else snapshot
+    doc = _snapshot_doc(snapshot)
     records = list(doc.get('articles', ())) + list(doc.get('facts', ()))
     history = doc.get('history', {})
     return (
@@ -962,15 +1081,64 @@ def _adjudicated_metrics(rows: list[dict]) -> dict:
     )
 
 
+def _row_identity(row: dict) -> Any:
+    qid = row['query_id'] if row.get('query_id') is not None else row['number']
+    lineage = row.get('lineage')
+    if lineage is not None:
+        return (str(lineage), qid)
+    return qid
+
+
 def semantic_gate(candidate: dict, reference: dict) -> dict:
     """Preregistered Stage 1 semantic-gate comparison (`>= +3` recovered @10 misses and `>= +5 pp` @3 lift)."""
-    def hits(eval_arm: dict, cut: int) -> set:
-        return {row['number'] for row in eval_arm['queries'] if row['fact'] is not None and row['fact'] <= cut}
+    ref_rows = reference['queries']
+    cand_rows = candidate['queries']
+    ref_map: dict[Any, dict] = {}
+    for row in ref_rows:
+        key = _row_identity(row)
+        if key in ref_map:
+            raise ValueError(f'duplicate query identity in reference arm: {key!r}')
+        ref_map[key] = row
+    cand_map: dict[Any, dict] = {}
+    for row in cand_rows:
+        key = _row_identity(row)
+        if key in cand_map:
+            raise ValueError(f'duplicate query identity in candidate arm: {key!r}')
+        cand_map[key] = row
+    if set(ref_map) != set(cand_map):
+        missing = sorted(map(str, set(ref_map) - set(cand_map)))[:5]
+        extra = sorted(map(str, set(cand_map) - set(ref_map)))[:5]
+        raise ValueError(
+            f'mismatched query sets in semantic_gate (missing={missing}, extra={extra})'
+        )
 
-    rec_3 = sorted(hits(candidate, 3) - hits(reference, 3))
-    lost_3 = sorted(hits(reference, 3) - hits(candidate, 3))
-    rec_10 = sorted(hits(candidate, 10) - hits(reference, 10))
-    lost_10 = sorted(hits(reference, 10) - hits(candidate, 10))
+    def hits(by_key: dict[Any, dict], cut: int) -> set[Any]:
+        return {k for k, row in by_key.items() if row['fact'] is not None and row['fact'] <= cut}
+
+    use_numbers = (
+        len({row['number'] for row in ref_rows}) == len(ref_rows)
+        and all(row.get('lineage') is None for row in ref_rows)
+    )
+
+    def label_list(keys: set[Any]) -> list[Any]:
+        if use_numbers:
+            return sorted(ref_map[k]['number'] for k in keys)
+        labels = []
+        for k in keys:
+            row = ref_map[k]
+            if row.get('query_id') is not None:
+                labels.append(row['query_id'])
+            elif row.get('lineage') is not None:
+                labels.append(f'{row["lineage"]}:{row["number"]}')
+            else:
+                labels.append(row['number'])
+        return sorted(labels, key=str)
+
+    rec_3 = label_list(hits(cand_map, 3) - hits(ref_map, 3))
+    lost_3 = label_list(hits(ref_map, 3) - hits(cand_map, 3))
+    rec_10 = label_list(hits(cand_map, 10) - hits(ref_map, 10))
+    lost_10 = label_list(hits(ref_map, 10) - hits(cand_map, 10))
+
     delta_3 = len(rec_3) - len(lost_3)
     net_10 = len(rec_10) - len(lost_10)
     avail = reference['overall']['available']
@@ -986,20 +1154,161 @@ def semantic_gate(candidate: dict, reference: dict) -> dict:
     }
 
 
+def _extract_query_sha(query: dict, qid: Any) -> str | None:
+    sha = query.get('sha256')
+    snap_sha = query.get('snapshot_sha256')
+    if sha is not None and snap_sha is not None and sha != snap_sha:
+        raise ValueError(
+            f'conflicting sha256 ({sha!r}) and snapshot_sha256 ({snap_sha!r}) on query {qid!r}'
+        )
+    return sha if sha is not None else snap_sha
+
+
+def _build_query_identities(queries: list[dict] | tuple[dict, ...]) -> list[Any]:
+    lineage_num_counts: dict[tuple[str, Any], int] = defaultdict(int)
+    for query in queries:
+        lineage = query.get('lineage')
+        if lineage is not None and query.get('number') is not None:
+            lineage_num_counts[(str(lineage), query['number'])] += 1
+    identities: list[Any] = []
+    for index, query in enumerate(queries):
+        lineage = str(query['lineage']) if query.get('lineage') is not None else None
+        explicit_num = query.get('number')
+        if query.get('query_id') is not None:
+            raw_qid = str(query['query_id'])
+            identities.append(f'{lineage}:{raw_qid}' if lineage is not None else raw_qid)
+        elif lineage is not None and explicit_num is not None:
+            if lineage_num_counts[(lineage, explicit_num)] > 1 and query.get('tool_call_id') is not None:
+                identities.append(f'{lineage}:{explicit_num}:{query["tool_call_id"]}')
+            else:
+                identities.append(f'{lineage}:{explicit_num}')
+        elif query.get('tool_call_id') is not None:
+            tcid = str(query['tool_call_id'])
+            identities.append(f'{lineage}:{tcid}' if lineage is not None else tcid)
+        elif query.get('snapshot') is not None and explicit_num is not None:
+            identities.append(f'{query["snapshot"]}:{explicit_num}')
+        elif explicit_num is not None:
+            identities.append(explicit_num)
+        elif lineage is not None:
+            identities.append(f'{lineage}:{index + 1}')
+        else:
+            identities.append(index + 1)
+    return identities
+
+
+def _resolve_arm_snapshot(
+    snapshots: dict[Any, dict | production.Knowledge | _HistoricalKnowledge] | None,
+    *,
+    qid: Any,
+    snap_path: str | None,
+    sha: str | None,
+    version: str | None,
+    has_sha_keys: bool,
+    ambiguous_path_ver: set[tuple[str, str]],
+    ambiguous_path: set[str],
+) -> dict | production.Knowledge | _HistoricalKnowledge | None:
+    if snapshots is None:
+        return None
+    if snap_path is not None or sha is not None:
+        digest_keys: list[Any] = []
+        if sha is not None:
+            digest_keys.append(sha)
+            if snap_path is not None:
+                digest_keys.append((snap_path, sha))
+        weaker_keys: list[Any] = []
+        if snap_path is not None and version is not None and (snap_path, version) not in ambiguous_path_ver:
+            weaker_keys.append((snap_path, version))
+        if snap_path is not None and snap_path not in ambiguous_path:
+            weaker_keys.append(snap_path)
+
+        digest_matches = [(key, snapshots[key]) for key in digest_keys if key in snapshots]
+        weaker_matches = [(key, snapshots[key]) for key in weaker_keys if key in snapshots]
+        if sha is not None and has_sha_keys and not digest_matches:
+            raise ValueError(
+                f'missing digest snapshot mapping for query {qid!r} '
+                f'(snapshot={snap_path!r}, sha256={sha!r}, version={version!r})'
+            )
+        matches = digest_matches + weaker_matches
+        if not matches:
+            raise ValueError(
+                f'unresolved snapshot identity for query {qid!r} '
+                f'(snapshot={snap_path!r}, sha256={sha!r}, version={version!r})'
+            )
+        first_key, first_snap = matches[0]
+        first_doc = _snapshot_doc(first_snap)
+        for other_key, other_snap in matches[1:]:
+            if other_snap is not first_snap and _snapshot_doc(other_snap) != first_doc:
+                raise ValueError(
+                    f'conflicting snapshot mappings for query {qid!r}: {first_key!r} vs {other_key!r}'
+                )
+        if version is not None and 'version' in first_doc and first_doc['version'] != version:
+            raise ValueError(
+                f'snapshot version mismatch for query {qid!r}: '
+                f'expected {version!r}, got {first_doc["version"]!r}'
+            )
+        return first_snap
+    if version is not None and version in snapshots:
+        snap = snapshots[version]
+        doc = _snapshot_doc(snap)
+        if 'version' in doc and doc['version'] != version:
+            raise ValueError(
+                f'snapshot version mismatch for query {qid!r}: '
+                f'expected {version!r}, got {doc["version"]!r}'
+            )
+        return snap
+    return None
+
+
 def evaluate_adjudicated_arm(
     queries: list[dict] | tuple[dict, ...],
     orders: list[list[str]] | tuple[list[str], ...],
     *,
-    snapshots: dict[str, dict | production.Knowledge] | None = None,
+    snapshots: dict[Any, dict | production.Knowledge | _HistoricalKnowledge] | None = None,
 ) -> dict:
     """Score one arm's ranked ID lists against adjudicated query labels."""
-    flags_cache: dict[str, set[str]] = {}
-    rows: list[dict] = []
-    for index, (query, order) in enumerate(zip(queries, orders, strict=True)):
+    flags_cache: dict[tuple[str | None, str | None, str | None], set[str]] = {}
+    identities = _build_query_identities(queries)
+    has_sha_keys = bool(
+        snapshots
+        and any(
+            (isinstance(k, str) and bool(_SHA256_RE.match(k)))
+            or (isinstance(k, tuple) and len(k) == 2 and isinstance(k[1], str) and bool(_SHA256_RE.match(k[1])))
+            for k in snapshots
+        )
+    )
+    path_ver_shas: dict[tuple[str, str], set[str]] = defaultdict(set)
+    path_shas: dict[str, set[str]] = defaultdict(set)
+    extracted_shas: list[str | None] = []
+    for query, qid in zip(queries, identities):
+        sha = _extract_query_sha(query, qid)
+        extracted_shas.append(sha)
+        snap_path = query.get('snapshot')
         version = query.get('version')
-        if version not in flags_cache:
-            flags_cache[version] = _snapshot_flags(snapshots.get(version) if snapshots else None)
-        flags = flags_cache[version]
+        if sha is not None and snap_path is not None:
+            path_shas[snap_path].add(sha)
+            if version is not None:
+                path_ver_shas[(snap_path, version)].add(sha)
+    ambiguous_path_ver = {k for k, vals in path_ver_shas.items() if len(vals) > 1}
+    ambiguous_path = {k for k, vals in path_shas.items() if len(vals) > 1}
+
+    rows: list[dict] = []
+    for index, (query, order, qid, sha) in enumerate(zip(queries, orders, identities, extracted_shas, strict=True)):
+        snap_path = query.get('snapshot')
+        version = query.get('version')
+        cache_key = (snap_path, sha, version)
+        if cache_key not in flags_cache:
+            snapshot = _resolve_arm_snapshot(
+                snapshots,
+                qid=qid,
+                snap_path=snap_path,
+                sha=sha,
+                version=version,
+                has_sha_keys=has_sha_keys,
+                ambiguous_path_ver=ambiguous_path_ver,
+                ambiguous_path=ambiguous_path,
+            )
+            flags_cache[cache_key] = _snapshot_flags(snapshot)
+        flags = flags_cache[cache_key]
         facts = set(query.get('acceptable_fact_ids', ()))
         articles = set(query.get('acceptable_article_ids', ()))
         proxies = {p['target'] if isinstance(p, dict) else p for p in query.get('read_proxies', ())}
@@ -1008,7 +1317,8 @@ def evaluate_adjudicated_arm(
         target = first(facts | articles)
         earlier = top[:target - 1] if target else top
         rivals = flags | set(query.get('stale_competitors', ()))
-        rows.append(dict(
+        row = dict(
+            query_id=qid,
             number=query.get('number', index + 1),
             available=bool(facts or articles),
             article_available=bool(articles),
@@ -1022,7 +1332,10 @@ def evaluate_adjudicated_arm(
             flagged=bool(set(earlier) & flags and target),
             competitors_before_hit=[rid for rid in earlier if rid in rivals],
             top10=top,
-        ))
+        )
+        if query.get('lineage') is not None:
+            row['lineage'] = str(query['lineage'])
+        rows.append(row)
     probe_names = sorted({p for q in queries for p in q.get('probes', ())})
     probes = {
         name: _adjudicated_metrics([row for row, q in zip(rows, queries) if name in q.get('probes', ())])
@@ -1035,7 +1348,7 @@ def evaluate_adjudicated_queries(
     queries: list[dict] | tuple[dict, ...],
     arms_orders: dict[str, list[list[str]]],
     *,
-    snapshots: dict[str, dict | production.Knowledge] | None = None,
+    snapshots: dict[Any, dict | production.Knowledge | _HistoricalKnowledge] | None = None,
     reference: str | None = None,
 ) -> dict:
     """Evaluate one or more retrieval arms against adjudicated query labels and optional reference gate."""
@@ -1069,7 +1382,7 @@ def _resolve_attempt3_snapshot_path(snapshots_dir: Path, query: dict) -> Path:
 
 
 def _require_expected_sha(query: dict) -> str:
-    expected_sha = query.get('sha256') or query.get('snapshot_sha256')
+    expected_sha = _extract_query_sha(query, query.get('number') or query.get('version'))
     if not isinstance(expected_sha, str) or not _SHA256_RE.match(expected_sha):
         raise ValueError(
             f'snapshot sha256 required for sealed adjudication {query.get("version")!r}: '
@@ -1137,7 +1450,7 @@ def run_attempt3_lexical(adjudications_path: Path, snapshots_dir: Path) -> dict:
                 verified_paths[path] = (version, actual_sha)
                 key = (version, actual_sha)
                 if key not in readers:
-                    snapshots[version] = doc
+                    snapshots[actual_sha] = doc
                     readers[key] = production.Knowledge.from_dict(doc, version)
                     indexes[key] = FTS5Index(doc)
             reader, index = readers[key], indexes[key]
@@ -1183,6 +1496,428 @@ def attempt3_markdown(result: dict) -> str:
     return '\n'.join(lines) + '\n'
 
 
+# Multi-lineage fusion, routing, selective abstention, and zero-dep evaluator (#1423).
+
+_MULTILIN_ARMS = ('bm25_1hop', 'bounded_max', 'fts5', 'fts5_facets', 'lex_rrf')
+
+
+def rrf_fuse(
+    channels: list[tuple[list[str], float]],
+    *,
+    k: int = 10,
+    limit: int | None = LIMIT,
+    preserve_articles: set[str] | frozenset[str] | None = None,
+    preserve_from: list[str] | None = None,
+    preserve_slots: int = 3,
+) -> tuple[list[str], float]:
+    """Weighted Reciprocal Rank Fusion (`w / (k + rank)`) with optional article-slot preservation."""
+    if isinstance(k, bool) or not isinstance(k, int) or k <= 0:
+        raise ValueError(f'rrf_fuse requires integer k > 0; got {k!r}')
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
+        raise ValueError(f'rrf_fuse requires integer limit >= 0 or None; got {limit!r}')
+    if isinstance(preserve_slots, bool) or not isinstance(preserve_slots, int) or preserve_slots < 0:
+        raise ValueError(f'rrf_fuse requires integer preserve_slots >= 0; got {preserve_slots!r}')
+
+    tally: dict[str, float] = {}
+    first_seen: dict[str, int] = {}
+    seen_counter = 0
+    for channel_ids, weight in channels:
+        if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not math.isfinite(weight) or weight < 0:
+            raise ValueError(f'rrf_fuse requires finite weight >= 0; got {weight!r}')
+        seen_in_channel: set[str] = set()
+        for rank, rid in enumerate(channel_ids, 1):
+            if rid in seen_in_channel:
+                continue
+            seen_in_channel.add(rid)
+            if rid not in first_seen:
+                first_seen[rid] = seen_counter
+                seen_counter += 1
+            tally[rid] = tally.get(rid, 0.0) + float(weight) / (k + rank)
+
+    order = sorted(tally, key=lambda rid: (-tally[rid], first_seen[rid]))
+    if len(order) > 1 and tally[order[0]] > 0.0:
+        margin = (tally[order[0]] - tally[order[1]]) / tally[order[0]]
+    elif len(order) == 1 and tally[order[0]] > 0.0:
+        margin = 1.0
+    else:
+        margin = 0.0
+
+    if preserve_articles and preserve_from and preserve_slots > 0:
+        effective_slots = preserve_slots if limit is None else min(preserve_slots, limit)
+        keep: dict[int, str] = {}
+        kept_ids: set[str] = set()
+        for slot, rid in enumerate(preserve_from[:effective_slots]):
+            if rid in preserve_articles and rid not in kept_ids:
+                if rid not in tally:
+                    raise ValueError(
+                        f'rrf_fuse protected article {rid!r} at slot {slot} is absent from fusion channels'
+                    )
+                keep[slot] = rid
+                kept_ids.add(rid)
+        if keep:
+            if max(keep) >= len(order):
+                raise ValueError(
+                    f'rrf_fuse fusion union of size {len(order)} cannot honor protected article slot {max(keep)}'
+                )
+            remaining = iter(rid for rid in order if rid not in kept_ids)
+            order = [keep[i] if i in keep else next(remaining) for i in range(len(order))]
+
+    if limit is not None:
+        order = order[:limit]
+    return order, margin
+
+
+def bm25_margin_route(
+    reader: production.Knowledge | _HistoricalKnowledge,
+    query: str,
+    *,
+    threshold: float,
+    limit: int | None = LIMIT,
+) -> tuple[list[str], float, bool]:
+    """AgentIR-style BM25+1hop top-1 margin router (`1 - s2 / s1 >= threshold` bypasses escalation)."""
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold):
+        raise ValueError(f'bm25_margin_route requires finite threshold; got {threshold!r}')
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
+        raise ValueError(f'bm25_margin_route requires integer limit >= 0 or None; got {limit!r}')
+
+    scores = reader._one_hop(query)
+    pairs = sorted(
+        (-s, i) for i, s in enumerate(scores)
+        if s > 0 and not reader.records[i]['shadowed_by']
+    )
+    if pairs:
+        bm_hits = [reader.records[i]['id'] for _, i in pairs]
+        if len(pairs) > 1:
+            s1, s2 = -pairs[0][0], -pairs[1][0]
+            bm_margin = 1.0 - (s2 / s1)
+        else:
+            bm_margin = 1.0
+    else:
+        bm_hits = [hit['id'] for hit in reader.query(query)['hits']]
+        bm_margin = 0.0
+    if limit is not None:
+        bm_hits = bm_hits[:limit]
+    should_escalate = not (bool(pairs) and bool(bm_hits) and bm_margin >= threshold)
+    return bm_hits, bm_margin, should_escalate
+
+
+def _validate_abstention_rank(value: Any, field: str, idx: int) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f'rows[{idx}].{field} must be a positive integer or None; got {value!r}')
+    return value
+
+
+def _validate_abstention_float(value: Any, field: str, idx: int) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f'rows[{idx}].{field} must be a finite number; got {value!r}')
+    return float(value)
+
+
+def evaluate_abstention_curve(
+    rows: list[dict],
+    *,
+    sim_thresholds: list[float] | tuple[float, ...],
+    margin_thresholds: list[float] | tuple[float, ...],
+    zero_lexical_options: tuple[bool, ...] = (False, True),
+    min_precision: float = 0.85,
+) -> dict:
+    """Evaluate selective abstention over `(cos_t, margin_t, use_zero)` and select `best_zero_loss`."""
+    if (
+        isinstance(min_precision, bool)
+        or not isinstance(min_precision, (int, float))
+        or not math.isfinite(min_precision)
+        or not (0.0 <= min_precision <= 1.0)
+    ):
+        raise ValueError(f'min_precision must be in [0, 1]; got {min_precision!r}')
+    for name, vals in (('sim_thresholds', sim_thresholds), ('margin_thresholds', margin_thresholds)):
+        for value in vals:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f'{name} must contain finite numbers; got {value!r}')
+    for opt in zero_lexical_options:
+        if not isinstance(opt, bool):
+            raise ValueError(f'zero_lexical_options must contain booleans; got {opt!r}')
+
+    validated: list[tuple[bool, bool, float, float, int | None, int | None, int | None]] = []
+    required_keys = ('available', 'lexical_zero', 'max_sim', 'rrf_margin', 'fact_rank', 'article_rank', 'read_rank')
+    for idx, row in enumerate(rows):
+        for req_key in required_keys:
+            if req_key not in row:
+                raise ValueError(f'rows[{idx}] missing required key {req_key!r}')
+        avail_flag = row['available']
+        if not isinstance(avail_flag, bool):
+            raise ValueError(f'rows[{idx}].available must be bool; got {avail_flag!r}')
+        lex_zero = row['lexical_zero']
+        if not isinstance(lex_zero, bool):
+            raise ValueError(f'rows[{idx}].lexical_zero must be bool; got {lex_zero!r}')
+        max_sim = _validate_abstention_float(row['max_sim'], 'max_sim', idx)
+        rrf_margin = _validate_abstention_float(row['rrf_margin'], 'rrf_margin', idx)
+        f_rank = _validate_abstention_rank(row['fact_rank'], 'fact_rank', idx)
+        a_rank = _validate_abstention_rank(row['article_rank'], 'article_rank', idx)
+        r_rank = _validate_abstention_rank(row['read_rank'], 'read_rank', idx)
+        validated.append((avail_flag, lex_zero, max_sim, rrf_margin, f_rank, a_rank, r_rank))
+
+    n = len(validated)
+    available = sum(item[0] for item in validated)
+    unavailable = n - available
+    grid: list[dict] = []
+    feasible: list[tuple[tuple, dict]] = []
+
+    for cos_t in sim_thresholds:
+        for margin_t in margin_thresholds:
+            for use_zero in zero_lexical_options:
+                abstentions = 0
+                correct_abstentions = 0
+                lost_fact_at_3 = 0
+                lost_fact_at_10 = 0
+                lost_article_at_3 = 0
+                lost_read_at_10 = 0
+                for avail_flag, lex_zero, max_sim, rrf_margin, f_rank, a_rank, r_rank in validated:
+                    abstained = (use_zero and lex_zero) or (
+                        max_sim <= cos_t and rrf_margin <= margin_t
+                    )
+                    if not abstained:
+                        continue
+                    abstentions += 1
+                    if not avail_flag:
+                        correct_abstentions += 1
+                    if f_rank is not None:
+                        if f_rank <= 3:
+                            lost_fact_at_3 += 1
+                        if f_rank <= 10:
+                            lost_fact_at_10 += 1
+                    if a_rank is not None and a_rank <= 3:
+                        lost_article_at_3 += 1
+                    if r_rank is not None and r_rank <= 10:
+                        lost_read_at_10 += 1
+
+                precision = correct_abstentions / abstentions if abstentions else None
+                unavail_rate = correct_abstentions / unavailable if unavailable else None
+                point = dict(
+                    cos_t=cos_t,
+                    margin_t=margin_t,
+                    use_zero=use_zero,
+                    abstentions=abstentions,
+                    correct_abstentions=correct_abstentions,
+                    abstention_precision=precision,
+                    unavailable_abstention_rate=unavail_rate,
+                    lost_fact_at_3=lost_fact_at_3,
+                    lost_fact_at_10=lost_fact_at_10,
+                    lost_article_at_3=lost_article_at_3,
+                    lost_read_at_10=lost_read_at_10,
+                )
+                grid.append(point)
+                if (
+                    abstentions > 0
+                    and precision is not None
+                    and precision >= min_precision
+                    and lost_fact_at_10 == 0
+                    and lost_fact_at_3 == 0
+                ):
+                    score = (
+                        correct_abstentions,
+                        precision,
+                        -(lost_article_at_3 + lost_read_at_10),
+                        int(use_zero),
+                        -cos_t,
+                        -margin_t,
+                    )
+                    feasible.append((score, point))
+
+    best_zero_loss = max(feasible, key=lambda item: item[0])[1] if feasible else None
+    return dict(
+        n=n,
+        available=available,
+        unavailable=unavailable,
+        min_precision=min_precision,
+        grid=grid,
+        best_zero_loss=best_zero_loss,
+    )
+
+
+def _resolve_multilin_snapshot_path(snapshots_root: Path, query: dict) -> Path:
+    rel = query.get('snapshot')
+    if not isinstance(rel, str) or not rel or '\\' in rel:
+        raise ValueError(f'relative snapshot path required for sealed adjudication {query.get("version")!r}: got {rel!r}')
+    rel_path = Path(rel)
+    if rel_path.is_absolute() or '..' in rel_path.parts:
+        raise ValueError(f'snapshot path must stay strictly relative inside snapshots_root: {rel!r}')
+    root = snapshots_root.resolve()
+    candidate = (root / rel_path).resolve()
+    if candidate == root or not candidate.is_relative_to(root):
+        raise ValueError(f'snapshot path escapes snapshots_root: {rel!r} -> {candidate}')
+    if not candidate.is_file():
+        raise FileNotFoundError(f'snapshot missing for {query.get("version")!r}: {candidate}')
+    return candidate
+
+
+def _best_lexical_arm(evaluated: dict) -> str:
+    return max(
+        _MULTILIN_ARMS,
+        key=lambda name: tuple(reversed(evaluated['arms'][name]['overall']['fact_hits'])),
+    )
+
+
+def run_multilin_lexical(
+    adjudications_path: Path,
+    snapshots_root: Path,
+    *,
+    group_field: str = 'lineage',
+) -> dict:
+    """Evaluate 5 zero-dep lexical arms across multi-lineage adjudicated snapshots (`delivered-knowledge/1..7`)."""
+    payload = json.loads(adjudications_path.read_text(encoding='utf-8'))
+    queries = payload['queries'] if isinstance(payload, dict) else payload
+    snapshots: dict[Any, dict] = {}
+    readers: dict[tuple[Path, str], production.Knowledge | _HistoricalKnowledge] = {}
+    indexes: dict[tuple[Path, str], FTS5Index] = {}
+    verified_paths: dict[Path, tuple[object, str, object]] = {}
+    orders: dict[str, list[list[str]]] = {name: [] for name in _MULTILIN_ARMS}
+    query_keys: list[tuple[Path, str]] = []
+
+    try:
+        for query in queries:
+            version = query['version']
+            expected_sha = _require_expected_sha(query)
+            resolved_path = _resolve_multilin_snapshot_path(snapshots_root, query)
+            if resolved_path in verified_paths:
+                cached_version, cached_sha, cached_schema = verified_paths[resolved_path]
+                if cached_sha != expected_sha:
+                    raise ValueError(
+                        f'snapshot sha256 mismatch for {version!r} ({resolved_path}): '
+                        f'expected {expected_sha}, got {cached_sha}'
+                    )
+                if cached_version != version:
+                    raise ValueError(
+                        f'snapshot version mismatch for {resolved_path}: '
+                        f'expected {version!r}, got {cached_version!r}'
+                    )
+                expected_schema = query.get('delivered_schema')
+                if expected_schema is not None and cached_schema != expected_schema:
+                    raise ValueError(
+                        f'snapshot schema mismatch for {resolved_path}: '
+                        f'expected {expected_schema!r}, got {cached_schema!r}'
+                    )
+                key = (resolved_path, cached_sha)
+            else:
+                raw = resolved_path.read_bytes()
+                actual_sha = hashlib.sha256(raw).hexdigest()
+                if actual_sha != expected_sha:
+                    raise ValueError(
+                        f'snapshot sha256 mismatch for {version!r} ({resolved_path}): '
+                        f'expected {expected_sha}, got {actual_sha}'
+                    )
+                doc = json.loads(raw.decode('utf-8'))
+                if doc.get('version') != version:
+                    raise ValueError(
+                        f'snapshot version mismatch for {resolved_path}: '
+                        f'expected {version!r}, got {doc.get("version")!r}'
+                    )
+                expected_schema = query.get('delivered_schema')
+                if expected_schema is not None and doc.get('schema') != expected_schema:
+                    raise ValueError(
+                        f'snapshot schema mismatch for {resolved_path}: '
+                        f'expected {expected_schema!r}, got {doc.get("schema")!r}'
+                    )
+                reader, snap_doc = _open_snapshot_reader(doc, str(resolved_path))
+                verified_paths[resolved_path] = (doc.get('version'), actual_sha, doc.get('schema'))
+                key = (resolved_path, actual_sha)
+                readers[key] = reader
+                indexes[key] = FTS5Index(snap_doc)
+                snapshots[actual_sha] = snap_doc
+            snapshots[(query['snapshot'], version)] = snapshots[expected_sha]
+
+            reader, index = readers[key], indexes[key]
+            text = query['query']
+            bm_hits = [hit['id'] for hit in reader.query(text)['hits']]
+            bounded_hits = rank_bounded_1hop(reader, text, mode='max', limit=LIMIT)
+            fts5_hits = index.search(text, facets=False, limit=LIMIT)
+            fts5_facets_hits = index.search(text, facets=True, limit=LIMIT)
+            lex_rrf_hits, _ = rrf_fuse([(bm_hits, 1.0), (fts5_facets_hits, 1.0)], k=10, limit=LIMIT)
+
+            orders['bm25_1hop'].append(bm_hits)
+            orders['bounded_max'].append(bounded_hits)
+            orders['fts5'].append(fts5_hits)
+            orders['fts5_facets'].append(fts5_facets_hits)
+            orders['lex_rrf'].append(lex_rrf_hits)
+            query_keys.append(key)
+    finally:
+        for index in indexes.values():
+            index.close()
+
+    pooled = evaluate_adjudicated_queries(queries, orders, snapshots=snapshots, reference='fts5_facets')
+    grouped_indices: dict[str, list[int]] = defaultdict(list)
+    for idx, query in enumerate(queries):
+        group_name = query.get(group_field) or 'default'
+        grouped_indices[str(group_name)].append(idx)
+
+    groups: dict[str, dict] = {}
+    for group_name, indices in grouped_indices.items():
+        g_queries = [queries[i] for i in indices]
+        g_orders = {arm: [orders[arm][i] for i in indices] for arm in _MULTILIN_ARMS}
+        g_eval = evaluate_adjudicated_queries(g_queries, g_orders, snapshots=snapshots, reference='fts5_facets')
+        groups[group_name] = dict(
+            queries=len(g_queries),
+            snapshots=len({query_keys[i][0] for i in indices}),
+            digests=len({query_keys[i][1] for i in indices}),
+            reference='fts5_facets',
+            best_observed_lexical=_best_lexical_arm(g_eval),
+            arms=g_eval['arms'],
+        )
+
+    return dict(
+        schema='multilin-lexical-benchmark/1',
+        group_field=group_field,
+        queries=len(queries),
+        snapshots=len({k[0] for k in query_keys}),
+        digests=len({k[1] for k in query_keys}),
+        reference='fts5_facets',
+        best_observed_lexical=_best_lexical_arm(pooled),
+        arms=pooled['arms'],
+        groups=groups,
+    )
+
+
+def multilin_markdown(result: dict) -> str:
+    lines = [
+        f'# Multi-lineage lexical retrieval evaluation (reference: `{result["reference"]}`, '
+        f'{result["queries"]} queries, {len(result["groups"])} groups; '
+        f'best observed: `{result["best_observed_lexical"]}`)',
+        '',
+        '| Arm | Fact Recall@1/3/10 (avail) | Article Recall@1/3/10 | Combined MRR | Read MRR | Stale | Abstention precision | Net@10 / Δ@3 pp |',
+        '| --- | --- | --- | ---: | ---: | ---: | --- | --- |',
+    ]
+    pct3 = lambda xs: '/'.join(f'{100 * x:.2f}%' if x is not None else '—' for x in xs)  # noqa: E731
+    for name, arm in result['arms'].items():
+        o = arm['overall']
+        vs = arm['vs_reference']
+        abs_prec = f'{o["correct_abstentions"]}/{o["abstentions"]} ({100 * o["abstention_precision"]:.2f}%)' if o['abstentions'] else '—'
+        read_mrr = f'{o["read_proxy_mrr"]:.4f}' if o['read_proxy_mrr'] is not None else '—'
+        combined_mrr = f'{o["combined_mrr"]:.4f}' if o['combined_mrr'] is not None else '—'
+        lines.append(
+            f'| `{name}` | {pct3(o["fact_recall_available"])} | {pct3(o["article_recall"])} | '
+            f'{combined_mrr} | {read_mrr} | {o["stale"]}/{o["stale_including_misses"]} | {abs_prec} | '
+            f'{vs["10"]["net"]:+d} / {vs["lift_available_pp"]:+.2f} pp |'
+        )
+    if result['groups']:
+        lines += [
+            '',
+            f'## Per-{result["group_field"]} summary ({len(result["groups"])} groups)',
+            '',
+            '| Group | Queries | Avail | Best lexical | `bm25_1hop` Fact@1/3/10 | `fts5_facets` Fact@1/3/10 | `lex_rrf` Fact@1/3/10 |',
+            '| --- | ---: | ---: | --- | --- | --- | --- |',
+        ]
+        for group_name, group in result['groups'].items():
+            g_arms = group['arms']
+            avail = g_arms['bm25_1hop']['overall']['available']
+            lines.append(
+                f'| `{group_name}` | {group["queries"]} | {avail} | `{group["best_observed_lexical"]}` | '
+                + ' | '.join(pct3(g_arms[a]['overall']['fact_recall_available']) for a in ('bm25_1hop', 'fts5_facets', 'lex_rrf'))
+                + ' |'
+            )
+    return '\n'.join(lines) + '\n'
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--evidence', type=Path, help='the sealed evidence store (default: the main checkout\'s)')
@@ -1192,10 +1927,32 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--query', action='append', help='query for --snapshot; repeat to add queries')
     parser.add_argument('--attempt3-adjudications', type=Path, help='evaluate zero-dep lexical arms on adjudicated queries (JSON)')
     parser.add_argument('--attempt3-snapshots', type=Path, help='directory holding snapshots for --attempt3-adjudications')
+    parser.add_argument('--multilin-adjudications', type=Path,
+                        help='evaluate zero-dep lexical arms across multi-lineage adjudicated queries (JSON)')
+    parser.add_argument('--snapshots-root', type=Path,
+                        help='root directory holding snapshots for --multilin-adjudications')
     output = parser.add_mutually_exclusive_group()
     output.add_argument('--json', action='store_true')
     output.add_argument('--markdown', action='store_true')
     args = parser.parse_args(argv)
+    if args.multilin_adjudications is not None or args.snapshots_root is not None:
+        if args.multilin_adjudications is None or args.snapshots_root is None:
+            parser.error('--multilin-adjudications and --snapshots-root must be passed together')
+        if (
+            args.attempt3_adjudications is not None
+            or args.attempt3_snapshots is not None
+            or args.snapshot is not None
+            or args.query is not None
+            or args.evidence is not None
+            or args.porter2
+        ):
+            parser.error(
+                '--multilin-adjudications cannot be combined with '
+                '--attempt3-adjudications, --attempt3-snapshots, --snapshot, --query, --evidence, or --porter2'
+            )
+        result = run_multilin_lexical(args.multilin_adjudications, args.snapshots_root)
+        print(json.dumps(result, indent=2) if args.json else multilin_markdown(result), end='' if not args.json else '\n')
+        return 0
     if args.attempt3_adjudications is not None or args.attempt3_snapshots is not None:
         if args.attempt3_adjudications is None or args.attempt3_snapshots is None:
             parser.error('--attempt3-adjudications and --attempt3-snapshots must be passed together')
