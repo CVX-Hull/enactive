@@ -508,7 +508,9 @@ def test_worklist_omits_majority_lines_that_the_type_usage_section_carries():
     (dict(subject='sealed canisters', text='Sealed plastic canisters hold 2 units of clean water.'),
      dict(subject='sealed canister', text='A sealed plastic canister holds 2 units of clean water.')),
     (dict(subject='keybindings', text='Press ? to open the keybindings screen.'),
-     dict(subject='keybindings', text='From the map view, press ? to open the keybindings screen listing commands.')),
+     dict(subject='keybindings', text='From the map view, pressing ? opens the keybindings screen listing commands.')),
+    (dict(text='The control-room control panel displays cabinet temperature.'),
+     dict(text='The control room control-panel displays cabinet temperature.')),
     # Synonymous subjects witnessed in both texts, prose direction/end words, numeric formatting, and full/co-cited paraphrases.
     (dict(subject='baking soda', text='Baking soda (sodium bicarbonate) neutralizes acid spills.'),
      dict(subject='sodium bicarbonate', text='Baking soda (sodium bicarbonate) neutralizes acid spills.')),
@@ -524,8 +526,6 @@ def test_worklist_omits_majority_lines_that_the_type_usage_section_carries():
      dict(text='Wire terminal A1 connects to port B-2.')),
     (dict(text='Rotate the cover counterclockwise to release it.'),
      dict(text='To release the lid, rotate it to the left.')),
-    (dict(text='Notifications are turned off.', tags=['alerts', 'status-banner'], citations=['s1-1']),
-     dict(text='Alerts are disabled.', tags=['alerts', 'status-banner'], citations=['s1-1'])),
     (dict(text='Turn the valve clockwise.'),
      dict(text='Turn the valve clockwise to shut off flow before inspecting the downstream pipe and gauges.')),
 ])
@@ -574,6 +574,47 @@ def test_duplicate_trigger_exercises_three_pair_boundary_and_decimal_context_ind
         ctx.prec = 3
         low_prec = hygiene_trigger(precise)
     assert high_prec == low_prec and high_prec['counts']['duplicate_pairs'] == 0
+
+    # Cross-mentioned distinct subjects, title-case explicit keys, numeric ranges, and majority-tag-only facts must not trigger.
+    cross_valves = [
+        _fact('v1', subject='red valve', text='The red valve supplies both the green valve and the blue valve.'),
+        _fact('v2', subject='green valve', text='The green valve supplies both the red valve and the blue valve.'),
+        _fact('v3', subject='blue valve', text='The blue valve supplies both the red valve and the green valve.'),
+    ]
+    assert hygiene_trigger(cross_valves)['counts']['duplicate_pairs'] == 0
+
+    title_keys = [
+        _fact('k1', subject='map cursor', text='From the map view, press key Left to move the cursor.'),
+        _fact('k2', subject='map cursor', text='From the map view, press key Right to move the cursor.'),
+        _fact('k3', subject='map cursor', text='From the map view, press key Up to move the cursor.'),
+    ]
+    assert hygiene_trigger(title_keys)['counts']['duplicate_pairs'] == 0
+
+    ranges = [
+        _fact('r1', subject='operating range', text='Safe operating range is 10-20 units.'),
+        _fact('r2', subject='operating range', text='Safe operating range is 10-30 units.'),
+        _fact('r3', subject='operating range', text='Safe operating range is 10-40 units.'),
+    ]
+    assert hygiene_trigger(ranges)['counts']['duplicate_pairs'] == 0
+
+    majority_only = [
+        _fact('m1', text='Audio muted.', tags=['system-settings', 'display-options', 'accessibility'], citations=['s1-1']),
+        _fact('m2', text='Subtitles enabled.', tags=['system-settings', 'display-options', 'accessibility'], citations=['s1-1']),
+        _fact('m3', text='Brightness reduced.', tags=['system-settings', 'display-options', 'accessibility'], citations=['s1-1']),
+    ]
+    assert hygiene_trigger(majority_only)['counts']['duplicate_pairs'] == 0
+
+    # Co-cited paraphrases sharing non-majority topical tags with textual overlap are still surfaced.
+    cocited = [
+        _fact('left', text='Notifications are turned off.', tags=['alerts', 'status-banner'], citations=['s1-1']),
+        _fact('right', text='Alerts are disabled.', tags=['alerts', 'status-banner'], citations=['s1-1']),
+        _fact('bg1', text='Fuel gauge sits on the left bezel.', tags=['gauges'], citations=['s1-2']),
+        _fact('bg2', text='Battery indicator shows charge level.', tags=['power'], citations=['s1-3']),
+    ]
+    cands = worklist(cocited, limit=None)['duplicate_candidates']
+    assert [(row['left'], row['right'], row['eligible_for_hygiene_merge']) for row in cands] == [
+        ('left', 'right', True),
+    ]
 
 
 @pytest.mark.parametrize(('left_extra', 'right_extra'), [

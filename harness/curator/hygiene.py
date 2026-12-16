@@ -57,20 +57,22 @@ _QUOTED_CHAR_KEY = re.compile(
 _SINGLE_LETTER_KEY = re.compile(
     rf'(?i)\b{_INPUT_VERBS}\s+(?:key\s+)?([a-z])(?=\s*(?:[,.;:)]|\bthen\b|\bopens?\b|\bcloses?\b|\bselects?\b|\btoggles?\b|\bmoves?\b|\bactivates?\b|\bcancels?\b|\bwith\b|\band\b|\bto\b|\bfor\b|\bin\b|\bon\b|$))'
 )
-_MOD_COMBO = re.compile(r'(?i)\b(CTRL|CONTROL|ALT|SHIFT|META)\s*[+-]\s*([A-Za-z0-9!?*&+/=\\|~@#$%^<>]+)')
-_KEY_WITH_MOD = re.compile(r'(?i)\b([A-Za-z0-9!?*&+/=\\|~@#$%^<>])\s+with\s+(SHIFT|CTRL|CONTROL|ALT)\b')
+_MOD_OPERAND = r'(?:esc|escape|enter|return|tab|space|spacebar|backspace|delete|del|up|down|left|right|home|end|page_up|page_down|f[1-9]|f1[0-2]|[A-Za-z0-9!?*&+/=\\|~@#$%^<>])'
+_MOD_COMBO = re.compile(rf'(?i)\b(CTRL|CONTROL|ALT|SHIFT|META)\s*[+-]\s*({_MOD_OPERAND})(?![A-Za-z0-9_])')
+_KEY_WITH_MOD = re.compile(rf'(?i)\b({_MOD_OPERAND})\s+with\s+(SHIFT|CTRL|CONTROL|ALT)\b')
 _NAMED_KEY_UPPER = re.compile(
     r'\b(ESC|ESCAPE|ENTER|RETURN|TAB|SPACEBAR|BACKSPACE|DELETE|PAGE_UP|PAGE_DOWN|F[1-9]|F1[0-2])\b'
 )
 _NAMED_KEY_UPPER_AFTER_VERB = re.compile(
-    rf'\b(?:press(?:ing|ed)?|send(?:ing|s)?|tap(?:ping|ped)?|hit(?:ting)?|input(?:s|ted)?|Press(?:ing|ed)?|Send(?:ing|s)?|Tap(?:ping|ped)?|Hit(?:ting)?)\s+(?:the\s+)?(?:key\s+)?(UP|DOWN|LEFT|RIGHT|HOME|END|SPACE|DEL)\b'
+    r'\b(?:press(?:ing|ed)?|send(?:ing|s)?|tap(?:ping|ped)?|hit(?:ting)?|input(?:s|ted)?|Press(?:ing|ed)?|Send(?:ing|s)?|Tap(?:ping|ped)?|Hit(?:ting)?)\s+(?:the\s+)?(?:key\s+)?(UP|DOWN|LEFT|RIGHT|HOME|END|SPACE|DEL)\b'
 )
 _NAMED_KEY_CONTEXT = re.compile(
     rf'(?i)(?:\b{_INPUT_VERBS}\s+(?:the\s+)?(?:key\s+)?(esc|escape|enter|return|tab|spacebar|backspace|delete|page_up|page_down)\b'
+    rf'|\b{_INPUT_VERBS}\s+key\s+(up|down|left|right|home|end|space|del)\b'
     rf'|\b(esc|escape|enter|return|tab|space|spacebar|backspace|delete|up|down|left|right|home|end|page_up|page_down)\s+key\b)'
 )
 _NUM_TOKEN = re.compile(
-    r'(?<![A-Za-z0-9._-])(?:(?:(?<=^)|(?<=[\s(\[:=]))[+-])?(?:\d{1,3}(?:,\d{3})+|\d+)(?::\d+)*(?:\.\d+)?(?:\s*(?:°[cf]|am|pm)|%|x)?(?![A-Za-z0-9:]|\.\d)',
+    r'(?<![A-Za-z0-9._])(?<![A-Za-z]-)(?:(?:(?<=^)|(?<=[\s(\[:=]))[+-])?(?:\d{1,3}(?:,\d{3})+|\d+)(?::\d+)*(?:\.\d+)?(?:\s*(?:°[cf]|am|pm)|%|x)?(?![A-Za-z0-9:]|\.\d)',
     re.IGNORECASE,
 )
 # Literal-reading and direct-identity recognition use English wording. The lexical
@@ -100,30 +102,43 @@ def _trigrams(text: str) -> set[str]:
     return {compact[i:i + 3] for i in range(len(compact) - 2)}
 
 
-def _singularize(word: str) -> str:
-    if len(word) > 3 and word.endswith('s') and not word.endswith(('ss', 'us', 'is')):
-        return word[:-1]
+_SUFFIXES = (('ies', 'y'), ('ing', ''), ('ed', ''), ('s', ''))
+
+
+def _stem(word: str) -> str:
+    """Fold one regular English inflection, matching retrieval's stemmer."""
+    for suffix, replacement in _SUFFIXES:
+        if word.endswith(suffix) and not word.endswith('ss') and len(word) - len(suffix) >= 3:
+            return word[:-len(suffix)] + replacement
     return word
 
 
 def _surface_words(text: str) -> set[str]:
     """Normalize words for duplicate matching without stripping prose stopwords."""
-    return {_singularize(_SURFACE_ALIASES.get(word, word)) for word in _words(text)}
+    return {_stem(_SURFACE_ALIASES.get(word, word)) for word in _words(text)}
 
 
 def _norm_subject(subject: str) -> set[str]:
     if not subject:
         return set()
-    return {_singularize(_SURFACE_ALIASES.get(word, word)) for word in _words(subject) if word not in _ARTICLES}
+    return {_stem(_SURFACE_ALIASES.get(word, word)) for word in _words(subject) if word not in _ARTICLES}
+
+
+def _norm_claim(text: str) -> str:
+    return ' '.join(_words(text))
 
 
 def _subjects_compatible(left: dict, right: dict, left_words: set[str], right_words: set[str]) -> bool:
-    """Keep pairs with missing, equivalent, or text-witnessed subjects (including synonymous mentions)."""
+    """Keep pairs with missing, equivalent, subset-witnessed, or identical-claim synonymous subjects."""
     ls, rs = _norm_subject(left.get('subject', '')), _norm_subject(right.get('subject', ''))
     if not ls or not rs or ls == rs:
         return True
     if (ls - rs) and (rs - ls):
-        return (rs - ls) <= left_words and (ls - rs) <= right_words
+        return (
+            (rs - ls) <= left_words
+            and (ls - rs) <= right_words
+            and _norm_claim(left['text']) == _norm_claim(right['text'])
+        )
     return (rs - ls) <= left_words if ls < rs else (ls - rs) <= right_words
 
 
@@ -203,7 +218,7 @@ def _extract_controls(text: str) -> set[str]:
         if key not in mod_keys:
             ctrls.add(key)
     for match in _NAMED_KEY_CONTEXT.finditer(text):
-        raw_key = (match.group(1) or match.group(2)).lower()
+        raw_key = (match.group(1) or match.group(2) or match.group(3)).lower()
         key = _NAMED_KEYS.get(raw_key, raw_key)
         if key not in mod_keys:
             ctrls.add(key)
@@ -659,6 +674,7 @@ def worklist(records: list[dict], *, provenance: dict | None = None, version: st
     tag_words: dict[str, set[str]] = {}
     token_df: Counter[str] = Counter()
     tag_df: Counter[str] = Counter()
+    majority_tag_names = {row['tag'] for row in majority_tags}
     for fact in facts:
         fid = fact['id']
         surface = _fact_surface(fact)
@@ -666,10 +682,15 @@ def worklist(records: list[dict], *, provenance: dict | None = None, version: st
         doc_words[fid] = ws
         doc_trigrams[fid] = _trigrams(surface)
         token_df.update(ws)
-        text_words[fid] = {_singularize(_SURFACE_ALIASES.get(w, w)) for w in _words(fact['text'])}
+        text_words[fid] = {_stem(_SURFACE_ALIASES.get(w, w)) for w in _words(fact['text'])}
         fact_nums[fid] = _extract_numbers(fact['text'])
         fact_ctrls[fid] = _extract_controls(fact['text'])
-        tw = {_singularize(_SURFACE_ALIASES.get(w, w)) for tag in fact.get('tags', ()) for w in _words(tag)}
+        tw = {
+            _stem(_SURFACE_ALIASES.get(w, w))
+            for tag in fact.get('tags', ())
+            if tag not in majority_tag_names
+            for w in _words(tag)
+        }
         tag_words[fid] = tw
         tag_df.update(tw)
     n_facts = len(facts)
@@ -728,7 +749,7 @@ def worklist(records: list[dict], *, provenance: dict | None = None, version: st
         shared_sources = sorted(set(left['citations']) & set(right['citations']))
         full_contain = contain >= 1.0 and min(len(clean_words[lid]), len(clean_words[rid])) >= FULL_CONTAINMENT_MIN_WORDS
         cocited_corroborated = False
-        if shared_sources and sim < DUPLICATE_SIM_THRESHOLD:
+        if shared_sources and word_sim > 0.0 and sim < DUPLICATE_SIM_THRESHOLD:
             ltags = tag_words[lid] - stripped_tag_words
             rtags = tag_words[rid] - stripped_tag_words
             if ltags and rtags and (ltags & rtags):
