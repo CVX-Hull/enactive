@@ -807,7 +807,7 @@ class Knowledge:
             for term in terms:
                 tf = weights.get(term, 0)
                 if tf:
-                    idf = math.log(1 + (count - frequency[term] + 0.5) / (frequency[term] + 0.5))
+                    idf = _ln(1 + (count - frequency[term] + 0.5) / (frequency[term] + 0.5))
                     score += idf * tf * (BM25_K1 + 1) / (tf + BM25_K1 * (1 - BM25_B + BM25_B * length / average))
             scores.append(score)
         return scores
@@ -822,9 +822,29 @@ QUERY_LIMIT = 10
 SEEDS = 10
 HOP, HOP_ARTICLE, HOP_FACT = 0.35, 1.25, 0.70
 BM25_K1, BM25_B = 1.2, 0.75
+_LN2, _SQRT2, _SQRT_HALF = 0.6931471805599453, 1.4142135623730951, 0.7071067811865476
 FUZZY_THRESHOLD = 0.15
 _WORD = re.compile(r'[^\W_]+')
 _SUFFIXES = (('ies', 'y'), ('ing', ''), ('ed', ''), ('s', ''))
+
+
+def _ln(x: float) -> float:
+    """Pure IEEE-754 natural log shared with `tools/player_host/knowledge.mjs` so BM25 IDF is bit-identical across runtimes."""
+    k = 0
+    while x > _SQRT2:
+        x *= 0.5
+        k += 1
+    while x < _SQRT_HALF:
+        x *= 2.0
+        k -= 1
+    y = (x - 1.0) / (x + 1.0)
+    y2 = y * y
+    term = y
+    total = y
+    for denom in (3, 5, 7, 9, 11, 13, 15, 17, 19, 21):
+        term *= y2
+        total += term / denom
+    return k * _LN2 + 2.0 * total
 
 
 def _fold(word: str) -> str:

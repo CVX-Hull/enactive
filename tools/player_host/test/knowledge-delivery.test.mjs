@@ -10,7 +10,7 @@ import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { contest, knowledge } from './delivery-scenario.mjs';
 import { briefingSeedTerms, cutBriefing, openingBriefing, queryKnowledge, rankOverflowEntries, representsUpdate, substantiveDelta,
-  updateDelivery, parseDeliveredKnowledgeJson, redactDeliveryForTelemetry, validateKnowledge, CUT_DELTA_CHARS,
+  updateDelivery, parseDeliveredKnowledgeJson, redactDeliveryForTelemetry, validateKnowledge, validKnowledgeResult, CUT_DELTA_CHARS,
   CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
 import { article, fact, model, position, reply, route, usageRecord, eventStream } from './host-scenario.mjs';
 import { runHost, withPlacedNotices } from '../host.mjs';
@@ -669,4 +669,44 @@ print(json.dumps({q: [[h['id'], h['via']] for h in k.query(q)['hits']] for q in 
   assert.ok(pyHits.lanter.length > 0 && pyHits.lanter.every(([, via]) => via === 'fuzzy'));
   assert.deepEqual(pyHits['zzzz-nomatch'], []);
   assert.deepEqual(pyHits[''], []);
+});
+
+test('queryKnowledge and validKnowledgeResult match Python on combining marks, history_topic, and BM25 float tie-breaks', async () => {
+  const python = process.env.ENACTIVE_TEST_PYTHON;
+  assert.ok(python);
+  const cwd = fileURLToPath(new URL('../../..', import.meta.url));
+  const combiningDoc = {...knowledge(), articles:[], facts:[
+    fact('f-i', {text:'i', seen:position(1)}),
+    fact('f-cafe', {text:'cafe', seen:position(2)}),
+    fact('f-ab', {text:'a\u0301b', seen:position(3)}),
+    fact('f-alpha', {text:'α', seen:position(4)}),
+  ]};
+  validateKnowledge(combiningDoc);
+  const oakDoc = {...knowledge(), articles:[], facts:[
+    fact('short', {text:'oak oak', seen:position(1)}),
+    fact('long', {text:'oak oak oak oak oak red red', seen:position(2)}),
+    fact('other', {text:'red red red', seen:position(3)}),
+  ]};
+  validateKnowledge(oakDoc);
+  const wave2Path = fileURLToPath(new URL('../../../tests/fixtures/delivered-knowledge-7/valid/wave2-full-delivery.json', import.meta.url));
+  const wave2Doc = JSON.parse(await readFile(wave2Path, 'utf8'));
+  const combiningQueries = ['İ', 'cafe\u0301', 'a', 'ᾶ'];
+  const pyOut = JSON.parse(execFileSync(python, ['-c', `
+import json, sys
+from harness.player.knowledge import Knowledge
+data = json.load(sys.stdin)
+kc = Knowledge.from_dict(data['combiningDoc'])
+ko = Knowledge.from_dict(data['oakDoc'])
+kw = Knowledge.from_dict(data['wave2Doc'])
+print(json.dumps({
+  'combining': {q: [[h['id'], h['via']] for h in kc.query(q)['hits']] for q in data['combiningQueries']},
+  'oak': [[h['id'], h['via']] for h in ko.query('oak')['hits']],
+  'history': kw.read('check\\u0301', by='history_topic'),
+}))
+`], {cwd, input:JSON.stringify({combiningDoc, oakDoc, wave2Doc, combiningQueries}), encoding:'utf8'}));
+  for (const q of combiningQueries) {
+    assert.deepEqual(queryKnowledge(combiningDoc, q).hits.map(h => [h.id, h.via]), pyOut.combining[q], q);
+  }
+  assert.deepEqual(queryKnowledge(oakDoc, 'oak').hits.map(h => [h.id, h.via]), pyOut.oak);
+  assert.ok(pyOut.history.records.length > 0 && validKnowledgeResult(pyOut.history));
 });

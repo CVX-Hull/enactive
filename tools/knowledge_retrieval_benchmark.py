@@ -1049,15 +1049,41 @@ def evaluate_adjudicated_queries(
     return dict(queries=len(queries), reference=reference, arms=arms)
 
 
-def _load_attempt3_snapshot(snapshots_dir: Path, query: dict) -> tuple[dict, str]:
+_SHA256_RE = re.compile(r'^[0-9a-f]{64}\Z')
+
+
+def _resolve_attempt3_snapshot_path(snapshots_dir: Path, query: dict) -> Path:
     rel = query.get('snapshot')
-    path = snapshots_dir / rel if rel and (snapshots_dir / rel).is_file() else snapshots_dir / f'{query["version"]}.json'
+    if rel:
+        candidate = snapshots_dir / rel
+        if candidate.is_file():
+            return candidate.resolve()
+        fallback = snapshots_dir / f'{query["version"]}.json'
+        if fallback.is_file():
+            return fallback.resolve()
+        raise FileNotFoundError(f'snapshot missing for {query["version"]!r}: {candidate}')
+    path = snapshots_dir / f'{query["version"]}.json'
     if not path.is_file():
         raise FileNotFoundError(f'snapshot missing for {query["version"]!r}: {path}')
+    return path.resolve()
+
+
+def _require_expected_sha(query: dict) -> str:
+    expected_sha = query.get('sha256') or query.get('snapshot_sha256')
+    if not isinstance(expected_sha, str) or not _SHA256_RE.match(expected_sha):
+        raise ValueError(
+            f'snapshot sha256 required for sealed adjudication {query.get("version")!r}: '
+            f'got {expected_sha!r}'
+        )
+    return expected_sha
+
+
+def _load_attempt3_snapshot(snapshots_dir: Path, query: dict) -> tuple[Path, dict, str]:
+    path = _resolve_attempt3_snapshot_path(snapshots_dir, query)
+    expected_sha = _require_expected_sha(query)
     raw = path.read_bytes()
     actual_sha = hashlib.sha256(raw).hexdigest()
-    expected_sha = query.get('sha256') or query.get('snapshot_sha256')
-    if expected_sha is not None and actual_sha != expected_sha:
+    if actual_sha != expected_sha:
         raise ValueError(
             f'snapshot sha256 mismatch for {query["version"]!r} ({path}): '
             f'expected {expected_sha}, got {actual_sha}'
@@ -1067,16 +1093,17 @@ def _load_attempt3_snapshot(snapshots_dir: Path, query: dict) -> tuple[dict, str
         raise ValueError(
             f'snapshot version mismatch for {path}: expected {query["version"]!r}, got {doc.get("version")!r}'
         )
-    return doc, actual_sha
+    return path, doc, actual_sha
 
 
 def run_attempt3_lexical(adjudications_path: Path, snapshots_dir: Path) -> dict:
     """Evaluate zero-dependency lexical challenger arms (`1`, `3a–3c`, `4a–4c`) on adjudicated snapshots."""
     payload = json.loads(adjudications_path.read_text(encoding='utf-8'))
     queries = payload['queries'] if isinstance(payload, dict) else payload
-    snapshots: dict[tuple[str, str] | str, dict] = {}
+    snapshots: dict[str, dict] = {}
     readers: dict[tuple[str, str], production.Knowledge] = {}
     indexes: dict[tuple[str, str], FTS5Index] = {}
+    verified_paths: dict[Path, tuple[str, str]] = {}
     version_digests: dict[str, str] = {}
     arm_names = ('bm25_1hop', 'bounded_max', 'bounded_target_degree', 'bounded_combined',
                  'fts5', 'fts5_facets', 'fts5_oracle')
@@ -1084,24 +1111,36 @@ def run_attempt3_lexical(adjudications_path: Path, snapshots_dir: Path) -> dict:
     try:
         for query in queries:
             version = query['version']
-            expected_sha = query.get('sha256') or query.get('snapshot_sha256')
-            cache_key = (version, expected_sha) if expected_sha else None
-            if cache_key is not None and cache_key in readers:
-                reader, index = readers[cache_key], indexes[cache_key]
+            expected_sha = _require_expected_sha(query)
+            resolved_path = _resolve_attempt3_snapshot_path(snapshots_dir, query)
+            if resolved_path in verified_paths:
+                cached_version, cached_sha = verified_paths[resolved_path]
+                if cached_sha != expected_sha:
+                    raise ValueError(
+                        f'snapshot sha256 mismatch for {version!r} ({resolved_path}): '
+                        f'expected {expected_sha}, got {cached_sha}'
+                    )
+                if cached_version != version:
+                    raise ValueError(
+                        f'snapshot version mismatch for {resolved_path}: '
+                        f'expected {version!r}, got {cached_version!r}'
+                    )
+                key = (version, cached_sha)
             else:
-                doc, actual_sha = _load_attempt3_snapshot(snapshots_dir, query)
-                key = (version, actual_sha)
+                path, doc, actual_sha = _load_attempt3_snapshot(snapshots_dir, query)
                 if version in version_digests and version_digests[version] != actual_sha:
                     raise ValueError(
                         f'conflicting snapshot digests for version {version!r}: '
                         f'{version_digests[version]} vs {actual_sha}'
                     )
                 version_digests[version] = actual_sha
+                verified_paths[path] = (version, actual_sha)
+                key = (version, actual_sha)
                 if key not in readers:
                     snapshots[version] = doc
                     readers[key] = production.Knowledge.from_dict(doc, version)
                     indexes[key] = FTS5Index(doc)
-                reader, index = readers[key], indexes[key]
+            reader, index = readers[key], indexes[key]
             text = query['query']
             gold = [*query.get('acceptable_fact_ids', ()), *query.get('acceptable_article_ids', ())]
             orders['bm25_1hop'].append([hit['id'] for hit in reader.query(text)['hits']])

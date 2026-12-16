@@ -702,14 +702,14 @@ const foldTerm = word => {
   }
   return word;
 };
-const wordTokens = text => text.split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean);
+const wordTokens = text => text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 const tokenTerms = (text, stopwords) => wordTokens(text)
   .filter(word => !stopwords?.has(word)).map(foldTerm).filter(word => !stopwords?.has(word));
 const terms = text => tokenTerms(folded(text), null);
 export function briefingSeedTerms(text) {
   const normalized = folded(text);
   const out = [];
-  for (const match of normalized.matchAll(/(?<![\p{L}\p{N}\p{M}])(\p{L})-(\p{N}+)(?![\p{L}\p{N}\p{M}])|([\p{L}\p{N}\p{M}]+)/gu)) {
+  for (const match of normalized.matchAll(/(?<![\p{L}\p{N}])(\p{L})-(\p{N}+)(?![\p{L}\p{N}])|([\p{L}\p{N}]+)/gu)) {
     if (match[1]) {
       out.push(match[1], match[2]);
     } else {
@@ -769,6 +769,21 @@ function readingsByKey(facts) {
 const QUERY_SEEDS = 10;
 const QUERY_LIMIT = 10;
 const FUZZY_THRESHOLD = 0.15;
+const LN2 = 0.6931471805599453, SQRT2 = 1.4142135623730951, SQRT_HALF = 0.7071067811865476;
+/** Pure IEEE-754 natural log matching `harness/player/knowledge.py::_ln` bit-for-bit across runtimes. */
+function ln(x) {
+  let k = 0;
+  while (x > SQRT2) { x *= 0.5; k += 1; }
+  while (x < SQRT_HALF) { x *= 2.0; k -= 1; }
+  const y = (x - 1.0) / (x + 1.0);
+  const y2 = y * y;
+  let term = y, total = y;
+  for (const denom of [3, 5, 7, 9, 11, 13, 15, 17, 19, 21]) {
+    term *= y2;
+    total += term / denom;
+  }
+  return k * LN2 + 2.0 * total;
+}
 
 function scoreRecords(knowledge, queryText = '', exactIds = [], {filterStopwords = false} = {}) {
   const records = [...knowledge.articles, ...knowledge.facts];
@@ -783,7 +798,7 @@ function scoreRecords(knowledge, queryText = '', exactIds = [], {filterStopwords
   const average = index.reduce((sum, item) => sum + item.length, 0) / count;
   const idf = new Map(query.map(term => {
     const df = index.reduce((sum, {weights}) => sum + Number(weights.has(term)), 0);
-    return [term, Math.log(1 + (count - df + 0.5) / (df + 0.5))];
+    return [term, ln(1 + (count - df + 0.5) / (df + 0.5))];
   }));
   const k1 = 1.2, b = 0.75;
   const scores = index.map(({weights, length}) => query.reduce((score, term) => {

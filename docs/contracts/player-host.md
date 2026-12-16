@@ -497,8 +497,7 @@ rows (never `source_id`), the active row first, and `text` from every
 row's `text`, each `parked` row's `ready_when`, and `aim` (falling back to `situation` when those
 are empty). Both `world_situation` and tactical `bm25_1hop` ranking use the unified 10-seed
 full-token record index matching query search and apply briefing-only prose stopword filtering to
-query seed text while preserving `can` and single-letter identifiers in hyphenated alphanumeric
-codes.
+query seed text while preserving `can` and single-letter hyphenated numeric codes such as `A-23`.
 
 A premise status prompts rechecking and cannot drop a row or authorize an action.
 `fact_id` pins and value-stamped `state_key` pins

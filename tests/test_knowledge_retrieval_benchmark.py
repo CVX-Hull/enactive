@@ -571,11 +571,15 @@ def test_evaluate_adjudicated_queries_semantic_gate_and_attempt3_cli(tmp_path, c
     assert res['arms']['small']['vs_reference']['gate'] is False
 
     # Exercise CLI mode `--attempt3-adjudications ... --attempt3-snapshots ...`
+    import hashlib
     adj_path = tmp_path / 'adjudications.json'
     snap_dir = tmp_path / 'snapshots'
     snap_dir.mkdir()
-    adj_path.write_text(json.dumps({'queries': queries}))
-    (snap_dir / 'v1.json').write_text(json.dumps(doc))
+    snap_bytes = json.dumps(doc).encode('utf-8')
+    snap_sha = hashlib.sha256(snap_bytes).hexdigest()
+    (snap_dir / 'v1.json').write_bytes(snap_bytes)
+    sealed_queries = [dict(q, snapshot='v1.json', sha256=snap_sha) for q in queries]
+    adj_path.write_text(json.dumps({'queries': sealed_queries}))
     assert bench.main(['--attempt3-adjudications', str(adj_path), '--attempt3-snapshots', str(snap_dir), '--json']) == 0
     cli_out = json.loads(capsys.readouterr().out)
     assert cli_out['schema'] == 'attempt3-lexical-benchmark/1'
@@ -586,12 +590,29 @@ def test_evaluate_adjudicated_queries_semantic_gate_and_attempt3_cli(tmp_path, c
     assert bench.main(['--attempt3-adjudications', str(adj_path), '--attempt3-snapshots', str(snap_dir), '--markdown']) == 0
     assert 'Attempt 3 lexical retrieval evaluation' in capsys.readouterr().out
 
+    # Missing sha256 must fail closed on sealed adjudications.
+    missing_path = tmp_path / 'missing-sha-adjudications.json'
+    missing_path.write_text(json.dumps({'queries': [queries[0]]}))
+    with pytest.raises(ValueError, match='sha256 required'):
+        bench.run_attempt3_lexical(missing_path, snap_dir)
+
     # Declared sha256 mismatch must fail closed instead of scoring an unverified snapshot.
-    bad_queries = [dict(queries[0], sha256='0' * 64)]
+    bad_queries = [dict(queries[0], snapshot='v1.json', sha256='0' * 64)]
     bad_path = tmp_path / 'bad-adjudications.json'
     bad_path.write_text(json.dumps({'queries': bad_queries}))
     with pytest.raises(ValueError, match='sha256 mismatch'):
         bench.run_attempt3_lexical(bad_path, snap_dir)
+
+    # A second distinct snapshot file claiming a cached version + digest must not bypass SHA verification.
+    alt_doc = dict(doc, commit='1' * 40)
+    (snap_dir / 'v1-alt.json').write_bytes(json.dumps(alt_doc).encode('utf-8'))
+    conflicting_path = tmp_path / 'conflict-path-adjudications.json'
+    conflicting_path.write_text(json.dumps({'queries': [
+        dict(queries[0], snapshot='v1.json', sha256=snap_sha),
+        dict(queries[1], snapshot='v1-alt.json', sha256=snap_sha),
+    ]}))
+    with pytest.raises(ValueError, match='sha256 mismatch'):
+        bench.run_attempt3_lexical(conflicting_path, snap_dir)
 
 
 def test_python_and_js_knowledge_rank_identical_orders_on_parity_fixture():
@@ -617,33 +638,50 @@ def test_python_and_js_knowledge_rank_identical_orders_on_parity_fixture():
         player_fact('f-greek2', 'Greek ἀι entry.', 'ἀι', step=25),
         player_fact('f-tie1', 'Identical tie payload.', 'Tie', step=26),
         player_fact('f-tie2', 'Identical tie payload.', 'Tie', step=27),
-        player_fact('f-shadow', 'Old A-23 can.', 'A-23 can', step=28, scope={'game': 'example'},
+        player_fact('f-dot-i', 'i', 'Single i', step=28),
+        player_fact('f-cafe', 'cafe', 'Plain cafe', step=29),
+        player_fact('f-comb-ab', 'a\u0301b', 'Combining split', step=30),
+        player_fact('f-alpha', 'α', 'Greek alpha', step=31),
+        player_fact('f-shadow', 'Old A-23 can.', 'A-23 can', step=32, scope={'game': 'example'},
                     links=[dict(rel='contradicts', target='f-narrow')], shadowed_by=['f-narrow']),
-        player_fact('f-narrow', 'Mode A-23 can.', 'A-23 can', step=29,
+        player_fact('f-narrow', 'Mode A-23 can.', 'A-23 can', step=33,
                     scope={'game': 'example', 'mode': 'hard'}),
     ])
     doc = document(articles, facts)
     reader = bench.production.Knowledge.from_dict(doc)
     queries = [
         'A-23', 'can', 'for after or is no', 'lantern', 'ÉCLAIR', 'A-23 can',
-        'ἀι', 'tie payload', 'lanter', 'zzzz-no-match-anywhere', '',
+        'ἀι', 'tie payload', 'İ', 'cafe\u0301', 'a', 'ᾶ',
+        'lanter', 'zzzz-no-match-anywhere', '',
     ]
     py_orders = {q: [[hit['id'], hit['via']] for hit in reader.query(q)['hits']] for q in queries}
+
+    # Exact three-record BM25 float-precision counterexample (shared IEEE-754 ln prevents Math.log/math.log drift).
+    oak_doc = document([], [
+        player_fact('short', 'oak oak', None, step=1),
+        player_fact('long', 'oak oak oak oak oak red red', None, step=2),
+        player_fact('other', 'red red red', None, step=3),
+    ])
+    oak_py = [[hit['id'], hit['via']] for hit in bench.production.Knowledge.from_dict(oak_doc).query('oak')['hits']]
 
     script = (
         "import { pathToFileURL } from 'node:url';"
         "const mod = await import(pathToFileURL('tools/player_host/knowledge.mjs').href);"
-        "const { doc, queries } = JSON.parse(await new Promise(r => {"
+        "const { doc, queries, oakDoc } = JSON.parse(await new Promise(r => {"
         "  let s=''; process.stdin.on('data', d => s += d); process.stdin.on('end', () => r(s));"
         "}));"
-        "console.log(JSON.stringify(Object.fromEntries(queries.map(q => [q, mod.queryKnowledge(doc, q).hits.map(h => [h.id, h.via])]))));"
+        "console.log(JSON.stringify({"
+        "  orders: Object.fromEntries(queries.map(q => [q, mod.queryKnowledge(doc, q).hits.map(h => [h.id, h.via])])),"
+        "  oak: mod.queryKnowledge(oakDoc, 'oak').hits.map(h => [h.id, h.via]),"
+        "}));"
     )
-    js_orders = json.loads(subprocess.run(
+    js_out = json.loads(subprocess.run(
         [node, '--input-type=module', '-e', script],
         cwd=Path(__file__).resolve().parents[1],
-        input=json.dumps({'doc': doc, 'queries': queries}),
+        input=json.dumps({'doc': doc, 'queries': queries, 'oakDoc': oak_doc}),
         text=True, capture_output=True, check=True,
     ).stdout)
     for query in queries:
-        assert js_orders[query] == py_orders[query], query
-        assert not any(hit[0] == 'f-shadow' for hit in js_orders[query])
+        assert js_out['orders'][query] == py_orders[query], query
+        assert not any(hit[0] == 'f-shadow' for hit in js_out['orders'][query])
+    assert js_out['oak'] == oak_py and len(oak_py) == 2
