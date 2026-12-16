@@ -48,7 +48,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 
-from harness.historical.benchmark_knowledge import project_delivered_v2, project_delivered_v3  # noqa: E402
+from harness.historical.benchmark_knowledge import (  # noqa: E402
+    project_delivered_v2,
+    project_delivered_v3,
+    project_delivered_v4,
+)
 from harness.jsonio import canonical  # noqa: E402
 from harness.player import knowledge as production  # noqa: E402
 
@@ -858,11 +862,17 @@ def _open_snapshot_reader(
         return reader, reader.value
     if schema == 'delivered-knowledge/2':
         derived, _ = project_delivered_v2(doc, where)
-        return derived.knowledge(where), derived.document
+        projected = dict(derived.document, schema=schema)
+        return _HistoricalKnowledge(projected), projected
     if schema == 'delivered-knowledge/3':
         derived = project_delivered_v3(doc)
-        return derived.knowledge(where), derived.document
-    if schema in ('delivered-knowledge/1', 'delivered-knowledge/4', 'delivered-knowledge/5', 'delivered-knowledge/6'):
+        projected = dict(derived.document, schema=schema)
+        return _HistoricalKnowledge(projected), projected
+    if schema == 'delivered-knowledge/4':
+        derived = project_delivered_v4(doc)
+        projected = dict(derived.document, schema=schema)
+        return _HistoricalKnowledge(projected), projected
+    if schema in ('delivered-knowledge/1', 'delivered-knowledge/5', 'delivered-knowledge/6'):
         projected = _project_historical_readonly(doc)
         return _HistoricalKnowledge(projected), projected
     raise ValueError(f'{where}: unsupported delivered-knowledge schema {schema!r}')
@@ -1013,10 +1023,14 @@ class FTS5Index:
         return ranked if limit is None else ranked[:limit]
 
 
+def _snapshot_doc(snapshot: dict | production.Knowledge | _HistoricalKnowledge) -> dict:
+    return snapshot.value if isinstance(snapshot, (production.Knowledge, _HistoricalKnowledge)) else snapshot
+
+
 def _snapshot_flags(snapshot: dict | production.Knowledge | _HistoricalKnowledge | None) -> set[str]:
     if snapshot is None:
         return set()
-    doc = snapshot.value if isinstance(snapshot, (production.Knowledge, _HistoricalKnowledge)) else snapshot
+    doc = _snapshot_doc(snapshot)
     records = list(doc.get('articles', ())) + list(doc.get('facts', ()))
     history = doc.get('history', {})
     return (
@@ -1067,29 +1081,50 @@ def _adjudicated_metrics(rows: list[dict]) -> dict:
     )
 
 
+def _row_identity(row: dict) -> Any:
+    return row['query_id'] if row.get('query_id') is not None else row['number']
+
+
 def semantic_gate(candidate: dict, reference: dict) -> dict:
     """Preregistered Stage 1 semantic-gate comparison (`>= +3` recovered @10 misses and `>= +5 pp` @3 lift)."""
     ref_rows = reference['queries']
     cand_rows = candidate['queries']
-    unique_numbers = len({row['number'] for row in ref_rows}) == len(ref_rows)
-    if unique_numbers and [row['number'] for row in ref_rows] == [row['number'] for row in cand_rows]:
-        def hits(eval_arm: dict, cut: int) -> set:
-            return {row['number'] for row in eval_arm['queries'] if row['fact'] is not None and row['fact'] <= cut}
+    ref_map: dict[Any, dict] = {}
+    for row in ref_rows:
+        key = _row_identity(row)
+        if key in ref_map:
+            raise ValueError(f'duplicate query identity in reference arm: {key!r}')
+        ref_map[key] = row
+    cand_map: dict[Any, dict] = {}
+    for row in cand_rows:
+        key = _row_identity(row)
+        if key in cand_map:
+            raise ValueError(f'duplicate query identity in candidate arm: {key!r}')
+        cand_map[key] = row
+    if set(ref_map) != set(cand_map):
+        missing = sorted(map(str, set(ref_map) - set(cand_map)))[:5]
+        extra = sorted(map(str, set(cand_map) - set(ref_map)))[:5]
+        raise ValueError(
+            f'mismatched query sets in semantic_gate (missing={missing}, extra={extra})'
+        )
 
-        rec_3 = sorted(hits(candidate, 3) - hits(reference, 3))
-        lost_3 = sorted(hits(reference, 3) - hits(candidate, 3))
-        rec_10 = sorted(hits(candidate, 10) - hits(reference, 10))
-        lost_10 = sorted(hits(reference, 10) - hits(candidate, 10))
-    else:
-        def hit_indices(eval_arm: dict, cut: int) -> set[int]:
-            return {i for i, row in enumerate(eval_arm['queries']) if row['fact'] is not None and row['fact'] <= cut}
+    def hits(by_key: dict[Any, dict], cut: int) -> set[Any]:
+        return {k for k, row in by_key.items() if row['fact'] is not None and row['fact'] <= cut}
 
-        c3, r3 = hit_indices(candidate, 3), hit_indices(reference, 3)
-        c10, r10 = hit_indices(candidate, 10), hit_indices(reference, 10)
-        rec_3 = [cand_rows[i]['number'] for i in sorted(c3 - r3)]
-        lost_3 = [ref_rows[i]['number'] for i in sorted(r3 - c3)]
-        rec_10 = [cand_rows[i]['number'] for i in sorted(c10 - r10)]
-        lost_10 = [ref_rows[i]['number'] for i in sorted(r10 - c10)]
+    use_numbers = (
+        len({row['number'] for row in ref_rows}) == len(ref_rows)
+        and all(row.get('lineage') is None for row in ref_rows)
+    )
+
+    def label_list(keys: set[Any]) -> list[Any]:
+        if use_numbers:
+            return sorted(ref_map[k]['number'] for k in keys)
+        return sorted(keys, key=str)
+
+    rec_3 = label_list(hits(cand_map, 3) - hits(ref_map, 3))
+    lost_3 = label_list(hits(ref_map, 3) - hits(cand_map, 3))
+    rec_10 = label_list(hits(cand_map, 10) - hits(ref_map, 10))
+    lost_10 = label_list(hits(ref_map, 10) - hits(cand_map, 10))
 
     delta_3 = len(rec_3) - len(lost_3)
     net_10 = len(rec_10) - len(lost_10)
@@ -1106,6 +1141,71 @@ def semantic_gate(candidate: dict, reference: dict) -> dict:
     }
 
 
+def _build_query_identities(queries: list[dict] | tuple[dict, ...]) -> list[Any]:
+    lineage_num_counts: dict[tuple[str, Any], int] = defaultdict(int)
+    for index, query in enumerate(queries):
+        lineage = query.get('lineage')
+        if lineage is not None:
+            lineage_num_counts[(str(lineage), query.get('number', index + 1))] += 1
+    identities: list[Any] = []
+    for index, query in enumerate(queries):
+        number = query.get('number', index + 1)
+        if query.get('query_id') is not None:
+            identities.append(str(query['query_id']))
+        elif query.get('lineage') is not None:
+            lineage = str(query['lineage'])
+            if lineage_num_counts[(lineage, number)] > 1 and query.get('tool_call_id') is not None:
+                identities.append(f'{lineage}:{number}:{query["tool_call_id"]}')
+            else:
+                identities.append(f'{lineage}:{number}')
+        elif query.get('tool_call_id') is not None:
+            identities.append(str(query['tool_call_id']))
+        elif query.get('snapshot') is not None:
+            identities.append(f'{query["snapshot"]}:{number}')
+        else:
+            identities.append(number)
+    return identities
+
+
+def _resolve_arm_snapshot(
+    snapshots: dict[Any, dict | production.Knowledge | _HistoricalKnowledge] | None,
+    *,
+    qid: Any,
+    snap_path: str | None,
+    sha: str | None,
+    version: str | None,
+) -> dict | production.Knowledge | _HistoricalKnowledge | None:
+    if snapshots is None:
+        return None
+    if snap_path is not None or sha is not None:
+        explicit_keys: list[Any] = []
+        if sha is not None:
+            explicit_keys.append(sha)
+        if snap_path is not None and sha is not None:
+            explicit_keys.append((snap_path, sha))
+        if snap_path is not None and version is not None:
+            explicit_keys.append((snap_path, version))
+        if snap_path is not None:
+            explicit_keys.append(snap_path)
+        matches = [(key, snapshots[key]) for key in explicit_keys if key in snapshots]
+        if not matches:
+            raise ValueError(
+                f'unresolved snapshot identity for query {qid!r} '
+                f'(snapshot={snap_path!r}, sha256={sha!r}, version={version!r})'
+            )
+        first_key, first_snap = matches[0]
+        first_doc = _snapshot_doc(first_snap)
+        for other_key, other_snap in matches[1:]:
+            if other_snap is not first_snap and _snapshot_doc(other_snap) != first_doc:
+                raise ValueError(
+                    f'conflicting snapshot mappings for query {qid!r}: {first_key!r} vs {other_key!r}'
+                )
+        return first_snap
+    if version is not None and version in snapshots:
+        return snapshots[version]
+    return None
+
+
 def evaluate_adjudicated_arm(
     queries: list[dict] | tuple[dict, ...],
     orders: list[list[str]] | tuple[list[str], ...],
@@ -1114,24 +1214,21 @@ def evaluate_adjudicated_arm(
 ) -> dict:
     """Score one arm's ranked ID lists against adjudicated query labels."""
     flags_cache: dict[tuple[str | None, str | None, str | None], set[str]] = {}
+    identities = _build_query_identities(queries)
     rows: list[dict] = []
-    for index, (query, order) in enumerate(zip(queries, orders, strict=True)):
+    for index, (query, order, qid) in enumerate(zip(queries, orders, identities, strict=True)):
         snap_path = query.get('snapshot')
         sha = query.get('sha256') or query.get('snapshot_sha256')
         version = query.get('version')
         cache_key = (snap_path, sha, version)
         if cache_key not in flags_cache:
-            snapshot = None
-            if snapshots:
-                for candidate in (
-                    (snap_path, version) if snap_path is not None else None,
-                    sha,
-                    snap_path,
-                    version,
-                ):
-                    if candidate is not None and candidate in snapshots:
-                        snapshot = snapshots[candidate]
-                        break
+            snapshot = _resolve_arm_snapshot(
+                snapshots,
+                qid=qid,
+                snap_path=snap_path,
+                sha=sha,
+                version=version,
+            )
             flags_cache[cache_key] = _snapshot_flags(snapshot)
         flags = flags_cache[cache_key]
         facts = set(query.get('acceptable_fact_ids', ()))
@@ -1142,7 +1239,8 @@ def evaluate_adjudicated_arm(
         target = first(facts | articles)
         earlier = top[:target - 1] if target else top
         rivals = flags | set(query.get('stale_competitors', ()))
-        rows.append(dict(
+        row = dict(
+            query_id=qid,
             number=query.get('number', index + 1),
             available=bool(facts or articles),
             article_available=bool(articles),
@@ -1156,7 +1254,10 @@ def evaluate_adjudicated_arm(
             flagged=bool(set(earlier) & flags and target),
             competitors_before_hit=[rid for rid in earlier if rid in rivals],
             top10=top,
-        ))
+        )
+        if query.get('lineage') is not None:
+            row['lineage'] = str(query['lineage'])
+        rows.append(row)
     probe_names = sorted({p for q in queries for p in q.get('probes', ())})
     probes = {
         name: _adjudicated_metrics([row for row, q in zip(rows, queries) if name in q.get('probes', ())])
@@ -1271,7 +1372,7 @@ def run_attempt3_lexical(adjudications_path: Path, snapshots_dir: Path) -> dict:
                 verified_paths[path] = (version, actual_sha)
                 key = (version, actual_sha)
                 if key not in readers:
-                    snapshots[version] = doc
+                    snapshots[actual_sha] = doc
                     readers[key] = production.Knowledge.from_dict(doc, version)
                     indexes[key] = FTS5Index(doc)
             reader, index = readers[key], indexes[key]
@@ -1364,16 +1465,24 @@ def rrf_fuse(
         margin = 0.0
 
     if preserve_articles and preserve_from and preserve_slots > 0:
+        effective_slots = preserve_slots if limit is None else min(preserve_slots, limit)
         keep: dict[int, str] = {}
         kept_ids: set[str] = set()
-        for slot, rid in enumerate(preserve_from[:preserve_slots]):
+        for slot, rid in enumerate(preserve_from[:effective_slots]):
             if rid in preserve_articles and rid not in kept_ids:
+                if rid not in tally:
+                    raise ValueError(
+                        f'rrf_fuse protected article {rid!r} at slot {slot} is absent from fusion channels'
+                    )
                 keep[slot] = rid
                 kept_ids.add(rid)
         if keep:
-            order = [rid for rid in order if rid not in kept_ids]
-            for slot, rid in keep.items():
-                order.insert(slot, rid)
+            if max(keep) >= len(order):
+                raise ValueError(
+                    f'rrf_fuse fusion union of size {len(order)} cannot honor protected article slot {max(keep)}'
+                )
+            remaining = iter(rid for rid in order if rid not in kept_ids)
+            order = [keep[i] if i in keep else next(remaining) for i in range(len(order))]
 
     if limit is not None:
         order = order[:limit]
@@ -1410,8 +1519,22 @@ def bm25_margin_route(
         bm_margin = 0.0
     if limit is not None:
         bm_hits = bm_hits[:limit]
-    should_escalate = not (bm_margin >= threshold and bool(bm_hits))
+    should_escalate = not (bool(pairs) and bool(bm_hits) and bm_margin >= threshold)
     return bm_hits, bm_margin, should_escalate
+
+
+def _validate_abstention_rank(value: Any, field: str, idx: int) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f'rows[{idx}].{field} must be a positive integer or None; got {value!r}')
+    return value
+
+
+def _validate_abstention_float(value: Any, field: str, idx: int) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f'rows[{idx}].{field} must be a finite number; got {value!r}')
+    return float(value)
 
 
 def evaluate_abstention_curve(
@@ -1434,9 +1557,27 @@ def evaluate_abstention_curve(
         for value in vals:
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise ValueError(f'{name} must contain finite numbers; got {value!r}')
+    for opt in zero_lexical_options:
+        if not isinstance(opt, bool):
+            raise ValueError(f'zero_lexical_options must contain booleans; got {opt!r}')
 
-    n = len(rows)
-    available = sum(bool(row['available']) for row in rows)
+    validated: list[tuple[bool, bool, float, float, int | None, int | None, int | None]] = []
+    for idx, row in enumerate(rows):
+        avail_flag = row.get('available')
+        if not isinstance(avail_flag, bool):
+            raise ValueError(f'rows[{idx}].available must be bool; got {avail_flag!r}')
+        lex_zero = row.get('lexical_zero')
+        if not isinstance(lex_zero, bool):
+            raise ValueError(f'rows[{idx}].lexical_zero must be bool; got {lex_zero!r}')
+        max_sim = _validate_abstention_float(row.get('max_sim'), 'max_sim', idx)
+        rrf_margin = _validate_abstention_float(row.get('rrf_margin'), 'rrf_margin', idx)
+        f_rank = _validate_abstention_rank(row.get('fact_rank'), 'fact_rank', idx)
+        a_rank = _validate_abstention_rank(row.get('article_rank'), 'article_rank', idx)
+        r_rank = _validate_abstention_rank(row.get('read_rank'), 'read_rank', idx)
+        validated.append((avail_flag, lex_zero, max_sim, rrf_margin, f_rank, a_rank, r_rank))
+
+    n = len(validated)
+    available = sum(item[0] for item in validated)
     unavailable = n - available
     grid: list[dict] = []
     feasible: list[tuple[tuple, dict]] = []
@@ -1444,25 +1585,21 @@ def evaluate_abstention_curve(
     for cos_t in sim_thresholds:
         for margin_t in margin_thresholds:
             for use_zero in zero_lexical_options:
-                use_zero_b = bool(use_zero)
                 abstentions = 0
                 correct_abstentions = 0
                 lost_fact_at_3 = 0
                 lost_fact_at_10 = 0
                 lost_article_at_3 = 0
                 lost_read_at_10 = 0
-                for row in rows:
-                    abstained = (use_zero_b and bool(row['lexical_zero'])) or (
-                        row['max_sim'] <= cos_t and row['rrf_margin'] <= margin_t
+                for avail_flag, lex_zero, max_sim, rrf_margin, f_rank, a_rank, r_rank in validated:
+                    abstained = (use_zero and lex_zero) or (
+                        max_sim <= cos_t and rrf_margin <= margin_t
                     )
                     if not abstained:
                         continue
                     abstentions += 1
-                    if not row['available']:
+                    if not avail_flag:
                         correct_abstentions += 1
-                    f_rank = row['fact_rank']
-                    a_rank = row['article_rank']
-                    r_rank = row['read_rank']
                     if f_rank is not None:
                         if f_rank <= 3:
                             lost_fact_at_3 += 1
@@ -1478,7 +1615,7 @@ def evaluate_abstention_curve(
                 point = dict(
                     cos_t=cos_t,
                     margin_t=margin_t,
-                    use_zero=use_zero_b,
+                    use_zero=use_zero,
                     abstentions=abstentions,
                     correct_abstentions=correct_abstentions,
                     abstention_precision=precision,
@@ -1500,7 +1637,7 @@ def evaluate_abstention_curve(
                         correct_abstentions,
                         precision,
                         -(lost_article_at_3 + lost_read_at_10),
-                        int(use_zero_b),
+                        int(use_zero),
                         -cos_t,
                         -margin_t,
                     )

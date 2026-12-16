@@ -731,9 +731,25 @@ def test_rrf_fuse_weights_dedup_tie_break_article_preservation_and_validation():
         dict(channels=[(['a'], float('nan'))], k=10),
         dict(channels=[(['a'], 1.0)], limit=-1),
         dict(channels=[(['a'], 1.0)], preserve_slots=-1),
+        # Absent baseline article must fail closed instead of being injected into an invalid slot.
+        dict(channels=[(['f1'], 1.0)], limit=2, preserve_articles={'art-absent'},
+             preserve_from=['f1', 'art-absent'], preserve_slots=3),
+        # Slot 2 cannot be honored when the fusion union only has one distinct item.
+        dict(channels=[(['art-3'], 1.0)], limit=10, preserve_articles={'art-3'},
+             preserve_from=['x', 'y', 'art-3'], preserve_slots=3),
     ):
         with pytest.raises(ValueError):
             bench.rrf_fuse(**bad_kwargs)
+
+    # Protected slot indices respect `limit`: rank-3 article is not promoted into rank 2 when limit=2.
+    lim_order, _ = bench.rrf_fuse(
+        [(['f1', 'f2', 'art-3'], 1.0)],
+        k=10, limit=2,
+        preserve_articles={'art-3'},
+        preserve_from=['f1', 'f2', 'art-3'],
+        preserve_slots=3,
+    )
+    assert lim_order == ['f1', 'f2']
 
 
 def test_bm25_margin_route_computes_gap_and_escalation():
@@ -761,9 +777,11 @@ def test_bm25_margin_route_computes_gap_and_escalation():
     _, _, esc_exact = bench.bm25_margin_route(reader, 'lantern', threshold=margin_pair)
     assert esc_exact is False
 
-    # Zero positive BM25+1hop scores fall back to fuzzy hits with margin 0.0 and force escalation.
+    # Zero positive BM25+1hop scores fall back to fuzzy hits with margin 0.0 and force escalation, even at threshold 0.0.
     hits_fuzzy, margin_fuzzy, esc_fuzzy = bench.bm25_margin_route(reader, 'beaco', threshold=0.1)
     assert hits_fuzzy == ['f-unique'] and margin_fuzzy == 0.0 and esc_fuzzy is True
+    hits_fuzzy0, margin_fuzzy0, esc_fuzzy0 = bench.bm25_margin_route(reader, 'beaco', threshold=0.0)
+    assert hits_fuzzy0 == ['f-unique'] and margin_fuzzy0 == 0.0 and esc_fuzzy0 is True
 
     hits_none, margin_none, esc_none = bench.bm25_margin_route(reader, 'zzzz-unmatched', threshold=0.0)
     assert hits_none == [] and margin_none == 0.0 and esc_none is True
@@ -834,6 +852,29 @@ def test_evaluate_abstention_curve_grid_and_best_zero_loss():
     )
     assert infeasible['best_zero_loss'] is None
 
+    # Malformed ranks (NaN, 0, negative, float, bool), non-finite scores, and non-bool flags must fail closed.
+    base_row = dict(available=True, fact_rank=1, article_rank=None, read_rank=None,
+                    max_sim=0.20, rrf_margin=0.01, lexical_zero=False)
+    for field, bad_value in (
+        ('fact_rank', float('nan')),
+        ('fact_rank', 0),
+        ('fact_rank', -1),
+        ('fact_rank', True),
+        ('fact_rank', 1.5),
+        ('article_rank', 0),
+        ('read_rank', float('nan')),
+        ('max_sim', float('nan')),
+        ('rrf_margin', float('inf')),
+        ('available', 1),
+        ('lexical_zero', 'no'),
+    ):
+        with pytest.raises(ValueError):
+            bench.evaluate_abstention_curve(
+                [dict(base_row, **{field: bad_value})],
+                sim_thresholds=(0.5,),
+                margin_thresholds=(0.1,),
+            )
+
 
 def test_evaluate_adjudicated_arm_avoids_version_collisions_across_lineages():
     from test_player_knowledge_query import document, fact as player_fact
@@ -866,6 +907,75 @@ def test_evaluate_adjudicated_arm_avoids_version_collisions_across_lineages():
 
     by_sha = bench.evaluate_adjudicated_arm(queries, orders, snapshots={'a' * 64: doc_a, 'b' * 64: doc_b})
     assert [(r['flagged'], r['exposed']) for r in by_sha['queries']] == [(False, False), (True, True)]
+
+    # Version-only snapshot map must NOT borrow flags across lineages when queries carry explicit path/sha256.
+    with pytest.raises(ValueError, match='unresolved snapshot identity'):
+        bench.evaluate_adjudicated_arm(queries, orders, snapshots={'v1': doc_a})
+
+    # Conflicting path/version and sha256 entries must fail closed instead of silently overriding digest.
+    with pytest.raises(ValueError, match='conflicting snapshot mappings'):
+        bench.evaluate_adjudicated_arm(
+            queries,
+            orders,
+            snapshots={('lin-a/v1.json', 'v1'): doc_b, 'a' * 64: doc_a, 'b' * 64: doc_b},
+        )
+
+
+def test_semantic_gate_is_order_invariant_across_duplicate_numbers_and_rejects_mismatches():
+    # Five distinct lineages each using number=1; one genuine recovery and zero losses must NEVER false-pass when reordered.
+    multi_queries = [
+        dict(number=1, lineage=f'lin-{i}', query=f'q{i}',
+             acceptable_fact_ids=[f'f{i}'], acceptable_article_ids=[], read_proxies=[], stale_competitors=[])
+        for i in range(5)
+    ]
+    ref_orders = [[], ['f1'], ['f2'], [], []]
+    cand_orders = [['f0'], ['f1'], ['f2'], [], []]
+    ref_arm = bench.evaluate_adjudicated_arm(multi_queries, ref_orders)
+    cand_arm = bench.evaluate_adjudicated_arm(multi_queries, cand_orders)
+    aligned = bench.semantic_gate(cand_arm, ref_arm)
+    assert aligned['10'] == dict(recovered=['lin-0:1'], lost=[], net=1)
+    assert aligned['gate'] is False
+
+    # Reordering candidate rows (e.g., rotating) must yield the exact same gate and lineage-qualified identities.
+    reordered_cand = dict(cand_arm, queries=list(reversed(cand_arm['queries'])))
+    rotated = bench.semantic_gate(reordered_cand, ref_arm)
+    assert rotated == aligned
+
+    # Mismatched query sets and duplicate identities must raise ValueError.
+    with pytest.raises(ValueError, match='mismatched query sets'):
+        bench.semantic_gate(dict(cand_arm, queries=cand_arm['queries'][:-1]), ref_arm)
+    with pytest.raises(ValueError, match='duplicate query identity'):
+        bench.semantic_gate(dict(cand_arm, queries=[cand_arm['queries'][0], cand_arm['queries'][0]]), ref_arm)
+
+
+def test_open_snapshot_reader_preserves_original_historical_schemas():
+    from test_player_knowledge_query import document, fact as player_fact
+
+    doc_v2 = delivered(
+        [article('a-clay', 'Clay', 'Dig clay.', [('Use digging stick.', ['f-clay'])])],
+        [fact('f-clay', 'Clay', 'Digging stick extracts clay.', 'procedure')],
+    )
+    doc_v3 = document([], [player_fact('f-clock', 'Starts at 8:00 AM.', 'Clock', step=1)])
+    doc_v3['schema'] = 'delivered-knowledge/3'
+    del doc_v3['frame_clocks']
+    doc_v3['facts'][0]['seen'] = dict(doc_v3['facts'][0]['seen'], actor='001', order=[1, '001', 1])
+    del doc_v3['facts'][0]['statement_kind']
+    doc_v3['facts'][0].update(claim_kind='interface', evidence_basis='observed', condition_unverified=True)
+
+    doc_v4 = document([], [player_fact('f-water', 'Boil water.', 'Water', step=1)])
+    doc_v4['schema'] = 'delivered-knowledge/4'
+    del doc_v4['archive']
+
+    for expected_schema, raw_doc in (
+        ('delivered-knowledge/2', doc_v2),
+        ('delivered-knowledge/3', doc_v3),
+        ('delivered-knowledge/4', doc_v4),
+    ):
+        before = json.dumps(raw_doc)
+        reader, snap_doc = bench._open_snapshot_reader(raw_doc, expected_schema)
+        assert snap_doc['schema'] == expected_schema
+        assert reader.value['schema'] == expected_schema
+        assert json.dumps(raw_doc) == before
 
 
 def test_run_multilin_lexical_schemas_grouping_security_and_cli(tmp_path, capsys):
