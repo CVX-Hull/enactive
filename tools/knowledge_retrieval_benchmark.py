@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import copy
 from dataclasses import dataclass
+import hashlib
 import json
 import math
 import re
@@ -1048,32 +1049,59 @@ def evaluate_adjudicated_queries(
     return dict(queries=len(queries), reference=reference, arms=arms)
 
 
-def _load_attempt3_snapshot(snapshots_dir: Path, query: dict) -> dict:
+def _load_attempt3_snapshot(snapshots_dir: Path, query: dict) -> tuple[dict, str]:
     rel = query.get('snapshot')
-    if rel and (snapshots_dir / rel).is_file():
-        return json.loads((snapshots_dir / rel).read_text(encoding='utf-8'))
-    return json.loads((snapshots_dir / f'{query["version"]}.json').read_text(encoding='utf-8'))
+    path = snapshots_dir / rel if rel and (snapshots_dir / rel).is_file() else snapshots_dir / f'{query["version"]}.json'
+    if not path.is_file():
+        raise FileNotFoundError(f'snapshot missing for {query["version"]!r}: {path}')
+    raw = path.read_bytes()
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    expected_sha = query.get('sha256') or query.get('snapshot_sha256')
+    if expected_sha is not None and actual_sha != expected_sha:
+        raise ValueError(
+            f'snapshot sha256 mismatch for {query["version"]!r} ({path}): '
+            f'expected {expected_sha}, got {actual_sha}'
+        )
+    doc = json.loads(raw.decode('utf-8'))
+    if doc.get('version') != query['version']:
+        raise ValueError(
+            f'snapshot version mismatch for {path}: expected {query["version"]!r}, got {doc.get("version")!r}'
+        )
+    return doc, actual_sha
 
 
 def run_attempt3_lexical(adjudications_path: Path, snapshots_dir: Path) -> dict:
     """Evaluate zero-dependency lexical challenger arms (`1`, `3a–3c`, `4a–4c`) on adjudicated snapshots."""
     payload = json.loads(adjudications_path.read_text(encoding='utf-8'))
     queries = payload['queries'] if isinstance(payload, dict) else payload
-    snapshots: dict[str, dict] = {}
-    readers: dict[str, production.Knowledge] = {}
-    indexes: dict[str, FTS5Index] = {}
+    snapshots: dict[tuple[str, str] | str, dict] = {}
+    readers: dict[tuple[str, str], production.Knowledge] = {}
+    indexes: dict[tuple[str, str], FTS5Index] = {}
+    version_digests: dict[str, str] = {}
     arm_names = ('bm25_1hop', 'bounded_max', 'bounded_target_degree', 'bounded_combined',
                  'fts5', 'fts5_facets', 'fts5_oracle')
     orders: dict[str, list[list[str]]] = {name: [] for name in arm_names}
     try:
         for query in queries:
             version = query['version']
-            if version not in snapshots:
-                doc = _load_attempt3_snapshot(snapshots_dir, query)
-                snapshots[version] = doc
-                readers[version] = production.Knowledge.from_dict(doc, version)
-                indexes[version] = FTS5Index(doc)
-            reader, index = readers[version], indexes[version]
+            expected_sha = query.get('sha256') or query.get('snapshot_sha256')
+            cache_key = (version, expected_sha) if expected_sha else None
+            if cache_key is not None and cache_key in readers:
+                reader, index = readers[cache_key], indexes[cache_key]
+            else:
+                doc, actual_sha = _load_attempt3_snapshot(snapshots_dir, query)
+                key = (version, actual_sha)
+                if version in version_digests and version_digests[version] != actual_sha:
+                    raise ValueError(
+                        f'conflicting snapshot digests for version {version!r}: '
+                        f'{version_digests[version]} vs {actual_sha}'
+                    )
+                version_digests[version] = actual_sha
+                if key not in readers:
+                    snapshots[version] = doc
+                    readers[key] = production.Knowledge.from_dict(doc, version)
+                    indexes[key] = FTS5Index(doc)
+                reader, index = readers[key], indexes[key]
             text = query['query']
             gold = [*query.get('acceptable_fact_ids', ()), *query.get('acceptable_article_ids', ())]
             orders['bm25_1hop'].append([hit['id'] for hit in reader.query(text)['hits']])

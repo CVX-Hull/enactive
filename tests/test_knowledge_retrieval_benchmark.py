@@ -586,6 +586,13 @@ def test_evaluate_adjudicated_queries_semantic_gate_and_attempt3_cli(tmp_path, c
     assert bench.main(['--attempt3-adjudications', str(adj_path), '--attempt3-snapshots', str(snap_dir), '--markdown']) == 0
     assert 'Attempt 3 lexical retrieval evaluation' in capsys.readouterr().out
 
+    # Declared sha256 mismatch must fail closed instead of scoring an unverified snapshot.
+    bad_queries = [dict(queries[0], sha256='0' * 64)]
+    bad_path = tmp_path / 'bad-adjudications.json'
+    bad_path.write_text(json.dumps({'queries': bad_queries}))
+    with pytest.raises(ValueError, match='sha256 mismatch'):
+        bench.run_attempt3_lexical(bad_path, snap_dir)
+
 
 def test_python_and_js_knowledge_rank_identical_orders_on_parity_fixture():
     import shutil
@@ -606,15 +613,22 @@ def test_python_and_js_knowledge_rank_identical_orders_on_parity_fixture():
         player_fact('f-can', 'Metal tin can.', 'Metal can', step=21, tags=['container']),
         player_fact('f-stop', 'For after or is no.', 'After or', step=22),
         player_fact('f-eclair', 'Sweet éclair pastry.', 'Éclair', step=23),
-        player_fact('f-shadow', 'Old A-23 can.', 'A-23 can', step=24, scope={'game': 'example'},
+        player_fact('f-greek1', 'Greek ᾈ entry.', 'ᾈ', step=24),
+        player_fact('f-greek2', 'Greek ἀι entry.', 'ἀι', step=25),
+        player_fact('f-tie1', 'Identical tie payload.', 'Tie', step=26),
+        player_fact('f-tie2', 'Identical tie payload.', 'Tie', step=27),
+        player_fact('f-shadow', 'Old A-23 can.', 'A-23 can', step=28, scope={'game': 'example'},
                     links=[dict(rel='contradicts', target='f-narrow')], shadowed_by=['f-narrow']),
-        player_fact('f-narrow', 'Mode A-23 can.', 'A-23 can', step=25,
+        player_fact('f-narrow', 'Mode A-23 can.', 'A-23 can', step=29,
                     scope={'game': 'example', 'mode': 'hard'}),
     ])
     doc = document(articles, facts)
     reader = bench.production.Knowledge.from_dict(doc)
-    queries = ['A-23', 'can', 'for after or is no', 'lantern', 'ÉCLAIR', 'A-23 can']
-    py_orders = {q: [hit['id'] for hit in reader.query(q)['hits']] for q in queries}
+    queries = [
+        'A-23', 'can', 'for after or is no', 'lantern', 'ÉCLAIR', 'A-23 can',
+        'ἀι', 'tie payload', 'lanter', 'zzzz-no-match-anywhere', '',
+    ]
+    py_orders = {q: [[hit['id'], hit['via']] for hit in reader.query(q)['hits']] for q in queries}
 
     script = (
         "import { pathToFileURL } from 'node:url';"
@@ -622,8 +636,7 @@ def test_python_and_js_knowledge_rank_identical_orders_on_parity_fixture():
         "const { doc, queries } = JSON.parse(await new Promise(r => {"
         "  let s=''; process.stdin.on('data', d => s += d); process.stdin.on('end', () => r(s));"
         "}));"
-        "const all = [...doc.articles, ...doc.facts];"
-        "console.log(JSON.stringify(Object.fromEntries(queries.map(q => [q, mod.rankOverflowEntries(doc, q, [], all).slice(0, 10).map(x => x.id)]))));"
+        "console.log(JSON.stringify(Object.fromEntries(queries.map(q => [q, mod.queryKnowledge(doc, q).hits.map(h => [h.id, h.via])]))));"
     )
     js_orders = json.loads(subprocess.run(
         [node, '--input-type=module', '-e', script],
@@ -632,6 +645,5 @@ def test_python_and_js_knowledge_rank_identical_orders_on_parity_fixture():
         text=True, capture_output=True, check=True,
     ).stdout)
     for query in queries:
-        expected = py_orders[query]
-        assert js_orders[query][:len(expected)] == expected, query
-        assert 'f-shadow' not in js_orders[query][:len(expected)]
+        assert js_orders[query] == py_orders[query], query
+        assert not any(hit[0] == 'f-shadow' for hit in js_orders[query])
