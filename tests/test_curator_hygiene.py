@@ -492,3 +492,160 @@ def test_code_span_keeps_links_and_backticks_literal():
 def test_worklist_omits_majority_lines_that_the_type_usage_section_carries():
     records = [_fact('f1', text='Boil water'), _fact('f2', text='Boil more water')]
     assert 'Majority' not in '\n'.join(worklist_section(records, provenance=PROVENANCE))
+
+
+@pytest.mark.parametrize(('left_extra', 'right_extra'), [
+    (dict(subject='command menu', text='Press Escape to open the command menu.'),
+     dict(subject='command menu', text='Using the Esc key opens the command menu.')),
+    (dict(subject='keybindings', text='From the main view, press ? to open the keybindings screen.'),
+     dict(subject='keybindings screen', text='On the main view, sending key ? opens the keybindings screen.')),
+    (dict(subject='confirmation', text='In the prompt, press Shift+Y to confirm.'),
+     dict(subject='confirmation', text='In the prompt, pressing Y with SHIFT confirms.')),
+    (dict(subject='wooden pole', text='Crafting a wooden pole requires 1 cutting tool and 1 branch.'),
+     dict(subject='wooden pole', text='A wooden pole recipe needs one branch and one tool with cutting.')),
+    (dict(subject='water purification', text='Boiling murky water in a metal pot over fire yields clean water.'),
+     dict(text='Boil murky water in a metal pot over fire to produce clean water.')),
+    (dict(subject='sealed canisters', text='Sealed plastic canisters hold 2 units of clean water.'),
+     dict(subject='sealed canister', text='A sealed plastic canister holds 2 units of clean water.')),
+    (dict(subject='keybindings', text='Press ? to open the keybindings screen.'),
+     dict(subject='keybindings', text='From the map view, pressing ? opens the keybindings screen listing commands.')),
+    (dict(text='The control-room control panel displays cabinet temperature.'),
+     dict(text='The control room control-panel displays cabinet temperature.')),
+    # Synonymous subjects witnessed in both texts, prose direction/end words, numeric formatting, and full/co-cited paraphrases.
+    (dict(subject='baking soda', text='Baking soda (sodium bicarbonate) neutralizes acid spills.'),
+     dict(subject='sodium bicarbonate', text='Baking soda (sodium bicarbonate) neutralizes acid spills.')),
+    (dict(text='Press down on the spring lever at the end of the cycle.'),
+     dict(text='Depress the spring lever at the END of the cycle.')),
+    (dict(text='Turn key A to open the physical latch.'),
+     dict(text='Turn key A to unlock the physical latch.')),
+    (dict(text='The tank holds 1,000 units of water.'),
+     dict(text='The tank holds 1000 units of water.')),
+    (dict(text='Gauge A reads 10. Gauge B reads 20.'),
+     dict(text='Gauge B reads 20. Gauge A reads 10.')),
+    (dict(text='Wire terminal A-1 connects to port B2.'),
+     dict(text='Wire terminal A1 connects to port B-2.')),
+    (dict(text='Rotate the cover counterclockwise to release it.'),
+     dict(text='To release the lid, rotate it to the left.')),
+    (dict(text='Turn the valve clockwise.'),
+     dict(text='Turn the valve clockwise to shut off flow before inspecting the downstream pipe and gauges.')),
+])
+def test_duplicate_detection_catches_genuine_paraphrases_and_equivalent_forms(left_extra, right_extra):
+    rows = [_fact('left', **left_extra), _fact('right', **right_extra)]
+    candidates = worklist(rows, limit=None)['duplicate_candidates']
+    assert [(row['left'], row['right'], row['eligible_for_hygiene_merge']) for row in candidates] == [
+        ('left', 'right', True),
+    ]
+
+
+def test_duplicate_trigger_exercises_three_pair_boundary_and_decimal_context_independence():
+    import decimal
+
+    # Three synonymous-subject duplicates must still trigger hygiene_trigger (duplicate_pairs == 3).
+    synonymous = [
+        _fact('f1', subject='baking soda', text='Baking soda (sodium bicarbonate, bicarb) neutralizes acid.'),
+        _fact('f2', subject='sodium bicarbonate', text='Baking soda (sodium bicarbonate, bicarb) neutralizes acid.'),
+        _fact('f3', subject='bicarb', text='Baking soda (sodium bicarbonate, bicarb) neutralizes acid.'),
+    ]
+    trig = hygiene_trigger(synonymous)
+    assert trig['triggered'] is True and trig['counts']['duplicate_pairs'] == 3 and 'duplicate_pairs' in trig['reasons']
+
+    # Three non-duplicate distinct-subject / distinct-number pairs must not trigger hygiene_trigger.
+    non_dups = [
+        _fact('a1', subject='north door', text='It is locked and requires a key.'),
+        _fact('a2', subject='east window', text='It is locked and requires a key.'),
+        _fact('b1', subject='shovel', text='The log variant takes 9 hours and 1 log.'),
+        _fact('b2', subject='shovel', text='The plank variant takes 3 hours and 1 plank.'),
+        _fact('c1', subject='menu keys', text='From the main view, press ? to open the help list.'),
+        _fact('c2', subject='menu keys', text='From the main view, press * to open the tool list.'),
+    ]
+    assert hygiene_trigger(non_dups)['triggered'] is False
+    assert hygiene_trigger(non_dups)['counts']['duplicate_pairs'] == 0
+
+    # Ambient decimal context precision must not alter duplicate detection or digest.
+    precise = [
+        _fact('p1', subject='meter', text='The meter reads 1234.5 units.'),
+        _fact('p2', subject='meter', text='The meter reads 1234.6 units.'),
+        _fact('p3', subject='meter', text='The meter reads 1234.7 units.'),
+    ]
+    with decimal.localcontext() as ctx:
+        ctx.prec = 28
+        high_prec = hygiene_trigger(precise)
+    with decimal.localcontext() as ctx:
+        ctx.prec = 3
+        low_prec = hygiene_trigger(precise)
+    assert high_prec == low_prec and high_prec['counts']['duplicate_pairs'] == 0
+
+    # Cross-mentioned distinct subjects, title-case explicit keys, numeric ranges, and majority-tag-only facts must not trigger.
+    cross_valves = [
+        _fact('v1', subject='red valve', text='The red valve supplies both the green valve and the blue valve.'),
+        _fact('v2', subject='green valve', text='The green valve supplies both the red valve and the blue valve.'),
+        _fact('v3', subject='blue valve', text='The blue valve supplies both the red valve and the green valve.'),
+    ]
+    assert hygiene_trigger(cross_valves)['counts']['duplicate_pairs'] == 0
+
+    title_keys = [
+        _fact('k1', subject='map cursor', text='From the map view, press key Left to move the cursor.'),
+        _fact('k2', subject='map cursor', text='From the map view, press key Right to move the cursor.'),
+        _fact('k3', subject='map cursor', text='From the map view, press key Up to move the cursor.'),
+    ]
+    assert hygiene_trigger(title_keys)['counts']['duplicate_pairs'] == 0
+
+    ranges = [
+        _fact('r1', subject='operating range', text='Safe operating range is 10-20 units.'),
+        _fact('r2', subject='operating range', text='Safe operating range is 10-30 units.'),
+        _fact('r3', subject='operating range', text='Safe operating range is 10-40 units.'),
+    ]
+    assert hygiene_trigger(ranges)['counts']['duplicate_pairs'] == 0
+
+    majority_only = [
+        _fact('m1', text='Audio muted.', tags=['system-settings', 'display-options', 'accessibility'], citations=['s1-1']),
+        _fact('m2', text='Subtitles enabled.', tags=['system-settings', 'display-options', 'accessibility'], citations=['s1-1']),
+        _fact('m3', text='Brightness reduced.', tags=['system-settings', 'display-options', 'accessibility'], citations=['s1-1']),
+    ]
+    assert hygiene_trigger(majority_only)['counts']['duplicate_pairs'] == 0
+
+    # Co-cited paraphrases sharing non-majority topical tags with textual overlap are still surfaced.
+    cocited = [
+        _fact('left', text='Notifications are turned off.', tags=['alerts', 'status-banner'], citations=['s1-1']),
+        _fact('right', text='Alerts are disabled.', tags=['alerts', 'status-banner'], citations=['s1-1']),
+        _fact('bg1', text='Fuel gauge sits on the left bezel.', tags=['gauges'], citations=['s1-2']),
+        _fact('bg2', text='Battery indicator shows charge level.', tags=['power'], citations=['s1-3']),
+    ]
+    cands = worklist(cocited, limit=None)['duplicate_candidates']
+    assert [(row['left'], row['right'], row['eligible_for_hygiene_merge']) for row in cands] == [
+        ('left', 'right', True),
+    ]
+
+
+@pytest.mark.parametrize(('left_extra', 'right_extra'), [
+    # Distinct subjects (including identical predicate prose and proper-subset modifiers).
+    (dict(subject='north door', text='It is locked and requires a key.'),
+     dict(subject='east window', text='It is locked and requires a key.')),
+    (dict(subject='iron rod', text='The iron rod requires cutting 1 and 1 bar.'),
+     dict(subject='long iron rod', text='The long iron rod requires cutting 1 and 1 long bar.')),
+    (dict(subject='bone awl', text='A bone awl requires cutting 2 and 1 bone, taking 39 minutes.'),
+     dict(subject='wood awl', text='A wood awl requires cutting 2 and 1 wood, taking 19 minutes.')),
+    # Distinct numbers on the same subject.
+    (dict(subject='shovel', text='The log variant of the shovel takes 9 hours and 1 log.'),
+     dict(subject='shovel', text='The plank variant of the shovel takes 3 hours and 1 plank.')),
+    (dict(subject='meter gauge', text='The panel meter reads 150 units at baseline.'),
+     dict(subject='meter gauge', text='The panel meter reads 100 units at baseline.')),
+    # Distinct controls (punctuation key, single-letter key, modifier combo, named key).
+    (dict(subject='menu keys', text='From the main view, press ? to open the help list.'),
+     dict(subject='menu keys', text='From the main view, press * to open the tool list.')),
+    (dict(subject='inventory', text='In the inventory screen, press d to drop the selected item.'),
+     dict(subject='inventory', text='In the inventory screen, press w to wield the selected item.')),
+    (dict(subject='dialog', text='At the confirmation dialog, press Shift+Y to proceed.'),
+     dict(subject='dialog', text='At the confirmation dialog, press Shift+N to cancel.')),
+    (dict(subject='map cursor', text='From the map view, pressing LEFT moves the cursor west.'),
+     dict(subject='map cursor', text='From the map view, pressing RIGHT moves the cursor east.')),
+    # Asymmetric partial containment sharing generic UI/template wording with low similarity/Jaccard.
+    (dict(text='The summary panel lists crafting time and skill level.'),
+     dict(text='The workshop panel lists crafting time, failure chance, activity level, skill level, '
+                'light requirement, and twelve tool alternatives including hammers, saws, chisels, '
+                'knives, and pliers for wooden furniture.')),
+])
+def test_duplicate_detection_rejects_non_duplicate_divergences(left_extra, right_extra):
+    rows = [_fact('left', **left_extra), _fact('right', **right_extra)]
+    assert worklist(rows, limit=None)['duplicate_candidates'] == []
+    assert not hygiene_trigger(rows)['triggered']
