@@ -875,6 +875,18 @@ def test_evaluate_abstention_curve_grid_and_best_zero_loss():
                 margin_thresholds=(0.1,),
             )
 
+    # Missing required rank keys (e.g., passing `fact` instead of `fact_rank`) must fail closed.
+    for req_key in ('fact_rank', 'article_rank', 'read_rank', 'available', 'lexical_zero', 'max_sim', 'rrf_margin'):
+        incomplete = {k: v for k, v in base_row.items() if k != req_key}
+        if req_key == 'fact_rank':
+            incomplete['fact'] = 1
+        with pytest.raises(ValueError, match=f'missing required key {req_key!r}'):
+            bench.evaluate_abstention_curve(
+                [incomplete],
+                sim_thresholds=(0.5,),
+                margin_thresholds=(0.1,),
+            )
+
 
 def test_evaluate_adjudicated_arm_avoids_version_collisions_across_lineages():
     from test_player_knowledge_query import document, fact as player_fact
@@ -920,6 +932,30 @@ def test_evaluate_adjudicated_arm_avoids_version_collisions_across_lineages():
             snapshots={('lin-a/v1.json', 'v1'): doc_b, 'a' * 64: doc_a, 'b' * 64: doc_b},
         )
 
+    # Missing digest mapping must fail closed instead of borrowing flags via a weaker (path, version) mapping.
+    shared_path_queries = [
+        dict(number=1, lineage='lin-a', version='v1', snapshot='v1.json', sha256='a' * 64,
+             query='water', acceptable_fact_ids=['f-shared'], acceptable_article_ids=[], read_proxies=[], stale_competitors=[]),
+        dict(number=2, lineage='lin-b', version='v1', snapshot='v1.json', sha256='b' * 64,
+             query='water', acceptable_fact_ids=['f-shared'], acceptable_article_ids=[], read_proxies=[], stale_competitors=[]),
+    ]
+    with pytest.raises(ValueError, match='missing digest snapshot mapping'):
+        bench.evaluate_adjudicated_arm(
+            shared_path_queries,
+            orders,
+            snapshots={'a' * 64: doc_a, ('v1.json', 'v1'): doc_a},
+        )
+
+    # Path-only mapping must reject a snapshot document whose version disagrees with query['version'].
+    v2_query = [dict(queries[0], version='v2', sha256=None)]
+    with pytest.raises(ValueError, match='snapshot version mismatch'):
+        bench.evaluate_adjudicated_arm(v2_query, [orders[0]], snapshots={'lin-a/v1.json': doc_a})
+
+    # Conflicting sha256 and snapshot_sha256 aliases on the same query must fail closed.
+    alias_conflict = [dict(queries[0], snapshot_sha256='c' * 64)]
+    with pytest.raises(ValueError, match='conflicting sha256'):
+        bench.evaluate_adjudicated_arm(alias_conflict, [orders[0]], snapshots={'a' * 64: doc_a})
+
 
 def test_semantic_gate_is_order_invariant_across_duplicate_numbers_and_rejects_mismatches():
     # Five distinct lineages each using number=1; one genuine recovery and zero losses must NEVER false-pass when reordered.
@@ -940,6 +976,35 @@ def test_semantic_gate_is_order_invariant_across_duplicate_numbers_and_rejects_m
     reordered_cand = dict(cand_arm, queries=list(reversed(cand_arm['queries'])))
     rotated = bench.semantic_gate(reordered_cand, ref_arm)
     assert rotated == aligned
+
+    # Explicit query_id is lineage-qualified so two different lineages reusing q1..q3 are rejected as mismatched sets.
+    lin_a_q = [dict(query_id=f'q{i}', lineage='lin-a', query=f'a{i}', acceptable_fact_ids=[f'f{i}'],
+                    acceptable_article_ids=[], read_proxies=[], stale_competitors=[]) for i in range(3)]
+    lin_b_q = [dict(query_id=f'q{i}', lineage='lin-b', query=f'b{i}', acceptable_fact_ids=[f'f{i}'],
+                    acceptable_article_ids=[], read_proxies=[], stale_competitors=[]) for i in range(3)]
+    with pytest.raises(ValueError, match='mismatched query sets'):
+        bench.semantic_gate(
+            bench.evaluate_adjudicated_arm(lin_b_q, [['f0'], ['f1'], ['f2']]),
+            bench.evaluate_adjudicated_arm(lin_a_q, [[], [], []]),
+        )
+
+    # Unnumbered calls with distinct tool_call_id reordered BEFORE scoring stay aligned and never false-pass.
+    unnumbered = [
+        dict(lineage='lin-x', tool_call_id=f'tc-{i}', query=f'q{i}',
+             acceptable_fact_ids=[f'f{i}'], acceptable_article_ids=[], read_proxies=[], stale_competitors=[])
+        for i in range(5)
+    ]
+    perm = [0, 3, 4, 1, 2]
+    ref_unnum = bench.evaluate_adjudicated_arm(unnumbered, [[], ['f1'], ['f2'], [], []])
+    cand_unnum_aligned = bench.evaluate_adjudicated_arm(unnumbered, [['f0'], ['f1'], ['f2'], [], []])
+    cand_unnum_perm = bench.evaluate_adjudicated_arm(
+        [unnumbered[i] for i in perm],
+        [['f0'], [], [], ['f1'], ['f2']],
+    )
+    gate_aligned = bench.semantic_gate(cand_unnum_aligned, ref_unnum)
+    gate_perm = bench.semantic_gate(cand_unnum_perm, ref_unnum)
+    assert gate_aligned['gate'] is False and gate_aligned['10'] == dict(recovered=['lin-x:tc-0'], lost=[], net=1)
+    assert gate_perm == gate_aligned
 
     # Mismatched query sets and duplicate identities must raise ValueError.
     with pytest.raises(ValueError, match='mismatched query sets'):

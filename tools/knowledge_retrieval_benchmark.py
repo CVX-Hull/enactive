@@ -791,7 +791,7 @@ class _HistoricalKnowledge:
 
 
 def _project_historical_readonly(doc: dict) -> dict:
-    """Project `delivered-knowledge/1,4,5,6` in memory without mutating `doc` or changing its schema string."""
+    """Project `delivered-knowledge/1,5,6` in memory without mutating `doc` or changing its schema string."""
     projected = copy.deepcopy(doc)
     schema = projected.get('schema')
     if schema == 'delivered-knowledge/1':
@@ -1082,7 +1082,11 @@ def _adjudicated_metrics(rows: list[dict]) -> dict:
 
 
 def _row_identity(row: dict) -> Any:
-    return row['query_id'] if row.get('query_id') is not None else row['number']
+    qid = row['query_id'] if row.get('query_id') is not None else row['number']
+    lineage = row.get('lineage')
+    if lineage is not None:
+        return (str(lineage), qid)
+    return qid
 
 
 def semantic_gate(candidate: dict, reference: dict) -> dict:
@@ -1119,7 +1123,16 @@ def semantic_gate(candidate: dict, reference: dict) -> dict:
     def label_list(keys: set[Any]) -> list[Any]:
         if use_numbers:
             return sorted(ref_map[k]['number'] for k in keys)
-        return sorted(keys, key=str)
+        labels = []
+        for k in keys:
+            row = ref_map[k]
+            if row.get('query_id') is not None:
+                labels.append(row['query_id'])
+            elif row.get('lineage') is not None:
+                labels.append(f'{row["lineage"]}:{row["number"]}')
+            else:
+                labels.append(row['number'])
+        return sorted(labels, key=str)
 
     rec_3 = label_list(hits(cand_map, 3) - hits(ref_map, 3))
     lost_3 = label_list(hits(ref_map, 3) - hits(cand_map, 3))
@@ -1141,29 +1154,45 @@ def semantic_gate(candidate: dict, reference: dict) -> dict:
     }
 
 
+def _extract_query_sha(query: dict, qid: Any) -> str | None:
+    sha = query.get('sha256')
+    snap_sha = query.get('snapshot_sha256')
+    if sha is not None and snap_sha is not None and sha != snap_sha:
+        raise ValueError(
+            f'conflicting sha256 ({sha!r}) and snapshot_sha256 ({snap_sha!r}) on query {qid!r}'
+        )
+    return sha if sha is not None else snap_sha
+
+
 def _build_query_identities(queries: list[dict] | tuple[dict, ...]) -> list[Any]:
     lineage_num_counts: dict[tuple[str, Any], int] = defaultdict(int)
-    for index, query in enumerate(queries):
+    for query in queries:
         lineage = query.get('lineage')
-        if lineage is not None:
-            lineage_num_counts[(str(lineage), query.get('number', index + 1))] += 1
+        if lineage is not None and query.get('number') is not None:
+            lineage_num_counts[(str(lineage), query['number'])] += 1
     identities: list[Any] = []
     for index, query in enumerate(queries):
-        number = query.get('number', index + 1)
+        lineage = str(query['lineage']) if query.get('lineage') is not None else None
+        explicit_num = query.get('number')
         if query.get('query_id') is not None:
-            identities.append(str(query['query_id']))
-        elif query.get('lineage') is not None:
-            lineage = str(query['lineage'])
-            if lineage_num_counts[(lineage, number)] > 1 and query.get('tool_call_id') is not None:
-                identities.append(f'{lineage}:{number}:{query["tool_call_id"]}')
+            raw_qid = str(query['query_id'])
+            identities.append(f'{lineage}:{raw_qid}' if lineage is not None else raw_qid)
+        elif lineage is not None and explicit_num is not None:
+            if lineage_num_counts[(lineage, explicit_num)] > 1 and query.get('tool_call_id') is not None:
+                identities.append(f'{lineage}:{explicit_num}:{query["tool_call_id"]}')
             else:
-                identities.append(f'{lineage}:{number}')
+                identities.append(f'{lineage}:{explicit_num}')
         elif query.get('tool_call_id') is not None:
-            identities.append(str(query['tool_call_id']))
-        elif query.get('snapshot') is not None:
-            identities.append(f'{query["snapshot"]}:{number}')
+            tcid = str(query['tool_call_id'])
+            identities.append(f'{lineage}:{tcid}' if lineage is not None else tcid)
+        elif query.get('snapshot') is not None and explicit_num is not None:
+            identities.append(f'{query["snapshot"]}:{explicit_num}')
+        elif explicit_num is not None:
+            identities.append(explicit_num)
+        elif lineage is not None:
+            identities.append(f'{lineage}:{index + 1}')
         else:
-            identities.append(number)
+            identities.append(index + 1)
     return identities
 
 
@@ -1174,20 +1203,32 @@ def _resolve_arm_snapshot(
     snap_path: str | None,
     sha: str | None,
     version: str | None,
+    has_sha_keys: bool,
+    ambiguous_path_ver: set[tuple[str, str]],
+    ambiguous_path: set[str],
 ) -> dict | production.Knowledge | _HistoricalKnowledge | None:
     if snapshots is None:
         return None
     if snap_path is not None or sha is not None:
-        explicit_keys: list[Any] = []
+        digest_keys: list[Any] = []
         if sha is not None:
-            explicit_keys.append(sha)
-        if snap_path is not None and sha is not None:
-            explicit_keys.append((snap_path, sha))
-        if snap_path is not None and version is not None:
-            explicit_keys.append((snap_path, version))
-        if snap_path is not None:
-            explicit_keys.append(snap_path)
-        matches = [(key, snapshots[key]) for key in explicit_keys if key in snapshots]
+            digest_keys.append(sha)
+            if snap_path is not None:
+                digest_keys.append((snap_path, sha))
+        weaker_keys: list[Any] = []
+        if snap_path is not None and version is not None and (snap_path, version) not in ambiguous_path_ver:
+            weaker_keys.append((snap_path, version))
+        if snap_path is not None and snap_path not in ambiguous_path:
+            weaker_keys.append(snap_path)
+
+        digest_matches = [(key, snapshots[key]) for key in digest_keys if key in snapshots]
+        weaker_matches = [(key, snapshots[key]) for key in weaker_keys if key in snapshots]
+        if sha is not None and has_sha_keys and not digest_matches:
+            raise ValueError(
+                f'missing digest snapshot mapping for query {qid!r} '
+                f'(snapshot={snap_path!r}, sha256={sha!r}, version={version!r})'
+            )
+        matches = digest_matches + weaker_matches
         if not matches:
             raise ValueError(
                 f'unresolved snapshot identity for query {qid!r} '
@@ -1200,9 +1241,21 @@ def _resolve_arm_snapshot(
                 raise ValueError(
                     f'conflicting snapshot mappings for query {qid!r}: {first_key!r} vs {other_key!r}'
                 )
+        if version is not None and 'version' in first_doc and first_doc['version'] != version:
+            raise ValueError(
+                f'snapshot version mismatch for query {qid!r}: '
+                f'expected {version!r}, got {first_doc["version"]!r}'
+            )
         return first_snap
     if version is not None and version in snapshots:
-        return snapshots[version]
+        snap = snapshots[version]
+        doc = _snapshot_doc(snap)
+        if 'version' in doc and doc['version'] != version:
+            raise ValueError(
+                f'snapshot version mismatch for query {qid!r}: '
+                f'expected {version!r}, got {doc["version"]!r}'
+            )
+        return snap
     return None
 
 
@@ -1215,10 +1268,32 @@ def evaluate_adjudicated_arm(
     """Score one arm's ranked ID lists against adjudicated query labels."""
     flags_cache: dict[tuple[str | None, str | None, str | None], set[str]] = {}
     identities = _build_query_identities(queries)
-    rows: list[dict] = []
-    for index, (query, order, qid) in enumerate(zip(queries, orders, identities, strict=True)):
+    has_sha_keys = bool(
+        snapshots
+        and any(
+            (isinstance(k, str) and bool(_SHA256_RE.match(k)))
+            or (isinstance(k, tuple) and len(k) == 2 and isinstance(k[1], str) and bool(_SHA256_RE.match(k[1])))
+            for k in snapshots
+        )
+    )
+    path_ver_shas: dict[tuple[str, str], set[str]] = defaultdict(set)
+    path_shas: dict[str, set[str]] = defaultdict(set)
+    extracted_shas: list[str | None] = []
+    for query, qid in zip(queries, identities):
+        sha = _extract_query_sha(query, qid)
+        extracted_shas.append(sha)
         snap_path = query.get('snapshot')
-        sha = query.get('sha256') or query.get('snapshot_sha256')
+        version = query.get('version')
+        if sha is not None and snap_path is not None:
+            path_shas[snap_path].add(sha)
+            if version is not None:
+                path_ver_shas[(snap_path, version)].add(sha)
+    ambiguous_path_ver = {k for k, vals in path_ver_shas.items() if len(vals) > 1}
+    ambiguous_path = {k for k, vals in path_shas.items() if len(vals) > 1}
+
+    rows: list[dict] = []
+    for index, (query, order, qid, sha) in enumerate(zip(queries, orders, identities, extracted_shas, strict=True)):
+        snap_path = query.get('snapshot')
         version = query.get('version')
         cache_key = (snap_path, sha, version)
         if cache_key not in flags_cache:
@@ -1228,6 +1303,9 @@ def evaluate_adjudicated_arm(
                 snap_path=snap_path,
                 sha=sha,
                 version=version,
+                has_sha_keys=has_sha_keys,
+                ambiguous_path_ver=ambiguous_path_ver,
+                ambiguous_path=ambiguous_path,
             )
             flags_cache[cache_key] = _snapshot_flags(snapshot)
         flags = flags_cache[cache_key]
@@ -1304,7 +1382,7 @@ def _resolve_attempt3_snapshot_path(snapshots_dir: Path, query: dict) -> Path:
 
 
 def _require_expected_sha(query: dict) -> str:
-    expected_sha = query.get('sha256') or query.get('snapshot_sha256')
+    expected_sha = _extract_query_sha(query, query.get('number') or query.get('version'))
     if not isinstance(expected_sha, str) or not _SHA256_RE.match(expected_sha):
         raise ValueError(
             f'snapshot sha256 required for sealed adjudication {query.get("version")!r}: '
@@ -1562,18 +1640,22 @@ def evaluate_abstention_curve(
             raise ValueError(f'zero_lexical_options must contain booleans; got {opt!r}')
 
     validated: list[tuple[bool, bool, float, float, int | None, int | None, int | None]] = []
+    required_keys = ('available', 'lexical_zero', 'max_sim', 'rrf_margin', 'fact_rank', 'article_rank', 'read_rank')
     for idx, row in enumerate(rows):
-        avail_flag = row.get('available')
+        for req_key in required_keys:
+            if req_key not in row:
+                raise ValueError(f'rows[{idx}] missing required key {req_key!r}')
+        avail_flag = row['available']
         if not isinstance(avail_flag, bool):
             raise ValueError(f'rows[{idx}].available must be bool; got {avail_flag!r}')
-        lex_zero = row.get('lexical_zero')
+        lex_zero = row['lexical_zero']
         if not isinstance(lex_zero, bool):
             raise ValueError(f'rows[{idx}].lexical_zero must be bool; got {lex_zero!r}')
-        max_sim = _validate_abstention_float(row.get('max_sim'), 'max_sim', idx)
-        rrf_margin = _validate_abstention_float(row.get('rrf_margin'), 'rrf_margin', idx)
-        f_rank = _validate_abstention_rank(row.get('fact_rank'), 'fact_rank', idx)
-        a_rank = _validate_abstention_rank(row.get('article_rank'), 'article_rank', idx)
-        r_rank = _validate_abstention_rank(row.get('read_rank'), 'read_rank', idx)
+        max_sim = _validate_abstention_float(row['max_sim'], 'max_sim', idx)
+        rrf_margin = _validate_abstention_float(row['rrf_margin'], 'rrf_margin', idx)
+        f_rank = _validate_abstention_rank(row['fact_rank'], 'fact_rank', idx)
+        a_rank = _validate_abstention_rank(row['article_rank'], 'article_rank', idx)
+        r_rank = _validate_abstention_rank(row['read_rank'], 'read_rank', idx)
         validated.append((avail_flag, lex_zero, max_sim, rrf_margin, f_rank, a_rank, r_rank))
 
     n = len(validated)
