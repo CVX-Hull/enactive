@@ -27,8 +27,9 @@ colony, management, and other play processes also produce a reviewable story
 Narrative quality never enters the playing agent's objective, curated knowledge, or
 gameplay rewards: authentic play stays primary (`P-TRUTH`), and any future
 chronicle or narrator remains strictly read-only downstream of recorded evidence
-([ADR 008](decisions/008-evaluation-and-spectator.md)). Active implementation and
-play stay CDDA-only until the user names a second game.
+([ADR 008](decisions/008-evaluation-and-spectator.md)). The
+[current design and execution constraints](#constraints-assumptions-and-decisions)
+remain in force.
 
 ## Scope of use and what is guaranteed
 
