@@ -205,13 +205,23 @@ def _flex_deferred(summary: dict) -> bool:
             or (summary.get('host_end') or {}).get('reason') == FLEX_DEFERRED)
 
 
+def _broker_retry_after(summary: dict) -> float | None:
+    record = summary.get('record')
+    if not record:
+        return None
+    log = Path(record)/'host-output.log'
+    if not log.is_file():
+        return None
+    return host_runtime.broker_retry_after(host_runtime._lines(log))
+
+
 def _outcome(summary: dict) -> Outcome:
     state = summary.get('session_state')
     error = summary['run_state'] if summary['run_state'] != 'completed' else None
     sandbox = summary.get('sandbox', {})
     stop = None
     transient = error == 'broker-refusal' and bool(
-        {'rate-breaker-open', 'concurrency-limit'} & set(summary.get('broker_refusals', ())))
+        host_runtime.TRANSIENT_BROKER_REFUSALS & set(summary.get('broker_refusals', ())))
     if 'session_id' in summary and (sandbox.get('survivors') or
             sandbox.get('survivors') is None and _host_ran(summary)):
         stop = 'cleanup-unconfirmed'
@@ -223,12 +233,14 @@ def _outcome(summary: dict) -> Outcome:
         stop = FLEX_DEFERRED
     elif sandbox.get('stopped') in (REQUEST_LIMIT, REQUEST_LIMIT_REJECTED):
         stop = sandbox['stopped']
+    retry_after = _broker_retry_after(summary) if transient and stop is None else None
     return Outcome(state=state, verdicts=tuple(summary.get('verdicts', ())), session_id=summary.get('session_id'),
         refused=transient and stop is None or state is None and bool(error and error.startswith('error: SessionError:')),
         stop=stop, error=error,
         provider_error=sandbox.get('stopped') == 'provider-error' or (summary.get('host_end') or {}).get('reason') == 'provider-error',
         details={k: summary.get(k) for k in ('host_reported_cost_usd', 'requested_service_tier',
-                                             'applied_service_tiers', 'escalation_reason')})
+                                             'applied_service_tiers', 'escalation_reason')},
+        retry_after_seconds=retry_after)
 
 
 def _slice_projector(bounds: Window):

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -240,6 +241,20 @@ def _lines(path: Path) -> list[dict]:
 MAX_TOOL_FAILURES = 16
 TOOL_FAILURE_CHARS = 200
 TOOL_FAILURE_KIND = re.compile(r'[a-z][a-z0-9-]{0,39}')
+TRANSIENT_BROKER_REFUSALS = frozenset(('rate-breaker-open', 'concurrency-limit'))
+MAX_BROKER_RETRY_AFTER_SECONDS = 3600.0
+
+
+def broker_retry_after(rows: list[dict]) -> float | None:
+    """Return the bounded Retry-After delay in seconds from the latest transient broker refusal."""
+    for row in reversed(rows):
+        if row.get('type') != 'broker-refusal' or row.get('code') not in TRANSIENT_BROKER_REFUSALS:
+            continue
+        value = row.get('retry_after')
+        if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= MAX_BROKER_RETRY_AFTER_SECONDS:
+            return float(value)
+        return None
+    return None
 
 
 def _tool_failure(call: dict) -> dict:

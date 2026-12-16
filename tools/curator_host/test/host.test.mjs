@@ -1021,7 +1021,7 @@ test('503 transient admission refusals and 402 broker-closing end the window cle
       ]);
       assert.deepEqual([result.ok, result.reason, result.requests], [true, 'broker-refusal', 1]);
       const refusal = events.find(event => event.type === 'broker-refusal');
-      assert.deepEqual([refusal.code, refusal.status], [code, status]);
+      assert.deepEqual([refusal.code, refusal.status, refusal.retry_after], [code, status, 60]);
       assert.equal(events.filter(event => event.type === 'request-end' && event.retry).length, 0);
     });
   }
@@ -1525,4 +1525,34 @@ test('write_file and finish tool descriptions match WRITABLE_DIRECTORIES includi
   for (const retained of WRITABLE_DIRECTORIES.filter(name => name !== 'scratch')) {
     assert.ok(tools.finish.includes(`${retained}/`), `finish description missing ${retained}/`);
   }
+});
+
+test('broker-refusal parses numeric and HTTP-date Retry-After, bounds extreme delays, and omits invalid values', async t => {
+  t.mock.method(Date, 'now', () => 1_800_000_000_000);
+  const futureDate = new Date(Date.now() + 45_000).toUTCString();
+  const pastDate = new Date(Date.now() - 5_000).toUTCString();
+  for (const [label, headers, expected] of [
+    ['integer seconds', { 'retry-after': '60' }, 60],
+    ['zero seconds', { 'retry-after': '0' }, 0],
+    ['fractional seconds', { 'retry-after': '1.5' }, 1.5],
+    ['HTTP-date', { 'retry-after': futureDate }, 45],
+    ['past HTTP-date', { 'retry-after': pastDate }, 0],
+    ['bounded ceiling', { 'retry-after': '99999' }, 3600],
+    ['missing header', {}, undefined],
+    ['empty header', { 'retry-after': '   ' }, undefined],
+    ['negative seconds', { 'retry-after': '-5' }, undefined],
+    ['non-numeric text', { 'retry-after': 'soon' }, undefined],
+    ['incomplete HTTP-date', { 'retry-after': 'Wed, 1' }, undefined],
+    ['invalid calendar date', { 'retry-after': 'Wed, 31 Feb 2027 00:00:00 GMT' }, undefined],
+    ['overflowing digits', { 'retry-after': '9'.repeat(400) }, undefined],
+  ]) await t.test(label, async sub => {
+    const { result, events } = await session(sub, [
+      () => brokerRefusal('rate-breaker-open', 503, headers),
+      sse([['finish', { summary: 'unreachable' }]]),
+    ]);
+    assert.deepEqual([result.ok, result.reason, result.requests], [true, 'broker-refusal', 1]);
+    const refusal = events.find(event => event.type === 'broker-refusal');
+    assert.equal(refusal.retry_after, expected);
+    if (expected === undefined) assert.equal(Object.hasOwn(refusal, 'retry_after'), false);
+  });
 });

@@ -34,6 +34,7 @@ const SDK_PLACEHOLDER = 'enactive-loopback'; // Pi's client needs a nonempty cre
 const RETRY_STATUSES = [502, 503, 504, 520, 521, 522, 523, 524];
 const TRANSIENT_ADMISSION_REFUSALS = new Set(['rate-breaker-open', 'concurrency-limit']);
 const MAX_RETRY_DELAY_MS = { default: 60_000, flex: 120_000 };
+const MAX_BROKER_RETRY_AFTER_SECONDS = 3600;
 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const positive = value => Number.isSafeInteger(value) && value > 0;
@@ -49,18 +50,23 @@ function closed(value, allowed) {
   requireThat(object(value) && Object.keys(value).every(key => allowed.includes(key)));
 }
 
-function retryHeaders(response, maxRetryDelayMs) {
-  if (RETRY_STATUSES.includes(response.status)) return new Headers({ 'retry-after': '1' });
-  if (response.status !== 429 || response.headers.get('x-should-retry') === 'false') return null;
+function parseRetryAfterMs(response) {
   const after = response.headers.get('retry-after')?.trim();
   if (!after) return null;
   const seconds = /^\d+(?:\.\d+)?$/.test(after) ? Number(after) : NaN;
+  if (Number.isFinite(seconds)) return seconds * 1000;
   const date = Date.parse(after);
   // Date.parse alone accepts incomplete dates such as "Wed, 1".
-  const delay = Number.isFinite(seconds) ? seconds * 1000
-    : Number.isFinite(date) && new Date(date).toUTCString() === after ? date - Date.now() : NaN;
-  if (!Number.isFinite(delay) || delay > maxRetryDelayMs) return null;
-  return new Headers({ 'retry-after': after });
+  if (Number.isFinite(date) && new Date(date).toUTCString() === after) return date - Date.now();
+  return null;
+}
+
+function retryHeaders(response, maxRetryDelayMs) {
+  if (RETRY_STATUSES.includes(response.status)) return new Headers({ 'retry-after': '1' });
+  if (response.status !== 429 || response.headers.get('x-should-retry') === 'false') return null;
+  const delay = parseRetryAfterMs(response);
+  if (delay === null || delay > maxRetryDelayMs) return null;
+  return new Headers({ 'retry-after': response.headers.get('retry-after').trim() });
 }
 
 /** The frozen configuration: model, effort, limits and the broker capability URL. It holds no upstream key. */
@@ -625,7 +631,13 @@ export async function runCurator(options) {
                 const refusalHeader = response.headers.get('x-enactive-broker-refusal');
                 if (refusalHeader !== null) {
                   const code = REFUSAL_CODE.test(refusalHeader) ? refusalHeader : 'broker-refused';
-                  emit('broker-refusal', { request_id: id, actor_id: actorId ?? null, code, status: httpStatus });
+                  const retryAfterMs = parseRetryAfterMs(response);
+                  const retryAfter = retryAfterMs === null ? null
+                    : Math.max(0, Math.min(MAX_BROKER_RETRY_AFTER_SECONDS, Math.round(retryAfterMs) / 1000));
+                  emit('broker-refusal', {
+                    request_id: id, actor_id: actorId ?? null, code, status: httpStatus,
+                    ...(retryAfter !== null ? { retry_after: retryAfter } : {}),
+                  });
                   if ((httpStatus >= 400 && httpStatus < 500)
                       || (httpStatus === 503 && TRANSIENT_ADMISSION_REFUSALS.has(code))) {
                     void response.body?.cancel().catch(() => {});
