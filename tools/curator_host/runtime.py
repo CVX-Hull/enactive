@@ -7,6 +7,7 @@ tooling over sealed traces and imports from here, never the reverse.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -245,14 +246,31 @@ TRANSIENT_BROKER_REFUSALS = frozenset(('rate-breaker-open', 'concurrency-limit')
 MAX_BROKER_RETRY_AFTER_SECONDS = 3600.0
 
 
-def broker_retry_after(rows: list[dict]) -> float | None:
-    """Return the bounded Retry-After delay in seconds from the latest transient broker refusal."""
+def _parse_iso_wall(value: object) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def broker_retry_after(rows: list[dict], *, now: float | None = None) -> float | None:
+    """Return the remaining bounded Retry-After delay in seconds from the latest transient broker refusal."""
     for row in reversed(rows):
         if row.get('type') != 'broker-refusal' or row.get('code') not in TRANSIENT_BROKER_REFUSALS:
             continue
         value = row.get('retry_after')
         if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= MAX_BROKER_RETRY_AFTER_SECONDS:
-            return float(value)
+            delay = float(value)
+            if now is not None and type(now) in (int, float) and math.isfinite(now):
+                refusal_wall = _parse_iso_wall(row.get('wall_time'))
+                if refusal_wall is not None:
+                    return max(0.0, min(delay, refusal_wall + delay - float(now)))
+            return delay
         return None
     return None
 

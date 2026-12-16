@@ -701,7 +701,7 @@ class Runner:
             count += 1
         return count, last
 
-    def _active_escalation(self, now: float) -> str | None:
+    def _active_escalation_deadline(self, now: float) -> float | None:
         settings = self.flex_escalation
         if settings is None:
             return None
@@ -716,8 +716,11 @@ class Runner:
             else:
                 deadline = (row.get('details') or {}).get('flex_cooldown_until')
                 if deadline is not None:
-                    return FLEX_ESCALATION_REASON if now < deadline else None
+                    return deadline if now < deadline else None
         return None
+
+    def _active_escalation(self, now: float) -> str | None:
+        return FLEX_ESCALATION_REASON if self._active_escalation_deadline(now) is not None else None
 
     def _ingestion_escalation(self, now: float) -> tuple[str | None, float | None]:
         """Return `(escalation_reason, flex_cooldown_until)` for the next ingestion session at `now`."""
@@ -729,9 +732,34 @@ class Runner:
             return FLEX_ESCALATION_REASON, now + policy.cooldown_seconds
         return None, None
 
+    def _flex_backoff(self) -> float | None:
+        deferrals, last_deferral = self._flex_streak()
+        if last_deferral is None:
+            return None
+        return last_deferral + FLEX_BACKOFF_SECONDS[min(deferrals, len(FLEX_BACKOFF_SECONDS)) - 1]
+
     def _broker_backoff(self, now: float, *, escalated: bool) -> float | None:
         deadline = self.broker_backoff_until.get(escalated, 0.0)
         return deadline if now < deadline else None
+
+    def _next_dispatch_wall(self, now: float, *, escalated: bool, backoff: float) -> float:
+        """Earliest wall time an ingestion route can dispatch, allowing escalation expiry back to Flex."""
+        if not escalated:
+            return backoff
+        esc_deadline = self._active_escalation_deadline(now)
+        if esc_deadline is None or esc_deadline >= backoff:
+            return backoff
+        policy = self.flex_escalation
+        if policy is not None and self.flex_deferrals() >= policy.after_deferrals:
+            return backoff
+        flex_candidates = [esc_deadline]
+        flex_backoff = self._flex_backoff()
+        if flex_backoff is not None:
+            flex_candidates.append(flex_backoff)
+        flex_broker = self._broker_backoff(esc_deadline, escalated=False)
+        if flex_broker is not None:
+            flex_candidates.append(flex_broker)
+        return min(backoff, max(flex_candidates))
 
     # The publication watch ------------------------------------------------------------------------
 
@@ -953,11 +981,7 @@ class Runner:
                 now = self.clock.time()
                 escalation_reason, _ = self._ingestion_escalation(now)
                 escalated = escalation_reason is not None
-                flex_backoff = None
-                if not escalated:
-                    deferrals, last_deferral = self._flex_streak()
-                    if last_deferral is not None:
-                        flex_backoff = last_deferral + FLEX_BACKOFF_SECONDS[min(deferrals, len(FLEX_BACKOFF_SECONDS)) - 1]
+                flex_backoff = None if escalated else self._flex_backoff()
                 broker_backoff = self._broker_backoff(now, escalated=escalated)
                 candidates = [ts for ts in (flex_backoff, broker_backoff) if ts is not None and now < ts]
                 if candidates:
@@ -981,7 +1005,7 @@ class Runner:
             return True
         if backoff is not None:
             deadline = None if self.drain is None else self.drain['target']['drain_deadline_wall']
-            if deadline is not None and backoff >= deadline:
+            if deadline is not None and self._next_dispatch_wall(now, escalated=escalated, backoff=backoff) >= deadline:
                 self._finish('stopped', 'provider-backoff')
                 return False
             self._write_status()
@@ -1118,10 +1142,12 @@ class Runner:
                      first_operation=first_run['operation'], last_operation=last_run['operation'],
                      started_wall=self.clock.time(), coverage=self.summary())
         escalation_reason, cooldown_until = self._ingestion_escalation(start['started_wall'])
-        broker_backoff = self._broker_backoff(start['started_wall'], escalated=escalation_reason is not None)
+        escalated = escalation_reason is not None
+        broker_backoff = self._broker_backoff(start['started_wall'], escalated=escalated)
         if broker_backoff is not None:
             deadline = None if self.drain is None else self.drain['target']['drain_deadline_wall']
-            if deadline is not None and broker_backoff >= deadline:
+            if deadline is not None and self._next_dispatch_wall(
+                    start['started_wall'], escalated=escalated, backoff=broker_backoff) >= deadline:
                 self._finish('stopped', 'provider-backoff')
                 return False
             self.state = 'polling'

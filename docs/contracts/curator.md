@@ -648,17 +648,25 @@ For future multi-day campaign freezes, the approved zero-schema config challenge
 sets `flex_escalation.after_deferrals` to `2` alongside lineage
 `curator.drain_seconds: 420` (while leaving player frame eviction unchanged).
 
-When the spend broker refuses admission with HTTP `503` `rate-breaker-open` or
-`concurrency-limit`, the host records any valid bounded `retry_after` seconds
+When the spend broker refuses admission with HTTP `503` `rate-breaker-open` (or,
+defensively, `concurrency-limit`, which the broker currently applies only to
+foreground lanes), the host records any valid bounded `retry_after` seconds
 from the HTTP `Retry-After` header on the `broker-refusal` event in
-`host-output.log` and ends the session cleanly without retrying. The runner
-classifies that refusal as a non-failing `lock-refused` outcome (`failed: false`,
-neither advancing the cursor nor counting toward `SESSION_FAILURES` or the Flex
-deferral streak, and leaving the spend broker's persisted breaker intact), records
-`details.broker_retry_after_seconds` in `examined.jsonl`, and withholds both
-ingestion and eligible interleaved hygiene dispatches on that broker route
-(configured vs. escalated `default`) until the recorded `Retry-After` deadline
-passes (replaying the deadline from `examined.jsonl` on restart).
+`host-output.log` and ends the session without retrying. The adapter derives the
+remaining bounded wait from the refusal event's `wall_time` at close-out (even
+when an interrupted unchecked submission causes `unvalidated-submissions`,
+keeping unchecked submissions out of publication). Unless the session already
+produced a validated publication or unknown gate verdict (which retains its
+normal outcome and cursor advancement), the runner classifies that refusal as a
+non-failing `lock-refused` outcome (`failed: false`, neither advancing the
+cursor nor counting toward `SESSION_FAILURES` or the Flex deferral streak, and
+leaving the spend broker's persisted breaker intact), records the remaining
+delay in `details.broker_retry_after_seconds` on the completed `examined.jsonl`
+`end` row, and withholds both ingestion and eligible interleaved hygiene
+dispatches on that broker route (configured vs. escalated `default`) until that
+deadline passes (replaying completed `examined.jsonl` `end` rows on restart; if
+the runner exits before writing `end`, the spend broker's persisted breaker
+remains authoritative).
 
 Session summaries and examined end details record the frozen
 `requested_service_tier`, observed `applied_service_tiers` and nullable
@@ -679,8 +687,10 @@ An in-flight session can settle within the same deadline. The runner then consid
 each actor ended so short tails can produce covering windows. It applies the original
 Flex policy (skipping Flex backoff when `default` escalation is already eligible,
 honoring route-scoped broker `Retry-After` cooldowns, and ending drain cleanly with
-`provider-backoff` / `drain.state: "provider-limited"` if an active backoff meets or
-exceeds `drain_deadline_wall`) and starts no hygiene pass in drain. The multi-day
+`provider-backoff` / `drain.state: "provider-limited"` when no route will become
+unblocked before `drain_deadline_wall`, including when an escalated route's
+cooldown expires back to an unblocked `flex` route in time) and starts no hygiene
+pass in drain. The multi-day
 freeze config challenger pairs `after_deferrals: 2` with `curator.drain_seconds: 420`
 ([15 December grooming decision](../decisions/owner-decisions.md#grooming-post-1385-attempt3-and-curator-policy-2026-12-15)).
 

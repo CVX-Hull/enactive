@@ -205,27 +205,33 @@ def _flex_deferred(summary: dict) -> bool:
             or (summary.get('host_end') or {}).get('reason') == FLEX_DEFERRED)
 
 
-def _broker_retry_after(summary: dict) -> float | None:
+def _broker_retry_after(summary: dict, *, now: float | None = None) -> float | None:
     record = summary.get('record')
     if not record:
         return None
     log = Path(record)/'host-output.log'
     if not log.is_file():
         return None
-    return host_runtime.broker_retry_after(host_runtime._lines(log))
+    return host_runtime.broker_retry_after(host_runtime._lines(log), now=time.time() if now is None else now)
 
 
-def _outcome(summary: dict) -> Outcome:
+def _outcome(summary: dict, *, now: float | None = None) -> Outcome:
     state = summary.get('session_state')
     error = summary['run_state'] if summary['run_state'] != 'completed' else None
     sandbox = summary.get('sandbox', {})
     stop = None
-    transient = error == 'broker-refusal' and bool(
-        host_runtime.TRANSIENT_BROKER_REFUSALS & set(summary.get('broker_refusals', ())))
+    refusals = set(summary.get('broker_refusals', ()))
+    transient_refusal = bool(host_runtime.TRANSIENT_BROKER_REFUSALS & refusals)
+    policy_refusal = bool(refusals - host_runtime.TRANSIENT_BROKER_REFUSALS)
+    host_reason = (summary.get('host_end') or {}).get('reason')
+    transient = (
+        transient_refusal and not policy_refusal
+        and (error == 'broker-refusal' or host_reason == 'unvalidated-submissions')
+    )
     if 'session_id' in summary and (sandbox.get('survivors') or
             sandbox.get('survivors') is None and _host_ran(summary)):
         stop = 'cleanup-unconfirmed'
-    elif error == 'broker-refusal' and not transient:
+    elif (error == 'broker-refusal' or (host_reason == 'unvalidated-submissions' and policy_refusal)) and not transient:
         stop = SPEND_REFUSED
     elif error == 'broker-revoked':
         stop = error
@@ -233,11 +239,11 @@ def _outcome(summary: dict) -> Outcome:
         stop = FLEX_DEFERRED
     elif sandbox.get('stopped') in (REQUEST_LIMIT, REQUEST_LIMIT_REJECTED):
         stop = sandbox['stopped']
-    retry_after = _broker_retry_after(summary) if transient and stop is None else None
+    retry_after = _broker_retry_after(summary, now=now) if transient and stop is None else None
     return Outcome(state=state, verdicts=tuple(summary.get('verdicts', ())), session_id=summary.get('session_id'),
         refused=transient and stop is None or state is None and bool(error and error.startswith('error: SessionError:')),
         stop=stop, error=error,
-        provider_error=sandbox.get('stopped') == 'provider-error' or (summary.get('host_end') or {}).get('reason') == 'provider-error',
+        provider_error=sandbox.get('stopped') == 'provider-error' or host_reason == 'provider-error',
         details={k: summary.get(k) for k in ('host_reported_cost_usd', 'requested_service_tier',
                                              'applied_service_tiers', 'escalation_reason')},
         retry_after_seconds=retry_after)

@@ -1441,3 +1441,77 @@ def test_drain_honors_broker_retry_after_and_escalates_without_post_threshold_sl
     assert r3.poll() and routes[-1].get('escalation_reason') == live.FLEX_ESCALATION_REASON
     assert 'drain_deadline' in routes[-1]
     assert not r3.poll() and r3.reason == 'drained'
+
+
+def test_drain_waits_for_escalation_expiry_when_default_blocked_past_deadline_and_flex_is_free(world):
+    world.play(1, 20)
+    run = world.directory.parent / 'live-esc-expiry'
+    run.mkdir()
+    runner = world.runner(run=run, drain_session='a' * 32,
+                          flex_escalation=FlexEscalation(after_deferrals=2, cooldown_windows=2, cooldown_seconds=40))
+    routes = []
+    outcomes = iter([
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        # Escalated default session gets 110s broker backoff (expires at +110), while escalation expires at +40.
+        Outcome('sealed', refused=True, error='broker-refusal', retry_after_seconds=110.0),
+    ])
+
+    def session(reading, window, label, **route):
+        routes.append(route)
+        nxt = next(outcomes, None)
+        if nxt is not None:
+            return nxt
+        return Outcome('sealed', ({'operation': 'submission', 'status': 'published', 'version': world.publish(window)},),
+                       session_id=label)
+
+    runner.session_call = session
+    assert runner.poll() and routes[-1].get('escalation_reason') is None
+    world.clock.now += 35
+    assert runner.poll() and routes[-1].get('escalation_reason') is None
+    # Escalates immediately at t0; flex_cooldown_until = t0 + 40; default broker backoff = t0 + 110.
+    assert runner.poll() and routes[-1].get('escalation_reason') == live.FLEX_ESCALATION_REASON
+    esc_start = examined(world)[-2]['started_wall']
+    # Drain deadline at esc_start + 80 (< default backoff esc_start + 110, > esc expiry esc_start + 40).
+    write_drain_request(world.directory / 'drain-request.json', 'a' * 32, 20, op(20), esc_start + 80)
+    # Must NOT stop drain prematurely with provider-backoff because Flex becomes eligible at esc_start + 40.
+    assert runner.poll() and polls(world)[-1]['decision']['disposition'] == 'blocked'
+    assert runner.state != 'stopped'
+    world.clock.now = esc_start + 41
+    assert runner.poll() and routes[-1].get('escalation_reason') is None and runner.cursor == 20
+    assert not runner.poll() and runner.reason == 'drained'
+
+
+def test_unvalidated_submissions_interrupted_by_transient_broker_refusal_keeps_retry_after_and_no_failure(tmp_path):
+    from tools.curator_host import live_runner, runtime as host_runtime
+
+    rec = tmp_path / 'rec-unval'
+    rec.mkdir()
+    (rec / 'host-output.log').write_text(
+        json.dumps(dict(type='broker-refusal', code='rate-breaker-open', status=503,
+                        retry_after=60, wall_time='2026-12-15T10:00:00.000Z')) + '\n'
+    )
+    summary = dict(
+        session_id='s-unval', session_state='aborted', run_state='aborted',
+        verdicts=[], broker_refusals=['rate-breaker-open'],
+        host_end=dict(reason='unvalidated-submissions', ok=False),
+        sandbox=dict(stopped=None, returncode=1, survivors=[]),
+        record=str(rec), host_reported_cost_usd=None, requested_service_tier='flex',
+        applied_service_tiers=[], escalation_reason=None,
+    )
+    # Close-out finishes 45s after refusal -> remaining delay is 15s (not 60s).
+    close_now = host_runtime._parse_iso_wall('2026-12-15T10:00:45.000Z')
+    outcome = live_runner._outcome(summary, now=close_now)
+    assert outcome.refused is True and outcome.stop is None
+    assert outcome.retry_after_seconds == pytest.approx(15.0)
+    assert live.classify(outcome) == ('lock-refused', False, False)
+
+    # Policy refusal under unvalidated-submissions still escalates to SPEND_REFUSED.
+    policy_summary = dict(summary, broker_refusals=['reserve-protected'])
+    policy_outcome = live_runner._outcome(policy_summary, now=close_now)
+    assert policy_outcome.stop == live.SPEND_REFUSED and policy_outcome.refused is False
+    assert policy_outcome.retry_after_seconds is None
+
+    # Elapsed refusal past Retry-After clamps remaining wait to 0.0.
+    late_now = host_runtime._parse_iso_wall('2026-12-15T10:02:00.000Z')
+    assert host_runtime.broker_retry_after(host_runtime._lines(rec / 'host-output.log'), now=late_now) == 0.0
