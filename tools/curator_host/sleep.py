@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import time
@@ -745,9 +746,39 @@ def _shadow_candidate(candidate, body, observations, previous, digest, *, world,
     return dict(disposition=disposition, reason=reason, detail=detail, gate=gate, materialized_notes=document)
 
 
+_NEARBY_OP_SEQ = re.compile(r'^op_seq (\d+):')
+
+
+def _packed_packet(body: bytes | None, observations: dict, sampler: str) -> dict:
+    obs_rows, ctx_rows, nearby_seqs = [], [], set()
+    if body is not None:
+        packet = strict_loads(strict_loads(body)['messages'][1]['content'])
+        obs_rows = packet['observations']
+        ctx_rows = packet['context']
+        for row in (*obs_rows, *ctx_rows):
+            for entry in row.get('nearby_operations', ()):
+                if match := _NEARBY_OP_SEQ.match(entry):
+                    nearby_seqs.add(int(match.group(1)))
+    return dict(
+        sampler=sampler,
+        observation_count=len(obs_rows),
+        context_count=len(ctx_rows),
+        observation_sources=[r['source_id'] for r in obs_rows],
+        observation_op_seqs=[r['op_seq'] for r in obs_rows],
+        context_sources=[r['source_id'] for r in ctx_rows],
+        context_op_seqs=[r['op_seq'] for r in ctx_rows],
+        nearby_op_seqs=sorted(nearby_seqs),
+        unchanged_observations=sum(r.get('frame_changed') is False for r in obs_rows),
+        total_unchanged_observations=sum(item.frame_changed is False for item in observations.values()),
+    )
+
+
 def shadow_replay(run: Path, *, settings: sleep_model.ModelSettings, lineage_dir: Path | None = None,
-                  seed_path: Path | None = None, candidate=None, _on_page=lambda page: None) -> dict:
+                  seed_path: Path | None = None, candidate=None, sampler: str = 'stock',
+                  _on_page=lambda page: None) -> dict:
     """Inspect sealed Wake ranges and optionally gate an offline proposal in memory."""
+    if sampler not in sleep_model.OFFLINE_SAMPLERS:
+        raise ValueError(f'Unsupported Sleep sampler: {sampler!r}')
     run, manifest = closed_campaign(run)
     session = manifest['session']
     world, label = (manifest['labels'][name] for name in ('world', 'lineage'))
@@ -788,7 +819,7 @@ def shadow_replay(run: Path, *, settings: sleep_model.ModelSettings, lineage_dir
             reason = 'no_grounded_wake_evidence'
         elif prepared := sleep_model.prepare(
                 settings, seed=notes_seed(current, base, world=world, label=label, key=key),
-                observations=observations, token_budget=budget - reserved):
+                observations=observations, token_budget=budget - reserved, sampler=sampler):
             body, bound = prepared
             reserved += bound
             if candidate is not None:
@@ -802,10 +833,11 @@ def shadow_replay(run: Path, *, settings: sleep_model.ModelSettings, lineage_dir
                              observation_count=len(observations), grounded_observations=grounded,
                              notes_base_sha256=base, prompt_fits=body is not None, reason=reason,
                              request_json=body.decode() if body is not None else None,
-                             request_token_bound=bound, verdict=verdict))
+                             request_token_bound=bound, verdict=verdict,
+                             packed_packet=_packed_packet(body, observations, sampler)))
     if not traces:
         complete = False
-    return dict(schema='sleep-shadow-replay/1', session=session, lineage_key=key, spend_usd='0',
+    return dict(schema='sleep-shadow-replay/1', sampler=sampler, session=session, lineage_key=key, spend_usd='0',
                 manifest_sha256=hashlib.sha256((run/'manifest.json').read_bytes()).hexdigest(),
                 frozen_files=frozen_digests(boundary.ROOT), wake_foreground_tokens=wake['tokens'],
                 wake_foreground_responses=wake['attempts'], wake_usage_complete=complete,
@@ -843,6 +875,8 @@ def parser():
     command.add_argument('--broker-url')
     command.add_argument('--model')
     command.add_argument('--service-tier', default='default')
+    command.add_argument('--sampler', choices=sleep_model.OFFLINE_SAMPLERS, default='stock',
+                         help='Offline shadow-replay observation sampler (default: stock)')
     command.add_argument('--candidate-notes', type=Path,
                          help='JSON file with exactly notes, prunes and evidence_resolved')
     return command
@@ -858,7 +892,8 @@ def main(argv=None):
             candidate = (strict_loads(boundary._bytes(args.candidate_notes, 16 * 1024 * 1024))
                          if args.candidate_notes is not None else None)
             report = shadow_replay(args.run, settings=sleep_model.ModelSettings(args.model, args.service_tier),
-                                   lineage_dir=args.lineage_dir, seed_path=args.base_notes, candidate=candidate)
+                                   lineage_dir=args.lineage_dir, seed_path=args.base_notes, candidate=candidate,
+                                   sampler=args.sampler)
             rendered = json.dumps(report, indent=2, sort_keys=True) + '\n'
             if args.out is None:
                 sys.stdout.write(rendered)
@@ -868,6 +903,8 @@ def main(argv=None):
             print(f'sleep: {exc}', file=sys.stderr)
             return 2
         return 0
+    if args.sampler != 'stock':
+        command.error('--sampler is restricted to --shadow-replay; live Sleep uses stock ordering')
     if not all((args.world, args.lineage, args.session)) or args.lineage_dir or args.base_notes:
         command.error('live Sleep requires --world, --lineage and --session')
     if args.candidate_notes is None and not (args.broker_url and args.model):

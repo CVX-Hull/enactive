@@ -10,9 +10,10 @@ temporal anchor from the supplied observation the delta cites, and computes the 
 """
 from __future__ import annotations
 
-from collections import deque
+from collections import defaultdict, deque
 from dataclasses import dataclass
 import http.client
+from itertools import groupby
 import json
 import math
 import re
@@ -28,6 +29,10 @@ PATH = '/api/v1/chat/completions'
 MIN_COMPLETION_TOKENS = 256
 DEFAULT_MAX_OUTPUT_TOKENS = 2048
 MAX_PROMPT_OBSERVATIONS = 32
+OFFLINE_SAMPLERS = ('stock', 'balanced', 'episode')
+_SAMPLER_ANCHORS = dict(balanced=12, episode=6)
+_ADVERSE_SETTLEMENT = re.compile(r' settled as (?:refused|unknown|partial)\b')
+_REFUSAL_EVIDENCE = re.compile(r'(?:Same request: )?\w+ (?:refused\b|reported (?:refused|an error|unknown|partial)\b)')
 PROVENANCE_FIELDS = ('root_cause', 'rationale', 'predicted_vs_observed')
 # A well-formed anchor for a citation outside the supplied packet; the gate refuses it as `unverified_source`.
 UNSUPPLIED_DIGEST = '0' * 64
@@ -151,6 +156,74 @@ def _observation_order(observations):
     return _interleave(mechanical, fallible, _spread(ordered))
 
 
+def _episode_order(observations, anchor_count: int):
+    """Game-neutral episode-preserving order: spread anchors plus bounded adverse/unchanged windows."""
+    rows = sorted(observations.items(), key=lambda row: (row[1].op_seq, row[0]))
+    if not rows:
+        return
+    by_seq = defaultdict(list)
+    for row in rows:
+        by_seq[row[1].op_seq].append(row)
+
+    unchanged = {seq for seq, items in by_seq.items() if any(item.frame_changed is False for _, item in items)}
+    adverse = {
+        seq for seq, items in by_seq.items()
+        if any(_ADVERSE_SETTLEMENT.search(text)
+               for _, item in items for text in (*item.verified_evidence, *item.nearby_operations))
+    }
+    refused = {
+        seq for seq, items in by_seq.items()
+        if any(_REFUSAL_EVIDENCE.match(text) for _, item in items for text in item.fallible_evidence)
+    }
+    hot = adverse | refused | unchanged
+    recovery = {
+        seq + 1 for seq in hot
+        if seq + 1 in by_seq and any(item.frame_changed is True for _, item in by_seq[seq + 1])
+    }
+    runs = []
+    for seq in sorted(hot):
+        if runs and runs[-1][-1] == seq - 1:
+            runs[-1].append(seq)
+        else:
+            runs.append([seq])
+
+    anchors = list(_spread(rows))[:anchor_count]
+    seen = set()
+
+    def unique(stream):
+        for row in stream:
+            if row[0] not in seen:
+                seen.add(row[0])
+                yield row
+
+    if anchors and not anchors[0][1].grounded:
+        first_grounded = next((row for row in rows if row[1].grounded), None)
+        if first_grounded is not None:
+            yield from unique([first_grounded])
+    yield from unique(anchors)
+
+    def rank(run):
+        risk = 2 if adverse.intersection(run) else int(bool(refused.intersection(run)))
+        return (risk, min(3, len(run)), int(run[-1] + 1 in recovery))
+
+    ordered_runs = []
+    for _, group in groupby(sorted(runs, key=rank, reverse=True), rank):
+        ordered_runs.extend(_spread(list(group)))
+
+    windows = []
+    for run in ordered_runs:
+        end = run[-1]
+        flagged = sorted((adverse | refused).intersection(run))
+        pivot = flagged[0] if flagged else end
+        seqs = (pivot, pivot - 1, pivot + 1, end, end + 1) if flagged else (end, end + 1, end - 1, end - 2, end - 3)
+        windows.append([row for seq in dict.fromkeys(seqs) if seq in by_seq for row in by_seq[seq]])
+
+    for window in windows:
+        if len(seen) + sum(source not in seen for source, _ in window) <= MAX_PROMPT_OBSERVATIONS:
+            yield from unique(window)
+    yield from unique(_observation_order(observations))
+
+
 def _cited(record):
     """A record in the reply's upsert shape: what the model states, without host-owned fields."""
     return dict(id=record['id'], polarity=record['polarity'], authority_tier=record['authority_tier'],
@@ -173,10 +246,12 @@ def _packet_entry(source, item):
     return entry
 
 
-def request_body(settings: ModelSettings, seed, observations, token_budget):
+def request_body(settings: ModelSettings, seed, observations, token_budget, sampler: str = 'stock'):
     """Pack closed evidence and reserve a viable completion inside the RSI allowance.
 
     Grounded observations are the only citable sources; ungrounded frames travel separately as context."""
+    if sampler not in OFFLINE_SAMPLERS:
+        raise ValueError(f'Unsupported Sleep sampler: {sampler!r}')
     min_completion = completion_floor(seed)
     configured_cap = (settings.max_output_tokens if settings.max_output_tokens is not None
                       else max(DEFAULT_MAX_OUTPUT_TOKENS, min_completion))
@@ -203,8 +278,10 @@ def request_body(settings: ModelSettings, seed, observations, token_budget):
 
     if encode(min_completion) is None:
         return None
+    ordered = (_observation_order(observations) if sampler == 'stock'
+               else _episode_order(observations, _SAMPLER_ANCHORS[sampler]))
     grounded = False
-    for source, item in _observation_order(observations):
+    for source, item in ordered:
         if not grounded and not item.grounded:
             continue
         selected[source] = _packet_entry(source, item)
@@ -365,9 +442,11 @@ def call(broker_url: str, body: bytes, *, request_id: str, actor_id: str | None 
     return Reply(proposal, tokens, None, status, spend)
 
 
-def prepare(settings: ModelSettings, *, seed, observations, token_budget: int):
+def prepare(settings: ModelSettings, *, seed, observations, token_budget: int, sampler: str = 'stock'):
     """The wire body and the most tokens the call can spend (prompt bound plus output limit), or None."""
-    built = request_body(settings, seed, observations, token_budget)
+    if sampler not in OFFLINE_SAMPLERS:
+        raise ValueError(f'Unsupported Sleep sampler: {sampler!r}')
+    built = request_body(settings, seed, observations, token_budget, sampler=sampler)
     if built is None:
         return None
     body, output = built

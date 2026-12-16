@@ -583,3 +583,384 @@ def test_archived_player_host_18_uses_frozen_working_state_and_current_delivery_
     assert result['interrupted_goals']['update_plan_commits'] == 1
     assert result['briefing_omissions']['briefings'][0]['printed_counts']['world'] == 1
     assert result['briefing_omissions']['briefings'][0]['printed_counts']['index'] == 1
+
+
+def _sha(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _freeze_actor(campaign, actor, state, *, board_tip=None):
+    actor_dir = campaign.path / 'actors' / actor
+    actor_dir.mkdir(parents=True, exist_ok=True)
+    ws_raw = serialize_working_state(state)
+    (actor_dir / 'working-state.json').write_bytes(ws_raw)
+    files = {'working-state.json': _sha(ws_raw)}
+    if board_tip is not None:
+        bt_raw = (canonical(board_tip, sort_keys=True) + '\n').encode()
+        (actor_dir / 'board-tip.json').write_bytes(bt_raw)
+        files['board-tip.json'] = _sha(bt_raw)
+    write(actor_dir / 'frozen.json', dict(
+        schema='player-host-inputs/8', session=campaign.session, actor_id=actor, files=files))
+    return _sha(ws_raw)
+
+
+def _seal_with_driver(campaign, settled_by_actor, recovery_by_actor=None, cleanup_by_actor=None):
+    recovery_by_actor = recovery_by_actor or {}
+    cleanup_by_actor = cleanup_by_actor or {}
+    previous = None
+    index_rows = []
+    for idx, (actor, events) in enumerate(campaign.traces.items(), 1):
+        if previous is not None:
+            campaign.run.store.set_actor_stage(previous, 'quiescent')
+        campaign.run.actor(actor)
+        previous = actor
+        settled = settled_by_actor[actor]
+        actor_dir = campaign.path / 'actors' / actor
+        actor_dir.mkdir(parents=True, exist_ok=True)
+        (actor_dir / 'host.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in [*events, settled]))
+        cleanup = cleanup_by_actor.get(actor, dict(process_absent=True, group_absent=True, signals=[]))
+        dr = dict(actor_id=actor, index=idx, cleanup=cleanup, settled=settled,
+                  recovery=recovery_by_actor.get(actor))
+        dr_path = actor_dir / 'driver-receipt.json'
+        write(dr_path, dr)
+        index_rows.append(dict(actor_id=actor, ref=f'actors/{actor}/driver-receipt.json',
+                               sha256=_sha(dr_path.read_bytes())))
+    index_path = campaign.path / 'actors.jsonl'
+    index_path.write_text(''.join(json.dumps(row) + '\n' for row in index_rows))
+    driver_path = campaign.path / 'driver.json'
+    write(driver_path, dict(schema='player-driver/11', session=campaign.session,
+                            actor_count=len(index_rows),
+                            actor_index_sha256=_sha(index_path.read_bytes()),
+                            board_tip=settled_by_actor[previous]['board_tip']))
+    receipt = json.loads((campaign.path / 'receipt.json').read_text())
+    receipt['manifest_sha256'] = _sha((campaign.path / 'manifest.json').read_bytes())
+    receipt['driver_ref'] = dict(ref='driver.json', actor_count=len(index_rows),
+                                 sha256=_sha(driver_path.read_bytes()))
+    write(campaign.path / 'receipt.json', receipt)
+    campaign.run.store.seal_and_close()
+    return index_rows
+
+
+def _aborted_actor_fixture(tmp_path):
+    campaign = Campaign(tmp_path / 'admission')
+    p1 = dict(id='p1', text='Check the supply room.', status='parked', ready_when='When the hallway is quiet.',
+              abandon_when=None, parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+    p2 = dict(id='p2', text='Inspect the shelter gate.', status='active', ready_when=None,
+              abandon_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+    p3 = dict(id='p3', text='Check the rooftop stairs.', status='parked', ready_when='At noon.',
+              abandon_when=None, parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+    opening = empty_working_state()
+    v1 = dict(opening, revision=1, next_id=4, items=[p1, p2, p3])
+    p2_progressed = dict(p2, text='Inspect the eastern shelter gate.')
+    v2 = dict(v1, revision=2, items=[p1, p2_progressed, p3])
+    v3 = dict(v2, revision=3, items=[
+        dict(p1, status='active', parked_at_cut=None),
+        dict(p2_progressed, status='parked', ready_when='After checking the room.', parked_at_cut=0),
+        p3,
+    ])
+    campaign.board('working-state.json', opening)
+    _freeze_actor(campaign, 'actor-1', opening)
+    campaign.turn('actor-1', 'request-1')
+    tip1_commit = campaign.commit('actor-1', 'request-1', v1)
+    tip1 = dict(ordinal=1, commit_sha256=tip1_commit, state_sha256=working_state_sha256(v1))
+    campaign.event('actor-1', type='abort', request_id='request-2', reason='request-timeout')
+    _freeze_actor(campaign, 'actor-2', v1)
+    campaign.turn('actor-2', 'request-1')
+    tip2_commit = campaign.commit('actor-2', 'request-1', v2, parent=tip1_commit)
+    campaign.turn('actor-2', 'request-2')
+    tip3_commit = campaign.commit('actor-2', 'request-2', v3, parent=tip2_commit)
+    tip3 = dict(ordinal=3, commit_sha256=tip3_commit, state_sha256=working_state_sha256(v3))
+    campaign.event('actor-2', type='player-finish', request_id='request-2', working_state_sha256=tip3['state_sha256'])
+    campaign.board('actors/actor-2/working-state-final.json', v3)
+    index_rows = _seal_with_driver(
+        campaign,
+        settled_by_actor={
+            'actor-1': dict(type='settled', ok=False, reason='request-timeout', board_tip=tip1),
+            'actor-2': dict(type='settled', ok=True, reason='task_complete', board_tip=tip3),
+        },
+        recovery_by_actor={'actor-1': dict(reason='request-timeout', successor_index=2)},
+    )
+    return campaign, tip1, v1, v3, index_rows
+
+
+def test_verified_aborted_actor_recovery_is_attributed_separately(tmp_path):
+    campaign, tip1, v1, _v2, index_rows = _aborted_actor_fixture(tmp_path)
+    report = endurance_eval.evaluate([campaign.path])
+    goals = report['interrupted_goals']
+
+    assert goals['carry_opportunities'] == []
+    assert goals['successor_recoveries'] == 0
+    assert all(snap['cause'] != 'final' for snap in goals['state_snapshots'])
+
+    boundary, = goals['aborted_actor_boundaries']
+    assert boundary == dict(
+        session=campaign.session,
+        actor='actor-1',
+        successor='actor-2',
+        abort_reason='request-timeout',
+        board_tip=tip1,
+        opening_state_sha256=working_state_sha256(v1),
+        driver_receipt_sha256=index_rows[0]['sha256'],
+        items_carried=3,
+        classification='verified_aborted_actor_recovery',
+    )
+    carries = goals['aborted_actor_carry_opportunities']
+    assert len(carries) == 3
+    assert all(row['boundary'] == 'actor'
+               and row['classification'] == 'verified_aborted_actor_recovery'
+               and row['abort_reason'] == 'request-timeout' for row in carries)
+    assert {row['item_id']: (row['recovery']['kind'] if row['recovery'] else None) for row in carries} == {
+        'p1': 'resumed', 'p2': 'plan_progressed', 'p3': None}
+    assert goals['aborted_actor_successor_recoveries'] == 2
+    assert 'Verified aborted-actor boundaries recorded 1 transition(s), 3 carry opportunities, and 2 successor recoveries.' in endurance_eval.markdown(report)
+
+
+def test_verified_zero_commit_aborted_actor_and_cut_boundary_clearing(tmp_path):
+    # 0-commit abort at revision 0 recovers cleanly; later verified cut clears pending_aborted into normal carries.
+    campaign = Campaign(tmp_path / 'admission')
+    p1 = dict(id='p1', text='Check the latch.', status='parked', ready_when='At dawn.',
+              abandon_when=None, parked_at_cut=0, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+    opening = dict(empty_working_state(), next_id=2, items=[p1])
+    cut1 = dict(opening, revision=1, cut_count=1, items=[dict(p1, progress=dict(decisions=0, rewrites=0, cuts=1))])
+    resumed = dict(cut1, revision=2, items=[dict(cut1['items'][0], status='active', parked_at_cut=None)])
+    campaign.board('working-state.json', opening)
+    _freeze_actor(campaign, 'actor-1', opening)
+    campaign.turn('actor-1', 'request-1')
+    _freeze_actor(campaign, 'actor-2', opening)
+    campaign.turn('actor-2', 'request-1')
+    c1 = campaign.commit('actor-2', None, cut1, cause='cut')
+    campaign.turn('actor-2', 'request-2', cut='cut', board=cut1)
+    c2 = campaign.commit('actor-2', 'request-2', resumed, parent=c1)
+    tip2 = dict(ordinal=2, commit_sha256=c2, state_sha256=working_state_sha256(resumed))
+    campaign.board('actors/actor-2/working-state-final.json', resumed)
+    _seal_with_driver(
+        campaign,
+        settled_by_actor={
+            'actor-1': dict(type='settled', ok=False, reason='provider-error', board_tip=None),
+            'actor-2': dict(type='settled', ok=True, reason='task_complete', board_tip=tip2),
+        },
+        recovery_by_actor={'actor-1': dict(reason='provider-error', successor_index=2)},
+    )
+    goals = endurance_eval.evaluate([campaign.path])['interrupted_goals']
+    assert len(goals['aborted_actor_boundaries']) == 1
+    assert goals['aborted_actor_boundaries'][0]['board_tip'] is None
+    assert goals['aborted_actor_carry_opportunities'][0]['recovery'] is None
+    assert goals['aborted_actor_successor_recoveries'] == 0
+    # Recovery after the context-cut credits the latest context-cut carry, not the earlier aborted-actor carry.
+    assert goals['successor_recoveries'] == 1
+    assert goals['carry_opportunities'][0]['boundary'] == 'context-cut'
+
+
+@pytest.mark.parametrize('tamper', [
+    'missing-driver', 'manifest-digest', 'driver-digest', 'actor-index-digest', 'driver-receipt-digest',
+    'settled-ok-true', 'cleanup-signal', 'bad-recovery', 'trace-settled-mismatch', 'board-tip-mismatch',
+    'successor-frozen-mismatch', 'successor-state-mismatch',
+])
+def test_aborted_actor_verification_fails_closed_on_missing_or_tampered_evidence(tmp_path, tamper):
+    campaign, tip1, v1, _v2, _ = _aborted_actor_fixture(tmp_path)
+    run = campaign.path
+    if tamper == 'missing-driver':
+        (run / 'driver.json').unlink()
+    elif tamper == 'manifest-digest':
+        receipt = json.loads((run / 'receipt.json').read_text())
+        receipt['manifest_sha256'] = '0' * 64
+        write(run / 'receipt.json', receipt)
+    elif tamper == 'driver-digest':
+        receipt = json.loads((run / 'receipt.json').read_text())
+        receipt['driver_ref']['sha256'] = '0' * 64
+        write(run / 'receipt.json', receipt)
+    elif tamper == 'actor-index-digest':
+        drv = json.loads((run / 'driver.json').read_text())
+        drv['actor_index_sha256'] = '0' * 64
+        write(run / 'driver.json', drv)
+    elif tamper == 'driver-receipt-digest':
+        rows = [json.loads(line) for line in (run / 'actors.jsonl').read_text().splitlines()]
+        rows[0]['sha256'] = '0' * 64
+        (run / 'actors.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    elif tamper == 'settled-ok-true':
+        dr = json.loads((run / 'actors/actor-1/driver-receipt.json').read_text())
+        dr['settled']['ok'] = True
+        write(run / 'actors/actor-1/driver-receipt.json', dr)
+    elif tamper == 'cleanup-signal':
+        dr = json.loads((run / 'actors/actor-1/driver-receipt.json').read_text())
+        dr['cleanup']['signals'] = ['SIGKILL']
+        write(run / 'actors/actor-1/driver-receipt.json', dr)
+    elif tamper == 'bad-recovery':
+        dr = json.loads((run / 'actors/actor-1/driver-receipt.json').read_text())
+        dr['recovery'] = dict(reason='request-timeout', successor_index=3)
+        write(run / 'actors/actor-1/driver-receipt.json', dr)
+    elif tamper == 'trace-settled-mismatch':
+        host = run / 'actors/actor-1/host.jsonl'
+        host.write_text(host.read_text() + json.dumps(dict(type='abort', reason='late')) + '\n')
+    elif tamper == 'board-tip-mismatch':
+        dr = json.loads((run / 'actors/actor-1/driver-receipt.json').read_text())
+        dr['settled']['board_tip']['state_sha256'] = '0' * 64
+        write(run / 'actors/actor-1/driver-receipt.json', dr)
+        host = run / 'actors/actor-1/host.jsonl'
+        lines = host.read_text().splitlines()
+        lines[-1] = json.dumps(dr['settled'])
+        host.write_text('\n'.join(lines) + '\n')
+    elif tamper == 'successor-frozen-mismatch':
+        frozen = json.loads((run / 'actors/actor-2/frozen.json').read_text())
+        frozen['files']['working-state.json'] = '0' * 64
+        write(run / 'actors/actor-2/frozen.json', frozen)
+    elif tamper == 'successor-state-mismatch':
+        altered = dict(v1, situation='Tampered successor opening.')
+        _freeze_actor(campaign, 'actor-2', altered)
+
+    if tamper in ('settled-ok-true', 'cleanup-signal', 'bad-recovery'):
+        # Keep driver-receipt.json digest aligned in actors.jsonl/driver.json/receipt.json to test receipt semantics directly.
+        dr_sha = _sha((run / 'actors/actor-1/driver-receipt.json').read_bytes())
+        rows = [json.loads(line) for line in (run / 'actors.jsonl').read_text().splitlines()]
+        rows[0]['sha256'] = dr_sha
+        (run / 'actors.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        drv = json.loads((run / 'driver.json').read_text())
+        drv['actor_index_sha256'] = _sha((run / 'actors.jsonl').read_bytes())
+        write(run / 'driver.json', drv)
+        receipt = json.loads((run / 'receipt.json').read_text())
+        receipt['driver_ref']['sha256'] = _sha((run / 'driver.json').read_bytes())
+        write(run / 'receipt.json', receipt)
+
+    goals = endurance_eval.evaluate([run])['interrupted_goals']
+    assert goals['aborted_actor_boundaries'] == []
+    assert goals['aborted_actor_carry_opportunities'] == []
+    assert goals['aborted_actor_successor_recoveries'] == 0
+    assert goals['carry_opportunities'] == []
+    assert goals['successor_recoveries'] == 0
+
+
+def test_aborted_actor_fails_closed_on_unannounced_predecessor_next_commit(tmp_path):
+    campaign = Campaign(tmp_path / 'admission')
+    opening = empty_working_state()
+    p1 = dict(id='p1', text='Check gate.', status='active', ready_when=None,
+              abandon_when=None, parked_at_cut=None, progress=dict(decisions=0, rewrites=0, cuts=0), refs=[])
+    v1 = dict(opening, revision=1, next_id=2, items=[p1])
+    campaign.board('working-state.json', opening)
+    _freeze_actor(campaign, 'actor-1', opening)
+    campaign.turn('actor-1', 'request-1')
+    tip1_commit = campaign.commit('actor-1', 'request-1', v1)
+    tip1 = dict(ordinal=1, commit_sha256=tip1_commit, state_sha256=working_state_sha256(v1))
+    _freeze_actor(campaign, 'actor-2', v1)
+    campaign.turn('actor-2', 'request-1')
+    campaign.board('actors/actor-2/working-state-final.json', v1)
+    _seal_with_driver(
+        campaign,
+        settled_by_actor={
+            'actor-1': dict(type='settled', ok=False, reason='request-timeout', board_tip=tip1),
+            'actor-2': dict(type='settled', ok=True, reason='task_complete', board_tip=tip1),
+        },
+        recovery_by_actor={'actor-1': dict(reason='request-timeout', successor_index=2)},
+    )
+    # Write an unannounced v2.json naming actor-1 -> must fail closed.
+    v2 = dict(v1, revision=2, situation='Unannounced write.')
+    write(campaign.path / 'working-state-commits/v2.json', dict(
+        session=campaign.session, actor='actor-1', ordinal=2, parent_sha256=tip1_commit,
+        cause='update_plan', request_id='request-2', tool_call_id='call-2',
+        state_sha256=working_state_sha256(v2), state=v2))
+    goals = endurance_eval.evaluate([campaign.path])['interrupted_goals']
+    assert goals['aborted_actor_boundaries'] == []
+    assert goals['aborted_actor_carry_opportunities'] == []
+    assert goals['aborted_actor_successor_recoveries'] == 0
+
+
+def test_recurrence_packed_packet_inclusion_visibility():
+    def admission(session, segments):
+        return endurance_eval.Admission(
+            run=endurance_eval.Path(f'/tmp/{session}'),
+            manifest=dict(session=session),
+            receipt={},
+            replay=dict(segments=segments),
+        )
+
+    def make_turn(index, ad, actor, request, epoch, *, signal=None):
+        turn = endurance_eval.Turn(index=index, admission=ad, actor=actor, request=request, epoch=epoch)
+        if signal is not None:
+            turn.signals.append(signal)
+        return turn
+
+    ad1 = admission('1' * 32, [dict(
+        actor='actor-1',
+        op_seq_range=[1, 10],
+        prompt_fits=True,
+        packed_packet=dict(
+            sampler='stock',
+            observation_count=2,
+            context_count=1,
+            observation_sources=['s-1', 's-2'],
+            observation_op_seqs=[1, 2],
+            context_sources=['s-ctx'],
+            context_op_seqs=[4],
+            nearby_op_seqs=[5],
+            unchanged_observations=0,
+            total_unchanged_observations=0,
+        ),
+    )])
+    ad2 = admission('2' * 32, [])
+
+    def pair(sig, prior_src, prior_seq):
+        return [
+            make_turn(0, ad1, 'actor-1', 'request-1', 1,
+                      signal=dict(at=dict(session='1' * 32, actor='actor-1', request_id='request-1', trace_line=1),
+                                  signature=sig, source_id=prior_src, op_seq=prior_seq)),
+            make_turn(1, ad2, 'actor-1', 'request-1', 2,
+                      signal=dict(at=dict(session='2' * 32, actor='actor-1', request_id='request-1', trace_line=1),
+                                  signature=sig, source_id='target-src', op_seq=9)),
+        ]
+
+    # 1. Anchored & included in observations.
+    inc = endurance_eval._recurrence(pair(['refusal', 'computer_input', 'x'], 's-2', 2))
+    entry, = inc['recurrence_packets'][0]['prior_eligible_sleep_ranges']
+    assert entry['prior_evidence_has_identity'] is True
+    assert entry['prior_in_observations'] is True
+    assert entry['prior_in_context'] is False
+    assert entry['prior_included_in_packet'] is True
+    assert (inc['prior_eligible_recurrences'], inc['prior_packed_sleep_inclusions'],
+            inc['prior_unanchored_eligible_recurrences']) == (1, 1, 0)
+
+    # 2. Anchored & included in context.
+    ctx = endurance_eval._recurrence(pair(['refusal', 'computer_input', 'ctx'], 's-ctx', 4))
+    ctx_entry, = ctx['recurrence_packets'][0]['prior_eligible_sleep_ranges']
+    assert (ctx_entry['prior_in_observations'], ctx_entry['prior_in_context'],
+            ctx_entry['prior_included_in_packet']) == (False, True, True)
+
+    # 3. Anchored & excluded, plus nearby-only op_seq hit.
+    nearby = endurance_eval._recurrence(pair(['refusal', 'computer_input', 'near'], 's-5', 5))
+    near_entry, = nearby['recurrence_packets'][0]['prior_eligible_sleep_ranges']
+    assert (near_entry['prior_evidence_has_identity'], near_entry['prior_in_observations'],
+            near_entry['prior_in_context'], near_entry['prior_in_nearby'],
+            near_entry['prior_included_in_packet']) == (True, False, False, True, False)
+    assert nearby['prior_packed_sleep_inclusions'] == 0
+
+    # 4. Anchored & mismatched (source_id from entry 0 + op_seq from entry 1 must NOT false-positive).
+    mismatch = endurance_eval._recurrence(pair(['refusal', 'computer_input', 'mis'], 's-1', 2))
+    mis_entry, = mismatch['recurrence_packets'][0]['prior_eligible_sleep_ranges']
+    assert (mis_entry['prior_in_observations'], mis_entry['prior_included_in_packet']) == (False, False)
+
+    # 5. Unanchored stall-notice (null source_id and null op_seq).
+    unanchored = endurance_eval._recurrence(pair(['stall-notice', None, ''], None, None))
+    un_entry, = unanchored['recurrence_packets'][0]['prior_eligible_sleep_ranges']
+    assert (un_entry['prior_evidence_has_identity'], un_entry['prior_in_observations'],
+            un_entry['prior_included_in_packet']) == (False, False, False)
+    assert (unanchored['prior_eligible_recurrences'], unanchored['prior_packed_sleep_inclusions'],
+            unanchored['prior_unanchored_eligible_recurrences']) == (1, 0, 1)
+
+    # 6. Fallback when a mocked segment omits packed_packet (request_json fallback & empty fallback).
+    fallback_body = json.dumps(dict(messages=[
+        dict(role='system', content='s'),
+        dict(role='user', content=json.dumps(dict(
+            notes=[],
+            observations=[dict(source_id='s-fb', op_seq=3, nearby_operations=['op_seq 4: observe settled as completed'])],
+            context=[],
+        ))),
+    ]))
+    ad_fb = admission('3' * 32, [dict(actor='actor-1', op_seq_range=[1, 10], prompt_fits=True, request_json=fallback_body)])
+    fb = endurance_eval._recurrence([
+        make_turn(0, ad_fb, 'actor-1', 'request-1', 1,
+                  signal=dict(at=dict(session='3' * 32, actor='actor-1', request_id='request-1', trace_line=1),
+                              signature=['refusal', 'computer_input', 'fb'], source_id='s-fb', op_seq=3)),
+        make_turn(1, ad2, 'actor-1', 'request-1', 2,
+                  signal=dict(at=dict(session='2' * 32, actor='actor-1', request_id='request-1', trace_line=1),
+                              signature=['refusal', 'computer_input', 'fb'], source_id='target-src', op_seq=9)),
+    ])
+    fb_entry, = fb['recurrence_packets'][0]['prior_eligible_sleep_ranges']
+    assert fb_entry['packed_observation_count'] == 1 and fb_entry['prior_included_in_packet'] is True

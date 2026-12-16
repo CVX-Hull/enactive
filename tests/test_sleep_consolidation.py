@@ -1917,3 +1917,122 @@ def test_shadow_replay_abstains_for_budget_or_evidence(tmp_path, input_tokens, i
     assert not row['prompt_fits'] and row['request_json'] is None and row['verdict'] is None
     assert row['reason'] == expected and report['actual_sleep_tokens'] == 0
     assert _shadow_snapshot(run) == before
+
+
+def test_offline_episode_and_balanced_samplers_preserve_windows_and_handle_edge_cases():
+    observations = {
+        f's-{seq:03}': sleep_gate.Observation(
+            '0' * 32, seq, '1' * 64, float(seq),
+            verified_evidence=(f'input settled as {"refused" if seq == 151 else "completed"}',),
+            mechanically_grounded=True,
+            frame_changed=not (5 <= seq <= 104 or 163 <= seq <= 165),
+            fallible_evidence=('tool refused: example',) if seq == 140 else (),
+        )
+        for seq in range(1, 201)
+    }
+    seed = document()
+    settings = sleep_model.ModelSettings(MODEL)
+    stock_default = sleep_model.prepare(settings, seed=seed, observations=observations, token_budget=200_000)
+    stock_explicit = sleep_model.prepare(settings, seed=seed, observations=observations, token_budget=200_000,
+                                         sampler='stock')
+    assert stock_default == stock_explicit
+
+    for sampler in ('balanced', 'episode'):
+        wire, _ = sleep_model.prepare(settings, seed=seed, observations=observations, token_budget=200_000,
+                                      sampler=sampler)
+        reordered, _ = sleep_model.prepare(settings, seed=seed,
+                                           observations=dict(reversed(list(observations.items()))),
+                                           token_budget=200_000, sampler=sampler)
+        assert wire == reordered
+        packet = json.loads(json.loads(wire)['messages'][1]['content'])
+        seqs = {row['op_seq'] for row in supplied_rows(packet)}
+        assert len(supplied_rows(packet)) == sleep_model.MAX_PROMPT_OBSERVATIONS
+        assert {1, 200, 104, 105, 139, 140, 141, 150, 151, 152, 162, 163, 164, 165, 166} <= seqs
+
+    # Multi-frame-per-op_seq and ungrounded first-anchor cases stay deterministic without failing.
+    multi = {
+        f'a-{seq}': sleep_gate.Observation(
+            '0' * 32, seq, '1' * 64, float(seq),
+            verified_evidence=('input settled as completed',) if seq == 4 else (),
+            mechanically_grounded=seq == 4,
+            frame_changed=False if seq in (2, 3) else True,
+        )
+        for seq in range(1, 45)
+    }
+    multi['b-02'] = replace(multi['a-2'], observed_wall=2.5)
+    for sampler in ('balanced', 'episode'):
+        wire, _ = sleep_model.prepare(settings, seed=seed, observations=multi, token_budget=200_000, sampler=sampler)
+        packet = json.loads(json.loads(wire)['messages'][1]['content'])
+        assert len(supplied_rows(packet)) == sleep_model.MAX_PROMPT_OBSERVATIONS
+        assert any(row['op_seq'] == 4 for row in packet['observations'])
+
+    # All-ungrounded segments return None cleanly without StopIteration.
+    ungrounded = {f'u-{seq}': sleep_gate.Observation('0' * 32, seq, '1' * 64, float(seq)) for seq in range(1, 5)}
+    for sampler in sleep_model.OFFLINE_SAMPLERS:
+        assert sleep_model.request_body(settings, seed, ungrounded, 200_000, sampler=sampler) is None
+        assert sleep_model.prepare(settings, seed=seed, observations=ungrounded, token_budget=200_000,
+                                   sampler=sampler) is None
+
+    with pytest.raises(ValueError, match='Unsupported Sleep sampler'):
+        sleep_model.request_body(settings, seed, observations, 200_000, sampler='trace')
+    with pytest.raises(ValueError, match='Unsupported Sleep sampler'):
+        sleep_model.prepare(settings, seed=seed, observations=observations, token_budget=200_000, sampler='trace')
+
+
+def test_shadow_replay_samplers_pack_episodes_and_cli_rejects_non_stock_live(tmp_path, capsys):
+    fixture = Fixture(tmp_path, count=50, with_claim=False)
+    run = fixture.run.directory
+    (run / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/19', session=fixture.session,
+                                                        labels=dict(world=WORLD, lineage=LABEL))))
+    # Create an identical-frame streak across ops 20..23 followed by a changed frame at 24.
+    same_png = (run / 'sources' / f'{fixture.session}-20.png').read_bytes()
+    same_sha = hashlib.sha256(same_png).hexdigest()
+    with fixture.run.store.connection as db:
+        for seq in range(21, 24):
+            src = f'{fixture.session}-{seq}'
+            (run / 'sources' / f'{src}.png').write_bytes(same_png)
+            raw_meta = json.dumps(dict(source_id=src, sha256=same_sha))
+            db.execute('UPDATE sources SET metadata=?, bytes=? WHERE id=?', (raw_meta, len(same_png), src))
+    write_production_trace(fixture, intent='Check panel.', extra=[])
+    trace = run / 'actors' / 'actor-1' / 'host.jsonl'
+    rows = [json.loads(line) for line in trace.read_text().splitlines()]
+    # Ensure at least one operation carries nearby_operations context by dropping source on op 19.
+    with fixture.run.store.connection as db:
+        db.execute("UPDATE sources SET state='evicted' WHERE op_seq=19")
+    trace.write_text(''.join(json.dumps(row) + '\n' for row in [*rows, dict(type='settled')]))
+    fixture.run.store.seal_and_close()
+
+    stock = sleep.shadow_replay(run, settings=sleep_model.ModelSettings(MODEL))
+    balanced = sleep.shadow_replay(run, settings=sleep_model.ModelSettings(MODEL), sampler='balanced')
+    episode = sleep.shadow_replay(run, settings=sleep_model.ModelSettings(MODEL), sampler='episode')
+    assert stock['sampler'] == 'stock' and balanced['sampler'] == 'balanced' and episode['sampler'] == 'episode'
+
+    stock_seg, = stock['segments']
+    ep_seg, = episode['segments']
+    assert stock_seg['packed_packet']['sampler'] == 'stock'
+    assert stock_seg['packed_packet']['total_unchanged_observations'] == 3
+    assert set(range(20, 25)) <= set(ep_seg['packed_packet']['observation_op_seqs'])
+    assert ep_seg['packed_packet']['unchanged_observations'] == 3
+    assert set(ep_seg['packed_packet']) == {
+        'sampler', 'observation_count', 'context_count', 'observation_sources', 'observation_op_seqs',
+        'context_sources', 'context_op_seqs', 'nearby_op_seqs', 'unchanged_observations',
+        'total_unchanged_observations',
+    }
+    with pytest.raises(ValueError, match='Unsupported Sleep sampler'):
+        sleep.shadow_replay(run, settings=sleep_model.ModelSettings(MODEL), sampler='invalid')
+
+    out = tmp_path / 'ep.json'
+    assert sleep.main(['--shadow-replay', '--run', str(run), '--model', MODEL, '--sampler', 'episode',
+                       '--out', str(out)]) == 0
+    assert json.loads(out.read_text())['sampler'] == 'episode'
+
+    # Live Sleep CLI must reject any non-stock --sampler.
+    with pytest.raises(SystemExit) as exc:
+        sleep.main(['--runtime-root', str(fixture.lineage.runtime), '--run', str(run),
+                    '--session', fixture.session, '--world', WORLD, '--lineage', LABEL,
+                    '--broker-url', f"http://127.0.0.1:9/cap/{'c' * 64}", '--model', MODEL,
+                    '--sampler', 'episode'])
+    assert exc.value.code == 2
+    assert 'restricted to --shadow-replay' in capsys.readouterr().err
+    assert not (fixture.lineage.path / 'sleep').exists()
+    fixture.close()
