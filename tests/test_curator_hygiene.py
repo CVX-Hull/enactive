@@ -492,3 +492,61 @@ def test_code_span_keeps_links_and_backticks_literal():
 def test_worklist_omits_majority_lines_that_the_type_usage_section_carries():
     records = [_fact('f1', text='Boil water'), _fact('f2', text='Boil more water')]
     assert 'Majority' not in '\n'.join(worklist_section(records, provenance=PROVENANCE))
+
+
+@pytest.mark.parametrize(('left_extra', 'right_extra'), [
+    (dict(subject='command menu', text='Press Escape to open the command menu.'),
+     dict(subject='command menu', text='Using the Esc key opens the command menu.')),
+    (dict(subject='keybindings', text='From the main view, press ? to open the keybindings screen.'),
+     dict(subject='keybindings screen', text='On the main view, sending key ? opens the keybindings screen.')),
+    (dict(subject='confirmation', text='In the prompt, press Shift+Y to confirm.'),
+     dict(subject='confirmation', text='In the prompt, pressing Y with SHIFT confirms.')),
+    (dict(subject='wooden pole', text='Crafting a wooden pole requires 1 cutting tool and 1 branch.'),
+     dict(subject='wooden pole', text='A wooden pole recipe needs one branch and one tool with cutting.')),
+    (dict(subject='water purification', text='Boiling murky water in a metal pot over fire yields clean water.'),
+     dict(text='Boil murky water in a metal pot over fire to produce clean water.')),
+    (dict(subject='sealed canisters', text='Sealed plastic canisters hold 2 units of clean water.'),
+     dict(subject='sealed canister', text='A sealed plastic canister holds 2 units of clean water.')),
+    (dict(subject='keybindings', text='Press ? to open the keybindings screen.'),
+     dict(subject='keybindings', text='From the map view, pressing ? opens the keybindings screen listing commands.')),
+])
+def test_duplicate_detection_catches_genuine_paraphrases_and_equivalent_forms(left_extra, right_extra):
+    rows = [_fact('left', **left_extra), _fact('right', **right_extra)]
+    candidates = worklist(rows, limit=None)['duplicate_candidates']
+    assert [(row['left'], row['right'], row['eligible_for_hygiene_merge']) for row in candidates] == [
+        ('left', 'right', True),
+    ]
+
+
+@pytest.mark.parametrize(('left_extra', 'right_extra'), [
+    # Distinct subjects (including identical predicate prose and proper-subset modifiers).
+    (dict(subject='north door', text='It is locked and requires a key.'),
+     dict(subject='east window', text='It is locked and requires a key.')),
+    (dict(subject='iron rod', text='The iron rod requires cutting 1 and 1 bar.'),
+     dict(subject='long iron rod', text='The long iron rod requires cutting 1 and 1 long bar.')),
+    (dict(subject='bone awl', text='A bone awl requires cutting 2 and 1 bone, taking 39 minutes.'),
+     dict(subject='wood awl', text='A wood awl requires cutting 2 and 1 wood, taking 19 minutes.')),
+    # Distinct numbers on the same subject.
+    (dict(subject='shovel', text='The log variant of the shovel takes 9 hours and 1 log.'),
+     dict(subject='shovel', text='The plank variant of the shovel takes 3 hours and 1 plank.')),
+    (dict(subject='meter gauge', text='The panel meter reads 150 units at baseline.'),
+     dict(subject='meter gauge', text='The panel meter reads 100 units at baseline.')),
+    # Distinct controls (punctuation key, single-letter key, modifier combo, named key).
+    (dict(subject='menu keys', text='From the main view, press ? to open the help list.'),
+     dict(subject='menu keys', text='From the main view, press * to open the tool list.')),
+    (dict(subject='inventory', text='In the inventory screen, press d to drop the selected item.'),
+     dict(subject='inventory', text='In the inventory screen, press w to wield the selected item.')),
+    (dict(subject='dialog', text='At the confirmation dialog, press Shift+Y to proceed.'),
+     dict(subject='dialog', text='At the confirmation dialog, press Shift+N to cancel.')),
+    (dict(subject='map cursor', text='From the map view, pressing LEFT moves the cursor west.'),
+     dict(subject='map cursor', text='From the map view, pressing RIGHT moves the cursor east.')),
+    # Asymmetric containment sharing generic UI/template wording with low similarity/Jaccard.
+    (dict(text='The panel lists crafting time and skill level.'),
+     dict(text='The workshop panel lists crafting time, failure chance, activity level, skill level, '
+                'light requirement, and twelve tool alternatives including hammers, saws, chisels, '
+                'knives, and pliers for wooden furniture.')),
+])
+def test_duplicate_detection_rejects_non_duplicate_divergences(left_extra, right_extra):
+    rows = [_fact('left', **left_extra), _fact('right', **right_extra)]
+    assert worklist(rows, limit=None)['duplicate_candidates'] == []
+    assert not hygiene_trigger(rows)['triggered']

@@ -6,7 +6,7 @@ predecessors supply inspection cues. The rendered worklist is advisory and byte-
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from copy import deepcopy
 import hashlib
 from itertools import combinations
@@ -22,11 +22,58 @@ CUT_BRIEFING_CHARS = 24_000
 HIGH_DF_TEMPLATE_FRACTION = 0.20
 BIBLIO_OVERLAP_THRESHOLD = 0.50
 DUPLICATE_SIM_THRESHOLD = 0.45
-CONTAINMENT_THRESHOLD = 0.70
+CONTAINMENT_THRESHOLD = 0.75
+CONTAINMENT_MIN_SIM = 0.35
+CONTAINMENT_MIN_JACCARD = 0.30
 MAX_SECTION_BYTES = 16_384
 MAX_ITEMS_PER_SECTION = 25
 
 _WORD = re.compile(r'[^\W_]+', re.UNICODE)
+_ARTICLES = frozenset({'a', 'an', 'the'})
+_STOPWORDS = frozenset({
+    'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from',
+    'in', 'into', 'is', 'it', 'its', 'of', 'on', 'or', 'that', 'the',
+    'this', 'to', 'was', 'were', 'with',
+})
+_NUMBER_WORDS = {
+    'zero': '0', 'one': '1', 'two': '2', 'three': '3', 'four': '4', 'five': '5',
+    'six': '6', 'seven': '7', 'eight': '8', 'nine': '9', 'ten': '10',
+    'eleven': '11', 'twelve': '12', 'thirteen': '13', 'fourteen': '14', 'fifteen': '15',
+    'sixteen': '16', 'seventeen': '17', 'eighteen': '18', 'nineteen': '19', 'twenty': '20',
+}
+_NAMED_KEYS = {
+    'esc': 'esc', 'escape': 'esc',
+    'enter': 'enter', 'return': 'enter',
+    'tab': 'tab',
+    'space': 'space', 'spacebar': 'space',
+    'backspace': 'backspace',
+    'delete': 'delete', 'del': 'delete',
+    'up': 'up', 'down': 'down', 'left': 'left', 'right': 'right',
+    'home': 'home', 'end': 'end', 'page_up': 'page_up', 'page_down': 'page_down',
+}
+_SURFACE_ALIASES = {**_NUMBER_WORDS, 'escape': 'esc', 'return': 'enter', 'spacebar': 'space'}
+_KEY_VERBS = r'(?:press(?:ing|ed)?|send(?:ing|s)?|tap(?:ping|ped)?|hit(?:ting)?|type|typing|key|keys|input(?:s|ted)?)'
+_PUNCT_KEY = re.compile(rf'(?i)\b{_KEY_VERBS}\s+(?:key\s+)?([!?*&+/=\\|~@#$%^<>])(?=\s|$|[,.;:)\]])')
+_PUNCT_BEFORE_KEY = re.compile(r'(?i)(?:(?<=^)|(?<=\s))([!?*&+/=\\|~@#$%^<>])\s+key\b')
+_QUOTED_CHAR_KEY = re.compile(
+    rf'''(?i)(?:\b{_KEY_VERBS}\s+(?:key\s+)?([`'"])([A-Za-z0-9!?*&+\-/=\\|~@#$%^<>.,;:])\1|([`'"])([A-Za-z0-9!?*&+\-/=\\|~@#$%^<>.,;:])\3\s+key\b)'''
+)
+_SINGLE_LETTER_KEY = re.compile(
+    rf'(?i)\b({_KEY_VERBS})\s+(?:key\s+)?([a-z])(?=\s*(?:[,.;:)]|\bthen\b|\bopens?\b|\bcloses?\b|\bselects?\b|\btoggles?\b|\bmoves?\b|\bactivates?\b|\bcancels?\b|\bwith\b|\band\b|\bto\b|\bfor\b|\bin\b|\bon\b|$))'
+)
+_MOD_COMBO = re.compile(r'(?i)\b(CTRL|CONTROL|ALT|SHIFT|META)\s*[+-]\s*([A-Za-z0-9!?*&+/=\\|~@#$%^<>]+)')
+_KEY_WITH_MOD = re.compile(r'(?i)\b([A-Za-z0-9!?*&+/=\\|~@#$%^<>])\s+with\s+(SHIFT|CTRL|CONTROL|ALT)\b')
+_NAMED_KEY_UPPER = re.compile(
+    r'\b(ESC|ESCAPE|ENTER|RETURN|TAB|SPACE|SPACEBAR|BACKSPACE|DELETE|DEL|UP|DOWN|LEFT|RIGHT|HOME|END|PAGE_UP|PAGE_DOWN|F[1-9]|F1[0-2])\b'
+)
+_NAMED_KEY_CONTEXT = re.compile(
+    rf'(?i)(?:\b{_KEY_VERBS}\s+(?:the\s+)?(?:key\s+)?(esc|escape|enter|return|tab|space|spacebar|backspace|delete|up|down|left|right|home|end|page_up|page_down)\b'
+    rf'|\b(esc|escape|enter|return|tab|space|spacebar|backspace|delete|up|down|left|right|home|end|page_up|page_down)\s+key\b)'
+)
+_NUM_TOKEN = re.compile(
+    r'(?<![A-Za-z0-9.])(?:(?:(?<=^)|(?<=[\s(\[:=]))[+-])?\d+(?::\d+)*(?:\.\d+)?(?:\s*(?:°[cf]|am|pm)|%|x)?(?![A-Za-z0-9.:])',
+    re.IGNORECASE,
+)
 # Literal-reading and direct-identity recognition use English wording. The lexical
 # similarity signals and structural review do not require these patterns to match.
 _OPPOSITES = {frozenset(pair.split('/')) for pair in (
@@ -54,8 +101,116 @@ def _trigrams(text: str) -> set[str]:
     return {compact[i:i + 3] for i in range(len(compact) - 2)}
 
 
+def _singularize(word: str) -> str:
+    if len(word) > 3 and word.endswith('s') and not word.endswith(('ss', 'us', 'is')):
+        return word[:-1]
+    return word
+
+
+def _surface_words(text: str) -> set[str]:
+    """Normalize words for duplicate matching while preserving fallback on all-stopword text."""
+    raw = _words(text)
+    kept = set()
+    for word in raw:
+        word = _SURFACE_ALIASES.get(word, word)
+        if word in _STOPWORDS:
+            continue
+        kept.add(_singularize(word))
+    return kept or set(raw)
+
+
+def _norm_subject(subject: str) -> set[str]:
+    if not subject:
+        return set()
+    return {_singularize(_SURFACE_ALIASES.get(word, word)) for word in _words(subject) if word not in _ARTICLES}
+
+
+def _subjects_compatible(left: dict, right: dict, left_words: set[str], right_words: set[str]) -> bool:
+    """Keep pairs with missing, equivalent, or text-witnessed subset subjects."""
+    ls, rs = _norm_subject(left.get('subject', '')), _norm_subject(right.get('subject', ''))
+    if not ls or not rs or ls == rs:
+        return True
+    if (ls - rs) and (rs - ls):
+        return False
+    return (rs - ls) <= left_words if ls < rs else (ls - rs) <= right_words
+
+
+def _extract_numbers(text: str) -> set[str]:
+    """Extract normalized numbers, multiplier suffixes, temperatures, clocks, and number words."""
+    nums = set()
+    for raw in _NUM_TOKEN.findall(text):
+        low = ''.join(raw.lower().split())
+        if ':' in low:
+            nums.add(low)
+            continue
+        suffix = ''
+        for suf in ('°c', '°f', 'x'):
+            if low.endswith(suf):
+                suffix = suf
+                low = low[:-len(suf)]
+                break
+        if low.endswith('%'):
+            low = low[:-1]
+        try:
+            norm = format(Decimal(low).normalize(), 'f')
+            if '.' in norm:
+                norm = norm.rstrip('0').rstrip('.')
+            nums.add(norm + suffix)
+        except InvalidOperation:
+            nums.add(raw.lower())
+    for word in _words(text):
+        if word in _NUMBER_WORDS:
+            nums.add(_NUMBER_WORDS[word])
+    return nums
+
+
+def _extract_controls(text: str) -> set[str]:
+    """Extract normalized key and modifier-combo tokens stated as interface inputs."""
+    ctrls = set()
+    mod_keys = set()
+    for match in _MOD_COMBO.finditer(text):
+        mod = 'ctrl' if match.group(1).lower() == 'control' else match.group(1).lower()
+        key = _NAMED_KEYS.get(match.group(2).lower(), match.group(2).lower())
+        ctrls.add(f'{mod}+{key}')
+        mod_keys.add(key)
+    for match in _KEY_WITH_MOD.finditer(text):
+        mod = 'ctrl' if match.group(2).lower() == 'control' else match.group(2).lower()
+        key = _NAMED_KEYS.get(match.group(1).lower(), match.group(1).lower())
+        ctrls.add(f'{mod}+{key}')
+        mod_keys.add(key)
+    for pattern in (_PUNCT_KEY, _PUNCT_BEFORE_KEY):
+        for match in pattern.finditer(text):
+            ctrls.add(match.group(1))
+    for match in _QUOTED_CHAR_KEY.finditer(text):
+        raw_ch = match.group(2) or match.group(4)
+        ch = _NAMED_KEYS.get(raw_ch.lower(), raw_ch.lower())
+        if ch not in mod_keys:
+            ctrls.add(ch)
+    for match in _SINGLE_LETTER_KEY.finditer(text):
+        verb, ch = match.group(1).lower(), match.group(2).lower()
+        after = text[match.end():].lstrip()
+        if ch == 'a' and verb not in ('key', 'keys') and not re.match(r'^([,.;:)]|then\b)', after, re.I):
+            continue
+        if ch not in mod_keys:
+            ctrls.add(ch)
+    for match in _NAMED_KEY_UPPER.finditer(text):
+        key = _NAMED_KEYS.get(match.group(1).lower(), match.group(1).lower())
+        if key not in mod_keys:
+            ctrls.add(key)
+    for match in _NAMED_KEY_CONTEXT.finditer(text):
+        raw_key = (match.group(1) or match.group(2)).lower()
+        key = _NAMED_KEYS.get(raw_key, raw_key)
+        if key not in mod_keys:
+            ctrls.add(key)
+    return ctrls
+
+
+def _mutually_divergent(left: set[str], right: set[str]) -> bool:
+    return bool((left - right) and (right - left))
+
+
 def _fact_surface(fact: dict) -> str:
-    parts = [fact.get('subject', ''), fact.get('text', ''), fact.get('when', ''), ' '.join(fact.get('tags', ()))]
+    parts = [fact.get('subject', ''), fact.get('text', ''), fact.get('when', '')]
     return ' '.join(part for part in parts if part)
 
 
@@ -493,12 +648,20 @@ def worklist(records: list[dict], *, provenance: dict | None = None, version: st
     # 4. Exact All-Pairs IDF-weighted word + char-trigram similarity with high-DF template stripping.
     doc_words: dict[str, set[str]] = {}
     doc_trigrams: dict[str, set[str]] = {}
+    text_words: dict[str, set[str]] = {}
+    fact_nums: dict[str, set[str]] = {}
+    fact_ctrls: dict[str, set[str]] = {}
     token_df: Counter[str] = Counter()
     for fact in facts:
-        ws = set(_words(_fact_surface(fact)))
-        doc_words[fact['id']] = ws
-        doc_trigrams[fact['id']] = _trigrams(_fact_surface(fact))
+        fid = fact['id']
+        surface = _fact_surface(fact)
+        ws = _surface_words(surface)
+        doc_words[fid] = ws
+        doc_trigrams[fid] = _trigrams(surface)
         token_df.update(ws)
+        text_words[fid] = {_singularize(_SURFACE_ALIASES.get(w, w)) for w in _words(fact['text'])}
+        fact_nums[fid] = _extract_numbers(fact['text'])
+        fact_ctrls[fid] = _extract_controls(fact['text'])
     n_facts = len(facts)
     stripped_tokens = {
         tok for tok, df in token_df.items()
@@ -538,15 +701,20 @@ def worklist(records: list[dict], *, provenance: dict | None = None, version: st
         same_kind = left['statement_kind'] == right['statement_kind']
         same_when = left.get('when') == right.get('when')
         if (lk != rk or not (same_scope and same_anchor and same_kind and same_when)
-                or pair in registered or pair in covered):
+                or pair in registered or pair in covered
+                or not _subjects_compatible(left, right, text_words[lid], text_words[rid])
+                or _mutually_divergent(fact_nums[lid], fact_nums[rid])
+                or _mutually_divergent(fact_ctrls[lid], fact_ctrls[rid])):
             continue
         word_sim = _idf_cosine(idf_vecs[lid], idf_vecs[rid])
         tri_sim = _jaccard(doc_trigrams[lid], doc_trigrams[rid])
         sim = 0.65 * word_sim + 0.35 * tri_sim
         contain = _containment(clean_words[lid], clean_words[rid])
+        jac = _jaccard(clean_words[lid], clean_words[rid])
         shared_sources = sorted(set(left['citations']) & set(right['citations']))
 
-        if sim >= DUPLICATE_SIM_THRESHOLD or contain >= CONTAINMENT_THRESHOLD:
+        if sim >= DUPLICATE_SIM_THRESHOLD or (
+                contain >= CONTAINMENT_THRESHOLD and sim >= CONTAINMENT_MIN_SIM and jac >= CONTAINMENT_MIN_JACCARD):
             duplicate_candidates.append(dict(
                 left=lid, right=rid, similarity=round(sim, 3), containment=round(contain, 3),
                 shared_sources=shared_sources,

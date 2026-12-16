@@ -44,9 +44,10 @@ not introduce a new stale citation.
 - Retire a fact as `wrong` only when admitted frames contradict its original assertion.
   An original frame can establish that error. An upstream reading changing later leaves sound
   witnessed use of its earlier value intact.
-- Use `knowledge/origins/` for the eligible original bodies listed in the knowledge index.
-  Extract a dated observation only from the source's surviving original citations and keep the
-  historical fact intact.
+- Use `knowledge/origins/` for the eligible original bodies listed in the knowledge index only
+  when a durable, currently reusable detail is otherwise absent from current records—never merely to
+  restate a historical ended reading. Extract a dated observation only from the source's surviving
+  original citations and keep the historical fact intact.
 - Never use `corrected` for a link repair. A correction must change what the fact says relative to
   every superseded target, and the gate refuses one that keeps `text`, `statement_kind`,
   `state_key`, `anchor` and `when` equal to any target. In hygiene, a 1→1 `restated`
@@ -54,13 +55,17 @@ not introduce a new stale citation.
 
 ## Advisory and structural hygiene
 
-Review the deterministic **Hygiene worklist** sections. Prioritize discoverability, evidence
-repair and eligible merges. A hygiene pass that finds nothing worth changing may submit nothing:
-do not churn renames or cosmetic restatements, and never retire active world facts. Location and
-layout articles record lasting topology, landmarks, containers, obstacles and durable conditions:
-do not rewrite them for a transient binary local state toggled during ordinary movement, such as a
-door, gate, curtain or switch opened and closed, unless the change is durable or tactically
-consequential, such as broken, barricaded, locked or newly blocked access.
+Review the deterministic **Hygiene worklist** sections. Prioritize stale-support repair, citation
+remapping for superseded records, genuine eligible duplicate merges, and real handbook
+organization that materially improves discovery. Finish without writing any submission when the
+remaining work would only restate prose, add a `part_of` or reparenting link already implied or
+supplied by an article's claim citations, promote historical ended readings without missing reusable
+detail, or reorganize routes and links without materially improving discovery; do not churn renames
+or cosmetic restatements, and never retire active world facts. Location and layout articles record
+lasting topology, landmarks, containers, obstacles and durable conditions: do not rewrite them for
+a transient binary local state toggled during ordinary movement, such as a door, gate, curtain or
+switch opened and closed, unless the change is durable or tactically consequential, such as broken,
+barricaded, locked or newly blocked access.
 
 - **Structural signals:** split oversized articles (advisory cutoff `8,192` UTF-8 bytes) into
   topical current-state articles; untangle high bibliographic coupling (`>50%` overlap); prune
@@ -76,6 +81,8 @@ consequential, such as broken, barricaded, locked or newly blocked access.
   (avoid reusing archived draft IDs, and reserve the top-level draft name `manifest.json` in every ASCII case spelling).
 - **Changed-reading cues, durable origins & view-scoped keys:** keep observed origin details in
   dated `observation` records and completed milestones in dated `observation` or `outcome` records.
+  Promote or extract from `knowledge/origins/` only when a durable, currently reusable detail is
+  otherwise absent from current records—not merely to restate historical ended readings.
   Keep exact character or start summary labels, ratings, gameplay traits (or record none when
   the summary shows that none are selected), starting skills and the displayed starting location
   (or a statement that the summary shows none) together with an eligible creation or start summary

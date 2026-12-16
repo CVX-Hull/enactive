@@ -163,7 +163,10 @@ Keep records findable and non-monolithic:
 1. **Proposition IDs:** name fact IDs and slugs after the proposition or topic, never episodes,
    sessions, actors, or dates.
 2. **Discriminative `subject`:** omit world, character, location, or episode prefixes from `subject`;
-   omit `subject` when `anchor`, `state_key`, and `text` suffice.
+   for completed transformations, transfers, consumption, or dispositions, make the outcome
+   discoverable from the affected inputs or source materials as well as the resulting object or
+   state in a short discriminative `subject` while preserving qualifying uncertainty; omit
+   `subject` when `anchor`, `state_key`, and `text` suffice.
 3. **Partitioning `tags`:** choose facet tags that partition records rather than majority stopword
    buckets or tags duplicating a scope axis or world label.
 4. **Answer-first `lead` and opening clause:** write a concise one-line `lead` stating an

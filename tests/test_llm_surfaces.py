@@ -336,3 +336,22 @@ def test_assignment_profile_surfaces_stay_aligned(player_wire):
     assert "no `compass` field" in host_contract
     properties = tools_in(player_wire[0]["requests"][0])["update_plan"]["properties"]
     assert "compass" not in properties and "episode" not in properties
+
+
+def test_curator_surfaces_keep_discriminative_outcome_subjects_and_selective_hygiene_guidance():
+    """#1416: discriminative input+result outcome subjects and selective no-op hygiene rules."""
+    prompt = _flat(CURATOR / "prompt.md")
+    grooming = _flat(CURATOR / "grooming.md")
+    surfaces = _flat(ROOT / "docs/contracts/llm-surfaces.md")
+    for text in (prompt, grooming, surfaces):
+        assert CDDA_TERMS.search(text) is None
+        assert RETIRED.search(text) is None
+    for term in ("transformations", "transfers", "consumption", "dispositions", "inputs", "resulting"):
+        assert term in prompt
+    assert "qualifying uncertainty" in prompt and "`subject`" in prompt
+    assert "part_of" in grooming and "claim citations" in grooming
+    assert "knowledge/origins/" in grooming and "absent from current records" in grooming
+    for preserved in ("stale-support repair", "citation remapping", "duplicate merges", "handbook"):
+        assert preserved in grooming
+    for doc_cue in ("input-and-result", "part_of", "knowledge/origins/", "stale-support repair"):
+        assert doc_cue in surfaces
