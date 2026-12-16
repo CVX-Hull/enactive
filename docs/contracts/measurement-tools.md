@@ -103,6 +103,15 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
   control expects advice to be ignored. A Sleep packet from a later window does not
   enter the counterfactual. `decision_effect` stays `null` until independently
   adjudicated.
+  Each `prior_eligible_sleep_ranges` entry records exact packed-packet inclusion
+  visibility (`packed_observation_count`, `packed_context_count`,
+  `prior_evidence_has_identity`, `prior_in_observations`, `prior_in_context`,
+  `prior_in_nearby`, and `prior_included_in_packet`) derived from the prior
+  segment's validated `request_json` (checked for consistency against
+  `packed_packet` when present), matching `(source_id, op_seq)` per entry so null
+  identities and mismatched pairs never count as included. The summary also
+  reports `prior_eligible_recurrences`, `prior_packed_sleep_inclusions`, and
+  `prior_unanchored_eligible_recurrences`.
 - **Briefing omissions (`briefing_omissions`).** Each delivered opening or cut briefing
   reads the typed `printed` payload (`world`, `world_compact`, `leads`, `index`,
   `article_fact_ids`, `read_ids`, `handbook`, `stale_premises`) and
@@ -149,6 +158,23 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
   counts items resumed, progressed, or explicitly closed by a later accepted plan
   change against their latest eligible boundary; editing only an item's advisory
   `ready_when` is not progress.
+  Normal `carry_opportunities` and `successor_recoveries` include only clean
+  `working-state-final.json` handoffs, Resumes, and verified cuts, without
+  synthesizing missing `final` snapshots into `state_snapshots`. Separately, when
+  a non-archived current `campaign-run/19` actor lacks `working-state-final.json`,
+  a fail-closed check verifies the `receipt.json` to `driver.json` to
+  `actors.jsonl` to `actors/<actor>/driver-receipt.json` digest chain, failed
+  final `settled` trace parity, clean process and group absence (`signals: []`),
+  `recovery` naming `successor_index`, opening-Board binding to
+  `manifest.json` (`files['working-state.json']`) or the previously verified tip,
+  root `working-state-commits/` chain and Board tip equality (requiring any
+  existing root `v{ordinal+1}.json` to bind to a verified later actor's
+  announcement), and the same-session successor's `driver-receipt.json`,
+  `frozen.json`-verified opening state equality, valid `host-start`, root commit
+  chain, and terminal `settled` trace parity; verified transitions appear
+  separately under `aborted_actor_boundaries`,
+  `aborted_actor_carry_opportunities` (`classification: 'verified_aborted_actor_recovery'`),
+  and `aborted_actor_successor_recoveries`.
   Explicitly recorded premise status takes precedence. Earned source pins are
   `ok`. An inherited source pin is also `ok` when its admission's sealed source
   table records the source as retained and created by the time of the Board
@@ -159,18 +185,28 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
 ### Offline Sleep shadow replay (`sleep-shadow-replay/1`)
 
 ```sh
-python -m tools.curator_host.sleep --shadow-replay --run SESSION --model MODEL --out REPLAY.json
+python -m tools.curator_host.sleep --shadow-replay --run SESSION --model MODEL [--sampler stock|balanced|episode] --out REPLAY.json
 ```
 
 The replay also runs for each endurance session. It reads the sealed store and
 actor traces without a launch claim or lineage lock. It uses the Sleep evidence
-join, input fences, request packer and proposal gate. The report identifies the
-Sleep source digests, digest-verified grounded observations in the exact
-packed request, and each range's eligibility. The session-wide counter is a
-lower bound when Wake token usage is incomplete. Prepared requests share the
-strictly below-5% allowance `floor((W - 1) / 20)` for positive recorded Wake
-tokens `W`. The named model setting labels the packet and determines the
-packing calculation. Actual Sleep spend and tokens are zero.
+join, input fences, request packer and proposal gate. The report records
+`sampler` (`stock` by default) and identifies the Sleep source digests,
+digest-verified grounded observations in the exact packed request, and each
+range's eligibility. Each segment also includes `packed_packet` (`sampler`,
+`observation_count`, `context_count`, `observation_sources`,
+`observation_op_seqs`, `context_sources`, `context_op_seqs`, `nearby_op_seqs`,
+`unchanged_observations`, and `total_unchanged_observations`). The session-wide
+counter is a lower bound when Wake token usage is incomplete. Prepared requests
+share the strictly below-5% allowance `floor((W - 1) / 20)` for positive recorded
+Wake tokens `W`. The named model setting labels the packet and determines the
+packing calculation. Actual Sleep spend and tokens are zero. `--sampler` is
+restricted to `--shadow-replay` (live Sleep always uses `stock` ordering):
+`balanced` (12 spread anchors) and `episode` (6 spread anchors) are
+strictly game-neutral offline episode-preserving comparators that prioritize
+adverse settlements, refusal anchors, and unchanged-frame runs with immediate
+frame change in bounded contiguous windows within the 32-slot cap before filling
+spare slots in `stock` order.
 
 Offline shadow replay is a deterministic read-only approximation of live Sleep with
 three explicit bounds: (1) it slices maximal per-actor ranges of up to 4,096 operations

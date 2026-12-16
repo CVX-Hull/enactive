@@ -12,8 +12,8 @@ from pathlib import Path
 import re
 import sys
 
-from harness.contracts import (CAMPAIGN_RECEIPT, DELIVERED_KNOWLEDGE, PLAYER_HOST_INPUTS, PLAYER_KNOWLEDGE,
-                               PLAYER_WORKING_STATE)
+from harness.contracts import (CAMPAIGN_RECEIPT, CAMPAIGN_RUN, DELIVERED_KNOWLEDGE, PLAYER_DRIVER,
+                               PLAYER_HOST_INPUTS, PLAYER_KNOWLEDGE, PLAYER_WORKING_STATE)
 from harness.evaluation.core import records, sources
 from harness.historical import (iter_historical_host, read_historical_knowledge, read_historical_manifest,
                                 read_historical_plans, run_archive_entry)
@@ -23,7 +23,7 @@ from harness.historical.working_state import archived_cut_fields
 from harness.jsonio import canonical, strict_loads
 from harness.trace.projection import tool_result, tool_result_values
 from harness.trace.stores import sealed
-from harness.watch_terminal import actor_id_ordinal
+from harness.watch_terminal import actor_id_ordinal, is_hex64
 from tools import campaign_resume as boundary
 from tools.player_working_state import MAX_BYTES, parse_working_state, read_board_commit, working_state_sha256
 from tools.curator_host import sleep, sleep_model, wake_metrics
@@ -160,7 +160,10 @@ class Admission:
 
     @property
     def resumed(self):
-        return (self.manifest.get('lineage') or {}).get('parent_checkpoint_sha256') is not None
+        lineage = self.manifest.get('lineage')
+        if lineage is not None and not isinstance(lineage, dict):
+            raise ValueError('Campaign manifest lineage must be an object or null')
+        return lineage.get('parent_checkpoint_sha256') is not None if lineage is not None else False
 
     @property
     def uses_archived_plans(self):
@@ -349,6 +352,94 @@ def _boundary(prior, later):
     return 'context-cut'
 
 
+def _parse_packed_request(raw):
+    try:
+        body = strict_loads(raw)
+        messages = body['messages']
+        packet = strict_loads(messages[1]['content'])
+        if not isinstance(packet, dict):
+            raise ValueError('Sleep packet must be a JSON object')
+        obs_rows = packet['observations']
+        ctx_rows = packet['context']
+        if not isinstance(obs_rows, list) or not isinstance(ctx_rows, list):
+            raise ValueError('Sleep packet observations and context must be lists')
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise ValueError(f'Invalid Sleep shadow replay request_json: {exc}') from exc
+
+    def _rows_to_pairs(rows, label):
+        pairs = []
+        for row in rows:
+            if (not isinstance(row, dict) or not isinstance(row.get('source_id'), str)
+                    or type(row.get('op_seq')) is not int):
+                raise ValueError(f'Invalid Sleep packet {label} entry')
+            pairs.append((row['source_id'], row['op_seq']))
+        return pairs
+
+    obs_pairs = _rows_to_pairs(obs_rows, 'observation')
+    ctx_pairs = _rows_to_pairs(ctx_rows, 'context')
+    unchanged_obs = sum(row.get('frame_changed') is False for row in obs_rows)
+    nearby_seqs = set()
+    for row in (*obs_rows, *ctx_rows):
+        nearby = row.get('nearby_operations', ())
+        if not isinstance(nearby, list):
+            raise ValueError('Invalid Sleep packet nearby_operations')
+        for entry in nearby:
+            if not isinstance(entry, str):
+                raise ValueError('Invalid Sleep packet nearby_operations entry')
+            if match := sleep._NEARBY_OP_SEQ.match(entry):
+                nearby_seqs.add(int(match.group(1)))
+    return obs_pairs, ctx_pairs, nearby_seqs, len(obs_rows), len(ctx_rows), unchanged_obs
+
+
+def _segment_packet_index(segment):
+    raw = segment.get('request_json')
+    packed = segment.get('packed_packet')
+    if raw is None:
+        if segment.get('prompt_fits') is True:
+            raise ValueError('Sleep shadow replay fitting segment is missing request_json')
+        if packed is not None:
+            if (not isinstance(packed, dict) or packed.get('observation_count', 0) != 0
+                    or packed.get('context_count', 0) != 0
+                    or packed.get('observation_sources', []) != []
+                    or packed.get('observation_op_seqs', []) != []
+                    or packed.get('context_sources', []) != []
+                    or packed.get('context_op_seqs', []) != []
+                    or packed.get('nearby_op_seqs', []) != []
+                    or packed.get('unchanged_observations', 0) != 0):
+                raise ValueError('Sleep shadow replay packed_packet disagrees with empty request_json')
+        return [], [], set(), 0, 0
+    if not isinstance(raw, str) or not raw:
+        raise ValueError('Sleep shadow replay request_json must be a non-empty string or null')
+    obs_pairs, ctx_pairs, nearby_seqs, obs_count, ctx_count, unchanged_obs = _parse_packed_request(raw)
+    if packed is not None:
+        if not isinstance(packed, dict):
+            raise ValueError('Sleep shadow replay packed_packet must be an object')
+        obs_sources = [src for src, _ in obs_pairs]
+        obs_seqs = [seq for _, seq in obs_pairs]
+        ctx_sources = [src for src, _ in ctx_pairs]
+        ctx_seqs = [seq for _, seq in ctx_pairs]
+        if (packed.get('observation_count') != obs_count
+                or packed.get('context_count') != ctx_count
+                or packed.get('observation_sources') != obs_sources
+                or packed.get('observation_op_seqs') != obs_seqs
+                or packed.get('context_sources') != ctx_sources
+                or packed.get('context_op_seqs') != ctx_seqs
+                or packed.get('nearby_op_seqs') != sorted(nearby_seqs)
+                or packed.get('unchanged_observations') != unchanged_obs):
+            raise ValueError('Sleep shadow replay packed_packet disagrees with request_json')
+    return obs_pairs, ctx_pairs, nearby_seqs, obs_count, ctx_count
+
+
+def _matches_prior_entry(pairs, source_id, op_seq):
+    if source_id is None and op_seq is None:
+        return False
+    return any(
+        (source_id is None or src == source_id)
+        and (op_seq is None or seq == op_seq)
+        for src, seq in pairs
+    )
+
+
 def _recurrence(turns):
     _trace_difficulties(turns)
     by_signature = defaultdict(list)
@@ -379,26 +470,84 @@ def _recurrence(turns):
             # A full closed session packet may have seen the target. Only name earlier sessions'
             # packets or earlier actors' packets in the same session as prospective Sleep inputs.
             eligible = []
+            prior_src, prior_seq = prior.get('source_id'), prior.get('op_seq')
+            has_identity = bool(prior_src is not None or prior_seq is not None)
             for segment in prior_turn.admission.replay['segments']:
                 actor_ord = actor_id_ordinal(segment['actor'])
                 before_target = (prior_turn.admission is not turn.admission
                                  or actor_ord < actor_id_ordinal(turn.actor))
                 anchors_prior = (segment['actor'] == prior_turn.actor and
-                                 (prior['op_seq'] is None or segment['op_seq_range'][0] <= prior['op_seq']
+                                 (prior_seq is None or segment['op_seq_range'][0] <= prior_seq
                                   <= segment['op_seq_range'][1]))
                 if before_target and anchors_prior and segment['prompt_fits']:
-                    eligible.append(dict(session=prior_turn.admission.session, actor=segment['actor'],
-                                         op_seq_range=segment['op_seq_range']))
+                    obs_pairs, ctx_pairs, nearby_seqs, obs_count, ctx_count = _segment_packet_index(segment)
+                    in_obs = _matches_prior_entry(obs_pairs, prior_src, prior_seq)
+                    in_ctx = _matches_prior_entry(ctx_pairs, prior_src, prior_seq)
+                    in_nearby = bool(prior_seq is not None and prior_seq in nearby_seqs)
+                    eligible.append(dict(
+                        session=prior_turn.admission.session,
+                        actor=segment['actor'],
+                        op_seq_range=segment['op_seq_range'],
+                        packed_observation_count=obs_count,
+                        packed_context_count=ctx_count,
+                        prior_evidence_has_identity=has_identity,
+                        prior_in_observations=in_obs,
+                        prior_in_context=in_ctx,
+                        prior_in_nearby=in_nearby,
+                        prior_included_in_packet=in_obs or in_ctx,
+                    ))
             packets.append(dict(signature=list(signature), boundary=_boundary(prior['at'], signal['at']),
                                 prior_evidence=prior, target=signal, negative_control=negative,
                                 prior_eligible_sleep_ranges=eligible, target_decisions=turn.inputs,
                                 decision_effect=None))
             prior_epoch = (turn, signal)
+    prior_eligible = sum(bool(row['prior_eligible_sleep_ranges']) for row in packets)
+    prior_inclusions = sum(
+        any(entry['prior_included_in_packet'] for entry in row['prior_eligible_sleep_ranges'])
+        for row in packets
+    )
+    prior_unanchored = sum(
+        bool(row['prior_eligible_sleep_ranges'])
+        and not (row['prior_evidence']['source_id'] is not None or row['prior_evidence']['op_seq'] is not None)
+        for row in packets
+    )
     return dict(signal_occurrences=sum(len(group) for group in by_signature.values()),
                 repeated_signatures=sum(len({turn.index for turn, _ in group}) > 1
                                         for group in by_signature.values()),
                 recurring_signatures=len({tuple(row['signature']) for row in packets}), recurrence_packets=packets,
-                paired_negative_controls=sum(row['negative_control'] is not None for row in packets))
+                paired_negative_controls=sum(row['negative_control'] is not None for row in packets),
+                prior_eligible_recurrences=prior_eligible,
+                prior_packed_sleep_inclusions=prior_inclusions,
+                prior_unanchored_eligible_recurrences=prior_unanchored)
+
+
+def _safe_actor_dir(run: Path, actor: str, *, allow_missing: bool = False) -> Path:
+    """Verify actors/<actor> containment without traversing symlinks."""
+    root = run.resolve()
+    actors_root = run / 'actors'
+    actor_dir = actors_root / actor
+    if actors_root.is_symlink():
+        raise ValueError(f'{actors_root}: actor directory root must not be a symlink')
+    if actor_dir.is_symlink():
+        raise ValueError(f'{actor_dir}: actor directory must not be a symlink')
+    if not actor_dir.exists():
+        if allow_missing:
+            return actor_dir
+        raise ValueError(f'{actor_dir}: missing actor directory')
+    if not actors_root.is_dir() or not actor_dir.is_dir() or not actor_dir.resolve().is_relative_to(root):
+        raise ValueError(f'{actor_dir}: invalid actor directory')
+    return actor_dir
+
+
+def _safe_root_commits_dir(run: Path) -> Path | None:
+    commits_dir = run / 'working-state-commits'
+    if commits_dir.is_symlink():
+        raise ValueError(f'{commits_dir}: commits directory must not be a symlink')
+    if not commits_dir.exists():
+        return None
+    if not commits_dir.is_dir() or not commits_dir.resolve().is_relative_to(run.resolve()):
+        raise ValueError(f'{commits_dir}: invalid commits directory')
+    return commits_dir
 
 
 class Knowledge:
@@ -431,12 +580,21 @@ class Knowledge:
     def _actor_snapshots(self, admission, actor):
         archive = admission.archive
         frozen_schema, delivery_schema = archive.combination.inputs[:2] if archive else (PLAYER_HOST_INPUTS, DELIVERED_KNOWLEDGE)
-        actor_dir = admission.run/'actors'/actor
+        actor_dir = _safe_actor_dir(admission.run, actor, allow_missing=True)
         initial = next((path for path in (actor_dir/'delivered-knowledge.json',
                                           admission.run/'delivered-knowledge.json') if path.is_file()), None)
         frozen = actor_dir/'frozen.json'
-        package = _json(frozen, frozen_schema) if frozen.is_file() else admission.manifest
-        known_digest = package.get('files', {}).get('delivered-knowledge.json')
+        if frozen.exists() or frozen.is_symlink():
+            package = _json(frozen, frozen_schema)
+            files = package.get('files')
+            if not isinstance(files, dict):
+                raise ValueError(f'{frozen}: frozen files must be a mapping')
+        else:
+            package = admission.manifest
+            files = package.get('files', {})
+            if not isinstance(files, dict):
+                raise ValueError(f'{admission.run / "manifest.json"}: manifest files must be a mapping')
+        known_digest = files.get('delivered-knowledge.json')
         reader = read_historical_knowledge if admission.uses_archived_delivery else sources.read_bound_knowledge
         start = (reader(initial.parent, known_digest, delivery_schema, strict=True)
                  if initial and known_digest else self.load(initial, delivery_schema) if initial else None)
@@ -534,6 +692,13 @@ def _board_state(path):
     return parse_working_state(boundary._bytes(path, MAX_BYTES + 1)) if path.is_file() else None
 
 
+def _commit_path(admission, actor, ordinal):
+    path = admission.run / 'working-state-commits' / f'v{ordinal}.json'
+    if not path.exists() and not path.is_symlink():
+        path = admission.run / 'actors' / actor / 'working-state-commits' / f'v{ordinal}.json'
+    return path
+
+
 def _committed_state(admission, actor, event, previous_tip):
     ordinal = event['ordinal']
     if type(ordinal) is not int or ordinal < 1:
@@ -541,9 +706,7 @@ def _committed_state(admission, actor, event, previous_tip):
     tip = {key: event[key] for key in ('ordinal', 'commit_sha256', 'state_sha256')}
     if admission.uses_archived_plans:
         return admission.archived_plans['commit', ordinal].state
-    path = admission.run/'working-state-commits'/f'v{ordinal}.json'
-    if not path.exists():
-        path = admission.run/'actors'/actor/'working-state-commits'/f'v{ordinal}.json'
+    path = _commit_path(admission, actor, ordinal)
     # An incomplete bundle can omit the initial pointer. Still verify its first visible commit against
     # the matching trace event and every later visible commit against the verified predecessor.
     parent = previous_tip if previous_tip is not None else _json(path).get('parent_sha256')
@@ -648,13 +811,17 @@ def _matches_cut(commit, event, line):
 class BoardLifecycle:
     snapshots: list = field(default_factory=list)
     carries: list = field(default_factory=list)
+    aborted_actor_boundaries: list = field(default_factory=list)
+    aborted_actor_carries: list = field(default_factory=list)
     previous_final: dict | None = None
     previous_point: dict | None = None
     pending: dict = field(default_factory=dict)
+    pending_aborted: dict = field(default_factory=dict)
     state: dict | None = None
 
     def register_carries(self, before, successor, state):
         self.pending.clear()
+        self.pending_aborted.clear()
         for identity, item in _items(state).items():
             row = dict(item_id=identity, before=before, successor=successor,
                        boundary=_boundary(before, successor), status=item['status'],
@@ -662,10 +829,61 @@ class BoardLifecycle:
             self.carries.append(row)
             self.pending[identity] = row
 
+    def register_aborted_actor_carries(self, verified_abort, successor, state, opening_state_sha256):
+        self.pending_aborted.clear()
+        before = verified_abort['before']
+        abort_reason = verified_abort['abort_reason']
+        items = _items(state)
+        self.aborted_actor_boundaries.append(dict(
+            session=before['session'],
+            actor=before['actor'],
+            successor=successor['actor'],
+            abort_reason=abort_reason,
+            board_tip=verified_abort['board_tip'],
+            opening_state_sha256=opening_state_sha256,
+            driver_receipt_sha256=verified_abort['driver_receipt_sha256'],
+            items_carried=len(items),
+            classification='verified_aborted_actor_recovery',
+        ))
+        for identity, item in items.items():
+            row = dict(
+                item_id=identity,
+                before=before,
+                successor=successor,
+                boundary='actor',
+                classification='verified_aborted_actor_recovery',
+                abort_reason=abort_reason,
+                status=item['status'],
+                ready_when=item.get('ready_when'),
+                abandon_when=item.get('abandon_when'),
+                recovery=None,
+            )
+            self.aborted_actor_carries.append(row)
+            self.pending_aborted[identity] = row
+
     def start_actor(self, state, point, knowledge, local_sources, observed_wall, *, can_resume):
         carried = state is not None and self.previous_final is not None and state == self.previous_final and can_resume
         self.register_carries(self.previous_point, point, state if carried else None)
         self.observe(state, point, 'opening', knowledge, local_sources, observed_wall)
+
+    @staticmethod
+    def _credit_pending(pending, before, now, closed, point):
+        for identity, record in list(pending.items()):
+            old, new = before.get(identity), now.get(identity)
+            recovery = None
+            if new is None:
+                if closed.get(identity) in {'done', 'dropped'}:
+                    recovery = f"closed_{closed[identity]}"
+                pending.pop(identity)
+            elif old is not None and new['status'] == 'active':
+                if old['status'] == 'parked':
+                    recovery = 'resumed'
+                # Editing only advisory readiness does not count as carry progress.
+                elif (new['text'], new['refs']) != (old['text'], old['refs']):
+                    recovery = 'plan_progressed'
+            if recovery:
+                record['recovery'] = dict(kind=recovery, at=point)
+                pending.pop(identity, None)
 
     def observe(self, state, point, cause, knowledge, local_sources, observed_wall):
         if state is None:
@@ -691,22 +909,8 @@ class BoardLifecycle:
                              progress=item.get('progress'), refs=refs))
         if cause == 'update_plan':
             closed = {row['id']: row['closed_as'] for row in state['recent_closed']}
-            for identity, record in list(self.pending.items()):
-                old, new = before.get(identity), now.get(identity)
-                recovery = None
-                if new is None:
-                    if closed.get(identity) in {'done', 'dropped'}:
-                        recovery = f"closed_{closed[identity]}"
-                    self.pending.pop(identity)
-                elif old is not None and new['status'] == 'active':
-                    if old['status'] == 'parked':
-                        recovery = 'resumed'
-                    # Editing only advisory readiness does not count as carry progress.
-                    elif (new['text'], new['refs']) != (old['text'], old['refs']):
-                        recovery = 'plan_progressed'
-                if recovery:
-                    record['recovery'] = dict(kind=recovery, at=point)
-                    self.pending.pop(identity, None)
+            self._credit_pending(self.pending, before, now, closed, point)
+            self._credit_pending(self.pending_aborted, before, now, closed, point)
         if cause != 'final' or state != self.state:
             self.snapshots.append(dict(at=point, cause=cause, revision=state['revision'], aim=state.get('aim'),
                                        active_unchanged_cuts=state.get('active_unchanged_cuts'), items=rows))
@@ -769,6 +973,239 @@ def _briefing_row(turn, line, event, snapshot, opening, shown):
     return row
 
 
+def _read_opening_board_tip(actor_dir, frozen_files, opening_state):
+    tip_path = actor_dir / 'board-tip.json'
+    declared = 'board-tip.json' in frozen_files
+    exists = tip_path.exists() or tip_path.is_symlink()
+    if declared and not exists:
+        raise ValueError('Declared opening board-tip.json is missing')
+    if not exists:
+        return None
+    if not declared:
+        raise ValueError('Undeclared opening board-tip.json')
+    bt_bytes = boundary._bytes(tip_path, 16384)
+    if hashlib.sha256(bt_bytes).hexdigest() != frozen_files.get('board-tip.json'):
+        raise ValueError('Opening board-tip differs from frozen digest')
+    bt = strict_loads(bt_bytes)
+    if (not isinstance(bt, dict) or set(bt) != {'ordinal', 'commit_sha256', 'state_sha256'}
+            or type(bt['ordinal']) is not int or bt['ordinal'] < 1
+            or bt['ordinal'] != opening_state['revision']
+            or not is_hex64(bt['commit_sha256'])
+            or bt['state_sha256'] != working_state_sha256(opening_state)):
+        raise ValueError('Invalid opening board-tip')
+    return bt
+
+
+def _verified_aborted_transitions(admission):
+    """Fail-closed session-wide verification returning verified aborted-actor transitions keyed by successor actor."""
+    if admission.archive is not None or admission.manifest.get('schema') != CAMPAIGN_RUN:
+        return {}
+    try:
+        manifest_bytes = boundary._bytes(admission.run / 'manifest.json', 1024 * 1024)
+        receipt_bytes = boundary._bytes(admission.run / 'receipt.json', 1024 * 1024)
+        driver_bytes = boundary._bytes(admission.run / 'driver.json', 1024 * 1024)
+        index_bytes = boundary._bytes(admission.run / 'actors.jsonl', 1024 * 1024)
+        receipt = strict_loads(receipt_bytes)
+        driver = strict_loads(driver_bytes)
+        manifest_files = admission.manifest.get('files')
+        if (not isinstance(manifest_files, dict) or not is_hex64(manifest_files.get('working-state.json'))
+                or not isinstance(receipt, dict) or receipt.get('schema') != CAMPAIGN_RECEIPT
+                or receipt.get('session') != admission.session
+                or hashlib.sha256(manifest_bytes).hexdigest() != receipt.get('manifest_sha256')):
+            return {}
+        driver_ref = receipt.get('driver_ref')
+        if (not isinstance(driver_ref, dict) or driver_ref.get('ref') != 'driver.json'
+                or not is_hex64(driver_ref.get('sha256'))
+                or hashlib.sha256(driver_bytes).hexdigest() != driver_ref['sha256']):
+            return {}
+        if (not isinstance(driver, dict) or driver.get('schema') != PLAYER_DRIVER
+                or driver.get('session') != admission.session
+                or type(driver.get('actor_count')) is not int or driver['actor_count'] < 2
+                or driver['actor_count'] != driver_ref.get('actor_count')
+                or not is_hex64(driver.get('actor_index_sha256'))
+                or hashlib.sha256(index_bytes).hexdigest() != driver['actor_index_sha256']):
+            return {}
+        entries = [strict_loads(line) for line in index_bytes.decode('utf-8').splitlines() if line.strip()]
+        if len(entries) != driver['actor_count']:
+            return {}
+        commits_dir = _safe_root_commits_dir(admission.run)
+        verified_actors = []
+        verified_ordinals = []
+        prev_tip = None
+        prev_state = None
+        for idx, entry in enumerate(entries, 1):
+            actor = f'actor-{idx}'
+            expected_ref = f'actors/{actor}/driver-receipt.json'
+            if (not isinstance(entry, dict) or entry.get('actor_id') != actor
+                    or entry.get('ref') != expected_ref or not is_hex64(entry.get('sha256'))):
+                return {}
+            actor_dir = _safe_actor_dir(admission.run, actor)
+            actor_local_commits = actor_dir / 'working-state-commits'
+            if actor_local_commits.exists() or actor_local_commits.is_symlink():
+                return {}
+            dr_bytes = boundary._bytes(admission.run / expected_ref, 1024 * 1024)
+            dr_sha256 = hashlib.sha256(dr_bytes).hexdigest()
+            if dr_sha256 != entry['sha256']:
+                return {}
+            dr = strict_loads(dr_bytes)
+            if (not isinstance(dr, dict) or dr.get('actor_id') != actor or dr.get('index') != idx
+                    or dr.get('orchestration_error') is not None):
+                return {}
+            cleanup = dr.get('cleanup')
+            if (not isinstance(cleanup, dict) or cleanup.get('process_absent') is not True
+                    or cleanup.get('group_absent') is not True or cleanup.get('signals') != []):
+                return {}
+            dr_settled = dr.get('settled')
+            if (not isinstance(dr_settled, dict) or dr_settled.get('type') != 'settled'
+                    or type(dr_settled.get('ok')) is not bool
+                    or not isinstance(dr_settled.get('reason'), str) or not dr_settled['reason']):
+                return {}
+
+            frozen = strict_loads(boundary._bytes(actor_dir / 'frozen.json', 1024 * 1024))
+            if (not isinstance(frozen, dict) or frozen.get('schema') != PLAYER_HOST_INPUTS
+                    or frozen.get('session') != admission.session or frozen.get('actor_id') != actor):
+                return {}
+            files = frozen.get('files')
+            if not isinstance(files, dict):
+                return {}
+            opening_bytes = boundary._bytes(actor_dir / 'working-state.json', MAX_BYTES + 1)
+            opening_sha256 = hashlib.sha256(opening_bytes).hexdigest()
+            if opening_sha256 != files.get('working-state.json'):
+                return {}
+            opening_state = parse_working_state(opening_bytes)
+            bt = _read_opening_board_tip(actor_dir, files, opening_state)
+            if idx == 1:
+                if opening_sha256 != manifest_files['working-state.json']:
+                    return {}
+                if opening_state['revision'] == 0:
+                    if bt is not None:
+                        return {}
+                    opening_tip = None
+                else:
+                    if bt is None:
+                        return {}
+                    opening_tip = bt
+            else:
+                if opening_state != prev_state:
+                    return {}
+                if bt is not None and bt != prev_tip:
+                    return {}
+                opening_tip = prev_tip
+
+            host_path = actor_dir / 'host.jsonl'
+            if host_path.is_symlink() or not host_path.is_file():
+                return {}
+            host_starts = 0
+            settled_count = 0
+            request_ids = set()
+            first_event = None
+            last_event = None
+            expected_ord = opening_state['revision']
+            last_tip = opening_tip
+            last_state = opening_state
+            with host_path.open('rb') as stream:
+                for raw in stream:
+                    if len(raw) > 32 * 1024 * 1024 or not raw.endswith(b'\n'):
+                        return {}
+                    if not raw.strip():
+                        continue
+                    event = strict_loads(raw)
+                    if not isinstance(event, dict):
+                        return {}
+                    if first_event is None:
+                        first_event = event
+                    last_event = event
+                    kind = event.get('type')
+                    if kind == 'host-start':
+                        host_starts += 1
+                    elif kind == 'request-start':
+                        if settled_count > 0:
+                            return {}
+                        req_id = event.get('request_id')
+                        if isinstance(req_id, str) and req_id:
+                            request_ids.add(req_id)
+                    elif kind == 'settled':
+                        settled_count += 1
+                    elif kind == 'working-state-commit':
+                        if settled_count > 0 or commits_dir is None:
+                            return {}
+                        expected_ord += 1
+                        if event.get('actor_id') != actor or event.get('ordinal') != expected_ord:
+                            return {}
+                        next_tip = {k: event.get(k) for k in ('ordinal', 'commit_sha256', 'state_sha256')}
+                        parent = last_tip['commit_sha256'] if last_tip is not None else None
+                        last_state = read_board_commit(commits_dir / f'v{expected_ord}.json', session=admission.session,
+                                                       tip=next_tip, parent=parent, event=event)
+                        last_tip = next_tip
+                        verified_ordinals.append(expected_ord)
+            if (host_starts != 1 or not isinstance(first_event, dict) or first_event.get('type') != 'host-start'
+                    or (first_event.get('schema'), first_event.get('telemetry_version')) != sleep.LIVE_HOST
+                    or first_event.get('session') != admission.session or first_event.get('actor_id') != actor):
+                return {}
+            if settled_count != 1 or last_event != dr_settled or dr_settled.get('board_tip') != last_tip:
+                return {}
+            if not request_ids:
+                return {}
+            observed_attempts = dr.get('observed_attempts')
+            if observed_attempts is not None and (type(observed_attempts) is not int or observed_attempts != len(request_ids)):
+                return {}
+            if last_tip is None:
+                if last_state['revision'] != 0:
+                    return {}
+            elif working_state_sha256(last_state) != last_tip['state_sha256'] or last_state['revision'] != last_tip['ordinal']:
+                return {}
+
+            final_path = actor_dir / 'working-state-final.json'
+            verified_actors.append(dict(
+                actor=actor,
+                index=idx,
+                driver_receipt_sha256=dr_sha256,
+                settled=dr_settled,
+                recovery=dr.get('recovery'),
+                final_present=final_path.exists() or final_path.is_symlink(),
+                opening_sha256=opening_sha256,
+                opening_state=opening_state,
+                final_tip=last_tip,
+                final_state=last_state,
+            ))
+            prev_tip = last_tip
+            prev_state = last_state
+
+        if prev_tip != driver.get('board_tip'):
+            return {}
+        if commits_dir is not None:
+            actual_files = sorted(path.name for path in commits_dir.iterdir())
+            expected_files = sorted(f'v{ordinal}.json' for ordinal in verified_ordinals)
+            if actual_files != expected_files:
+                return {}
+        elif verified_ordinals:
+            return {}
+
+        transitions = {}
+        for current, successor in zip(verified_actors, verified_actors[1:]):
+            if current['final_present']:
+                continue
+            settled = current['settled']
+            if settled['ok'] is not False:
+                continue
+            reason = settled['reason']
+            if current['recovery'] != dict(reason=reason, successor_index=successor['index']):
+                continue
+            transitions[successor['actor']] = dict(
+                before=dict(session=admission.session, actor=current['actor'], request_id=None),
+                actor=current['actor'],
+                successor_index=successor['index'],
+                abort_reason=reason,
+                board_tip=current['final_tip'],
+                driver_receipt_sha256=current['driver_receipt_sha256'],
+                opening_sha256=successor['opening_sha256'],
+                state=current['final_state'],
+            )
+        return transitions
+    except (OSError, ValueError, UnicodeDecodeError, TypeError, KeyError, RecursionError):
+        return {}
+
+
 def _knowledge_and_board(admissions, turns, knowledge):
     board = BoardLifecycle()
     briefings, notices, lifecycle_events = [], [], []
@@ -776,6 +1213,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
     later_briefings = defaultdict(list)
     for admission in admissions:
         previous_tip = None
+        aborted_transitions = _verified_aborted_transitions(admission)
         for actor in sorted(admission.actors, key=actor_id_ordinal):
             actor_turns = admission.traces.get(actor, [])
             actor_dir = admission.run/'actors'/actor
@@ -791,6 +1229,10 @@ def _knowledge_and_board(admissions, turns, knowledge):
             local_sources = admission.sources
             board.start_actor(initial, actor_point, start, local_sources, admission.opening_walls.get(actor),
                               can_resume=same_admission or admission.resumed)
+            if same_admission and actor in aborted_transitions and not admission.uses_archived_plans:
+                transition = aborted_transitions[actor]
+                if initial == transition['state']:
+                    board.register_aborted_actor_carries(transition, actor_point, initial, transition['opening_sha256'])
             snapshot = start
             repository = start['repository_id'] if start else None
             final_digest = final_wall = None
@@ -808,6 +1250,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
                                 board.register_carries(before, point, carried)
                             else:
                                 board.pending.clear()
+                                board.pending_aborted.clear()
                         receiving_cut = None
                     elif kind == 'request-start':
                         receiving_cut = cut_commit = None
@@ -891,7 +1334,8 @@ def _knowledge_and_board(admissions, turns, knowledge):
                         omission['discovery']['next_decision'] = dict(at=at, operation_id=operation)
                     distinct_discoveries.add((found_at, identity, found['method'], found['article_id']))
     omissions_summary = _omission_summary([briefing for _, _, briefing in briefings], len(distinct_discoveries))
-    goals_summary = _board_summary(board.snapshots, board.carries, notices, lifecycle_events)
+    goals_summary = _board_summary(board.snapshots, board.carries, notices, lifecycle_events,
+                                   board.aborted_actor_boundaries, board.aborted_actor_carries)
     return omissions_summary, goals_summary
 
 
@@ -913,7 +1357,7 @@ def _omission_summary(briefings, distinct_discovery_events):
                 cited_by_listed_world_articles=sum(bool(row['listed_world_articles']) for row in omissions))
 
 
-def _board_summary(snapshots, carries, notices, events):
+def _board_summary(snapshots, carries, notices, events, aborted_boundaries=(), aborted_carries=()):
     conditions = {'parked': set(), 'active': set()}
     parked = set()
     causes = Counter(snapshot['cause'] for snapshot in snapshots)
@@ -936,6 +1380,9 @@ def _board_summary(snapshots, carries, notices, events):
                 distinct_parked_items=len(parked), parked_ready_when=len(conditions['parked']),
                 active_ready_when=len(conditions['active']),
                 refs=refs, successor_recoveries=sum(row['recovery'] is not None for row in carries),
+                aborted_actor_boundaries=list(aborted_boundaries),
+                aborted_actor_carry_opportunities=list(aborted_carries),
+                aborted_actor_successor_recoveries=sum(row['recovery'] is not None for row in aborted_carries),
                 parked_recheck_notices=sum(row['kind'] == 'parked-recheck' for row in notices),
                 premise_degraded_notices=sum(row['kind'] == 'premise-degraded' for row in notices))
 
@@ -1048,18 +1495,29 @@ def markdown(report):
     rows = [row(session['session'], session['exposure']) for session in report['sessions']]
     rows.append(row('Lineage', report['exposure']))
     replay = [segment for session in report['sessions'] for segment in session['sleep_shadow']['segments']]
-    return '\n'.join(['# Endurance evaluation', '', header, *rows, '',
-                      f"- Difficulty recurrence found {len(recurrence['recurrence_packets'])} cross-boundary "
-                      f"recurrences with {recurrence['paired_negative_controls']} paired negative controls. "
-                      f"{sum(segment['prompt_fits'] for segment in replay)} of {len(replay)} Sleep ranges fit.",
-                      f"- Briefing omissions recorded {omissions['omission_instances']} omission instances and "
-                      f"{omissions['discovered']} same-epoch discoveries "
-                      f"({omissions['distinct_discovery_events']} distinct discovery events).",
-                      f"- Interrupted goals recorded {goals['distinct_parked_items']} parked items and "
-                      f"{goals['successor_recoveries']} successor recoveries. "
-                      f"The {len(goals['state_snapshots'])} working-state snapshots include "
-                      f"{goals['update_plan_commits']} `update_plan` commits and {goals['cut_commits']} "
-                      "mechanical cut commits.", ''])
+    lines = ['# Endurance evaluation', '', header, *rows, '',
+             f"- Difficulty recurrence found {len(recurrence['recurrence_packets'])} cross-boundary "
+             f"recurrences ({recurrence['prior_eligible_recurrences']} with eligible Sleep ranges, "
+             f"{recurrence['prior_packed_sleep_inclusions']} packed-packet inclusions, "
+             f"{recurrence['prior_unanchored_eligible_recurrences']} unanchored) with "
+             f"{recurrence['paired_negative_controls']} paired negative controls. "
+             f"{sum(segment['prompt_fits'] for segment in replay)} of {len(replay)} Sleep ranges fit.",
+             f"- Briefing omissions recorded {omissions['omission_instances']} omission instances and "
+             f"{omissions['discovered']} same-epoch discoveries "
+             f"({omissions['distinct_discovery_events']} distinct discovery events).",
+             f"- Interrupted goals recorded {goals['distinct_parked_items']} parked items and "
+             f"{goals['successor_recoveries']} successor recoveries. "
+             f"The {len(goals['state_snapshots'])} working-state snapshots include "
+             f"{goals['update_plan_commits']} `update_plan` commits and {goals['cut_commits']} "
+             "mechanical cut commits."]
+    if goals['aborted_actor_boundaries'] or goals['aborted_actor_carry_opportunities']:
+        lines.append(
+            f"- Verified aborted-actor boundaries recorded {len(goals['aborted_actor_boundaries'])} transition(s), "
+            f"{len(goals['aborted_actor_carry_opportunities'])} carry opportunities, and "
+            f"{goals['aborted_actor_successor_recoveries']} successor recoveries."
+        )
+    lines.append('')
+    return '\n'.join(lines)
 
 
 def main(argv=None):
