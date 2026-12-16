@@ -104,9 +104,7 @@ Knowledge moves beside play in four steps, each optional for a run:
    rescue, the host applies a bounded deterministic uncovered-cut fallback without advancing
    `covered_through_operation_id` and while keeping disk WAL ingestion unchanged
    ([#1037](https://github.com/CVX-Hull/enactive/issues/1037)).
-4. **Consolidate.** After a planned stop, the live runner can drain the sealed eligible tail. Between closed Wake ranges, the operator can run offline
-   [Sleep consolidation](operations/curator-hosts.md#inter-session-sleep-consolidation) (`sleep-consolidation/2`, live delivery held OFF on `campaign-run/19` following [`#1418`](acceptance/2026-12-15-aborted-actor-sleep-packet-inclusion-and-episode-sampler-simulation-1418.md)) to
-   inspect bounded `operational-notes/2` artifacts under `<5%` RSI Tax and deterministic source-anchor and prune gates and measure offline Wake error-token density.
+4. **Consolidate.** After a planned stop, the live runner can drain the sealed eligible tail. Live Sleep delivery (`sleep-consolidation/2`) is held OFF on `campaign-run/19` ([decision](decisions/owner-decisions.md#grooming-post-1414-closeout-sleep-and-1424-stage1-2026-12-15), [`#1418`](acceptance/2026-12-15-aborted-actor-sleep-packet-inclusion-and-episode-sampler-simulation-1418.md)); operators can still run [offline Sleep shadow replay](contracts/measurement-tools.md#offline-sleep-shadow-replay-sleep-shadow-replay1) (`sleep-shadow-replay/1`) over sealed traces to inspect packet inclusion under `<5%` RSI Tax and deterministic source-anchor gates without a launch claim.
 
 No cheaper player model is adopted; the
 [acceptance index](acceptance/index.md) holds each investigation and its limits.
