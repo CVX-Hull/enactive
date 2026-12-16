@@ -6,12 +6,17 @@ status: active
 
 # Evidence and design consequences
 
-Recheck a fast-moving finding before a design depends on it. The sources below
-distinguish observed findings from engineering inferences. Every new research note
-uses **open-horizon discovery**: actively search for newer paradigms, competing
-approaches and negative ablations outside the initial framing, verify every external
-claim against its primary source (never trust search-snippet identifiers or numbers),
-and state exact read scope honestly.
+Recheck a fast-moving finding before a design depends on it, and re-check the external AI
+and research frontier periodically at major milestone transitions or material model/pricing
+shifts so the roadmap and specialized layers are re-planned or simplified as general
+capabilities advance
+([16 December 2026 decision](decisions/owner-decisions.md#short-mid-long-term-roadmap-chronicle-and-frontier-recheck-2026-12-16),
+[roadmap & frontier study](acceptance/2026-12-16-strategic-roadmap-ai-velocity-and-emergent-narrative-research.md)).
+The sources below distinguish observed findings from engineering inferences. Every new
+research note uses **open-horizon discovery**: actively search for newer paradigms,
+competing approaches and negative ablations outside the initial framing, verify every
+external claim against its primary source (never trust search-snippet identifiers or
+numbers), and state exact read scope honestly.
 
 ## Research pages
 
