@@ -42,18 +42,18 @@ Frozen reference digests verified on `2d2130812a5cd11be221705a4d09e9a73a72ea6f`:
 | `tools/player_host/working-state.mjs` | `677c5414720585cd3ce9cb264d42ff5e406d5018ca810f05ec608207f22c26d3` | `27,208` | Unchanged |
 | `tools/curator_host/host.mjs` | `4ce4f8f48e464690d8385564731828dd6867f1d370c2be6b7916f6c362ab58bc` | `50,696` | Updated (`#1415` `PR #1420`) |
 | `tools/curator_host/workspace-tools.mjs` | `cd4017d41ea74bd70ef5fd918df9914b212015b3f81d62dbe7a9b507489f8473` | `20,904` | Unchanged |
-| `tools/curator_host/live_runner.py` | `424734ba2750ea589b84a9e05e08e2fb37c0018433a01538eeda602aafa48b3e` | `32,953` | Updated (`#1415` `PR #1420` / `#1416` `PR #1421`) |
+| `tools/curator_host/live_runner.py` | `424734ba2750ea589b84a9e05e08e2fb37c0018433a01538eeda602aafa48b3e` | `32,953` | Updated (`#1415` `PR #1420`) |
 | `tools/curator_host/runtime.py` | `6586ac0bbc0afbc7769656a065642653b617be851c73f50701729281b74d0b51` | `21,615` | Updated (`#1415` `PR #1420`) |
 | `tools/curator_host/prompt.md` | `a00ad6a3ed55da3a4136aabb9dbcd827025724e7ea4494c7a788ff758a957e18` | `35,001` | Updated (`#1416` `PR #1421`, discriminative-subject guidance) |
 | `tools/curator_host/grooming.md` | `d09b78c04e0bc1a80f0f90f9e8b00afe3aa4da3b769957275fdae8ad3053e087` | `8,279` | Updated (`#1416` `PR #1421`, bounded hygiene) |
-| `harness/curator/runner.py` | `4c96f806db04a696e27fdb0b92f90a7704fe9931a96666bd21a0955bc3e22041` | `67,309` | Updated (`#1415` `PR #1420` / `#1416` `PR #1421`) |
+| `harness/curator/runner.py` | `4c96f806db04a696e27fdb0b92f90a7704fe9931a96666bd21a0955bc3e22041` | `67,309` | Updated (`#1415` `PR #1420`) |
 | `harness/curator/hygiene.py` | `82e351bbba44a2ff8505336e2d7a1682090ef8826e055be19e4969eac94eac4d` | `47,412` | Updated (`#1416` `PR #1421`) |
 | `harness/player/knowledge.py` | `a422503f007501d925d934bc9262f20b0d2a9bc46ee2db7759a24875d1abcb52` | `45,165` | Updated (`#1417` `PR #1422`, parity) |
 | `tools/endurance_eval.py` | `484e2ebb4ab237036f146b268db6ddb212e0de627fabcc4b43a7ec9e91eaca34` | `83,838` | Updated (`#1418` `PR #1426`, aborted-actor & Sleep packet visibility) |
 | `tools/spectator_probe.cjs` | `eacf1ad61703f60ed7c3ac687a7668349dc2cdff9f5daa28bd3cca396cecd08e` | `34,798` | Unchanged |
 | `tools/memory_screen_checks.py` | `32d06171335facc50decf4eb378ff964dccaa3bda25b07b6a5d69a3167929661` | `53,296` | Unchanged |
 | `docs/contracts/player-host.md` | `d401933c1ef52e6d2204c465bc8e027843d4ee5063b81bf774291b2c67e539e8` | `68,000` | Updated (`#1417` `PR #1422`) |
-| `docs/contracts/curator.md` | `32704561d30dfd0841eb6577311a292cbe5174e5bf89d0daf03168b431670672` | `77,688` | Updated (`#1415` `PR #1420` / `#1416` `PR #1421`) |
+| `docs/contracts/curator.md` | `32704561d30dfd0841eb6577311a292cbe5174e5bf89d0daf03168b431670672` | `77,688` | Updated (`#1415` `PR #1420`) |
 | `docs/contracts/llm-surfaces.md` | `7dd2f28852e696c5341004a8c8042172f6d4875efd9ae21948c0638cb12402e2` | `12,624` | Updated (`#1416` `PR #1421`) |
 | `schemas/player-working-state.schema.json` | `ab1d55345e68c15a4f5ba9d33304ff8a5203623d3309e75f38aee1b0f92f7d5b` | `17,163` | Unchanged |
 | `harness/contracts.py` | `9d01b45a8b290f2d4848ba1563eef31b6d057b52f8eb8859289a56b6a0c7f3a0` | `9,309` | Unchanged |
@@ -123,7 +123,7 @@ Evaluating exact net savings `Δ = (write_tokens_saved × r_write − extra_cach
 
 **Fixed-cut sensitivity scope caveat:** `tools/eviction_prefix_replay.py` is strictly a **fixed-cut sensitivity model**. It replays observed cut timestamps as fixed and cannot prove prospective dynamic-cut behavior (such as how changing cut triggers or raising retained images to `79–118` affects provider latency, payload size, reasoning quality, or cut spacing in live play).
 
-**`#445` deterministic cut-leaf Go/No-Go disposition — No-Go (Defer):** On the pinned `30m 1.25×` route (and every other short-TTL `1.25×` route including post-`2027-01-12` Gemini 4), incremental net fixed-cut savings over the replayed baseline are only **`4.3%` (`$0.89` / `3.4%` of total spend)** at `1`-block (`79` images) and **`10.4%` (`$2.17` / `8.2%` of total spend)** at `3`-block (requiring `118` peak retained images, doubling the current `59`-image cap). Opening a new landing-priced deterministic cut leaf is **not justified** on the pinned route right now. Reopen a cut/eviction leaf under `#445` only if any one of these independent triggers fires: (a) live campaigns move to a `2.0×–2.5×` long-TTL cache-write tier (`Claude 1h` or `OpenAI 12h`), (b) `#1424` Stage 2 observes `> 20 / 1,000` mid-window eviction rewrites, OR (c) direct `tools/eviction_prefix_replay.py` measurement shows eviction warm-reference premium exceeding `15%` of total campaign spend under live `#1415` cadence.
+**`#445` deterministic cut-leaf Go/No-Go disposition — No-Go (Defer):** Across every short-TTL `1.25×` route (including the pinned `30m 1.25×` route and post-`2027-01-12` Gemini 4), incremental net fixed-cut savings over the replayed baseline are **`4.3%` of foreground** at `1`-block (`79` images; `$0.89` / `3.4%` of total spend on the pinned route) and **`10.4%` of foreground** at `3`-block (`118` peak retained images, doubling the current `59`-image cap; `$2.17` / `8.2%` of total spend on the pinned route). Opening a new landing-priced deterministic cut leaf is **not justified** on the pinned route right now. Reopen a cut/eviction leaf under `#445` only if any one of these independent triggers fires: (a) live campaigns move to a `2.0×–2.5×` long-TTL cache-write tier (`Claude 1h` or `OpenAI 12h`), (b) `#1424` Stage 2 observes `> 20 / 1,000` mid-window eviction rewrites, OR (c) direct `tools/eviction_prefix_replay.py` measurement shows eviction warm-reference premium exceeding `15%` of total campaign spend under live `#1415` cadence.
 
 ## Frozen two-start configuration (`#1424`)
 
