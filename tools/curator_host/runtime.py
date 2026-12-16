@@ -243,7 +243,18 @@ MAX_TOOL_FAILURES = 16
 TOOL_FAILURE_CHARS = 200
 TOOL_FAILURE_KIND = re.compile(r'[a-z][a-z0-9-]{0,39}')
 TRANSIENT_BROKER_REFUSALS = frozenset(('rate-breaker-open', 'concurrency-limit'))
+RETRYABLE_GATEWAY_REFUSALS = frozenset(('upstream-failed', 'upstream-stall'))
 MAX_BROKER_RETRY_AFTER_SECONDS = 3600.0
+
+
+def has_policy_broker_refusal(rows: list[dict]) -> bool:
+    """Return whether any logged broker-refusal event carried an HTTP 4xx policy refusal status."""
+    return any(
+        row.get('type') == 'broker-refusal'
+        and type(row.get('status')) is int
+        and 400 <= row['status'] < 500
+        for row in rows
+    )
 
 
 def _parse_iso_wall(value: object) -> float | None:

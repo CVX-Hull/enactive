@@ -660,9 +660,10 @@ produced a validated publication or unknown gate verdict (which retains its
 normal outcome and cursor advancement), the runner classifies that refusal as a
 non-failing `lock-refused` outcome (`failed: false`, neither advancing the
 cursor nor counting toward `SESSION_FAILURES` or the Flex deferral streak, and
-leaving the spend broker's persisted breaker intact), records the remaining
-delay in `details.broker_retry_after_seconds` on the completed `examined.jsonl`
-`end` row, and withholds both ingestion and eligible interleaved hygiene
+leaving the spend broker's persisted breaker intact), records any positive
+remaining delay in `details.broker_retry_after_seconds` on the completed
+`examined.jsonl` `end` row (omitting `0.0` when already elapsed), and withholds
+both ingestion and eligible interleaved hygiene
 dispatches on that broker route (configured vs. escalated `default`) until that
 deadline passes (replaying completed `examined.jsonl` `end` rows on restart; if
 the runner exits before writing `end`, the spend broker's persisted breaker
@@ -686,11 +687,11 @@ closeout reserve. The runner verifies that sealed prefix against the closed stor
 An in-flight session can settle within the same deadline. The runner then considers
 each actor ended so short tails can produce covering windows. It applies the original
 Flex policy (skipping Flex backoff when `default` escalation is already eligible,
-honoring route-scoped broker `Retry-After` cooldowns, and ending drain cleanly with
+honoring route-scoped broker `Retry-After` cooldowns, ending drain cleanly with
 `provider-backoff` / `drain.state: "provider-limited"` when no route will become
-unblocked before `drain_deadline_wall`, including when an escalated route's
-cooldown expires back to an unblocked `flex` route in time) and starts no hygiene
-pass in drain. The multi-day
+unblocked before `drain_deadline_wall`, and continuing to wait when an active
+escalation cooldown expires back to an eligible `flex` route before that
+deadline) and starts no hygiene pass in drain. The multi-day
 freeze config challenger pairs `after_deferrals: 2` with `curator.drain_seconds: 420`
 ([15 December grooming decision](../decisions/owner-decisions.md#grooming-post-1385-attempt3-and-curator-policy-2026-12-15)).
 

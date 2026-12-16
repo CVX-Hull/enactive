@@ -1507,7 +1507,13 @@ def test_unvalidated_submissions_interrupted_by_transient_broker_refusal_keeps_r
     assert live.classify(outcome) == ('lock-refused', False, False)
 
     # Policy refusal under unvalidated-submissions still escalates to SPEND_REFUSED.
-    policy_summary = dict(summary, broker_refusals=['reserve-protected'])
+    rec_pol = tmp_path / 'rec-pol'
+    rec_pol.mkdir()
+    (rec_pol / 'host-output.log').write_text(
+        json.dumps(dict(type='broker-refusal', code='reserve-protected', status=402,
+                        wall_time='2026-12-15T10:00:00.000Z')) + '\n'
+    )
+    policy_summary = dict(summary, broker_refusals=['reserve-protected'], record=str(rec_pol))
     policy_outcome = live_runner._outcome(policy_summary, now=close_now)
     assert policy_outcome.stop == live.SPEND_REFUSED and policy_outcome.refused is False
     assert policy_outcome.retry_after_seconds is None
@@ -1515,3 +1521,48 @@ def test_unvalidated_submissions_interrupted_by_transient_broker_refusal_keeps_r
     # Elapsed refusal past Retry-After clamps remaining wait to 0.0.
     late_now = host_runtime._parse_iso_wall('2026-12-15T10:02:00.000Z')
     assert host_runtime.broker_retry_after(host_runtime._lines(rec / 'host-output.log'), now=late_now) == 0.0
+
+    # Retried 502/504 gateway failure followed by 503 rate-breaker-open must stay transient lock-refused (not SPEND_REFUSED).
+    for gw_status, gw_code in ((502, 'upstream-failed'), (504, 'upstream-stall')):
+        rec_gw = tmp_path / f'rec-{gw_code}'
+        rec_gw.mkdir()
+        (rec_gw / 'host-output.log').write_text(
+            json.dumps(dict(type='broker-refusal', code=gw_code, status=gw_status,
+                            wall_time='2026-12-15T09:59:58.000Z')) + '\n'
+            + json.dumps(dict(type='broker-refusal', code='rate-breaker-open', status=503,
+                              retry_after=60, wall_time='2026-12-15T10:00:00.000Z')) + '\n'
+        )
+        for run_state, host_reason in (('broker-refusal', 'broker-refusal'), ('aborted', 'unvalidated-submissions')):
+            gw_summary = dict(summary, run_state=run_state, broker_refusals=[gw_code, 'rate-breaker-open'],
+                              host_end=dict(reason=host_reason, ok=run_state == 'broker-refusal'), record=str(rec_gw))
+            gw_out = live_runner._outcome(gw_summary, now=close_now)
+            assert gw_out.stop is None and gw_out.refused is True
+            assert gw_out.retry_after_seconds == pytest.approx(15.0)
+            assert live.classify(gw_out) == ('lock-refused', False, False)
+
+
+def test_drain_stops_when_escalation_expires_before_default_backoff_and_flex_is_blocked_past_deadline(world):
+    world.play(1, 20)
+    run = world.directory.parent / 'live-both-blocked'
+    run.mkdir()
+    runner = world.runner(run=run, drain_session='a' * 32,
+                          flex_escalation=FlexEscalation(after_deferrals=2, cooldown_windows=2, cooldown_seconds=40))
+    routes = []
+    outcomes = iter([
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        Outcome('sealed', stop=live.FLEX_DEFERRED),
+        # Escalated default session gets 60s broker backoff (expires at +60); escalation expires at +40.
+        Outcome('sealed', refused=True, error='broker-refusal', retry_after_seconds=60.0),
+    ])
+    runner.session_call = lambda reading, window, label, **route: (routes.append(route), next(outcomes))[1]
+    assert runner.poll()
+    world.clock.now += 35
+    assert runner.poll()
+    assert runner.poll() and routes[-1].get('escalation_reason') == live.FLEX_ESCALATION_REASON
+    esc_start = examined(world)[-2]['started_wall']
+    # Flex route also has a broker backoff until esc_start + 100 (> drain deadline esc_start + 80).
+    runner.broker_backoff_until[False] = esc_start + 100
+    write_drain_request(world.directory / 'drain-request.json', 'a' * 32, 20, op(20), esc_start + 80)
+    # Default won't be eligible at +60 (escalation expired at +40), and Flex is blocked until +100 > +80 -> stop drain!
+    assert not runner.poll()
+    assert runner.reason == 'provider-backoff' and status(world)['drain']['state'] == 'provider-limited'

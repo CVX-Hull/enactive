@@ -759,7 +759,7 @@ class Runner:
         flex_broker = self._broker_backoff(esc_deadline, escalated=False)
         if flex_broker is not None:
             flex_candidates.append(flex_broker)
-        return min(backoff, max(flex_candidates))
+        return max(flex_candidates)
 
     # The publication watch ------------------------------------------------------------------------
 

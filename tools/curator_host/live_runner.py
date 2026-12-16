@@ -205,14 +205,14 @@ def _flex_deferred(summary: dict) -> bool:
             or (summary.get('host_end') or {}).get('reason') == FLEX_DEFERRED)
 
 
-def _broker_retry_after(summary: dict, *, now: float | None = None) -> float | None:
+def _host_log_rows(summary: dict) -> list[dict] | None:
     record = summary.get('record')
     if not record:
         return None
     log = Path(record)/'host-output.log'
     if not log.is_file():
         return None
-    return host_runtime.broker_retry_after(host_runtime._lines(log), now=time.time() if now is None else now)
+    return host_runtime._lines(log)
 
 
 def _outcome(summary: dict, *, now: float | None = None) -> Outcome:
@@ -221,8 +221,14 @@ def _outcome(summary: dict, *, now: float | None = None) -> Outcome:
     sandbox = summary.get('sandbox', {})
     stop = None
     refusals = set(summary.get('broker_refusals', ()))
+    log_rows = _host_log_rows(summary)
     transient_refusal = bool(host_runtime.TRANSIENT_BROKER_REFUSALS & refusals)
-    policy_refusal = bool(refusals - host_runtime.TRANSIENT_BROKER_REFUSALS)
+    if log_rows is not None:
+        policy_refusal = host_runtime.has_policy_broker_refusal(log_rows)
+    else:
+        policy_refusal = bool(
+            refusals - host_runtime.TRANSIENT_BROKER_REFUSALS - host_runtime.RETRYABLE_GATEWAY_REFUSALS
+        )
     host_reason = (summary.get('host_end') or {}).get('reason')
     transient = (
         transient_refusal and not policy_refusal
@@ -239,7 +245,11 @@ def _outcome(summary: dict, *, now: float | None = None) -> Outcome:
         stop = FLEX_DEFERRED
     elif sandbox.get('stopped') in (REQUEST_LIMIT, REQUEST_LIMIT_REJECTED):
         stop = sandbox['stopped']
-    retry_after = _broker_retry_after(summary, now=now) if transient and stop is None else None
+    retry_after = (
+        host_runtime.broker_retry_after(log_rows, now=time.time() if now is None else now)
+        if transient and stop is None and log_rows is not None
+        else None
+    )
     return Outcome(state=state, verdicts=tuple(summary.get('verdicts', ())), session_id=summary.get('session_id'),
         refused=transient and stop is None or state is None and bool(error and error.startswith('error: SessionError:')),
         stop=stop, error=error,
