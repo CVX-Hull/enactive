@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { plan, item } from './plan-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
@@ -8,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { contest, knowledge } from './delivery-scenario.mjs';
-import { cutBriefing, openingBriefing, rankOverflowEntries, representsUpdate, substantiveDelta, updateDelivery,
-  parseDeliveredKnowledgeJson, redactDeliveryForTelemetry, validateKnowledge, CUT_DELTA_CHARS, CUT_BRIEFING_CHARS,
-  CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
+import { briefingSeedTerms, cutBriefing, openingBriefing, queryKnowledge, rankOverflowEntries, representsUpdate, substantiveDelta,
+  updateDelivery, parseDeliveredKnowledgeJson, redactDeliveryForTelemetry, validateKnowledge, validKnowledgeResult, CUT_DELTA_CHARS,
+  CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
 import { article, fact, model, position, reply, route, usageRecord, eventStream } from './host-scenario.mjs';
 import { runHost, withPlacedNotices } from '../host.mjs';
 
@@ -550,4 +551,162 @@ test('read IDs resolve to current records before hop propagation, without matchi
   }
   const data = payloadOf(cutBriefing(validateKnowledge(value), {recentReadIds:['retired-evidence']}));
   assert.equal(data.leads[0].id, 'article-a');
+});
+
+test('briefing seed filtering preserves A-23 and can while filtering English prose stopwords', () => {
+  assert.deepEqual(briefingSeedTerms('Check A-23 for a metal can or is it no good'),
+    ['check', 'a', '23', 'metal', 'can', 'good']);
+  assert.deepEqual(briefingSeedTerms('fixtureA-23 and A-٢٣ and A-23é can'),
+    ['fixturea', '23', 'a', '٢٣', '23é', 'can']);
+  const value = {...knowledge(), articles:[], facts:[
+    fact('noise', {subject:'For after or is no', text:'For after or is no the to', seen:position(1)}),
+    fact('target-a23', {subject:'A-23', text:'Storage locker at A-23.', seen:position(2)}),
+    fact('target-can', {subject:'Metal can', text:'Empty tin can for boiling.', seen:position(3)}),
+    ...Array.from({length:25}, (_, n) => fact(`filler-${n}`, {text:`Routine entry ${n}.`, seen:position(n + 4)})),
+  ]};
+  validateKnowledge(value);
+  // Default rankOverflowEntries keeps full-token parity (including stopwords); briefing mode filters prose stopwords.
+  assert.equal(rankOverflowEntries(value, 'for after or is no')[0].id, 'noise');
+  assert.deepEqual(
+    rankOverflowEntries(value, 'for after or is no', [], undefined, {filterStopwords:true}).map(r => r.id),
+    rankOverflowEntries(value, '', [], undefined, {filterStopwords:true}).map(r => r.id),
+  );
+  for (const filterStopwords of [false, true]) {
+    assert.equal(rankOverflowEntries(value, 'A-23', [], undefined, {filterStopwords})[0].id, 'target-a23');
+    assert.equal(rankOverflowEntries(value, 'can', [], undefined, {filterStopwords})[0].id, 'target-can');
+  }
+  assert.equal(rankOverflowEntries(value, 'A-23 for is no', [], undefined, {filterStopwords:true})[0].id, 'target-a23');
+  assert.equal(rankOverflowEntries(value, 'can for is no', [], undefined, {filterStopwords:true})[0].id, 'target-can');
+  const briefing = cutBriefing(value, {workingState:plan([item(1, {text:'Inspect A-23 and can for water'})])});
+  const shown = new Set(briefing.printed.index);
+  assert.ok(shown.has('target-a23') && shown.has('target-can'));
+  assert.ok(!shown.has('noise'));
+});
+
+test('one-hop graph expansion uses 10 seeds so seeds 9 and 10 contribute while seed 11 does not', () => {
+  const value = {...knowledge(), articles:[], facts:[]};
+  const filler = count => Array.from({length:count}, (_, i) => `word${i}`).join(' ');
+  for (let n = 1; n <= 11; n++) {
+    const seedId = `seed-${n}`, targetId = `target-${n}`;
+    value.facts.push(fact(seedId, {
+      subject:n === 1 ? 'Lantern' : 'Other',
+      text:`Lantern ${filler(n * 3)}`,
+      links:[{rel:'see_also', target:targetId}],
+      seen:position(20 - n),
+    }));
+    value.articles.push(article(targetId, {
+      title:`Target ${n}`,
+      lead:'Unrelated prose.',
+      body:[{text:'No query words here.', facts:[seedId]}],
+      backlinks:[{rel:'see_also', source:seedId}],
+      last_confirmed:position(20 - n),
+    }));
+    value.facts[value.facts.length - 1].cited_by_articles.push(targetId);
+  }
+  validateKnowledge(value);
+  const ranked = rankOverflowEntries(value, 'lantern', [], [...value.articles, ...value.facts]).map(r => r.id);
+  const target9 = ranked.indexOf('target-9');
+  const target10 = ranked.indexOf('target-10');
+  const target11 = ranked.indexOf('target-11');
+  assert.ok(target9 < target11 && target10 < target11, `expected target-9 (${target9}) and target-10 (${target10}) before target-11 (${target11})`);
+});
+
+test('queryKnowledge matches Python Knowledge.query complete hit lists across A-23, can, casefold, ties, and fuzzy fallback', () => {
+  const filler = count => Array.from({length:count}, (_, i) => `pad${i}`).join(' ');
+  const value = {...knowledge(), articles:[], facts:[]};
+  // 12 lantern seeds with distinct lengths to exercise the 10-seed boundary + link expansion.
+  for (let n = 1; n <= 12; n++) {
+    const seedId = `lseed-${n}`, artId = `lart-${n}`;
+    value.facts.push(fact(seedId, {
+      subject:n <= 2 ? 'Lantern' : 'Item',
+      text:`Lantern ${filler(n * 2)}`,
+      links:[{rel:'see_also', target:artId}],
+      seen:position(30 - n),
+    }));
+    value.articles.push(article(artId, {
+      title:`Lantern Hub ${n}`, lead:'Unrelated destination.',
+      body:[{text:'Supporting detail.', facts:[seedId]}],
+      backlinks:[{rel:'see_also', source:seedId}],
+      last_confirmed:position(30 - n),
+    }));
+    value.facts.at(-1).cited_by_articles.push(artId);
+  }
+  // Hyphenated code A-23, container word `can`, English stopwords, Unicode casefold (ᾈ -> ἀι), equal-score ties, and shadowed competitor.
+  value.facts.push(
+    fact('shelter-a23', {subject:'A-23 layout', text:'Sector A-23 has a locker.', tags:['a-23'], seen:position(40)}),
+    fact('tin-can', {subject:'Metal can', text:'A metal can holds water for boiling.', tags:['container'], seen:position(41)}),
+    fact('prose-stop', {subject:'After or is', text:'For after or is no the to.', seen:position(42)}),
+    fact('eclair-fact', {subject:'Éclair', text:'Sweet éclair pastry.', seen:position(43)}),
+    fact('greek-iota', {subject:'ᾈ', text:'Polytonic ᾈ note.', seen:position(44)}),
+    fact('tie-first', {subject:'Beacon', text:'Beacon signal steady.', seen:position(45)}),
+    fact('tie-second', {subject:'Beacon', text:'Beacon signal steady.', seen:position(46)}),
+    fact('general-shadowed', {
+      subject:'A-23 can', text:'Old A-23 can note.', scope:{game:'example'},
+      links:[{rel:'contradicts', target:'narrow-shadow'}], shadowed_by:['narrow-shadow'], seen:position(47),
+    }),
+    fact('narrow-shadow', {
+      subject:'A-23 can', text:'Mode-specific A-23 can note.', scope:{game:'example', mode:'hard'},
+      backlinks:[{rel:'contradicts', source:'general-shadowed'}], seen:position(48),
+    }),
+  );
+  validateKnowledge(value);
+  const queries = ['A-23', 'can', 'for after or is no', 'lantern', 'ÉCLAIR', 'ἀι', 'beacon', 'A-23 can', 'lanter', 'zzzz-nomatch', ''];
+  const python = process.env.ENACTIVE_TEST_PYTHON;
+  assert.ok(python);
+  const pyHits = JSON.parse(execFileSync(python, ['-c', `
+import json, sys
+from harness.player.knowledge import Knowledge
+data = json.load(sys.stdin)
+k = Knowledge.from_dict(data['value'])
+print(json.dumps({q: [[h['id'], h['via']] for h in k.query(q)['hits']] for q in data['queries']}))
+`], {cwd:fileURLToPath(new URL('../../..', import.meta.url)), input:JSON.stringify({value, queries}), encoding:'utf8'}));
+  for (const query of queries) {
+    const expected = pyHits[query];
+    const actual = queryKnowledge(value, query).hits.map(h => [h.id, h.via]);
+    assert.deepEqual(actual, expected, `parity mismatch on query ${JSON.stringify(query)}`);
+    assert.ok(!actual.some(([id]) => id === 'general-shadowed'), `shadowed record leaked on ${query}`);
+  }
+  assert.ok(pyHits.lanter.length > 0 && pyHits.lanter.every(([, via]) => via === 'fuzzy'));
+  assert.deepEqual(pyHits['zzzz-nomatch'], []);
+  assert.deepEqual(pyHits[''], []);
+});
+
+test('queryKnowledge and validKnowledgeResult match Python on combining marks, history_topic, and BM25 float tie-breaks', async () => {
+  const python = process.env.ENACTIVE_TEST_PYTHON;
+  assert.ok(python);
+  const cwd = fileURLToPath(new URL('../../..', import.meta.url));
+  const combiningDoc = {...knowledge(), articles:[], facts:[
+    fact('f-i', {text:'i', seen:position(1)}),
+    fact('f-cafe', {text:'cafe', seen:position(2)}),
+    fact('f-ab', {text:'a\u0301b', seen:position(3)}),
+    fact('f-alpha', {text:'α', seen:position(4)}),
+  ]};
+  validateKnowledge(combiningDoc);
+  const oakDoc = {...knowledge(), articles:[], facts:[
+    fact('short', {text:'oak oak', seen:position(1)}),
+    fact('long', {text:'oak oak oak oak oak red red', seen:position(2)}),
+    fact('other', {text:'red red red', seen:position(3)}),
+  ]};
+  validateKnowledge(oakDoc);
+  const wave2Path = fileURLToPath(new URL('../../../tests/fixtures/delivered-knowledge-7/valid/wave2-full-delivery.json', import.meta.url));
+  const wave2Doc = JSON.parse(await readFile(wave2Path, 'utf8'));
+  const combiningQueries = ['İ', 'cafe\u0301', 'a', 'ᾶ'];
+  const pyOut = JSON.parse(execFileSync(python, ['-c', `
+import json, sys
+from harness.player.knowledge import Knowledge
+data = json.load(sys.stdin)
+kc = Knowledge.from_dict(data['combiningDoc'])
+ko = Knowledge.from_dict(data['oakDoc'])
+kw = Knowledge.from_dict(data['wave2Doc'])
+print(json.dumps({
+  'combining': {q: [[h['id'], h['via']] for h in kc.query(q)['hits']] for q in data['combiningQueries']},
+  'oak': [[h['id'], h['via']] for h in ko.query('oak')['hits']],
+  'history': kw.read('check\\u0301', by='history_topic'),
+}))
+`], {cwd, input:JSON.stringify({combiningDoc, oakDoc, wave2Doc, combiningQueries}), encoding:'utf8'}));
+  for (const q of combiningQueries) {
+    assert.deepEqual(queryKnowledge(combiningDoc, q).hits.map(h => [h.id, h.via]), pyOut.combining[q], q);
+  }
+  assert.deepEqual(queryKnowledge(oakDoc, 'oak').hits.map(h => [h.id, h.via]), pyOut.oak);
+  assert.ok(pyOut.history.records.length > 0 && validKnowledgeResult(pyOut.history));
 });

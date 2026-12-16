@@ -606,7 +606,7 @@ test('retained plan text and situation seed retrieval without generic English ma
     fact('signal',{subject:'Lantern',text:'A lantern is available'}),
     fact('another',{subject:'And after',text:'And after the next event'}),
   ]);
-  const rank = text => rankOverflowEntries(snapshot,text).map(item => item.id);
+  const rank = text => rankOverflowEntries(snapshot, text, undefined, undefined, {filterStopwords: true}).map(item => item.id);
   assert.deepEqual(rank('and when after'),rank(''));
   assert.deepEqual(rank('Lantern and when after'),rank('Lantern'));
   assert.equal(rank('Lantern')[0],'signal');

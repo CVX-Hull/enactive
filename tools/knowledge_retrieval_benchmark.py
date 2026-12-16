@@ -31,10 +31,12 @@ from __future__ import annotations
 import argparse
 import copy
 from dataclasses import dataclass
+import hashlib
 import json
 import math
 import re
 from pathlib import Path
+import sqlite3
 import statistics
 import sys
 import time
@@ -752,6 +754,435 @@ def markdown(result: dict) -> str:
     return '\n'.join(out) + '\n'
 
 
+# Stage 1 offline challenger arms & adjudicated evaluation (#1417).
+
+_BOUNDED_1HOP_MODES = frozenset(('max', 'target_degree', 'combined'))
+_FACET_KINDS = frozenset(('article', 'observation', 'outcome', 'state', 'inference', 'synthesis'))
+_LOC_SCOPE_RE = re.compile(r'\b[a-z]-?\d+\b', re.IGNORECASE)
+_GAME_SCOPE_TERMS = frozenset(('recipe', 'control', 'key', 'craft'))
+_FTS_TOKEN_RE = re.compile(r'[^\W_]+')
+
+
+def rank_bounded_1hop(
+    reader: production.Knowledge,
+    query: str,
+    *,
+    mode: str = 'max',
+    limit: int | None = None,
+) -> list[str]:
+    """Bounded one-hop variants (`3a` max incoming, `3b` target-degree damping, `3c` combined) over `Knowledge`."""
+    if mode not in _BOUNDED_1HOP_MODES:
+        raise ValueError(f'unsupported bounded-1hop mode {mode!r}; expected one of {sorted(_BOUNDED_1HOP_MODES)}')
+    scores = reader._bm25(query)
+    combined = list(scores)
+    records, neighbours = reader.records, reader._neighbours
+    seeds = sorted(
+        (-s, i) for i, s in enumerate(scores)
+        if s > 0 and neighbours[i] and not records[i]['shadowed_by']
+    )[:production.SEEDS]
+    take_max = mode in ('max', 'combined')
+    scale_target = mode in ('target_degree', 'combined')
+    for negative, u in seeds:
+        base_spread = production.HOP * -negative / math.sqrt(len(neighbours[u]))
+        for v in neighbours[u]:
+            if records[v]['shadowed_by']:
+                continue
+            increment = base_spread * (production.HOP_ARTICLE if 'body' in records[v] else production.HOP_FACT)
+            if scale_target:
+                increment /= math.sqrt(len(neighbours[v]))
+            if take_max:
+                combined[v] = max(combined[v], scores[v] + increment)
+            else:
+                combined[v] += increment
+    ranked = [
+        records[i]['id']
+        for _, i in sorted((-s, i) for i, s in enumerate(combined) if s > 0 and not records[i]['shadowed_by'])
+    ]
+    if not ranked:
+        ranked = [hit['id'] for hit in reader.query(query)['hits']]
+    return ranked if limit is None else ranked[:limit]
+
+
+def _record_fields(record: dict) -> tuple[str, str, str]:
+    if 'body' in record:
+        return (
+            record['title'],
+            ' '.join([*record['tags'], record['lead']]),
+            ' '.join(claim['text'] for claim in record['body']),
+        )
+    return (
+        record.get('subject') or '',
+        ' '.join([*record['tags'], record.get('anchor_display') or '']),
+        ' '.join([record['text'], record.get('when') or '']),
+    )
+
+
+def _record_facets(record: dict) -> tuple[str, str, frozenset[str], str]:
+    kind = 'article' if 'body' in record else record['statement_kind']
+    scope_kind = 'world' if 'world' in record['scope'] else 'game'
+    tags = frozenset(t for tag in record['tags'] for t in production.terms_of(tag))
+    surface = ' ' + ' '.join(production.terms_of(' '.join(_record_fields(record)))) + ' '
+    return kind, scope_kind, tags, surface
+
+
+class FTS5Index:
+    """Stdlib in-memory SQLite FTS5 (`porter unicode61`, title/metadata/body weights 3/2/1) + lexical facets."""
+
+    def __init__(self, delivered: dict | production.Knowledge):
+        self.records = (
+            list(delivered.records)
+            if isinstance(delivered, production.Knowledge)
+            else list(delivered['articles']) + list(delivered['facts'])
+        )
+        self._by_id = {record['id']: i for i, record in enumerate(self.records)}
+        self._features = [_record_facets(record) for record in self.records]
+        self._db = sqlite3.connect(':memory:')
+        self._db.execute('pragma temp_store=memory')
+        self._db.execute("CREATE VIRTUAL TABLE docs USING fts5(title, meta, body, tokenize='porter unicode61')")
+        self._db.executemany('INSERT INTO docs VALUES (?, ?, ?)', (_record_fields(r) for r in self.records))
+        self._db.commit()
+
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> 'FTS5Index':
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+    def _facet_targets(self, query: str, facets: bool | dict) -> tuple[set[str], set[str], set[str]]:
+        q_terms = set(production.terms_of(query))
+        if isinstance(facets, dict) and 'gold_ids' in facets:
+            gold = [self._by_id[rid] for rid in facets['gold_ids'] if rid in self._by_id]
+            return (
+                {self._features[i][0] for i in gold},
+                {self._features[i][1] for i in gold},
+                set().union(*(self._features[i][2] for i in gold)),
+            )
+        if isinstance(facets, dict) and any(k in facets for k in ('kinds', 'scopes', 'tags')):
+            return (
+                set(facets.get('kinds', ())),
+                set(facets.get('scopes', ())),
+                set(facets.get('tags', ())),
+            )
+        kinds = q_terms & _FACET_KINDS
+        scopes = (
+            {'world'}
+            if _LOC_SCOPE_RE.search(query)
+            else ({'game'} if q_terms & _GAME_SCOPE_TERMS else set())
+        )
+        return kinds, scopes, q_terms
+
+    def search(self, query: str, *, facets: bool | dict = False, limit: int | None = None) -> list[str]:
+        tokens = list(dict.fromkeys(_FTS_TOKEN_RE.findall(query.casefold())))
+        if not tokens:
+            return []
+        expr = ' OR '.join(f'"{word}"' for word in tokens)
+        rows = [
+            (rowid - 1, -score)
+            for rowid, score in self._db.execute(
+                'SELECT rowid, bm25(docs, 3, 2, 1) FROM docs WHERE docs MATCH ? ORDER BY 2, rowid',
+                (expr,),
+            )
+            if not self.records[rowid - 1]['shadowed_by']
+        ]
+        if facets is not False and facets is not None:
+            kinds, scopes, tags = self._facet_targets(query, facets)
+            phrase = ' ' + ' '.join(production.terms_of(query)) + ' '
+
+            def rank_key(item: tuple[int, float]) -> tuple[float, int]:
+                i, score = item
+                kind, scope_kind, rec_tags, body = self._features[i]
+                boost = (
+                    1.0
+                    + 0.4 * (phrase in body)
+                    + 0.15 * (kind in kinds)
+                    + 0.15 * (scope_kind in scopes)
+                    + 0.15 * len(rec_tags & tags) / max(1, len(rec_tags))
+                )
+                return (-score * boost, i)
+
+            rows = sorted(rows, key=rank_key)
+        ranked = [self.records[i]['id'] for i, _ in rows]
+        return ranked if limit is None else ranked[:limit]
+
+
+def _snapshot_flags(snapshot: dict | production.Knowledge | None) -> set[str]:
+    if snapshot is None:
+        return set()
+    doc = snapshot.value if isinstance(snapshot, production.Knowledge) else snapshot
+    records = list(doc.get('articles', ())) + list(doc.get('facts', ()))
+    history = doc.get('history', {})
+    return (
+        {r['id'] for r in records if r.get('needs_review') or r.get('shadowed_by')}
+        | set(history.get('replaced', ()))
+        | set(history.get('ended', ()))
+        | set(history.get('retracted', ()))
+    )
+
+
+def _adjudicated_metrics(rows: list[dict]) -> dict:
+    n = len(rows)
+    available = sum(row['available'] for row in rows)
+    article_available = sum(row['article_available'] for row in rows)
+
+    def hits(field: str) -> list[int]:
+        return [sum(row[field] is not None and row[field] <= cut for row in rows) for cut in (1, 3, 10)]
+
+    def mrr(ranks: list[int | None]) -> float | None:
+        return round(sum(1 / rank for rank in ranks if rank) / len(ranks), 6) if ranks else None
+
+    def rate(count: int, denom: int) -> float | None:
+        return round(count / denom, 6) if denom else None
+
+    f_hits = hits('fact')
+    a_hits = hits('article')
+    empty = sum(row['empty'] for row in rows)
+    correct_abs = sum(row['empty'] and not row['available'] for row in rows)
+    return dict(
+        n=n,
+        available=available,
+        article_available=article_available,
+        fact_hits=f_hits,
+        article_hits=a_hits,
+        fact_recall_available=[rate(c, available) for c in f_hits],
+        fact_recall_all=[rate(c, n) for c in f_hits],
+        article_recall=[rate(c, article_available) for c in a_hits],
+        combined_mrr=mrr([row['combined'] for row in rows]),
+        read_proxy_mrr=mrr([row['read'] for row in rows if row['proxy']]),
+        read_hits=hits('read'),
+        stale=sum(row['exposed'] for row in rows),
+        stale_including_misses=sum(bool(row['competitors_before_hit']) and row['available'] for row in rows),
+        flagged=sum(row['flagged'] for row in rows),
+        abstentions=empty,
+        correct_abstentions=correct_abs,
+        abstention_precision=rate(correct_abs, empty),
+        unavailable_abstention_rate=rate(correct_abs, n - available),
+    )
+
+
+def semantic_gate(candidate: dict, reference: dict) -> dict:
+    """Preregistered Stage 1 semantic-gate comparison (`>= +3` recovered @10 misses and `>= +5 pp` @3 lift)."""
+    def hits(eval_arm: dict, cut: int) -> set:
+        return {row['number'] for row in eval_arm['queries'] if row['fact'] is not None and row['fact'] <= cut}
+
+    rec_3 = sorted(hits(candidate, 3) - hits(reference, 3))
+    lost_3 = sorted(hits(reference, 3) - hits(candidate, 3))
+    rec_10 = sorted(hits(candidate, 10) - hits(reference, 10))
+    lost_10 = sorted(hits(reference, 10) - hits(candidate, 10))
+    delta_3 = len(rec_3) - len(lost_3)
+    net_10 = len(rec_10) - len(lost_10)
+    avail = reference['overall']['available']
+    total = reference['overall']['n']
+    return {
+        '3': dict(recovered=rec_3, lost=lost_3, net=delta_3),
+        '10': dict(recovered=rec_10, lost=lost_10, net=net_10),
+        'lift_available_pp': round(100 * delta_3 / avail, 4) if avail else 0.0,
+        'lift_all_pp': round(100 * delta_3 / total, 4) if total else 0.0,
+        'gate': bool(avail) and len(rec_10) >= 3 and 100 * delta_3 >= 5 * avail,
+        'net_gate': bool(avail) and net_10 >= 3 and 100 * delta_3 >= 5 * avail,
+        'all_gate': bool(total) and len(rec_10) >= 3 and 100 * delta_3 >= 5 * total,
+    }
+
+
+def evaluate_adjudicated_arm(
+    queries: list[dict] | tuple[dict, ...],
+    orders: list[list[str]] | tuple[list[str], ...],
+    *,
+    snapshots: dict[str, dict | production.Knowledge] | None = None,
+) -> dict:
+    """Score one arm's ranked ID lists against adjudicated query labels."""
+    flags_cache: dict[str, set[str]] = {}
+    rows: list[dict] = []
+    for index, (query, order) in enumerate(zip(queries, orders, strict=True)):
+        version = query.get('version')
+        if version not in flags_cache:
+            flags_cache[version] = _snapshot_flags(snapshots.get(version) if snapshots else None)
+        flags = flags_cache[version]
+        facts = set(query.get('acceptable_fact_ids', ()))
+        articles = set(query.get('acceptable_article_ids', ()))
+        proxies = {p['target'] if isinstance(p, dict) else p for p in query.get('read_proxies', ())}
+        top = list(order[:LIMIT])
+        first = lambda wanted: next((rank for rank, rid in enumerate(top, 1) if rid in wanted), None)  # noqa: E731
+        target = first(facts | articles)
+        earlier = top[:target - 1] if target else top
+        rivals = flags | set(query.get('stale_competitors', ()))
+        rows.append(dict(
+            number=query.get('number', index + 1),
+            available=bool(facts or articles),
+            article_available=bool(articles),
+            fact=first(facts),
+            article=first(articles),
+            combined=target,
+            proxy=bool(proxies),
+            read=first(proxies),
+            empty=not top,
+            exposed=bool(set(earlier) & rivals and target),
+            flagged=bool(set(earlier) & flags and target),
+            competitors_before_hit=[rid for rid in earlier if rid in rivals],
+            top10=top,
+        ))
+    probe_names = sorted({p for q in queries for p in q.get('probes', ())})
+    probes = {
+        name: _adjudicated_metrics([row for row, q in zip(rows, queries) if name in q.get('probes', ())])
+        for name in probe_names
+    }
+    return dict(overall=_adjudicated_metrics(rows), probes=probes, queries=rows)
+
+
+def evaluate_adjudicated_queries(
+    queries: list[dict] | tuple[dict, ...],
+    arms_orders: dict[str, list[list[str]]],
+    *,
+    snapshots: dict[str, dict | production.Knowledge] | None = None,
+    reference: str | None = None,
+) -> dict:
+    """Evaluate one or more retrieval arms against adjudicated query labels and optional reference gate."""
+    arms = {name: evaluate_adjudicated_arm(queries, orders, snapshots=snapshots) for name, orders in arms_orders.items()}
+    if reference is not None:
+        if reference not in arms:
+            raise KeyError(f'reference arm {reference!r} missing from arms_orders')
+        ref_arm = arms[reference]
+        for arm in arms.values():
+            arm['vs_reference'] = semantic_gate(arm, ref_arm)
+    return dict(queries=len(queries), reference=reference, arms=arms)
+
+
+_SHA256_RE = re.compile(r'^[0-9a-f]{64}\Z')
+
+
+def _resolve_attempt3_snapshot_path(snapshots_dir: Path, query: dict) -> Path:
+    rel = query.get('snapshot')
+    if rel:
+        candidate = snapshots_dir / rel
+        if candidate.is_file():
+            return candidate.resolve()
+        fallback = snapshots_dir / f'{query["version"]}.json'
+        if fallback.is_file():
+            return fallback.resolve()
+        raise FileNotFoundError(f'snapshot missing for {query["version"]!r}: {candidate}')
+    path = snapshots_dir / f'{query["version"]}.json'
+    if not path.is_file():
+        raise FileNotFoundError(f'snapshot missing for {query["version"]!r}: {path}')
+    return path.resolve()
+
+
+def _require_expected_sha(query: dict) -> str:
+    expected_sha = query.get('sha256') or query.get('snapshot_sha256')
+    if not isinstance(expected_sha, str) or not _SHA256_RE.match(expected_sha):
+        raise ValueError(
+            f'snapshot sha256 required for sealed adjudication {query.get("version")!r}: '
+            f'got {expected_sha!r}'
+        )
+    return expected_sha
+
+
+def _load_attempt3_snapshot(snapshots_dir: Path, query: dict) -> tuple[Path, dict, str]:
+    path = _resolve_attempt3_snapshot_path(snapshots_dir, query)
+    expected_sha = _require_expected_sha(query)
+    raw = path.read_bytes()
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    if actual_sha != expected_sha:
+        raise ValueError(
+            f'snapshot sha256 mismatch for {query["version"]!r} ({path}): '
+            f'expected {expected_sha}, got {actual_sha}'
+        )
+    doc = json.loads(raw.decode('utf-8'))
+    if doc.get('version') != query['version']:
+        raise ValueError(
+            f'snapshot version mismatch for {path}: expected {query["version"]!r}, got {doc.get("version")!r}'
+        )
+    return path, doc, actual_sha
+
+
+def run_attempt3_lexical(adjudications_path: Path, snapshots_dir: Path) -> dict:
+    """Evaluate zero-dependency lexical challenger arms (`1`, `3a–3c`, `4a–4c`) on adjudicated snapshots."""
+    payload = json.loads(adjudications_path.read_text(encoding='utf-8'))
+    queries = payload['queries'] if isinstance(payload, dict) else payload
+    snapshots: dict[str, dict] = {}
+    readers: dict[tuple[str, str], production.Knowledge] = {}
+    indexes: dict[tuple[str, str], FTS5Index] = {}
+    verified_paths: dict[Path, tuple[str, str]] = {}
+    version_digests: dict[str, str] = {}
+    arm_names = ('bm25_1hop', 'bounded_max', 'bounded_target_degree', 'bounded_combined',
+                 'fts5', 'fts5_facets', 'fts5_oracle')
+    orders: dict[str, list[list[str]]] = {name: [] for name in arm_names}
+    try:
+        for query in queries:
+            version = query['version']
+            expected_sha = _require_expected_sha(query)
+            resolved_path = _resolve_attempt3_snapshot_path(snapshots_dir, query)
+            if resolved_path in verified_paths:
+                cached_version, cached_sha = verified_paths[resolved_path]
+                if cached_sha != expected_sha:
+                    raise ValueError(
+                        f'snapshot sha256 mismatch for {version!r} ({resolved_path}): '
+                        f'expected {expected_sha}, got {cached_sha}'
+                    )
+                if cached_version != version:
+                    raise ValueError(
+                        f'snapshot version mismatch for {resolved_path}: '
+                        f'expected {version!r}, got {cached_version!r}'
+                    )
+                key = (version, cached_sha)
+            else:
+                path, doc, actual_sha = _load_attempt3_snapshot(snapshots_dir, query)
+                if version in version_digests and version_digests[version] != actual_sha:
+                    raise ValueError(
+                        f'conflicting snapshot digests for version {version!r}: '
+                        f'{version_digests[version]} vs {actual_sha}'
+                    )
+                version_digests[version] = actual_sha
+                verified_paths[path] = (version, actual_sha)
+                key = (version, actual_sha)
+                if key not in readers:
+                    snapshots[version] = doc
+                    readers[key] = production.Knowledge.from_dict(doc, version)
+                    indexes[key] = FTS5Index(doc)
+            reader, index = readers[key], indexes[key]
+            text = query['query']
+            gold = [*query.get('acceptable_fact_ids', ()), *query.get('acceptable_article_ids', ())]
+            orders['bm25_1hop'].append([hit['id'] for hit in reader.query(text)['hits']])
+            orders['bounded_max'].append(rank_bounded_1hop(reader, text, mode='max', limit=LIMIT))
+            orders['bounded_target_degree'].append(rank_bounded_1hop(reader, text, mode='target_degree', limit=LIMIT))
+            orders['bounded_combined'].append(rank_bounded_1hop(reader, text, mode='combined', limit=LIMIT))
+            orders['fts5'].append(index.search(text, facets=False, limit=LIMIT))
+            orders['fts5_facets'].append(index.search(text, facets=True, limit=LIMIT))
+            orders['fts5_oracle'].append(index.search(text, facets={'gold_ids': gold}, limit=LIMIT))
+    finally:
+        for index in indexes.values():
+            index.close()
+    feasible = [name for name in arm_names if name != 'fts5_oracle']
+    evaluated = evaluate_adjudicated_queries(queries, orders, snapshots=snapshots)
+    ref = max(
+        feasible,
+        key=lambda name: tuple(reversed(evaluated['arms'][name]['overall']['fact_hits'])),
+    )
+    evaluated = evaluate_adjudicated_queries(queries, orders, snapshots=snapshots, reference=ref)
+    evaluated['schema'] = 'attempt3-lexical-benchmark/1'
+    return evaluated
+
+
+def attempt3_markdown(result: dict) -> str:
+    lines = [
+        f'# Attempt 3 lexical retrieval evaluation (reference: `{result["reference"]}`, {result["queries"]} queries)',
+        '',
+        '| Arm | Fact Recall@1/3/10 (avail) | Article Recall@1/3/10 | Combined MRR | Read MRR | Stale | Abstention precision |',
+        '| --- | --- | --- | ---: | ---: | ---: | --- |',
+    ]
+    pct3 = lambda xs: '/'.join(f'{100 * x:.1f}%' if x is not None else '—' for x in xs)  # noqa: E731
+    for name, arm in result['arms'].items():
+        o = arm['overall']
+        abs_prec = f'{o["correct_abstentions"]}/{o["abstentions"]} ({100 * o["abstention_precision"]:.1f}%)' if o['abstentions'] else '—'
+        read_mrr = f'{o["read_proxy_mrr"]:.4f}' if o['read_proxy_mrr'] is not None else '—'
+        lines.append(
+            f'| `{name}` | {pct3(o["fact_recall_available"])} | {pct3(o["article_recall"])} | '
+            f'{o["combined_mrr"]:.4f} | {read_mrr} | {o["stale"]} | {abs_prec} |'
+        )
+    return '\n'.join(lines) + '\n'
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--evidence', type=Path, help='the sealed evidence store (default: the main checkout\'s)')
@@ -759,10 +1190,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--porter2', action='store_true', help='also measure the optional English Porter2 arm')
     parser.add_argument('--snapshot', type=Path, help='run explicit queries against one current delivered snapshot (JSON)')
     parser.add_argument('--query', action='append', help='query for --snapshot; repeat to add queries')
+    parser.add_argument('--attempt3-adjudications', type=Path, help='evaluate zero-dep lexical arms on adjudicated queries (JSON)')
+    parser.add_argument('--attempt3-snapshots', type=Path, help='directory holding snapshots for --attempt3-adjudications')
     output = parser.add_mutually_exclusive_group()
     output.add_argument('--json', action='store_true')
     output.add_argument('--markdown', action='store_true')
     args = parser.parse_args(argv)
+    if args.attempt3_adjudications is not None or args.attempt3_snapshots is not None:
+        if args.attempt3_adjudications is None or args.attempt3_snapshots is None:
+            parser.error('--attempt3-adjudications and --attempt3-snapshots must be passed together')
+        if args.snapshot is not None or args.query is not None or args.evidence is not None or args.porter2:
+            parser.error('--attempt3-adjudications cannot be combined with --snapshot, --query, --evidence, or --porter2')
+        result = run_attempt3_lexical(args.attempt3_adjudications, args.attempt3_snapshots)
+        print(json.dumps(result, indent=2) if args.json else attempt3_markdown(result), end='' if not args.json else '\n')
+        return 0
     if args.snapshot is not None:
         if not args.query or args.evidence is not None or args.porter2 or args.markdown:
             parser.error('--snapshot requires --query and emits the current production query results as JSON')
