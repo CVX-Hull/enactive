@@ -130,6 +130,34 @@ def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):
         assert symbol in prompt
     assert "view_frame(" not in hygiene["messages"][0]["content"]
     assert grooming.splitlines()[0] in hygiene["messages"][0]["content"]
+    admission_sys = re.sub(r"\s+", " ", rolling["messages"][0]["content"])
+    hygiene_sys = re.sub(r"\s+", " ", hygiene["messages"][0]["content"])
+    surfaces = _flat(ROOT / "docs/contracts/llm-surfaces.md")
+    for text in (admission_sys, hygiene_sys, surfaces):
+        assert CDDA_TERMS.search(text) is None
+        assert RETIRED.search(text) is None
+    assert (
+        "for completed transformations, transfers, consumption, or dispositions, make the outcome"
+        " discoverable from the affected inputs or source materials as well as the resulting object or"
+        " state in a short discriminative `subject` while preserving qualifying uncertainty"
+    ) in admission_sys
+    assert "omit `subject` when `anchor`, `state_key`, and `text` suffice" in admission_sys
+    assert "explicit article-to-hub `part_of` membership links" in hygiene_sys
+    assert (
+        "Finish without writing any submission when the remaining work would only restate prose,"
+        " add a redundant fact-to-article `part_of` link already supplied by that article's claim citations"
+    ) in hygiene_sys
+    assert "promote historical ended readings without missing reusable detail" in hygiene_sys
+    assert (
+        "Use `knowledge/origins/` for the eligible original bodies listed in the knowledge index only"
+        " when a durable, currently reusable detail is otherwise absent from current records"
+    ) in hygiene_sys
+    for preserved in ("stale-support repair", "citation remapping", "duplicate merges", "real handbook organization"):
+        assert preserved in hygiene_sys
+    assert "shared prompt directs input-and-result `subject` labels for completed outcomes" in surfaces
+    assert "redundant fact-to-article `part_of` link already supplied by claim citations" in surfaces
+    assert "article-to-hub organization" in surfaces
+    assert "knowledge/origins/" in surfaces
     assert "gameplay traits" in prompt and "gameplay traits" in grooming
     assert "canonical `seq` 1 to 4" in briefs["rolling"]
     assert "canonical `seq` 5 to 6" in briefs["tail"]
@@ -336,22 +364,3 @@ def test_assignment_profile_surfaces_stay_aligned(player_wire):
     assert "no `compass` field" in host_contract
     properties = tools_in(player_wire[0]["requests"][0])["update_plan"]["properties"]
     assert "compass" not in properties and "episode" not in properties
-
-
-def test_curator_surfaces_keep_discriminative_outcome_subjects_and_selective_hygiene_guidance():
-    """#1416: discriminative input+result outcome subjects and selective no-op hygiene rules."""
-    prompt = _flat(CURATOR / "prompt.md")
-    grooming = _flat(CURATOR / "grooming.md")
-    surfaces = _flat(ROOT / "docs/contracts/llm-surfaces.md")
-    for text in (prompt, grooming, surfaces):
-        assert CDDA_TERMS.search(text) is None
-        assert RETIRED.search(text) is None
-    for term in ("transformations", "transfers", "consumption", "dispositions", "inputs", "resulting"):
-        assert term in prompt
-    assert "qualifying uncertainty" in prompt and "`subject`" in prompt
-    assert "part_of" in grooming and "claim citations" in grooming
-    assert "knowledge/origins/" in grooming and "absent from current records" in grooming
-    for preserved in ("stale-support repair", "citation remapping", "duplicate merges", "handbook"):
-        assert preserved in grooming
-    for doc_cue in ("input-and-result", "part_of", "knowledge/origins/", "stale-support repair"):
-        assert doc_cue in surfaces

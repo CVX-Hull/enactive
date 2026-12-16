@@ -508,7 +508,26 @@ def test_worklist_omits_majority_lines_that_the_type_usage_section_carries():
     (dict(subject='sealed canisters', text='Sealed plastic canisters hold 2 units of clean water.'),
      dict(subject='sealed canister', text='A sealed plastic canister holds 2 units of clean water.')),
     (dict(subject='keybindings', text='Press ? to open the keybindings screen.'),
-     dict(subject='keybindings', text='From the map view, pressing ? opens the keybindings screen listing commands.')),
+     dict(subject='keybindings', text='From the map view, press ? to open the keybindings screen listing commands.')),
+    # Synonymous subjects witnessed in both texts, prose direction/end words, numeric formatting, and full/co-cited paraphrases.
+    (dict(subject='baking soda', text='Baking soda (sodium bicarbonate) neutralizes acid spills.'),
+     dict(subject='sodium bicarbonate', text='Baking soda (sodium bicarbonate) neutralizes acid spills.')),
+    (dict(text='Press down on the spring lever at the end of the cycle.'),
+     dict(text='Depress the spring lever at the END of the cycle.')),
+    (dict(text='Turn key A to open the physical latch.'),
+     dict(text='Turn key A to unlock the physical latch.')),
+    (dict(text='The tank holds 1,000 units of water.'),
+     dict(text='The tank holds 1000 units of water.')),
+    (dict(text='Gauge A reads 10. Gauge B reads 20.'),
+     dict(text='Gauge B reads 20. Gauge A reads 10.')),
+    (dict(text='Wire terminal A-1 connects to port B2.'),
+     dict(text='Wire terminal A1 connects to port B-2.')),
+    (dict(text='Rotate the cover counterclockwise to release it.'),
+     dict(text='To release the lid, rotate it to the left.')),
+    (dict(text='Notifications are turned off.', tags=['alerts', 'status-banner'], citations=['s1-1']),
+     dict(text='Alerts are disabled.', tags=['alerts', 'status-banner'], citations=['s1-1'])),
+    (dict(text='Turn the valve clockwise.'),
+     dict(text='Turn the valve clockwise to shut off flow before inspecting the downstream pipe and gauges.')),
 ])
 def test_duplicate_detection_catches_genuine_paraphrases_and_equivalent_forms(left_extra, right_extra):
     rows = [_fact('left', **left_extra), _fact('right', **right_extra)]
@@ -516,6 +535,45 @@ def test_duplicate_detection_catches_genuine_paraphrases_and_equivalent_forms(le
     assert [(row['left'], row['right'], row['eligible_for_hygiene_merge']) for row in candidates] == [
         ('left', 'right', True),
     ]
+
+
+def test_duplicate_trigger_exercises_three_pair_boundary_and_decimal_context_independence():
+    import decimal
+
+    # Three synonymous-subject duplicates must still trigger hygiene_trigger (duplicate_pairs == 3).
+    synonymous = [
+        _fact('f1', subject='baking soda', text='Baking soda (sodium bicarbonate, bicarb) neutralizes acid.'),
+        _fact('f2', subject='sodium bicarbonate', text='Baking soda (sodium bicarbonate, bicarb) neutralizes acid.'),
+        _fact('f3', subject='bicarb', text='Baking soda (sodium bicarbonate, bicarb) neutralizes acid.'),
+    ]
+    trig = hygiene_trigger(synonymous)
+    assert trig['triggered'] is True and trig['counts']['duplicate_pairs'] == 3 and 'duplicate_pairs' in trig['reasons']
+
+    # Three non-duplicate distinct-subject / distinct-number pairs must not trigger hygiene_trigger.
+    non_dups = [
+        _fact('a1', subject='north door', text='It is locked and requires a key.'),
+        _fact('a2', subject='east window', text='It is locked and requires a key.'),
+        _fact('b1', subject='shovel', text='The log variant takes 9 hours and 1 log.'),
+        _fact('b2', subject='shovel', text='The plank variant takes 3 hours and 1 plank.'),
+        _fact('c1', subject='menu keys', text='From the main view, press ? to open the help list.'),
+        _fact('c2', subject='menu keys', text='From the main view, press * to open the tool list.'),
+    ]
+    assert hygiene_trigger(non_dups)['triggered'] is False
+    assert hygiene_trigger(non_dups)['counts']['duplicate_pairs'] == 0
+
+    # Ambient decimal context precision must not alter duplicate detection or digest.
+    precise = [
+        _fact('p1', subject='meter', text='The meter reads 1234.5 units.'),
+        _fact('p2', subject='meter', text='The meter reads 1234.6 units.'),
+        _fact('p3', subject='meter', text='The meter reads 1234.7 units.'),
+    ]
+    with decimal.localcontext() as ctx:
+        ctx.prec = 28
+        high_prec = hygiene_trigger(precise)
+    with decimal.localcontext() as ctx:
+        ctx.prec = 3
+        low_prec = hygiene_trigger(precise)
+    assert high_prec == low_prec and high_prec['counts']['duplicate_pairs'] == 0
 
 
 @pytest.mark.parametrize(('left_extra', 'right_extra'), [
@@ -540,8 +598,8 @@ def test_duplicate_detection_catches_genuine_paraphrases_and_equivalent_forms(le
      dict(subject='dialog', text='At the confirmation dialog, press Shift+N to cancel.')),
     (dict(subject='map cursor', text='From the map view, pressing LEFT moves the cursor west.'),
      dict(subject='map cursor', text='From the map view, pressing RIGHT moves the cursor east.')),
-    # Asymmetric containment sharing generic UI/template wording with low similarity/Jaccard.
-    (dict(text='The panel lists crafting time and skill level.'),
+    # Asymmetric partial containment sharing generic UI/template wording with low similarity/Jaccard.
+    (dict(text='The summary panel lists crafting time and skill level.'),
      dict(text='The workshop panel lists crafting time, failure chance, activity level, skill level, '
                 'light requirement, and twelve tool alternatives including hammers, saws, chisels, '
                 'knives, and pliers for wooden furniture.')),

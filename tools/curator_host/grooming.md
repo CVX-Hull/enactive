@@ -57,11 +57,12 @@ not introduce a new stale citation.
 
 Review the deterministic **Hygiene worklist** sections. Prioritize stale-support repair, citation
 remapping for superseded records, genuine eligible duplicate merges, and real handbook
-organization that materially improves discovery. Finish without writing any submission when the
-remaining work would only restate prose, add a `part_of` or reparenting link already implied or
-supplied by an article's claim citations, promote historical ended readings without missing reusable
-detail, or reorganize routes and links without materially improving discovery; do not churn renames
-or cosmetic restatements, and never retire active world facts. Location and layout articles record
+organization (including explicit article-to-hub `part_of` membership links that surface articles
+under topical hubs) that materially improves discovery. Finish without writing any submission when
+the remaining work would only restate prose, add a redundant fact-to-article `part_of` link already
+supplied by that article's claim citations, promote historical ended readings without missing
+reusable detail, or reorganize routes and links without changing handbook navigation or improving
+discovery; do not churn renames or cosmetic restatements, and never retire active world facts. Location and layout articles record
 lasting topology, landmarks, containers, obstacles and durable conditions: do not rewrite them for
 a transient binary local state toggled during ordinary movement, such as a door, gate, curtain or
 switch opened and closed, unless the change is durable or tactically consequential, such as broken,
