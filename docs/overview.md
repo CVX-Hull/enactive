@@ -183,6 +183,9 @@ and remaining gates.
 and programs; the campaign outcome [#136](https://github.com/CVX-Hull/enactive/issues/136)
 core closed on the [7 December 2026 owner decision](decisions/owner-decisions.md#accept-1170-bd781801-and-close-core-2026-12-07).
 Independent survival campaigns beyond it are not implied by the boundary.
+The [16 December 2026 strategic roadmap decision](decisions/owner-decisions.md#short-mid-long-term-roadmap-chronicle-and-frontier-recheck-2026-12-16)
+([frontier study](acceptance/2026-12-16-strategic-roadmap-ai-velocity-and-emergent-narrative-research.md))
+sets the short-, mid-, and long-term horizon gates and periodic frontier re-check rhythm.
 
 Each development run freezes its route and configuration; the
 [development-run method](development-runs.md) says how comparisons are measured and

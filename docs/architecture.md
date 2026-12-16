@@ -121,10 +121,12 @@ Between requests, the host delivers the newest verified update that fits within 
 capacity and applies coverage lines internally to govern cuts. On a route with
 `context_cut` enabled, the host can then replace covered turns with a fresh briefing.
 Neither the runner's exit nor a missing update stops
-play. After a closed non-overlapping Wake range ends, the operator can run
+play. Live inter-session Sleep delivery (`sleep-consolidation/2`) is currently held OFF on
+`campaign-run/19` ([decision](decisions/owner-decisions.md#grooming-post-1414-closeout-sleep-and-1424-stage1-2026-12-15),
+[overview](overview.md#how-it-works)); the dormant
 [inter-session Sleep consolidation](operations/curator-hosts.md#inter-session-sleep-consolidation)
-to pin lineage `operational-notes/2` through `operational-notes-head/1` and `lineage-head/3` for later Wake-boundary
-fenced prompt adoption without submitting to the curator gate.
+format (`operational-notes/2` through `operational-notes-head/1` and `lineage-head/3`) remains on the
+schema until a justified `campaign-run/20` migration, while offline `--shadow-replay` inspection stays available.
 
 Fresh session stores live under `.runtime/computer-sessions/`. A selected player
 journal may span fresh native-child sessions.
@@ -222,12 +224,12 @@ Current coupling. None of it is in the shared player code. The entries inside
 | CDDA prepared launch script and app paths (`Cataclysm.app`, `cataclysm-tiles`) | [`harness/prepared_app.py`](../harness/prepared_app.py) | [Setup](setup.md) |
 | Game download, verification, patching and installing the built adapter | [`tools/setup.py`](../tools/setup.py), [`tools/patch_game.py`](../tools/patch_game.py), [`tools/prepare_game.py`](../tools/prepare_game.py) | [Setup](setup.md) |
 | CDDA screen readers and the only registered evaluation binding | [`harness/evaluation/cdda/`](../harness/evaluation/cdda), `BINDINGS` in the viewer and in [`tools/evaluate.py`](../tools/evaluate.py) | [Evaluation contract](contracts/evaluation-record.md) |
-| CDDA-class vocabulary in the game-neutral evaluation core (modes including `dead`, threat buckets) | [`harness/evaluation/core/binding.py`](../harness/evaluation/core/binding.py) | [Evaluation contract](contracts/evaluation-record.md) |
+| CDDA-class vocabulary and single-survivor lineage assumptions in the game-neutral evaluation core (modes including `dead`, threat buckets, survivor identity and 24-hour survival checks) | [`harness/evaluation/core/binding.py`](../harness/evaluation/core/binding.py), [`harness/evaluation/core/lineage.py`](../harness/evaluation/core/lineage.py), [`harness/evaluation/core/derive.py`](../harness/evaluation/core/derive.py) | [Evaluation contract](contracts/evaluation-record.md) |
 | CDDA vitals (`hunger`, `thirst`, `weariness`, `pain`, `vital.limb.*`) hard-coded in the viewer's `NEEDS_READERS` and metric-to-reader map, and in the spectator page's game-state panel | [`harness/viewer/views.py`](../harness/viewer/views.py), [`web/app/supervise.js`](../web/app/supervise.js) | [Evaluation contract](contracts/spectator-view.md#spectator-view-api-spectator-view16) |
 | macOS SDL adapter loaded into the game process | [`harness/computer/native/`](../harness/computer/native) | [Native control](components/native-control.md) |
 | Adapter injection through `DYLD_INSERT_LIBRARIES` | [`harness/computer/launch.py`](../harness/computer/launch.py) | [Native control](components/native-control.md) |
 | CDDA-specific play guidance | [Player guide](player-guide.md) | Player guide |
-| Curator: one knowledge repository per game, and the shadow runner over sealed lineages and the live runner use the game name `cdda`; the fact format, articles, briefs and Sleep consolidation name no kind of thing in a game | [`harness/curator/knowledge.py`](../harness/curator/knowledge.py), [`tools/curator_host/shadow.py`](../tools/curator_host/shadow.py), [`tools/curator_host/live_runner.py`](../tools/curator_host/live_runner.py) | [Curator](components/curator.md) |
+| Curator and supervision: one knowledge repository per game, and the shadow runner, live runner, runtime constant and spectator supervision path select the game name `cdda`; the fact format, articles, briefs and Sleep consolidation name no kind of thing in a game | [`harness/curator/knowledge.py`](../harness/curator/knowledge.py), [`tools/curator_host/runtime.py`](../tools/curator_host/runtime.py), [`tools/curator_host/shadow.py`](../tools/curator_host/shadow.py), [`tools/curator_host/live_runner.py`](../tools/curator_host/live_runner.py), [`tools/campaign_supervision.py`](../tools/campaign_supervision.py) | [Curator](components/curator.md) |
 | Memory measure: the anchor check's frozen prompt and `anchor_verdict` labels are worded for going to a known place with goods, kept only to re-judge the measure gate's 30 owner-labelled pairs; the standing packets, labels and measures name no kind of thing in a game | [`tools/memory_measure.py`](../tools/memory_measure.py), [`harness/evaluation/core/judge.py`](../harness/evaluation/core/judge.py) | [Evaluation contract](contracts/measurement-tools.md#checks-of-a-changed-judge) |
 
 ## Separate recovery and memory boundaries
