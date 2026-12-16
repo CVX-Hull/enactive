@@ -685,3 +685,346 @@ def test_python_and_js_knowledge_rank_identical_orders_on_parity_fixture():
         assert js_out['orders'][query] == py_orders[query], query
         assert not any(hit[0] == 'f-shadow' for hit in js_out['orders'][query])
     assert js_out['oak'] == oak_py and len(oak_py) == 2
+
+
+def test_rrf_fuse_weights_dedup_tie_break_article_preservation_and_validation():
+    # Duplicate IDs inside a channel keep only their first rank; ties break by first appearance across channels.
+    fused, margin = bench.rrf_fuse([(['a', 'a', 'b'], 1.0), (['b', 'c'], 1.0)], k=10, limit=10)
+    # a: 1/11; b: 1/13 + 1/11; c: 1/12
+    assert fused == ['b', 'a', 'c']
+    b_score = 1 / 13 + 1 / 11
+    a_score = 1 / 11
+    assert margin == pytest.approx((b_score - a_score) / b_score)
+
+    tied, tie_margin = bench.rrf_fuse([(['x', 'y'], 1.0), (['z', 'w'], 1.0)], k=10, limit=10)
+    assert tied == ['x', 'z', 'y', 'w']
+    assert tie_margin == 0.0
+
+    # Pre-protection margin is retained even when slot-preserving article retention reorders the top 3.
+    bm25_order = ['f1', 'art-1', 'art-2', 'art-late']
+    fts_order = ['f2', 'f1', 'f3']
+    sem_order = ['f3', 'f2', 'f1']
+    unprotected, unprotected_margin = bench.rrf_fuse(
+        [(bm25_order, 0.25), (fts_order, 1.0), (sem_order, 1.0)],
+        k=10, limit=3,
+    )
+    assert unprotected == ['f1', 'f2', 'f3']
+    preserved, preserved_margin = bench.rrf_fuse(
+        [(bm25_order, 0.25), (fts_order, 1.0), (sem_order, 1.0)],
+        k=10, limit=3,
+        preserve_articles={'art-1', 'art-2', 'art-late'},
+        preserve_from=bm25_order,
+        preserve_slots=3,
+    )
+    assert preserved == ['f1', 'art-1', 'art-2']
+    assert 'art-late' not in preserved
+    assert preserved_margin == pytest.approx(unprotected_margin)
+
+    assert bench.rrf_fuse([(['only'], 1.0)], k=10) == (['only'], 1.0)
+    assert bench.rrf_fuse([], k=10) == ([], 0.0)
+    assert bench.rrf_fuse([(['a', 'b'], 0.0)], k=10) == (['a', 'b'], 0.0)
+
+    for bad_kwargs in (
+        dict(channels=[(['a'], 1.0)], k=0),
+        dict(channels=[(['a'], 1.0)], k=True),
+        dict(channels=[(['a'], -0.1)], k=10),
+        dict(channels=[(['a'], float('nan'))], k=10),
+        dict(channels=[(['a'], 1.0)], limit=-1),
+        dict(channels=[(['a'], 1.0)], preserve_slots=-1),
+    ):
+        with pytest.raises(ValueError):
+            bench.rrf_fuse(**bad_kwargs)
+
+
+def test_bm25_margin_route_computes_gap_and_escalation():
+    from test_player_knowledge_query import document, fact as player_fact
+
+    world = dict(scope={'game': 'example', 'world': None}, branch_relation='same')
+    doc = document([], [
+        player_fact('f-unique', 'Beacon check.', 'Beacon', step=1),
+        player_fact('f-lantern-a', 'Lantern wick.', 'Lantern', step=2),
+        player_fact('f-lantern-b', 'Lantern brass reservoir spare mantle notes.', 'Lantern', step=3),
+        player_fact('f-shadow', 'Lantern shadowed entry.', 'Lantern', step=4, **world,
+                    links=[dict(rel='contradicts', target='f-narrow')], shadowed_by=['f-narrow']),
+        player_fact('f-narrow', 'Unrelated hard mode.', step=5,
+                    scope={'game': 'example', 'world': None, 'mode': 'hard'}, branch_relation='same'),
+    ])
+    reader = bench.production.Knowledge.from_dict(doc)
+
+    hits_single, margin_single, esc_single = bench.bm25_margin_route(reader, 'beacon', threshold=0.7)
+    assert hits_single == ['f-unique'] and margin_single == 1.0 and esc_single is False
+
+    hits_pair, margin_pair, esc_high = bench.bm25_margin_route(reader, 'lantern', threshold=0.9)
+    assert hits_pair == ['f-lantern-a', 'f-lantern-b']
+    assert 'f-shadow' not in hits_pair
+    assert 0.0 < margin_pair < 0.9 and esc_high is True
+    _, _, esc_exact = bench.bm25_margin_route(reader, 'lantern', threshold=margin_pair)
+    assert esc_exact is False
+
+    # Zero positive BM25+1hop scores fall back to fuzzy hits with margin 0.0 and force escalation.
+    hits_fuzzy, margin_fuzzy, esc_fuzzy = bench.bm25_margin_route(reader, 'beaco', threshold=0.1)
+    assert hits_fuzzy == ['f-unique'] and margin_fuzzy == 0.0 and esc_fuzzy is True
+
+    hits_none, margin_none, esc_none = bench.bm25_margin_route(reader, 'zzzz-unmatched', threshold=0.0)
+    assert hits_none == [] and margin_none == 0.0 and esc_none is True
+
+    with pytest.raises(ValueError):
+        bench.bm25_margin_route(reader, 'beacon', threshold=float('nan'))
+    with pytest.raises(ValueError):
+        bench.bm25_margin_route(reader, 'beacon', threshold=0.5, limit=-1)
+
+
+def test_evaluate_abstention_curve_grid_and_best_zero_loss():
+    rows = [
+        # Unavailable, lexical zero -> caught by use_zero=True or tight cos/margin
+        dict(available=False, fact_rank=None, article_rank=None, read_rank=None,
+             max_sim=0.35, rrf_margin=0.02, lexical_zero=True),
+        # Unavailable, non-zero lexical -> caught by (cos_t>=0.40, margin_t>=0.05)
+        dict(available=False, fact_rank=None, article_rank=None, read_rank=None,
+             max_sim=0.40, rrf_margin=0.05, lexical_zero=False),
+        # Available, only article_rank<=3 & read_rank<=10 (not fact) -> tie-breaker penalty if abstained
+        dict(available=True, fact_rank=None, article_rank=2, read_rank=2,
+             max_sim=0.45, rrf_margin=0.08, lexical_zero=False),
+        # Available with fact_rank<=3 -> disqualifies any threshold reaching max_sim>=0.60, rrf_margin>=0.10
+        dict(available=True, fact_rank=1, article_rank=None, read_rank=None,
+             max_sim=0.60, rrf_margin=0.10, lexical_zero=False),
+    ]
+    curve = bench.evaluate_abstention_curve(
+        rows,
+        sim_thresholds=(0.30, 0.40, 0.45, 0.60),
+        margin_thresholds=(0.02, 0.05, 0.10),
+        zero_lexical_options=(False, True),
+        min_precision=0.85,
+    )
+    assert (curve['n'], curve['available'], curve['unavailable']) == (4, 2, 2)
+    assert len(curve['grid']) == 4 * 3 * 2
+    zero_pt = next(p for p in curve['grid'] if p['cos_t'] == 0.30 and p['margin_t'] == 0.02 and p['use_zero'] is False)
+    assert zero_pt['abstentions'] == 0 and zero_pt['abstention_precision'] is None
+    best = curve['best_zero_loss']
+    assert best is not None
+    assert (best['cos_t'], best['margin_t'], best['use_zero']) == (0.40, 0.05, True)
+    assert best['correct_abstentions'] == 2 and best['abstentions'] == 2
+    assert best['abstention_precision'] == 1.0 and best['unavailable_abstention_rate'] == 1.0
+    assert (best['lost_fact_at_3'], best['lost_fact_at_10'], best['lost_article_at_3'], best['lost_read_at_10']) == (0, 0, 0, 0)
+
+    # Tie-breakers prefer fewer article/read losses, then use_zero=True, then tighter (-cos_t, -margin_t).
+    tie_rows = [
+        dict(available=False, fact_rank=None, article_rank=None, read_rank=None,
+             max_sim=0.30, rrf_margin=0.05, lexical_zero=True),
+        dict(available=True, fact_rank=None, article_rank=1, read_rank=1,
+             max_sim=0.40, rrf_margin=0.05, lexical_zero=False),
+    ]
+    tie_curve = bench.evaluate_abstention_curve(
+        tie_rows,
+        sim_thresholds=(0.30, 0.35),
+        margin_thresholds=(0.05, 0.10),
+        zero_lexical_options=(False, True),
+        min_precision=0.85,
+    )
+    assert (tie_curve['best_zero_loss']['cos_t'], tie_curve['best_zero_loss']['margin_t'], tie_curve['best_zero_loss']['use_zero']) == (0.30, 0.05, True)
+
+    # Impossible min_precision / zero-loss constraint returns None.
+    infeasible = bench.evaluate_abstention_curve(
+        [dict(available=True, fact_rank=1, article_rank=None, read_rank=None,
+              max_sim=0.20, rrf_margin=0.01, lexical_zero=True)],
+        sim_thresholds=(0.20,),
+        margin_thresholds=(0.01,),
+        zero_lexical_options=(True,),
+        min_precision=0.85,
+    )
+    assert infeasible['best_zero_loss'] is None
+
+
+def test_evaluate_adjudicated_arm_avoids_version_collisions_across_lineages():
+    from test_player_knowledge_query import document, fact as player_fact
+
+    doc_a = document([], [
+        player_fact('f-shared', 'Boil water.', 'Water', step=1),
+        player_fact('f-flag-a', 'Flagged in lineage A.', 'Water', step=2, needs_review=True),
+        player_fact('f-flag-b', 'Clean in lineage A.', 'Water', step=3),
+    ])
+    doc_b = document([], [
+        player_fact('f-shared', 'Boil water.', 'Water', step=1),
+        player_fact('f-flag-a', 'Clean in lineage B.', 'Water', step=2),
+        player_fact('f-flag-b', 'Flagged in lineage B.', 'Water', step=3, needs_review=True),
+    ])
+    assert doc_a['version'] == doc_b['version'] == 'v1'
+
+    queries = [
+        dict(number=1, lineage='lin-a', version='v1', snapshot='lin-a/v1.json', sha256='a' * 64,
+             query='water', acceptable_fact_ids=['f-shared'], acceptable_article_ids=[], read_proxies=[], stale_competitors=[]),
+        dict(number=2, lineage='lin-b', version='v1', snapshot='lin-b/v1.json', sha256='b' * 64,
+             query='water', acceptable_fact_ids=['f-shared'], acceptable_article_ids=[], read_proxies=[], stale_competitors=[]),
+    ]
+    # Lineage A sees f-flag-b first (clean in A!), Lineage B sees f-flag-b first (flagged in B!).
+    orders = [['f-flag-b', 'f-shared'], ['f-flag-b', 'f-shared']]
+
+    by_path_ver = bench.evaluate_adjudicated_arm(
+        queries, orders, snapshots={('lin-a/v1.json', 'v1'): doc_a, ('lin-b/v1.json', 'v1'): doc_b},
+    )
+    assert [(r['flagged'], r['exposed']) for r in by_path_ver['queries']] == [(False, False), (True, True)]
+
+    by_sha = bench.evaluate_adjudicated_arm(queries, orders, snapshots={'a' * 64: doc_a, 'b' * 64: doc_b})
+    assert [(r['flagged'], r['exposed']) for r in by_sha['queries']] == [(False, False), (True, True)]
+
+
+def test_run_multilin_lexical_schemas_grouping_security_and_cli(tmp_path, capsys):
+    from test_player_knowledge_query import article as player_article, document, fact as player_fact
+
+    root = tmp_path / 'snapshots'
+    root.mkdir()
+
+    # Lineage 1: current delivered-knowledge/7 (v1)
+    doc_v7 = document(
+        [player_article('a-water', 'Water purification', 'Boil water.', ('Boil safely.', ['f-boil']))],
+        [
+            player_fact('f-boil', 'Boil murky water for 10 minutes.', 'Water', step=1),
+            player_fact('f-old-water', 'Stale murky water guess.', 'Water', step=2, needs_review=True),
+        ],
+    )
+    # Lineage 2: historical delivered-knowledge/6 ALSO at v1 (different facts & flags -> no collision)
+    doc_v6 = document(
+        [player_article('a-fire', 'Fire craft', 'Use bow drill.', ('Sparks catch.', ['f-drill']))],
+        [
+            player_fact('f-drill', 'Bow drill lights dry tinder.', 'Fire', step=1),
+            player_fact('f-old-water', 'Normal note in v6.', 'Water', step=2),
+        ],
+    )
+    doc_v6['schema'] = 'delivered-knowledge/6'
+    # Lineage 3: historical delivered-knowledge/5 ALSO at v1
+    doc_v5 = document([], [player_fact('f-spear', 'Carve a wooden spear.', 'Spear', step=1)])
+    doc_v5['schema'] = 'delivered-knowledge/5'
+    # Lineage 4: historical delivered-knowledge/1 ALSO at v1
+    doc_v1 = dict(
+        schema='delivered-knowledge/1',
+        version='v1',
+        coverage=None,
+        articles=[article('a-shelter', 'Shelter', 'Secure windows.', [('Curtains block sight.', ['f-curtain'])], ['Missing'])],
+        facts=[fact('f-curtain', 'Window', 'Closing curtains hides movement.', 'procedure')],
+    )
+    # Lineages 5 & 6: historical delivered-knowledge/2 and delivered-knowledge/3
+    doc_v2 = delivered(
+        [article('a-clay', 'Clay', 'Dig clay.', [('Use digging stick.', ['f-clay'])])],
+        [fact('f-clay', 'Clay', 'Digging stick extracts clay.', 'procedure')],
+    )
+    doc_v3 = document([], [player_fact('f-clock', 'Starts at 8:00 AM.', 'Clock', step=1)])
+    doc_v3['schema'] = 'delivered-knowledge/3'
+    del doc_v3['frame_clocks']
+    doc_v3['facts'][0]['seen'] = dict(doc_v3['facts'][0]['seen'], actor='001', order=[1, '001', 1])
+    del doc_v3['facts'][0]['statement_kind']
+    doc_v3['facts'][0].update(claim_kind='interface', evidence_basis='observed', condition_unverified=True)
+
+    files = {
+        'lin-v7/v1.json': doc_v7,
+        'lin-v6/v1.json': doc_v6,
+        'lin-v5/v1.json': doc_v5,
+        'lin-v1/v1.json': doc_v1,
+        'lin-v2/v1.json': doc_v2,
+        'lin-v3/v1.json': doc_v3,
+    }
+    hashes: dict[str, str] = {}
+    for rel, payload in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(payload).encode('utf-8')
+        path.write_bytes(raw)
+        hashes[rel] = hashlib.sha256(raw).hexdigest()
+
+    queries = [
+        dict(number=1, lineage='lin-v7', version='v1', delivered_schema='delivered-knowledge/7',
+             snapshot='lin-v7/v1.json', sha256=hashes['lin-v7/v1.json'], query='murky water',
+             acceptable_fact_ids=['f-boil'], acceptable_article_ids=['a-water'],
+             read_proxies=[{'target': 'f-boil'}], stale_competitors=[]),
+        dict(number=2, lineage='lin-v6', version='v1', delivered_schema='delivered-knowledge/6',
+             snapshot='lin-v6/v1.json', sha256=hashes['lin-v6/v1.json'], query='bow drill tinder',
+             acceptable_fact_ids=['f-drill'], acceptable_article_ids=['a-fire'],
+             read_proxies=[], stale_competitors=[]),
+        dict(number=3, lineage='lin-v5', version='v1', delivered_schema='delivered-knowledge/5',
+             snapshot='lin-v5/v1.json', sha256=hashes['lin-v5/v1.json'], query='wooden spear',
+             acceptable_fact_ids=['f-spear'], acceptable_article_ids=[],
+             read_proxies=[], stale_competitors=[]),
+        dict(number=4, lineage='lin-v1', version='v1', delivered_schema='delivered-knowledge/1',
+             snapshot='lin-v1/v1.json', sha256=hashes['lin-v1/v1.json'], query='curtains window',
+             acceptable_fact_ids=['f-curtain'], acceptable_article_ids=['a-shelter'],
+             read_proxies=[], stale_competitors=[]),
+        dict(number=5, lineage='lin-v2', version='v1', delivered_schema='delivered-knowledge/2',
+             snapshot='lin-v2/v1.json', sha256=hashes['lin-v2/v1.json'], query='digging stick clay',
+             acceptable_fact_ids=['f-clay'], acceptable_article_ids=['a-clay'],
+             read_proxies=[], stale_competitors=[]),
+        dict(number=6, lineage='lin-v3', version='v1', delivered_schema='delivered-knowledge/3',
+             snapshot='lin-v3/v1.json', sha256=hashes['lin-v3/v1.json'], query='8:00 AM clock',
+             acceptable_fact_ids=['f-clock'], acceptable_article_ids=[],
+             read_proxies=[], stale_competitors=[]),
+        dict(number=7, lineage='lin-v7', version='v1', delivered_schema='delivered-knowledge/7',
+             snapshot='lin-v7/v1.json', sha256=hashes['lin-v7/v1.json'], query='missing topic',
+             acceptable_fact_ids=[], acceptable_article_ids=[],
+             read_proxies=[], stale_competitors=[]),
+    ]
+    adj_path = tmp_path / 'multilin.json'
+    adj_path.write_text(json.dumps({'queries': queries}))
+
+    before_disk = snapshot(root)
+    result = bench.run_multilin_lexical(adj_path, root)
+    assert snapshot(root) == before_disk  # sealed files stay untouched on disk
+    assert result['schema'] == 'multilin-lexical-benchmark/1'
+    assert result['reference'] == 'fts5_facets'
+    assert result['queries'] == 7 and result['snapshots'] == 6 and result['digests'] == 6
+    assert set(result['arms']) == {'bm25_1hop', 'bounded_max', 'fts5', 'fts5_facets', 'lex_rrf'}
+    assert result['best_observed_lexical'] in result['arms']
+    assert set(result['groups']) == {'lin-v7', 'lin-v6', 'lin-v5', 'lin-v1', 'lin-v2', 'lin-v3'}
+    assert result['groups']['lin-v7']['queries'] == 2
+    assert all('vs_reference' in arm for arm in result['arms'].values())
+    assert all('vs_reference' in arm for g in result['groups'].values() for arm in g['arms'].values())
+    assert result['arms']['bm25_1hop']['overall']['fact_hits'][2] == 6
+
+    # CLI JSON & Markdown modes
+    assert bench.main(['--multilin-adjudications', str(adj_path), '--snapshots-root', str(root), '--json']) == 0
+    cli_json = json.loads(capsys.readouterr().out)
+    assert cli_json['schema'] == 'multilin-lexical-benchmark/1'
+    assert bench.main(['--multilin-adjudications', str(adj_path), '--snapshots-root', str(root), '--markdown']) == 0
+    cli_md = capsys.readouterr().out
+    assert 'Multi-lineage lexical retrieval evaluation' in cli_md and 'Per-lineage summary (6 groups)' in cli_md
+
+    # Exclusivity and paired-flag validation
+    for bad_argv in (
+        ['--multilin-adjudications', str(adj_path)],
+        ['--snapshots-root', str(root)],
+        ['--multilin-adjudications', str(adj_path), '--snapshots-root', str(root),
+         '--attempt3-adjudications', str(adj_path), '--attempt3-snapshots', str(root)],
+        ['--multilin-adjudications', str(adj_path), '--snapshots-root', str(root), '--evidence', str(root)],
+        ['--multilin-adjudications', str(adj_path), '--snapshots-root', str(root), '--porter2'],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            bench.main(bad_argv)
+        assert exc.value.code == 2
+
+    # Security checks: missing sha256, mismatch sha256, conflicting cached sha256, traversal, absolute path, symlink escape
+    outside = tmp_path / 'outside.json'
+    outside_raw = json.dumps(doc_v7).encode('utf-8')
+    outside.write_bytes(outside_raw)
+    outside_sha = hashlib.sha256(outside_raw).hexdigest()
+    (root / 'escape-link.json').symlink_to(outside)
+
+    bad_cases = [
+        ('sha256 required', [dict(queries[0], sha256='')]),
+        ('sha256 mismatch', [dict(queries[0], sha256='0' * 64)]),
+        ('sha256 mismatch', [queries[0], dict(queries[0], sha256='1' * 64)]),
+        ('strictly relative', [dict(queries[0], snapshot=str((root / 'lin-v7/v1.json').resolve()))]),
+        ('strictly relative', [dict(queries[0], snapshot='../outside.json', sha256=outside_sha)]),
+        ('strictly relative', [dict(queries[0], snapshot='lin-v7/../../outside.json', sha256=outside_sha)]),
+        ('escapes snapshots_root', [dict(queries[0], snapshot='escape-link.json', sha256=outside_sha)]),
+        ('version mismatch', [dict(queries[0], version='v99')]),
+        ('schema mismatch', [dict(queries[0], delivered_schema='delivered-knowledge/6')]),
+    ]
+    for pattern, bad_queries in bad_cases:
+        bad_file = tmp_path / 'bad-multilin.json'
+        bad_file.write_text(json.dumps({'queries': bad_queries}))
+        with pytest.raises(ValueError, match=pattern):
+            bench.run_multilin_lexical(bad_file, root)
+
+    # Default grouping when `lineage` key is absent falls back cleanly to 'default'.
+    no_group = [{k: v for k, v in queries[0].items() if k != 'lineage'}]
+    no_group_file = tmp_path / 'default-group.json'
+    no_group_file.write_text(json.dumps({'queries': no_group}))
+    default_res = bench.run_multilin_lexical(no_group_file, root)
+    assert list(default_res['groups']) == ['default']
