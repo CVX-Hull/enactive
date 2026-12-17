@@ -640,6 +640,160 @@
       },
       "visibility": "private"
     },
+    "authentic-campaign-1424-r1-984932c4-adjudication": {
+      "availability": "present",
+      "bytes": 42274,
+      "cited_by": [
+        "docs/acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "a0c7c49fe0035a52ab2c8e895d306c2266b2c37330face6ac6137a2bf690cd81",
+      "note": "#1424 Stage 2 unamended independent opposite-family adjudication report (Codex gpt-6.3-astra high, 0 PNG reads) on 984932c4",
+      "sources": {
+        "brief.md": ".runtime/evaluations/campaign-1424-stage2/adjudication/brief.md@984932c4",
+        "reply.md": ".runtime/evaluations/campaign-1424-stage2/adjudication/out/reply.md@984932c4",
+        "result.json": ".runtime/evaluations/campaign-1424-stage2/adjudication/out/result.json@984932c4"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-1424-r1-984932c4-q4-receipts": {
+      "availability": "present",
+      "bytes": 26335,
+      "cited_by": [
+        "docs/acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md"
+      ],
+      "files": 5,
+      "manifest_sha256": "e34ac2d7f9895535b7db518863467070ea3de94d559836b85b88a4e27ff0fa24",
+      "note": "#1424 Stage 2 supplemental Q4 verification receipts (frame-pair-reconciliation/1, trace-projection/4 privacy check, store-wide verify --full) for Reference and Diverse starts on 984932c4",
+      "sources": {
+        ".": ".runtime/evaluations/campaign-1424-stage2/q4-receipts@984932c4"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-div-1424-r1-984932c4-campaign": {
+      "availability": "present",
+      "bytes": 30216223,
+      "cited_by": [
+        "docs/acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md"
+      ],
+      "files": 484,
+      "manifest_sha256": "8d06424306f3d32e38755019e6287910c0680262bd86edc556ec5c30909006e8",
+      "note": "#1424 Stage 2 Diverse start (authentic-campaign-div-1424-r1) campaign bundle on 984932c4",
+      "sources": {
+        "auth-1424-div-r1": ".runtime/spend-authorizations/auth-1424-div-r1@984932c4",
+        "final-save": ".runtime/user/save@984932c4",
+        "knowledge": ".runtime/knowledge/authentic-campaign-div-1424-r1/cdda@984932c4",
+        "lineage": ".runtime/lineages/3a181f6087537b75e4aa69ac0d0e3328@984932c4",
+        "receipts": ".runtime/evaluations/campaign-1424-stage2/div-receipts@984932c4",
+        "spectator-probes": ".runtime/evaluations/campaign-1424-stage2/div-spectator-probes@984932c4",
+        "staging": ".runtime/evaluations/campaign-1424-stage2/div-staging@984932c4"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-div-1424-r1-984932c4-s01": {
+      "availability": "present",
+      "bytes": 114928023,
+      "cited_by": [
+        "docs/acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md"
+      ],
+      "files": 787,
+      "manifest_sha256": "15bcd4172957994223c370269a233fb0f633a522e39bbeea18d6caa82fe49747",
+      "note": "#1424 Stage 2 Diverse start (authentic-campaign-div-1424-r1) S01 sealed session on 984932c4",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-div-1424-r1-s01@984932c4"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-div-1424-r1-984932c4-s02": {
+      "availability": "present",
+      "bytes": 159774384,
+      "cited_by": [
+        "docs/acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md"
+      ],
+      "files": 882,
+      "manifest_sha256": "53fdcde858deae270524cad1b7f7f449bb14c4a1f7e8fcc167593cc48583a603",
+      "note": "#1424 Stage 2 Diverse start (authentic-campaign-div-1424-r1) S02 sealed session on 984932c4",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-div-1424-r1-s02@984932c4"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-div-1424-r1-984932c4-s03": {
+      "availability": "present",
+      "bytes": 205300714,
+      "cited_by": [
+        "docs/acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md"
+      ],
+      "files": 1193,
+      "manifest_sha256": "580ec83cc2edb41e1ace37bbd6369bb1c151349f14f600c87bcca13aea0a2519",
+      "note": "#1424 Stage 2 Diverse start (authentic-campaign-div-1424-r1) S03 sealed session on 984932c4",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-div-1424-r1-s03@984932c4"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-ref-1424-r1-984932c4-campaign": {
+      "availability": "present",
+      "bytes": 26896606,
+      "cited_by": [
+        "docs/acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md"
+      ],
+      "files": 553,
+      "manifest_sha256": "7a3fd3c189bf74dfde1e5d1628a8aa804af181d4add778ba660c10881c42470f",
+      "note": "#1424 Stage 2 Reference start (authentic-campaign-ref-1424-r1) campaign bundle on 984932c4",
+      "sources": {
+        "auth-1424-ref-r1": ".runtime/spend-authorizations/auth-1424-ref-r1@984932c4",
+        "final-save": ".runtime/user/save@984932c4",
+        "knowledge": ".runtime/knowledge/authentic-campaign-ref-1424-r1/cdda@984932c4",
+        "lineage": ".runtime/lineages/0cb79571b340250ae63d1483449f0ed1@984932c4",
+        "receipts": ".runtime/evaluations/campaign-1424-stage2/ref-receipts@984932c4",
+        "spectator-probes": ".runtime/evaluations/campaign-1424-stage2/ref-spectator-probes@984932c4",
+        "staging": ".runtime/evaluations/campaign-1424-stage2/ref-staging@984932c4"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-ref-1424-r1-984932c4-s01": {
+      "availability": "present",
+      "bytes": 113960092,
+      "cited_by": [
+        "docs/acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md"
+      ],
+      "files": 884,
+      "manifest_sha256": "0882ef01f6c7a18d8b47245c5a37a43a4b18053a812f1f96c3c5afc95212ce2b",
+      "note": "#1424 Stage 2 Reference start (authentic-campaign-ref-1424-r1) S01 sealed session on 984932c4",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-ref-1424-r1-s01@984932c4"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-ref-1424-r1-984932c4-s02": {
+      "availability": "present",
+      "bytes": 115358188,
+      "cited_by": [
+        "docs/acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md"
+      ],
+      "files": 815,
+      "manifest_sha256": "bda006a828fac0061458f34b5a8a7756fbafaf068ed62f1457a9d1e9ee0dbe04",
+      "note": "#1424 Stage 2 Reference start (authentic-campaign-ref-1424-r1) S02 sealed session on 984932c4",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-ref-1424-r1-s02@984932c4"
+      },
+      "visibility": "private"
+    },
+    "authentic-campaign-ref-1424-r1-984932c4-s03": {
+      "availability": "present",
+      "bytes": 97204641,
+      "cited_by": [
+        "docs/acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md"
+      ],
+      "files": 786,
+      "manifest_sha256": "67049e68a0ff902415bbb0d4e484d07338159c9c29a18538def8c6f8e5ef54a3",
+      "note": "#1424 Stage 2 Reference start (authentic-campaign-ref-1424-r1) S03 sealed session on 984932c4",
+      "sources": {
+        ".": ".runtime/computer-sessions/authentic-campaign-ref-1424-r1-s03@984932c4"
+      },
+      "visibility": "private"
+    },
     "campaign-1060-comparative-deep-dive": {
       "availability": "present",
       "bytes": 67166,
