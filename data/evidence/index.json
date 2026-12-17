@@ -640,6 +640,22 @@
       },
       "visibility": "private"
     },
+    "authentic-campaign-1424-r1-984932c4-adjudication": {
+      "availability": "present",
+      "bytes": 42274,
+      "cited_by": [
+        "docs/acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "a0c7c49fe0035a52ab2c8e895d306c2266b2c37330face6ac6137a2bf690cd81",
+      "note": "#1424 Stage 2 unamended independent opposite-family adjudication report (Codex gpt-6.3-astra high, 0 PNG reads) on 984932c4",
+      "sources": {
+        "brief.md": ".runtime/evaluations/campaign-1424-stage2/adjudication/brief.md@984932c4",
+        "reply.md": ".runtime/evaluations/campaign-1424-stage2/adjudication/out/reply.md@984932c4",
+        "result.json": ".runtime/evaluations/campaign-1424-stage2/adjudication/out/result.json@984932c4"
+      },
+      "visibility": "private"
+    },
     "authentic-campaign-1424-r1-984932c4-q4-receipts": {
       "availability": "present",
       "bytes": 26335,
