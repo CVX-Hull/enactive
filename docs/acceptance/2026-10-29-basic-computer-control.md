@@ -8,8 +8,6 @@ scope: 'Bounded #181 computer-control enabler; failed organic play retained; not
 
 # Basic computer control through organic gameplay
 
-## At a glance
-
 The owner selected [ADR006](../decisions/006-computer-control-boundary.md): the
 harness owns only computer mechanics; the entire playing system owns game meaning.
 [#181](https://github.com/CVX-Hull/enactive/issues/181) investigates one backend,

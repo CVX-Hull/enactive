@@ -192,7 +192,7 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
             raise ControlError('Frozen driver input differs')
     from harness.player.knowledge import Knowledge, SCHEMA
     from harness.player.source_index import SourceIndex, SourceIndexError
-    from tools.knowledge_export import selection_matches
+    from tools.knowledge_export import draw_record, selection_matches
     Knowledge(directory/'delivered-knowledge.json')
     try:
         SourceIndex.from_file(
@@ -232,8 +232,8 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
         raise ControlError('Invalid private unit record') from exc
     if not isinstance(drawn, dict):
         raise ControlError('Invalid private unit record')
-    if drawn.get('schema') != 'knowledge-units/1' or drawn.get('seed') is not None:
-        raise ControlError('private/units.json records withholding, which is retired; it must be the unwithheld unit layout')
+    if drawn != draw_record(full):
+        raise ControlError('private/units.json records withholding or a draw, which are retired; it must be exactly the unwithheld knowledge-units/1 layout of the frozen knowledge')
     for name in ('native','library'):
         closed(profile[name],{'path','sha256'})
         if file_sha256(local_file(profile[name]['path'], root=base))!=profile[name]['sha256']:

@@ -8,8 +8,6 @@ scope: Fresh development reaches supplies and procedural revision, then loses au
 
 # Fresh022: observing a spent activity root revoked the mission
 
-## At a glance
-
 Fresh022 failed before seven days, successor handoff, midpoint reload or normal
 ending. The independent player created and adopted the fresh character, acquired
 supplies, travelled, authored two revisions of one navigation procedure and

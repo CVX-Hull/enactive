@@ -8,8 +8,6 @@ kind: run
 
 # Fifth fresh independent campaign: tactical failure and blocked normal save
 
-## At a glance
-
 **Failed and closed.** Morgan in EnactiveSevenDayFive survived only 200 elapsed
 game seconds. The independent player reported an overbroad shoreline movement
 batch, changing terrain, a zombie grab and progressively depleted stamina,

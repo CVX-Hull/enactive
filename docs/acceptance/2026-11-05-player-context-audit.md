@@ -8,8 +8,6 @@ scope: Source and retained-context audit of the main player at faca1d099a49bef88
 
 # Player context and testing responsibilities
 
-## At a glance
-
 The current deciding model receives experiment instructions and resource
 countdowns alongside its game assignment and player guide. The Alex run shows
 why that boundary needs correction. The actor reached 48h26m32s alive, repeatedly

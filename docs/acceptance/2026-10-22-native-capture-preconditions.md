@@ -9,8 +9,6 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Native capture-precondition qualification
 
-## At a glance
-
 `native-capture-preconditions-001` completed ordinary graphical input and the
 full normal same-character save/reload/ending path on the rebuilt boundary.
 Independent closed-evidence and public-report review found no blocking defect.

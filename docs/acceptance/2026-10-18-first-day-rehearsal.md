@@ -9,8 +9,6 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # First-day rehearsal: real supplies, stopped autonomy
 
-## At a glance
-
 The first-day rehearsal on clean source
 `5a5fc757710c7ba7aa07324d7a0cb5792e741921` created **Ramiro Winston** in Sneedville,
 inspected his needs/inventory, picked up six protein-ration boxes, closed a door

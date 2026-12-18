@@ -24,12 +24,34 @@ def test_only_selected_fresh_package_is_read(tmp_path):
     assert not (directory / 'session.sqlite3').exists()
 
 
-@pytest.mark.parametrize('field', ['authorization', 'config', 'parent', 'reflection', 'withholding'])
+def first_unit(record):
+    if not record['units']:
+        record['units'].append(dict(id='a', article_id=None, fact_ids=[], withheld=False))
+    return record['units'][0]
+
+
+def unit_record_cases():
+    return dict(
+        seed=lambda r: r.update(seed=214),
+        draw_marker=lambda r: r.update(draw_sha256='0' * 64),
+        schema_only=lambda r: [r.pop(k) for k in ('version', 'seed', 'units', 'shared')],
+        missing_field=lambda r: first_unit(r).pop('fact_ids'),
+        withheld=lambda r: first_unit(r).update(withheld=True),
+    )
+
+
+@pytest.mark.parametrize('field', ['authorization', 'config', 'parent', 'reflection', 'withholding',
+                                   *unit_record_cases()])
 def test_package_rejects_wrong_lineage_authorization_or_private_policy(tmp_path, monkeypatch, field):
     directory, profile = package(tmp_path, live=field == 'withholding')
-    if field == 'withholding':
+    if field == 'withholding' or field in unit_record_cases():
         units = directory / 'private/units.json'
-        units.write_text(json.dumps(dict(json.loads(units.read_text()), seed=214)))
+        record = json.loads(units.read_text())
+        if field == 'withholding':
+            record['seed'] = 214
+        else:
+            unit_record_cases()[field](record)
+        units.write_text(json.dumps(record))
         profile['private_files']['units.json'] = file_sha256(units)
     if field == 'authorization':
         profile['authorization']['policy_sha256'] = 'invalid'

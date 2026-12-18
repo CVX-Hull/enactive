@@ -8,8 +8,6 @@ scope: Original routine lineage through current advisory export, retrieval and s
 
 # Historical routine lineage: current advisory import
 
-## At a glance
-
 [#270](https://github.com/CVX-Hull/enactive/issues/270) preserves the actual
 native011→native012 routine and supporting images through one current advisory
 export format. The current memory/HTTP/PlayerTools/MCP/Pi path retrieves that

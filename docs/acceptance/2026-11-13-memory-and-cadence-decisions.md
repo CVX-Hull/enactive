@@ -8,8 +8,6 @@ scope: 'The owner''s premise on long-term memory and fourteen owner decisions of
 
 # Memory and cadence decisions, 13 November 2026
 
-## At a glance
-
 Two design notes were written, independently reviewed and merged on 13 November 2026:
 [memory for long-horizon play](../design/long-horizon-memory.md) (#588, #589) and the
 [cadence plan](../design/cadence-plan.md) (#587). Their owner decisions were put to the

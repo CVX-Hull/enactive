@@ -8,8 +8,6 @@ scope: Read-only Fresh024 task-path, program-coverage and timing-evidence review
 
 # Fresh024: local programs work, but cover little of the run
 
-## At a glance
-
 The player still made most interaction decisions through individual tool calls.
 Programs executed **104 of 1,376 charged primitives (7.56%)** in 19 requests. They
 are working local state machines, not yet a sufficient fast execution layer for

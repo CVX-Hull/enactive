@@ -8,8 +8,6 @@ scope: Exact ordinary activity-distraction query support, prior-save reload and 
 
 # Ordinary activity distraction handled through the bridge
 
-## At a glance
-
 The real game interrupted the preserved carving job with **“feral cop spotted!
 Stop crafting?”**. The exact query was a supported menu; ordinary bridge Yes
 stopped crafting and returned to fresh normal play. No user keys, native UI

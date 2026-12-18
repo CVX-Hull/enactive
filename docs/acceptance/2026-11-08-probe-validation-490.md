@@ -8,8 +8,6 @@ scope: 'Blinded probe recall checked against independently found re-observations
 
 # Probe validation (#490)
 
-## At a glance
-
 P0 found that blinded annotation recognised the four known #397 episodes only weakly
 ([#449 record](2026-11-08-probe-baseline-449.md)). Before any P1 arm is scored against
 probes, this record checks blinded recall against re-observations that neither the lead

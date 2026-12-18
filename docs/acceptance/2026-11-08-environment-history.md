@@ -8,8 +8,6 @@ scope: Environment exceptions and evidence navigation that the environment page 
 
 # Environment history (moved from the environment page)
 
-## At a glance
-
 [ADR 010](../decisions/010-streamlined-delivery.md) keeps current pages free of dated
 narrative. The two sections below were on [the environment page](../environment.md)
 until 8 November 2026 and are kept here unchanged. They are dated facts, not a fresh

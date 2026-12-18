@@ -24,8 +24,7 @@ Before changing a deployment:
 The cap-free continuous-play contracts deploy together: the player host, the spend
 broker, the curator host and runner, the lineage lifecycle and the evaluator. Start a
 fresh world, a fresh curator repository at `v0`, a fresh journal, an empty plan and a fresh
-lineage. Preserve the previous stores and draws as sealed evidence. Build new exports and
-`withholding-study-draw/2` draws through the
+lineage. Preserve the previous stores as sealed evidence. Build new exports through the
 [knowledge export procedure](campaign-run.md#freeze-delivered-knowledge).
 
 | Surface | Live versions |

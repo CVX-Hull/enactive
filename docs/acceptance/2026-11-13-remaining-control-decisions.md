@@ -8,8 +8,6 @@ scope: 'Four owner decisions on controls left open by the 12 November 2026 contr
 
 # Remaining control decisions, 13 November 2026
 
-## At a glance
-
 The [control review](2026-11-12-control-review-and-names.md) left several candidates
 for the owner. The owner answered four of them through the question tool; each answer
 is quoted. The decisions are also on

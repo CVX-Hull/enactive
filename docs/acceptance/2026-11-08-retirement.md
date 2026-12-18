@@ -8,8 +8,6 @@ scope: 'Removal of stale worktrees, merged branches, second copies of sealed evi
 
 # Retirement of stale resources and second copies, 8 November 2026
 
-## At a glance
-
 The owner approved removing stale resources that would not lose data, and asked that no
 second copy be kept without a reason ([ADR 010](../decisions/010-streamlined-delivery.md)).
 Everything below was either already held elsewhere, verified by path and hash, or

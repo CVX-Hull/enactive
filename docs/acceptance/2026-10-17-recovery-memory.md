@@ -1,14 +1,12 @@
 ---
 owner: lead
 status: historical
-kind: review
+kind: run
 date: 2026-10-17
 scope: 'Operator recovery transport #30 and passive gameplay memory #21; portable, native and graphical evidence kept separate'
 ---
 
 # Recovery transport and passive memory acceptance
-
-## At a glance
 
 The Python operator interface can request CDDA's own interruption confirmation,
 answer that exact prompt and continue one visible raw debug error. Recovery keeps

@@ -8,8 +8,6 @@ scope: 'Pre-registered transition corpus of the unchanged #314 arm-A player on o
 
 # Transition corpus: structure at sensor resolution
 
-## At a glance
-
 [#320](https://github.com/CVX-Hull/enactive/issues/320) collected a corpus of screen-state
 transitions under a pre-registered protocol and tested three structure hypotheses for the
 multi-level player decision ([#319](https://github.com/CVX-Hull/enactive/issues/319)). It is

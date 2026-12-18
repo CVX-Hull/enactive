@@ -8,8 +8,6 @@ scope: Two finite admissions of the current player after player/test separation;
 
 # Ongoing objective under finite test control
 
-## At a glance
-
 Keep [#164](https://github.com/CVX-Hull/enactive/issues/164)'s full cohort and
 [#145](https://github.com/CVX-Hull/enactive/issues/145)'s seven-day gate held.
 The replacement reached unassisted play and Alex died after 11m10s of additional

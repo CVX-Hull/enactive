@@ -8,8 +8,6 @@ scope: Pilot001 ordinary world creation, unknown transition stop, eligible clean
 
 # Survival pilot001: stopped before character creation
 
-## At a glance
-
 **Outcome: gap, not survival success.** A fresh ordinary world was created through
 the graphical menus, but selecting it timed out before the controller received a
 terminal acknowledgment. The pilot stopped at fourteen charged inputs. A later

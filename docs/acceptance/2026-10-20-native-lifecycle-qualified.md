@@ -8,8 +8,6 @@ kind: run
 
 # Native character lifecycle qualification007
 
-## At a glance
-
 **The functional engineering qualification passed within its stated scope.**
 Ordinary creation, counted pickup, a known two-step route, bounded native wait,
 normal save/new process/exact reload and final normal shutdown were observed.

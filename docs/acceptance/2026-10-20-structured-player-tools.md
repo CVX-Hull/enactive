@@ -8,8 +8,6 @@ kind: review
 
 # Structured player tool source and configuration, 2026-10-20
 
-## At a glance
-
 **Source/SDK setup evidence only.** #164/#166's integrated adapter is based on
 65a22b5. This report's containing commit and PR158 identify the subsequent source
 checkpoint; live CI and admission evidence stay in the linked issues. No real game

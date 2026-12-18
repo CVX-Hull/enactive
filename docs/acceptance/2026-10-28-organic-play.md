@@ -8,8 +8,6 @@ scope: Organic cases019–027 and technical recovery028–029; bounded learning 
 
 # Organic useful play and observed blocker repairs — 28 October 2026
 
-## At a glance
-
 Case **organic-264-027** demonstrates the required gameplay core of
 [#264](https://github.com/CVX-Hull/enactive/issues/264): an original player authors
 and executes a current routine, learns a substantive same-family correction from

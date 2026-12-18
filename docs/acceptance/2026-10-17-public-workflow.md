@@ -8,10 +8,6 @@ scope: Public source, project management, hosted portable checks and branch-rule
 
 # Public workflow acceptance
 
-## At a glance
-
-Public source, project management, hosted portable checks and branch-rule verification.
-
 ## Delivered surfaces and authority
 
 [Repository](https://github.com/CVX-Hull/cdda-player) and [Project](https://github.com/users/CVX-Hull/projects/2)

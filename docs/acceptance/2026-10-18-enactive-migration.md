@@ -8,8 +8,6 @@ scope: Main-history sanitization, native Issue and Project preservation, canonic
 
 # Migration to Enactive
 
-## At a glance
-
 The canonical repository is [CVX-Hull/enactive](https://github.com/CVX-Hull/enactive).
 The [existing public Project](https://github.com/users/CVX-Hull/projects/2) keeps its
 identity and planning history. The user selected this name and explicitly approved

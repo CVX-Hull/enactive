@@ -8,8 +8,6 @@ kind: run
 
 # Two survival days verified; water readiness remains unresolved
 
-## At a glance
-
 **Two of seven days are independently accepted.** Ned Meyers / Belgium reached
 Spring63 08:09:26, then stopped day three at08:09:45 without a viable drinking-water
 chain. Normal Save/Quit and process shutdown followed. The final save has not been

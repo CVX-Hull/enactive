@@ -8,8 +8,6 @@ scope: 'The evaluator''s two archive lists replaced by one closed index of 54 se
 
 # One closed archive index, 12 November 2026
 
-## At a glance
-
 The evaluator read old record versions through two separate lists. On 12 November 2026
 the owner decided
 ([#555](https://github.com/CVX-Hull/enactive/issues/555)) to replace them with one

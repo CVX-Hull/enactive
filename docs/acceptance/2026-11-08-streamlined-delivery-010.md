@@ -1,14 +1,12 @@
 ---
 owner: lead
 status: historical
-kind: review
+kind: measurement
 date: '2026-11-08'
 scope: 'Outcome of ADR 010 (#498): the seven leaves L1-L7, measured CI times before and after, lines removed, deviations and what was deferred'
 ---
 
 # ADR 010 outcome: streamlined delivery
-
-## At a glance
 
 [ADR 010](../decisions/010-streamlined-delivery.md) was carried out in seven leaves under
 outcome [#498](https://github.com/CVX-Hull/enactive/issues/498), each merged on green main

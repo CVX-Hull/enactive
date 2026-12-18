@@ -8,8 +8,6 @@ scope: 'Keys of ADR 009, of three dated decision records and of the held-out lin
 
 # Position codes written out, 12 November 2026
 
-## At a glance
-
 The [naming standard](../standards/documentation.md#names) lets a page cite a key it
 defines itself and asks every other page to write what the key refers to and link the
 defining page. This record lists where such keys were used outside their page, what each

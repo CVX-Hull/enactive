@@ -1,14 +1,12 @@
 ---
 owner: lead
 status: historical
-kind: review
+kind: run
 date: 2026-10-17
 scope: Round 011 controller ownership, portable races and manual real-game acceptance; no autonomous player or live-model evaluation
 ---
 
 # Controller run ownership — round 011
-
-## At a glance
 
 Round 011 delivers [#50](https://github.com/CVX-Hull/enactive/issues/50), the
 controller lease portion of #36. One explicit in-process owner can send observed

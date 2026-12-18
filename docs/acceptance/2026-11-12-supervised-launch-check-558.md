@@ -8,8 +8,6 @@ scope: 'Two short supervised runs with the real game and a real model on main d7
 
 # Supervised launch check after the attention-policy removal, 12 November 2026
 
-## At a glance
-
 [#558](https://github.com/CVX-Hull/enactive/pull/558) removed the `required` attention
 policy from run supervision and changed two record versions. It merged on portable
 tests, browser suites and an independent review, with no run against the real game.

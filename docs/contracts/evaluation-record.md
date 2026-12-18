@@ -373,7 +373,7 @@ IQR and bootstrap intervals are not percentiles of this kind: they use numpy's d
 
 | Table | Columns | Meaning |
 | --- | --- | --- |
-| `run_facts` | `key`, `value` | From `manifest.json` and frozen inputs: `labels` (`world` and `lineage`, plus `arm`, `start` and `scenario` from `experiment_overlay` when bound), `source_commit`, model id, effort, route, guide and assignment SHA-256 digests, and package policy (`lineage`, `authorization`, `operation_bounds`, `storage`, `recovery`, `finish_up`) |
+| `run_facts` | `key`, `value` | From `manifest.json` and frozen inputs: `labels` (`world` and `lineage`; `arm`, `start` and `scenario` are `null`, and a manifest with a non-null `experiment_overlay` is refused), `source_commit`, model id, effort, route, guide and assignment SHA-256 digests, and package policy (`lineage`, `authorization`, `operation_bounds`, `storage`, `recovery`, `finish_up`) |
 | `tool_calls` | `request_id`, `tool_call_id`, `actor`, `decision`, `tool`, `status` (`ok`, `error`, `refused`), `latency_ms`, `result_bytes`, `wall` | One row per tool call, from host `tool-start`, `tool-result` and `tool-refused` |
 | `requests` | `request_id`, `actor`, `wall`, `attempt`, `input_tokens`, `cache_read`, `cache_write`, `output_tokens`, `dollars`, `retry_class`, `omitted_images`, `manifest` | One row per HTTP attempt. `manifest` is `exact` when a `context-manifest` event exists, else `absent`. |
 

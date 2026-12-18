@@ -8,8 +8,6 @@ scope: Capability-led selection of a complete player configuration, conformance 
 
 # Capable-player qualification
 
-## At a glance
-
 [#304](https://github.com/CVX-Hull/enactive/issues/304) tests whether a more
 capable complete configuration can actually play: ground the avatar and UI
 effects, make retained progress, and continue it. Speed counts only once a

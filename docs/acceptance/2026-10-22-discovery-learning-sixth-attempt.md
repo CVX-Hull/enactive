@@ -9,8 +9,6 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Discovery learning: normal sixth run
 
-## At a glance
-
 `discovery-learning-006` supplies a current native6 procedure library for the next
 fresh seven-day development campaign. Independent closed-run review supports the
 bounded functional outcome: ordinary discovery, player-authored procedure reuse

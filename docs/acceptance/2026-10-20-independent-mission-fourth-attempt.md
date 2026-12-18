@@ -9,8 +9,6 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Independent mission004: failed successor retrieval
 
-## At a glance
-
 The original player normally created/adopted the character and issued a quiescent
 registered handoff. An actual fresh successor retrieved two registered context
 packets, but both omitted the required unfinished Work. It stopped before claim,

@@ -8,8 +8,6 @@ scope: Consolidated goal audit, reuse provenance and fresh planner-loop gameplay
 
 # Consolidated goal acceptance — 2026-10-17
 
-## At a glance
-
 Scope: the full [requested goal](../goal.md), evaluated against current files,
 primary sources and retained evidence. Base checkpoint: `de695d3`; runtime remains
 unchanged from `88dd803`. The checkpoint containing this report identifies the

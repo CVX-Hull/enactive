@@ -8,8 +8,6 @@ kind: run
 
 # Body-status input and retained medical continuation
 
-## At a glance
-
 The rebuilt game supports ordinary body-status navigation and exit through the
 existing exact-owner menu mechanism. The same Ned Meyers/Belgium reloaded at
 Spring62 03:27:03, verifying the prior save. **No daily survival outcome is accepted.**

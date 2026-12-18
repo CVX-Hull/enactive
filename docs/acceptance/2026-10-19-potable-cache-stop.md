@@ -8,8 +8,6 @@ kind: run
 
 # Potable supplies acquired; strict action-rejection rule stopped the attempt
 
-## At a glance
-
 **Days1–3 remain accepted; day four and seven-day survival are incomplete.** Same
 Ned Meyers/Belgium, originalT05212800. Under reviewed sourcefab334b, unchanged native
 and human-approved extended fixed endpoints,023 started from paused normal5472871.

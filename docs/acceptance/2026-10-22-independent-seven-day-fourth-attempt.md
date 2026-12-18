@@ -8,8 +8,6 @@ kind: run
 
 # Independent seven-day campaign: fourth attempt
 
-## At a glance
-
 **FAILED after339game seconds.** Riley remained alive and visibly unhurt, but a
 capture-identity preflight refusal revoked gameplay ownership and blocked supported
 normal save. One scalar was known not dispatched; it was never replayed. All

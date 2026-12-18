@@ -8,8 +8,6 @@ scope: Failed setup diagnostic on rebuilt native; no identity, routine cohort or
 
 # Luna diagnostic006: world created, setup scope expired
 
-## At a glance
-
 The frozen attempt used source
 `bc36b7f4263c9e8a9d6e929b9884dfaa92e07d5c`, signed native
 `690fe96e27e5d31046e1600918caad1ccd9f5964ff291ea9b01a33d4f25a86b1`,

@@ -8,8 +8,6 @@ kind: run
 
 # First250mL clean water verified; remaining coverage incomplete
 
-## At a glance
-
 025 used clean source90e8bce1aee13e5f122c401fd372e84fe95f86cc and unchanged
 native2095b718f470fa01b5a98ae6a1a8a3b5cd62d171597c7e11d34f199f0edcd69b.
 Same normally created Ned Meyers/Belgium, originalT05212800, remained windowed with

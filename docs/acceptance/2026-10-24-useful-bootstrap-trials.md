@@ -8,8 +8,6 @@ scope: Two failed finite independent bootstrap trials; request timing and menu-o
 
 # Useful play did not start: bootstrap trials 001–002
 
-## At a glance
-
 **Neither trial qualifies the frozen Luna/low configuration for independent useful
 learning, apparent responsiveness or another full campaign.** No fresh character
 was created. Trial 002 independently ended its owned menu session normally; trial 001

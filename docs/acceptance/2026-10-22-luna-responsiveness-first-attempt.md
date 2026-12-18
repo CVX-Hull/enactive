@@ -8,8 +8,6 @@ scope: Frozen responsiveness001 failed setup and closed-host context evidence; n
 
 # Luna responsiveness diagnostic001: failed setup
 
-## At a glance
-
 The user selected `gpt-6-luna` with low reasoning. The single finite development
 trial `responsiveness-001` failed during setup on frozen source
 `c2e4aa25625542cc07e13001e1f9f555a4c6e48c` and unchanged signed native

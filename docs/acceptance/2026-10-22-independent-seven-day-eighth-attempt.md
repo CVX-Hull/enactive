@@ -9,8 +9,6 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Independent seven-day campaign: failed eighth attempt
 
-## At a glance
-
 Fresh `independent-seven-day-008` **failed** at 11,174 elapsed game seconds.
 No daily milestone, midpoint reload, normal ending, Finish or independent
 seven-day outcome is accepted. The player made substantive decisions and completed

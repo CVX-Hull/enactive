@@ -8,8 +8,6 @@ kind: review
 
 # Engineering-system acceptance — 2026-10-17
 
-## At a glance
-
 Owner: lead. Status: locally verified increment. Scope: documentation, development
 controls and CI definition; no game/controller/native behavior changed. The Git
 checkpoint containing this report identifies the delivered candidate. Base was

@@ -8,8 +8,6 @@ scope: 'Measurements that current design and operations pages held until 8 Novem
 
 # Measurements moved from current pages
 
-## At a glance
-
 [ADR 010](../decisions/010-streamlined-delivery.md) keeps dated results out of current
 pages. No other dated record, research page or data file held the measurements below, so
 they are kept here, as the pages stated them. Each section names the page that now links

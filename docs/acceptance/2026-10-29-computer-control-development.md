@@ -1,14 +1,12 @@
 ---
 owner: lead
 status: historical
-kind: review
+kind: run
 date: 2026-10-29
 scope: Early failed organic attempt, current native fixtures and source integration; product acceptance pending
 ---
 
 # Production computer-control development evidence
-
-## At a glance
 
 [#176](https://github.com/CVX-Hull/enactive/issues/176) implements the
 [reviewed boundary](../contracts/computer-control.md). This record covers early

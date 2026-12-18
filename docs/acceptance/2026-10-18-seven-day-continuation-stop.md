@@ -8,8 +8,6 @@ kind: run
 
 # Functional continuation stopped at an unsupported nearby-items menu
 
-## At a glance
-
 **No day1 or seven-day success.** The prospective continuation on normally created
 Ned Meyers/Belgium stopped when an ordinary advertised action opened `LIST_ITEMS`,
 which the native bridge classified unsupported. The player paused and handed off

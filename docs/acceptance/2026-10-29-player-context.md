@@ -8,8 +8,6 @@ scope: Three source-bound CDDA admissions refining one player-guide workflow; us
 
 # Player context through useful survival progression
 
-## At a glance
-
 One [player-guide workflow](../player-guide.md#play-from-observed-effects) was
 refined through authentic play: distinguish intention, preview and observed effect;
 keep quantity scope and container contents explicit; revise dependent work when

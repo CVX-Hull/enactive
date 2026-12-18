@@ -8,8 +8,6 @@ scope: Post-migration backlog review, campaign critical path, next integrated ro
 
 # Seven-day survival backlog checkpoint
 
-## At a glance
-
 The next product result is the user-approved fresh-character seven-day survival
 campaign, [#10](https://github.com/CVX-Hull/enactive/issues/10). This grooming reviews
 all 26 open work Issues and the 63-item existing Project after the Enactive

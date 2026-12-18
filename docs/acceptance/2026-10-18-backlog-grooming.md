@@ -8,8 +8,6 @@ scope: Backlog triage, current-work navigation and scoped maintenance cleanup
 
 # Backlog and maintenance checkpoint — 2026-10-18
 
-## At a glance
-
 This is a dated review of the backlog after integrated-player delivery, not a
 second live tracker or new gameplay acceptance. The
 [Project](https://github.com/users/CVX-Hull/projects/2) owns current sequencing.

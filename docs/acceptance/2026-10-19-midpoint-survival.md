@@ -8,8 +8,6 @@ kind: run
 
 # Day three and midpoint result
 
-## At a glance
-
 **Three days are independently accepted. Day four and seven-day survival remain
 incomplete.** The same normally created Ned Meyers / Belgium first reached normal
 turn5,472,809, Spring64 08:13:29, inside the original day-three window. E wore the

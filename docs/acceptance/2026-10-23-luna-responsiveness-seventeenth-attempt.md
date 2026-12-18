@@ -8,8 +8,6 @@ scope: Independent loaded-world equipment handling and normal ending; organic le
 
 # Luna diagnostic017: independent correction, insufficient progress
 
-## At a glance
-
 One fresh Luna/low deciding CLI host ran frozen source
 `35c3bfa9e6b0aab3b0f4c85fba2802bf59ed03cc` with signed native
 `690fe96e27e5d31046e1600918caad1ccd9f5964ff291ea9b01a33d4f25a86b1`.

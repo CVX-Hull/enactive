@@ -9,8 +9,6 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Independent seven-day attempt006: local allowance refusal
 
-## At a glance
-
 The fresh campaign failed after 402 game seconds. No day milestone, midpoint
 reload, normal final ending or seven-day outcome is accepted. The deciding player
 did complete an actual retained-memory handoff. Later repairs cannot change this

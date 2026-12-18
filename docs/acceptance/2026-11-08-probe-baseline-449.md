@@ -8,8 +8,6 @@ scope: 'Probe suite and baseline carry and rediscovery rates from the sealed #39
 
 # Probe baseline from sealed traces (#449)
 
-## At a glance
-
 The [probe protocol](../design/probe-protocol.md) (`probe-protocol/1`) was applied to the
 sealed #397 lineage and to six of #372's short runs. #382's held-out lineages were not
 opened. Everything below is **development data**: it fits and debugs the P1 study and

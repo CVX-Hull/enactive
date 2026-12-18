@@ -8,8 +8,6 @@ scope: First direct-player probe stopped before delegated input; permission-invo
 
 # Operator probe001: access failure before gameplay
 
-## At a glance
-
 The [small manifest](2026-10-18-operator-access-stop-manifest.json) identifies the
 frozen source/native lane and selected local originals without publishing private
 bridge records. Portable checks and real graphical results remain separate.

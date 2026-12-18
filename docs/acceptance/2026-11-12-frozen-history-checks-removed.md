@@ -8,8 +8,6 @@ scope: 'Removal of the acceptance-manifest check and the hand-table cross-check 
 
 # Frozen-history checks removed, 12 November 2026
 
-## At a glance
-
 The [control review](2026-11-12-control-review-and-names.md#left-for-the-owner) of
 12 November 2026 left seven smaller control candidates for the owner in
 [#556](https://github.com/CVX-Hull/enactive/issues/556). The owner decided two of them

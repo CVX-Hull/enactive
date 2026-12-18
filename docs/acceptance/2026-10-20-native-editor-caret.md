@@ -8,8 +8,6 @@ scope: Native003 Resume-only abort qualification, failed character setup and sco
 
 # Setup reached the native editor, then stopped on its blinking caret
 
-## At a glance
-
 At source77d1874954887b1a8c3d0bbef40ae4d891be476b and native4 binary SHA
 c65778e2912230f34b67340a4f2caacd0d5874af24ab964526c436bd686f7720,
 the separate controlled Resume-only abort qualification passed its narrow cleanup

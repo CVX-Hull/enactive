@@ -8,8 +8,6 @@ kind: run
 
 # Independent mission second attempt
 
-## At a glance
-
 **Deciding002 failed after ordinary creation/adoption and initial inventory
 inspection.** The player supplied a copied old boundary ID in a bottle-details
 request. The request was blocked before activation; generic failure handling then

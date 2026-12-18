@@ -1,15 +1,13 @@
 ---
 owner: lead
 status: historical
-kind: review
+kind: run
 date: '2026-10-17'
 scope: Dated candidate observations and qualification limits; not current instructions
   or live work status
 ---
 
 # Passive waypoint supervision — round 010
-
-## At a glance
 
 This round delivers the passive coordination boundary for
 [#35](https://github.com/CVX-Hull/enactive/issues/35). One explicit task keeps its

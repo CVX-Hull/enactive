@@ -1,14 +1,12 @@
 ---
 owner: lead
 status: historical
-kind: review
+kind: measurement
 date: '2026-11-12'
 scope: 'The worst-case spend reservation of player runs replaced by a dollar limit that the player host enforces from provider-reported cost, on the owner''s decision of 12 November 2026 (#555): the four contract versions, the counting rule, the evidence that archived runs read unchanged, and the supervised run still to be made'
 ---
 
 # A dollar limit from provider-reported cost, 12 November 2026
-
-## At a glance
 
 On 12 November 2026 the owner decided
 ([#555](https://github.com/CVX-Hull/enactive/issues/555)) that a player run stops at a

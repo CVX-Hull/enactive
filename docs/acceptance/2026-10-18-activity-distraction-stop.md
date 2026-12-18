@@ -8,8 +8,6 @@ scope: Integrated005 permission activation, useful crafting, unsupported distrac
 
 # Permission activation worked; an activity question stopped play
 
-## At a glance
-
 The actual player resumed the same Ned Meyers/Belgium without recurring approval
 requests after the requested Codex restart. The campaign then stopped on an
 unsupported ordinary activity-distraction question. **No daily or seven-day

@@ -20,7 +20,6 @@ from harness.player.knowledge import EMPTY_HISTORY, SCHEMA, _classified, _valid 
 from harness.trace.projection import valid_context
 
 PRIVATE_FILES = {'knowledge-full.json', 'units.json'}
-COMMIT_SHA = re.compile(r'[0-9a-f]{40}')
 FRAME_REFERENCE = re.compile(r'[0-9a-fA-F]{32}-[1-9][0-9]*(?![0-9])')
 SELECTION_FIELDS = {'world', 'lineage', 'context', 'session_aliases', 'excluded_unknown_axis', 'delivered_sha256'}
 
@@ -91,7 +90,7 @@ def delivered_fact_ids(record: dict) -> set[str]:
             | {row['fact_id'] for row in record['shared'] if articles.intersection(row['article_ids'])})
 
 
-def _draw_record(knowledge: dict) -> dict:
+def draw_record(knowledge: dict) -> dict:
     """The package's unit layout with every unit delivered."""
     layout = units(knowledge)
     drawn = [dict(u, withheld=False) for u in layout['units']]
@@ -714,7 +713,7 @@ def _citation_sources(document: dict) -> set[str]:
     return {source for row in document['facts'] for source in row['citation_source_ids']}
 
 
-def _scrub_projection(delivered: dict, eligible: dict, target: _TargetView | None) -> None:
+def _scrub_projection(delivered: dict, eligible: dict, target: _TargetView) -> None:
     """Keep indirect references through authored display fields inside disclosure."""
     def identities(document: dict) -> set[str]:
         history = document['history']
@@ -726,12 +725,11 @@ def _scrub_projection(delivered: dict, eligible: dict, target: _TargetView | Non
     known = identities(eligible)
     sources = _citation_sources(eligible)
     private_labels = set()
-    if target is not None:
-        known.update(target.snapshot.rows)
-        known.update(check.owner(row) for row in target.snapshot.rows.values())
-        sources.update(target.snapshot.provenance['frames'])
-        for session in target.snapshot.provenance['sessions'].values():
-            private_labels.update(value for value in (session['name'], session['world'], session['lineage']) if value)
+    known.update(target.snapshot.rows)
+    known.update(check.owner(row) for row in target.snapshot.rows.values())
+    sources.update(target.snapshot.provenance['frames'])
+    for session in target.snapshot.provenance['sessions'].values():
+        private_labels.update(value for value in (session['name'], session['world'], session['lineage']) if value)
     unsafe = _unsafe_strings((known - identities(delivered)) | private_labels | (sources - _citation_sources(delivered)))
     for row in delivered['articles'] + delivered['facts']:
         for field in ('title', 'lead', 'text'):
@@ -790,7 +788,7 @@ def published(repository: Path | Repository, version: str, *, world: str | None 
     world, lineage, context = target_labels(world, lineage, context)
     with _target(repository, version, world, lineage, context) as target:
         eligible, _ = target.knowledge()
-        delivered = _project(eligible, _draw_record(eligible), target=target)
+        delivered = _project(eligible, draw_record(eligible), target=target)
         _alias_sessions(delivered, target.snapshot)
     _validate_delivery(delivered)
     return delivered
@@ -812,13 +810,14 @@ def export(package: Path, knowledge: dict | Path | Repository, *, version: str |
         if target is not None:
             knowledge, excluded = target.knowledge()
 
-        record = _draw_record(knowledge)
+        record = draw_record(knowledge)
         delivered = _project(knowledge, record, target=target)
         full = knowledge
         aliases = {}
         if target is not None:
+            # The private file carries the same projection; copy it before the public aliasing rewrites it.
+            full = copy.deepcopy(delivered)
             aliases = _alias_sessions(delivered, target.snapshot)
-            full = _project(knowledge, _draw_record(knowledge), target=target)
             # The private map resolves both files. Private-only sessions get aliases after the public ones.
             aliases = _alias_sessions(full, target.snapshot, aliases)
     _validate_delivery(delivered)

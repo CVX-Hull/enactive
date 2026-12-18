@@ -8,8 +8,6 @@ scope: Failed native character qualification001, verified normal cleanup, and so
 
 # Native lifecycle qualification stopped at stale evidence
 
-## At a glance
-
 Qualification001 **failed before character creation** at source
 bcf11b7eeb26328569a93a9553b161b20b74c547 and unchanged native4 SHA
 c65778e2912230f34b67340a4f2caacd0d5874af24ab964526c436bd686f7720.

@@ -345,7 +345,7 @@ and stops the session's whole process tree when one is passed. The reason is
 | Resident memory of the session's process tree | 2 GiB | `memory limit` |
 | Size of the session's own files: the workspace's `submissions/`, `drafts/`, `resolutions/` and `scratch/`, and its fresh home | 1 GiB | `disk limit` |
 | Processes in the tree | 64 | `process limit` |
-| Wall-clock time | 600 s for a session; the live runner passes `--wall-seconds` (default 1,800) | `wall-clock limit` |
+| Wall-clock time | 600 s for a session; the live runner reads the host's `wall_seconds` from its `--config` file | `wall-clock limit` |
 
 The kernel also limits each process to 1,800 CPU seconds, 64 MiB per file and 256 open files.
 

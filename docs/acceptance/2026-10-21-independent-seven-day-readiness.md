@@ -9,8 +9,6 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Independent seven-day readiness
 
-## At a glance
-
 Decision: the [mission024 evidence](2026-10-21-independent-supply-shelter.md) and
 [bounded current learning006 result](2026-10-22-discovery-learning-sixth-attempt.md) support preparing **one bounded fresh seven-day development assessment** through
 the current player-owned mission system. It does not establish seven-day success,

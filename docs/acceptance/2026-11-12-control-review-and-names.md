@@ -8,8 +8,6 @@ scope: 'Review of every control against the charter''s scope of use on 12 Novemb
 
 # Control review against the scope of use, and descriptive names, 12 November 2026
 
-## At a glance
-
 The owner asked that every control be tied to a realistic risk in what Enactive is: a
 local gameplay player on a personal computer, for someone who supplies the game and
 OpenRouter access. The owner also asked for descriptive names in place of labels such

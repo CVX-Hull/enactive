@@ -8,8 +8,6 @@ scope: Reviewed seven-day execution protocol, offline capture boundaries, actual
 
 # Seven-day preparation and its remaining admission gate
 
-## At a glance
-
 The [deciding protocol](../changes/seven-day-campaign.md) is implementable and
 independent review found no confirmed P1/P2 defect. The lead accepts its design
 for protected publication. **No fresh character or seven-day campaign has been

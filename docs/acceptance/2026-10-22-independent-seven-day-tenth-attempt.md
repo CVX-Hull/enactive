@@ -9,10 +9,6 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Independent seven-day attempt010: normally stopped partial run
 
-## At a glance
-
-Dated candidate observations and qualification limits; not current instructions or live work status.
-
 ## Outcome
 
 Morgan survived **3,849 of the required 604,800 game seconds** in the fresh world

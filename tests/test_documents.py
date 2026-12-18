@@ -122,7 +122,7 @@ class DocumentTests(unittest.TestCase):
             path.write_text(self.active.replace("status: active", f"status: {status}"))
             self.assertIn("acceptance records must be historical", "\n".join(documents.check_metadata(self.root)))
         path.write_text("---\nowner: lead\nstatus: historical\nkind: run\ndate: 2026-10-24\n"
-                        "scope: frozen source outcome, including failure\n---\n# Outcome\n\n## At a glance\n\nFailed.\n")
+                        "scope: frozen source outcome, including failure\n---\n# Outcome\n")
         original = path.read_bytes()
         self.assertEqual(documents.check_metadata(self.root), [])
         self.assertEqual(path.read_bytes(), original)

@@ -8,8 +8,6 @@ scope: Independent bounded executable learning and normal lifecycle; combined re
 
 # Learning009: independent learning works within a narrow scope; cadence fails
 
-## At a glance
-
 Two successive independent Sol/low players and one bounded Sol/medium adviser
 ran frozen source `e174bff3f73ca659e5bc6da904d83b7a43812210`, native
 `690fe96e27e5d31046e1600918caad1ccd9f5964ff291ea9b01a33d4f25a86b1`,

@@ -1,14 +1,12 @@
 ---
 owner: lead
 status: historical
-kind: review
+kind: measurement
 date: '2026-11-08'
 scope: 'Request stability and clarity for the actor and curator hosts, the no-spend serialization proof, and one paid curator session checking whether session affinity raises the cached share (#489)'
 ---
 
 # Context stability and clarity (#489)
-
-## At a glance
 
 ADR 009's P1.0 asked for the actor's and the curator's request contexts to be stable and
 clear before P1. The owner allowed changes to the running actor host for cache and clarity

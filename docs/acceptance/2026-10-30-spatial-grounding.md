@@ -8,8 +8,6 @@ scope: Research-informed context prototype rejected after retained diagnostics a
 
 # Spatial grounding through retained evidence and organic play
 
-## At a glance
-
 [#300](https://github.com/CVX-Hull/enactive/issues/300) tested one compact spatial
 context addition and **rejected it**. The original camera-versus-avatar error
 persisted even with its worked example. Untouched examples contained both grounded

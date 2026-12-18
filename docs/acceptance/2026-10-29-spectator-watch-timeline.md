@@ -1,14 +1,12 @@
 ---
 owner: lead
 status: historical
-kind: review
+kind: run
 date: 2026-10-29
 scope: Source-bound Watch/Timeline investigation, passive evidence and current-session Pause; not gameplay reliability or useful-cadence qualification
 ---
 
 # Watch gameplay and investigate recent evidence
-
-## At a glance
 
 Watch makes actual pixels, source age and fallible public statements readable.
 The recent Timeline connects statements to recorded request, tool, operation and

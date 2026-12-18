@@ -8,8 +8,6 @@ scope: Two recorded-screen cases with proposed controls only; subsequent fresh-w
 
 # Recorded-screen candidate assessment
 
-## At a glance
-
 GPT-6.1 Terra medium served both selected cases through the unchanged player
 host and proposed controls consistent with its stated intentions and the retained
 evidence. Independent LLM review found both **narrowly promising under the frozen

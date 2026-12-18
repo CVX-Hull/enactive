@@ -8,8 +8,6 @@ scope: 'The repository setting that auto-closes issues on merge turned off, and 
 
 # Issue auto-close turned off, 12 November 2026
 
-## At a glance
-
 Before each merge the lead read the pull request's closing references and required
 none. The step existed because a closing phrase once closed an issue before its
 validation ([#75](https://github.com/CVX-Hull/enactive/issues/75)); writing "does not

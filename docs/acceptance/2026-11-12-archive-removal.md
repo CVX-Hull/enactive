@@ -8,8 +8,6 @@ scope: 'Removal of the local archive directory and its five items on the owner''
 
 # Local archive removed, 12 November 2026
 
-## At a glance
-
 The [workspace cleanup](2026-11-12-control-review-and-names.md#workspace-cleanup) of
 12 November 2026 moved material that was neither merged nor sealed into
 `.runtime/archive/` instead of deleting it, and listed it for the owner. Asked what

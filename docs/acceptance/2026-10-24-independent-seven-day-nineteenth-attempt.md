@@ -8,8 +8,6 @@ scope: Fresh independent development campaign; failed after11h54m29, exceptional
 
 # Fresh019: activity-local exhaustion incorrectly revoked the mission
 
-## At a glance
-
 The deciding player created EnactiveSurvival19/Quinn and advanced
 **42,869game seconds (11h54m29)**. A mistaken wait selection exceeded its local
 root allowance. The harness then revoked otherwise healthy mission ownership,

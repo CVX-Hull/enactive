@@ -8,8 +8,6 @@ scope: Fresh CLI host and initial Load transition; wrong readmission tool, no ad
 
 # Luna diagnostic009: Load reconciles, readmission interface fails
 
-## At a glance
-
 Frozen source `250fe52d7ff668a06f1ea4e0d88d82417f74cbde` and signed native
 `690fe96e27e5d31046e1600918caad1ccd9f5964ff291ea9b01a33d4f25a86b1`
 ran with one fresh Codex CLI 0.162.1 Luna/low player and no adviser. The complete

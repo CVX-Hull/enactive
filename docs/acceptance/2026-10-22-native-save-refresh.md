@@ -8,8 +8,6 @@ kind: run
 
 # Native001: ordinary click and exact normal lifecycle
 
-## At a glance
-
 **Scoped technical outcome accepted by independent evidence review.** Robin in
 EnactiveSaveRefreshOne was normally created/adopted, used ordinary input, saved,
 exited normally, reloaded the exact checkpoint in a new owned child, moved one tile

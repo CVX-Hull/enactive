@@ -8,8 +8,6 @@ scope: 'P1 reader presentation stop, retained candidates and proposed complete-i
 
 # P1 reader presentation stop
 
-## At a glance
-
 The corrected held-out measurement stopped before grading because Reader 088's
 permitted fresh redo again lacked the complete input. The source-bound review
 found only the first 10,000 of 10,227 text characters in its recorded presentation,

@@ -8,8 +8,6 @@ scope: Post-audit source/documentation/control repairs and offline evidence clos
 
 # Audit follow-through: fewer authorities, targeted source repairs
 
-## At a glance
-
 The [original audit](2026-10-24-architecture-governance-audit.md) identified both
 fixed documentation problems and owned follow-ups. The maintainer then requested
 implementing the findings, first wrapping the existing PR. This record describes

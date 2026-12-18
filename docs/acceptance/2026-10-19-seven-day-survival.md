@@ -8,8 +8,6 @@ kind: run
 
 # Seven-day functional survival campaign
 
-## At a glance
-
 **Normally created Ned Meyers / Belgium reached 168h02m54s, with all seven daily
 milestones accepted and final normal Save/Quit and shutdown verified.** This is a
 functional continuation under prospectively revised admissions. Original expired,

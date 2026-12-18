@@ -8,8 +8,6 @@ scope: 'Curator shadow sessions over the sealed #397 lineage and the #372 sample
 
 # Curator shadow sessions (#454)
 
-## At a glance
-
 ADR 009's P0 asks for the curator's cost, lag and cold start to be measured on sealed
 traces before any live use. This record has those figures, and the gate pass rate, for
 curator sessions replayed over the sealed #397 lineage and #372's sampled development

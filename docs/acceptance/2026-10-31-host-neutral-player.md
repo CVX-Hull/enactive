@@ -8,8 +8,6 @@ scope: Host-neutral player-host/1 contract, Pi adapter conformance, offline nati
 
 # Host-neutral player host and coding-agent setup
 
-## At a glance
-
 The deciding player's host is now a substitutable adapter behind the
 [player host contract](../contracts/player-host.md), and the lead's coding agent is
 mapped per host only on the [coding-agent hosts](../operations/coding-agents.md)

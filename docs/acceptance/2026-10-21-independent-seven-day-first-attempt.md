@@ -9,8 +9,6 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Fresh seven-day attempt: adoption failure
 
-## At a glance
-
 `independent-seven-day-001` **failed before normal identity adoption**. It created
 fresh Jordan in EnactiveSevenDayOne through the ordinary default Evacuee/Survivor
 interface. Original scenario/profession/final-description images visibly verify

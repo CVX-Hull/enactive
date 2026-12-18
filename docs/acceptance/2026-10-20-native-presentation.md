@@ -8,8 +8,6 @@ scope: Windowed wire4 menu and final-preflight component probe; not an independe
 
 # Wire4 menu and final-preflight probe
 
-## At a glance
-
 The exact-PNG native path worked for menu navigation and opening normal Quit.
 Pause and changed-view checks prevented publication. Normal Quit exited the game,
 but its final acknowledgement timed out and remains unknown. This qualifies the

@@ -8,8 +8,6 @@ kind: run
 
 # Independent mission first attempt
 
-## At a glance
-
 **Deciding001 failed before world creation.** A separate control qualification
 passed actual spectator Pause, authority revocation and stale-request rejection.
 Neither result accepts independent supplies, shelter, memory succession or normal

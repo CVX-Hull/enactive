@@ -8,8 +8,6 @@ scope: Independent two-day survival and executable learning partial ends at a so
 
 # Fresh023: a small cache broke a truthful handoff
 
-## At a glance
-
 Fresh023 reached **two days, 16 minutes and nine seconds** of accounted game time.
 The independent player acquired supplies, travelled, handled threats, revised and
 reused executable procedures, and made a quiescent handoff. The clean successor

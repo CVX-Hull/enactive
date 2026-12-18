@@ -8,8 +8,6 @@ scope: Two finite lead-operated technical cases; no independent-player or cadenc
 
 # Activity continuation: interruption remains unqualified
 
-## At a glance
-
 [#139](https://github.com/CVX-Hull/enactive/issues/139) and
 [#152](https://github.com/CVX-Hull/enactive/issues/152) require a registered
 interruption, its owned answer and separately verified continuation or normal

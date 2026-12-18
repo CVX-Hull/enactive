@@ -8,8 +8,6 @@ scope: Fresh development creation fails on native text callback assertion; excep
 
 # Fresh021: ordinary text overflow exposed a native widget defect
 
-## At a glance
-
 Fresh021 failed during world-name entry, before creation or normal identity
 adoption. An ordinary text batch reached the native editor limit and triggered
 an ImGui assertion. The process remained alive inside a crash dialog, while the

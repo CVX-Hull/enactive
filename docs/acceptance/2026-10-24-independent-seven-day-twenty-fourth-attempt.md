@@ -8,8 +8,6 @@ scope: Offline assessment and verified exceptional closeout of failed Fresh024; 
 
 # Fresh024: useful revisions, then a failed observation boundary
 
-## At a glance
-
 Fresh024 ended incomplete after **110,661 accounted game seconds** (30h44m21s)
 and **1,376 charged inputs**. The player revised and reused executable procedures
 and continued useful play during some reflection work. It did not reach seven

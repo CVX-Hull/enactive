@@ -139,7 +139,7 @@ def check_metadata(root: Path) -> list[str]:
             if path.is_relative_to(root / "docs/acceptance") and label not in INDEXES:
                 if metadata.get("kind") not in RECORD_KINDS:
                     errors.append(f"{label}: front matter needs kind: {' | '.join(RECORD_KINDS)} ({RECORD_RULE})")
-                if not opens_at_a_glance(text):
+                if str(metadata.get("date", "")) >= AT_A_GLANCE_FROM and not opens_at_a_glance(text):
                     errors.append(f"{label}: the first section after the title must be '{AT_A_GLANCE}' ({REVIEWER_RULE})")
             elif "kind" in metadata:
                 errors.append(f"{label}: kind belongs to dated records under docs/acceptance only")
@@ -182,8 +182,10 @@ def check_risks(root: Path) -> list[str]:
     return errors
 
 
-#: The opening section a design note and a dated record carry.
+#: The opening section a design note and a dated record carry. Dated records opened before
+#: this date are not edited: a merged historical body is immutable (owner-decisions.md:95).
 AT_A_GLANCE = "## At a glance"
+AT_A_GLANCE_FROM = "2026-11-14"
 #: A record holds evidence; a decision is a log row and a change is a pull request.
 RECORD_KINDS = ("run", "study", "measurement", "review")
 RECORD_RULE = "docs/standards/documentation.md#current-pages-records-and-decisions"

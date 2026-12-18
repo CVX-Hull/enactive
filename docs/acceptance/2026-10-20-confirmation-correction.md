@@ -8,8 +8,6 @@ kind: run
 
 # Native confirmation correction qualification008
 
-## At a glance
-
 **The scoped engineering qualification passed.** A bad world question and a bad
 Save question each returned blocked without input or phase renewal. New exact
 questions then continued through normal creation, identity adoption, save, owned

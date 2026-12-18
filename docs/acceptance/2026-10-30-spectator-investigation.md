@@ -1,14 +1,12 @@
 ---
 owner: lead
 status: historical
-kind: review
+kind: run
 date: 2026-10-30
 scope: Source-bound spectator investigation and organic gameplay; not provider superiority, useful-cadence or human-usability qualification
 ---
 
 # Investigate gameplay through current and recorded evidence
-
-## At a glance
 
 Analysis attaches a bounded current-session **as-of snapshot** automatically.
 Explicit Refresh advances it; activity and session turnover preserve deliberate

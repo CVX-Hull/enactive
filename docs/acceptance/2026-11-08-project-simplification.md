@@ -8,8 +8,6 @@ scope: 'The Enactive Project reduced to four statuses, Priority on leaves and Ho
 
 # Project simplification, 8 November 2026
 
-## At a glance
-
 [ADR 010](../decisions/010-streamlined-delivery.md)'s owner decision 4 reduced the Project
 to the statuses Backlog, Ready, In progress and Done, Priority on leaves and Horizon on
 outcomes, with no hand-kept dates. The current rules are in

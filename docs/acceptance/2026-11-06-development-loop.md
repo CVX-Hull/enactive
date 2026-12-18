@@ -8,8 +8,6 @@ scope: 'Development loop #372 (ceiling benchmark and grounding aids A–C) and i
 
 # Development loop: ceiling benchmark and grounding aids (#372, #383)
 
-## At a glance
-
 The development loop of 5–6 November 2026 reported on
 [#372](https://github.com/CVX-Hull/enactive/issues/372); the evaluator re-score and
 power check reported on [#383](https://github.com/CVX-Hull/enactive/issues/383). The

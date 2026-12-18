@@ -8,8 +8,6 @@ scope: 'P1 grounded development qualification and replacement 89-question freeze
 
 # P1 grounded qualification passed; replacement questions frozen
 
-## At a glance
-
 The fresh development chain passed its unchanged qualification rules, independently
 reviewed before held Question generation. The replacement set covers the same
 **89 held units in 73 clusters**. Four questions flagged twice remain in the set,

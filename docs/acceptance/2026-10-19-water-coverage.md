@@ -8,8 +8,6 @@ kind: run
 
 # Water collection and treatment — failures and completed batches
 
-## At a glance
-
 026 used clean source8ea0c70320ef076a38b1c3b93889dad2d9d3ad4e;027 used clean
 a29bac9fa3f32ffd7aa3ff69842ec077c1c9b27e.028 used0df4a67997abd5c23792bfd19f2634b41356aec8
 for the bench study and a582ab719fb9f0c880d547946bc967912953342f for ground setup and

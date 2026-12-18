@@ -8,8 +8,6 @@ scope: Frozen responsiveness004 ordinary setup and stale-source refusal; no rout
 
 # Luna responsiveness diagnostic004: stale selection ended healthy setup
 
-## At a glance
-
 The finite development attempt used source
 `9ab470bca90ab76fc5f140e9e99cc92917005334`, unchanged signed native
 `40acb88b75cabf50a1b8a1134336c210d3f20503dcedd910fa2463019bdbcd56`,

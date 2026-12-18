@@ -8,8 +8,6 @@ scope: Independent loaded-world ration pickup and normal Save/exit/Finish; respo
 
 # Luna diagnostic013: useful pickup, normal ending, unacceptable pace
 
-## At a glance
-
 One fresh CLI0.162.1 Luna/low player ran frozen source
 `687f29942c985991e931c07ce82a6743caf5ef8a` with signed native
 `690fe96e27e5d31046e1600918caad1ccd9f5964ff291ea9b01a33d4f25a86b1`.

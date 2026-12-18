@@ -8,8 +8,6 @@ scope: 'Retirement of the old raw run output under .runtime, cited and uncited, 
 
 # Retirement of old `.runtime` run output, 7 November 2026
 
-## At a glance
-
 On 7 November 2026 the owner decided to make `.runtime` pristine. All old raw run output
 is retired: the 41 top-level entries that tracked records cite, and the 716 that nothing
 cites ([#425](https://github.com/CVX-Hull/enactive/issues/425)). The alternative was to seal

@@ -1,14 +1,12 @@
 ---
 owner: lead
 status: historical
-kind: review
+kind: run
 date: 2026-10-29
 scope: Production mechanical control and player-service integration through organic play; bounded functional evidence, not survival or cadence qualification
 ---
 
 # Production computer control through actual play
-
-## At a glance
 
 The [#176](https://github.com/CVX-Hull/enactive/issues/176) cutover implements one
 [mechanical computer boundary](../contracts/computer-control.md). Actual CDDA play

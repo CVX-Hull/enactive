@@ -8,8 +8,6 @@ scope: Failed initial-Load diagnostic; no identity adoption, routine cohort or n
 
 # Luna diagnostic007: initial Load reached play, reconciliation failed
 
-## At a glance
-
 Frozen source `b26ae08e6a9e8f2a458db8081b7ab8729836bea3` and signed native
 `690fe96e27e5d31046e1600918caad1ccd9f5964ff291ea9b01a33d4f25a86b1`
 ran with a fresh Luna/low deciding player and no adviser. The actual host exposes

@@ -9,8 +9,6 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Discovery learning: normal fourth run
 
-## At a glance
-
 `discovery-learning-004` supports the next finite fresh seven-day development
 assessment. The player resolved ordinary interactions, derived and transferred a
 procedure, refined its conditions after a real mismatch, used asynchronous advice

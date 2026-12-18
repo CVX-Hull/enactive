@@ -8,8 +8,6 @@ kind: run
 
 # Third independent attempt: unsupported admitted name
 
-## At a glance
-
 **Deciding003 failed before world or character creation.** The lead admitted the exact fresh world name Enactive Independent Three (26characters), while the current whole-value typed editor accepts24. The player discovered the constraint from the current contract before entering/editing/finalizing a world name, retained the actual world form, submitted typed Stop and quiesced. No independent mission objective, normal save/exit/Finish or canonical game-time anchor was established.
 
 The same reviewed `e92734f82b813ac501d159e8440c13bcd47e0bbf`/native `cd031f200748cbbb387011335db15596346dac29607221fac25641ec9a771f1f` passed common1180 and both exact hosted lanes. Separate Native011 qualified its scoped registered dismissal/normal ending. None of those checks proved feasibility of this longer proposed name; the prospective admission review missed it too. This is a lead setup-planning failure, with the player's safe autonomous stop retained.

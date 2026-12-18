@@ -8,8 +8,6 @@ scope: Native ASCII editor overflow, correction, cancellation and menu-only norm
 
 # Native text overflow: one failed bootstrap and one scoped graphical pass
 
-## At a glance
-
 `native-text-overflow-002` exercises the repaired native editor through ordinary
 visible input, correction and cancellation, then normally exits and commits Finish
 with disposition `stopped`. Independent graphical review finds no blocking defect

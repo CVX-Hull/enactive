@@ -1,14 +1,12 @@
 ---
 owner: lead
 status: historical
-kind: review
+kind: run
 date: 2026-10-18
 scope: Round012 integrated external-chat player, runtime and spectator; portable review and real windowed waypoint/Pause/continuation evidence, not model efficacy or survival
 ---
 
 # Integrated player — round 012
-
-## At a glance
 
 One dedicated player sub-agent now answers bounded planning requests while the
 service executes and verifies an explicitly admitted waypoint task. The lead owns
