@@ -600,7 +600,7 @@ function RecordedOutcome({value}) {
   if (!value) return 'Unavailable';
   const hours = typeof value.hours === 'number' ? `${value.hours.toFixed(2)} h` : 'unavailable';
   const death = value.died === true ? 'yes' : value.died === false ? 'no' : 'unavailable';
-  return html`<span>Elapsed game time: ${hours} · death reading: ${death} · ending: ${label(value.outcome || 'unavailable')} · censor reason: ${label(value.censor_reason || 'unavailable')} · infrastructure loss: ${value.lost === true ? 'yes' : value.lost === false ? 'no' : 'unavailable'}</span>`;
+  return html`<span>Elapsed game time: ${hours} · death reading: ${death} · ending: ${label(value.outcome || 'unavailable')} · censor reason: ${label(value.censor_reason || 'unavailable')} · lost: ${value.lost === true ? 'yes' : value.lost === false ? 'no' : 'unavailable'}</span>`;
 }
 
 // Fields recorded on the delivered entry.

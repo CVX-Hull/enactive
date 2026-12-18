@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Mapping, Protocol
 
+MODES = ('in_play', 'ui', 'menu', 'prompt', 'loading', 'dead', 'unknown')
+THREAT_BUCKETS = ('none', 'low', 'high', 'lethal')
 SOURCES = ('harness', 'reader', 'derived', 'player_claim', 'human')
 
 
@@ -58,6 +60,15 @@ class FrameReading:
     threat_count: int | None
     death: bool
     readings: tuple[Reading, ...]
+
+    def __post_init__(self) -> None:
+        if self.mode not in MODES:
+            raise ValueError(f'unknown mode {self.mode!r}')
+        if self.threat is not None and self.threat not in THREAT_BUCKETS:
+            raise ValueError(f'unknown threat bucket {self.threat!r}')
+        if self.threat_count is not None and (type(self.threat_count) is not int or self.threat_count < 0):
+            raise ValueError('threat count must be a nonnegative integer')
+
 
 @dataclass(frozen=True)
 class Rung:

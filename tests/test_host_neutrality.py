@@ -851,5 +851,7 @@ def test_game_semantics_live_at_binding_boundary():
         r'\b(?:cdda|cataclysm|hunger|thirst|weariness|lethal|86400|86_400)\b'
         r'|vital\.limb\.|creatures listed|spring, day|death_cause[\x22\x27]',
         re.IGNORECASE)
+    binding_contract = root / 'harness/evaluation/core/binding.py'
     assert not [(path.relative_to(root), match[0])
-                for path in files if (match := game_terms.search(path.read_text()))]
+                for path in files for match in game_terms.finditer(path.read_text())
+                if (path, match[0]) != (binding_contract, 'lethal')]

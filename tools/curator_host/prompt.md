@@ -466,7 +466,7 @@ Example submission (state transition with `frame_clocks`, atomic world-article r
      "facts": ["camp-brazier-fuel-empty"]}]},
   {"op": "add_fact", "fact": {"schema": "curator-fact/8", "record": "fact", "id": "help-key-lists-commands",
    "statement_kind": "observation", "tags": ["key-binding"],
-   "text": "Selecting the control labelled Help opened a panel that listed available actions.",
+   "text": "On the map screen, pressing the exclamation-mark key opened the command list. The input recorded the shifted character itself with an empty modifiers list.",
    "scope": {}, "links": [], "citations": ["0f1e2d3c4b5a69788796a5b4c3d2e1f0-40"]}}
  ]}
 ```

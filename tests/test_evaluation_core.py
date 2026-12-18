@@ -381,8 +381,7 @@ def test_record_follows_the_contract_tables(tmp_path):
         'output_tokens', 'dollars', 'retry_class', 'omitted_images', 'manifest']
     assert [r[1] for r in connection.execute("PRAGMA table_info(metrics)") if r[5]] == ['name', 'key']
     meta = read_metadata(connection)
-    assert meta['state'] == 'final' and meta['labels'] == dict(
-        arm=None, start=None, scenario=None, lineage=None, world=None)
+    assert meta['state'] == 'final' and meta['labels'] == dict(lineage=None, world=None)
     assert (meta['schema'], meta['core_version'], meta['binding_id'], meta['binding_version'], meta['session']) == (
         'evaluation-record/2', CORE_VERSION, 'fake', 3, SESSION)
     assert meta['last_seq'] == 14 and meta['first_in_play_seq'] == 3 and meta['created_wall'] == 1.0
@@ -476,6 +475,45 @@ def test_incremental_append_equals_a_full_pass_over_the_grown_run(tmp_path):
     run.store.close()
     with pytest.raises(EvaluationError, match='missing evaluation record'):
         evaluate(run_dir, FakeBinding(), tmp_path / 'nowhere', after_seq=7, state='live')
+
+
+def test_lagging_host_trace_rebinds_step_accounting_to_match_final(tmp_path):
+    run, actor, sequence = growing_run(tmp_path / 'run')
+    binding = FakeBinding()
+    root = tmp_path / 'live'
+    for item in sequence[:3]:
+        run.step(actor, *item)
+    run.finish(close=False)
+    path = evaluate(run.directory, binding, root, state='live')
+
+    trace = run.host[actor]
+    published = len(trace)
+    for item in sequence[3:6]:
+        run.step(actor, *item)
+    pending = trace[published:]
+    del trace[published:]
+    evaluate(run.directory, binding, root, state='live', after_seq=3)
+    assert [step.tokens for step in dump(path)['steps'][3:6]] == [6450] * 3
+
+    trace.extend(pending)
+    operation = run.step(actor, *sequence[6], request=False)
+    wall = run.wall() - 1
+    request = 'late-completion'
+    trace.append(run.event(actor, 'request-start', wall, request_id=request))
+    run.call(actor, 'computer_input', dict(actions=sequence[6][1]), dict(operation_id=operation), key=request, wall=wall)
+    run.finish(close=False)
+    evaluate(run.directory, binding, root, state='live', after_seq=6)
+    assert [step.tokens for step in dump(path)['steps'][3:]] == [8600, 10750, 12900, 12900]
+
+    trace.append(run.event(actor, 'response-complete', run.wall(), request_id=request,
+                           stop_reason='toolUse', usage_available=True, usage=run.usage()))
+    run.finish()
+    evaluate(run.directory, binding, root, state='live', after_seq=7)
+    live = dump(path)
+    final = dump(evaluate(run.directory, binding, tmp_path / 'final', state='final'))
+    assert live['steps'][-1].tokens == 15050 and live['steps'][-1].dollars == pytest.approx(0.07)
+    for part in ('readings', 'events', 'metrics', 'run_facts', 'tool_calls', 'requests', 'steps'):
+        assert live[part] == final[part], part
 
 
 def test_a_final_record_is_never_continued_or_overwritten_by_a_live_pass(tmp_path):
@@ -853,7 +891,6 @@ def test_frame_progress_and_mode_runs_use_distinct_evidence(tmp_path):
     run.host[actor].append(run.event(actor, 'tail-notice', kinds=['stall-detected']))
     run.finish()
     path = evaluate(run.directory, FakeBinding(), tmp_path / 'evals')
-    # The first qualifying loop window can overlap the transition out of setup.
     metrics = metrics_of(path)
     assert metrics['no_effect.longest'].value == 3
     assert metrics['no_effect.count'].value == 1
@@ -864,6 +901,35 @@ def test_frame_progress_and_mode_runs_use_distinct_evidence(tmp_path):
     assert metrics['mode.out_of_play_run', 'p95'].value == metrics['mode.out_of_play_run', 'max'].value == 16
     assert [event['payload'] for event in events_of(path, 'no_effect')] == [dict(decisions=3)]
     assert [event['payload'] for event in events_of(path, 'loop')] == [dict(decisions=8)]
+
+
+@pytest.mark.parametrize(('frames', 'no_effect', 'loops'), [
+    ([0] * 8 + [1] * 8, 2, 0),
+    ([0, 0, 1, 1, 0, 0, 0, 0], 1, 0),
+    ([0, 1] * 4, 0, 1),
+    ([0, 0, 1, 1, 0, 0, 1, 1], 0, 1),
+])
+def test_only_repeated_frame_transitions_count_as_loops(tmp_path, frames, no_effect, loops):
+    run = Run(tmp_path / 'run', hosts=False)
+    actor = run.actor()
+    for fill in frames:
+        run.step(actor, 'input', [key('ESC')], F('in_play', 3600, fill=fill))
+    run.finish()
+    path = evaluate(run.directory, FakeBinding(), tmp_path / 'records')
+    metrics = metrics_of(path)
+    assert metrics['no_effect.count'].value == no_effect
+    assert metrics['loop.count'].value == loops
+    assert len(events_of(path, 'loop')) == loops
+
+
+@pytest.mark.parametrize(('mode', 'threat', 'count', 'message'), [
+    ('in_paly', None, None, 'unknown mode'),
+    ('in_play', 'severe', 1, 'unknown threat bucket'),
+    ('in_play', 'low', -1, 'nonnegative integer'),
+])
+def test_frame_reading_rejects_invalid_mode_and_threat(mode, threat, count, message):
+    with pytest.raises(ValueError, match=message):
+        FrameReading(mode, None, None, (), threat, count, False, ())
 
 
 def test_custody_stop_handoff_and_host_events(tmp_path):
@@ -2749,7 +2815,7 @@ def test_run_facts_labels_and_host_rows(tmp_path):
     path = run_and_evaluate(tmp_path, build)
     connection = open_readonly(path)
     facts = read_run_facts(connection)
-    assert facts['labels'] == dict(arm='X', start='S1', scenario='s', lineage=None, world='farm')
+    assert facts['labels'] == dict(lineage=None, world='farm')
     assert (facts['model'], facts['provider'], facts['route'], facts['effort']) == ('m/x', 'p', dict(only=['p']), 'medium')
     assert (facts['guide_sha256'], facts['assignment_sha256']) == ('g' * 64, 'p' * 64)
     # A current run records the frozen bindings that replaced the per-package limits.

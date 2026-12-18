@@ -33,9 +33,7 @@ export function spendParts(s) {
   const open = Math.max(hostOpen ?? 0, receiptOpen ?? 0);
   const unpriced = hostOpen ?? open;
   const receiptComplete = receipt ? receipt.complete === true : null;
-  const settled = host && host.spend_complete !== null
-    ? (host.spend_complete && receiptComplete !== false)
-    : receiptComplete;
+  const settled = host ? host.spend_complete && receiptComplete !== false : receiptComplete;
   const player = {usd: traced ? host.reported_cost_usd : receipt ? receipt.reported_usd : null, closed: settled === true && !open};
   const live = {usd: curator ? curator.spent_usd : null, closed: !!curator && curator.spend_complete};
   const ingestion = {usd: curator ? curator.ingestion_usd ?? null : null};

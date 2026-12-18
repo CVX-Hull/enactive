@@ -119,8 +119,8 @@ The raw game clock and reader values remain available with their provenance.
 | `/api/view/run/<run>/handoffs` | Handoffs with position, decisions to resume, carry ratio, carry size and working-state continuation metadata |
 | `/api/view/improve/changes` | Change records with per-run target, uptake and guard values for each arm, and bootstrap intervals |
 | `/api/view/improve/failures` | Failure modes from derived events and human labels: occurrences, runs, decisions and dollars inside, source |
-| `/api/view/compare?group=arm\|start&runs=` | Per group: n, deaths, censored, Kaplan–Meier with Greenwood bounds, median or `not_reached`, restricted mean to the stated horizon with a bootstrap interval, excluded runs, version facts |
-| `/api/view/explore?arm=&start=&outcome=&metric=` | Cohort rows; the metric's n, median, IQR and bootstrap interval for the median (n ≥ 5); the 12 decisions before each death |
+| `/api/view/compare?group=lineage\|world&runs=` | Per group: n, deaths, censored, Kaplan–Meier with Greenwood bounds, median or `not_reached`, restricted mean to the stated horizon with a bootstrap interval, excluded runs, version facts |
+| `/api/view/explore?world=&lineage=&outcome=&metric=` | Cohort rows; the metric's n, median, IQR and bootstrap interval for the median (n ≥ 5); the 12 decisions before each death |
 | `/api/view/run/<run>/curator` | [Runner status](#curator-runner-status), spend, compact sessions and run-filtered gate verdicts and drafts |
 | `/api/view/run/<run>/curator/session/<session_id>` | [Bounded session detail](#run-curator-sessions) from its session summary |
 | `/api/view/curator-sources/draft-sources?after=&limit=` | Configured draft source labels |
@@ -267,8 +267,8 @@ directories are the operator's choice.
   Diagnostics shows when no host trace is present.
   `spend_complete` is true only when every directory under `actors/` has a readable trace,
   every actor has settled, its settlement equals the events read, every start has a priced
-  response and every response a start. Otherwise the cost is a subtotal. A trace that
-  records no cost field has `null` completeness. The summary's
+  response and every response a start. Otherwise it is false and any recorded cost is
+  a subtotal. The summary's
   `dollars` stays the configured-rate estimate. `spend_reserve_reached` has the
   event `count` and the `latest` event in actor and trace order, or `null`. The latest
   event has `actor`, recorded `actor_id`, `wall_time`, the refused `request_id` and
@@ -291,8 +291,7 @@ directories are the operator's choice.
   `token_summary` has the latest, median (`p50_prompt_tokens`) and largest prompt of the
   player's own requests. `cache_hit_share` covers every response with usage.
   It divides cache reads by prompt tokens (`input + cacheRead + cacheWrite`).
-- **Knowledge.** `knowledge_updates` has the `count` of versions delivered during play and
-  the `latest_version` the player holds. `knowledge_deliveries` summarizes the
+- **Knowledge.** `knowledge_deliveries` summarizes the
   delivery kinds in the [story feed](#story-feed). `coverage_waits` summarizes
   recorded spans, active waits, longest duration and peak tokens. `service_tiers`
   gives player response counts and the latest recorded player tier.

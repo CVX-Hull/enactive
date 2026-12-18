@@ -235,11 +235,11 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
             horizon = float(request.query_params.get('horizon', '0.5'))
         except ValueError:
             raise ViewError(400, 'bad_horizon') from None
-        return reply(cross.compare(catalog, request.query_params.get('group', 'arm'), request.query_params.get('runs'), horizon))
+        return reply(cross.compare(catalog, request.query_params.get('group', 'lineage'), request.query_params.get('runs'), horizon))
 
     def explore(request: Request) -> Response:
         q = request.query_params
-        return reply(cross.explore(catalog, q.get('arm') or None, q.get('start') or None, q.get('outcome') or None,
+        return reply(cross.explore(catalog, q.get('world') or None, q.get('lineage') or None, q.get('outcome') or None,
             q.get('metric') or None, live_session()))
 
     def source_labels(request: Request, configured) -> Response:

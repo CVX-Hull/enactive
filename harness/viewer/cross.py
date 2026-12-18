@@ -166,8 +166,8 @@ def parse_runs(catalog: Catalog, selector: str | None) -> list[RunInfo]:
 
 
 def compare(catalog: Catalog, group: str, selector: str | None, horizon: float) -> dict:
-    if group not in ('arm', 'start'):
-        raise ViewError(400, 'bad_group', 'group must be arm or start')
+    if group not in ('lineage', 'world'):
+        raise ViewError(400, 'bad_group', 'group must be lineage or world')
     if not (math.isfinite(horizon) and horizon > 0):
         raise ViewError(400, 'bad_horizon')
     groups: dict[str, list[RunInfo]] = {}
@@ -196,19 +196,19 @@ def compare(catalog: Catalog, group: str, selector: str | None, horizon: float) 
             versions=dict(source_commits=sorted({str(m.facts.get('source_commit')) for m in members}),
                 models=sorted({str(m.facts.get('model')) for m in members}), efforts=sorted({str(m.facts.get('effort')) for m in members}),
                 binding_versions=sorted({str(m.meta.get('binding_version')) for m in members}),
-                starts={s: sum(1 for m in members if m.labels.get('start') == s)
-                    for s in sorted({str(m.labels.get('start')) for m in members})}))
+                worlds={w: sum(1 for m in members if m.labels.get('world') == w)
+                    for w in sorted({str(m.labels.get('world')) for m in members})}))
     return dict(group=group, horizon_hours=horizon, groups=out, excluded=excluded, seed=SEED)
 
 
-def explore(catalog: Catalog, arm: str | None, start: str | None, outcome: str | None, metric: str | None,
+def explore(catalog: Catalog, world: str | None, lineage: str | None, outcome: str | None, metric: str | None,
             live_session: str | None) -> dict:
     runs = catalog.runs()
 
     def keep(info: RunInfo) -> bool:
         value = info.survival or {}
         state = 'lost' if info.lost else value.get('outcome')
-        return (not arm or info.labels.get('arm') == arm) and (not start or info.labels.get('start') == start) \
+        return (not world or info.labels.get('world') == world) and (not lineage or info.labels.get('lineage') == lineage) \
             and (not outcome or state == outcome or (outcome == 'infra' and info.metric('run.infrastructure_loss')))
     cohort = [r for r in runs if keep(r)]
     name, _, key = (metric or 'survival.game_hours').partition(':')
@@ -245,5 +245,7 @@ def explore(catalog: Catalog, arm: str | None, start: str | None, outcome: str |
                 sequence.append(dict(decision=decision, seq=seq, mode=mode, keys=loads(keys) or [], **marker))
         finally:
             connection.close()
-        before.append(dict(run=info.run, session=info.session, start=info.labels.get('start'), decisions=sequence, danger_legend=presentation.THREAT_LEGEND if presentation else None))
+        before.append(dict(run=info.run, session=info.session, world=info.labels.get('world'),
+                           lineage=info.labels.get('lineage'), decisions=sequence,
+                           danger_legend=presentation.THREAT_LEGEND if presentation else None))
     return dict(cohort=rows, stats=stats, before_death=before)

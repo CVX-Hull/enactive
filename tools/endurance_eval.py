@@ -221,7 +221,7 @@ def _turns(admissions):
         admission.exposure = dict(
             foreground_turns=len({(turn.actor, turn.logical_request) for turn in turns[turns_before:]
                                   if any(e['type'] == 'response-complete' and e.get('purpose') == 'player'
-                                         and e.get('stop_reason') not in ('error', 'aborted')
+                                         and e.get('stop_reason') in ('stop', 'toolUse')
                                          for _, e in turn.events)}),
             foreground_attempts=len(turns) - turns_before,
             input_operations=len(inputs), hands_on_decisions=sum(op['status'] == 'completed' for op in inputs),

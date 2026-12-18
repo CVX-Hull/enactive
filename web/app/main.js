@@ -172,7 +172,7 @@ const lineageLabelled = r => Boolean(r.labels?.lineage) && (r.run.length > 12 ||
 function runOption(r) {
   const admission = hasAdmission(r) ? ` · a${String(r.labels.admission).padStart(2, '0')}` : '';
   const base = r.labels?.lineage && !hasAdmission(r) ? r.run : runName(r);
-  const name = lineageInPicker(r) ? r.labels.lineage : `${base}${r.labels?.arm ? ` · ${r.labels.arm}` : ''}`;
+  const name = lineageInPicker(r) ? r.labels.lineage : `${base}${r.labels?.world ? ` · ${r.labels.world}` : ''}`;
   return `${name}${admission}${r.state === 'live' ? ' · live' : r.state === 'unfinished' ? ' · not finalized' : ''}${r.outcome.lost ? ' · lost' : ''}`;
 }
 /** Runs grouped by lineage, in the order the viewer lists them; runs of no lineage stand alone. */

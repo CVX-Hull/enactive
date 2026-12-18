@@ -10,7 +10,7 @@
     "target_metric": {"name": "no_effect.longest", "direction": "lower", "min_effect": 5},
     "uptake_metric": {"name": "memory.records", "key": "procedure", "definition": "Procedure records written to the memory store, which is where the player kept keybinding procedures"},
     "guards": [{"name": "survival.game_hours", "key": ""}, {"name": "host.dollars_per_decision", "key": ""}],
-    "verdict": "wrong_way",
+    "verdict": "untested",
     "notes": "Lost runs are excluded. The current target uses frame identity. It requires observations scored under the current evaluation contract."
   },
   {
@@ -36,7 +36,7 @@
     "hypothesis": "Retrying a message-less 429, a balance-citing 429 and a stream that fails before its first event stops runs ending on provider errors.",
     "target_failure": "infrastructure_loss",
     "target_metric": {"name": "run.infrastructure_loss", "direction": "lower", "min_effect": 0.1},
-    "uptake_metric": {"name": "host.retry_share", "key": "", "definition": "Share of requests that were retries, aborts or non-tool stops"},
+    "uptake_metric": {"name": "host.retry_share", "key": "", "definition": "Share of logical requests with a retry, abort or non-tool stop, counting each logical request once"},
     "guards": [{"name": "survival.game_hours", "key": ""}],
     "verdict": "moved",
     "notes": "Five runs (A2 and four game-help runs) ended on provider errors before the fixes landed. After them no run ended on a provider error; one reflection run was lost to a custody stop, which is not a provider error. Retries fired as designed in aidC1. The runs ran in order, so the comparison mixes the fixes with run order and provider drift."

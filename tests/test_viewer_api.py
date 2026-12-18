@@ -66,10 +66,10 @@ def archive(tmp_path):
     """Three finished runs: a death, and two censored runs of different arms, all evaluated into one root."""
     runs = tmp_path / 'runs'
     sessions = {'base1': 'a' * 32, 'base2': 'b' * 32, 'aid1': 'c' * 32, 'aid2': 'd' * 32}
-    labels = {'base1': dict(arm='base', start='S1'), 'base2': dict(arm='base', start='S2'),
-        'aid1': dict(arm='aid', start='S1'), 'aid2': dict(arm='aid', start='S2')}
+    labels = {'base1': dict(lineage='base', world='W1'), 'base2': dict(lineage='base', world='W2'),
+        'aid1': dict(lineage='aid', world='W1'), 'aid2': dict(lineage='aid', world='W2')}
     for name, session in sessions.items():
-        run_labels = dict(labels[name], scenario='s', lineage=None)
+        run_labels = dict(labels[name])
         if name == 'base1':
             main_scenario(runs / name, session=session, labels=run_labels)
         else:
@@ -87,8 +87,8 @@ def run_routes(session: str) -> list[str]:
         f'{base}/working-state', f'{base}/working-state/events']
 
 
-CROSS_ROUTES = ['/api/view/runs', '/api/view/improve/changes', '/api/view/improve/failures', '/api/view/compare?group=arm',
-    '/api/view/compare?group=start&runs=base1,aid1', '/api/view/explore', '/api/view/explore?arm=base&metric=no_effect.longest']
+CROSS_ROUTES = ['/api/view/runs', '/api/view/improve/changes', '/api/view/improve/failures', '/api/view/compare?group=lineage',
+    '/api/view/compare?group=world&runs=base1,aid1', '/api/view/explore', '/api/view/explore?lineage=base&metric=no_effect.longest']
 
 
 def test_recorded_page_is_opt_in_read_only_and_loopback(archive):
@@ -341,7 +341,7 @@ def test_runs_summarise_facts_outcome_and_versions(archive):
     assert set(rows) == {'base1', 'base2', 'aid1', 'aid2'}
     died, lost = rows['base1'], rows['aid2']
     assert died['outcome']['died'] is True and died['outcome']['censor_reason'] == 'died' and died['state'] == 'final'
-    assert died['labels'] == dict(arm='base', start='S1', scenario='s', lineage=None, world=None)
+    assert died['labels'] == dict(lineage='base', world='W1')
     assert died['versions'] == dict(core_version=CORE_VERSION, binding_id='fake', binding_version=3, state='final', created_wall=1.0)
     assert lost['outcome']['censor_reason'] == 'infrastructure' and lost['outcome']['lost'] is True
     assert rows['aid1']['outcome']['censor_reason'] == 'player_stop' or rows['aid1']['outcome']['censor_reason'] is None
@@ -553,7 +553,7 @@ def test_summary_carries_game_state_findings_ladder_metrics_and_validation(archi
     client, _, _ = archive
     summary = client.get('/api/view/run/' + 'a' * 32 + '/summary').json()
     assert summary['live'] is False and summary['pause'] is None and summary['evaluator'] is None
-    assert summary['facts']['labels']['arm'] == 'base' and summary['outcome']['hours'] == pytest.approx(2540 / 3600)
+    assert summary['facts']['labels']['lineage'] == 'base' and summary['outcome']['hours'] == pytest.approx(2540 / 3600)
     state = summary['game_state']
     assert state['provenance'] == 'read' and state['mode'] == 'dead' and state['source_id'] and state['readings']['mode']['value'] == 'dead'
     assert state['readings']['mode']['validation'] == dict(accuracy=0.94, n=219, floor=0.97, **{'pass': False})
@@ -690,17 +690,18 @@ def test_improve_compare_and_explore_over_the_archive(archive):
     assert failures['failures'][0]['code'] == 'death' and modes['death']['occurrences'] == 1
     assert modes['no_effect']['occurrences'] == 0 and modes['no_effect']['items'] == [] and modes['death']['items'][0]['source'] == 'reader'
     assert modes['identity_or_world_error']['occurrences'] == 1 and modes['identity_or_world_error']['sources'] == ['human']
-    compare = client.get('/api/view/compare?group=arm&horizon=0.05').json()
+    compare = client.get('/api/view/compare?group=lineage&horizon=0.05').json()
     assert set(compare['groups']) == {'aid', 'base'} and [e['run'] for e in compare['excluded']] == ['aid2']
     base = compare['groups']['base']
     assert base['n'] == 2 and base['deaths'] == 1 and base['censored'] == 1 and base['curve']['survival'][0] == 1.0
     assert base['median'] == 'not_reached' or isinstance(base['median'], float)
     assert base['rmst']['horizon'] == 0.05 and base['versions']['binding_versions'] == ['3']
-    beyond = client.get('/api/view/compare?group=start&horizon=99').json()
-    assert beyond['groups']['S1']['rmst']['reason'] == 'horizon_beyond_observed_range'
+    beyond = client.get('/api/view/compare?group=world&horizon=99').json()
+    assert beyond['groups']['W1']['rmst']['reason'] == 'horizon_beyond_observed_range'
     assert client.get('/api/view/compare?group=nope').status_code == 400
+    assert client.get('/api/view/compare?group=arm').status_code == 400
     for horizon in ('inf', '-inf', 'nan', '0', '-1'):   # a horizon that is not a finite positive number is a bad request, not an unavailable viewer
-        refused = client.get(f'/api/view/compare?group=arm&horizon={horizon}')
+        refused = client.get(f'/api/view/compare?group=lineage&horizon={horizon}')
         assert refused.status_code == 400 and refused.json()['error'] == 'bad_horizon', horizon
     assert client.get('/api/view/compare?runs=zzz').status_code == 404
     explore = client.get('/api/view/explore?outcome=died').json()
@@ -715,7 +716,7 @@ def test_improve_compare_and_explore_over_the_archive(archive):
 def test_bootstrap_interval_for_a_median_needs_five_values(tmp_path):
     runs = tmp_path / 'runs'
     for index in range(6):
-        ended_run(runs / f'r{index}', session=f'{index + 1:032x}', labels=dict(arm='x', start='S1'))
+        ended_run(runs / f'r{index}', session=f'{index + 1:032x}', labels=dict(lineage='x', world='W1'))
         evaluate(runs / f'r{index}', FakeBinding(), tmp_path / 'root', created_wall=1.0)
     client = TestClient(create_app(Catalog(tmp_path / 'root', (runs,), data_dir=data_directory(tmp_path))))
     stats = client.get('/api/view/explore?metric=survival.game_hours').json()['stats']

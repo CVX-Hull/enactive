@@ -13,8 +13,8 @@ Use tools.host_analysis --historical for indexed sealed traces.
 control-summary selects 1..32 computer-session/1 databases/directories (512 MiB
 per database including SQLite sidecars; 200000 rows per selected table).
 evaluate-run reads one run directory read-only and writes an evaluation-record/2 store
-under --root with the named game binding; it reuses the host and control summaries for
-latency and delivery counts. evaluate-runs does the same for every run directory (one that
+under --root with the named game binding; it derives latency from host trace events and
+delivery counts from operation receipts. evaluate-runs does the same for every run directory (one that
 holds a manifest.json) below one directory, taking each run's memory store from --memory-dir
 (player-memory-<run>.sqlite3) or its manifest. The default reads current runs.
 Pass --historical to inspect only sessions in the closed archive index.
@@ -121,8 +121,7 @@ def evaluate_compare(arguments: argparse.Namespace) -> dict:
 
 TABLE_COLUMNS = ('Run', 'End', 'Game h', 'Decisions', 'Setup', 'Routine pace', 'Long activities',
                  'Out of play', 'Longest unchanged run', 'Frame loops', '$ / decision', 'Large rewrites')
-#: Shown after 'Out of play' only when a selected row carries the split (core version 3 and later), so a table of
-#: earlier rows keeps its columns.
+#: Always shown after 'Out of play' in current tables.
 SPLIT_COLUMNS = ('UI', 'Interruptions')
 
 

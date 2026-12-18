@@ -138,6 +138,8 @@ def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):
     admission_sys = re.sub(r"\s+", " ", rolling["messages"][0]["content"])
     hygiene_sys = re.sub(r"\s+", " ", hygiene["messages"][0]["content"])
     surfaces = _flat(ROOT / "docs/contracts/llm-surfaces.md")
+    for text in (admission_sys, hygiene_sys):
+        assert "shifted character itself with an empty modifiers list" in text
     for text in (admission_sys, hygiene_sys, surfaces):
         assert CDDA_TERMS.search(text) is None
         assert RETIRED.search(text) is None

@@ -63,8 +63,11 @@ def write(path: Path, *rows: dict) -> Path:
 
 
 def test_the_tracked_ledger_and_snapshot_read_as_current():
+    from harness.evaluation.core.records import CORE_VERSION
+
     read_ledger()
-    read_snapshot(run_ledger.ROOT / 'data/evaluation/run-metrics.jsonl')
+    rows = read_snapshot(run_ledger.ROOT / 'data/evaluation/run-metrics.jsonl')
+    assert all(row['core_version'] == CORE_VERSION for row in rows)
     assert main(['check']) == 0
 
 

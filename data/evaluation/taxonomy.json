@@ -2,7 +2,7 @@
   "version": 2,
   "codes": [
     {"code": "no_effect", "name": "Unchanged frames", "definition": "At least three consecutive completed decisions with unchanged captured frames.", "examples": ["Repeated inputs that leave the screen unchanged"]},
-    {"code": "loop", "name": "Recurring frames", "definition": "An eight-decision window with exactly two captured frame hashes.", "examples": ["Opening and closing the same panel"]},
+    {"code": "loop", "name": "Recurring frames", "definition": "An eight-decision window with exactly two captured frame hashes and at least three changes between adjacent hashes.", "examples": ["Repeatedly opening and closing the same panel"]},
     {"code": "ineffective_repeat", "name": "Ineffective repeated input", "definition": "The same movement input three or more times in a row while the map region changes by under 1% of its pixels.", "examples": ["Walking into a wall or closed door"]},
     {"code": "death", "name": "Death", "definition": "A death screen was read in the episode survival is measured in. The cause is refined by a human label.", "examples": ["Any run with a death event"]},
     {"code": "death_crowd_start", "name": "Died to a crowd met at the start", "definition": "Death by a group of hostile creatures that was already listed when the survivor first acted.", "examples": ["A lethal crowd on the creature list in the 12 decisions before death"]},

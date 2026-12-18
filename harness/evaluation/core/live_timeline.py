@@ -461,8 +461,9 @@ class LiveTimeline:
         else:
             window.append([step.seq, step.frame_sha256])
             del window[:-LOOP_WINDOW_DECISIONS]
-        # A single recurring hash is already represented by no_effect.
-        if len(window) == LOOP_WINDOW_DECISIONS and len({sha for _, sha in window}) == 2:
+        hashes = [sha for _, sha in window]
+        transitions = sum(left != right for left, right in zip(hashes, hashes[1:]))
+        if len(window) == LOOP_WINDOW_DECISIONS and len(set(hashes)) == 2 and transitions >= 3:
             state['loop'] = self._progress_run('loop', state.get('loop'), window[0][0], step.seq,
                                               LOOP_WINDOW_DECISIONS)
         else:

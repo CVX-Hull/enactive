@@ -6,14 +6,14 @@ appends the raw rows, and derives guarded game time, events and metrics. A full 
 `last_seq`) continues a record for a live run. Only operations at or below the store's
 `settled_through` watermark are read, so an operation whose terminal receipt or captured
 source is not yet durable (and every later operation) waits for a later pass; nothing is
-recorded for it and no earlier row is ever rewritten.
+recorded for it. Late host events can amend the accounting for earlier steps.
 
-A live pass costs the delta, not the history, in what it reads from the run and what it
-writes: it reads one store page of operations and changes, and only the bytes each host
+A live pass reads one store page of operations and changes and only the bytes each host
 trace appended since its cursor. The guarded clock, ladder and metric aggregates move
-forward from their persisted frontier, and timed host events are rebound only when a
-newly settled step could change their position. An eviction-only page amends availability
-without opening a trace or running derivation.
+forward from their persisted frontier. Timed host events are rebound when a newly
+settled step could change their position. Late trace events refresh only the accounting
+intervals they affect. An eviction-only page amends availability without opening a
+trace or running derivation.
 
 A binding that returns a reader name the core uses itself is refused; the core's own
 readers are `frame` (the normalised frame reading), `input`, `game_time` and `map_change`.
@@ -25,6 +25,7 @@ import hashlib
 import os
 from pathlib import Path
 import time
+from types import SimpleNamespace
 from typing import Any, Mapping
 
 from harness.trace.snapshot import committed_source_state
@@ -35,6 +36,7 @@ from .derive import (CORE_READERS, NO_FRAME, READER_FRAME, READER_INPUT, READER_
     describe_actions, frame_summary, map_change_fraction,
     operation_events, receipt_uncertain)
 from .facts import run_facts
+from .host import CREATING_TOOLS
 from .live_host import LiveHost
 from .live_rows import LiveRows
 from .live_timeline import RECONCILE_ROWS, LiveTimeline
@@ -167,6 +169,49 @@ def advance_host_traces(writer: RecordWriter, inputs: RunInputs) -> dict[str, tu
     return new
 
 
+def _prior_accounting_starts(rows, traces, through_wall):
+    """Find already-published tool starts whose request accounting can change."""
+    starts = set()
+    for actor, events in traces.items():
+        logical_ids = {}
+        decisions = set()
+        for event in events:
+            key = event.fields.get('request_id')
+            if event.type == 'request-start':
+                logical_ids[key] = event.fields.get('logical_request_id') or key
+            elif event.type == 'response-complete':
+                request = rows.get('request', dumps([actor, key]))
+                logical = rows.get('logical', dumps([actor, logical_ids.get(key, key)]))
+                for recorded in (request, logical):
+                    if recorded and recorded['decision'] is not None:
+                        decisions.add(recorded['decision'])
+            elif (event.type == 'tool-start' and event.fields.get('tool') in CREATING_TOOLS
+                  and event.wall is not None and event.wall <= through_wall):
+                starts.add((actor, event.wall))
+        # An earlier tool start always initialized its decision's accounting. Skip that
+        # lookup for ordinary completions whose tools have yet to start.
+        for decision in decisions:
+            if rows.get('accounting', str(decision)) is not None:
+                starts.update((actor, wall) for (wall,) in rows.db.execute(
+                    'SELECT wall FROM live_host_starts WHERE actor=? AND wall<=? AND decision=?',
+                    (actor, through_wall, decision)))
+    return starts
+
+
+def _rebind_step_accounting(rows, host, starts):
+    """Refresh existing steps on the wall intervals owned by changed tool starts."""
+    for actor, wall in sorted(starts):
+        following = rows.db.execute('SELECT wall FROM live_host_starts WHERE actor=? AND wall>? ORDER BY wall LIMIT 1',
+                                    (actor, wall)).fetchone()
+        _, tokens, dollars = host.accounting(SimpleNamespace(actor=actor, created_wall=wall))
+        sql = 'UPDATE steps SET tokens=?,dollars=? WHERE actor=? AND wall>=? AND (tokens,dollars) IS NOT (?,?)'
+        args = (tokens, dollars, actor, wall, tokens, dollars)
+        if following:
+            sql += ' AND wall<?'
+            args += following
+        rows.db.execute(sql, args)
+
+
 def step(writer, inputs, binding, external, opening_knowledge, recorded, *, final=False):
     end = asdict(inputs.end)
     reconciling = LiveTimeline.reconciling(writer.connection)
@@ -182,11 +227,13 @@ def step(writer, inputs, binding, external, opening_knowledge, recorded, *, fina
     rows = LiveRows(writer)
     host = LiveHost(rows)
     timeline = LiveTimeline(rows, binding)
+    previous_wall = rows.db.execute('SELECT MAX(wall) FROM steps').fetchone()[0] if inputs.operations or host_delta else None
+    accounting_starts = _prior_accounting_starts(rows, host_delta, previous_wall) if previous_wall is not None else ()
     host.advance(host_delta)
+    _rebind_step_accounting(rows, host, accounting_starts)
     if inputs.operations:
         last = writer.last_step()
         steps, readings = _read_new_steps(inputs, binding, last, writer.last_step(with_frame=True), host)
-        previous_wall = rows.db.execute('SELECT MAX(wall) FROM steps').fetchone()[0]
         writer.append_steps(steps, readings)
         if steps:
             rows.rebind_events(min(step.wall for step in steps), previous_wall)
@@ -265,8 +312,8 @@ def evaluate(run_dir: Path, binding: Binding, root: Path, memory_store: Path | N
     incremental store; no digests). A `live` store is replaced by any pass of the same versions; a `final`
     store is only rewritten by a `final` pass with `replace=True`. A `live` pass is refused when a `final`
     store of the same versions exists, and an incremental pass (`after_seq`) continues only a record whose
-    recorded state is the requested one, so a `final` record is never continued. `external` optionally carries numbers computed by the existing host and
-    control summaries: `response_ms` and `first_chunk_ms` (lists) and `custody` (`{"receipts": n, "uncertain": n}`).
+    recorded state is the requested one, so a `final` record is never continued. `external` may override the
+    custody counts derived from operation receipts (`{"custody": {"receipts": n, "uncertain": n}}`).
     `created_wall` defaults to the current time; fix it for byte-identical records.
     """
     if state not in ('live', 'final'):

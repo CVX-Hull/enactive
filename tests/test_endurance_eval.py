@@ -54,7 +54,7 @@ class Campaign:
                        working_state_revision=board['revision'] if board else None,
                        working_state_cut_count=board['cut_count'] if board else None)
         self.event(actor, type='request-start', request_id=request, purpose='player')
-        self.event(actor, type='response-complete', request_id=request, purpose='player', usage_available=True,
+        self.event(actor, type='response-complete', request_id=request, purpose='player', stop_reason='toolUse', usage_available=True,
                    usage=dict(input=60_000, output=1000, cacheRead=0, cacheWrite=0))
 
     def result(self, actor, request, tool, value):
@@ -1033,11 +1033,13 @@ def test_foreground_turns_count_successful_logical_requests(tmp_path):
     campaign = Campaign(tmp_path / 'retry-admission')
     actor = 'actor-1'
     for attempt, logical, stop in [('a', 'r1', 'error'), ('b', 'r1', 'error'),
-                                   ('c', 'r1', 'toolUse'), ('d', 'r2', 'error')]:
+                                   ('c', 'r1', 'toolUse'), ('d', 'r2', 'error'),
+                                   ('e', 'r3', 'length'), ('f', 'r4', 'deferred'),
+                                   ('g', 'r5', 'stop'), ('h', 'r6', 'aborted')]:
         campaign.event(actor, type='request-start', purpose='player',
                        request_id=attempt, logical_request_id=logical)
         campaign.event(actor, type='response-complete', purpose='player',
                        request_id=attempt, stop_reason=stop)
     result = endurance_eval.evaluate([campaign.seal()])['exposure']
-    assert result['foreground_attempts'] == 4
-    assert result['foreground_turns'] == 1
+    assert result['foreground_attempts'] == 8
+    assert result['foreground_turns'] == 2

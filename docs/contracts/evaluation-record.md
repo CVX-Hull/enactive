@@ -114,9 +114,11 @@ Its `metadata.state` is `live` or `final`.
   admission restores them.
 - **Current versions.** Core 6 (`CORE_VERSION = 6`) and CDDA binding 3. Binding 3
   includes `severe_needs` and reads game screens the player works in as `ui`
-  (mode reader version 2). The existing `core=2` and `core=3` rows in
-  `data/evaluation/run-metrics.jsonl` remain the inputs for dated tables that select
-  those versions.
+  (mode reader version 2). Dated tables select archived rows through the historical
+  reader from `data/evaluation/run-metrics-historical-v1.jsonl`.
+
+The archived [probe episode document](../../data/evaluation/probes/397/episodes.json)
+uses `probe-episodes/1` and remains available as a static study artifact.
 
 | Table | Columns | Meaning |
 | --- | --- | --- |
@@ -153,8 +155,8 @@ Derived from readings:
 - `no_effect`: three or more consecutive completed decisions whose returned frame
   SHA-256 matches the previous capture. Missing comparisons break the run.
 - `loop`: a window of eight completed decisions with exactly two returned frame
-  hashes. Adjacent qualifying windows make one event. Missing hashes clear the
-  window. Constant frames are measured by `no_effect`.
+  hashes and at least three changes between adjacent hashes. Adjacent qualifying
+  windows make one event. Missing hashes clear the window.
 - `ineffective_repeat`: the same binding-declared movement input on three or more
   consecutive decisions, with under 1% pixel change in the binding's map region. It is
   an ambiguous low-change signal, not a stall and not proof that play was ineffective:
@@ -175,7 +177,7 @@ The interface is [`harness/evaluation/core/binding.py`](../../harness/evaluation
 | `mode` | `in_play`, `ui`, `menu`, `prompt`, `loading`, `dead`, `unknown`. `ui` is a game screen the player works in while the game is loaded (an inventory, a crafting list); `prompt` is a dialog or other window that interrupts play | A mode classifier over a frame |
 | `game_time` | Monotonic elapsed time in one unit | A clock reader, its unit and a maximum plausible jump |
 | `vital` | Normalised 0–1 with scope `whole` or `part:<id>`, and a binding-decided `critical` flag | Readers that map labels or bars to vitals |
-| `threat` | Count and bucket (`none`, `low`, `high`, `lethal`) | A threat reader and its bucket rule |
+| `threat` | Nonnegative integer count and bucket (`none`, `low`, `high`, `lethal`), nullable when unreadable | A threat reader and its bucket rule |
 | `identity` | Text identifying the playing entity, when legible | An identity reader |
 | `milestone` | A rung on an ordered ladder, with first-reached times on all three clocks | The ladder; each rung names the reader evidence that fires it, or `human` |
 | `death` | A death event with a binding-supplied cause string | A death-screen reader |
@@ -481,8 +483,9 @@ final native EOF into an earlier provider failure.
   store needs an explicit replace and is never replaced or continued by a `live` pass.
   An incremental pass (`after_seq`) continues only a `live` record. Current final
   and live passes use the same incremental scoring fold. Final evaluation drains
-  pending clock reconciliation before publishing the record. The isolated archive
-  reader owns historical interpretation and table rendering.
+  pending clock reconciliation before publishing the record. A live pass revises
+  earlier step tokens and dollars when a late host event changes their accounting.
+  The isolated archive reader owns historical interpretation and table rendering.
 - **`tool_calls` table.** It also stores `operation_id`, linking a call to the step it produced.
 - **Long-form metric keys:**
   - `reader.coverage` per reader;
