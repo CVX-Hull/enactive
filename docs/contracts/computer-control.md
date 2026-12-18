@@ -136,8 +136,10 @@ Wait delays the caller in wall time without sending an SDL input event or
 certifying transition completion. The [player guide](../player-guide.md#calls-and-returned-evidence)
 describes using bounded waits followed by frame inspection during expected transitions.
 Clicks use a source actually returned to that actor. Keys and text need no source.
-Validate the complete sequence before its first effect. Partial/unknown delivery
-permanently stops new input; collection retains the original IDs, never repeats it.
+Validate the complete sequence before its first effect. A `partial` or `unknown`
+operation outcome permanently stops new input before the serialized operation is released,
+whatever the native disposition that ended the batch (a delivered prefix followed by a
+native rejection is `partial` and fences); collection retains the original IDs, never repeats it.
 
 `computer-operation/3` has `schema,operation_id,session,actor_id,kind,status,seq,
 settled_through,created_wall,receipts,source,storage,reason,handoff,delivery,observation`. `seq` is the
@@ -154,6 +156,12 @@ from them: input is `completed` when every action was delivered (whatever the
 observation), `partial` when a delivered prefix was followed by a determined (refused or
 never attempted) remainder, `refused` when nothing was delivered and `unknown` while any
 request's effect is unresolved; an observation is `completed`, `refused` or `unknown`.
+A read never rewrites the stored final record. An operation the custodian never finalized
+reads as `pending` with `delivery` and `observation` derived from its durable native rows
+alone: an action with no native intent was not attempted, an intent with no receipt is
+unresolved, and a wait counts as delivered only when a later request proves it elapsed.
+A receipt collected after the final record resolves only an `unresolved` observation in
+what the read returns; `status` and `reason` stay the original outcome.
 Kinds: observe/input/handoff. Status: pending/completed/refused/partial/unknown/sealed.
 Client assigns the ID before HTTP submission; duplicates collect or refuse, never
 dispatch. Source/handoff are null unless present. MCP cancellation first requests

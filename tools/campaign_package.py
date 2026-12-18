@@ -18,7 +18,7 @@ from harness.computer.protocol import ControlError, closed, decode_json, integer
 from harness.contracts import valid_world_label
 from harness.evaluation.core.sources import HOST_SCHEMA, MANIFEST_SCHEMA
 from harness.jsonio import file_sha256, strict_loads
-from harness.prepared_app import game_lock_path
+from harness.prepared_app import game_lock_path, prepared_executable, prepared_userdir, wrapper_source
 from harness.trace.projection import PACKAGE_LABELS, valid_context
 from harness.watch_terminal import is_hex32, is_hex64
 from tools.campaign_resume import atomic_sidecar
@@ -136,6 +136,22 @@ def canonical_directory(value: object, root: Path) -> Path:
     return path
 
 
+def _bind_launch(target: dict, launched: Path, base: Path) -> None:
+    """The launch itself must name the attested executable and userdir.
+
+    Either `argv` is exactly the prepared wrapper whose bytes `harness.prepared_app` generates for
+    this root (it executes the prepared executable with the prepared userdir), or `argv[0]` is the
+    attested executable itself and the launch names the userdir as an argument or working directory."""
+    argv, executable, userdir = target['argv'], target['executable']['path'], target['userdir']
+    if argv[0] == executable:
+        if userdir not in (target['cwd'], *argv[1:]) and userdir + '/' not in argv[1:]:
+            raise ControlError('Direct target launch must name the attested userdir')
+        return
+    if (len(argv) != 1 or launched.read_bytes() != wrapper_source(base).encode()
+            or executable != str(prepared_executable(base)) or userdir != str(prepared_userdir(base))):
+        raise ControlError('Target wrapper must be the prepared wrapper for the attested executable and userdir')
+
+
 def verify_target(target: object, initial_files: dict, *, root: Path | None = None) -> dict:
     """Verify the bound prepared-target descriptor against the bytes and paths it names.
 
@@ -151,10 +167,12 @@ def verify_target(target: object, initial_files: dict, *, root: Path | None = No
     if (type(argv) is not list or not 1 <= len(argv) <= 32
             or any(not isinstance(a, str) or not a or len(a) > 8192 for a in argv)):
         raise ControlError('Select explicit bounded target argv')
-    if file_sha256(local_file(argv[0], root=base)) != initial_files.get(argv[0]):
+    launched = local_file(argv[0], root=base)
+    if file_sha256(launched) != initial_files.get(argv[0]):
         raise ControlError('Target argv[0] must be a frozen initial file')
     canonical_directory(target['cwd'], base)
     canonical_directory(target['userdir'], base)
+    _bind_launch(target, launched, base)
     if type(target['env']) is not dict or any(key not in TARGET_ENV or not isinstance(value, str) or len(value) > 8192
                                               for key, value in target['env'].items()):
         raise ControlError('Target environment contains unsupported or credential settings')

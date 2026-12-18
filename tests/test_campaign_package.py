@@ -1,5 +1,6 @@
 """Preflight binds a frozen lineage and never consumes its claim."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -82,6 +83,79 @@ def test_freezing_writes_current_contract_without_consuming_the_claim(tmp_path):
     assert validate(directory, tmp_path)[0] == frozen
     assert frozen['schema'] == 'campaign-run/20' and frozen['lineage']['config_sha256'] == profile['lineage']['config_sha256']
     assert path.read_bytes() != original and lineage.read()[0]['claim'] is None
+
+
+def _prepared_target(root):
+    """The real prepared-wrapper descriptor shape under `root`."""
+    from harness.prepared_app import game_lock_path, prepared_executable, prepared_userdir, wrapper_source
+    executable = prepared_executable(root)
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b'game')
+    prepared_userdir(root).mkdir(parents=True)
+    wrapper = root / '.runtime/Cataclysm.app/Contents/MacOS/Cataclysm.sh'
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text(wrapper_source(root))
+    (root / 'library').write_bytes(b'library')
+    pin = lambda path: dict(path=str(path), sha256=file_sha256(path))  # noqa: E731
+    target = dict(executable=pin(executable), adapter=pin(root / 'library'), argv=[str(wrapper)],
+                  cwd=str(root), env={}, userdir=str(prepared_userdir(root)),
+                  lock=str(game_lock_path(root / '.runtime').resolve()))
+    return target, {str(wrapper): file_sha256(wrapper)}
+
+
+def test_prepared_wrapper_target_binds_its_executable_and_userdir(tmp_path):
+    root = tmp_path.resolve()
+    target, initial = _prepared_target(root)
+    assert campaign_package.verify_target(target, initial, root=root) == target
+    other = root / 'other-game'
+    other.write_bytes(b'other')
+    (root / 'other-user').mkdir()
+    wrapper = target['argv'][0]
+    for case in (dict(executable=dict(path=str(other), sha256=file_sha256(other))),
+                 dict(userdir=str(root / 'other-user')),
+                 dict(argv=[wrapper, '--userdir', str(root / 'other-user')])):
+        with pytest.raises(ControlError, match='prepared wrapper|attested'):
+            campaign_package.verify_target(dict(target, **case), initial, root=root)
+    # A correctly frozen wrapper that executes a different binary or userdir is refused.
+    with open(wrapper, 'a') as stream:
+        stream.write('exec /bin/sh\n')
+    with pytest.raises(ControlError, match='prepared wrapper'):
+        campaign_package.verify_target(target, {wrapper: file_sha256(Path(wrapper))}, root=root)
+
+
+def test_direct_target_launch_must_name_the_attested_executable_and_userdir(tmp_path):
+    root = tmp_path.resolve()
+    target, _ = _prepared_target(root)
+    executable = target['executable']['path']
+    initial = {executable: target['executable']['sha256']}
+    direct = dict(target, argv=[executable, '--userdir', target['userdir']])
+    assert campaign_package.verify_target(direct, initial, root=root) == direct
+    assert campaign_package.verify_target(dict(direct, argv=[executable], cwd=target['userdir']),
+                                          initial, root=root)
+    (root / 'other-user').mkdir()
+    for argv in ([executable], [executable, '--userdir', str(root / 'other-user')]):
+        with pytest.raises(ControlError, match='attested userdir'):
+            campaign_package.verify_target(dict(direct, argv=argv), initial, root=root)
+
+
+def test_preflight_and_launch_reverification_refuse_unbound_target(tmp_path):
+    from tools import campaign_run
+    directory, profile = package(tmp_path)
+    unrelated = tmp_path / 'unrelated-wrapper'
+    unrelated.write_bytes(b'#!/bin/sh\nexec /elsewhere\n')
+    profile['target']['argv'] = [str(unrelated)]
+    profile['initial_files'][str(unrelated)] = file_sha256(unrelated)
+    write_manifest(directory, profile)
+    with pytest.raises(ControlError, match='prepared wrapper'):
+        validate(directory, tmp_path)
+    lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    manifest_sha = file_sha256(directory / 'manifest.json')
+    with pytest.raises(ControlError, match='prepared wrapper'):
+        campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path)
+    # The launch consumes only the frozen descriptor: a substituted one is refused before any check passes.
+    substituted = dict(profile['target'], userdir=str(tmp_path))
+    with pytest.raises(ValueError, match='launch target changed'):
+        campaign_run._require_launch(directory, profile, substituted, manifest_sha, lineage, tmp_path)
 
 
 def test_freeze_manifest_and_read_manifest_reject_a_retired_experiment_overlay(tmp_path):

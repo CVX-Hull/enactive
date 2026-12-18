@@ -352,6 +352,10 @@ class ComputerRuntime:
                     raise
             finally:
                 result['status'], result['reason'] = operation_outcome(kind, delivery, result['observation'])
+                # Partial or unknown delivery permanently fences input before the
+                # serialized operation is released, whatever the native disposition was.
+                if result['status'] in ('partial', 'unknown'):
+                    self.stop(f"Input {result['status']}: {result['reason']}"[:600])
                 self._finish(result)
             return result, png
 

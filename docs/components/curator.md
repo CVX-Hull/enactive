@@ -44,7 +44,7 @@ with `live_knowledge_updates`. Otherwise the actor uses its frozen knowledge exp
 ```mermaid
 flowchart LR
   accTitle: Curator pipeline from live trace to delivered knowledge
-  accDescr: During play a bounded snapshot under a shared read lock is projected and a runner session examines one window, submitting knowledge proposals to the gate which alone publishes a repository version tag, and writing optional editorial hint proposals under resolutions/ that close-out validates against gate-accepted publications into a separate hint-resolution/2 ledger and delayed-outcome-queue/1 outside curator-fact/8. Facts and articles carry declared scopes and typed links. A confirmed live version is exported for the running actor with the unbroken covered prefix, and a restore invalidates that prefix. After a closed non-overlapping Wake range ends, Sleep consolidation evaluates sealed Wake evidence and atomically pins operational-notes/2 via lineage-head/3 without submitting to the curator gate; those non-authoritative notes are adopted at the next Wake boundary.
+  accDescr: During play a bounded snapshot under a shared read lock is projected and a runner session examines one window, submitting knowledge proposals to the gate which alone publishes a repository version tag, and writing optional editorial hint proposals under resolutions/ that close-out validates against gate-accepted publications into a separate hint-resolution/2 ledger and delayed-outcome-queue/1 outside curator-fact/8. Facts and articles carry declared scopes and typed links. A confirmed live version is exported for the running actor with the unbroken covered prefix, and a restore invalidates that prefix.
   subgraph L["During an admission: curator runner"]
     S["Live write-ahead-log store<br/>Bounded snapshot under store-read.lock"] --> P["trace-projection/4<br/>Allowlisted, secret-guarded"]
     P --> W["Window session in the sandbox<br/>v1 to vN"]
@@ -63,8 +63,8 @@ flowchart LR
 ```
 
 This diagram answers “How does what happened in play become knowledge an actor can
-read?” Boxes are data or the step that writes it, the two frames separate work beside
-play from work after it, and arrows give the direction of data. The dashed arrow is the
+read?” Boxes are data or the step that writes it, the frame holds the work beside play,
+and arrows give the direction of data. The dashed arrow is the
 invalidation the runner writes after a restore. After `repo.ensure()` initializes `v0`,
 the gate is the only writer of subsequent repository versions and operator restores, and
 nothing here holds custody. The sections below own each step.

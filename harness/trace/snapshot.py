@@ -57,17 +57,18 @@ import sqlite3
 import time
 import uuid
 
-from harness.contracts import PLAYER_HOST_INPUTS as FROZEN_SCHEMA
+from harness.contracts import PLAYER_HOST_INPUTS as FROZEN_SCHEMA, SOURCE_AVAILABILITY_FILE
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
-from .projection import SECRET_FILES, _private_event, tool_result, history_mode, history_summary
+from .projection import (SECRET_FILES, _private_event, source_availability_error, tool_result, history_mode,
+                         history_summary)
 from .stores import (READ_HOLD_BOUND_SECONDS, STAGED_SCHEMA, STAGED_USER_VERSION, STORE_CLOSING_MARKER,
                      STORE_READ_LOCK, STORE_SCHEMA, STORE_USER_VERSION, sealed)
 
 TRANSACTION_BOUND_SECONDS = 1.5  # the read transaction is cancelled here, from the lock's taking
 STORE = 'session.sqlite3'
 READ_MODEL = 'read-model.sqlite3'
-FROZEN_INPUTS = ('prompt.txt', 'opening.txt', 'context.txt')
+FROZEN_INPUTS = ('prompt.txt', 'opening.txt', 'context.txt', SOURCE_AVAILABILITY_FILE)
 PRIVATE_FROZEN_INPUT = 'working-state.json'
 RUN_FILES = ('manifest.json', 'watch-start.json')
 PROGRESS_STEPS = 1000
@@ -772,9 +773,10 @@ def _cut_log(operations: list[dict], lines: list[tuple[bytes, dict | None]]) -> 
     return output
 
 
-def _frozen(run: Path, actor_id: str) -> tuple[str, dict[str, bytes]]:
+def _frozen(run: Path, actor_id: str, session: str) -> tuple[str, dict[str, bytes]]:
     """The actor's directory name and the frozen inputs and guard files a window copies, each checked
-    against the frozen manifest's digest where it names one."""
+    against the frozen manifest's digest where it names one. The bound source availability must also be
+    this session's current projection."""
     directory = run/'actors'/actor_id
     if directory.is_symlink() or not directory.is_dir():
         raise SnapshotError(f'{directory}: no actor directory')
@@ -798,6 +800,8 @@ def _frozen(run: Path, actor_id: str) -> tuple[str, dict[str, bytes]]:
         if digest is not None and hashlib.sha256(data).hexdigest() != digest:
             raise SnapshotError(f'{directory/name}: SHA-256 differs from the frozen manifest')
         files[name] = data
+    if (error := source_availability_error(files[SOURCE_AVAILABILITY_FILE], session)) is not None:
+        raise SnapshotError(f'{directory/SOURCE_AVAILABILITY_FILE}: {error}')
     return actor_id, files
 
 
@@ -861,7 +865,7 @@ def stage_window(model: ReadModel, run: Path, parent: Path, actor_id: str, first
     if not operations:
         raise SnapshotError(f'actor {actor_id} has no operation in [{first}, {last}]')
     ordinal = actor_id_ordinal(actor_id, error=SnapshotError)
-    _, files = _frozen(run, actor_id)
+    _, files = _frozen(run, actor_id, position.session)
     actor = run/'actors'/actor_id
     lines = _host(model, actor/'host.jsonl', actor_id, first, last)
     log = _cut_log(operations, lines)

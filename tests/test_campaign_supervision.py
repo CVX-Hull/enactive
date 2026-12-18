@@ -25,6 +25,12 @@ from harness.watch_terminal import (
 from tests.test_campaign_resume import QUIT_TAIL, put, quit_eof_record, sealed_with_driver
 from tests.test_campaign_resume import launched as resume_launched
 from tests.test_campaign_run import CAPS, CLAIM, COMMIT, SESSION, package
+from harness.computer.store import SessionStore
+
+
+def empty_sealed_store(run: Path) -> dict:
+    """A clean closeout before any operation: the custodian's sealed empty store and its seal."""
+    return SessionStore(run, SESSION).seal_and_close()
 from tools import campaign_supervision as guard
 from tools import campaign_resume as resume
 from tools.campaign_resume import atomic_sidecar
@@ -73,8 +79,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 _session = os.environ['FIXTURE_SESSION']
 _port = int(os.environ['FIXTURE_PORT'])
 _run = pathlib.Path(os.environ['FIXTURE_RUN'])
-_release = pathlib.Path(os.environ['ENACTIVE_ADMISSION_RELEASE_FILE'])
-_expected = dict(session=_session, token=os.environ['ENACTIVE_ADMISSION_RELEASE_TOKEN'])
+_ownership = int(os.environ['ENACTIVE_SUPERVISOR_FD'])
+_expected = (os.environ['ENACTIVE_ADMISSION_RELEASE_TOKEN'] + '\\n').encode()
 _stop_req = os.environ.get('FIXTURE_STOP_REQUESTED', '0') == '1'
 _native_rc = int(os.environ['FIXTURE_NATIVE_RC']) if os.environ.get('FIXTURE_NATIVE_RC') else None
 _png = b'\\x89PNG\\r\\n\\x1a\\nfixture'
@@ -106,8 +112,12 @@ if os.environ.get('FIXTURE_STATUS', '1') == '1':
     if os.environ.get('FIXTURE_READY_MARKER', '1') == '1':
         (_run / 'ready.json').write_text(json.dumps(dict(schema='computer-ready/3', session=_session,
                                                          viewer_url=f'http://127.0.0.1:{_port}/')))
-while not (_release.is_file() and json.loads(_release.read_bytes()) == _expected):
-    time.sleep(.01)
+_received = b''
+while _received != _expected:  # admission arrives only on the bound ownership pipe
+    _chunk = os.read(_ownership, 4096)
+    if not _chunk or not _expected.startswith(_received + _chunk):
+        raise SystemExit(3)
+    _received += _chunk
 pathlib.Path(os.environ['FIXTURE_RELEASED']).touch()
 """
 RUNNER_POLLED = """import json, pathlib, sys, time
@@ -426,7 +436,8 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
         started_at='2026-01-01T00:00:00Z', ended_at='2026-01-01T00:01:00Z',
         custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
                      input_authority_revoked=True), pause=not clean,
-        store_seal=dict(sealed=True, settled_through=0), driver_ref=None, save_evidence_ref=None, spend=None)
+        store_seal=dict(session=SESSION, sealed=True, settled_through=0, wal_bytes=0), driver_ref=None,
+        save_evidence_ref=None, spend=None)
     if clean:
         driver = run / 'driver.json'
         index = run / 'actors.jsonl'
@@ -498,6 +509,8 @@ time.sleep(float(sys.argv[3]))
             assert json.loads(env['ENACTIVE_CAMPAIGN_CAPABILITIES']) == CAPS
             assert '/api/pause' in env['ENACTIVE_PAUSE_URL'] and env['ENACTIVE_FENCE_TOKEN']
             assert (run / 'released').exists() is False
+            if clean:
+                assert empty_sealed_store(run) == receipt['store_seal']
             children['custodian'] = custodian_double(run, profile, child_code,
                                                      [str(run), json.dumps(receipt), str(int(clean)), phase, drain_payload],
                                                      kwargs)
@@ -651,7 +664,7 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
     receipt = dict(schema='campaign-receipt/11', session=SESSION, manifest_sha256=digest, outcome='orderly_stop',
         started_at='2026-01-01T00:00:00Z', ended_at='2026-01-01T00:01:00Z', custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
                      input_authority_revoked=True), pause=False,
-        store_seal=dict(sealed=True, settled_through=0),
+        store_seal=dict(session=SESSION, sealed=True, settled_through=0, wal_bytes=0),
         driver_ref=dict(ref='driver.json', sha256=file_sha256(driver), actor_count=0),
         save_evidence_ref=dict(ref=save.name, sha256=file_sha256(save)),
         spend=dict(reported_usd='0', observed_attempts=1, unreported_attempts=1, complete=False))
@@ -661,6 +674,7 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
 
     def spawn(argv, **kwargs):
         if 'tools.campaign_run' in argv:
+            assert empty_sealed_store(run) == receipt['store_seal']
             atomic_sidecar(run / 'receipt.json', receipt)
             return custodian_double(run, profile, '', [], kwargs)
         if 'harness.viewer' in argv:
@@ -887,8 +901,7 @@ def test_default_entry_points_preserve_root_none_into_preflight(tmp_path, monkey
         guard.run_supervised(run)
     with pytest.raises(ValueError, match='stop-after-preflight'):
         campaign_run.run_campaign(run, capabilities=CAPS, fence_token='f', supervisor_pause_url='http://x/api/pause',
-                                  admission_release_file=run / 'release.json', admission_release_token='t',
-                                  supervisor_fd=0)
+                                  admission_release_token='t', supervisor_fd=0)
     assert seen == [None, None]
 
 

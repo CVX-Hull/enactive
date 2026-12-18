@@ -92,6 +92,17 @@ def _store(session: Path, session_id: str) -> sqlite3.Connection:
     return db
 
 
+def write_frozen(actor_dir: Path, actor_id: str, session_id: str, *, availability: dict | None = None) -> None:
+    """The actor's `player-host-inputs/10` manifest binding its opening and its source availability sidecar."""
+    value = availability if availability is not None else dict(
+        schema='player-source-availability/1', session=session_id, indexed=[], available=[])
+    (actor_dir/'source-availability.json').write_text(json.dumps(value))
+    digest = hashlib.sha256((actor_dir/'source-availability.json').read_bytes()).hexdigest()
+    (actor_dir/'frozen.json').write_text(json.dumps(dict(
+        schema='player-host-inputs/10', session=session_id, actor_id=actor_id,
+        files={'opening.txt': '0' * 64, 'source-availability.json': digest})))
+
+
 def make_session(root: Path, name='s1', *, session_id=SESSION_ID) -> Path:
     """One session, one actor (`actor-1`), two operations; the second names its frame."""
     session = root/name
@@ -118,8 +129,7 @@ def make_session(root: Path, name='s1', *, session_id=SESSION_ID) -> Path:
     db.close()
     (actor_dir/'actor.json').write_text(json.dumps(dict(token=TOKEN, base_url=BASE_URL, actor_id='actor-1')))
     (actor_dir/'route.json').write_text(json.dumps(dict(provider=dict(api_key=ROUTE_KEY, base_url=BASE_URL))))
-    (actor_dir/'frozen.json').write_text(json.dumps(dict(
-        schema='player-host-inputs/10', actor_id='actor-1', files={'opening.txt': '0' * 64})))
+    write_frozen(actor_dir, 'actor-1', session_id)
     (actor_dir/'host-process.json').write_text(json.dumps(dict(pid=1, argv=['host', TOKEN])))
     (actor_dir/'prompt.txt').write_text('Play the game.')
     events = [
@@ -154,8 +164,7 @@ def make_long_session(root: Path, name: str = 's1', steps: int = 12, actors: tup
         actor_dir = session/'actors'/directory
         actor_dir.mkdir(parents=True)
         db.execute('INSERT INTO actors VALUES(?,?,?,?)', (directory, int(directory.split('-')[1]), 't', 'quiescent'))
-        (actor_dir/'frozen.json').write_text(json.dumps(dict(
-            schema='player-host-inputs/10', actor_id=directory, files={'opening.txt': '0' * 64})))
+        write_frozen(actor_dir, directory, session_id)
         (actor_dir/'prompt.txt').write_text(f'Play the game as {directory}.')
         (actor_dir/'player-final.txt').write_text(f'Actor {directory} report: everything, including the end.')
         events = [dict(type='host-start', schema='player-host/20', telemetry_version=20)]
@@ -226,6 +235,34 @@ def test_projection_omits_plan_files_calls_and_telemetry(tmp_path):
     data = all_bytes(out)
     assert all(value.encode() not in data for value in
                (private, 'update_plan', 'plan-edit', 'tail-notice'))
+
+
+def _finish_op2(session: Path, record: dict) -> None:
+    db = sqlite3.connect(session/'session.sqlite3')
+    db.execute("UPDATE operations SET final_json=?, status=? WHERE id='op2'", (json.dumps(record), record['status']))
+    db.commit()
+    db.close()
+
+
+def test_an_unknown_input_step_keeps_its_known_delivered_prefix(tmp_path):
+    """I2: an input whose remainder is unresolved still says how many leading actions were delivered."""
+    session = make_session(tmp_path)
+    _finish_op2(session, dict(status='unknown', delivery=dict(
+        actions=3, delivered=2, remaining='unresolved', reason='Native receive failed: Native channel EOF'),
+        observation=dict(status='skipped', reason='Delivery ended before observation')))
+    project([session], tmp_path/'trace')
+    steps = [json.loads(line) for line in (tmp_path/'trace'/'s1'/'actor-1'/'steps.jsonl').read_text().splitlines()]
+    assert 'delivery' not in steps[0]
+    assert (steps[1]['status'], steps[1]['delivery']) == (
+        'unknown', dict(actions=3, delivered=2, remaining='unresolved'))
+
+
+def test_a_malformed_input_delivery_record_fails_the_projection(tmp_path):
+    session = make_session(tmp_path)
+    _finish_op2(session, dict(status='unknown', delivery=dict(actions=1, delivered=2, remaining='unresolved')))
+    with pytest.raises(ProjectionError, match='unreadable operation op2'):
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
 
 
 def test_projection_keeps_what_the_actor_saw_and_drops_every_secret(tmp_path):
@@ -820,6 +857,65 @@ def test_current_projection_rejects_retired_v8_frozen_inputs_manifest(tmp_path):
     assert no_output(tmp_path)
 
 
+def _rebind(actor_dir: Path, *, files=None, availability=None) -> None:
+    frozen = json.loads((actor_dir/'frozen.json').read_text())
+    if files is not None:
+        frozen['files'] = files(frozen['files'])
+    (actor_dir/'frozen.json').write_text(json.dumps(frozen))
+    if availability is not None:
+        availability(actor_dir/'source-availability.json')
+
+
+@pytest.mark.parametrize('damage,match', [
+    (dict(files=lambda files: {k: v for k, v in files.items() if k != 'source-availability.json'}),
+     'with source-availability.json binding'),
+    (dict(availability=lambda path: path.unlink()), 'with source-availability.json binding'),
+    (dict(availability=lambda path: (path.unlink(), path.symlink_to(path.parent/'opening.txt'))),
+     'with source-availability.json binding'),
+    (dict(availability=lambda path: path.write_text(json.dumps(dict(
+        schema='player-source-availability/1', session=SESSION_ID, indexed=['x'], available=['x'])))),
+     'SHA-256 differs from the frozen manifest'),
+], ids=['unbound', 'missing', 'linked', 'tampered'])
+def test_current_projection_requires_the_bound_source_availability(tmp_path, damage, match):
+    """I3: the live actor's availability sidecar is bound by digest in frozen.json before it is trusted."""
+    session = make_session(tmp_path)
+    record_package(session, labels=dict(world=None, lineage=None))
+    actor_dir = session/'actors'/'actor-1'
+    (actor_dir/'opening.txt').write_text('opening')
+    _rebind(actor_dir, **damage)
+    with pytest.raises(ProjectionError, match=match):
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
+
+
+def test_current_projection_rejects_another_sessions_bound_source_availability(tmp_path):
+    session = make_session(tmp_path)
+    record_package(session, labels=dict(world=None, lineage=None))
+    write_frozen(session/'actors'/'actor-1', 'actor-1', SESSION_ID, availability=dict(
+        schema='player-source-availability/1', session='f' * 32, indexed=[], available=[]))
+    with pytest.raises(ProjectionError, match="not this session's player-source-availability/1"):
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
+
+
+@pytest.mark.parametrize('damage', ['linked', 'directory', 'malformed'])
+def test_secret_guard_inputs_must_be_regular_readable_files(tmp_path, damage):
+    """B3: a SECRET_FILES path that exists but cannot be read as a regular JSON file fails the projection."""
+    from harness.trace import projection
+    session = make_session(tmp_path)
+    path = session/'actors'/'actor-1'/projection.SECRET_FILES[0]
+    path.unlink(missing_ok=True)
+    if damage == 'linked':
+        (tmp_path/'elsewhere.json').write_text('{}')
+        path.symlink_to(tmp_path/'elsewhere.json')
+    elif damage == 'directory':
+        path.mkdir()
+    else:
+        path.write_bytes(b'\xff{not json')
+    with pytest.raises(ProjectionError, match='secret-guard input'):
+        projection._secrets(session)
+
+
 @pytest.mark.parametrize('schema,telemetry', [('player-host/20', 3), ('player-host/19', 19), ('player-host/18', 18), ('player-host/17', 17), ('player-host/15', 15), ('player-host/14', 14)])
 def test_current_package_rejects_unsupported_host_telemetry(tmp_path, schema, telemetry):
     session = make_session(tmp_path)
@@ -912,8 +1008,7 @@ def test_a_real_sealed_computer_session_store_projects_in_canonical_order(tmp_pa
     directory = run.directory
     actor = directory/'actors'/'actor-1'
     actor.mkdir(parents=True)
-    (actor/'frozen.json').write_text(json.dumps(dict(
-        schema='player-host-inputs/10', actor_id='actor-1', files={'opening.txt': '0' * 64})))
+    write_frozen(actor, 'actor-1', run.session)
     (actor/'prompt.txt').write_text('Play.')
     manifest = project([directory], tmp_path/'trace')
     steps = steps_of(tmp_path/'trace', 'run', 'actor-1')

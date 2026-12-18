@@ -29,6 +29,8 @@ PLAYER_KNOWLEDGE = 'player-knowledge/5'
 PLAYER_SOURCE_READ = 'player-source-read/3'
 #: The custodian's per-actor projection of which frozen Board source pins are indexed and still retained.
 SOURCE_AVAILABILITY = 'player-source-availability/1'
+#: The actor-frozen file holding that projection; `player-host-inputs/10` binds it by SHA-256.
+SOURCE_AVAILABILITY_FILE = 'source-availability.json'
 #: Where a `player-source-read/3` frame came from: the current mechanical session or a same-lineage ancestor.
 SOURCE_ORIGIN_SCOPES = ('current-session', 'ancestor-session')
 #: The fixed recall label on every available `player-source-read/3` result (LLM-visible).

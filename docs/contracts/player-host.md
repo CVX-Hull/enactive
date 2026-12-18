@@ -270,7 +270,11 @@ other:
 `route.json`, `mcp.json`, `context.txt`, `prompt.txt`, `opening.txt`, `delivered-knowledge.json`,
 `working-state.json` and `source-availability.json`, plus `board-tip.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
 versions, else `null`. The `opening.txt` binding is required: the live window snapshot
-refuses a manifest that does not bind it or whose bytes differ. Live readers reject
+refuses a manifest that does not bind it or whose bytes differ. The
+`source-availability.json` binding is required too: the driver passes its digest to
+the host as `--source-availability-sha256`, and the host, the trace projection and the
+live window snapshot each refuse bytes that differ from it, or a closed
+`player-source-availability/1` projection of another session, before reading it. Live readers reject
 `player-host-inputs/8`, which had no opening file; sealed runs that carry it are read
 only through [historical inspection](evaluation-record.md#implementation-rules).
 
@@ -548,9 +552,11 @@ three tiers:
    source index. A previous-session pin also requires a citation by an eligible
    current same/inherited world-bound record. Render fallible provenance with
    `clickable:false` and badge unavailable pins stale.
-3. Authorize retrieval via the existing source-ID-only `initial_agenda_refs`
-   parameter only for eligible pins whose PNG exists in the frozen index. A
-   missing PNG leaves the pin in place with a stale badge.
+3. Authorize retrieval only for eligible pins the custodian's bound
+   `source-availability.json` lists as `available`: a current-session pin only
+   after custody's digest-verified source read returns its pixels, an earlier pin
+   only when its PNG exists in the frozen index. A pin that is not available stays
+   in place with a stale badge.
 
 ### A newer version during play
 

@@ -219,6 +219,48 @@ def test_unknown_is_charged_late_collection_cannot_replay_or_restore(tmp_path):
         runtime.close()
 
 
+def test_delivered_prefix_then_native_rejection_is_partial_and_fences_input(tmp_path):
+    runtime, channel, actor = make_runtime(tmp_path)
+    try:
+        original = channel.send_prepared
+        def reject_second_input(identity, kind, value, deadline):
+            if kind == 'input' and sum(call[0] == 'input' for call in channel.calls) == 1:
+                channel.calls.append((kind, value, deadline, identity))
+                return dict(schema='computer-receipt/2', id=identity, session='a'*32,
+                    disposition='rejected', emitted_events=0, reason='native rejected', frame=None), None
+            return original(identity, kind, value, deadline)
+        channel.send_prepared = reject_second_input
+        result, _ = runtime.input(actor['actor_id'], [key(), key('y'), key('z')])
+        assert result['status'] == 'partial'
+        assert result['delivery'] == dict(actions=3, delivered=1, remaining='refused', reason='native rejected')
+        assert channel.stopped.is_set() and 'partial' in channel.stop_reason
+        calls = len(channel.calls)
+        with pytest.raises(ControlError, match='fenced'):
+            runtime.input(actor['actor_id'], [key()])
+        assert len(channel.calls) == calls
+        assert not runtime.lease_healthy()
+    finally:
+        runtime.close()
+
+
+def test_refusal_before_any_delivery_keeps_custody_open(tmp_path):
+    runtime, channel, actor = make_runtime(tmp_path)
+    try:
+        original = channel.send_prepared
+        def reject_first(identity, kind, value, deadline):
+            if kind == 'input' and not any(call[0] == 'input' for call in channel.calls):
+                channel.calls.append((kind, value, deadline, identity))
+                return dict(schema='computer-receipt/2', id=identity, session='a'*32,
+                    disposition='rejected', emitted_events=0, reason='native rejected', frame=None), None
+            return original(identity, kind, value, deadline)
+        channel.send_prepared = reject_first
+        result, _ = runtime.input(actor['actor_id'], [key(), key('y')])
+        assert result['status'] == 'refused' and not channel.stopped.is_set()
+        assert runtime.input(actor['actor_id'], [key()])[0]['status'] == 'completed'
+    finally:
+        runtime.close()
+
+
 def test_handoff_changes_only_custody_and_keeps_original_resources(tmp_path):
     runtime, channel, actor = make_runtime(tmp_path)
     try:

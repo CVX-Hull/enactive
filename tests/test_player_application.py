@@ -94,3 +94,26 @@ def test_advertised_schemas_have_stable_required_metadata():
             Draft202012Validator.check_schema(schema)
             assert schema['required'].count('intent') == 1
             assert 'cites' in schema['properties']
+
+
+def test_source_availability_declares_current_pixels_only_after_custodys_verified_read(tmp_path):
+    """A retained row whose file exists but no longer matches its digest is indexed, never available."""
+    runtime, channel, actor = make_runtime(tmp_path)
+    journal = Journal(tmp_path/'player.sqlite3')
+    app = Application(runtime, journal, tmp_path/'contexts', knowledge=write_empty_knowledge(tmp_path))
+    try:
+        intact, _ = runtime.observe(actor['actor_id'])
+        channel.capture += 1
+        corrupt, _ = runtime.observe(actor['actor_id'])
+        intact_id, corrupt_id = intact['source']['source_id'], corrupt['source']['source_id']
+        assert app.source_availability([intact_id, corrupt_id]) == dict(
+            schema='player-source-availability/1', session=runtime.session,
+            indexed=sorted([intact_id, corrupt_id]), available=sorted([intact_id, corrupt_id]))
+        path = runtime.store.source_status(corrupt_id)['path']
+        path.write_bytes(path.read_bytes() + b'tampered')  # present, but no longer the recorded pixels
+        value = app.source_availability([intact_id, corrupt_id])
+        assert value['indexed'] == sorted([intact_id, corrupt_id]) and value['available'] == [intact_id]
+        # Custody's verified read treats the corrupt retained pixels as an integrity failure and fences input.
+        assert channel.stopped.is_set()
+    finally:
+        runtime.close(); journal.close()

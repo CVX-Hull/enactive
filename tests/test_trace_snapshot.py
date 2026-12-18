@@ -39,7 +39,10 @@ def prepare_actor(run: Run, actor_id: str = 'actor-1', *, operations: int = 6, f
     (directory/'actor.json').write_text(json.dumps(dict(token='custody-token-0123456789', actor_id=actor_id)))
     (directory/'route.json').write_text(json.dumps(dict(provider=dict(api_key='route-key-never-appears'))))
     (directory/'working-state.json').write_text(json.dumps(dict(private='working state thread')))
-    names = ('actor.json', 'route.json', 'context.txt', 'prompt.txt', 'opening.txt', 'working-state.json')
+    (directory/'source-availability.json').write_text(json.dumps(dict(
+        schema='player-source-availability/1', session=run.session, indexed=[], available=[])))
+    names = ('actor.json', 'route.json', 'context.txt', 'prompt.txt', 'opening.txt', 'working-state.json',
+             'source-availability.json')
     (directory/'frozen.json').write_text(json.dumps(dict(
         schema='player-host-inputs/10', actor_id=actor_id, session=run.session,
         files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names})))
@@ -162,12 +165,25 @@ def test_a_window_past_the_op_cursor_or_without_operations_is_refused_and_leaves
 
 
 @pytest.mark.parametrize('damage', ['frame digest', 'frozen digest', 'opening digest', 'unbound working state',
-                                    'unbound opening', 'retired inputs schema', 'existing target'])
+                                    'unbound opening', 'retired inputs schema', 'existing target',
+                                    'unbound availability', 'availability digest', 'foreign availability'])
 def test_damaged_inputs_fail_the_whole_window(live, damage):
     run, model, tmp_path = live
     directory = run.directory/'actors'/'actor-1'
     frozen = json.loads((directory/'frozen.json').read_text())
-    if damage == 'frame digest':
+    if damage == 'unbound availability':
+        del frozen['files']['source-availability.json']
+        (directory/'frozen.json').write_text(json.dumps(frozen))
+    elif damage == 'availability digest':
+        (directory/'source-availability.json').write_text(json.dumps(dict(
+            schema='player-source-availability/1', session=run.session, indexed=['x'], available=['x'])))
+    elif damage == 'foreign availability':
+        # Bound by digest, but another session's projection.
+        data = json.dumps(dict(schema='player-source-availability/1', session='f' * 32, indexed=[], available=[]))
+        (directory/'source-availability.json').write_text(data)
+        frozen['files']['source-availability.json'] = hashlib.sha256(data.encode()).hexdigest()
+        (directory/'frozen.json').write_text(json.dumps(frozen))
+    elif damage == 'frame digest':
         (run.directory/'sources'/f'{run.session}-4.png').write_bytes(b'not the recorded pixels')
     elif damage == 'frozen digest':
         (directory/'prompt.txt').write_text('changed after freezing')

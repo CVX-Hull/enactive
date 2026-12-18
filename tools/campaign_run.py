@@ -8,13 +8,13 @@ import os
 from pathlib import Path
 import select
 import signal
+import stat
 import sys
 import threading
 import time
 
 from harness.application import Application
 from harness.computer.launch import OwnedTarget
-from harness.computer.protocol import read_json
 from harness.computer.runtime import ComputerRuntime
 from harness.finish_up import sync_directory
 from harness.jsonio import canonical, file_sha256
@@ -23,17 +23,17 @@ from harness.player.knowledge import Knowledge
 from harness.player.source_index import SourceIndex
 from harness.server import serve
 from harness.trace.stores import DRAIN_REQUEST, drain_request, sealed
-from harness.watch_terminal import ADVANCE_ELIGIBLE_OUTCOMES, RECEIPT_SCHEMA, read_watch_start
+from harness.watch_terminal import ADVANCE_ELIGIBLE_OUTCOMES, RECEIPT_SCHEMA, is_hex64, read_watch_start
 from tools.campaign_package import (
     DELIVERED_DIRECTORY, EXPECTED_SAVE_MANIFEST, ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config,
     verify_target,
 )
 from tools.campaign_player import run_hosts
 from tools.campaign_resume import (
-    CLEAN_CUSTODY, _userdir_entries, atomic_sidecar, prepared_userdir, read_lineage_board_commit,
+    CLEAN_CUSTODY, _userdir_entries, atomic_sidecar, read_lineage_board_commit, target_userdir,
     settled_closeout, verify_terminal_input_in_store,
 )
-from tools.lineage_head import Lineage
+from tools.lineage_head import Lineage, supervisor_live
 from tools.source_index import board_source_pins, read_board
 from tools.spend_broker import validate_broker_url
 from tools.player_working_state import empty_working_state
@@ -69,12 +69,14 @@ def _save_evidence(directory, userdir):
     return dict(ref=SAVE_MANIFEST, sha256=digest.hexdigest(), file_count=count, manifest_bytes=total)
 
 
-def _require_launch(directory, profile, manifest_sha, lineage, root):
+def _require_launch(directory, profile, target, manifest_sha, lineage, root):
     """Called under the game lock before starting native custody: the supervisor's launch claim, the
-    lineage parent and the bound prepared target (executable, adapter, wrapper, cwd, userdir and lock)."""
-    if file_sha256(directory / 'manifest.json') != manifest_sha:
-        raise ValueError('Manifest changed after preflight')
-    verify_target(profile['target'], profile['initial_files'], root=root)
+    lineage parent and the bound prepared target (executable, adapter, wrapper, cwd, userdir and lock).
+
+    `target` is the one descriptor the launch and save capture consume; it must be the frozen one."""
+    if file_sha256(directory / 'manifest.json') != manifest_sha or target != profile['target']:
+        raise ValueError('Manifest or launch target changed after preflight')
+    verify_target(target, profile['initial_files'], root=root)
     binding = profile['lineage']
     with lineage.locked():
         head, _ = lineage.read()
@@ -84,6 +86,9 @@ def _require_launch(directory, profile, manifest_sha, lineage, root):
         if claim is None or (claim['state'], claim['session'], claim['claim_id'], claim['manifest_sha256']) != (
                 'active', profile['session'], binding['claim_id'], manifest_sha):
             raise ValueError('Custodian lacks an active launch claim')
+        # The claim belongs to a live supervisor: the one holding this run's lifetime lock.
+        if not supervisor_live(directory):
+            raise ValueError('No supervisor holds the launch transaction for this claim')
         if (head['checkpoint_sha256'], head['config_sha256']) != (
                 binding['parent_checkpoint_sha256'], binding['config_sha256']):
             raise ValueError('Lineage checkpoint changed before native launch')
@@ -91,7 +96,7 @@ def _require_launch(directory, profile, manifest_sha, lineage, root):
     if parent:
         expected = directory / EXPECTED_SAVE_MANIFEST
         digest = hashlib.sha256()
-        for line in _save_rows(prepared_userdir(profile)):
+        for line in _save_rows(target_userdir(target)):
             digest.update(line)
         if digest.hexdigest() != parent['save_manifest_sha256'] or file_sha256(expected) != digest.hexdigest():
             raise ValueError('Prepared saves differ from the frozen parent checkpoint')
@@ -112,20 +117,41 @@ def _drain(directory, session, watermark, deadline):
 
 
 class _Cancellation:
-    """Latch process cancellation without waiting on a channel lock in a signal handler."""
+    """Latch process cancellation without waiting on a channel lock in a signal handler.
 
-    def __init__(self, owner, supervisor_fd: int | None):
+    The supervisor's ownership pipe is the one bound channel from the supervisor: it carries exactly the
+    admission token line once, then only EOF. EOF (or anything else) cancels custody; admission is the
+    token arriving on that pipe, never a file another process could write."""
+
+    def __init__(self, owner, supervisor_fd: int | None, admission_token: str | None = None):
         self.owner = owner
         self.supervisor_fd = supervisor_fd
         self.stopped = threading.Event()
+        self.admitted = threading.Event()
+        self._admission = (admission_token + '\n').encode() if admission_token else None
+        self._received = b''
         self._causes: dict[str, str] = {}
 
     def reason(self) -> str | None:
-        # A readable ownership pipe (only EOF is sent) fences even if the waiter
-        # has not run yet. The same latch arbitrates EOF and operator signals.
-        if self.supervisor_fd is not None and select.select([self.supervisor_fd], [], [], 0)[0]:
+        # After admission nothing but EOF is sent, so a readable ownership pipe fences even if
+        # the waiter has not run yet. The same latch arbitrates EOF and operator signals.
+        if (self.supervisor_fd is not None and self.admitted.is_set()
+                and select.select([self.supervisor_fd], [], [], 0)[0]):
             self._causes.setdefault('stop', 'Campaign supervisor exited')
         return self._causes.get('stop')
+
+    def _ownership(self) -> None:
+        """Consume what the supervisor sent: the exact admission line once, otherwise a stop."""
+        data = os.read(self.supervisor_fd, 4096)
+        if not data:
+            self._causes.setdefault('stop', 'Campaign supervisor exited')
+        elif (self.admitted.is_set() or self._admission is None
+              or not self._admission.startswith(self._received + data)):
+            self._causes.setdefault('stop', 'Supervisor ownership channel sent an invalid admission')
+        else:
+            self._received += data
+            if self._received == self._admission:
+                self.admitted.set()
 
     def is_set(self) -> bool:
         return self.stopped.is_set() or self.reason() is not None
@@ -148,7 +174,13 @@ class _Cancellation:
         watched = [self._read]
         if self.supervisor_fd is not None:
             watched.append(self.supervisor_fd)
-        select.select(watched, [], [])
+        while True:
+            ready = select.select(watched, [], [])[0]
+            if self.supervisor_fd in ready and self._read not in ready:
+                self._ownership()
+                if 'stop' not in self._causes:
+                    continue
+            break
         if (reason := self.reason()) is not None:
             self.stopped.set()
             if (channel := self.owner.channel) is not None:
@@ -169,22 +201,27 @@ class _Cancellation:
         os.close(self._read)
 
 
-def _await_admission(path: Path, session: str, token: str, stopped: _Cancellation) -> None:
-    """Hold Actor 1 until the supervisor releases admission; Pause or a signal can win first."""
-    expected = dict(session=session, token=token)
+def _await_admission(stopped: _Cancellation) -> None:
+    """Hold Actor 1 until the supervisor sends admission over its ownership pipe; Pause, a signal
+    or supervisor EOF can win first."""
     while not stopped.is_set():
-        try:
-            if read_json(path, 4096) == expected and not stopped.is_set():
-                return
-        except (OSError, ValueError):
-            pass  # not yet published, or a symlink, oversize or malformed file that never releases
-        stopped.wait(ADMISSION_POLL_SECONDS)
+        if stopped.admitted.wait(ADMISSION_POLL_SECONDS) and not stopped.is_set():
+            return
     raise ValueError('Cancelled before actor admission')
 
 
+def ownership_pipe(fd: object) -> int:
+    """The supervisor's ownership channel must be an open pipe, not an arbitrary descriptor."""
+    try:
+        if type(fd) is not int or not stat.S_ISFIFO(os.fstat(fd).st_mode):
+            raise ValueError
+    except (OSError, ValueError):
+        raise ValueError('Supervised campaign requires the supervisor ownership pipe') from None
+    return fd
+
+
 def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, supervisor_pause_url: str,
-                 admission_release_file: Path, admission_release_token: str, supervisor_fd: int,
-                 root: Path | None = None) -> dict:
+                 admission_release_token: str, supervisor_fd: int, root: Path | None = None) -> dict:
     """The custodian half of the one supervised launch transaction (`tools.campaign_supervision`)."""
     directory = directory.resolve(strict=True)
     effective_root = ROOT if root is None else root.resolve(strict=True)
@@ -194,9 +231,10 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
     session = profile['session']
     if set(capabilities) != {'player'}:
         raise ValueError('Campaign lacks the selected broker capability')
-    if (not fence_token or not supervisor_pause_url or admission_release_file is None
-            or not admission_release_token or type(supervisor_fd) is not int):
-        raise ValueError('Supervised campaign requires Pause, admission release credentials and a supervisor ownership pipe')
+    if (not fence_token or not supervisor_pause_url or not isinstance(admission_release_token, str)
+            or len(admission_release_token) != 64 or not is_hex64(admission_release_token)):
+        raise ValueError('Supervised campaign requires Pause and admission release credentials')
+    ownership_pipe(supervisor_fd)
     for capability in capabilities.values():
         validate_broker_url(capability)
     if file_sha256(directory / 'manifest.json') != manifest_sha:
@@ -205,7 +243,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
     owner = OwnedTarget(directory, session, {key: target[key] for key in ('argv', 'cwd', 'env')},
                         Path(target['adapter']['path']), Path(target['lock']), storage=profile['storage'])
     runtime = memory = server = server_thread = None
-    stopped = _Cancellation(owner, supervisor_fd)
+    stopped = _Cancellation(owner, supervisor_fd, admission_release_token)
     reserved = False
     save_ref = driver_ref = store_seal = driver = None
     custody = dict(native_absence_verified=False, normal_native_exit_zero=False,
@@ -225,7 +263,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
     def capture(_cleanup):
         nonlocal save_ref
         if reserved:
-            save_ref = _save_evidence(directory, prepared_userdir(profile))
+            save_ref = _save_evidence(directory, target_userdir(target))
 
     def close_native():
         cleanup = attempt('native_cleanup', lambda: owner.close(before_unlock=capture))
@@ -245,7 +283,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
             raise ValueError('Cancelled before custody reservation')
         owner.reserve()
         reserved = True
-        _require_launch(directory, profile, manifest_sha, lineage, effective_root)
+        _require_launch(directory, profile, target, manifest_sha, lineage, effective_root)
         board_bytes, board = read_board(directory / 'working-state.json')
         if hashlib.sha256(board_bytes).hexdigest() != profile['files']['working-state.json']:
             raise ValueError('Frozen working state digest differs')
@@ -275,7 +313,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
         server, server_thread = serve(application, profile['port'], operator_stopped=stopped,
                                        fence_token=fence_token, supervisor_pause_url=supervisor_pause_url)
         atomic_sidecar(directory / 'ready.json', runtime.ready(profile['port']), durable=True)
-        _await_admission(admission_release_file, session, admission_release_token, stopped)
+        _await_admission(stopped)
         updates = directory / RUNNER_DIRECTORY / DELIVERED_DIRECTORY if config['live_knowledge_updates'] else None
         driver = run_hosts(directory, profile, route, application, capabilities, stopped, updates,
             native_exit_zero=close_native, board_bytes=board_bytes, lineage=lineage, diagnostics=diagnostics)
@@ -353,7 +391,6 @@ def main(argv=None, *, root: Path | None = None) -> int:
     try:
         receipt = run_campaign(args.run, capabilities=json.loads(os.environ['ENACTIVE_CAMPAIGN_CAPABILITIES']),
             fence_token=os.environ['ENACTIVE_FENCE_TOKEN'], supervisor_pause_url=os.environ['ENACTIVE_PAUSE_URL'],
-            admission_release_file=Path(os.environ['ENACTIVE_ADMISSION_RELEASE_FILE']),
             admission_release_token=os.environ['ENACTIVE_ADMISSION_RELEASE_TOKEN'],
             supervisor_fd=supervisor_fd, root=root)
     finally:

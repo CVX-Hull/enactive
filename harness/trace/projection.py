@@ -51,7 +51,8 @@ from typing import Literal
 import uuid
 
 from harness.contracts import (CAMPAIGN_RUN as LIVE_PACKAGE_SCHEMA, PLAYER_HOST, PLAYER_HOST_INPUTS, PLAYER_HOST_TELEMETRY,
-                               PLAYER_KNOWLEDGE, PLAYER_SOURCE_READ, valid_world_label)
+                               PLAYER_KNOWLEDGE, PLAYER_SOURCE_READ, SOURCE_AVAILABILITY, SOURCE_AVAILABILITY_FILE,
+                               valid_world_label)
 from harness.jsonio import strict_loads
 from harness.watch_terminal import is_hex64, list_actor_dirs, validate_watch_start
 
@@ -183,6 +184,37 @@ def tool_result(result, tool=None, *, current=True) -> dict:
     return out
 
 
+def source_availability_error(data: bytes, session: str) -> str | None:
+    """Why `data` is not this session's closed `player-source-availability/1` projection, or None."""
+    try:
+        value = strict_loads(data)
+    except (ValueError, RecursionError):
+        return 'unreadable JSON'
+    def ids(items):
+        return (type(items) is list and len(items) <= 4096 and len(set(items)) == len(items)
+                and all(type(item) is str and 0 < len(item) <= 256 for item in items))
+    if (type(value) is not dict or set(value) != {'schema', 'session', 'indexed', 'available'}
+            or value['schema'] != SOURCE_AVAILABILITY or value['session'] != session
+            or not ids(value['indexed']) or not ids(value['available'])
+            or not set(value['available']) <= set(value['indexed'])):
+        return f"not this session's {SOURCE_AVAILABILITY}"
+    return None
+
+
+def _bound_source_availability(directory: Path, frozen: dict, session_id: str) -> None:
+    """The live actor's frozen manifest binds `source-availability.json`, whose bytes match and are current."""
+    digest = frozen['files'].get(SOURCE_AVAILABILITY_FILE)
+    path = directory/SOURCE_AVAILABILITY_FILE
+    if not is_hex64(digest) or path.is_symlink() or not path.is_file():
+        raise ProjectionError(f'{directory}/frozen.json: expected current {PLAYER_HOST_INPUTS} with '
+                              f'{SOURCE_AVAILABILITY_FILE} binding')
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ProjectionError(f'{path}: SHA-256 differs from the frozen manifest')
+    if (error := source_availability_error(data, session_id)) is not None:
+        raise ProjectionError(f'{path}: {error}')
+
+
 def _json(path: Path):
     if path.is_symlink():
         raise ProjectionError(f'{path}: symbolic link in sealed evidence')
@@ -306,10 +338,13 @@ def _secrets(session: Path) -> set[bytes]:
     found: set[bytes] = set()
     for name in SECRET_FILES:
         for path in session.glob(f'actors/*/{name}'):
+            # A present guard input that cannot be read is a guard failure, never a skipped file.
+            if path.is_symlink() or not path.is_file():
+                raise ProjectionError(f'{path}: secret-guard input is not a regular file')
             try:
                 stack = [(None, json.loads(path.read_text()))]
-            except (OSError, ValueError):
-                continue
+            except (OSError, ValueError) as exc:
+                raise ProjectionError(f'{path}: secret-guard input is unreadable or malformed') from exc
             while stack:
                 key, item = stack.pop()
                 if isinstance(item, dict):
@@ -326,6 +361,20 @@ def _secrets(session: Path) -> set[bytes]:
     except (SealedStoreError, sqlite3.Error, ValueError, KeyError):
         keep = set()
     return {s for s in found if s.decode() not in keep}
+
+
+def _delivery(value: object) -> dict | None:
+    """An input's delivered prefix and what became of the rest, as its final record states them.
+
+    An unresolved remainder keeps the known prefix, so a reader never mistakes an unknown input for
+    one that delivered nothing or everything."""
+    if value is None:
+        return None
+    if (type(value) is not dict or type(value.get('actions')) is not int or type(value.get('delivered')) is not int
+            or not 0 <= value['delivered'] <= value['actions']
+            or value.get('remaining') not in ('none', 'refused', 'not_attempted', 'unresolved')):
+        raise ValueError('malformed delivery record')
+    return dict(actions=value['actions'], delivered=value['delivered'], remaining=value['remaining'])
 
 
 def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[str, dict]]:
@@ -354,13 +403,17 @@ def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[
         if step is None:
             try:
                 actions = json.loads(payload)
-                status = json.loads(final).get('status') if final else None
+                record = json.loads(final) if final else {}
+                status = record.get('status') if final else None
+                delivery = _delivery(record.get('delivery')) if kind == 'input' and final else None
             except (ValueError, AttributeError) as exc:
                 raise ProjectionError(f'{session}: unreadable operation {op_id}') from exc
             step = by_operation[op_id] = dict(
                 seq=seq, operation_id=op_id, actor_id=actor, kind=kind, created_wall=wall, status=status, frame=None,
                 frame_state=None, frame_source=None, sources=[],
                 actions=[a for a in map(_action, actions if isinstance(actions, list) else []) if a is not None])
+            if delivery is not None:
+                step['delivery'] = delivery
         if source:
             step['sources'].append(source)
         if source and (step['frame'] is None
@@ -483,6 +536,7 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *,
                         or not isinstance(frozen.get('files'), dict)
                         or not is_hex64(frozen['files'].get('opening.txt'))):
                     raise ProjectionError(f'{directory}/frozen.json: expected current {PLAYER_HOST_INPUTS} with opening.txt binding')
+                _bound_source_availability(directory, frozen, session_id)
             actor_id = frozen.get('actor_id')
             steps = per_actor.get(actor_id, [])
             target = out/session.name/projected_name
@@ -514,7 +568,7 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *,
                             step['unverified_frame'] = True
                             break
             _write_jsonl(target/'steps.jsonl', ({k: s[k] for k in ('seq', 'operation_id', 'kind', 'created_wall',
-                                                                   'actions', 'status', 'frame', 'frame_state',
+                                                                   'actions', 'status', 'delivery', 'frame', 'frame_state',
                                                                    'frame_source', 'unverified_frame') if k in s}
                                                 for s in steps))
             record_file(target/'steps.jsonl')

@@ -196,7 +196,10 @@ class _Writer:
         from tools.player_working_state import empty_working_state, serialize_working_state
 
         atomic_sidecar(directory/'working-state.json', serialize_working_state(empty_working_state()))
-        names = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'opening.txt', 'working-state.json')
+        atomic_sidecar(directory/'source-availability.json', dict(
+            schema='player-source-availability/1', session=self.session, indexed=[], available=[]))
+        names = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'opening.txt', 'working-state.json',
+                 'source-availability.json')
         self.write(directory/'frozen.json', dict(schema='player-host-inputs/10', actor_id=self.actor['id'],
             session=self.session, knowledge_updates=None,
             files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names}))

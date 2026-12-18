@@ -637,8 +637,6 @@ class SyntheticKnowledgeBuilder:
             'knowledge.json': _dump({'schema': KNOWLEDGE_SCHEMA, 'game': self.game}),
             'facts.jsonl': _jsonl(self.records),
             'provenance.json': _dump(self.provenance),
-            'programs/.keep': b'',
-            'tests/.keep': b'',
         }
         if coverage is not None:
             files['coverage.json'] = _dump(coverage)

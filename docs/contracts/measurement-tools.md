@@ -272,8 +272,10 @@ projector accepts only the current journal as an optional store and projects it
 to `journal.json`.
 
 `harness/historical/trace.py` projects indexed sealed sessions with
-`campaign-run/4`, `/5`, `/6`, `/7`, `/10`, `/12`, `/13`, `/14` and `/15`,
-using each session's exact indexed host header. Offline projection uses
+`campaign-run/4`, `/5`, `/6`, `/7`, `/10`, `/12`, `/13`, `/14`, `/15`, `/18` and `/19`,
+using each session's exact indexed host header. Bound-terminal archives (`/18` and `/19`)
+use `campaign-watch-start/5`, `actor-N` directories and the `world` and `lineage` labels;
+older archives use `campaign-watch-start/4` and `NNN` directories. Offline projection uses
 `harness/historical/memory_reader.py` to read sealed `player-memory/2` stores.
 
 Labels come from the verified manifest. Missing or invalid evidence leaves all labels null. `label_check`
@@ -284,7 +286,7 @@ diagnostics are null on success.
 
 | Payload | Fields or contents |
 | --- | --- |
-| Frames and per-actor steps | Verified PNGs. Each step records `seq`, `operation_id`, `kind`, `created_wall`, allowlisted `actions` (including wait duration), `status` and `frame`. |
+| Frames and per-actor steps | Verified PNGs. Each step records `seq`, `operation_id`, `kind`, `created_wall`, allowlisted `actions` (including wait duration), `status` and `frame`; an input step with a final record also has `delivery` `{actions, delivered, remaining}`, so an `unknown` input keeps its known delivered prefix. |
 | Per-actor tool calls | `tool`, `wall_time`, arguments allowlisted for that tool, and named outcome fields. Refused and unfinished calls carry their respective flags. |
 | Actor inputs and outputs | Prompt, working guide and final report when present, plus allowlisted sealed handoff fields. |
 | Optional store | `journal.json` contains the [public player journal](../components/curator.md#projection-and-evidence-readers). |

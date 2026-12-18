@@ -738,7 +738,6 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                 child = launch('custodian', [sys.executable, '-m', 'tools.campaign_run', '--run', str(directory)],
                     dict(ENACTIVE_CAMPAIGN_CAPABILITIES=json.dumps({'player': caps['player']}),
                          ENACTIVE_PAUSE_URL=url + '/api/pause', ENACTIVE_FENCE_TOKEN=token,
-                         ENACTIVE_ADMISSION_RELEASE_FILE=str(admission_file),
                          ENACTIVE_ADMISSION_RELEASE_TOKEN=admission_token,
                          ENACTIVE_SUPERVISOR_FD=str(ownership_read)), pass_fds=(ownership_read,))
             finally:
@@ -772,11 +771,16 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
 
             def commit_admission():
                 # Open the broker immediately before exposing release so Actor 1 never races into
-                # 403 admission-pending, and revoke it if the final rename fails.
+                # 403 admission-pending, and revoke it if the record or the release fails. The
+                # custodian is admitted only by the token on its bound ownership pipe; the file is
+                # this supervisor's durable record of the commit.
                 if hasattr(broker, 'open_admission'):
                     broker.open_admission()
                 try:
                     os.replace(staged_admission, admission_file)
+                    release = (admission_token + '\n').encode()
+                    if os.write(ownership_write, release) != len(release):
+                        raise OSError('Admission release was not written whole to the ownership pipe')
                 except BaseException:
                     broker.revoke_all()
                     raise

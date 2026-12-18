@@ -22,7 +22,8 @@ from harness.computer.launch import close_group
 from harness.contracts import (
     PLAYER_DRIVER as DRIVER_SCHEMA,
     PLAYER_HOST as HOST_SCHEMA,
-    PLAYER_HOST_INPUTS, PLAYER_HOST_TELEMETRY, coverage_delivery_key, host_coverage_milestone,
+    PLAYER_HOST_INPUTS, PLAYER_HOST_TELEMETRY, SOURCE_AVAILABILITY_FILE, coverage_delivery_key,
+    host_coverage_milestone,
 )
 from harness.computer.protocol import ControlError,canonical,read_json
 from harness.curator.runner import COVERAGE_DELIVERY_FILE
@@ -50,8 +51,6 @@ HEX_ID=re.compile(r'[0-9a-f]{32}')
 #: The longest one host telemetry line may be.
 EVENT_LINE_LIMIT=32*1048576
 POST_FENCE_TURNS = 2
-#: The actor-frozen `player-source-availability/1` projection of the Board's source pins.
-SOURCE_AVAILABILITY_FILE = 'source-availability.json'
 EXACT = Context(prec=4000)
 
 
@@ -801,9 +800,9 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                     frozen = target / 'frozen.json'
                     inputs = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'opening.txt',
                               *atomically_frozen)
+                    bound = {name: file_sha256(target / name) for name in inputs}
                     atomic_sidecar(frozen, dict(schema=PLAYER_HOST_INPUTS, session=session, actor_id=actor_id,
-                        knowledge_updates=UPDATES_FILE if live_updates else None,
-                        files={name: file_sha256(target / name) for name in inputs}), durable=True)
+                        knowledge_updates=UPDATES_FILE if live_updates else None, files=bound), durable=True)
 
                     env = dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), LANG='en_US.UTF-8')
                     with (target / 'host.jsonl').open('x') as output, (target / 'host-stderr.log').open('x') as errors:
@@ -816,6 +815,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                             '--working-state', str(target / 'working-state.json'), '--working-state-out',
                             str(target / 'working-state-final.json'),
                             '--source-availability', str(target / SOURCE_AVAILABILITY_FILE),
+                            '--source-availability-sha256', bound[SOURCE_AVAILABILITY_FILE],
                             '--session', session, '--actor-id', actor_id, '--model', route['model']['id'],
                             '--pending-control-id', control_id, '--effort', profile['effort'], '-o', str(target / 'player-final.txt'),
                             *(['--parent-board-tip', str(target / 'board-tip.json')] if 'board-tip.json' in atomically_frozen else []),

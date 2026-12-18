@@ -59,7 +59,9 @@ A published tree holds exactly these files:
 | `facts.jsonl` | Fact and article revision records, current and historical |
 | `provenance.json` | [Frame positions, sparse `frame_clocks`, session labels, lineage edges and the last admission](#provenance) |
 | `coverage.json` | The [coverage stamp](#coverage-stamp-curator-coverage2); present from the first publication of a submission |
-| `programs/.keep`, `tests/.keep` | Empty placeholders; the gate refuses any other content there |
+
+A version holds no other file; live curation refuses any other layout, including the
+retired empty `programs/.keep` and `tests/.keep` placeholders.
 
 - **Versions.** Each publication is one commit on `main` and one tag `v<N>`. Tagging
   establishes publication, and the highest tag is the published version. Initialization

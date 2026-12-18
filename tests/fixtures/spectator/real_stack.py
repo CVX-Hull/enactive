@@ -170,6 +170,8 @@ def pixel_receiver():
     client, receiver = socket.socketpair()
     channel = NativeChannel(client, SESSION, Process.pid)
     stopped = threading.Event()
+    # `reject_after`: deliver that many more input actions, then reject the next one over the real wire.
+    wire = dict(reject_after=None)
     ready = dict(schema=COMPUTER_TARGET, session=SESSION, pid=Process.pid, window_id=1, paused=False,
                  takeover_generation=0, latest_frame=None, error='')
 
@@ -202,6 +204,13 @@ def pixel_receiver():
                     elif kind != 'input':
                         raise ValueError(f'Unexpected fixture wire request {kind}')
                     reply = native_receipt(identity, emitted_events=2 if kind == 'input' else 0, frame=frame)
+                    if kind == 'input' and wire['reject_after'] is not None:
+                        if wire['reject_after'] == 0:
+                            reply = native_receipt(identity, disposition='rejected', emitted_events=0,
+                                                   reason='Fixture target rejected the action')
+                            wire['reject_after'] = None
+                        else:
+                            wire['reject_after'] -= 1
                     receiver.sendall(encode_packet('receipt', reply, png))
                     if kind == 'pause':
                         receiver.sendall(encode_packet('state', dict(ready, paused=True)))
@@ -217,7 +226,7 @@ def pixel_receiver():
             if time.monotonic() >= deadline:
                 raise RuntimeError('Fixture receiver did not announce a target')
             time.sleep(.005)
-        yield channel, stopped
+        yield channel, stopped, wire
     finally:
         channel.close()
         worker.join(2)
@@ -334,6 +343,13 @@ class LiveRun:
                       result=dict(structuredContent=result, content=[dict(type='text', text=json.dumps(result))],
                                   isError=False))
         return dict(seq=self.runtime.status()['seq'])
+
+    def partial_input(self):
+        """One two-key input whose second key the target rejects: a real `partial` operation that fences input."""
+        self.wire['reject_after'] = 1
+        operation, _ = self.runtime.input(ACTOR, [key('j'), key('k')])
+        assert (operation['status'], operation['delivery']['delivered']) == ('partial', 1), operation
+        return dict(seq=operation['seq'], status=operation['status'])
 
     def amend_eviction(self, seq):
         binding = FakeBinding()
@@ -552,6 +568,8 @@ def control(live, viewer, arbiter, requests, close_custodian, pause_mode):
                         if not 1 <= n <= 100:
                             raise ValueError('Advance requires 1 to 100 operations')
                         result = live.advance(n)
+                    elif route.path == '/__ctl/partial_input' and not live.final:
+                        result = live.partial_input()
                     elif route.path == '/__ctl/viewer':
                         action = {'up': viewer.up, 'down': viewer.down}[query['mode'][0]]
                         action()
@@ -587,8 +605,9 @@ def run_fixture():
         runs, records, directory = root / 'runs', root / 'evaluations', root / 'live'
         recorded_runs(runs, records)
         directory.mkdir()
-        channel, receiver_stopped = stack.enter_context(pixel_receiver())
+        channel, receiver_stopped, wire = stack.enter_context(pixel_receiver())
         live = LiveRun(directory, records, channel, receiver_stopped)
+        live.wire = wire
         stack.callback(live.runtime.close)
         viewer = Viewer(directory, records, runs, curator_inputs(directory))
         stack.callback(viewer.down)

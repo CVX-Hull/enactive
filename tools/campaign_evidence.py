@@ -12,14 +12,19 @@ seals them as one new study through the campaign-agnostic `tools.evidence seal`:
 
 It writes `campaign/receipts/sessions-verify-full.txt` (`tools.evidence verify --full` over the named session
 studies), `frame-pair-reconciliation.json` (`frame-pair-reconciliation/1`) and `trace-projection-4-summary.json`
-(`trace-projection-4-receipt/1`). Any missing, unverifiable or leaking input refuses the whole package; nothing
-is sealed and the staging directory is removed.
+(`trace-projection-4-receipt/1`). Each named study must be indexed as present, contained in the store without
+links, and a complete session (`complete_session`: terminal-bound receipt, driver summary, sealed store and every
+actor's frozen inputs and trace). The receipts are sealed and fully verified as an unpublished trial copy before
+publication. Any missing, unverifiable or leaking input refuses the whole package; nothing is sealed and the
+staging directory is removed.
 """
 from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+import hashlib
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -27,12 +32,17 @@ import sys
 from pathlib import Path
 import uuid
 
-from harness.contracts import CAMPAIGN_RUN, PLAYER_WORKING_STATE
+from harness.contracts import (
+    CAMPAIGN_RECEIPT, CAMPAIGN_RUN, PLAYER_DRIVER, PLAYER_HOST_INPUTS, PLAYER_WORKING_STATE, SOURCE_AVAILABILITY,
+    SOURCE_AVAILABILITY_FILE,
+)
 from harness.jsonio import file_sha256, strict_loads
 from harness.trace import snapshot
 from harness.trace.projection import LIVE_HOST, PRIVATE_TOOLS, PUBLIC_ACTOR_FILES, ProjectionError, project
 from harness.trace.stores import STORE_CLOSING_MARKER, STORE_SCHEMA, STORE_USER_VERSION, sealed
-from harness.watch_terminal import actor_id_ordinal, is_hex32
+from harness.watch_terminal import (
+    actor_id_ordinal, is_hex32, is_hex64, list_actor_dirs, verify_watch_terminal_on_disk,
+)
 from tools import campaign_resume as boundary
 from tools import evidence
 
@@ -46,9 +56,14 @@ READ_ERRORS = (OSError, ValueError, TypeError, KeyError, sqlite3.Error, Arithmet
 
 
 def session_run(path: Path) -> Path:
-    """The session package directory: `path` itself, or the `run/` directory of a sealed session bundle."""
+    """The session package directory: `path` itself, or the `run/` directory of a sealed session bundle.
+    Neither may be a symbolic link."""
+    if path.is_symlink():
+        raise ValueError(f'{path}: a session directory must not be a symbolic link')
     run = path.resolve(strict=True)
     if not (run/'manifest.json').exists() and (run/'run').is_dir():
+        if (run/'run').is_symlink():
+            raise ValueError(f'{run}/run: a session directory must not be a symbolic link')
         run = (run/'run').resolve(strict=True)
     return run
 
@@ -104,6 +119,99 @@ def sealed_actor_traces(run: Path, session: str) -> dict[str, Path]:
     return dict(sorted(traces.items(), key=lambda pair: actor_id_ordinal(pair[0])))
 
 
+#: Every actor input the player host received, each bound by the actor's `frozen.json`.
+REQUIRED_ACTOR_INPUTS = ('context.txt', 'prompt.txt', 'opening.txt', 'delivered-knowledge.json',
+                         'working-state.json', SOURCE_AVAILABILITY_FILE)
+
+
+def _regular_bytes(path: Path, limit: int = 1024 * 1024) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f'{path}: expected a regular file')
+    data = path.read_bytes()
+    if len(data) > limit:
+        raise ValueError(f'{path}: exceeds {limit} bytes')
+    return data
+
+
+def _actor_inputs(run: Path, actor: str, session: str) -> None:
+    """The actor's `frozen.json` binds every required input, and every bound file is present and unchanged."""
+    directory = run/'actors'/actor
+    frozen = strict_loads(_regular_bytes(directory/'frozen.json'))
+    if (not isinstance(frozen, dict) or frozen.get('schema') != PLAYER_HOST_INPUTS
+            or frozen.get('session') != session or frozen.get('actor_id') != actor
+            or not isinstance(frozen.get('files'), dict)
+            or any(name not in frozen['files'] for name in REQUIRED_ACTOR_INPUTS)):
+        raise ValueError(f'{directory}/frozen.json: not the current {PLAYER_HOST_INPUTS} binding of every input')
+    for name, digest in frozen['files'].items():
+        if not isinstance(name, str) or '/' in name or name in ('', '.', '..') or not is_hex64(digest):
+            raise ValueError(f'{directory}/frozen.json: invalid input binding {name!r}')
+        path = directory/name
+        if path.is_symlink() or not path.is_file() or file_sha256(path) != digest:
+            raise ValueError(f'{path}: frozen input is missing or differs from its binding')
+    availability = strict_loads(_regular_bytes(directory/SOURCE_AVAILABILITY_FILE))
+    if not isinstance(availability, dict) or (availability.get('schema'), availability.get('session')) != (
+            SOURCE_AVAILABILITY, session):
+        raise ValueError(f'{directory}/{SOURCE_AVAILABILITY_FILE}: not this session\'s {SOURCE_AVAILABILITY}')
+
+
+def complete_session(path: Path) -> tuple[Path, dict]:
+    """Verify one closed session is complete before any Q4 receipt uses it.
+
+    The watch terminal must bind the session's `receipt.json`; the receipt must be the closed current record
+    binding the driver summary by hash and a store seal equal to the sealed store's own state; the driver's
+    tail and settled prefix must match the store; and the store's actors, the actor directories, the driver's
+    actor index and the actor traces must name the same actors, each with every frozen input it was bound to."""
+    run, manifest = closed_campaign(path)
+    session = manifest['session']
+    terminal, receipt = verify_watch_terminal_on_disk(run, expected_session=session,
+                                                      expected_manifest_sha256=file_sha256(run/'manifest.json'),
+                                                      fsync_dir=False)
+    if receipt is None:
+        raise ValueError(f'{run}: watch terminal {terminal["outcome"]!r} binds no receipt')
+    if receipt.get('schema') != CAMPAIGN_RECEIPT or set(receipt) != boundary.RECEIPT_FIELDS:
+        raise ValueError(f'{run}: receipt.json is not a closed {CAMPAIGN_RECEIPT} record')
+    driver_ref = receipt['driver_ref']
+    if type(driver_ref) is not dict or set(driver_ref) != {'ref', 'sha256', 'actor_count'} \
+            or driver_ref['ref'] != boundary.DRIVER_FILE:
+        raise ValueError(f'{run}: receipt binds no driver summary')
+    driver_bytes = _regular_bytes(run/boundary.DRIVER_FILE, 262144)
+    driver = strict_loads(driver_bytes)
+    if (hashlib.sha256(driver_bytes).hexdigest() != driver_ref['sha256'] or not isinstance(driver, dict)
+            or set(driver) != boundary.DRIVER_FIELDS or driver['schema'] != PLAYER_DRIVER
+            or driver['session'] != session or driver['actor_count'] != driver_ref['actor_count']):
+        raise ValueError(f'{run}: driver.json is not the {PLAYER_DRIVER} summary the receipt binds')
+    index = run/boundary.ACTOR_INDEX
+    rows = [strict_loads(line) for line in _regular_bytes(index, 64 * 1024 * 1024).splitlines()]
+    if file_sha256(index) != driver['actor_index_sha256'] or len(rows) != driver['actor_count']:
+        raise ValueError(f'{run}: actor index differs from the driver summary')
+    indexed = []
+    for row in rows:
+        actor = row.get('actor_id') if isinstance(row, dict) else None
+        actor_id_ordinal(actor)
+        if (set(row) != {'actor_id', 'ref', 'sha256'} or row['ref'] != f'actors/{actor}/driver-receipt.json'
+                or file_sha256(run/row['ref']) != row['sha256'] or (run/row['ref']).is_symlink()):
+            raise ValueError(f'{run}: actor index row for {actor} does not bind its driver receipt')
+        indexed.append(actor)
+    first = next(sealed_store_pages(run, session))
+    settled = first['state']['settled_through']
+    with sealed(run/snapshot.STORE) as db:
+        latest = db.execute('SELECT seq, id, actor FROM operations ORDER BY seq DESC LIMIT 1').fetchone()
+    tail = driver['operation_tail']
+    if (receipt['store_seal'] != dict(session=session, sealed=True, settled_through=settled, wal_bytes=0)
+            or driver['settled_through'] != settled
+            or (None if tail is None else (tail.get('op_seq'), tail.get('operation'), tail.get('actor_id'))) != latest):
+        raise ValueError(f'{run}: receipt store seal or driver tail differs from the sealed store')
+    stored = [actor['id'] for actor in first['actors']]
+    directories = list_actor_dirs(run)
+    traces = list(sealed_actor_traces(run, session))
+    if not stored == directories == traces == indexed:
+        raise ValueError(f'{run}: store actors {stored}, actor directories {directories}, traces {traces} and '
+                         f'indexed actors {indexed} differ')
+    for actor in stored:
+        _actor_inputs(run, actor, session)
+    return run, manifest
+
+
 def write_offline_report(path: Path, content: str, *inputs: Path):
     """Write a new report outside the recorded inputs, evidence stores and lineage directories."""
     target = path.resolve()
@@ -148,7 +256,10 @@ def frame_pairs(bundle: str, run: Path) -> dict:
             rows[identity] = (strict_loads(metadata), state)
     missing_files = mismatched = evicted = 0
     usable = set()
+    source_id = re.compile(re.escape(session) + r'-[0-9]{1,20}')
     for identity, (metadata, state) in rows.items():
+        if not isinstance(identity, str) or source_id.fullmatch(identity) is None:
+            raise ValueError(f'{run}: source ID {identity!r} is not a frame of this session')
         if state == 'evicted':
             evicted += 1
             continue
@@ -225,18 +336,35 @@ def trace_receipt(bundles: dict[str, Path], workspace: Path) -> dict:
                 forbidden_leakage_hits_excluding_public_guide=hits, public_guide_update_plan_mentions=public_mentions)
 
 
+def _named_sessions(sessions: Sequence[str], index: dict) -> list[str]:
+    """Validate each named session study before any path is joined: a study name, named once, indexed as present."""
+    named: list[str] = []
+    for study in sessions:
+        if not isinstance(study, str) or not evidence.STUDY.fullmatch(study):
+            raise PackageError(f'session study name {study!r} must be at most 80 lower-case letters, digits and hyphens')
+        if study in named:
+            raise PackageError(f'{study}: named twice')
+        entry = index['studies'].get(study)
+        if entry is not None and entry.get('availability') != 'present':
+            raise PackageError(f'{study}: indexed as {entry.get("availability")!r}, not a present sealed bundle')
+        named.append(study)
+    if not named:
+        raise PackageError('Name at least one sealed session bundle')
+    return named
+
+
 def _session_bundles(sessions: Sequence[str], store: Path) -> dict[str, Path]:
+    """Each named study's complete session, contained in the store: no linked study root or run directory."""
+    root = store.resolve(strict=True)
     bundles = {}
     for study in sessions:
-        if study in bundles:
-            raise PackageError(f'{study}: named twice')
         target = store/study
-        if not target.is_dir():
-            raise PackageError(f'{study}: no sealed session bundle in the evidence store')
-        run, _ = closed_campaign(target)
+        if target.is_symlink() or not target.is_dir() or target.resolve(strict=True).parent != root:
+            raise PackageError(f'{study}: no sealed session bundle contained in the evidence store')
+        run, _ = complete_session(target)
+        if not run.is_relative_to(root/study):
+            raise PackageError(f'{study}: session directory escapes its sealed bundle')
         bundles[study] = run
-    if not bundles:
-        raise PackageError('Name at least one sealed session bundle')
     return bundles
 
 
@@ -245,8 +373,10 @@ def package(study: str, sessions: Sequence[str], cited_by: list[str], note: str,
     """Produce and seal one campaign's Q4 receipts, or refuse with nothing sealed."""
     if not evidence.STUDY.fullmatch(study):
         raise PackageError(f'study name {study!r} must be at most 80 lower-case letters, digits and hyphens')
-    if study in evidence.read_index(manifests)['studies']:
+    index = evidence.read_index(manifests)
+    if study in index['studies']:
         raise PackageError(f'{study} is already sealed')
+    sessions = _named_sessions(sessions, index)
     errors, notes = evidence.verify(full=True, store=store, manifests=manifests, expected=True, studies=sessions)
     if errors:
         raise PackageError('Session bundles do not verify: ' + '; '.join(errors))
@@ -275,12 +405,18 @@ def package(study: str, sessions: Sequence[str], cited_by: list[str], note: str,
             commit = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=boundary.ROOT, check=True,
                                     capture_output=True, text=True).stdout.strip()
             origin = f'tools.campaign_evidence package@{commit}'
+        # Seal and fully verify an unpublished trial copy first: publication happens only after every
+        # receipt is produced and the exact bundle verifies, so no published study can fail verification.
+        trial = dict(store=staging/'trial-store', manifests=staging/'trial-manifests')
+        evidence.seal(study, [('.', staging/'bundle', origin)], cited_by, note, **trial)
+        errors, _ = evidence.verify(full=True, expected=True, studies=[study], **trial)
+        if errors:
+            raise PackageError('Q4 receipts do not verify before publication: ' + '; '.join(errors))
         entry = evidence.seal(study, [('.', staging/'bundle', origin)], cited_by, note, store=store, manifests=manifests)
     finally:
+        if staging.exists():
+            evidence._writable(staging)  # the sealed trial copy is read-only
         shutil.rmtree(staging, ignore_errors=True)
-    errors, _ = evidence.verify(full=True, store=store, manifests=manifests, expected=True, studies=[study])
-    if errors:
-        raise PackageError('Sealed Q4 receipts do not verify: ' + '; '.join(errors))
     return entry
 
 

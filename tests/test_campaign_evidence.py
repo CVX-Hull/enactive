@@ -58,19 +58,58 @@ def _operation(run: Run, kind: str) -> str:
     return source_id
 
 
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _put(path: Path, value: dict) -> None:
+    path.write_text(json.dumps(value))
+
+
 def closed_session(root: Path, name: str, session: str) -> tuple[Path, list[str]]:
-    """A closed current session package under `root/name/run`: an observation, then two inputs, sealed."""
+    """A complete closed `campaign-run/20` session under `root/name/run`: an observation, then two inputs, sealed,
+    with the actor's frozen inputs and trace, the driver summary, the receipt and the terminal that binds it."""
     base = root/name
     base.mkdir(parents=True)
     run = Run(base, session)
     frames = [_operation(run, kind) for kind in ('observe', 'input', 'input')]
-    run.store.seal_and_close()
-    record_package(run.directory, session_id=session)
-    actor = run.directory/'actors'/'actor-1'
+    store_seal = run.store.seal_and_close()
+    directory = run.directory
+    record_package(directory, session_id=session)
+    actor = directory/'actors'/'actor-1'
     actor.mkdir(parents=True)
-    (actor/'frozen.json').write_text(json.dumps(dict(
-        schema='player-host-inputs/10', actor_id='actor-1', files={'opening.txt': '0' * 64})))
-    (actor/'prompt.txt').write_text('Play.')
+    inputs = {'context.txt': 'Guide.', 'prompt.txt': 'Play.', 'opening.txt': 'Begin.',
+              'delivered-knowledge.json': json.dumps(dict(schema='delivered-knowledge/7', units=[])),
+              'working-state.json': json.dumps(dict(schema='player-working-state/5', items=[])),
+              'source-availability.json': json.dumps(dict(schema='player-source-availability/1', session=session,
+                                                          indexed=[], available=[]))}
+    for filename, text in inputs.items():
+        (actor/filename).write_text(text)
+    _put(actor/'frozen.json', dict(schema='player-host-inputs/10', session=session, actor_id='actor-1',
+                                   knowledge_updates=None, files={n: _sha(actor/n) for n in inputs}))
+    (actor/'host.jsonl').write_text(json.dumps(dict(
+        type='host-start', schema='player-host/20', telemetry_version=20, session=session, actor_id='actor-1')) + '\n')
+    (actor/'player-final.txt').write_text('')
+    _put(actor/'driver-receipt.json', dict(index=1, actor_id='actor-1'))
+    last = dict(actor_id='actor-1', ref='actors/actor-1/driver-receipt.json', sha256=_sha(actor/'driver-receipt.json'))
+    (directory/'actors.jsonl').write_text(json.dumps(last) + '\n')
+    _put(directory/'driver.json', dict(
+        schema='player-driver/12', session=session, outcome='orderly_stop', finish_up=None, actor_count=1,
+        last_actor=last, actor_index_sha256=_sha(directory/'actors.jsonl'), board_tip=None,
+        operation_tail=dict(actor_id='actor-1', op_seq=3, operation='op-3'),
+        settled_through=store_seal['settled_through'], terminal_unacknowledged_input=None))
+    _put(directory/'receipt.json', dict(
+        schema='campaign-receipt/11', session=session, manifest_sha256=_sha(directory/'manifest.json'),
+        started_at=1.0, ended_at=2.0, outcome='orderly_stop', pause=False, spend=None, save_evidence_ref=None,
+        custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
+                     input_authority_revoked=True),
+        driver_ref=dict(ref='driver.json', sha256=_sha(directory/'driver.json'), actor_count=1),
+        store_seal=store_seal))
+    _put(directory/'watch-terminal.json', dict(
+        schema='campaign-watch-terminal/5', session=session, claim_id='e' * 32,
+        manifest_sha256=_sha(directory/'manifest.json'), outcome='orderly_stop', ended_at=2.0,
+        receipt_sha256=_sha(directory/'receipt.json'), receipt_ref='receipt.json', pause_requested=False,
+        reason=None))
     return base, frames
 
 
@@ -100,8 +139,8 @@ def test_package_seals_q4_receipts_that_verify_and_cover_every_input(tmp_path):
     assert sorted(path.name for path in receipts.iterdir()) == [
         'frame-pair-reconciliation.json', 'sessions-verify-full.txt', 'trace-projection-4-summary.json']
     assert (receipts/'sessions-verify-full.txt').read_text() == (
-        'Evidence: session-one: 8 files verified (every hash)\n'
-        'Evidence: session-two: 8 files verified (every hash)\n')
+        'Evidence: session-one: 20 files verified (every hash)\n'
+        'Evidence: session-two: 20 files verified (every hash)\n')
     pairs = json.loads((receipts/'frame-pair-reconciliation.json').read_bytes())
     assert pairs['schema'] == campaign_evidence.FRAME_PAIR_SCHEMA
     assert [row['session_bundle'] for row in pairs['sessions']] == ['session-one', 'session-two']
@@ -147,11 +186,71 @@ def _foreign_manifest(run, _frames):
     (run/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/19', session=SESSION)))
 
 
+def _unlink(*names):
+    def damage(run, _frames):
+        for name in names:
+            (run/name).unlink()
+    return damage
+
+
+def _rebind_frozen(run, _frames):
+    """An actor input file the frozen binding names is replaced after binding."""
+    (run/'actors/actor-1/opening.txt').write_text('A different opening.')
+
+
+def _unbound_availability(run, _frames):
+    """A `/10` frozen record that does not bind the source availability sidecar."""
+    path = run/'actors/actor-1/frozen.json'
+    frozen = json.loads(path.read_bytes())
+    del frozen['files']['source-availability.json']
+    path.write_text(json.dumps(frozen))
+
+
+def _extra_actor(run, _frames):
+    """An actor directory the store, driver and index never admitted."""
+    (run/'actors/actor-2').mkdir()
+    (run/'actors/actor-2/prompt.txt').write_text('Play.')
+
+
+def _store_seal_differs(run, _frames):
+    receipt = json.loads((run/'receipt.json').read_bytes())
+    receipt['store_seal'] = dict(receipt['store_seal'], settled_through=1)
+    (run/'receipt.json').write_text(json.dumps(receipt))
+    terminal = json.loads((run/'watch-terminal.json').read_bytes())
+    terminal['receipt_sha256'] = _sha(run/'receipt.json')
+    (run/'watch-terminal.json').write_text(json.dumps(terminal))
+
+
+def _malformed_secret_guard(run, _frames):
+    (run/'actors/actor-1/route.json').write_text('{"broker_url": "http://127.0.0.1:1/cap/')
+
+
+def _foreign_source_id(run, _frames):
+    import sqlite3  # noqa: PLC0415
+
+    with sqlite3.connect(run/'session.sqlite3') as db:
+        db.execute("INSERT INTO sources(id,op_seq,created_wall,metadata,bytes) VALUES('../../escape',1,1,'{}',0)")
+    db.close()
+
+
 @pytest.mark.parametrize(('damage', 'diagnostic'), [
     (_missing_frame, 'retained frame is missing or differs'),
     (_different_frame, 'SHA-256 differs from sealed metadata'),
     (_foreign_manifest, 'Unreadable session bundle'),
-])
+    (_unlink('receipt.json'), 'Unreadable session bundle.*receipt'),
+    (_unlink('watch-terminal.json'), 'Unreadable session bundle.*watch-terminal'),
+    (_unlink('actors/actor-1/host.jsonl'), 'Unreadable session bundle.*traces'),
+    (_unlink('driver.json'), 'Unreadable session bundle.*driver.json'),
+    (_unlink('actors/actor-1/source-availability.json'), 'Unreadable session bundle.*source-availability'),
+    (_rebind_frozen, 'Unreadable session bundle.*opening.txt'),
+    (_unbound_availability, 'Unreadable session bundle.*frozen.json'),
+    (_extra_actor, 'Unreadable session bundle.*actor directories'),
+    (_store_seal_differs, 'Unreadable session bundle.*store seal'),
+    (_malformed_secret_guard, 'could not be produced.*secret-guard'),
+    (_foreign_source_id, 'could not be produced.*not a frame of this session'),
+], ids=['missing-frame', 'different-frame', 'foreign-manifest', 'missing-receipt', 'missing-terminal',
+        'missing-host-trace', 'missing-driver', 'missing-availability', 'rebound-input', 'unbound-availability',
+        'extra-actor', 'store-seal-differs', 'malformed-secret-guard', 'foreign-source-id'])
 def test_unusable_session_evidence_refuses_the_whole_package(tmp_path, damage, diagnostic):
     sealed_session(tmp_path, 'session-one', SESSION, damage=damage)
     before = sealed_studies(tmp_path)
@@ -179,3 +278,53 @@ def test_unverified_or_unnamed_session_bundles_refuse_before_any_staging(tmp_pat
     with pytest.raises(PackageError, match='must be at most 80'):
         package('Campaign Q4', ['session-one'], CITED, 'Q4', **where(tmp_path), staging_root=staging, origin='o')
     assert sealed_studies(tmp_path) == {'session-one'} and not staging.exists()
+
+
+def _refused_without_publication(tmp_path, studies, diagnostic):
+    before = sealed_studies(tmp_path)
+    staging = tmp_path/'staging'
+    with pytest.raises(PackageError, match=diagnostic):
+        package('campaign-q4', studies, CITED, 'Q4', **where(tmp_path), staging_root=staging, origin='o')
+    assert sealed_studies(tmp_path) == before
+    assert not (where(tmp_path)['store']/'campaign-q4').exists()
+    assert not staging.exists() or not any(staging.iterdir())
+
+
+def test_a_linked_study_root_is_refused(tmp_path):
+    sealed_session(tmp_path, 'session-one', SESSION)
+    store = where(tmp_path)['store']
+    outside = tmp_path/'outside'
+    (store/'session-one').chmod(0o700)
+    (store/'session-one').rename(outside)
+    outside.chmod(0o500)
+    (store/'session-one').symlink_to(outside, target_is_directory=True)
+    _refused_without_publication(tmp_path, ['session-one'], 'contained in the evidence store')
+
+
+def test_a_removed_study_is_refused_even_with_a_leftover_directory(tmp_path):
+    sealed_session(tmp_path, 'session-one', SESSION)
+    path = where(tmp_path)['manifests']/'index.json'
+    index = json.loads(path.read_bytes())
+    index['studies']['session-one'].update(availability='removed', removed='fixture')
+    path.write_text(json.dumps(index))
+    _refused_without_publication(tmp_path, ['session-one'], "indexed as 'removed'")
+
+
+@pytest.mark.parametrize('study', ['../session-one', 'Session-One', 'session-one/run', ''])
+def test_invalid_session_study_names_are_refused_before_any_path_join(tmp_path, study):
+    sealed_session(tmp_path, 'session-one', SESSION)
+    _refused_without_publication(tmp_path, [study], 'session study name')
+
+
+def test_receipts_that_fail_trial_verification_are_never_published(tmp_path, monkeypatch):
+    sealed_session(tmp_path, 'session-one', SESSION)
+    real = evidence.verify
+
+    def verify(**kwargs):
+        if kwargs['store'].name == 'trial-store':
+            return ['campaign-q4: injected trial failure'], []
+        return real(**kwargs)
+
+    monkeypatch.setattr(campaign_evidence.evidence, 'verify', verify)
+    _refused_without_publication(tmp_path, ['session-one'], 'do not verify before publication')
+    assert not (where(tmp_path)['manifests']/'campaign-q4.sha256').exists()

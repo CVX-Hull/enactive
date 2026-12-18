@@ -219,7 +219,9 @@ class Hosted:
                 "-o", str(self.paths["final.txt"]),
                 "--working-state", str(self.paths["working-state.json"]),
                 "--working-state-out", str(self.paths["working-state-final.json"]),
-                "--source-availability", str(self.paths["source-availability.json"])]
+                "--source-availability", str(self.paths["source-availability.json"]),
+                "--source-availability-sha256",
+                hashlib.sha256(self.paths["source-availability.json"].read_bytes()).hexdigest()]
 
     def start(self, arguments: list[str] | None = None) -> "Hosted":
         arguments = ["run", *self.flags()] if arguments is None else arguments

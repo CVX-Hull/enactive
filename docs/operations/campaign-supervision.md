@@ -78,6 +78,8 @@ separate the guardian's own process, the processes whose unexpected loss ends th
 and those whose exit does not. Only the custodian sends automated game input.
 
 The supervisor keeps the ownership pipe's write end until it reaps the custodian.
+The pipe is the custodian's one bound channel from the supervisor: it carries exactly the
+admission token line once, at admission, and otherwise only EOF. Any other bytes are refused.
 The custodian inherits the read end and cancels custody on EOF, fencing input and
 closing its owned processes if the supervisor exits first. The native launch gate
 waits for the custodian to durably publish `native-process.json` before it executes
@@ -168,23 +170,24 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    See [viewer procedures](start-observe.md#viewer-procedures) for run navigation.
 
    The supervised launch is the only launch: `tools.campaign_supervision` starts the custodian with
-   the Pause URL, fence token, admission-release file and token and ownership pipe all required,
-   and the custodian (`python -m tools.campaign_run`) has no standalone mode. Under the held game lock,
-   immediately before launch, the custodian re-verifies the launch claim, the lineage parent and
-   the package's bound `target` descriptor.
+   the Pause URL, fence token, admission-release token and ownership pipe all required,
+   and the custodian (`python -m tools.campaign_run`) has no standalone mode: it refuses a
+   descriptor that is not a pipe. Under the held game lock, immediately before launch, the
+   custodian re-verifies the launch claim, that a supervisor holds the run's lifetime lock, the
+   lineage parent and the package's bound `target` descriptor.
 
    Readiness and isolation are separate. Before Actor 1 is admitted, supervised launch runs a bounded pre-admission
    readiness handshake under one monotonic deadline: it starts the viewer first and probes
    current-schema `GET /api/view/runs` through the gateway, launches the custodian (which
-   waits after writing `ready.json` for the supervisor's private admission-release file) and
+   waits after writing `ready.json` for the admission release on its ownership pipe) and
    probes `GET /api/status` (`computer-status/4`) through the gateway, and—when a curator is
    configured—starts `curator-runner` and waits for `curator-runner/status.json` and
    `curator-runner/polls.jsonl` to record a live runner with a successful store poll
    (`outcome: "read"`). Emergency Pause can win at any point during the
    wait (`paused_terminal`); any child exit, probe failure or timeout before release terminates
    and reaps all owned groups and records `failed_pre_actor` at `$0` (releasable via `abandon`).
-   Once the supervisor writes
-   the admission-release file and play is live,
+   Once the supervisor records the private admission-release file, sends the admission token
+   on the ownership pipe and play is live,
    [ADR 008](../decisions/008-evaluation-and-spectator.md)'s mid-run fail-isolation applies as
    described above: viewer or curator exit never stops play, `/api/status`, frames or Pause.
 5. Use the page's **Pause** for immediate control and choose its reason (loop,

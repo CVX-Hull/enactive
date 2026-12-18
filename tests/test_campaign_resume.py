@@ -177,8 +177,37 @@ EOF_FINALS = dict(
                  observation=dict(status='unresolved', reason=NATIVE_EOF_REASON)))
 
 
+def _write_sealed_clean_store(run: Path, *, settled_through: int, tail: dict | None) -> None:
+    """A sealed store settled through its last operation, which is the driver's tail."""
+    import shutil
+    from harness.computer.store import SessionStore
+    for stale in ('session.sqlite3', 'session.sqlite3-wal', 'session.sqlite3-shm', 'store-read.lock', 'store-closing.json'):
+        (run / stale).unlink(missing_ok=True)
+    shutil.rmtree(run / 'sources', ignore_errors=True)
+    store = SessionStore(run, SESSION)
+    try:
+        db = store.connection
+        with db:
+            actor = tail['actor_id'] if tail is not None else 'actor-2'
+            db.execute("INSERT INTO actors VALUES(?,?,?,'active')", (actor, 2, 'b' * 64))
+            for seq in range(1, settled_through + 1):
+                identity = tail['operation'] if tail is not None and seq == tail['op_seq'] else f'{seq:032x}'
+                db.execute(
+                    "INSERT INTO operations(seq,id,actor,kind,created_wall,deadline,input_json,final_json,status,settled) "
+                    "VALUES(?,?,?,'observe',1,10,'[]','{\"status\":\"completed\"}','completed',1)",
+                    (seq, identity, actor))
+            db.execute('UPDATE session_state SET settled_through=?', (settled_through,))
+        store.seal_and_close()
+    finally:
+        store.close()
+
+
 def _write_sealed_quit_store(run: Path, *, settled_through: int, tail: dict, duplicate_intent: bool = False,
-                             request_kind: str = 'input') -> None:
+                             request_kind: str = 'input', final: object = 'eof',
+                             quit_disposition: str = 'delivered') -> None:
+    """`final` replaces the tail's final record (None: the custodian never finalized it);
+    `quit_disposition` is the durable receipt of the Quit key an observe cut follows."""
+    final = EOF_FINALS[request_kind] if final == 'eof' else final
     import shutil
     from harness.computer.store import SessionStore
     for stale in ('session.sqlite3', 'session.sqlite3-wal', 'session.sqlite3-shm', 'store-read.lock', 'store-closing.json'):
@@ -196,12 +225,18 @@ def _write_sealed_quit_store(run: Path, *, settled_through: int, tail: dict, dup
                     (seq, f'{seq:032x}', tail['actor_id']))
             db.execute(
                 "INSERT INTO operations(seq,id,actor,kind,created_wall,deadline,input_json,final_json,status,settled) "
-                "VALUES(?,?,?,'input',2,12,'[]',?,?,0)",
-                (tail['op_seq'], tail['operation'], tail['actor_id'], json.dumps(EOF_FINALS[request_kind]),
-                 EOF_FINALS[request_kind]['status']))
+                "VALUES(?,?,?,'input',2,12,?,?,?,0)",
+                (tail['op_seq'], tail['operation'], tail['actor_id'], json.dumps([dict(type='key', key='Q', modifiers=[])]),
+                 None if final is None else json.dumps(final), 'pending' if final is None else final['status']))
             intent = ("INSERT INTO native_intents(id,operation,op_seq,request_kind,action_index,receipt,source,timing) "
                       "VALUES(?,?,?,?,?,NULL,NULL,'{}')")
             action_index = 0 if request_kind == 'input' else None
+            if request_kind == 'observe':
+                # The Quit key itself was delivered; native EOF cut off only the observation after it.
+                db.execute("INSERT INTO native_intents(id,operation,op_seq,request_kind,action_index,receipt,source,timing) "
+                           "VALUES(?,?,?,'input',0,?,NULL,'{}')", ('0' * 32, tail['operation'], tail['op_seq'], json.dumps(
+                               dict(schema='computer-receipt/2', id='0' * 32, session=SESSION, frame=None,
+                                    disposition=quit_disposition, emitted_events=1, reason='SDL events emitted'))))
             db.execute(intent, ('1' * 32, tail['operation'], tail['op_seq'], request_kind, action_index))
             if duplicate_intent:
                 db.execute(intent, ('2' * 32, tail['operation'], tail['op_seq'], request_kind, action_index))
@@ -223,6 +258,9 @@ def sealed_with_driver(run, outcome='orderly_stop', *, settled_through=69, tail=
     if terminal_input is not None and write_store:
         _write_sealed_quit_store(run, settled_through=settled_through, tail=tail, duplicate_intent=duplicate_intent,
                                  request_kind=request_kind)
+    elif write_store:
+        _write_sealed_clean_store(run, settled_through=settled_through,
+                                  tail=tail if resume.valid_operation_tail(tail) else None)
     put(run / 'driver.json', dict(dict(
         schema=DRIVER_SCHEMA, session=SESSION, outcome=outcome, finish_up=None, actor_count=2,
         last_actor=dict(actor_id='actor-2', ref='actors/actor-2/driver-receipt.json', sha256='d' * 64),
@@ -375,6 +413,25 @@ def test_advance_and_resume_refuse_an_invalid_terminal_input(tmp_path, launched,
     assert lineage.read()[0]['claim']['state'] == 'active'
 
 
+@pytest.mark.parametrize('request_kind, store_changes', [
+    # The custodian ended before finalizing: the durable rows describe its crash, never a native EOF cut.
+    ('input', dict(final=None)),
+    ('observe', dict(final=None)),
+    # The final record claims the Quit key delivered; its durable receipt says it was rejected.
+    ('observe', dict(quit_disposition='rejected')),
+], ids=['unfinished-input', 'unfinished-observe', 'final-disagrees-with-durable-prefix'])
+def test_terminal_input_classifier_reads_the_durable_rows(tmp_path, request_kind, store_changes):
+    """I2: the EOF classifier derives the tail's delivery from durable native rows and refuses a crash or a
+    final record those rows contradict; it never fabricates a receipt or advances the prefix."""
+    run = tmp_path / 'run'
+    run.mkdir()
+    driver = dict(session=SESSION, operation_tail=QUIT_TAIL, last_actor=dict(actor_id=QUIT_TAIL['actor_id']))
+    _write_sealed_quit_store(run, settled_through=68, tail=QUIT_TAIL, request_kind=request_kind)
+    assert resume.verify_terminal_input_in_store(run, driver, 68) is not None
+    _write_sealed_quit_store(run, settled_through=68, tail=QUIT_TAIL, request_kind=request_kind, **store_changes)
+    assert resume.verify_terminal_input_in_store(run, driver, 68) is None
+
+
 def test_advance_and_resume_verify_sealed_store_duplicate_intents_save_manifest_and_closeout_digest(tmp_path, launched):
     lineage, run = launched
     # Missing session.sqlite3 must fail Quit-EOF verification.
@@ -426,6 +483,57 @@ def test_advance_and_resume_verify_sealed_store_duplicate_intents_save_manifest_
         resume.prepare_resume(run, root=tmp_path)
     with pytest.raises(ValueError, match='checkpoint'):
         resume.advance_deferred_cli(run, root=tmp_path)
+
+
+@pytest.mark.parametrize('case', [
+    'null-actor', 'list-operation', 'bool-seq', 'extra-seal-field', 'open-seal', 'seal-session',
+    'store-tail-id', 'store-extra-operation', 'store-settled', 'store-missing',
+])
+def test_clean_closeout_validates_nested_records_and_compares_the_sealed_store(tmp_path, launched, case):
+    """The clean path (no terminal unacknowledged input) applies closed nested validation and the store check."""
+    _, run = launched
+    tail = dict(QUIT_TAIL, op_seq=69)
+    driver_changes, receipt_changes = {}, {}
+    if case == 'null-actor':
+        driver_changes = dict(operation_tail=dict(tail, actor_id=None))
+    elif case == 'list-operation':
+        driver_changes = dict(operation_tail=dict(tail, operation=['9' * 32]))
+    elif case == 'bool-seq':
+        driver_changes = dict(operation_tail=dict(tail, op_seq=True), settled_through=True)
+    elif case == 'extra-seal-field':
+        receipt_changes = dict(store_seal=dict(session=SESSION, sealed=True, settled_through=69, wal_bytes=0, extra=1))
+    elif case == 'open-seal':
+        receipt_changes = dict(store_seal=dict(session=SESSION, sealed=True, settled_through=69, wal_bytes=4096))
+    elif case == 'seal-session':
+        receipt_changes = dict(store_seal=dict(session='e' * 32, sealed=True, settled_through=69, wal_bytes=0))
+    sealed_with_driver(run, settled_through=69, tail=tail, driver_changes=driver_changes,
+                       receipt_changes=receipt_changes)
+    from contextlib import closing
+    import sqlite3
+    if case.startswith('store-') and case != 'store-missing':
+        with closing(sqlite3.connect(run / 'session.sqlite3')) as db, db:
+            if case == 'store-tail-id':
+                db.execute('UPDATE operations SET id=? WHERE seq=69', ('8' * 32,))
+            elif case == 'store-extra-operation':
+                db.execute("INSERT INTO operations(seq,id,actor,kind,created_wall,deadline,input_json,status,settled) "
+                           "VALUES(70,?,'actor-2','input',1,10,'[]','pending',0)", ('7' * 32,))
+            else:
+                db.execute('UPDATE session_state SET settled_through=68')
+    elif case == 'store-missing':
+        (run / 'session.sqlite3').unlink()
+    receipt = read(run / 'receipt.json')
+    with pytest.raises(ValueError, match='operation tail|Sealed store'):
+        resume.read_closeout_driver(run, receipt, expected_outcome='orderly_stop', verify_save=True)
+    with pytest.raises(ValueError, match='operation tail|Sealed store'):
+        resume.advance_deferred_cli(run, root=tmp_path)
+
+
+def test_clean_closeout_accepts_the_matching_sealed_store(tmp_path, launched):
+    _, run = launched
+    sealed_with_driver(run, settled_through=69, tail=dict(QUIT_TAIL, op_seq=69))
+    driver = resume.read_closeout_driver(run, read(run / 'receipt.json'), expected_outcome='orderly_stop',
+                                         verify_save=True)
+    assert driver['operation_tail'] == dict(QUIT_TAIL, op_seq=69)
 
 
 def test_resume_refuses_a_driver_tampered_after_advancement(tmp_path, launched):

@@ -49,9 +49,14 @@ The manifest's `target` is one bound prepared-target descriptor with the closed 
 `executable` and `adapter` (each `{path, sha256}`: the installed game binary and the qualified
 bridge), `argv` (1–32 explicit strings whose first entry is a frozen `initial_files` wrapper), `cwd` and `userdir`
 (canonical project-local directories, never symlinks), `env` and `lock` (the exact shared game lock
-of the preparation/userdir). Preflight verifies it, and the custodian verifies it again under the held
-game lock immediately before launch, so the launched executable, adapter, wrapper, working directory
-and userdir are the frozen ones; nothing about the target is derived from another path.
+of the preparation/userdir). The launch itself names the attested executable and userdir: either
+`argv` is exactly the prepared wrapper whose bytes `harness/prepared_app.py` generates for the
+project root (it executes the prepared executable with the prepared userdir), or `argv[0]` is the
+attested executable and the userdir appears as an argument or is the working directory. Preflight
+verifies it, and the custodian verifies the same descriptor again under the held game lock immediately
+before launch; that one descriptor supplies the launch and the save capture, so the launched
+executable, adapter, wrapper, working directory and userdir are the frozen ones; nothing about the
+target is derived from another path.
 Keep the prepared wrapper/windowed project userdir
 and normal input configuration. The target receives only the permitted environment
 and inherited mechanical descriptors, not provider credentials.

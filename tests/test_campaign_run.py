@@ -1,4 +1,5 @@
 """Frozen package and custodian checks with a synthetic target and no paid routes."""
+import contextlib
 import hashlib
 import json
 import os
@@ -27,7 +28,7 @@ from tools.campaign_player import run_hosts, settled_tail
 from tools.campaign_resume import atomic_sidecar, checkpoint_board, read_closeout_driver, settled_closeout
 from tools.configure_player_tools import configuration
 from tools.knowledge_export import export
-from tools.lineage_head import Lineage, lineage_key
+from tools.lineage_head import Lineage, hold_supervisor_live, lineage_key
 from tools.player_working_state import empty_working_state, serialize_working_state
 
 SESSION = 'a' * 32
@@ -77,7 +78,8 @@ def package(root, *, world='fixture-world', lineage='fixture-lineage', context=N
     def pin(path):
         return dict(path=str(path), sha256=file_sha256(path))
 
-    target = dict(executable=pin(root / 'native'), adapter=pin(root / 'library'), argv=[str(root / 'native')],
+    target = dict(executable=pin(root / 'native'), adapter=pin(root / 'library'),
+                  argv=[str(root / 'native'), '--userdir', str(root / 'user')],
                   cwd=str(root), env={}, userdir=str(root / 'user'),
                   lock=str(game_lock_path(root / '.runtime').resolve()))
     profile = dict(schema='campaign-run/20', context=context or {}, session=SESSION, source_commit=COMMIT,
@@ -261,7 +263,8 @@ def store_operation(store, n, *, actor='actor-1', kind='input', intents=None, de
     operation = dict(schema=OPERATION_SCHEMA, operation_id=f'{n:032x}', session=SESSION, actor_id=actor, kind=kind,
                      status='pending', created_wall=100., receipts=[], source=None, storage=store.storage,
                      reason='Original operation in progress', handoff=None, delivery=delivery, observation=None)
-    operation['seq'] = store.begin(operation, [], deadline=500.)
+    actions = [dict(type='key', key='Q', modifiers=[])] * (delivery['actions'] if delivery else 0)
+    operation['seq'] = store.begin(operation, actions, deadline=500.)
     for index, (request_kind, action_index, receipted) in enumerate(intents):
         native = f'{n * 16 + index:032x}'
         store.native_intent(operation['operation_id'], native, request_kind, action_index)
@@ -298,8 +301,11 @@ def quit_eof(store, *, kind='input', cut='input', reason=NATIVE_EOF_REASON, gap=
     store_operation(store, 3, actor='actor-2', kind=kind, **case)
 
 
+RELEASE_TOKEN = '7' * 64
+
+
 def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024', origin=NATIVE_EOF_REASON,
-              returncode=0, pause=False, supervisor_exit=None):
+              returncode=0, pause=False, supervisor_exit=None, supervisor_owned=True, release=None):
     """Run the custodian over a synthetic target whose real store `operations` populates."""
     curator = dict(schema='curator-runner-config/5', arm='terra',
                    knowledge_root=str(tmp_path / '.runtime/knowledge/stand-in'))
@@ -386,32 +392,30 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
     serve = Mock(return_value=(Mock(), Mock()))
     for key, value in dict(OwnedTarget=target_factory, ComputerRuntime=Runtime, Application=Mock(), run_hosts=hosts, serve=serve).items():
         monkeypatch.setattr(campaign_run, key, value)
-    release = directory / 'private' / 'admission-release.json'
-    release.parent.mkdir(parents=True, exist_ok=True)
     read_fd, write_fd = os.pipe()
     if supervisor_exit == 'admission':
-        original = campaign_run.read_json
+        original = campaign_run._await_admission
 
-        def lose_supervisor(path, maximum):
-            if path == release:
-                os.close(write_fd)
-                monkeypatch.setattr(campaign_run, 'read_json', original)
-            return original(path, maximum)
+        def lose_supervisor(stopped):
+            os.close(write_fd)
+            return original(stopped)
 
-        monkeypatch.setattr(campaign_run, 'read_json', lose_supervisor)
+        monkeypatch.setattr(campaign_run, '_await_admission', lose_supervisor)
     else:
-        release.write_text(json.dumps(dict(session=SESSION, token='release-token')))
+        # The supervisor's admission release: its token line on the bound ownership pipe.
+        os.write(write_fd, (RELEASE_TOKEN + '\n').encode() if release is None else release)
+    lock = hold_supervisor_live(directory) if supervisor_owned else contextlib.nullcontext()
     try:
-        receipt = campaign_run.run_campaign(directory, capabilities=CAPS, fence_token='fence',
-                                            supervisor_pause_url='http://127.0.0.1:12345/api/pause',
-                                            admission_release_file=release, admission_release_token='release-token',
-                                            supervisor_fd=read_fd)
+        with lock:
+            receipt = campaign_run.run_campaign(directory, capabilities=CAPS, fence_token='fence',
+                                                supervisor_pause_url='http://127.0.0.1:12345/api/pause',
+                                                admission_release_token=RELEASE_TOKEN, supervisor_fd=read_fd)
     finally:
         os.close(read_fd)
         if supervisor_exit is None:
             os.close(write_fd)
     custody_closed.assert_called_once()
-    if supervisor_exit is not None:
+    if supervisor_exit is not None or not supervisor_owned or release is not None:
         return directory, receipt, None
     assert {k: serve.call_args.kwargs[k] for k in ('fence_token', 'supervisor_pause_url')} == dict(
         fence_token='fence', supervisor_pause_url='http://127.0.0.1:12345/api/pause')
@@ -431,36 +435,94 @@ def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path,
     assert request['last_operation'] is None and request['drain_deadline_wall'] > receipt['ended_at']
 
 
-def test_admission_waits_for_the_exact_release_and_yields_to_a_stop(tmp_path):
-    path = tmp_path / 'admission-release.json'
-    stopped = threading.Event()
-    other = tmp_path / 'other.json'
-    other.write_text(json.dumps(dict(session=SESSION, token='t')))
-    path.symlink_to(other)  # a symlink never releases, even with the right content
-    threading.Timer(.2, stopped.set).start()
-    with pytest.raises(ValueError, match='Cancelled before actor admission'):
-        campaign_run._await_admission(path, SESSION, 't', stopped)
-    path.unlink()
-    path.write_text(json.dumps(dict(session=SESSION, token='wrong')))
-    stopped.clear()
-    threading.Timer(.2, stopped.set).start()
-    with pytest.raises(ValueError, match='Cancelled'):
-        campaign_run._await_admission(path, SESSION, 't', stopped)
-    path.write_text(json.dumps(dict(session=SESSION, token='t')))
-    campaign_run._await_admission(path, SESSION, 't', threading.Event())
+def _ownership(token=RELEASE_TOKEN):
+    """A started cancellation latch bound to a fresh ownership pipe; returns it and the pipe's write end."""
+    read_fd, write_fd = os.pipe()
+    owner = SimpleNamespace(channel=None)
+    latch = campaign_run._Cancellation(owner, read_fd, token)
+    latch.start()
+    return latch, read_fd, write_fd
 
 
-def test_supervised_custodian_requires_admission_release_credentials(tmp_path, monkeypatch):
+@pytest.mark.parametrize('sent, admitted', [
+    ((RELEASE_TOKEN + '\n').encode(), True),
+    ((RELEASE_TOKEN[:32] + '\n').encode(), False),
+    (b'{"session": "' + SESSION.encode() + b'", "token": "' + RELEASE_TOKEN.encode() + b'"}\n', False),
+    (None, False),
+], ids=['exact-token', 'wrong-token', 'forged-file-payload', 'supervisor-eof'])
+def test_admission_arrives_only_as_the_exact_token_on_the_ownership_pipe(sent, admitted):
+    latch, read_fd, write_fd = _ownership()
+    try:
+        if sent is None:
+            os.close(write_fd)
+        else:
+            os.write(write_fd, sent)
+        if admitted:
+            campaign_run._await_admission(latch)
+            assert latch.admitted.is_set() and not latch.is_set()
+            os.close(write_fd)  # after admission, supervisor EOF still cancels custody
+            assert latch.stopped.wait(2) and latch.reason() == 'Campaign supervisor exited'
+        else:
+            with pytest.raises(ValueError, match='Cancelled before actor admission'):
+                campaign_run._await_admission(latch)
+            assert not latch.admitted.is_set()
+            if sent is not None:
+                assert latch.reason() == 'Supervisor ownership channel sent an invalid admission'
+                os.close(write_fd)
+    finally:
+        latch.close()
+        os.close(read_fd)
+
+
+def test_a_stop_wins_before_admission():
+    latch, read_fd, write_fd = _ownership()
+    try:
+        threading.Timer(.2, latch._signal, (signal.SIGTERM, None)).start()
+        with pytest.raises(ValueError, match='Cancelled before actor admission'):
+            campaign_run._await_admission(latch)
+    finally:
+        latch.close()
+        os.close(write_fd)
+        os.close(read_fd)
+
+
+def test_supervised_custodian_requires_admission_release_credentials_and_an_ownership_pipe(tmp_path, monkeypatch):
     directory, profile = package(tmp_path)
     monkeypatch.setattr(campaign_run, 'preflight', lambda *_, **__: (profile, json.loads((directory / 'route.json').read_bytes()), {}))
     monkeypatch.setattr(campaign_run, 'read_lineage_config', lambda *_, **__: Lineage(tmp_path / '.runtime', profile['lineage']['key']).read_config())
-    for missing in (dict(admission_release_file=None), dict(admission_release_token=''), dict(supervisor_fd=None),
-                    dict(fence_token=''), dict(supervisor_pause_url='')):
-        arguments = dict(fence_token='fence', supervisor_pause_url='http://127.0.0.1:12345/api/pause',
-                         admission_release_file=tmp_path / 'release.json', admission_release_token='t',
-                         supervisor_fd=3) | missing
-        with pytest.raises(ValueError, match='admission release'):
-            campaign_run.run_campaign(directory, capabilities=CAPS, root=tmp_path, **arguments)
+    read_fd, write_fd = os.pipe()
+    regular = os.open(tmp_path / 'not-a-pipe', os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        for missing, diagnostic in ((dict(admission_release_token=''), 'admission release'),
+                                    (dict(admission_release_token='t'), 'admission release'),
+                                    (dict(fence_token=''), 'admission release'),
+                                    (dict(supervisor_pause_url=''), 'admission release'),
+                                    (dict(supervisor_fd=None), 'ownership pipe'),
+                                    (dict(supervisor_fd=regular), 'ownership pipe'),
+                                    (dict(supervisor_fd=10_000), 'ownership pipe')):
+            arguments = dict(fence_token='fence', supervisor_pause_url='http://127.0.0.1:12345/api/pause',
+                             admission_release_token=RELEASE_TOKEN, supervisor_fd=read_fd) | missing
+            with pytest.raises(ValueError, match=diagnostic):
+                campaign_run.run_campaign(directory, capabilities=CAPS, root=tmp_path, **arguments)
+    finally:
+        for fd in (read_fd, write_fd, regular):
+            os.close(fd)
+
+
+def test_unowned_custodian_never_launches_or_admits(tmp_path, monkeypatch):
+    """A direct invocation without the supervisor's lifetime lock is refused under the game lock."""
+    directory, receipt, _ = custodian(tmp_path, monkeypatch, supervisor_owned=False)
+    assert receipt['outcome'] == 'incomplete' and receipt['driver_ref'] is None
+    assert 'No supervisor holds the launch transaction' in receipt['custody']['error']
+    assert not (directory / 'ready.json').exists()
+
+
+def test_forged_admission_on_the_ownership_pipe_never_admits(tmp_path, monkeypatch):
+    directory, receipt, _ = custodian(tmp_path, monkeypatch, release=b'{"token": "forged"}\n')
+    # The invalid message on the bound channel cancels custody as soon as it arrives; no actor is admitted.
+    assert receipt['outcome'] == 'interrupted' and receipt['driver_ref'] is None
+    assert receipt['custody']['error'].startswith('ValueError: Cancelled before')
+    assert not (directory / 'actors').exists()
 
 
 def planned(directory, receipt):

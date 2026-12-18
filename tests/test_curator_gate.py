@@ -265,8 +265,8 @@ def test_cold_history_schema_dedup_still_checks_cross_snapshot_provenance(tmp_pa
 
 
 @pytest.mark.parametrize('payload', [b'', b'program'], ids=['empty', 'content'])
-def test_pre_1342_tags_keep_their_empty_placeholders_readable_and_nothing_else(tmp_path, payload):
-    """Immutable tags published before #1342 carry `programs/.keep` and `tests/.keep`; only empty ones verify."""
+def test_live_gate_rejects_placeholder_snapshot_layouts(tmp_path, payload):
+    """Live curation accepts only the current layout: `programs/.keep` and `tests/.keep`, empty or not, are refused."""
     repo = seeded(tmp_path)
     for name in ('programs', 'tests'):
         (repo.path / name).mkdir()
@@ -274,11 +274,7 @@ def test_pre_1342_tags_keep_their_empty_placeholders_readable_and_nothing_else(t
     knowledge._git(repo.path, 'add', '-A')
     knowledge._git(repo.path, 'commit', '--amend', '--no-edit')
     knowledge._git(repo.path, 'tag', '-f', 'v1')
-    if payload:
-        assert_history_rejected(repo, tmp_path, 'v1', 'unsupported snapshot layout')
-    else:
-        result = run(repo, submission(tmp_path, [change_fact('fresh')], name='placeholder-history', base_version='v1'))
-        assert result['status'] == 'published', result
+    assert_history_rejected(repo, tmp_path, 'v1', 'unsupported snapshot layout')
 
 
 def test_warm_history_cache_rejects_consistent_rewrite_of_cached_tag(tmp_path):

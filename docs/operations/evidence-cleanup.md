@@ -68,7 +68,13 @@ layers a campaign's Q4 receipts above `tools.evidence seal`: from session bundle
 the evidence store it writes `campaign/receipts/sessions-verify-full.txt` (`tools.evidence verify --full`
 over the named session studies), `frame-pair-reconciliation.json` (`frame-pair-reconciliation/1`) and
 `trace-projection-4-summary.json` (`trace-projection-4-receipt/1`), then seals them as one new study
-through the campaign-agnostic `seal`. Any missing, unverifiable or leaking input refuses the whole
+through the campaign-agnostic `seal`. Each named session study must be indexed as present, contained in the
+evidence store without links, and a complete closed `campaign-run/20` session: its watch terminal binds the
+closed receipt, the receipt binds the driver record and a store seal equal to the sealed store, the driver's
+operation tail is the store's latest operation, and every actor's directory, host trace and bound frozen
+inputs (including `source-availability.json`) are present. A present secret-guard input that is not a
+readable regular file fails the projection. The receipts are trial-sealed and fully verified in staging
+before the real seal. Any missing, unverifiable or leaking input refuses the whole
 package; nothing is sealed and the staging directory is removed.
 
 This initial policy is manual; no scheduled deletion is installed. Current captured

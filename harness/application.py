@@ -51,21 +51,24 @@ class Application:
     def source_availability(self, source_ids: set[str] | list[str]) -> dict[str, Any]:
         """The custody-owned `player-source-availability/1` projection of Board source pins.
 
-        A current-session pin is indexed when the session store has its row and available while that
-        row is retained with its pixels present; an ancestor pin is indexed when the frozen source
-        index lists it and available while its indexed bytes still verify. Nothing walks directories
-        outside these two owners."""
+        A current-session pin is indexed when the session store has its row and available while custody's
+        verified read returns its retained pixels (digest checked; an integrity failure fences custody
+        exactly as a source read does); an ancestor pin is indexed when the frozen source index lists it
+        and available while its indexed bytes still verify. Nothing walks directories outside these two owners."""
         session = self.runtime.session
         indexed, available = [], []
         for identity in sorted(set(source_ids)):
             if not isinstance(identity, str):
                 continue
             if identity.startswith(session + '-'):
-                status = self.runtime.store.source_status(identity)
-                if status['metadata'] is None:
+                if self.runtime.store.source_status(identity)['metadata'] is None:
                     continue
                 indexed.append(identity)
-                if status['path'] is not None and status['path'].is_file() and not status['path'].is_symlink():
+                try:
+                    _, pixels = self.runtime.source(identity)
+                except (OSError, ValueError):
+                    continue
+                if pixels is not None:
                     available.append(identity)
             elif self.source_index is not None and self.source_index.contains(identity):
                 indexed.append(identity)

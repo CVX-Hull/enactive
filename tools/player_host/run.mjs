@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash } from 'node:crypto';
 import { link, lstat, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -64,10 +65,13 @@ async function stageWorkingState(path, state) {
 }
 
 /** The custodian's `player-source-availability/1` projection of the frozen Board's source pins: which are
- * indexed (current-session store rows or frozen index entries) and which still have verified pixels. */
-function parseSourceAvailability(bytes, session) {
+ * indexed (current-session store rows or frozen index entries) and which still have verified pixels. The
+ * bytes must be the ones the driver bound in `player-host-inputs/10` (`boundSha256`). */
+function parseSourceAvailability(bytes, session, boundSha256) {
+  if (!/^[0-9a-f]{64}$/.test(boundSha256) || createHash('sha256').update(bytes).digest('hex') !== boundSha256)
+    throw new HostError('invalid-source-availability');
   let value;
-  try { value = JSON.parse(bytes); } catch { throw new HostError('invalid-source-availability'); }
+  try { value = JSON.parse(bytes.toString('utf8')); } catch { throw new HostError('invalid-source-availability'); }
   const ids = list => Array.isArray(list) && list.length <= 4096
     && list.every(id => typeof id === 'string' && id.length > 0 && id.length <= 256) && new Set(list).size === list.length;
   if (!value || typeof value !== 'object' || Array.isArray(value)
@@ -111,7 +115,7 @@ try {
   if (mode !== 'run') throw new HostError('invalid-arguments');
   const args = parseFlags(process.argv.slice(3), new Set(['--config', '--mcp-config', '--context', '--prompt',
     '--opening', '--session', '--actor-id', '--pending-control-id', '--delivered-knowledge', '--model', '--effort',
-    '--working-state', '--working-state-out', '--source-availability', '-o']),
+    '--working-state', '--working-state-out', '--source-availability', '--source-availability-sha256', '-o']),
     new Set(['--knowledge-updates', '--parent-board-tip']));
   const [route, mcp, context, prompt, opening, knowledge, stateBytes, availability] = await Promise.all([
     readBounded(args['--config'], controller.signal), readBounded(args['--mcp-config'], controller.signal),
@@ -119,12 +123,13 @@ try {
     readBounded(args['--opening'], controller.signal),
     readFile(args['--delivered-knowledge'], {encoding:'utf8', signal:controller.signal}),
     readBounded(args['--working-state'], controller.signal, WORKING_STATE_MAX_BYTES + 1, true),
-    readBounded(args['--source-availability'], controller.signal),
+    readBounded(args['--source-availability'], controller.signal, INPUT_LIMIT_BYTES, true),
   ]);
   let workingState;
   try { workingState = parseWorkingState(stateBytes); }
   catch { throw new HostError('invalid-working-state'); }
-  const workingStateSources = parseSourceAvailability(availability, args['--session']);
+  const workingStateSources = parseSourceAvailability(availability, args['--session'],
+    args['--source-availability-sha256']);
   const outputDir = dirname(resolve(args['--working-state-out']));
   const actorsDir = dirname(outputDir);
   const commitDir = join(basename(actorsDir) === 'actors' ? dirname(actorsDir) : outputDir, 'working-state-commits');

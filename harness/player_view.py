@@ -106,6 +106,15 @@ def _operation_reason(value, delivery, observation):
                 'and are never replayed. Observe before continuing.')
     if status == 'completed' and observation is not None and observation['status'] != 'captured':
         return 'Basic operations completed; application effect is not certified; no new observation was captured'
+    if status in ('unknown', 'pending') and delivery is not None and delivery['remaining'] != 'none':
+        # A known delivered prefix survives an unresolved remainder; only the rest is unknown.
+        rest = {'unresolved': 'the effect of the rest is unknown', 'refused': 'the rest were refused',
+                'not_attempted': 'the rest were not attempted'}[delivery['remaining']]
+        return (f"Delivered {delivery['delivered']} of {delivery['actions']} basic actions; {rest}. Input is "
+                'stopped and never replayed. Call computer_result with this operation_id for the original evidence.')
+    if status == 'unknown' and observation is not None and observation['status'] == 'captured':
+        return ('Observation collected after the operation ended; input is stopped and never replayed. '
+                'Observe before continuing.')
     return {
         'completed': 'Basic operations completed; application effect is not certified',
         'sealed': 'Actor sealed; successor requires actual host/MCP quiescence',

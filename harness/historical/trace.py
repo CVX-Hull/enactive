@@ -17,6 +17,18 @@ from .archive import archive_sessions
 PACKAGE_LABELS = ('world', 'lineage', 'admission')
 #: Archived session stores this projection reads, by `(user_version, schema)`.
 ARCHIVED_STORES = {(1, 'computer-session/1'), (2, 'computer-session/2')}
+#: The bound-terminal archives (`campaign-run/18` and `/19`) end with this record. They also open with
+#: `campaign-watch-start/5`, name actor directories `actor-<N>` and label only world and lineage.
+BOUND_TERMINAL = 'campaign-watch-terminal/5'
+
+
+def _shape(combination) -> tuple[tuple[str, ...], str, bool]:
+    """The label fields, watch-start version and actor naming the registered combination recorded."""
+    versions = combination.versions
+    if versions['run_ending'] == BOUND_TERMINAL:
+        return ('world', 'lineage'), 'campaign-watch-start/5', True
+    fields = ('lineage', 'admission') if versions['manifest'] == 'campaign-run/10' else PACKAGE_LABELS
+    return fields, 'campaign-watch-start/4', False
 
 
 def archived_manifests(*, index: Path | None = None) -> dict[str, str]:
@@ -34,6 +46,8 @@ def project_historical(sessions, out, *, memory=None, journal=None, index=None):
     if any(out.resolve().is_relative_to(session.resolve()) for session in sessions):
         raise ProjectionError(f'{out}: historical projection output must be outside the source runs')
 
+    shapes: dict[Path, tuple[tuple[str, ...], str, bool]] = {}
+
     def contract(session, session_id, package):
         entry = entries.get(session_id)
         if entry is None:
@@ -42,7 +56,8 @@ def project_historical(sessions, out, *, memory=None, journal=None, index=None):
         expected = versions['manifest']
         if not isinstance(package, dict) or package.get('schema') != expected or package.get('session') != session_id:
             raise ProjectionError(f'{session}: historical manifest must identify {session_id} with {expected}')
-        fields = ('lineage', 'admission') if expected == 'campaign-run/10' else PACKAGE_LABELS
+        shapes[session] = _shape(entry.combination)
+        fields = shapes[session][0]
         host = versions['host'], versions['host_telemetry']
         return (fields, entry.combination.inputs is not None, host,
                 _arguments if host[0] == 'player-host/14' else _archived_arguments,
@@ -57,10 +72,16 @@ def project_historical(sessions, out, *, memory=None, journal=None, index=None):
         path.write_text(json.dumps(store, sort_keys=True, ensure_ascii=False, indent=1))
         return (path,)
 
+    def actors(session):
+        return _actors(session, numbered=shapes[session][2])
+
+    def labels(session, session_id, **options):
+        return _labels(session, session_id, start=shapes[session][1], **options)
+
     return _project(sessions, out, journal=journal, package_contract=contract,
                     write_artifacts=write_memory if memory is not None else None,
                     read_journal=_read_journal,
-                    read_steps=_steps, read_actors=_actors, read_labels=_labels)
+                    read_steps=_steps, read_actors=actors, read_labels=labels)
 
 
 def _private_filter():
@@ -117,12 +138,18 @@ def _read_journal(path):
     return journal.read(path)
 
 
-def _actors(run):
-    return [(path.name, f'actor-{int(path.name)}') for path in sorted((run / 'actors').iterdir(), key=lambda p: p.name)
-            if path.is_dir() and not path.is_symlink() and re.fullmatch(r'[0-9]{3}', path.name) and int(path.name) >= 1]
+def _actors(run, *, numbered):
+    """Actor directories as `(name, projected actor ID)`: `actor-<N>` in the bound-terminal archives, else `NNN`."""
+    pattern = r'actor-([1-9][0-9]*)' if numbered else r'([0-9]{3})'
+    found = []
+    for path in (run / 'actors').iterdir():
+        match = re.fullmatch(pattern, path.name)
+        if path.is_dir() and not path.is_symlink() and match and int(match[1]) >= 1:
+            found.append((int(match[1]), path.name))
+    return [(name, f'actor-{ordinal}') for ordinal, name in sorted(found)]
 
 
-def _labels(session, session_id, *, package_schema, fields, context_required):
+def _labels(session, session_id, *, start, package_schema, fields, context_required):
     result = dict(world=None, lineage=None, admission=None, context={}, parent_checkpoint_sha256=None,
                   label_check=None, label_error=None)
     try:
@@ -130,7 +157,7 @@ def _labels(session, session_id, *, package_schema, fields, context_required):
         _, opening = _label_evidence(session/'watch-start.json', 65536, 'supervisor-digest')
         if package.get('schema') != package_schema or package.get('session') != session_id:
             raise _LabelEvidenceError('manifest-schema', 'historical package is not bound to the session')
-        if (not isinstance(opening, dict) or opening.get('schema') != 'campaign-watch-start/4'
+        if (not isinstance(opening, dict) or opening.get('schema') != start
                 or opening.get('session') != session_id
                 or opening.get('manifest_sha256') != hashlib.sha256(data).hexdigest()):
             raise _LabelEvidenceError('supervisor-digest', 'historical launch is not bound to the manifest')

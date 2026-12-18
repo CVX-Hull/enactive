@@ -22,8 +22,6 @@ from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as 
 from .knowledge import SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata
 
 _COVERAGE_KEYS = {'schema', 'session', 'actor', 'last_step'}
-#: Empty files every tag published before #1342 carries; read-only history, never written again.
-PUBLISHED_PLACEHOLDERS = frozenset({'programs/.keep', 'tests/.keep'})
 
 _RESULT_KEYS = {'schema', 'operation', 'operation_id', 'status', 'base_version', 'restored_from',
                 'version', 'submission', 'session', 'from_drafts', 'diagnostics', 'restore'}
@@ -218,11 +216,8 @@ def _history(repo: Repository) -> tuple[Mapping[str, dict[str, bytes]], set[str]
             for version in uncached:
                 files = snapshots[version]
                 try:
-                    # Tags published before #1342 carry two empty placeholder files. Git history is immutable,
-                    # so they stay readable there; new snapshots never create them.
-                    layout = set(files) - {'coverage.json'}
-                    if (layout not in (required, required | PUBLISHED_PLACEHOLDERS)
-                            or any(files[name] for name in layout & PUBLISHED_PLACEHOLDERS)):
+                    # Live curation accepts only the current snapshot layout.
+                    if set(files) - {'coverage.json'} != required:
                         raise ValueError('unsupported snapshot layout')
                     if _knowledge_metadata(files['knowledge.json']) != {'schema': SCHEMA, 'game': repo.game}:
                         raise ValueError('foreign knowledge metadata')

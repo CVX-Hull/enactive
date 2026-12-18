@@ -1,6 +1,7 @@
 """SQLite and filesystem acceptance for the continuous-play mechanical store."""
 import fcntl
 import hashlib
+import json
 from pathlib import Path
 import sqlite3
 import threading
@@ -124,6 +125,73 @@ def test_unknown_status_never_settles_even_when_original_delivery_later_arrives(
     store.record_collection(native, receipt(native), None)
     assert store.settled_through() == 0
     assert not store.deliveries_settled()
+
+
+KEY = dict(type='key', key='a', modifiers=[])
+
+
+def begin_input(store, n, actions):
+    operation = dict(schema=OPERATION_SCHEMA, operation_id=f'{n:032x}', session=SESSION, actor_id=ACTOR,
+                     kind='input', created_wall=100, receipts=[], source=None, storage=store.storage,
+                     reason='', handoff=None)
+    operation['seq'] = store.begin(operation, actions, deadline=500.)
+    return operation
+
+
+@pytest.mark.parametrize('case,expected', [
+    # Delivered, delivered (with a wait between them proven elapsed), then a request with no receipt.
+    ('unreceipted', dict(actions=4, delivered=3, remaining='unresolved', reason=store_module.CUSTODY_ENDED_REASON)),
+    # Every native request is durable before publication: no intent means never attempted.
+    ('no-intent', dict(actions=4, delivered=3, remaining='not_attempted', reason=store_module.CUSTODY_ENDED_REASON)),
+    ('rejected', dict(actions=4, delivered=3, remaining='refused', reason='Original receipt')),
+])
+def test_an_unfinished_input_reports_the_durable_delivered_prefix(make_store, case, expected):
+    """I2: a custodian that ended before finalizing leaves the prefix its native receipts prove, never None."""
+    store = make_store()
+    operation = begin_input(store, 1, [KEY, dict(type='wait', seconds=.1), KEY, KEY])
+    for index, native in ((0, '1' * 32), (2, '2' * 32)):
+        store.native_intent(operation['operation_id'], native, 'input', index)
+        store.native_result(native, receipt(native), None)
+    if case != 'no-intent':
+        store.native_intent(operation['operation_id'], '3' * 32, 'input', 3)
+    if case == 'rejected':
+        store.native_result('3' * 32, receipt('3' * 32, disposition='rejected'), None)
+    value = store.operation(operation['operation_id'], ACTOR)
+    assert (value['status'], value['delivery']) == ('pending', expected)
+    assert value['observation'] == dict(status='skipped', reason='Delivery ended before observation')
+    assert store.connection.execute('SELECT final_json FROM operations').fetchone() == (None,)
+
+
+def test_an_unfinished_fully_delivered_input_reports_its_unresolved_observation(make_store):
+    store = make_store()
+    operation = begin_input(store, 1, [KEY, dict(type='wait', seconds=.1)])
+    store.native_intent(operation['operation_id'], '1' * 32, 'input', 0)
+    store.native_result('1' * 32, receipt('1' * 32), None)
+    store.native_intent(operation['operation_id'], '2' * 32, 'observe', None)
+    value = store.operation(operation['operation_id'], ACTOR)
+    assert value['delivery'] == dict(actions=2, delivered=2, remaining='none', reason=None)
+    assert value['observation'] == dict(status='unresolved', reason=store_module.CUSTODY_ENDED_REASON)
+
+
+def test_late_collection_resolves_the_effective_observation_and_keeps_the_original_outcome(make_store):
+    """I2: a frame collected after the final record makes the observation captured; status and reason stay."""
+    store = make_store()
+    operation = begin(store, 1)
+    native = f'{1:032x}'
+    store.native_intent(operation['operation_id'], native, 'observe', None)
+    unresolved = dict(status='unresolved', reason='Native receive failed: Native channel EOF')
+    final = dict(operation, status='unknown', reason=unresolved['reason'], delivery=None, observation=unresolved)
+    store.finish(final)
+    assert store.operation(operation['operation_id'])['observation'] == unresolved
+    source_id = capture(store, operation, 1)
+    store.record_collection(native, receipt(native, {'capture_id': 1}), source_id)
+    value = store.operation(operation['operation_id'])
+    assert value['observation'] == dict(status='captured', reason=None)
+    assert (value['status'], value['reason']) == ('unknown', unresolved['reason'])
+    assert value['source']['source_id'] == source_id
+    # The stored final record is the original outcome, unchanged by the read.
+    stored = json.loads(store.connection.execute('SELECT final_json FROM operations').fetchone()[0])
+    assert stored['observation'] == unresolved
 
 
 def test_wal_truncate_is_nonblocking_under_reader_and_seal_waits_for_shared_lock(make_store):

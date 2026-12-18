@@ -37,7 +37,9 @@ async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraAr
   const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json'),context:join(dir,'context.txt'),knowledge:join(dir,'delivered-knowledge.json'),prompt:join(dir,'prompt.txt'),opening:join(dir,'opening.txt'),final:join(dir,'final.txt'), boardIn:join(dir,'working-state.json'), boardOut:join(dir,'working-state-final.json'), availability:join(dir,'source-availability.json')};
   await Promise.all([writeFile(paths.route,JSON.stringify(route)),writeFile(paths.mcp,JSON.stringify(mcp)),writeFile(paths.context,'Frozen player guide'),writeFile(paths.prompt,'Offline mission'),writeFile(paths.opening,'Actor opening: offline fixture.'),writeFile(paths.final,'reserved'),writeFile(paths.boardIn,serializeWorkingState(emptyWorkingState())),writeFile(paths.knowledge,JSON.stringify(emptyKnowledge())),writeFile(paths.availability,JSON.stringify(availability()))]);
   await setup(paths, dir);
-  const child=spawn(process.execPath,[runner,'run','--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--opening',paths.opening,'--session','2'.repeat(32),'--actor-id','actor-3','--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--working-state',paths.boardIn,'--working-state-out',paths.boardOut,'--source-availability',paths.availability,'--model','fixture','--effort','off','-o',paths.final,...await extraArgs(dir)],{cwd:dir,env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
+  // The driver binds the availability bytes it froze; a setup may pin a different digest.
+  const availabilityDigest=paths.availabilityDigest??createHash('sha256').update(await readFile(paths.availability)).digest('hex');
+  const child=spawn(process.execPath,[runner,'run','--source-availability-sha256',availabilityDigest,'--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--opening',paths.opening,'--session','2'.repeat(32),'--actor-id','actor-3','--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--working-state',paths.boardIn,'--working-state-out',paths.boardOut,'--source-availability',paths.availability,'--model','fixture','--effort','off','-o',paths.final,...await extraArgs(dir)],{cwd:dir,env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
   t.after(()=>{if(child.exitCode===null) child.kill('SIGKILL');});
   let stdout='',stderr='';child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
   child.stdin.on('error',()=>{});
@@ -487,6 +489,14 @@ test('CLI refuses the retired flags and invalid Board input before provider cont
     assert.equal((await malformed.finished)[0], 1);
     assert.equal(malformed.read().events.at(-1).reason,'invalid-source-availability', JSON.stringify(projection));
   }
+  // Valid-shaped bytes that differ from the frozen binding are refused before parsing.
+  const tampered = await cli(t, () => assert.fail('no inference for rebound availability'), {}, ['observe'],
+    undefined, async paths => {
+      paths.availabilityDigest = createHash('sha256').update(await readFile(paths.availability)).digest('hex');
+      await writeFile(paths.availability, JSON.stringify(availability(ids, ids)));
+    });
+  assert.equal((await tampered.finished)[0], 1);
+  assert.equal(tampered.read().events.at(-1).reason, 'invalid-source-availability');
 });
 
 test('CLI refuses finish and preserves attempted spend when Board persistence fails', async t => {
