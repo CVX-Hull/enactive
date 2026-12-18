@@ -565,7 +565,7 @@ version adoption with no player-facing changes. Host telemetry version is 19.
 ## Private Operational Notes
 
 The driver can pass `--operational-notes` with `--inputs-manifest`. The
-`player-host-inputs/8` manifest carries `session`, `actor_id`,
+`player-host-inputs/9` manifest carries `session`, `actor_id`,
 `operational_notes_sha256`, the driver's `files` hash map, and
 `knowledge_updates` (filename or null). The host checks the schema and
 actor/session binding plus the SHA-256 of the exact Notes bytes before parsing.
@@ -587,9 +587,10 @@ when a goal, premise or readiness condition changes. `aim` (`<= 320` UTF-8 bytes
 the overarching objective across cuts and lifecycle boundaries (omitting `aim` preserves it; `null` clears it).
 The plan allows up to six items,
 at most one `active`, an observable `ready_when` on every parked item (optional on the
-active one), optional `abandon_when` on either status and host-owned per-item `progress: {decisions, rewrites, cuts}`, and up to six earned `refs` per item. A kept ID that omits `ready_when`
-retains its prior value, and an explicit `null` clears it on the active item. The same retention applies to
-`abandon_when`, which can be cleared on either status. Both conditions are bounded to 160 UTF-8 bytes. The host
+active one), optional `abandon_when` on either status and host-owned per-item `progress: {decisions, rewrites, cuts}`, and up to six earned `refs` per item. A kept ID that keeps its status and omits a
+condition retains its prior value; an explicit `null` clears `ready_when` on the active item and `abandon_when`
+on either status. A status switch is stricter: parking needs `ready_when`, activating clears an omitted
+`ready_when`, and every `active`/`parked` switch must send `abandon_when` (text or `null`). Both conditions are bounded to 160 UTF-8 bytes. The host
 assigns IDs, writes each parked item's `parked_at_cut` anchor (kept while the item stays
 parked), tracks per-item `progress` (flushed at commits and surfaced with live accrued delta in notices), shows the derived `parked_cuts` in the plan view, preserves the stamp of an unchanged
 ref, keeps the newest six removed rows as `recent_closed`, and returns the

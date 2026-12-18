@@ -760,6 +760,44 @@ def test_bare_computer_sessions_have_no_package_labels(tmp_path):
     assert entry['actors'][0]['frames'] == 1
 
 
+def _source_read(schema: str) -> dict:
+    """A `player_source` tool-result event whose text is a recalled frame of the given source-read version."""
+    value = dict(schema=schema, status='available', source_id=f'{SESSION_ID}-2', recall='recalled earlier frame')
+    if schema == 'player-source-read/3':
+        value['origin'] = dict(scope='current-session', actor='actor-1', op_seq=1)
+    return dict(type='tool-result', tool_call_id='s1', tool='player_source', wall_time='t',
+                result=dict(isError=False, content=[dict(type='text', text=json.dumps(value))]))
+
+
+@pytest.mark.parametrize('schema,accepted', [('player-source-read/3', True), ('player-source-read/2', False)])
+def test_live_trace_readers_reject_a_retired_source_read_version(tmp_path, schema, accepted):
+    """R1 #1445: a current `/20` trace carrying a `/2` source read fails both live readers; `/2` stays historical."""
+    from harness.evaluation.core.records import EvaluationError
+    from harness.evaluation.core.sources import iter_host
+    session = make_session(tmp_path)
+    record_package(session, labels=dict(world=None, lineage=None))
+    host = session/'actors'/'actor-1'/'host.jsonl'
+    start = dict(type='tool-start', tool_call_id='s1', tool='player_source', arguments=dict(source_id=f'{SESSION_ID}-2'))
+    host.write_text(host.read_text() + '\n' + json.dumps(start) + '\n' + json.dumps(_source_read(schema)) + '\n')
+    decoded = tmp_path/'decoded.jsonl'
+    decoded.write_text('\n'.join(json.dumps(event) for event in (
+        dict(type='host-start', schema='player-host/20', telemetry_version=20, actor_id='actor-1'),
+        start, _source_read(schema))) + '\n')
+    if accepted:
+        assert [event.type for event in iter_host(decoded, 'actor-1')][-1] == 'tool-result'
+        entry, = project([session], tmp_path/'trace')['sessions']
+        assert entry['actors'][0]['directory'] == 'actor-1'
+        return
+    with pytest.raises(EvaluationError, match='expected source read schema player-source-read/3'):
+        list(iter_host(decoded, 'actor-1'))
+    decoded.unlink()
+    with pytest.raises(ProjectionError, match="unsupported source read 'player-source-read/2'"):
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
+    # Historical inspection decodes its own archived traces; the projection rule applies only to current ones.
+    assert tool_result(_source_read(schema)['result'], 'player_source', current=False)['schema'] == schema
+
+
 @pytest.mark.parametrize('schema,telemetry', [('player-host/20', 3), ('player-host/19', 19), ('player-host/18', 18), ('player-host/17', 17), ('player-host/15', 15), ('player-host/14', 14)])
 def test_current_package_rejects_unsupported_host_telemetry(tmp_path, schema, telemetry):
     session = make_session(tmp_path)

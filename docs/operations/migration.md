@@ -29,7 +29,7 @@ lineage. Preserve the previous stores as sealed evidence. Build new exports thro
 
 | Surface | Live versions |
 | --- | --- |
-| Admission and host | `campaign-run/19`, `player-host/20` with telemetry 20, `player-host-inputs/8` |
+| Admission and host | `campaign-run/19`, `player-host/20` with telemetry 20, `player-host-inputs/9` |
 | Lineage, spend and finish-up | `lineage-head/3`, `lineage-config/2`, `operational-notes-head/1`, `spend-authorization/4` (rolling envelope held by the supervisor-owned `tools/spend_broker.py`), `finish-up-request/1` |
 | Working state and Resume | `player-working-state/5` |
 | Curator store and submissions | `curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `operational-notes/2`, `sleep-consolidation/2` |

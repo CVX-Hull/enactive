@@ -89,8 +89,8 @@ def test_player_guide_states_pin_kind_effects_and_parked_item_review():
     # Status-sensitive commitment lifecycle (#1445): omitted conditions survive only an unchanged status.
     assert "When you keep an item's `id` and `status`, omit either condition to retain its value." in guide
     assert ("parking an item needs its `ready_when` in that update, activating it clears `ready_when` unless you "
-            "send one, and switching between `active` and `parked` must restate `abandon_when` or clear it with "
-            "`null`.") in guide
+            "send one, and every switch between `active` and `parked` must send `abandon_when`, either restated or "
+            "`null`, even when it was already empty.") in guide
     assert "never the continued absence of its `ready_when`" in guide
     assert "Use `null` to clear `abandon_when` or an active item's `ready_when`." in guide
     # A routine cut is never a reload, and a recalled frame is never the current screen.

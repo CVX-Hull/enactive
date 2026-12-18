@@ -1023,12 +1023,12 @@ def test_current_knowledge_and_context_metrics(tmp_path):
     for tool in ('player_knowledge_read', 'player_knowledge_query'):
         run.call(actor, tool, {}, {})
     run.call(actor, 'player_knowledge_read', {}, {}, error=True)
-    # Only a current-schema origin whose scope is an ancestor session counts; the capturing actor is not the reader.
+    # Only an origin whose scope is an ancestor session counts; the capturing actor is not the reader. A retired
+    # `player-source-read/2` result fails the live trace reader outright (tests/test_trace_projection.py).
     for schema, clickable, origin in [
         ('player-source-read/3', False, dict(session='a' * 32, actor='actor-2', op_seq=1, scope='ancestor-session')),
         ('player-source-read/3', True, dict(session='b' * 32, actor='actor-1', op_seq=4, scope='current-session')),
         ('player-source-read/3', True, dict(session='b' * 32, actor='actor-2', op_seq=1, scope='current-session')),
-        ('player-source-read/2', False, dict(admission='s01', actor='001', step=1)),
         ('player-source-read/3', False, None),
     ]:
         run.call(actor, 'player_source', {}, dict(schema=schema, clickable=clickable, origin=origin))
@@ -1043,7 +1043,7 @@ def test_current_knowledge_and_context_metrics(tmp_path):
         ('knowledge.deliveries', 'refused'): (1, 1, 5),
         ('knowledge.deliveries', 'undelivered'): (1, 1, 5),
         'context.uncovered_cuts': (1, 1, 2),
-        'source.ancestor_reads': (1, 1, 6),
+        'source.ancestor_reads': (1, 1, 5),
     }
     for name, values in expected.items():
         row = metrics[name]

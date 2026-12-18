@@ -21,7 +21,7 @@ The evaluator reads one run directory read-only:
 - `sources/*.png`;
 - each `actors/actor-N/host.jsonl` (`player-host/20`, telemetry 20), including its per-request context
   manifest;
-- `actors/actor-N/frozen.json` (`player-host-inputs/8`) and matching frozen
+- `actors/actor-N/frozen.json` (`player-host-inputs/9`, which binds `opening.txt`) and matching frozen
   `delivered-knowledge/7`;
 - available `player-working-state/5` input and lifecycle output for verified continuity evidence;
 - frozen references to `lineage-head/3` and `spend-authorization/4` in current

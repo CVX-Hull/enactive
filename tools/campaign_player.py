@@ -723,7 +723,8 @@ def _actor_prompt(directory, profile, index):
 
 
 def _actor_opening(profile, index):
-    """The one-time admission facts for this actor (`player-host/20`): only its first request carries them."""
+    """The one-time admission facts for this actor (`player-host/20`): the host appends them once to the opening
+    user message, which every request keeps until the first context cut replaces it."""
     if index > 1:
         opening = (f'Actor opening: you continue this mechanical session after actor-{index - 1} sealed its handoff. '
                    'You open with zero pending uncertain operations, and its committed working state and summary '
@@ -739,7 +740,7 @@ def _actor_opening(profile, index):
     else:
         opening = ('Actor opening: you are the first actor of this admission and open with zero pending uncertain '
                    'operations.')
-    return opening + ' This opening notice is sent once; later context cuts do not repeat it.'
+    return opening + ' This opening notice belongs to your opening context only; context cuts do not repeat it.'
 
 
 def run_hosts(directory: Path, profile: dict, route: dict, application, capabilities: dict,

@@ -125,7 +125,7 @@ test('flat replacement validates bounds, closes explicitly, and echoes omissions
     args([active({id:'p1'})], {closed:[{id:'p1',status:'done'}]}),
     args([], {closed:[{id:'p1',status:'done'},{id:'p1',status:'dropped'}]}),
   ]) assert.throws(() => applyUpdatePlan(first, invalid, source), /invalid-plan-item-id/);
-  const {state, omitted} = applyUpdatePlan(first, args([active({id:'p5'}), parked()],
+  const {state, omitted} = applyUpdatePlan(first, args([active({id:'p5', abandon_when:null}), parked()],
     {closed:[{id:'p1',status:'done'},{id:'p2',status:'dropped'}]}), source);
   assert.deepEqual(state.items.map(item => item.id), ['p5','p7']);
   assert.deepEqual(omitted, ['p6','p4','p3']);
@@ -161,10 +161,10 @@ test('ready_when is retained only while status is unchanged and the host stamps 
   assert.equal(planProjection(state, evidence).items[0].parked_cuts, 1);
 
   // Leaving parked clears the omitted readiness condition; a supplied one is kept.
-  const activated = replace(state, active({id:'p1'}));
+  const activated = replace(state, active({id:'p1', abandon_when:null}));
   assert.equal(activated.items[0].ready_when, null);
   assert.equal(activated.items[0].parked_at_cut, null);
-  state = replace(state, active({id:'p1', ready_when:firstReadiness}));
+  state = replace(state, active({id:'p1', ready_when:firstReadiness, abandon_when:null}));
   assert.equal(state.items[0].ready_when, firstReadiness);
   assert.equal(state.items[0].parked_at_cut, null);
   const activeRow = planProjection(state, evidence).items[0];
@@ -175,11 +175,11 @@ test('ready_when is retained only while status is unchanged and the host stamps 
 
   // Entering parked needs an explicit readiness condition even when the active row still carries one.
   assert.throws(() => replace(state, edit), {reason:'invalid-working-state', diagnostic:'missing-ready-when'});
-  state = replace(state, {...edit, ready_when:'When the other door opens'});
+  state = replace(state, {...edit, ready_when:'When the other door opens', abandon_when:null});
   assert.equal(state.items[0].ready_when, 'When the other door opens');
   assert.equal(state.items[0].parked_at_cut, 3);
   assert.equal(planProjection(state, evidence).items[0].parked_cuts, 0);
-  state = replace(state, active({id:'p1', ready_when:null}));
+  state = replace(state, active({id:'p1', ready_when:null, abandon_when:null}));
   assert.equal(state.items[0].ready_when, null);
   assert.throws(() => replace(state, edit), {reason:'invalid-working-state', diagnostic:'missing-ready-when'});
 });
@@ -204,6 +204,21 @@ test('R3 commitment transitions p3, p23, p29, p11 and p16 follow the status-sens
     const state = plan([item(23, {status:'active', abandon_when:'The door is barricaded'})]);
     const next = apply(state, [{id:'p23', text:'Task 23', status:'parked', ready_when:'At daylight', abandon_when:null}]);
     assert.deepEqual([next.items[0].ready_when, next.items[0].abandon_when], ['At daylight', null]);
+  });
+
+  // R1 #1445: the switch rule holds whatever the prior value, including a null abandon_when, in both directions.
+  await t.test('a switch from a null abandon_when still needs an explicit null or nonblank replacement', () => {
+    const activeRow = plan([item(7, {status:'active', abandon_when:null})]);
+    refused(activeRow, [{id:'p7', text:'Task 7', status:'parked', ready_when:'At dusk'}], 'missing-abandon-when');
+    const parkedNull = apply(activeRow, [{id:'p7', text:'Task 7', status:'parked', ready_when:'At dusk', abandon_when:null}]);
+    assert.deepEqual([parkedNull.items[0].status, parkedNull.items[0].abandon_when], ['parked', null]);
+    const parkedText = apply(activeRow, [{id:'p7', text:'Task 7', status:'parked', ready_when:'At dusk',
+      abandon_when:'The bridge is gone'}]);
+    assert.equal(parkedText.items[0].abandon_when, 'The bridge is gone');
+    refused(parkedNull, [{id:'p7', text:'Task 7', status:'active'}], 'missing-abandon-when');
+    const reactivated = apply(parkedNull, [{id:'p7', text:'Task 7', status:'active', abandon_when:null}]);
+    assert.deepEqual([reactivated.items[0].status, reactivated.items[0].ready_when, reactivated.items[0].abandon_when],
+      ['active', null, null]);
   });
 
   await t.test('p29: a narrowed abandon_when survives reactivation only when restated, then the item closes', () => {
@@ -302,7 +317,7 @@ test('retention preserves value stamps and degradation even when a parked row be
   changed.history.replaced.old = {by:['new'], premise:'stale'};
   const after = boardEvidence(changed);
   const first = applyUpdatePlan(initial,args([parked({refs:[valueRef,factRef('old')]})]),before).state;
-  const promoted = args([active({id:'p1', refs:[valueRef,factRef('old')]})]);
+  const promoted = args([active({id:'p1', abandon_when:null, refs:[valueRef,factRef('old')]})]);
   const result = applyUpdatePlan(first,promoted,after);
   assert.deepEqual(result.state.items[0].refs,first.items[0].refs);
   assert.deepEqual(result.evaluation[0].refs.map(row => row.status),['stale','uncertain']);

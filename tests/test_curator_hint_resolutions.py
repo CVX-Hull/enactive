@@ -131,7 +131,8 @@ def test_window_hints_rejects_uncertain_transport_envelopes(tmp_path):
     (actor / 'tools.jsonl').write_text(''.join(json.dumps(call) + '\n' for call in calls))
     manifest = dict(schema=TRACE_MANIFEST_SCHEMA, sessions=[dict(name='s1', actors=[dict(directory='actor-1')])])
     found = window_hints(trace, manifest)
-    assert [row['hint_id'] for row in found] == ['hint-ok', 'op-completed']
+    # A completed operation ID is not a hint ID: only the direct player-hint/2 projection names one (R1 #1445).
+    assert [row['hint_id'] for row in found] == ['hint-ok']
 
 
 def test_drafts_reject_excluded_evidence_on_collect_and_checkout(tmp_path):

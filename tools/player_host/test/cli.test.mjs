@@ -300,7 +300,7 @@ async function cliWithUpdatePlan(t, obstruct = () => {}) {
     if (++requests === 1) {
       await serveReply(res, reply(null, [['update_plan', {
         intent:'Record the current plan', situation:privateSituation,
-        items:[{id:'p1', text:privatePlan.items[0].text, status:'active'}],
+        items:[{id:'p1', text:privatePlan.items[0].text, status:'active', abandon_when:null}],
       }]]));
     } else {
       const refusal = brokerRefusal('envelope-exhausted');
@@ -512,7 +512,7 @@ test('CLI refuses finish and preserves attempted spend when Board persistence fa
 
 const privateGuidance = 'Private Notes sentinel for the loopback model';
 const noteArgs = dir => ['--inputs-manifest', join(dir,'frozen.json'), '--operational-notes', join(dir,'operational-notes.json')];
-const noteManifest = data => JSON.stringify({schema:'player-host-inputs/8', session:'2'.repeat(32),
+const noteManifest = data => JSON.stringify({schema:'player-host-inputs/9', session:'2'.repeat(32),
   actor_id:'actor-3', knowledge_updates:null, files:{},
   operational_notes_sha256:createHash('sha256').update(data).digest('hex')});
 

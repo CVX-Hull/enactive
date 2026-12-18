@@ -16,7 +16,7 @@ export const CONTRACTS = Object.freeze({
   "PLAYER_DRIVER": "player-driver/11",
   "CAMPAIGN_RECEIPT": "campaign-receipt/11",
   "PLAYER_HOST": "player-host/20",
-  "PLAYER_HOST_INPUTS": "player-host-inputs/8",
+  "PLAYER_HOST_INPUTS": "player-host-inputs/9",
   "DELIVERED_KNOWLEDGE": "delivered-knowledge/7",
   "PLAYER_KNOWLEDGE": "player-knowledge/5",
   "PLAYER_SOURCE_READ": "player-source-read/3",

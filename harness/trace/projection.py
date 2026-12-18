@@ -54,7 +54,8 @@ import sqlite3
 from typing import Literal
 import uuid
 
-from harness.contracts import CAMPAIGN_RUN as LIVE_PACKAGE_SCHEMA, PLAYER_HOST, PLAYER_HOST_TELEMETRY, PLAYER_KNOWLEDGE, valid_world_label
+from harness.contracts import (CAMPAIGN_RUN as LIVE_PACKAGE_SCHEMA, PLAYER_HOST, PLAYER_HOST_TELEMETRY, PLAYER_KNOWLEDGE,
+                               PLAYER_SOURCE_READ, valid_world_label)
 from harness.jsonio import strict_loads
 from harness.watch_terminal import is_hex64, list_actor_dirs, validate_watch_start
 
@@ -179,10 +180,15 @@ def tool_result_values(result):
     return values
 
 
-def tool_result(result) -> dict:
-    """Project a tool call's error flag and allowlisted result fields."""
+def tool_result(result, tool=None, *, current=True) -> dict:
+    """Project a tool call's error flag and allowlisted result fields. On a current trace a `player_source` result
+    must carry the current `player-source-read` version; older versions are read only by historical inspection."""
     out = dict(error=bool(isinstance(result, dict) and result.get('isError')))
     for value in tool_result_values(result):
+        if current and tool == 'player_source' and isinstance(value, dict):
+            schema = value.get('schema')
+            if isinstance(schema, str) and schema.startswith('player-source-read/') and schema != PLAYER_SOURCE_READ:
+                raise ProjectionError(f'unsupported source read {schema!r}; expected {PLAYER_SOURCE_READ}')
         if isinstance(value, dict):
             out.update(_pick(value, RESULT_FIELDS))
             source = value.get('source')
@@ -531,8 +537,11 @@ def _tools(host: Path, expected=LIVE_HOST, arguments=_arguments, *, omit_event=N
         elif kind in ('tool-result', 'tool-refused'):
             start = starts.pop(event.get('tool_call_id'), {})
             tool = event.get('tool') or start.get('tool')
-            outcome = tool_result(event.get('result')) if kind == 'tool-result' else dict(
-                refused=True, reason=event.get('reason') if isinstance(event.get('reason'), str) else None)
+            try:
+                outcome = tool_result(event.get('result'), tool, current=expected == LIVE_HOST) if kind == 'tool-result' \
+                    else dict(refused=True, reason=event.get('reason') if isinstance(event.get('reason'), str) else None)
+            except ProjectionError as exc:
+                raise ProjectionError(f'{host}:{number}: {exc}') from exc
             if by := history_mode(tool, start.get('arguments')):
                 outcome = history_summary(event.get('result'), by)
             calls.append(dict(tool=tool, wall_time=event.get('wall_time'),

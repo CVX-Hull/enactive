@@ -545,7 +545,7 @@
                 ]
               },
               "abandon_when": {
-                "description": "Observable change making the item pointless or impossible, never ready_when's absence. At most 160 UTF-8 bytes. Omit to keep at the same status; null clears.",
+                "description": "Observable change making the item pointless or impossible, never ready_when's absence. At most 160 UTF-8 bytes. Omit to keep at the same status; a status switch needs it; null clears.",
                 "oneOf": [
                   {
                     "type": "null"

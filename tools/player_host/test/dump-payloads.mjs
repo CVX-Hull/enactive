@@ -23,7 +23,7 @@ const content = message => typeof message.content === 'string' ? message.content
 
 async function operationalNotes() {
   const bytes = execFileSync(python, [fileURLToPath(new URL('./llm-surface-notes.py', import.meta.url))]);
-  const manifest = Buffer.from(JSON.stringify({schema:'player-host-inputs/8', session, actor_id:actorId,
+  const manifest = Buffer.from(JSON.stringify({schema:'player-host-inputs/9', session, actor_id:actorId,
     operational_notes_sha256:createHash('sha256').update(bytes).digest('hex')}));
   return readOperationalNotes({'--inputs-manifest':'manifest','--operational-notes':'notes',
     '--session':session,'--actor-id':actorId}, async path => path === 'manifest' ? manifest : bytes);

@@ -12,10 +12,11 @@ import sqlite3
 
 import pytest
 
+from harness.contracts import PLAYER_HINT
 from harness.curator import session
 from harness.curator.knowledge import Repository
 from harness.curator.window import (FULL, Window, WindowError, coverage, grooming_context, hint_sources, opening_frames,
-                                    positions, restrict, session_labels)
+                                    positions, restrict, session_labels, window_hints)
 from harness.trace.projection import ProjectionError, project
 from tests.test_trace_projection import SESSION_ID, frame_id, make_long_session, record_package
 
@@ -221,6 +222,23 @@ def test_hint_sources_take_each_answered_calls_first_frame_before_any_second(tmp
     # Corrupt JSON does not crash advisory hint extraction.
     (directory/'tools.jsonl').write_text('{bad json\n')
     assert hint_sources(tmp_path, manifest, frames) == []
+
+
+def test_window_hints_require_the_direct_player_hint_projection(tmp_path):
+    """R1 #1445: a completed `player-transport/1` envelope or bare operation ID never becomes a hint."""
+    directory = tmp_path/'s'/'actor-1'
+    directory.mkdir(parents=True)
+    arguments = dict(text='Is the door locked?', kind='question', about=['door'])
+    rows = [
+        dict(tool='player_hint', arguments=arguments, outcome=dict(
+            error=False, schema='player-transport/1', operation_id='op-transport', status='completed')),
+        dict(tool='player_hint', arguments=arguments, outcome=dict(error=False, operation_id='op-bare', status='completed')),
+        dict(tool='player_hint', arguments=arguments, outcome=dict(error=False, id='hint-unversioned')),
+        dict(tool='player_hint', arguments=arguments, outcome=dict(error=False, schema=PLAYER_HINT, id='hint-current')),
+    ]
+    (directory/'tools.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    manifest = dict(sessions=[dict(name='s', actors=[dict(directory='actor-1')])])
+    assert [hint['hint_id'] for hint in window_hints(tmp_path, manifest)] == ['hint-current']
 
 
 def test_projected_session_window_opens_on_its_hinted_frames(tmp_path):

@@ -113,7 +113,7 @@ def test_python_published_notes_match_the_startup_reader(name):
         for await (const chunk of process.stdin) chunks.push(chunk);
         const bytes = Buffer.concat(chunks);
         const manifest = Buffer.from(JSON.stringify({
-          schema:'player-host-inputs/8', session:'session', actor_id:'actor',
+          schema:'player-host-inputs/9', session:'session', actor_id:'actor',
           operational_notes_sha256:createHash('sha256').update(bytes).digest('hex'),
         }));
         try {
@@ -356,7 +356,7 @@ def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp
     for actor, expected in [('actor-1', initial), ('actor-2', updated)]:
         directory = run / 'actors' / actor
         frozen = json.loads((directory / 'frozen.json').read_bytes())
-        assert frozen['schema'] == 'player-host-inputs/8' and frozen['operational_notes_sha256'] == expected
+        assert frozen['schema'] == 'player-host-inputs/9' and frozen['operational_notes_sha256'] == expected
         assert file_sha256(directory / 'operational-notes.json') == expected
         proof = json.loads((directory / 'notes-proof.json').read_bytes())['rendered_sha256']
         value = json.loads((directory / 'operational-notes.json').read_bytes())

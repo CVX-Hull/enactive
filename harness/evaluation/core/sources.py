@@ -22,6 +22,7 @@ from harness.contracts import (
     PLAYER_HOST_INPUTS,
     PLAYER_JOURNAL as JOURNAL_SCHEMA,
     PLAYER_KNOWLEDGE,
+    PLAYER_SOURCE_READ,
 )
 from harness.finish_up import read_finish_up_request
 from harness.jsonio import file_sha256
@@ -487,6 +488,13 @@ class _HostDecoder:
                 schema = value.get('schema') if isinstance(value, dict) else None
                 if isinstance(schema, str) and schema.startswith('player-knowledge/') and schema != inputs[2]:
                     raise EvaluationError(f'{path}:{number}: expected knowledge result schema {inputs[2]}')
+        # Older source-read versions belong only to historical inspection, which decodes its own archived traces.
+        if (expected == (HOST_SCHEMA, HOST_TELEMETRY) and event['type'] == 'tool-result'
+                and event.get('tool') == 'player_source'):
+            for value in tool_result_values(event.get('result')):
+                schema = value.get('schema') if isinstance(value, dict) else None
+                if isinstance(schema, str) and schema.startswith('player-source-read/') and schema != PLAYER_SOURCE_READ:
+                    raise EvaluationError(f'{path}:{number}: expected source read schema {PLAYER_SOURCE_READ}')
         if commit:
             self.count += 1
         return HostEvent(self.actor, number, event['type'], _wall(event.get('wall_time')),

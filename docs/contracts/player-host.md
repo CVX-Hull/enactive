@@ -44,7 +44,8 @@ Session IDs are 32 lowercase hexadecimal characters. Actor IDs are
 reports write the reserved `FINAL` path. `--working-state` supplies the frozen plan
 and `--working-state-out` names its verified lifecycle output. `--prompt` is the actor's
 continuing assignment, which every request carries; `--opening` is its nonblank one-time
-[opening notice](#request-stability-and-tail-notices), which only the first request carries. On Clean Resume,
+[opening notice](#request-stability-and-tail-notices), which only the opening user message carries
+until the first context cut. On Clean Resume,
 the driver supplies `--parent-board-tip PATH` while the opening revision has no
 local commit.
 
@@ -211,7 +212,7 @@ pre-dispatch refusals count.
 Every `campaign-run/19` package carries `delivered-knowledge.json` (`delivered-knowledge/7`),
 `source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/5`),
 including empty files of those formats when no prior knowledge, ancestor frames or plan exist.
-`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/8`).
+`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/9`).
 
 `delivered-knowledge/7` has exactly `schema`, `version`, `commit`, `repository_id`,
 `coverage`, `frame_clocks`, `articles`, `facts`, `history` and `archive`. `commit` is the 40-hexadecimal commit of
@@ -264,11 +265,14 @@ other:
   The empty delivery and withholding arms have empty history and `archive.records`.
 
 
-`player-host-inputs/8` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
+`player-host-inputs/9` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
 `session`, `operational_notes_sha256`, `files` (the SHA-256 of `actor.json`,
 `route.json`, `mcp.json`, `context.txt`, `prompt.txt`, `opening.txt`, `delivered-knowledge.json`,
 `working-state.json`, plus `operational-notes.json` and `board-tip.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
-versions, else `null`.
+versions, else `null`. The `opening.txt` binding is required: the live window snapshot
+refuses a manifest that does not bind it or whose bytes differ. Live readers reject
+`player-host-inputs/8`, which had no opening file; sealed runs that carry it are read
+only through [historical inspection](evaluation-record.md#implementation-rules).
 
 `private/knowledge-full.json` holds the full selected facts, articles, history and archive before
 withholding, plus a closed top-level `selection` object with exactly six keys: `world`
@@ -379,9 +383,9 @@ its `id`; a new row omits it. Condition carry-over is status-sensitive
 a kept row that keeps its `status` and omits `ready_when` or `abandon_when` retains the
 prior value. A row that enters `parked` (or is new and `parked`) needs an explicit nonblank
 `ready_when` (`missing-ready-when`); a row that leaves `parked` clears `ready_when` unless
-it supplies one; and a kept row whose prior `abandon_when` is non-null and that switches
-between `active` and `parked` must restate `abandon_when` or clear it with `null`
-(`missing-abandon-when`). Explicit `null` clears `abandon_when` on either status and
+it supplies one; and every kept row that switches between `active` and `parked` must
+supply `abandon_when`, either a nonblank replacement or an explicit `null`, whatever its
+prior value (`missing-abandon-when`). Explicit `null` clears `abandon_when` on either status and
 `ready_when` on an `active` row, and a new row defaults both to null. An `abandon_when`
 names an observable change that makes the item pointless or impossible, never the
 continued absence of its `ready_when`. Nothing expires by age and no model monitors
@@ -695,7 +699,10 @@ session order `op_seq`, or null when no coverage exists), `retained_op_seq` (the
 `[first, last]` session order of operations whose turns survive, or null),
 `situation_revision` with `situation_written_after_op_seq` (the plan revision whose
 `situation` the player last wrote, and the newest session operation it had seen then, null
-when carried in) and `plan_revision`. A fixed line follows: the cut is a routine context cut
+when carried in) and `plan_revision`. "Seen" is fixed when the authoring response settles,
+before any of its tools run, so an observation earlier in the same response never
+advances it; it counts the actor's operation records from observe and input results and
+the full records that `computer_result` returns as text. A fixed line follows: the cut is a routine context cut
 in the same actor and session with no reload, Resume, handoff or input, the plan and
 briefing may be newer than the first retained turn, and `player_source` results recall
 earlier frames, never the current screen. Every value comes from the host's own
@@ -720,8 +727,9 @@ newest 64 across all cuts of the actor (with
 contiguous same-prefix numeric runs losslessly compacted as `start..end` and the
 dominant shared prefix (`>= 2` matching IDs) factored into `source_id_prefix` when no
 verbatim numeric ID would collide with stripped suffixes, leaving other IDs verbatim),
-`older_source_ids_unlisted` counting older removed frames left out of that list (present
-only when positive; those frames stay readable by `source_id`), and
+`older_source_ids_unlisted`, the exact count of distinct removed frames currently left out
+of that list (an ID that re-enters the list stops counting; present only when positive;
+`player_source` reads such a frame by `source_id` while it is still retained), and
 optional `changes_since` (bounded substantive delta since the previous cut boundary `vB`,
 omitted when empty). The marker carries no plan: the bounded plan projection after cut
 aging and pruning is the refreshed briefing's `working_state` in the first user message.
@@ -745,7 +753,7 @@ flowchart TB
   Q -->|"Yes"| T{"Cut trigger armed, or<br/>uncut request fails hard fit?"}
   T -->|"No"| V
   T -->|"Yes"| L{"Covered prefix meets target,<br/>best-effort k = E, or<br/>covered strict-fit rescue?"}
-  L -->|"Yes"| K["Cut applied (target, best_effort, or rescue)<br/>Fresh briefing, cut marker, surviving turns"]
+  L -->|"Yes"| K["Cut applied (target, best_effort, or rescue)<br/>Assignment + host continuity record + fresh briefing<br/>(no opening notice), cut marker, surviving turns"]
   L -->|"No"| U{"Above Tier-2 ceiling or hard-fit<br/>and an uncovered prefix qualifies?"}
   U -->|"Yes"| K
   U -->|"No (when armed)"| H["Held back (edge-reported)<br/>History unchanged, reason recorded"]
@@ -802,10 +810,13 @@ handoff successor and a new admission's first actor, with no provider call:
 - **Opening notice and cuts (message lifetime).** The driver writes each actor's one-time
   admission facts to a separate opening file (`--opening`): the actor opens with zero
   pending uncertain operations and is the admission's first actor, a handoff successor, or
-  the first actor after a verified Resume. Only the actor's first request carries it,
-  between the assignment and the opening briefing. A context cut re-sends the assignment
-  with the [host continuity block](#coverage-gated-context-cut) instead, so a routine cut never reads as a
-  reload, Resume or handoff.
+  the first actor after a verified Resume. The host appends it once to the actor's opening
+  user message, between the assignment and the opening briefing, and never to the
+  assignment (`--prompt`) itself. Every request of the opening segment re-sends that same
+  message, so they share one cached prompt prefix and the notice costs no cache rewrite
+  before the first cut. Every context cut replaces the opening message with the assignment
+  and the [host continuity block](#coverage-gated-context-cut) and never repeats the notice,
+  so a routine cut never reads as a reload, Resume or handoff.
 - **Verified Resume closure.** After [locked launch verification](../operations/campaign-run.md#clean-stop-resume),
   the driver adds one note to the new admission's first actor's opening notice before
   hashing the actor inputs. The note reports verified normal native exit zero

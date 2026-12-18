@@ -67,7 +67,7 @@ from .stores import (READ_HOLD_BOUND_SECONDS, STAGED_SCHEMA, STAGED_USER_VERSION
 TRANSACTION_BOUND_SECONDS = 1.5  # the read transaction is cancelled here, from the lock's taking
 STORE = 'session.sqlite3'
 READ_MODEL = 'read-model.sqlite3'
-FROZEN_INPUTS = ('prompt.txt', 'context.txt')
+FROZEN_INPUTS = ('prompt.txt', 'opening.txt', 'context.txt')
 PRIVATE_FROZEN_INPUT = 'working-state.json'
 RUN_FILES = ('manifest.json', 'watch-start.json')
 PROGRESS_STEPS = 1000

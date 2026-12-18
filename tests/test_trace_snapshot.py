@@ -34,13 +34,14 @@ def prepare_actor(run: Run, actor_id: str = 'actor-1', *, operations: int = 6, f
     directory = run.directory/'actors'/actor_id
     directory.mkdir(parents=True, exist_ok=True)
     (directory/'prompt.txt').write_text('Play the game.')
+    (directory/'opening.txt').write_text('Actor opening: fixture.')
     (directory/'context.txt').write_text('A working guide.')
     (directory/'actor.json').write_text(json.dumps(dict(token='custody-token-0123456789', actor_id=actor_id)))
     (directory/'route.json').write_text(json.dumps(dict(provider=dict(api_key='route-key-never-appears'))))
     (directory/'working-state.json').write_text(json.dumps(dict(private='working state thread')))
-    names = ('actor.json', 'route.json', 'context.txt', 'prompt.txt', 'working-state.json')
+    names = ('actor.json', 'route.json', 'context.txt', 'prompt.txt', 'opening.txt', 'working-state.json')
     (directory/'frozen.json').write_text(json.dumps(dict(
-        schema='player-host-inputs/8', actor_id=actor_id, session=run.session,
+        schema='player-host-inputs/9', actor_id=actor_id, session=run.session,
         files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names})))
     events = [dict(type='host-start', schema='player-host/20', telemetry_version=20, actor_id=actor_id)]
     for number in range(1, operations + 1):
@@ -160,18 +161,24 @@ def test_a_window_past_the_op_cursor_or_without_operations_is_refused_and_leaves
     assert not list((tmp_path/'staging').iterdir())
 
 
-@pytest.mark.parametrize('damage', ['frame digest', 'frozen digest', 'unbound working state', 'existing target'])
+@pytest.mark.parametrize('damage', ['frame digest', 'frozen digest', 'opening digest', 'unbound working state',
+                                    'unbound opening', 'retired inputs schema', 'existing target'])
 def test_damaged_inputs_fail_the_whole_window(live, damage):
     run, model, tmp_path = live
     directory = run.directory/'actors'/'actor-1'
+    frozen = json.loads((directory/'frozen.json').read_text())
     if damage == 'frame digest':
         (run.directory/'sources'/f'{run.session}-4.png').write_bytes(b'not the recorded pixels')
     elif damage == 'frozen digest':
         (directory/'prompt.txt').write_text('changed after freezing')
-    elif damage == 'unbound working state':
-        frozen = json.loads((directory/'frozen.json').read_text())
-        del frozen['files']['working-state.json']
+    elif damage == 'opening digest':
+        (directory/'opening.txt').write_text('changed after freezing')
+    elif damage in ('unbound working state', 'unbound opening'):
+        del frozen['files']['working-state.json' if damage == 'unbound working state' else 'opening.txt']
         (directory/'frozen.json').write_text(json.dumps(frozen))
+    elif damage == 'retired inputs schema':
+        # `player-host-inputs/8` lacks the opening binding; only historical inspection reads it.
+        (directory/'frozen.json').write_text(json.dumps(dict(frozen, schema='player-host-inputs/8')))
     else:
         (tmp_path/'staging'/'run').mkdir(parents=True)
     with pytest.raises(SnapshotError):

@@ -388,8 +388,9 @@ export function validateUpdatePlanArguments(args) {
 /** Status-sensitive condition carry-over for one `update_plan` row
  * ([17 December 2026 decision](../../docs/decisions/owner-decisions.md#post-1424-architecture-and-no-historical-comparability-constraint-2026-12-17)).
  * An omitted condition is kept only while the row keeps its status. Entering `parked` needs an explicit nonblank
- * `ready_when`; leaving `parked` clears `ready_when` unless one is supplied; and an `active <-> parked` change
- * of a row that carries an `abandon_when` must restate it or clear it with null. New rows default both to null. */
+ * `ready_when`; leaving `parked` clears `ready_when` unless one is supplied; and every `active <-> parked` change
+ * must restate `abandon_when` or clear it with an explicit null, whatever the prior value. New rows default both
+ * to null. */
 export function transitionConditions(prior, item) {
   const supplied = key => has(item, key);
   const parked = item.status === 'parked';
@@ -400,8 +401,8 @@ export function transitionConditions(prior, item) {
   } else {
     if (parked && !supplied('ready_when')) fail('invalid-working-state', 'missing-ready-when');
     ready_when = supplied('ready_when') ? item.ready_when : null;
-    if (prior.abandon_when !== null && !supplied('abandon_when')) fail('invalid-working-state', 'missing-abandon-when');
-    abandon_when = supplied('abandon_when') ? item.abandon_when : null;
+    if (!supplied('abandon_when')) fail('invalid-working-state', 'missing-abandon-when');
+    abandon_when = item.abandon_when;
   }
   if (parked && (typeof ready_when !== 'string' || !nonblank(ready_when))) {
     fail('invalid-working-state', 'missing-ready-when');

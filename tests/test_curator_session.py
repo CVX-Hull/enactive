@@ -633,7 +633,7 @@ def test_knowledge_search_only_hops_from_active_eligible_records_and_matches_art
 
 @pytest.mark.parametrize('version, fact_id, accepted', [('v1', 'f1', True), ('v2', 'f1', False), ('v1', 'absent', False)])
 def test_editorial_incorporation_waits_for_a_verified_publication(tmp_path, version, fact_id, accepted):
-    from harness.contracts import CURATOR_HINT_RESOLUTIONS, HINT_RESOLUTION
+    from harness.contracts import CURATOR_HINT_RESOLUTIONS, HINT_RESOLUTION, PLAYER_HINT
     from harness.curator import hint_resolutions
 
     trace = make_long_session(tmp_path/'evidence', actors=('actor-1',))
@@ -644,7 +644,9 @@ def test_editorial_incorporation_waits_for_a_verified_publication(tmp_path, vers
     hint['arguments'].update(kind='question', about=['cupboard'], text='Are supplies still there?\nCheck next window.')
     result = next(event for event in events if event.get('type') == 'tool-result'
                   and event.get('tool_call_id') == hint['tool_call_id'])
-    result['result'] = dict(structuredContent=dict(id='supplies-question'), isError=False)
+    # The direct player-hint/2 projection the MCP server returns as its text.
+    result['result'] = dict(content=[dict(type='text', text=json.dumps(dict(schema=PLAYER_HINT, id='supplies-question')))],
+                            isError=False)
     path.write_text(''.join(json.dumps(event) + '\n' for event in events))
     repo = Repository(tmp_path/'knowledge', 'testgame')
     proposal = dict(schema=CURATOR_HINT_RESOLUTIONS,

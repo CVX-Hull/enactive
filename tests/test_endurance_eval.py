@@ -600,7 +600,7 @@ def _freeze_actor(campaign, actor, state, *, board_tip=None):
         (actor_dir / 'board-tip.json').write_bytes(bt_raw)
         files['board-tip.json'] = _sha(bt_raw)
     write(actor_dir / 'frozen.json', dict(
-        schema='player-host-inputs/8', session=campaign.session, actor_id=actor, files=files))
+        schema='player-host-inputs/9', session=campaign.session, actor_id=actor, files=files))
     return _sha(ws_raw)
 
 
@@ -1000,7 +1000,7 @@ def test_malformed_frozen_files_and_symlink_actor_dir_exit_cleanly(tmp_path):
     campaign = Campaign(tmp_path / 'bad-frozen')
     campaign.turn('actor-1', 'request-1')
     path = campaign.seal()
-    write(path / 'actors/actor-1/frozen.json', dict(schema='player-host-inputs/8', session=campaign.session,
+    write(path / 'actors/actor-1/frozen.json', dict(schema='player-host-inputs/9', session=campaign.session,
                                                     actor_id='actor-1', files=None))
     with pytest.raises(ValueError, match='frozen files must be a mapping'):
         endurance_eval.evaluate([path])

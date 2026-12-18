@@ -44,7 +44,7 @@ def test_fresh_actor_prompts_scope_custody_without_rewriting_package(tmp_path):
     first, successor, resume = (_actor_opening(profile, 1), _actor_opening(profile, 2), _actor_opening(resumed, 1))
     for opening in (first, successor, resume):
         assert 'zero pending uncertain operations' in opening
-        assert opening.endswith('This opening notice is sent once; later context cuts do not repeat it.')
+        assert opening.endswith('This opening notice belongs to your opening context only; context cuts do not repeat it.')
     assert 'first actor of this admission' in first and 'Verified clean Resume.' not in first
     assert 'after actor-1 sealed its handoff' in successor and 'Verified clean Resume.' not in successor
     assert 'Verified clean Resume.' in resume and 'Never replay prior input.' in resume

@@ -184,6 +184,7 @@ class _Writer:
         self.write(directory/'mcp.json', dict(servers=dict(player=dict(command='synthetic'))))
         self.write(directory/'context.txt', 'Play the game.')
         self.write(directory/'prompt.txt', f'You are actor {identity}.')
+        self.write(directory/'opening.txt', 'Actor opening: synthetic fixture.')
         (directory/'host.jsonl').touch()
         if frozen:
             self.freeze()
@@ -195,8 +196,8 @@ class _Writer:
         from tools.player_working_state import empty_working_state, serialize_working_state
 
         atomic_sidecar(directory/'working-state.json', serialize_working_state(empty_working_state()))
-        names = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'working-state.json')
-        self.write(directory/'frozen.json', dict(schema='player-host-inputs/8', actor_id=self.actor['id'],
+        names = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'opening.txt', 'working-state.json')
+        self.write(directory/'frozen.json', dict(schema='player-host-inputs/9', actor_id=self.actor['id'],
             session=self.session, knowledge_updates=None,
             files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names}))
         self.log(dict(type='host-start', schema='player-host/20', telemetry_version=20, session=self.session, actor_id=self.actor['id']))

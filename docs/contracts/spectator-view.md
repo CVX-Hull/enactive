@@ -552,7 +552,7 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
 - `snapshot_status` is `verified`, `unavailable`, `hash_unavailable` or
   `hash_mismatch`. Entries are served only after the actor's version-matched
   `frozen.json` names this actor/session and its `delivered-knowledge.json` digest
-  matches. Current `campaign-run/19` uses `player-host-inputs/8` with
+  matches. Current `campaign-run/19` uses `player-host-inputs/9` with
   `delivered-knowledge/7`.
   Missing/mismatched bytes are never presented as the frozen contents.
   The snapshot is the version the actor started with, never one adopted during play.
@@ -598,10 +598,16 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
   items/characters. The common 4 MiB ceiling still returns `413 response_too_large`;
   select a request or narrower entry/page instead of treating that as empty data.
 
-For a `player_source` call with a `player-source-read/2` result, the call projection
+For a `player_source` call with a `player-source-read/3` result, the call projection
 includes `player_alias`, `non_clickable` (true when the source is non-clickable,
-false when clickable, or `null` when unrecorded) and the recorded origin. The page
-labels clickability when recorded. The separate
+false when clickable, or `null` when unrecorded), the recorded `origin` (`current` or
+`ancestor`, from `origin.scope`) and the recall provenance: `captured_by` (the
+`origin.actor` whose operation captured the frame, never the reader), `captured_op_seq`
+(that operation's session order `origin.op_seq`) and `recalled` (true when the result
+carried the fixed recall label). The page renders an attributed read as a recalled frame
+captured by that actor at that operation in this or an earlier session, and falls back
+to the alias only when no provenance was recorded. It labels clickability when recorded.
+Exact `tail-notice` lines stay in restricted plan audit telemetry and are not projected. The separate
 `anchors` array resolves a real source ID against its catalog admission and
 reports whether the verified frame is available. An alias alone cannot supply a
 frame link.

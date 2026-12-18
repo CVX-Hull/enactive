@@ -107,8 +107,8 @@ dropping the item: an observable change that makes the item pointless or impossi
 continued absence of its `ready_when`. Both conditions allow up to 160 UTF-8 bytes. When you keep
 an item's `id` and `status`, omit either condition to retain its value. A status change resets
 them: parking an item needs its `ready_when` in that update, activating it clears `ready_when`
-unless you send one, and switching between `active` and `parked` must restate `abandon_when` or
-clear it with `null`. Use `null` to clear `abandon_when` or an active item's
+unless you send one, and every switch between `active` and `parked` must send `abandon_when`,
+either restated or `null`, even when it was already empty. Use `null` to clear `abandon_when` or an active item's
 `ready_when`. Your briefing shows cuts since parking (`parked_cuts`), each item's
 `progress` (`decisions`, `rewrites`, `cuts`) and consecutive cuts with the active item unchanged.
 

@@ -14,7 +14,7 @@ import { McpClient } from '@earendil-works/pi-mcp';
 import { plan, item as legacyItem } from './plan-fixture.mjs';
 import { contextTokens, CUT_MARKER_SOURCE_IDS, runHost, validateConfiguration } from '../host.mjs';
 import { serializeWorkingState, workingStateSchema } from '../working-state.mjs';
-import { compactSourceIds, coverageEntry, cutBriefing, cutMarker, substantiveDelta, CUT_DELTA_CHARS, CUT_BRIEFING_ARTICLES, CUT_BRIEFING_CHARS,
+import { compactSourceIds, continuityNotice, coverageEntry, cutBriefing, cutMarker, listRemovedSource, substantiveDelta, CUT_DELTA_CHARS, CUT_BRIEFING_ARTICLES, CUT_BRIEFING_CHARS,
   CUT_BRIEFING_FACTS, CUT_BRIEFING_SNIPPET_CHARS, validateKnowledge } from '../knowledge.mjs';
 import { contest, knowledge, listUpdate } from './delivery-scenario.mjs';
 import { actorId, article, fact, model, png, position, realDelay, reply, route as fixtureRoute, scenario, sessionId, usageRecord } from './host-scenario.mjs';
@@ -728,7 +728,7 @@ test('restore permanently disables additional cuts even if later coverage arrive
 // R3 q709 regression: a routine cut re-sent the opening's verified-Resume notice, and the player took the
 // cut for a fresh reload. A cut repeats only the continuing assignment and adds a host continuity record.
 test('R3 q709: a cut re-sends the mission with a continuity record and never the opening Resume notice', async t => {
-  const opening = 'Verified clean Resume: the host reloaded the saved world. This opening notice is sent once; later context cuts do not repeat it.';
+  const opening = 'Verified clean Resume: the host reloaded the saved world. This opening notice belongs to your opening context only; context cuts do not repeat it.';
   const {events, payloads} = await play(t, async (n, {publish}) => {
     if (n === 2) await publish(publication(1));
     return n === 4 ? reply() : observe(n, 1, 2500);
@@ -740,14 +740,24 @@ test('R3 q709: a cut re-sends the mission with a continuity record and never the
   assert.ok(messageText(payloads[0].messages[1]).startsWith(`Offline mission\n\n${opening}\n\nBEGIN FALLIBLE KNOWLEDGE`));
   assert.equal(continuityRecord(payloads[0]), null);
   assert.equal(continuityRecord(payloads[1]), null);
+  // R1 #1445 opening lifetime: request 2 re-sends the opening message byte for byte, so the opening segment
+  // shares one cached prefix; only the first cut (request 3) drops the notice and adds continuity.
+  assertRequestPrefix(payloads, 1, 2);
+  assert.equal(JSON.stringify(payloads[1].messages[1]), JSON.stringify(payloads[0].messages[1]));
+  assert.ok(messageText(payloads[1].messages[1]).includes(opening));
+  assert.notEqual(continuityRecord(payloads[2]), null);
   const cutPrompt = messageText(payloads[2].messages[1]);
   assert.ok(cutPrompt.startsWith('Offline mission\n\nBEGIN HOST CONTINUITY'), cutPrompt);
   assert.match(cutPrompt, /END HOST CONTINUITY\n[^\n]*\n\nBEGIN FALLIBLE KNOWLEDGE/);
   for (const payload of payloads.slice(2)) {
     assert.ok(!JSON.stringify(payload.messages).includes('Verified clean Resume'));
-    assert.ok(!JSON.stringify(payload.messages).includes('opening notice is sent once'));
+    assert.ok(!JSON.stringify(payload.messages).includes('opening notice belongs to your opening context'));
   }
   const record = continuityRecord(payloads[2]);
+  // The cut event records the exact continuity the cut delivered, so an offline replay rebuilds this message.
+  const [applied] = cutEvents(events);
+  assert.deepEqual(applied.continuity, record);
+  assert.ok(cutPrompt.startsWith(`Offline mission\n\n${continuityNotice(applied.continuity)}\n\n`));
   assert.deepEqual({...record, situation_revision:undefined, plan_revision:undefined}, {grants_authority:false, same_session:true,
     actor_id:actorId, cut:1, reload_or_resume:false, handoff:false,
     curator_covered_through:{operation_id:operationId(1), op_seq:1}, retained_op_seq:[2, 2],
@@ -757,6 +767,47 @@ test('R3 q709: a cut re-sends the mission with a continuity record and never the
   assert.deepEqual(payloads[3].messages.slice(0, 3), payloads[2].messages.slice(0, 3));
 });
 
+// R1 #1445 situation cursor: `situation_written_after_op_seq` names the newest operation the player had seen when
+// it authored the plan, never one a tool of the same response returned afterwards.
+const planCall = ['update_plan', {intent:'Record the situation', situation:'Fixture situation', items:[]}];
+test('a plan written beside an observation stamps the operation seen before that response', async t => {
+  const {events, payloads} = await play(t, async (n, {publish}) => {
+    if (n === 2) {
+      await publish(publication(1));
+      return reply(null, [['computer_observe', {}], planCall], usage(2500), undefined, 'turn-2');
+    }
+    return n === 3 ? reply() : observe(n, 1, 2500);
+  }, {maxImages:1, observationDetail:OBSERVATION_DETAIL});
+  assert.deepEqual(cutEvents(events).map(event => [event.request_id, event.outcome]), [['request-3', 'cut']]);
+  const commit = events.find(event => event.type === 'working-state-commit' && event.cause === 'update_plan');
+  const record = continuityRecord(payloads[2]);
+  assert.equal(record.situation_revision, commit.ordinal);
+  // The observation in the same response returned seq 2 before update_plan ran; the plan was authored after seq 1.
+  assert.equal(record.situation_written_after_op_seq, 1);
+  assert.deepEqual(record.retained_op_seq, [2, 2]);
+});
+
+test('a computer_result collected in full text advances the cursor for a later plan', async t => {
+  const collected = {schema:'player-computer-operation/2', kind:'input', status:'completed', actor_id:actorId,
+    session:sessionId, operation_id:operationId(50), seq:50};
+  const {events, payloads} = await play(t, async (n, {publish}) => {
+    if (n === 2) {
+      await publish(publication(1));
+      return reply(null, [['computer_result', {operation_id:operationId(50)}]], usage(2500), undefined, 'turn-2');
+    }
+    if (n === 3) return reply(null, [planCall], usage(2500), undefined, 'turn-3');
+    return n === 5 ? reply() : observe(n, 1, 2500);
+  }, {maxImages:1, observationDetail:OBSERVATION_DETAIL,
+    // The MCP server returns a collection's full record as its only text and no structured content.
+    toolResults:{computer_result:() => ({content:[{type:'text', text:JSON.stringify(collected)}]})}});
+  const [cut] = cutEvents(events).filter(event => event.outcome === 'cut');
+  assert.equal(cut.request_id, 'request-5');
+  const record = continuityRecord(payloads[4]);
+  assert.equal(record.situation_revision,
+    events.find(event => event.type === 'working-state-commit' && event.cause === 'update_plan').ordinal);
+  assert.equal(record.situation_written_after_op_seq, 50);
+});
+
 test('the cut marker lists at most the newest bounded source IDs and counts older ones', () => {
   const ids = Array.from({length:CUT_MARKER_SOURCE_IDS}, (_, n) => `${sessionId}-${n + 9}`);
   const text = cutMarker({removedTurns:70, uncoveredTurns:0, coveredThroughOperationId:operationId(70),
@@ -764,10 +815,27 @@ test('the cut marker lists at most the newest bounded source IDs and counts olde
   const data = JSON.parse(text.split('\n')[1]);
   assert.equal(data.older_source_ids_unlisted, 8);
   assert.deepEqual(data.source_ids, [`9..${CUT_MARKER_SOURCE_IDS + 8}`]);
-  assert.match(text, /older_source_ids_unlisted counts earlier removed frames not listed; they stay readable by their source_id\.$/);
+  assert.match(text, /older_source_ids_unlisted counts distinct earlier removed frames not listed; player_source can read one by its source_id while that frame is still retained\.$/);
   const bounded = JSON.parse(cutMarker({removedTurns:1, uncoveredTurns:0, coveredThroughOperationId:operationId(1),
     knowledgeVersion:'v1', sourceIds:ids.slice(0, 1), omittedSourceIds:0, recentIntents:[], changesSince:null}).split('\n')[1]);
   assert.ok(!Object.hasOwn(bounded, 'older_source_ids_unlisted'));
+});
+
+// R1 #1445 M1: the unlisted count is distinct IDs currently outside the list, not a count of evictions.
+test('a removed source ID that re-enters the marker list stops counting as unlisted', () => {
+  const listed = new Set(), unlisted = new Set();
+  for (const n of [1, 2, 3, 4]) listRemovedSource(listed, unlisted, sourceId(n), 3);
+  assert.deepEqual([[...listed], [...unlisted]], [[2, 3, 4].map(sourceId), [sourceId(1)]]);
+  // Frame 1 is recalled and trimmed again: it re-enters the list and pushes frame 2 out.
+  listRemovedSource(listed, unlisted, sourceId(1), 3);
+  assert.deepEqual([[...listed], [...unlisted]], [[3, 4, 1].map(sourceId), [sourceId(2)]]);
+  // Repeated churn of the same IDs never inflates the count: 2 re-enters and pushes 3 out, then 1 and 2 reorder.
+  for (const n of [2, 1, 2, 1]) listRemovedSource(listed, unlisted, sourceId(n), 3);
+  assert.deepEqual([[...listed], [...unlisted]], [[4, 2, 1].map(sourceId), [sourceId(3)]]);
+  // The marker reports exactly that distinct count.
+  const data = JSON.parse(cutMarker({removedTurns:6, uncoveredTurns:0, coveredThroughOperationId:operationId(6),
+    knowledgeVersion:'v1', sourceIds:[...listed], omittedSourceIds:unlisted.size, recentIntents:[], changesSince:null}).split('\n')[1]);
+  assert.equal(data.older_source_ids_unlisted, 1);
 });
 
 test('a clipped update can join a cut and use the verified coverage for the adopted version', async t => {
