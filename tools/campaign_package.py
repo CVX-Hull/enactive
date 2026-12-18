@@ -124,6 +124,8 @@ def read_lineage_config(profile: dict, *, root: Path | None = None, verify_paren
 
 
 def _bounds(profile: dict) -> None:
+    if profile.get('experiment_overlay') is not None:
+        raise ControlError('Experiment overlays are retired; experiment_overlay must be null')
     integer(profile['port'], 1024, 65535)
     recovery = profile['recovery']
     closed(recovery, RECOVERY_FIELDS)
@@ -232,8 +234,19 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
         raise ControlError('Invalid private unit record') from exc
     if not isinstance(drawn, dict):
         raise ControlError('Invalid private unit record')
-    if drawn != draw_record(full):
+    def _exact_json(value: object) -> str:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+    if _exact_json(drawn) != _exact_json(draw_record(full)):
         raise ControlError('private/units.json records withholding or a draw, which are retired; it must be exactly the unwithheld knowledge-units/1 layout of the frozen knowledge')
+    delivered_path = local_file(str(directory / 'delivered-knowledge.json'), root=base)
+    try:
+        delivered = strict_loads(delivered_path.read_bytes(), ControlError)
+    except (ValueError, RecursionError) as exc:
+        raise ControlError('Invalid delivered knowledge') from exc
+    expected_public = {key: value for key, value in full.items() if key != 'selection'}
+    if _exact_json(delivered) != _exact_json(expected_public):
+        raise ControlError('delivered-knowledge.json omits or alters units relative to private/knowledge-full.json; withholding is retired')
     for name in ('native','library'):
         closed(profile[name],{'path','sha256'})
         if file_sha256(local_file(profile[name]['path'], root=base))!=profile[name]['sha256']:

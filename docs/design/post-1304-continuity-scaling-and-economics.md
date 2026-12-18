@@ -118,7 +118,7 @@ Landing these four leaves in ONE coordinated `S-MIGRATION` cutover (PR `#1340`, 
 
 ## 4. Verification metrics (offline-first before live play)
 
-`#1326` and `#1328` establish the shared `$0` offline Attempt 4 baselines (`tools/knowledge_retrieval_benchmark.py`, `tools/player_host_replay_benchmark.py`, `tools/eviction_prefix_replay.py`, `tools/endurance_eval.py`); downstream implementation leaves (`#1316`–`#1320`, `#1327`) verify against those baselines before any separately approved live admission (`#1320` consumes both `#1326` and `#1328`):
+`#1326` and `#1328` established the shared `$0` offline Attempt 4 baselines (`tools/knowledge_retrieval_benchmark.py`, historical [`tools/player_host_replay_benchmark.py`](https://github.com/CVX-Hull/enactive/blob/db026f95/tools/player_host_replay_benchmark.py) retired in `#1443` with shared helpers extracted to `tools/replay_helpers.py`, `tools/eviction_prefix_replay.py`, `tools/endurance_eval.py`); downstream implementation leaves (`#1316`–`#1320`, `#1327`) verify against those baselines before any separately approved live admission (`#1320` consumes both `#1326` and `#1328`):
 
 | Capability | Primary offline / replay measure |
 | --- | --- |
