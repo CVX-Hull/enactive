@@ -11,7 +11,8 @@ and research frontier periodically at major milestone transitions or material mo
 shifts so the roadmap and specialized layers are re-planned or simplified as general
 capabilities advance
 ([16 December 2026 decision](decisions/owner-decisions.md#short-mid-long-term-roadmap-chronicle-and-frontier-recheck-2026-12-16),
-[roadmap & frontier study](acceptance/2026-12-16-strategic-roadmap-ai-velocity-and-emergent-narrative-research.md)).
+[roadmap & frontier study](acceptance/2026-12-16-strategic-roadmap-ai-velocity-and-emergent-narrative-research.md),
+[18 December 2026 milestone re-check](acceptance/2026-12-18-post-1424-milestone-frontier-recheck-1456.md)).
 The sources below distinguish observed findings from engineering inferences. Every new
 research note uses **open-horizon discovery**: actively search for newer paradigms,
 competing approaches and negative ablations outside the initial framing, verify every
@@ -149,6 +150,9 @@ records a gap between the design and execution. When layouts, labels or behavior
 change, observe again before acting on old coordinates. The
 [computer-control contract](contracts/computer-control.md) governs uncertain input.
 Perturbation tests and campaign results support claims within their tested conditions.
+The [18 December 2026 milestone re-check](acceptance/2026-12-18-post-1424-milestone-frontier-recheck-1456.md#32-bitter-lesson-triage-of-the-remaining-bespoke-layers)
+reassesses selected bespoke layers as keep, watch and ablate, or simplify on a
+named trigger.
 
 ### Embodied-control sources
 
