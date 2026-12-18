@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,13 @@ def strict_loads(data: str | bytes, error: type[Exception] = ValueError) -> Any:
     def constant(name: str) -> Any:
         raise error(f'non-finite number {name}')
 
-    return json.loads(data, object_pairs_hook=pairs, parse_constant=constant)
+    def finite_float(token: str) -> float:
+        value = float(token)
+        if not math.isfinite(value):
+            constant(token)
+        return value
+
+    return json.loads(data, object_pairs_hook=pairs, parse_constant=constant, parse_float=finite_float)
 
 
 def canonical(value: object, *, sort_keys: bool = False) -> str:

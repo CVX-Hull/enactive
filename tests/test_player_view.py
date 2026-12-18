@@ -353,8 +353,10 @@ def test_a_cancelled_call_fences_at_once_without_blocking_the_event_loop():
 
 
 def test_a_signal_fences_without_blocking_its_handler_or_retiring(tmp_path):
-    """R-REGRESSION (#946): the SIGINT/SIGTERM handler sent the stop's HTTP request itself."""
-    release, events, handlers = threading.Event(), [], {}
+    """R-REGRESSION (#946): the SIGINT/SIGTERM path must fence on a worker thread without retiring."""
+    from contextlib import contextmanager
+
+    release, events = threading.Event(), []
 
     class Client:
         def stop(self, reason):
@@ -364,21 +366,24 @@ def test_a_signal_fences_without_blocking_its_handler_or_retiring(tmp_path):
         def close(self):
             events.append(('close', threading.current_thread() is threading.main_thread(), None))
 
-    async def serve(read, write, options):
-        started = time.monotonic()
-        try:
-            handlers[signal.SIGTERM](signal.SIGTERM, None)
-        finally:
+    @contextmanager
+    def fake_signals(*_sigs):
+        async def _iter():
+            started = time.monotonic()
+            yield signal.SIGTERM
             events.append(('handled', time.monotonic() - started < 1, None))
-            threading.Timer(.2, release.set).start()
+        yield _iter()
+
+    async def serve(read, write, options):
+        threading.Timer(.2, release.set).start()
+        await anyio.sleep(5)
 
     @asynccontextmanager
     async def stdio():
         yield None, None
     with (patch('harness.player_mcp.PlayerClient', return_value=Client()),
-          patch('harness.player_mcp.signal.signal', side_effect=lambda sig, handler: handlers.__setitem__(sig, handler)),
+          patch('harness.player_mcp.anyio.open_signal_receiver', side_effect=fake_signals),
           patch('harness.player_mcp.make_server', return_value=SimpleNamespace(run=serve, create_initialization_options=lambda: None)),
           patch('harness.player_mcp.stdio_server', stdio)):
-        with pytest.raises(KeyboardInterrupt):
-            anyio.run(run, tmp_path / 'actor.json')
-    assert events == [('stop', False, 'MCP signal cancellation'), ('handled', True, None)]
+        anyio.run(run, tmp_path / 'actor.json')
+    assert events == [('stop', False, 'MCP signal cancellation')]

@@ -5,13 +5,12 @@ import argparse
 import hashlib
 import math
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import socket
 import sqlite3
 import stat
 import tempfile
-import time
 
 from harness.contracts import CAMPAIGN_RUN as MANIFEST_SCHEMA
 from harness.contracts import PLAYER_WORKING_STATE
@@ -32,16 +31,9 @@ from tools.player_working_state import MAX_COMMIT_BYTES, read_board_commit
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSIONS = Path('.runtime/computer-sessions')
-FINGERPRINT = 'userdir-fingerprint.json'
-EXPECTED_FINGERPRINT = 'expected-userdir-fingerprint.json'
 RETIRED_REFLECTION_FIELDS = frozenset({
     'reflection_requests_used', 'reflection_reported_usd', 'reflection_unpriced_requests',
 })
-_FINGERPRINT_SCHEMA = 'userdir-fingerprint/1'
-_FINGERPRINT_FIELDS = {
-    'schema', 'session', 'captured_wall', 'captured_under_lock', 'userdir_relpath',
-    'entries', 'entries_sha256', 'file_count', 'total_bytes', 'receipt_sha256',
-}
 DRIVER_FILE = 'driver.json'
 ACTOR_INDEX = 'actors.jsonl'
 #: Custody facts every clean receipt reports as true.
@@ -284,10 +276,6 @@ def prepared_userdir(profile: dict) -> Path:
     return path
 
 
-def _entries_hash(entries: list[dict]) -> str:
-    return hashlib.sha256(canonical(entries, sort_keys=True).encode()).hexdigest()
-
-
 def _userdir_entries(userdir: Path) -> list[dict]:
     def fail(exc):
         raise exc
@@ -312,61 +300,9 @@ def _userdir_entries(userdir: Path) -> list[dict]:
                 digest = hashlib.file_digest(stream, 'sha256').hexdigest()
                 if (identity(before) != identity(os.fstat(stream.fileno()))
                         or identity(before) != identity(os.stat(name, dir_fd=fd, follow_symlinks=False))):
-                    raise ValueError(f'{path}: file changed during fingerprint capture')
+                    raise ValueError(f'{path}: file changed during save manifest capture')
             entries.append(dict(path=path.relative_to(userdir).as_posix(), size=before.st_size, sha256=digest))
     return sorted(entries, key=lambda entry: entry['path'])
-
-
-def _userdir_label(userdir: Path, root: Path) -> str:
-    return userdir.relative_to(root).as_posix() if userdir.is_relative_to(root) else str(userdir)
-
-
-def capture_userdir_fingerprint(userdir: Path, session: str, *, root: Path = ROOT) -> dict:
-    """Called by the custodian after native absence while it owns the launch lock."""
-    entries = _userdir_entries(userdir)
-    return dict(schema=_FINGERPRINT_SCHEMA, session=session, captured_wall=time.time(),
-                captured_under_lock=True, userdir_relpath=_userdir_label(userdir, root), entries=entries,
-                entries_sha256=_entries_hash(entries), file_count=len(entries),
-                total_bytes=sum(entry['size'] for entry in entries), receipt_sha256=None)
-
-
-def verify_userdir_fingerprint(path: Path, userdir: Path, *, root: Path = ROOT,
-                               session: str | None = None, receipt_sha256: str | None = None,
-                               frozen_sha256: str | None = None) -> dict:
-    raw = _bytes(path, 64 * 1024 * 1024)
-    if frozen_sha256 is not None and hashlib.sha256(raw).hexdigest() != frozen_sha256:
-        raise ValueError(f'{path}: frozen fingerprint bytes differ')
-    fingerprint = strict_loads(raw)
-    if (not isinstance(fingerprint, dict) or set(fingerprint) != _FINGERPRINT_FIELDS
-            or fingerprint['schema'] != _FINGERPRINT_SCHEMA or fingerprint['captured_under_lock'] is not True
-            or not _hex(fingerprint['session'], 32) or not _positive_wall(fingerprint['captured_wall'])
-            or not _hex(fingerprint['receipt_sha256'], 64)
-            or (session is not None and fingerprint['session'] != session)
-            or (receipt_sha256 is not None and fingerprint['receipt_sha256'] != receipt_sha256)
-            or fingerprint['userdir_relpath'] != _userdir_label(userdir, root)):
-        raise ValueError(f'{path}: invalid fingerprint identity, lock attestation or receipt binding')
-    entries = fingerprint['entries']
-    if not isinstance(entries, list):
-        raise ValueError(f'{path}: invalid fingerprint entries')
-    previous = ''
-    for entry in entries:
-        if (not isinstance(entry, dict) or set(entry) != {'path', 'size', 'sha256'}
-                or not isinstance(entry['path'], str) or entry['path'] <= previous
-                or type(entry['size']) is not int or entry['size'] < 0 or not _hex(entry['sha256'], 64)):
-            raise ValueError(f'{path}: invalid fingerprint entry or order')
-        relative = PurePosixPath(entry['path'])
-        if relative.is_absolute() or not relative.parts or '..' in relative.parts or relative.as_posix() != entry['path']:
-            raise ValueError(f'{path}: invalid fingerprint entry path')
-        previous = entry['path']
-    if (type(fingerprint['file_count']) is not int or fingerprint['file_count'] != len(entries)
-            or type(fingerprint['total_bytes']) is not int
-            or fingerprint['total_bytes'] != sum(entry['size'] for entry in entries)
-            or fingerprint['entries_sha256'] != _entries_hash(entries)):
-        raise ValueError(f'{path}: fingerprint digest or totals differ')
-    actual = _userdir_entries(userdir)
-    if actual != entries or _entries_hash(actual) != fingerprint['entries_sha256']:
-        raise ValueError(f'{userdir}: prepared userdir differs from {path.name}')
-    return fingerprint
 
 
 def _selected_lineage(run: Path, profile: dict, root: Path):

@@ -903,9 +903,10 @@ already aborted before draft collection keeps its drafts and ages none.
 
 ## Hint resolutions and delayed outcomes
 
-The software appends [`hint-resolution/2` rows](../../schemas/hint-resolution.schema.json)
-to `<game>.state/hint-resolutions.jsonl` under the session lock after gating
-submissions. The ledger is separate from the published fact store and retrieval.
+After gating submissions, the software records
+[`hint-resolution/2` rows](../../schemas/hint-resolution.schema.json) in
+`<game>.state/.editorial/hint-resolutions.jsonl`. The ledger is separate from the
+published fact store and retrieval.
 A player dispute never marks a fact contested.
 
 The optional `resolutions/hint-resolutions.json` file holds one
@@ -929,7 +930,7 @@ the final publication and fact IDs and records unresolved refusals.
 
 Only an answered, unrefused in-window hint with `kind: "question"` seeds the
 [`delayed-outcome-queue/1`](../../schemas/delayed-outcome-queue.schema.json)
-file at `<game>.state/delayed-outcomes.json`. The software deduplicates by hint
+file at `<game>.state/.editorial/delayed-outcomes.json`. The software deduplicates by hint
 ID, keeps a single-line question excerpt of at most 256 UTF-8 bytes, and expires
 the oldest questions beyond 32 open. Only admission in the same world resolves or dismisses an open question; a
 hygiene session resolving a question-hint records the ledger row without
@@ -938,7 +939,14 @@ name a published fact citing a verified frame in this window. The queue records
 the fact, version and sorted in-window citations. An accepted `unsupported` or
 `duplicate` outcome in a same-world admission dismisses the question. Still-open
 questions from prior sessions age once per admission and expire at ten windows. The newest 64 completed entries remain in history.
-The software replaces the queue atomically under the session lock.
+
+Under the session lock, the software stages and syncs a complete ledger and
+queue, publishes both together through one atomic directory operation, and
+syncs the parent directory. Readers use only the generation at `.editorial/`.
+An interruption leaves either the previous complete generation or the new
+complete generation at that path. Before the first publication, an absent
+generation represents empty editorial state. A subsequent commit discards
+staged directories left by an interruption.
 
 The brief fences in-window and pending hints in `BEGIN PLAYER HINTS` and, for
 admission, open questions matching the active world in

@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
 import os
+import stat
 from pathlib import Path
 import secrets
 import subprocess
@@ -764,10 +765,14 @@ def test_pre_admission_failure_reaps_every_group_and_releases_nothing(tmp_path, 
 
     def spawn(argv, **kwargs):
         if 'harness.viewer' in argv:
+            assert not kwargs['pass_fds']
             child = viewer_double(argv, kwargs, 'raise SystemExit(3)' if failure == 'viewer' else VIEWER_DOUBLE)
         elif 'tools.campaign_run' in argv:
+            fd = int(kwargs['env']['ENACTIVE_SUPERVISOR_FD'])
+            assert kwargs['pass_fds'] == (fd,) and stat.S_ISFIFO(os.fstat(fd).st_mode)
             child = custodian_double(run, profile, '', [], kwargs, status=failure != 'custodian-timeout')
         elif 'tools.curator_host.live_runner' in argv:
+            assert not kwargs['pass_fds']
             child = subprocess.Popen([sys.executable, '-c', 'raise SystemExit(1)'], **kwargs)
         else:
             pytest.fail(f'Unexpected launch before admission: {argv}')

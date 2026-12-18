@@ -33,7 +33,7 @@ from harness.trace.projection import excluded_evidence, project, verified_world
 from harness.trace.sidecar import validate
 
 from . import check, hint_resolutions, hygiene, sandbox, temporal, type_usage
-from .containers import Drafts, UnsafeTree, read_tree, write_tree
+from .containers import Drafts, UnsafeTree, discard_staging, read_tree, write_generation, write_tree
 from .gate import _history, gate, journal as gate_journal
 from .window import (FULL, STAGED_SLICE, Window, coverage as window_coverage, restrict, positions, grooming_context,
                      hint_sources, opening_frames, window_hints)
@@ -364,6 +364,18 @@ def _stage_workbench(workspace: Path) -> None:
         shutil.copyfile(check._SCHEMA_DIR / name, schemas / name)
     name = "hint-resolution.schema.json"
     shutil.copyfile(hint_resolutions.SCHEMAS / name, schemas / name)
+
+
+def _commit_editorial(state: Path, rows: list[dict], queue: dict) -> None:
+    """Publish the resolution history and its derived queue under the session lock."""
+    hint_resolutions.validate_queue(queue)
+    generation = state / hint_resolutions.EDITORIAL
+    history = hint_resolutions.read_history(state)
+    additions = ''.join(canonical(row) + '\n' for row in rows).encode()
+    discard_staging(state)
+    write_generation({hint_resolutions.LEDGER: history + additions,
+                      hint_resolutions.QUEUE: (canonical(queue) + '\n').encode()},
+                     generation, state)
 
 
 def run_session(repo: Repository, trace_sessions: list[Path], config: SessionConfig, *, window: Window = FULL,
@@ -717,10 +729,8 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                 current_queue, session_id, session_kind, player_hints,
                 worlds or {}, prior, rows, facts, set(window_frames),
                 active_world=active_world, age=not prefix_closeout)
-            hint_resolutions.validate_queue(queue)
-            hint_resolutions.append(repo.state, rows)
+            _commit_editorial(repo.state, rows, queue)
             editorial_rows = rows
-            hint_resolutions.write_queue(repo.state, queue)
             delayed = summary
         except (OSError, ValueError, RecursionError) as exc:
             errors.append(f'close-out: editorial state: {_error(exc)}')

@@ -96,15 +96,19 @@ def _close(client: PlayerClient, stops: StopRequests) -> None:
 async def run(config: Path) -> None:
     client=PlayerClient(config)
     stops=StopRequests(client)
-    def stop(signum,frame):
-        stops.request('MCP signal cancellation')
-        raise KeyboardInterrupt
-    for sig in (signal.SIGINT,signal.SIGTERM):
-        signal.signal(sig,stop)
     try:
         server=make_server(client,stops)
-        async with stdio_server() as (read,write):
-            await server.run(read,write,server.create_initialization_options())
+        with anyio.open_signal_receiver(signal.SIGINT, signal.SIGTERM) as signals:
+            async with anyio.create_task_group() as tasks:
+                async def stop_on_signal():
+                    await anext(signals)
+                    stops.request('MCP signal cancellation')
+                    tasks.cancel_scope.cancel()
+
+                tasks.start_soon(stop_on_signal)
+                async with stdio_server() as (read,write):
+                    await server.run(read,write,server.create_initialization_options())
+                tasks.cancel_scope.cancel()
     finally:
         # Started stops finish, then the close, on a worker thread: cancellation cannot skip it.
         with anyio.CancelScope(shield=True):

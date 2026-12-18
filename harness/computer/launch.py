@@ -8,8 +8,12 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
+from tempfile import NamedTemporaryFile
 import time
 from typing import Any, Callable
+
+from harness.finish_up import sync_directory
 
 from .channel import NativeChannel
 from .protocol import DEFAULT_STORAGE_POLICY, START_SCHEMA, ControlError, canonical, validate_storage_policy
@@ -109,14 +113,20 @@ class OwnedTarget:
             ENACTIVE_COMPUTER_LOCK_FD=str(self.lock.fileno()),ENACTIVE_COMPUTER_LOCK_FILE=str(self.shared_lock))
         try:
             self.console=(self.directory/'native-console.log').open('x')
-            self.process=subprocess.Popen(self.target['argv'],cwd=self.target['cwd'],env=env,
-                stdin=subprocess.DEVNULL,stdout=self.console,stderr=self.console,
-                pass_fds=(self.lock.fileno(),child.fileno()),start_new_session=True)
-            self.channel=NativeChannel(parent,self.session,self.process.pid)
-            with (self.directory/'native-process.json').open('x') as stream:
-                stream.write(canonical(dict(schema='computer-process/1',pid=self.process.pid,pgid=self.process.pid,
-                    session=self.session,argv=self.target['argv'],cwd=self.target['cwd'],
-                    environment=env,provider_credentials_inherited=False))+'\n')
+            gate_read, gate_write = os.pipe()
+            with os.fdopen(gate_write, 'wb') as gate:
+                try:
+                    helper = Path(__file__).with_name('launch_gate.py').resolve()
+                    self.process = subprocess.Popen([sys.executable, '-I', '-S', str(helper), str(gate_read)],
+                        cwd=self.target['cwd'], env={}, stdin=subprocess.DEVNULL,
+                        stdout=self.console, stderr=self.console,
+                        pass_fds=(self.lock.fileno(), child.fileno(), gate_read), start_new_session=True)
+                finally:
+                    os.close(gate_read)
+                self._record_process(env)
+                self.channel = NativeChannel(parent, self.session, self.process.pid)
+                # Closing the pipe before sending the payload cancels the launch.
+                gate.write(canonical(dict(argv=self.target['argv'], env=env)).encode('utf-8'))
             return self.channel
         except BaseException:
             if self.channel is None:
@@ -124,6 +134,17 @@ class OwnedTarget:
             raise
         finally:
             child.close()
+
+    def _record_process(self, env: dict[str, str]) -> None:
+        record = dict(schema='computer-process/1', pid=self.process.pid, pgid=self.process.pid,
+                      session=self.session, argv=self.target['argv'], cwd=self.target['cwd'],
+                      environment=env, provider_credentials_inherited=False)
+        with NamedTemporaryFile(dir=self.directory, prefix='.native-process-') as stream:
+            stream.write((canonical(record) + '\n').encode('utf-8'))
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.link(stream.name, self.directory / 'native-process.json')
+        sync_directory(self.directory)
 
     def wait_target(self) -> None:
         if self.channel is None or self.process is None:

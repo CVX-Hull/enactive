@@ -82,7 +82,8 @@ def test_host_events_in_flight_tracks_requests_and_tools(tmp_path):
         events.close()
 
 
-def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, idle=False, wedged=False, settle_gap=False):
+def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, idle=False, wedged=False,
+                      settle_gap=False, publish_at=0, expire_at_launch=False, external=None):
     """Run the real driver and telemetry reader with scripted child events on a deterministic clock."""
     session = 'a' * 32
     board = serialize_working_state(empty_working_state())
@@ -104,7 +105,16 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
     runtime.add_actor.return_value = dict(actor_id='actor-1')
     request = (None if finish_limit is None else
                dict(observed_at=100, hard_deadline=100 + finish_limit, finish_up_id='b' * 32))
-    monkeypatch.setattr(campaign_player, 'read_finish_up_request', lambda *_: request)
+    monkeypatch.setattr(campaign_player, 'read_finish_up_request', lambda *_: request if now >= publish_at else None)
+    atomic = campaign_player.atomic_sidecar
+
+    def freeze(path, *args, **kwargs):
+        nonlocal now
+        atomic(path, *args, **kwargs)
+        if expire_at_launch and path.name == 'frozen.json':
+            now = 1.0
+
+    monkeypatch.setattr(campaign_player, 'atomic_sidecar', freeze)
     monkeypatch.setattr(campaign_player, 'time', SimpleNamespace(monotonic=lambda: now, time=lambda: 100 + now))
     monkeypatch.setattr(campaign_player, 'settled_tail', lambda _: None)
     child = Mock(pid=123, returncode=None)
@@ -118,6 +128,7 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
 
     def popen(*_, stdout, **kwargs):
         nonlocal output
+        assert not expire_at_launch, 'Host launched after its deadline'
         output = stdout
         emit(START)
         return child
@@ -133,14 +144,18 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
             emit(cost('request-1', '0'), dict(type='request-start', request_id='request-2', purpose='player'))
         if now == .8 and not (idle or wedged):
             disposition = 'cannot_continue' if fence else 'task_complete'
+            control_id = None
+            if external:
+                disposition, control_id = 'external_stop_complete', request['finish_up_id']
             if settle_gap:
                 emit(dict(cost('request-2', '0'), stop_reason='toolUse'))
             else:
                 (tmp_path / 'actors/actor-1/working-state-final.json').write_bytes(board)
                 emit(cost('request-2', '0'),
-                     dict(type='player-finish', disposition=disposition, control_id=None, working_state_sha256=digest),
+                     dict(type='player-finish', disposition=disposition, control_id=control_id, working_state_sha256=digest),
                      dict(type='settled', ok=True, reason=disposition, requests=2, player_requests=2,
-                          spent_usd='0', board_tip=None, control_id=None))
+                          spent_usd='0', board_tip=None, control_id=control_id,
+                          accepted_control_id=control_id if external == 'matched' else None))
                 child.returncode = 0
         if settle_gap and now == 1.0:
             disposition = 'cannot_continue' if fence else 'task_complete'
@@ -169,7 +184,7 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
 def test_native_exit_allows_in_flight_report_turn_to_finish(tmp_path, monkeypatch):
     result, record, runtime, elapsed = report_grace_case(tmp_path, monkeypatch, finish_limit=2)
     assert elapsed == .8
-    assert result['outcome'] == 'orderly_stop'
+    assert result['outcome'] == 'completed'
     assert record['settled']['requests'] == 2 and record['cleanup']['signals'] == []
     runtime.stop.assert_not_called()
 
@@ -177,9 +192,49 @@ def test_native_exit_allows_in_flight_report_turn_to_finish(tmp_path, monkeypatc
 def test_native_exit_keeps_waiting_between_tool_use_response_player_finish_and_settled(tmp_path, monkeypatch):
     result, record, runtime, elapsed = report_grace_case(tmp_path, monkeypatch, finish_limit=2, settle_gap=True)
     assert elapsed == 1.2
-    assert result['outcome'] == 'orderly_stop'
+    assert result['outcome'] == 'completed'
     assert record['settled']['requests'] == 2 and record['cleanup']['signals'] == []
     runtime.stop.assert_not_called()
+
+
+def test_finish_up_arriving_at_normal_completion_is_reported_without_claiming_ack(tmp_path, monkeypatch):
+    result, record, _, _ = report_grace_case(tmp_path, monkeypatch, finish_limit=2, publish_at=.8)
+    assert result['finish_up']['finish_up_id'] == 'b' * 32
+    assert result['outcome'] == 'completed'
+    assert record['settled']['control_id'] is None
+    assert not (tmp_path / 'actors/actor-1/control.json').exists()
+
+
+@pytest.mark.parametrize('ack, outcome', [('matched', 'orderly_stop'), ('missing', 'incomplete')])
+def test_finish_up_requires_matching_host_ack(tmp_path, monkeypatch, ack, outcome):
+    result, _, _, _ = report_grace_case(tmp_path, monkeypatch, finish_limit=2, external=ack)
+    assert result['outcome'] == outcome
+
+
+def test_finish_up_expiring_during_frozen_actor_writes_prevents_host_launch(tmp_path, monkeypatch):
+    result, record, runtime, _ = report_grace_case(tmp_path, monkeypatch, finish_limit=.5, expire_at_launch=True)
+    assert result['outcome'] == 'incomplete'
+    assert record['cleanup']['process_absent']
+    assert not (tmp_path / 'actors/actor-1/host-process.json').exists()
+    runtime.stop.assert_called_once_with('Finish-up grace expired')
+
+
+def test_finish_up_expiring_during_control_intent_write_cannot_dispatch(tmp_path, monkeypatch):
+    child = Mock()
+    now = 0.0
+    write = campaign_player.write_new
+
+    def stall(path, value):
+        nonlocal now
+        write(path, value)
+        now = 2.0
+
+    monkeypatch.setattr(campaign_player, 'write_new', stall)
+    monkeypatch.setattr(campaign_player, 'time', SimpleNamespace(monotonic=lambda: now))
+    request = dict(finish_up_id='b' * 32)
+    assert not campaign_player._send_control(child, tmp_path, 'a' * 32, 'actor-1', request, 1.0)
+    assert (tmp_path / 'control.json').is_file()
+    child.stdin.write.assert_not_called()
 
 
 @pytest.mark.parametrize(('wedged', 'deadline'), [(False, .5), (True, 10.7)], ids=['idle', 'in-flight-ceiling'])

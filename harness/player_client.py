@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from http.client import HTTPException
 import re
 import time
 from typing import Any
@@ -13,10 +14,24 @@ import uuid
 from .computer.protocol import OPERATION_SCHEMA, ControlError, canonical, closed, decode_json, read_json
 from .contracts import COMPUTER_SOURCE, MAX_SOURCE_IMAGE_BYTES, PLAYER_SOURCE_READ
 
+from .player_view import actor_result
 from .watch_terminal import actor_id_ordinal, is_hex32
 
 ADAPTER_CLOSE_REASON = 'Actor adapter closed'
 EFFECT_TOOLS = {'computer_observe','computer_input','player_handoff'}
+RESPONSE_FAILURES = (OSError, HTTPException, ValueError, RecursionError)
+
+
+def _service_error(value, operation_id):
+    closed(value, {'schema', 'error', 'reason', 'operation_id', 'submission'})
+    if (not isinstance(value['error'], str) or not value['error']
+            or not isinstance(value['reason'], str) or len(value['reason']) > 600
+            or (value['operation_id'] != operation_id
+                and not (value['operation_id'] is None and value['submission'] == 'none'))
+            or value['submission'] not in ('none', 'uncertain')):
+        raise ControlError('Invalid player service error')
+    if value['submission'] == 'uncertain':
+        raise ControlError('Service retained a possible original operation: ' + value['reason'])
 
 
 class PlayerClient:
@@ -47,7 +62,8 @@ class PlayerClient:
             with urlopen(request,timeout=timeout) as response:
                 data=response.read(maximum+1)
         except HTTPError as exc:
-            data=exc.read(1048577)
+            with exc:
+                data=exc.read(1048577)
             return decode_json(data,1048576)
         if len(data)>maximum:
             raise ControlError('Response exceeds frozen adapter byte capacity')
@@ -57,13 +73,13 @@ class PlayerClient:
         self.stop_requested=True
         try:
             return self._post('/api/actor-stop',{'session':self.config['session'],'reason':reason[:600]},timeout=2.)
-        except (OSError,ValueError):
+        except RESPONSE_FAILURES:
             return dict(stop_requested=True,native_pause_confirmed=False,reason='Actor stop sent or unavailable; confirmation unknown')
 
     def retire(self) -> dict:
         try:
             return self._post('/api/actor-retire',{'session':self.config['session']},timeout=2.)
-        except (OSError, ValueError):
+        except RESPONSE_FAILURES:
             return self.stop('Idle retirement confirmation unavailable')
 
     def close(self) -> None:
@@ -95,6 +111,9 @@ class PlayerClient:
             self.sealed=True
 
     def call(self, name: str, args: dict) -> tuple[dict,bytes|None,bool]:
+        if name in EFFECT_TOOLS and self.stop_requested:
+            return dict(schema='player-error/1', error='ControlError', operation_id=None, submission='none',
+                        reason='Actor stop requested; only original operations may be collected'), None, True
         identity=uuid.uuid4().hex
         kind='handoff' if name == 'player_handoff' else name
         try:
@@ -103,14 +122,20 @@ class PlayerClient:
             if not isinstance(response,dict):
                 raise ControlError('Unsupported player response')
             if response.get('schema') == 'player-error/1':
-                if response.get('submission') == 'uncertain':
-                    raise ControlError('Service retained a possible original operation: '+response.get('reason',''))
+                _service_error(response, identity)
                 return response,None,True
             closed(response,{'schema','value'})
             if response['schema'] != 'player-response/1' or not isinstance(response['value'],dict):
                 raise ControlError('Unsupported player response')
             value=response['value']
-        except (OSError,ValueError) as exc:
+            if name in EFFECT_TOOLS:
+                if (value.get('schema') != OPERATION_SCHEMA or value.get('operation_id') != identity
+                        or value.get('session') != self.config['session'] or value.get('actor_id') != self.config['actor_id']
+                        or value.get('kind') != kind.removeprefix('computer_')):
+                    raise ControlError('Response does not identify the submitted operation')
+                # Catch malformed application records before MCP projects them.
+                canonical(actor_result(value)).encode('utf-8')
+        except (*RESPONSE_FAILURES, KeyError, TypeError) as exc:
             if name in EFFECT_TOOLS:
                 self.stop('Uncertain actor HTTP operation; original collection only')
             # A failed collection names the original it was collecting and the same collector, never this request.
@@ -143,7 +168,7 @@ class PlayerClient:
                 reason = 'image-limit' if 'byte capacity' in str(exc) else 'integrity-failed'
                 return dict(schema=PLAYER_SOURCE_READ, status='unavailable', source_id=value['source_id'],
                             reason=reason, read_wall=value['read_wall']), None, False
-            except (OSError, ValueError):
+            except RESPONSE_FAILURES:
                 return dict(schema=PLAYER_SOURCE_READ, status='unavailable', source_id=value['source_id'],
                             reason='missing', read_wall=value['read_wall']), None, False
             return value, png, False
@@ -156,7 +181,7 @@ class PlayerClient:
                     return dict(value, source=dict(metadata, state=state)), None, False
                 if not isinstance(png,bytes) or hashlib.sha256(png).hexdigest() != metadata['sha256']:
                     raise ControlError('Exact source image unavailable or digest differs')
-            except (OSError,ValueError):
+            except (*RESPONSE_FAILURES, KeyError):
                 # The operation's exact delivery remains known. Never replay it
                 # merely because a separate immutable-image read failed.
                 png=None

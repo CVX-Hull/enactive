@@ -41,6 +41,26 @@ def test_finish_up_first_cause_wins_and_cleans_temps(tmp_path: Path) -> None:
     assert not list(tmp_path.glob(f'.{FINISH_UP_REQUEST}.*'))
 
 
+def test_losing_finish_up_writer_flushes_the_winners_link_before_returning(tmp_path, monkeypatch):
+    from harness import finish_up
+
+    fsync = finish_up.sync_directory
+    trace = []
+
+    def interleave(directory):
+        if not trace:
+            trace.append('winner linked')
+            loser = request_finish_up(directory, SESSION, CAUSE_DISK_PRESSURE, 1001.0)
+            assert trace[-1] == 'directory durable'
+            trace.append(('loser returned', loser))
+        fsync(directory)
+        trace.append('directory durable')
+
+    monkeypatch.setattr(finish_up, 'sync_directory', interleave)
+    winner = request_finish_up(tmp_path, SESSION, CAUSE_SPEND_RESERVE, 1000.0)
+    assert trace == ['winner linked', 'directory durable', ('loser returned', winner), 'directory durable']
+
+
 def test_finish_up_rejects_mismatched_session_or_symlink(tmp_path: Path) -> None:
     request_finish_up(tmp_path, SESSION, CAUSE_SPEND_RESERVE, 1000.0, None)
     with pytest.raises(ValueError, match='session mismatch'):

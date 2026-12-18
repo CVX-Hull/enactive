@@ -111,7 +111,7 @@ def request_finish_up(
 
     Writes and fsyncs a unique `O_EXCL` temp file in `directory`, links it to
     `finish-up-request.json` via `os.link` (so concurrent writers get `EEXIST`
-    without truncating or overwriting the winner), fsyncs `directory` on win,
+    without truncating or overwriting the winner), fsyncs `directory` before returning either ID,
     and always unlinks the writer's temp file. Returns the winning `finish_up_id`.
     """
     target_dir = Path(directory)
@@ -153,8 +153,7 @@ def request_finish_up(
             won = True
         except FileExistsError:
             won = False
-        if won:
-            sync_directory(target_dir)
+        sync_directory(target_dir)
     finally:
         tmp_path.unlink(missing_ok=True)
 

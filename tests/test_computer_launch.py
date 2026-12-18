@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from harness.computer import launch
 from harness.computer.launch import OwnedTarget, close_group
 from harness.computer.protocol import DEFAULT_STORAGE_POLICY, ControlError, read_json
 
@@ -53,13 +54,86 @@ def test_prelaunch_failure_closes_socket_and_keeps_original_marker(tmp_path):
             with patch('harness.computer.launch.subprocess.Popen', side_effect=fail):
                 with pytest.raises(OSError):selected.start()
         assert not any('SECRET' in key or 'API_KEY' in key for key in captured['env'])
-        assert captured['start_new_session'] is True and len(captured['pass_fds'])==2
+        assert captured['start_new_session'] is True and len(captured['pass_fds'])==3
         with pytest.raises(OSError):os.fstat(captured['pass_fds'][1])
         with pytest.raises(ControlError):selected.start()
     finally:selected.close()
     assert (selected.directory/'started.json').is_file()
     with selected.shared_lock.open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize('sync_target', ['marker-file', 'marker-directory'])
+def test_marker_sync_failure_cancels_exec_and_releases_lock(tmp_path, monkeypatch, sync_target):
+    selected = owner(tmp_path / 'failed')
+    selected.target['argv'] = [sys.executable, '-c', "open('target-ran', 'x').close()"]
+    selected.reserve()
+
+    def fail_sync(_):
+        raise OSError('injected marker sync failure')
+
+    if sync_target == 'marker-file':
+        monkeypatch.setattr(launch.os, 'fsync', fail_sync)
+    else:
+        monkeypatch.setattr(launch, 'sync_directory', fail_sync)
+    try:
+        with pytest.raises(OSError, match='injected marker sync failure'):
+            selected.start()
+        assert selected.process.wait(timeout=5) == 3
+        assert not (selected.directory / 'target-ran').exists()
+        assert (selected.directory / 'native-process.json').exists() == (sync_target == 'marker-directory')
+    finally:
+        receipt = selected.close()
+        assert receipt['native_absence_verified']
+        assert not receipt['normal_native_exit_zero']
+    with selected.shared_lock.open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_gate_execs_in_recorded_group_with_exact_target_environment(tmp_path, monkeypatch):
+    selected = owner(tmp_path / 'normal')
+    if sys.platform == 'darwin':
+        # Use an already-loaded system library so dyld can honor the test environment.
+        selected.library = Path('/usr/lib/libSystem.B.dylib')
+    selected.target['argv'] = [sys.executable, '-c', """
+import json, os, stat
+with open('native-process.json') as marker:
+    record = json.load(marker)
+assert record['pid'] == os.getpid() == os.getsid(0)
+assert record['pgid'] == os.getpgrp()
+assert os.path.exists('marker-directory-synced')
+for key, value in record['environment'].items():
+    assert os.environ.get(key) == value, key
+assert os.environ['FIXTURE_TARGET'] == 'exact target value'
+assert 'OPENROUTER_API_KEY' not in os.environ
+assert stat.S_ISREG(os.fstat(int(os.environ['ENACTIVE_COMPUTER_LOCK_FD'])).st_mode)
+assert stat.S_ISSOCK(os.fstat(int(os.environ['ENACTIVE_COMPUTER_FD'])).st_mode)
+"""]
+    selected.target['env']['FIXTURE_TARGET'] = 'exact target value'
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'fixture-secret')
+    popen, sync_directory = launch.subprocess.Popen, launch.sync_directory
+
+    def spawn(*args, **kwargs):
+        assert 'DYLD_INSERT_LIBRARIES' not in kwargs['env']
+        assert 'FIXTURE_TARGET' not in kwargs['env']
+        return popen(*args, **kwargs)
+
+    def sync_marker(path):
+        assert path == selected.directory
+        sync_directory(path)
+        (path / 'marker-directory-synced').touch()
+
+    monkeypatch.setattr(launch.subprocess, 'Popen', spawn)
+    monkeypatch.setattr(launch, 'sync_directory', sync_marker)
+    selected.reserve()
+    try:
+        channel = selected.start()
+        assert selected.process.wait(timeout=5) == 0, (selected.directory / 'native-console.log').read_text()
+        marker = read_json(selected.directory / 'native-process.json')
+        assert marker['pid'] == marker['pgid'] == selected.process.pid == channel.pid
+        assert marker['environment']['DYLD_INSERT_LIBRARIES'] == str(selected.library)
+    finally:
+        selected.close()
 
 
 def test_normal_exit_is_distinct_from_forced_owned_cleanup(tmp_path):

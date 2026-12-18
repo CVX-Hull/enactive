@@ -163,4 +163,4 @@ if (!handoff) {
     report:'Synthetic completion', working_state_sha256:tip.state_sha256});
 }
 emit('settled', {ok:true, reason:handoff ? 'handoff' : disposition, requests:1, player_requests:1,
-  spent_usd:'0', board_tip:tip, control_id:controlId});
+  spent_usd:'0', board_tip:tip, control_id:controlId, accepted_control_id:controlId});
