@@ -137,11 +137,9 @@ def check_metadata(root: Path) -> list[str]:
                 errors.append(f"{label}: acceptance records must be historical evidence")
             # S-DOCS, "Current pages, records and decisions" and "Writing for a reviewer".
             if path.is_relative_to(root / "docs/acceptance") and label not in INDEXES:
-                new = str(metadata.get("date", "")) >= AT_A_GLANCE_FROM
-                kinds = NEW_RECORD_KINDS if new else NEW_RECORD_KINDS + EARLIER_RECORD_KINDS
-                if metadata.get("kind") not in kinds:
-                    errors.append(f"{label}: front matter needs kind: {' | '.join(kinds)} ({RECORD_RULE})")
-                if new and not opens_at_a_glance(text):
+                if metadata.get("kind") not in RECORD_KINDS:
+                    errors.append(f"{label}: front matter needs kind: {' | '.join(RECORD_KINDS)} ({RECORD_RULE})")
+                if not opens_at_a_glance(text):
                     errors.append(f"{label}: the first section after the title must be '{AT_A_GLANCE}' ({REVIEWER_RULE})")
             elif "kind" in metadata:
                 errors.append(f"{label}: kind belongs to dated records under docs/acceptance only")
@@ -184,14 +182,10 @@ def check_risks(root: Path) -> list[str]:
     return errors
 
 
-#: The opening section a design note and a dated record carry, and the first record date it
-#: is required from: records that existed when the rule was adopted are not edited.
+#: The opening section a design note and a dated record carry.
 AT_A_GLANCE = "## At a glance"
-AT_A_GLANCE_FROM = "2026-11-14"
-#: A new record holds evidence; a decision is a log row and a change is a pull request, so
-#: those two kinds only label records written before the rule.
-NEW_RECORD_KINDS = ("run", "study", "measurement", "review")
-EARLIER_RECORD_KINDS = ("decision", "change")
+#: A record holds evidence; a decision is a log row and a change is a pull request.
+RECORD_KINDS = ("run", "study", "measurement", "review")
 RECORD_RULE = "docs/standards/documentation.md#current-pages-records-and-decisions"
 REVIEWER_RULE = "docs/standards/documentation.md#writing-for-a-reviewer"
 

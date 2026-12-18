@@ -294,7 +294,7 @@ hard-coded fields in shared memory or computer-control code.
 
 ### Sources, copies, continuations and leakage
 
-The [reusable-start lifecycle](../development-runs.md#reusable-starts) preserves a
+The [reusable-start lifecycle](https://github.com/CVX-Hull/enactive/blob/db026f95/docs/development-runs.md#reusable-starts) preserves a
 sealed saved game's historical source payload and prepares a fresh current journal.
 `tools/starts.py` supports another
 sealed source through `--from STUDY`; it does not generate a new survivor or world.

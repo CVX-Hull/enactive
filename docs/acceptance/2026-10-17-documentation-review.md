@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-10-17'
 scope: Documentation governance, lifecycle checks and visual-review increment on this Mac
 ---
 
 # Documentation-review acceptance — 2026-10-17
+
+## At a glance
 
 [Brief 002](../changes/documentation-review.md) is implemented and verified.
 Base: `548220c`. Scope: documentation, development checks, metadata and rendering

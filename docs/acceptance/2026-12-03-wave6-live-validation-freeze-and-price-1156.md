@@ -168,7 +168,7 @@ The foreground rate-derived bound is `(262144 × 1.25 + 16384 × 5) / 1000000 = 
 
 ### Live curator and optional boundary grooming (`curator-runner-config/3`)
 
-The `terra` arm selects `openai/gpt-6.1-terra` at medium effort with `service_tier: "flex"`, no `provider` override, `40/60` cadence, `#1068` + `#1136` tuned hygiene, and `#1155`'s explicit opt-in session-boundary `flex_escalation` (`after_deferrals: 3`, `cooldown_windows: 2`, `cooldown_seconds: 600`). Hygiene draws from the `$2.00` live-curator cap and inherits `default` during an active escalation cooldown with `0` retries. [Curator route decision](../decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027) · [Wave 6 approval](../decisions/owner-decisions.md#wave6-live-revalidation-spend-approved-1156) · [Tracked arms](../../data/curator/shadow-arms.json) · [Runner configuration](../../tools/curator_host/live_runner.py)
+The `terra` arm selects `openai/gpt-6.1-terra` at medium effort with `service_tier: "flex"`, no `provider` override, `40/60` cadence, `#1068` + `#1136` tuned hygiene, and `#1155`'s explicit opt-in session-boundary `flex_escalation` (`after_deferrals: 3`, `cooldown_windows: 2`, `cooldown_seconds: 600`). Hygiene draws from the `$2.00` live-curator cap and inherits `default` during an active escalation cooldown with `0` retries. [Curator route decision](../decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027) · [Wave 6 approval](../decisions/owner-decisions.md#wave6-live-revalidation-spend-approved-1156) · [Tracked arms](https://github.com/CVX-Hull/enactive/blob/db026f95/data/curator/shadow-arms.json) · [Runner configuration](../../tools/curator_host/live_runner.py)
 
 ```json
 {

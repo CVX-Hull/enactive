@@ -8,6 +8,8 @@ scope: Two real delegated operator phases and paused lead inspection on saved de
 
 # A player sub-agent with explicit handoff
 
+## At a glance
+
 One designated general-purpose player performed **13 ordinary gameplay/menu inputs**
 across two bounded phases. It inspected carried supplies, drank clean water to
 address actual thirst, then conserved the remaining rations. Both phases ended

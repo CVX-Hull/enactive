@@ -8,6 +8,8 @@ scope: Closed015/016 and native014/017/018, rejected017–021 qualifications, an
 
 # Correction follow-through and player qualification
 
+## At a glance
+
 **[#264](https://github.com/CVX-Hull/enactive/issues/264) remains incomplete.**
 Case015 exhausted its original Load phase before adoption. Case016 completed
 adoption and read the imported lineage, then dropped a carried wrapper onto a

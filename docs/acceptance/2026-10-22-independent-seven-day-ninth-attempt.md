@@ -9,6 +9,8 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Independent seven-day campaign: failed ninth attempt
 
+## At a glance
+
 Fresh `independent-seven-day-009` **failed after 341 game seconds**. A correlated
 ready ACK was durably retained, then publication of current observation failed.
 No day, registered fresh-context handoff, midpoint reload, normal ending or

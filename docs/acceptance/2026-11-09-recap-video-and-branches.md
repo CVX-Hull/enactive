@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-11-09'
 scope: 'The 19 October seven-day recap video export sealed into the evidence store, and three local branches deleted, on the owner decisions of 9 November 2026 (ADR 010 follow-up, #498)'
 ---
 
 # Recap video sealed and three branches deleted, 9 November 2026
+
+## At a glance
 
 [ADR 010](../decisions/010-streamlined-delivery.md)'s outcome left two items for the owner.
 The owner decided both on 9 November 2026.

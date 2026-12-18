@@ -1,4 +1,4 @@
-"""The #936 retrieval benchmark and curator recount on synthetic fixtures; neither test reads the sealed store."""
+"""The #936 retrieval benchmark on synthetic fixtures; no test reads the sealed store."""
 from __future__ import annotations
 
 import hashlib
@@ -8,7 +8,6 @@ import subprocess
 
 import pytest
 
-from tools import curator_history_recount as recount
 from tools import knowledge_retrieval_benchmark as bench
 
 SEEN = {'session': 's', 'actor': 'actor-1', 'step': 1, 'order': [1, 1, 1]}
@@ -108,7 +107,7 @@ def test_old_shapes_are_projected_only_in_the_historical_reader_and_the_sealed_r
     """Pass 4 #11: the benchmark tools stamp no old shape as the current schema; the historical projection does, never
     mutating its input, and names each synthesized field in the derived record."""
     from harness.historical import benchmark_knowledge as historical
-    for tool in ('tools/knowledge_retrieval_benchmark.py', 'tools/player_host_replay_benchmark.py'):
+    for tool in ('tools/knowledge_retrieval_benchmark.py', 'tools/replay_helpers.py'):
         text = (Path(__file__).resolve().parents[1] / tool).read_text()
         assert 'schema=production.SCHEMA' not in text and 'schema=SCHEMA' not in text, tool
         assert 'LEGACY_CLAIM_KINDS' not in text and '_integer_orders' not in text, tool
@@ -219,126 +218,9 @@ def test_the_shipped_labels_are_explicit_questions_beside_the_frozen_924_queries
         assert label.text not in queries.values()
 
 
-# The recount, on a two-version synthetic history with one admission, one grooming and one aborted admission.
-
-def git(cwd: Path, *arguments: str) -> str:
-    return subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-                           '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', *arguments],
-                          cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
-
-
-def stored_fact(id: str, citations: list[str], level: str = 'game', **extra) -> dict:
-    return dict(schema='curator-fact/4', record='fact', id=id, type='control', subject='S', text=f'{id} text',
-                known='observed', scope=dict(game='cdda', level=level), citations=citations, **extra)
-
-
-def stored_article(id: str, body: list[tuple[str, list[str]]], **extra) -> dict:
-    return dict(schema='curator-fact/4', record='article', id=id, title=id, lead='Lead.',
-                body=[dict(text=t, facts=f) for t, f in body], links=[], **extra)
-
-
-def write(path: Path, value) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(value if isinstance(value, str) else json.dumps(value))
-
-
-def jsonl(rows: list[dict]) -> str:
-    return ''.join(json.dumps(r) + '\n' for r in rows)
-
-
-def session(state: Path, name: str, kind: str, base: str, window: str, sealed: bool, log: list[dict],
-            submissions: dict[str, list[dict]]) -> None:
-    write(state / 'sessions' / name / 'manifest.json', dict(
-        inputs=dict(session_kind=kind, window=dict(session=window)),
-        lifecycle=dict(state='sealed' if sealed else 'aborted', started_wall=len(name)),
-        pinned=dict(knowledge_version=base, host=dict(max_requests=120))))
-    write(state / 'sessions' / name / 'host-output.log', jsonl(log))
-    for submission, changes in submissions.items():
-        write(state / 'sessions' / name / 'submissions' / submission / 'submission.json',
-              dict(schema='curator-submission/1', base_version=base, changes=changes))
-
-
-@pytest.fixture
-def history(tmp_path) -> Path:
-    evidence = tmp_path / 'evidence'
-    final = evidence / recount.FINAL / 'knowledge'
-    repo, state = final / 'cdda', final / 'cdda.state'
-    repo.mkdir(parents=True)
-    git(repo, 'init', '-q', '-b', 'main')
-    f1, f2 = stored_fact('f1', ['c1', 'c2']), stored_fact('f2', ['c3'], level='world')
-    a1 = stored_article('a1', [('x', ['f1']), ('y', ['f2'])])
-    f1b, a2 = stored_fact('f1b', ['c1']), stored_article('a2', [('x2', ['f1b'])])
-    for version, records, types in (('v0', [], []), ('v1', [f1, f2, a1], [{'name': 'control'}]),
-                                    ('v2', [dict(f1, superseded_by='f1b'), f2, dict(a1, superseded_by='a2'), f1b, a2],
-                                     [{'name': 'control'}])):
-        write(repo / 'facts.jsonl', jsonl(records))
-        write(repo / 'ontology' / 'types.json', types)
-        git(repo, 'add', '-A')
-        git(repo, 'commit', '-q', '--allow-empty', '-m', version)
-        git(repo, 'tag', version)
-    write(state / 'gate.jsonl', jsonl([
-        dict(operation='submission', session='s1', submission='one', status='published', version='v1',
-             diagnostics=[], restored_from=None),
-        dict(operation='submission', session='groom-seven-day-896-b-a01-x-1', submission='two', status='published',
-             version='v2', diagnostics=[], restored_from=None)]))
-    ok = lambda prompt, completion: dict(type='request-end', status=200, prompt_tokens=prompt,  # noqa: E731
-                                          completion_tokens=completion)
-    session(state, 's1', 'admission', 'v0', 'seven-day-896-b-a01-x', True,
-            [ok(1000, 10), dict(type='host-end', reason='finished')],
-            {'one': [dict(op='add_fact', fact=f1), dict(op='add_fact', fact=f2), dict(op='add_article', article=a1)]})
-    session(state, 'groom-seven-day-896-b-a01-x-1', 'grooming', 'v1', 'seven-day-896-b-a01-x', True,
-            [ok(2000, 20), *(dict(type='tool-call', name='read_file', bytes=n) for n in (5, 300, 200, 100)),
-             dict(type='host-end', reason='finished')],
-            {'two': [dict(op='supersede_fact', ids=['f1'], fact=f1b), dict(op='revise_article', id='a1', article=a2)]})
-    session(state, 's2-lost', 'admission', 'v2', 'seven-day-896-b-a02-y', False,
-            [dict(type='request-end', status=429, prompt_tokens=None, completion_tokens=None),
-             dict(type='host-end', reason='provider-error')],
-            {'lost': [dict(op='add_fact', fact=stored_fact('f9', ['c9']))]})
-    for n, ends in ((1, [dict(event='end', session_id='s1', outcome='accepted')]),
-                    (2, [dict(event='end', session_id='s2-lost', outcome='aborted', stop='spend-reservation-refused')])):
-        write(evidence / f'{recount.LINEAGE}-admission-{n:02d}' / 'run' / 'curator-runner' / 'examined.jsonl', jsonl(ends))
-    write(evidence / f'{recount.LINEAGE}-admission-02' / 'run' / 'curator-runner' / 'status.json', dict(
-        state='stopped', stop_reason='spend-reservation-refused', backlog=7))
-    write(evidence / f'{recount.LINEAGE}-admission-01' / 'grooming' / 'grooming-summary.json', dict(
-        status='completed', reason=None, published_before='v1', published_after='v2', cost_usd='0.10',
-        cap_usd='2.50', proxy=dict(max_reserved_usd='1.00', refusals=0, refusal_reasons=[])))
-    return evidence
-
-
 def snapshot(root: Path) -> dict[str, str]:
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(root.rglob('*')) if p.is_file()}
-
-
-def test_the_recount_reads_tags_gates_and_sessions_and_writes_nothing(history):
-    before = snapshot(history)
-    result = recount.recount(history)
-    assert snapshot(history) == before
-    assert result['versions'] == dict(tags=3, first='v0', last='v2', published=2)
-    assert result['gate']['statuses'] == {'published': 2}
-    assert result['operations'] == {'add_article': 1, 'add_fact': 2, 'revise_article': 1, 'supersede_fact': 1}
-    assert result['facts']['current'] == 2 and result['facts']['scope'] == {'world': 1, 'game': 1}
-    assert result['restatements'] == dict(count=1, replaced=1, merges=0, by_replaced={1: 1}, reused_all=0,
-                                          omitted_some=1, omitted_citations=1)
-    assert result['articles']['revisions'] == 1
-    assert result['articles']['dropped_facts'] == {'cited_elsewhere': 0, 'orphaned': 1, 'superseded': 1}
-    assert result['articles']['dropped_total'] == 2
-    assert [(d['fact'], d['to'], d['superseded_later_in']) for d in result['articles']['unaccounted_drops']] == [
-        ('f2', 'a2', None)]
-    assert result['lost_submissions'] == 1
-    assert [(x['id'], x['failed_status'], x['stop']) for x in result['aborted']] == [
-        ('s2-lost', 429, 'spend-reservation-refused')]
-    assert result['admission_tokens'] == dict(prompt=1000, completion=10, ratio=100.0)
-    assert (result['per_admission'][2]['runner_backlog'], result['per_admission'][2]['runner_stop']) == (
-        7, 'spend-reservation-refused')
-    assert result['per_admission'][1]['runner_backlog'] is None
-    base = len(jsonl([stored_fact('f1', ['c1', 'c2']), stored_fact('f2', ['c3'], level='world'),
-                      stored_article('a1', [('x', ['f1']), ('y', ['f2'])])]).encode())
-    assert [(g['admission'], g['status'], g['published'], g['read_file_bytes'], g['largest_three_read_bytes'],
-             g['facts_jsonl_bytes'], g['largest_three_over_facts_jsonl']) for g in result['grooming']] == [
-        (1, 'completed', 1, 605, 600, base, 600 - base)]
-    text = recount.markdown(result)
-    assert '| Published versions | `2` |' in text and '| `a02` | `1` | `1` | no | `stopped` / ' in text
 
 
 def test_original_folding_misses_each_of_the_five_pairs():

@@ -8,6 +8,8 @@ scope: Failed native qualification002, exceptional teardown and bounded follow-u
 
 # Passive captures exposed two lifecycle defects
 
+## At a glance
+
 Native character qualification002 **failed** at source
 761f1837cc9788f2f1274008c11bab6ed9236355, with unchanged native4 SHA
 c65778e2912230f34b67340a4f2caacd0d5874af24ab964526c436bd686f7720.

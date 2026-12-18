@@ -8,6 +8,8 @@ kind: run
 
 # Independent seven-day campaign: third attempt
 
+## At a glance
+
 **FAILED after independent exploration and a clean player handoff.** An optional
 navigation map exhausted its lifetime 512-coordinate allowance during ordinary
 observation. The last input was known delivered and its image was retained, but

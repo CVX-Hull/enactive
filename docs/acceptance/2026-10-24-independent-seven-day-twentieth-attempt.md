@@ -8,6 +8,8 @@ scope: Fresh independent development campaign; failed after79game seconds, excep
 
 # Fresh020: caller-data rejection was confused with a ledger fault
 
+## At a glance
+
 The independent player created EnactiveSurvival20/Sage, acquired supplies and
 advanced **79game seconds** before a procedure counterexample cited a nonexistent
 request. The rejected candidate wrote no memory and sent no input. Its lookup

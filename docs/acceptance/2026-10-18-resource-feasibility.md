@@ -8,6 +8,8 @@ scope: Same-character006 permission verification, finite useful work, failed fir
 
 # Useful work completed; the complete-day forecast failed review
 
+## At a glance
+
 Ned Meyers/Belgium finished the interrupted carving job and one finite bandaging
 job, alive at **Spring61 11:11:28**, turn5224288. This advanced1h47m02 in006,
 3h11m28 after originalT0=5212800. **No survival day is accepted.** At the exact

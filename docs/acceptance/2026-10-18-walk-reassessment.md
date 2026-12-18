@@ -8,6 +8,8 @@ scope: Repaired public-walk evidence and zero-step stop/reassessment probe; firs
 
 # A stopped walk now requires fresh reassessment
 
+## At a glance
+
 The real game verified the repaired boundary: a conservative north walk stopped
 at zero steps, returned its actual observation, and left dispatch paused/frozen.
 Resume was rejected until an explicit fresh Observe. After interpreting that new

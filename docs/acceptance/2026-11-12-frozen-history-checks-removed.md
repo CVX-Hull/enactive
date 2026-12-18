@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-11-12'
 scope: 'Removal of the acceptance-manifest check and the hand-table cross-check on the owner''s decision of 12 November 2026; the run ledger is the one numeric record of a run (#556)'
 ---
 
 # Frozen-history checks removed, 12 November 2026
+
+## At a glance
 
 The [control review](2026-11-12-control-review-and-names.md#left-for-the-owner) of
 12 November 2026 left seven smaller control candidates for the owner in

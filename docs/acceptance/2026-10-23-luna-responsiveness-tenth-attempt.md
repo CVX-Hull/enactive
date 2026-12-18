@@ -8,6 +8,8 @@ scope: Fresh CLI player refuses startup before any owned child or game input
 
 # Luna diagnostic010: startup contract misapplied
 
+## At a glance
+
 Frozen source `60ed2cd9477a2f79673f94c7e426aa0c5c53ca4a`, signed native
 `690fe96e27e5d31046e1600918caad1ccd9f5964ff291ea9b01a33d4f25a86b1`
 and one fresh Codex CLI 0.162.1 Luna/low player retained009's finite numerical,

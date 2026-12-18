@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-25
 scope: Mandatory generic-host source delivery and one failed fresh twenty-call native qualification
 ---
 
 # Generic gameplay host delivered; native configuration remains unqualified
+
+## At a glance
 
 The user-required generic gameplay harness is deployed through
 [PR239](https://github.com/CVX-Hull/enactive/pull/239). Every current campaign

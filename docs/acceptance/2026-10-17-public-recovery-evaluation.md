@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-17
 scope: Public operator recovery, passive evaluation instrumentation and proposed outcome-monitor design; one macOS host
 ---
 
 # Public recovery, evaluation and monitoring design
+
+## At a glance
 
 The spectator and CLI expose explicit operator recovery. A passive recorder now
 retains complete outcome/cost measurements with missing values and failed runs.

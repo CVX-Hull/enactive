@@ -60,7 +60,7 @@ Each knowledge read names the version it answers from.
 The [player guide](../player-guide.md#delivered-knowledge-and-working-state) describes how to check
 fallible leads and deltas against the current view. The
 [curator repository](curator.md#facts-articles-and-grooming) stays outside the player
-runtime. After play, the evaluator reads [delivery evidence](../contracts/measurement-tools.md#adjudication-and-the-standing-use-measures).
+runtime. After play, the evaluator reads delivery evidence from the trace ([evaluation record](../contracts/evaluation-record.md)).
 
 ## Context and failure boundaries
 

@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-27
 scope: Source, documentation and workflow resolution of audit274; no new gameplay or game-family qualification
 ---
 
 # Audit finding resolution before gameplay
+
+## At a glance
 
 [Issue277](https://github.com/CVX-Hull/enactive/issues/277) owns this integration of
 [audit274](2026-10-27-gameplay-workflow-audit.md)'s remaining source/document/workflow

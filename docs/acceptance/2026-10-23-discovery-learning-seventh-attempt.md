@@ -8,6 +8,8 @@ scope: Failed independent integrated learning attempt; exceptional closure; no u
 
 # Learning007: adoption reached, ordinary tool use failed
 
+## At a glance
+
 One independent Luna/low player ran frozen source
 `59ba149f9055d9a868cf254b7dd89827b57765e0` with native
 `690fe96e27e5d31046e1600918caad1ccd9f5964ff291ea9b01a33d4f25a86b1`.

@@ -8,6 +8,8 @@ scope: Frozen responsiveness002 failed interface setup; no routine performance q
 
 # Luna responsiveness diagnostic002: unavailable argument shapes
 
+## At a glance
+
 The finite `responsiveness-002` development diagnostic failed before character
 creation on source `3b4cb1b50415c3337cc9ad5e7cb07b41b834a9a7` and unchanged native
 `40acb88b75cabf50a1b8a1134336c210d3f20503dcedd910fa2463019bdbcd56`.

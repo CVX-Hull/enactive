@@ -20,11 +20,6 @@ await writeFile(join(directory,'manifest.json'),JSON.stringify({schema:'campaign
   private_files:{'knowledge-full.json':await digest('private/knowledge-full.json'),'units.json':await digest('private/units.json')}}));
 const {result,events}=await deliveryScenario(directory,{preserveKnowledgeFile:true});
 if (!result.ok) throw new Error(JSON.stringify(result));
-const measure=join(directory,'memory-measure','stand-in');
-const output=execFileSync(python,['-m','tools.memory_measure','facts',measure,'--runs',directory],{encoding:'utf8'});
-const facts=JSON.parse(await readFile(join(measure,'judged-facts.json'),'utf8'));
-if (facts.schema !== 'judged-facts/1') throw new Error('Builder failed');
 console.log(JSON.stringify({result:result.reason,briefings:events.filter(e => e.type === 'knowledge-delivery' && e.kind === 'briefing').length,
   reads:events.filter(e => e.type === 'tool-result' && e.tool === 'player_knowledge_read').length,
-  spent_usd:events.at(-1).spent_usd,facts:join(measure,'judged-facts.json')},null,2));
-console.log(output.trim());
+  spent_usd:events.at(-1).spent_usd},null,2));

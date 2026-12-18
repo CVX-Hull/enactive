@@ -8,6 +8,8 @@ kind: run
 
 # Adaptive survival result
 
+## At a glance
+
 **Two days remain accepted. Day three is incomplete.** The same normally created
 Ned Meyers / Belgium reached turn **5,470,972**, Spring day 64 at 07:42:52,
 seventeen minutes and eight seconds short of the day-three target. Independent

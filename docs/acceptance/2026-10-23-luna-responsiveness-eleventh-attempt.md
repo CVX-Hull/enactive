@@ -8,6 +8,8 @@ scope: Load reconciliation and identity inspection; Claim authoring fails before
 
 # Luna diagnostic011: identity-memory authoring fails
 
+## At a glance
+
 Frozen source `4687477902d9caa3b28ec9b17ae32e9f5877af4e` and signed native
 `690fe96e27e5d31046e1600918caad1ccd9f5964ff291ea9b01a33d4f25a86b1`
 ran with one fresh CLI 0.162.1 Luna/low player and no adviser. The desktop catalogue

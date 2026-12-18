@@ -8,6 +8,8 @@ kind: run
 
 # Native010: correction exercised, normal ending failed
 
+## At a glance
+
 **The narrow request-correction probe worked; the qualification failed its required
 normal ending.** A fresh corrected request opened real pocket-knife details after
 a malformed boundary request sent no input and retained its original phase. The

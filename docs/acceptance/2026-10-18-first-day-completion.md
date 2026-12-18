@@ -8,6 +8,8 @@ scope: Same-character first-day continuation, autonomous input, qualified outcom
 
 # First day reached without human rescue
 
+## At a glance
+
 Rosendo Carter/Hotevilla reached **24h14m29s alive**, from Spring61 08:00 to
 Spring62 08:14:29. The lead paused at the first ordinary boundary after the target,
 then used normal Save/Quit. Zero user keys, unlocks or routine rescue were needed.

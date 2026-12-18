@@ -8,6 +8,8 @@ scope: Cross-disciplinary memory study, frozen offline simulations, reproduction
 
 # Memory representation study evidence
 
+## At a glance
+
 The [research synthesis](../research-memory-representations.md) recommends source
 identity, explicit applicability and rebuildable queries as the design basis,
 starting with replay and exact filtering. It defers a persistent architecture

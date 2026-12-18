@@ -8,6 +8,10 @@ scope: 'Six real requests on the pinned player route on 12 November 2026 to see 
 
 # Provider cost pilot on the player route, 12 November 2026
 
+## At a glance
+
+Six real requests on the pinned player route on 12 November 2026 to see whether OpenRouter reports the cost of each response, with what request shape and whether the route uses the caller's own provider key (#555); one route, one day, no failed or cut-off request.
+
 ## Why
 
 The [proposal](../design/provider-reported-spend-limit.md) to cap player runs by a

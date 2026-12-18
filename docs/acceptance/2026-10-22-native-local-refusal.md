@@ -8,6 +8,8 @@ kind: run
 
 # Local-refusal001: continuing after a spent local request
 
+## At a glance
+
 Taylor in EnactiveLocalRefusalOne completed the real ordinary-input loop that
 failed in [fresh006](2026-10-22-independent-seven-day-sixth-attempt.md): an
 exhausted child refused without input or loss of healthy mission custody, explicit

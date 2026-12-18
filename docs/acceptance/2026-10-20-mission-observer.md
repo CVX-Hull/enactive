@@ -1,13 +1,15 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-10-20'
 scope: Dated candidate observations and qualification limits; not current instructions
   or live work status
 ---
 
 # Mission observer and nondelivery memory checkpoint
+
+## At a glance
 
 This is source and synthetic UI evidence for #140/#142/#143/#154, not native
 gameplay or #144 acceptance. The first campaign's 2,109 inputs, interrupted craft

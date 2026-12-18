@@ -8,6 +8,8 @@ scope: Represented-UI source probe, eleven bounded native cases, guidance/baseli
 
 # Program breadth: useful effects, failures and normal ending
 
+## At a glance
+
 The tested probe program follows a represented non-travel UI workflow across
 reordered rows, yields on missing/disabled/ambiguous required representation,
 and retains ordinary fallback under the original root and limits. These are

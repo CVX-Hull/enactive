@@ -8,6 +8,8 @@ scope: Native interruption investigation and first gameplay design; no runtime i
 
 # Gameplay foundation design acceptance
 
+## At a glance
+
 Scope: issues #6 and #17, based on harness `806c0ba60141ce5601f734865720d6c87047afc4`
 and pinned CDDA `7b2efa5cea38e4d4d97dd0e63b28b9148623da59`. The publication PR/commit
 linked from those issues identifies the final documentation candidate. This is design

@@ -9,6 +9,8 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Discovery-learning first attempt: failed
 
+## At a glance
+
 `discovery-learning-001` is closed and failed. The two deciding player contexts
 made useful progress with actual procedural memory and asynchronous advice, but
 a native capture-identity race rejected food selection. Consumption, usable liquid

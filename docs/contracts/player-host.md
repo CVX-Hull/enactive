@@ -284,7 +284,7 @@ The delivered file carries the selected content without the selection object.
 Unless the package sets `live_knowledge_updates`, the host uses the same frozen
 version throughout the admission, including handoffs. A
 later admission can package a newer publication.
-The [withholding unit rule](measurement-tools.md#the-facts-to-judge-judged-facts1)
+[Freezing delivered knowledge](../operations/campaign-run.md#freeze-delivered-knowledge)
 defines the export layout. Version changes follow the [migration standard](../standards/migration.md).
 The [journal and knowledge component](../components/player-interface.md#journal-and-knowledge)
 describes application reads and evaluation. The [delivery rationale](../design/player-context.md)

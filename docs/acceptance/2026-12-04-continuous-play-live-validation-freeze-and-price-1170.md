@@ -164,7 +164,7 @@ Preflight bounds:
 
 ### Live curator and Sleep (`curator-runner-config/3`)
 
-The `terra` arm selects `openai/gpt-6.1-terra` at medium effort with `service_tier: "flex"`, the `40/60` cadence, `#1068` and `#1136` tuned hygiene, and opt-in session-boundary `flex_escalation`. Hygiene draws from the `$2.00` live-curator cap. [Curator route decision](../decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027) · [Tracked arms](../../data/curator/shadow-arms.json) · [Runner configuration](../../tools/curator_host/live_runner.py)
+The `terra` arm selects `openai/gpt-6.1-terra` at medium effort with `service_tier: "flex"`, the `40/60` cadence, `#1068` and `#1136` tuned hygiene, and opt-in session-boundary `flex_escalation`. Hygiene draws from the `$2.00` live-curator cap. [Curator route decision](../decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027) · [Tracked arms](https://github.com/CVX-Hull/enactive/blob/db026f95/data/curator/shadow-arms.json) · [Runner configuration](../../tools/curator_host/live_runner.py)
 
 ```json
 {

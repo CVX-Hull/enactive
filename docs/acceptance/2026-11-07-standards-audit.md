@@ -8,6 +8,8 @@ scope: 'Audit #400 of docs, design, code, tests, controls and tracker against th
 
 # Standards, storage and discoverability audit (#400)
 
+## At a glance
+
 On 7 November 2026 the lead audited `main` at `bd549ca` through eight lenses. Each
 lens was a clean-context, read-only reviewer with a bounded brief. The lead checked
 every finding against the files before acting on it, and overrode or narrowed a

@@ -8,6 +8,8 @@ scope: Diagnostic arms A, C and H on one frozen save, scored by blind frame audi
 
 # Why grounded players make no retained gain
 
+## At a glance
+
 [#314](https://github.com/CVX-Hull/enactive/issues/314) is a discovery iteration. Since #298, players
 have increasingly grounded the avatar and UI, yet no run has made a retained survival gain.
 This record states which lever the evidence supports. It makes **no capability or adoption

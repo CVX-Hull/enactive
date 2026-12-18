@@ -8,6 +8,8 @@ scope: Frozen responsiveness003 setup controls and unsupported lifecycle cancell
 
 # Luna responsiveness diagnostic003: lifecycle fallback denied
 
+## At a glance
+
 The finite development attempt used source
 `9103d915943e43a7cf7fbea845089996d6ed3fdb`, unchanged native
 `40acb88b75cabf50a1b8a1134336c210d3f20503dcedd910fa2463019bdbcd56`,

@@ -8,6 +8,8 @@ scope: Rosendo partial22h14m25s rehearsal, autonomous native cleanup, continuity
 
 # Rosendo rehearsal: autonomous recovery, partial day
 
+## At a glance
+
 The [first-day brief](../changes/first-day-rehearsal.md) reached **22h14m25s**,
 then stopped investigation at an unsupported sound-distraction prompt. Rosendo
 Carter/Hotevilla remained alive, was normally saved and the game/controller exited.

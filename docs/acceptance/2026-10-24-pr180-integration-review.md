@@ -8,6 +8,8 @@ scope: Source integration review and focused repairs after23cc5e4; no new native
 
 # Integrated source checkpoint review
 
+## At a glance
+
 The user requested wrapping up open PRs before audit remediation. PR180 was the
 only open PR:300files,45,589 additions and3,532 deletions at23cc5e4. The lead chose
 one coordinated source integration rather than intermediate incompatible contracts.

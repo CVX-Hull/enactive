@@ -1,17 +1,15 @@
-"""The memory-read reader on a fixture trace: two actors, a handoff, a query, a failed read and a read (#594)."""
+"""The historical memory-read reader on a fixture trace: two actors, a handoff, a query, a failed read and a read (#594)."""
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 
 from harness.evaluation.core.host import ToolCall, frame_source, typed_text
-from harness.evaluation.core.records import RecordWriter, StepRow
 from harness.historical import (
     historical_host_facts, memory_reads, names_record, read_historical_carry, read_historical_host,
     record_ids, returned_records, run_archive_entry,
 )
 from tests.legacy_player_store import write_memory
 from tests.test_historical_isolation import legacy_player_archive
-from tools.memory_reads import main
 
 SESSION = 'c' * 32
 FIRST, SECOND = 'a' * 32, 'b' * 32
@@ -146,45 +144,3 @@ def test_text_and_record_helpers():
     assert typed_text(call) == ['rope']
     assert typed_text(ToolCall('actor', 0, None, 1, 1, 'player_source', dict(actions=[dict(type='text', text='x')]))) == []
     assert returned_records(ToolCall('actor', 0, None, 1, 1, 'player_memory_query', {}, result=dict(records='none'))) == []
-
-
-def test_tool_reports_counts_ages_game_time_the_store_and_rediscoveries(tmp_path, capsys, legacy_player_archive):
-    run = build(tmp_path)
-    with RecordWriter.create(tmp_path / 'records' / SESSION / 'record.sqlite3', dict(game_time_unit='seconds')) as writer:
-        writer.append_steps([StepRow(1, 'o' * 32, FIRST, 'input', BASE - 4000, 1, None, None, 500, 'in_play', None, None, None),
-            StepRow(2, 'p' * 32, SECOND, 'input', BASE + 101, 2, None, None, 9500, 'in_play', None, None, None)], [])
-    probes = tmp_path / 'probes'
-    probes.mkdir()
-    frames = [json.loads(line)['result']['content'][0]['text'] for line in
-        (run / 'actors' / '002' / 'host.jsonl').read_text().splitlines() if '"computer_input"' in line and 'tool-result' in line]
-    early, late = (json.loads(text)['source']['source_id'] for text in frames[:2])
-    (probes / 'run-002.jsonl').write_text(''.join(json.dumps(line) + '\n' for line in [
-        dict(type='fact', id='F1', statement='The locker holds batteries', category='resource', stored=LOCKER[:6]),
-        dict(type='event', fact='F1', event='rediscovered', frame=early, note='before the query'),
-        dict(type='event', fact='F1', event='rediscovered', frame=late, note='after the query'),
-        dict(type='end', frames_viewed=2)]))
-    arguments = [str(tmp_path), '--records', str(tmp_path / 'records'), '--store', str(tmp_path / 'store.sqlite3'),
-        '--probes', str(probes)]
-    assert main([*arguments, '--json']) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert (result['runs'], result['traces'], result['tool_calls']) == (1, 2, 11)
-    assert result['memory_calls'] == dict(player_memory_append=2, player_memory_query=1, player_memory_read=2)
-    assert (result['responses'], result['responses_with_text'], result['responses_with_reasoning']) == (11, 0, 11)
-    assert (result['reads_by_first_actors'], result['reads_by_successors']) == (0, 2)
-    assert (result['handoff_contexts'], result['handoff_contexts_carrying_records']) == (1, 1)
-    assert (result['records_returned'], result['distinct_records_returned'], result['returned_already_held']) == (3, 2, 2)
-    query = result['reads'][0]
-    assert (query['run'], query['actor'], query['request'], query['actor_requests'], query['game_time']) == ('run', '002', 2, 8, 9500)
-    assert [(r['id'], r['author'], r['held'], r['age_seconds'], r['age_game_seconds']) for r in query['records']] == [
-        (TORCH, 'run/001', True, 100, 9000), (LOCKER, 'e' * 32, False, 3702, 9000)]
-    assert [call['typed'] for call in query['before']] == [['torch']] and query['calls_after'] == 6
-    assert query['after'][1]['did'] == '/ "battery"' and query['after'][0]['error'] is True
-    assert {row['id']: (row['returned_by_reads'], row['carried_by_handoff']) for row in result['store']} == {
-        LOCKER: (2, False), TORCH: (1, True), '4' * 32: (0, False)}
-    assert [(row['note'], row['given'], row['existed']) for row in result['rediscoveries']] == [
-        ('before the query', [], True), ('after the query', ['own write or read'], True)]
-    assert main(arguments) == 0  # the text listing renders the same result
-    text = capsys.readouterr().out
-    assert '2 reads (0 by the 1 first actors, 2 by the 1 successors) returned 3 records (2 distinct), 2 already held' in text
-    assert "reference request 4 typed 'battery' -> 222222" in text
-    assert '2 rediscoveries of facts with a stored record; in 2 the record had been written; in 1 of those' in text

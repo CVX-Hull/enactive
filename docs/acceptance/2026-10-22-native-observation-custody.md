@@ -9,6 +9,8 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Observation-custody boundary: bounded graphical result
 
+## At a glance
+
 `native-observation-custody-001` completed organic inventory interaction and a
 coherent normal same-character save/new-child reload/ending on frozen `de97c8b`.
 Independent closed-evidence review verified that bounded result. **The frozen

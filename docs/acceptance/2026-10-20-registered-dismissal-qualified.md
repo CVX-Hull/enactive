@@ -8,6 +8,8 @@ kind: run
 
 # Registered dismissal and normal ending
 
+## At a glance
+
 **Native011 passed its finite engineering qualification.** A fresh designated operator normally created Riley Enactive / Enactive Qual Eleven, verified visible identity and adoption, inspected a pocket knife, dismissed its actual item menu, then normally saved, exited the owned child and completed stopped Finish. This does not accept the independent supply-and-shelter mission.
 
 Candidate `e92734f82b813ac501d159e8440c13bcd47e0bbf` passed 1,180 common tests in337.957s plus viewer/documentation/diagrams/governance and independent source/proposal review. Both exact hosted lanes passed: [PR](https://github.com/CVX-Hull/enactive/actions/runs/39503924961), [push](https://github.com/CVX-Hull/enactive/actions/runs/39503916295). Installed native SHA256 remained `cd031f200748cbbb387011335db15596346dac29607221fac25641ec9a771f1f`; the prepared wrapper used explicit project userdir and FULLSCREEN=no. Source stayed frozen throughout the run.

@@ -10,9 +10,9 @@ import pytest
 
 from harness.curator import session
 from harness.curator.knowledge import Repository
-from tests.test_curator_host import BROKER_URL, fixture_broker, host_config, synthetic_evidence
+from tests.test_curator_host import fixture_broker, host_config
 from tests.test_trace_projection import make_session
-from tools.curator_host import runtime as host_runtime, shadow
+from tools.curator_host import runtime as host_runtime
 
 
 def test_workspace_cleanup_does_not_require_a_fileflags_api(tmp_path, monkeypatch):
@@ -122,58 +122,6 @@ def test_capability_file_is_removed_without_closing_the_shared_broker(tmp_path, 
             connection.close()
 
 
-@pytest.mark.parametrize(('run_state', 'survivors', 'expected'), [
-    ('broker-refusal', [], 'broker-refusal'),
-    ('broker-revoked', [], 'broker-revoked'),
-    ('completed', None, 'cleanup-unconfirmed'),
-    ('completed', [12345], 'cleanup-unconfirmed'),
-])
-def test_shadow_stops_on_broker_or_cleanup_outcomes(tmp_path, monkeypatch, run_state, survivors, expected):
-    evidence = synthetic_evidence(tmp_path, names=('sd1a1', 'sd1a2'))
-    runtime = tmp_path/'runtime'
-    out = runtime/'curator-shadow/stopped'
-    calls = []
-
-    def stopped(**kwargs):
-        calls.append(kwargs['name'])
-        return dict(run_state=run_state, session_state='sealed' if survivors == [] else 'aborted',
-                    host_reported_cost_usd='.001', requests=1, accepted=0, rejected=0, sandbox=dict(survivors=survivors))
-
-    monkeypatch.setattr(shadow, 'host_tools', lambda: {})
-    monkeypatch.setattr(shadow, 'host_identity', lambda *args: {'name': 'fixture'})
-    monkeypatch.setattr(shadow, 'run_one', stopped)
-    args = shadow.parser().parse_args(['--arm', 'terra', '--lineage', '397', '--sessions', 'sd1a1', 'sd1a2',
-                                      '--broker-url', BROKER_URL, '--runtime-root', str(runtime), '--out', str(out),
-                                      '--evidence-root', str(evidence)])
-    assert not args.stop_on_abort
-    run = shadow.run_shadow(args)
-    assert calls == ['sd1a1'] and run['stopped'] == expected and not run['complete']
-
-
-@pytest.mark.parametrize(('unresolved', 'rejected', 'flags', 'expected'), [
-    (True, 0, [], 'unresolved-result'),
-    (False, 1, ['--stop-on-reject'], 'submission-rejected'),
-])
-def test_shadow_stop_policy_distinguishes_unresolved_and_rejection(tmp_path, monkeypatch, unresolved, rejected, flags, expected):
-    evidence = synthetic_evidence(tmp_path, names=('sd1a1', 'sd1a2'))
-    runtime = tmp_path/'runtime'
-    calls = []
-    def summary(**kwargs):
-        calls.append(kwargs['name'])
-        return dict(run_state='completed', session_state='sealed', host_reported_cost_usd='.001', requests=1,
-                    accepted=0, rejected=rejected, unresolved=unresolved,
-                    sandbox=dict(survivors=[]))
-    monkeypatch.setattr(shadow, 'host_tools', lambda: {})
-    monkeypatch.setattr(shadow, 'host_identity', lambda *args: {'name': 'fixture'})
-    monkeypatch.setattr(shadow, 'run_one', summary)
-    args = shadow.parser().parse_args(['--arm', 'terra', '--lineage', '397', '--sessions', 'sd1a1', 'sd1a2',
-                                      '--broker-url', BROKER_URL, '--runtime-root', str(runtime),
-                                      '--out', str(runtime/'curator-shadow/result'),
-                                      '--evidence-root', str(evidence), *flags])
-    run = shadow.run_shadow(args)
-    assert calls == ['sd1a1'] and run['stopped'] == expected and not run['complete']
-
-
 @pytest.fixture
 def synthetic_sandbox(tmp_path, monkeypatch):
     workspace, home = tmp_path/'workspace', tmp_path/'home'
@@ -232,10 +180,3 @@ def test_a_callers_handled_exception_does_not_hide_a_new_cleanup_failure(synthet
     except ValueError:
         with pytest.raises(OSError, match='tree cleanup failure'):
             session.sandbox.run(['never-run'], layout)
-
-@pytest.mark.parametrize('option', ['--groom', '--groom-only'])
-def test_shadow_refuses_retired_boundary_grooming_options(option, capsys):
-    with pytest.raises(SystemExit) as error:
-        shadow.parser().parse_args(['--arm', 'terra', '--lineage', '397', '--out', 'unused', '--broker-url', BROKER_URL, option])
-    assert error.value.code == 2
-    assert f'unrecognized arguments: {option}' in capsys.readouterr().err

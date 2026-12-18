@@ -8,6 +8,8 @@ scope: Grounded player selection, existing-contract preparation and bounded inte
 
 # Useful play works narrowly; integrated readiness remains unqualified
 
+## At a glance
+
 Sol/low independently created a character, acquired supplies, authored/reused a
 procedure, handed useful memory to a fresh successor and completed normal
 save/reload/ending. **Combined qualification remains unmet:** no genuine procedure

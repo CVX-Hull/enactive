@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-25
 scope: Pinned Pi host request/MCP/process conformance; no inference, native game or cadence qualification
 ---
 
 # Pi host: adopt for bounded offline use
+
+## At a glance
 
 [#235](https://github.com/CVX-Hull/enactive/issues/235) delivers a project-local
 Pi agent-core host through the existing player MCP boundary. The

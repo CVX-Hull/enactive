@@ -8,6 +8,8 @@ scope: 'P1 recovery-7 completion and the pre-scoring discovery of missing Questi
 
 # P1 replay completed; image-input verification stopped measurement
 
+## At a glance
+
 The approved curator recovery completed, but **P1 has no qualified efficacy result**.
 Before scoring, a trace audit found that the development and held-out Question
 writers had received batch text without the required screenshot input. Their

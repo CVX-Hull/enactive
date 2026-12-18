@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: decision
+kind: review
 date: '2026-11-13'
 scope: 'Four owner decisions on controls left open by the 12 November 2026 control review, and what was changed for each: the research-source rules, the standing cumulative spend cap, one unreadable sealed session, and the adapter test that hung without its packages (#556, #557)'
 ---
 
 # Remaining control decisions, 13 November 2026
+
+## At a glance
 
 The [control review](2026-11-12-control-review-and-names.md) left several candidates
 for the owner. The owner answered four of them through the question tool; each answer

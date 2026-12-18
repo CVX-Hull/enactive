@@ -132,9 +132,6 @@ Its `metadata.state` is `live` or `final`.
   - `reader`: a binding reader;
   - `player_claim`: player text or a player record;
   - `human`.
-- `judge` is a model judge's answer to one closed question. A judge event uses this
-  envelope but is never a row of an evaluation record: the `events` table refuses the
-  source. It lives in its own file ([judge events](measurement-tools.md#judge-events-judge-events2)).
 - `confidence` is 0–1, or null for mechanical facts.
 - `payload` is JSON. Core field names never contain game words; game detail lives in
   `payload.binding`.

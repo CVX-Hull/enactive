@@ -8,6 +8,8 @@ scope: Fresh independent development campaign; failed after32h22m34, exceptional
 
 # Fresh018: useful procedural revision, then unpublished preflight failure
 
+## At a glance
+
 The independent player created EnactiveSurvival18/Morgan and advanced
 **116,554game seconds (32h22m34)** before a semantic sleep-alarm selection failed
 before publication. This is a failed partial campaign. Seven days, clean-successor

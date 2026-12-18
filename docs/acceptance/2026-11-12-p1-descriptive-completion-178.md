@@ -8,6 +8,8 @@ scope: 'Completed owner-amended P1 measurement, descriptive comparison and codin
 
 # P1 descriptive completion
 
+## At a glance
+
 P1's registered outcome is **no-go: repeat 2 reached its historical cap**. That
 failure remains permanent. The owner-funded recovery completed the measurement
 for discussion; it does not restore a registered pass or authorize live adoption.

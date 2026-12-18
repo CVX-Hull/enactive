@@ -9,6 +9,8 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Independent seven-day attempt007: semantic capture refusal
 
+## At a glance
+
 The fresh campaign **failed after 41,570 game seconds (11h32m50s)**. Avery was
 alive and uninjured at the last observed normal scene, but no completed day,
 midpoint reload, normal ending or seven-day outcome is accepted. A semantic wait

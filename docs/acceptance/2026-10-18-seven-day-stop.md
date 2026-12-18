@@ -8,6 +8,8 @@ scope: First deciding campaign stopped after 13 game seconds on actual approval 
 
 # First deciding campaign: a retained partial
 
+## At a glance
+
 Ned Meyers was normally created in a fresh Belgium world, collected shelter
 supplies and wore an emergency jacket. The attempt stopped after **13 game
 seconds** when automatic approval review rejected movement following a stopped

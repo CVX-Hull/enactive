@@ -8,6 +8,8 @@ scope: Four compatibility requests and one failed loaded-state Pi/DeepInfra pilo
 
 # Pi/DeepInfra pilot: reject this configuration, defer model selection
 
+## At a glance
+
 The bounded `pi-configuration-001` player exhausted its20-request allowance
 before establishing useful ordinary play or a normal ending. Reject this exact
 configuration for adoption and defer comparative model selection. The failure

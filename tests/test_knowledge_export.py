@@ -1,45 +1,23 @@
-"""Frozen delivery, independent withholding and private judging inputs (R-FALSE-CLAIM)."""
+"""Frozen delivery and the published knowledge projection (R-FALSE-CLAIM)."""
 import json
 from pathlib import Path
 import random
-import subprocess
 
 import pytest
 
-from tools.knowledge_export import _validate_delivery, draw, empty, export, main, units
+from tools.knowledge_export import _validate_delivery, empty, export, main, units
 
 DELIVERY_FIXTURES = Path(__file__).parent / 'fixtures' / 'delivered-knowledge-7'
 
 
 def test_exporter_rejects_every_invalid_delivery_fixture():
-    from tools.knowledge_export import filter_delivery
-
     fixtures = sorted((DELIVERY_FIXTURES / 'invalid').glob('*.json'))
     assert len(fixtures) == 57
-    _, selection = draw(empty(), None)
     for path in fixtures:
         document = json.loads(path.read_bytes())
-        for validate in (_validate_delivery, lambda value: filter_delivery(value, selection)):
-            with pytest.raises(ValueError, match='unsupported delivered knowledge') as refused:
-                validate(document)
-            assert refused.type is ValueError, path.name
-
-
-@pytest.mark.parametrize('reference', ['{source}', 'snapshot-{source}.png', '{source}-thumbnail.png',
-                                       '{upper}', 'SNAPSHOT-{upper}.PNG', 'frame{upper}.png'])
-def test_withholding_scrubs_a_private_frame_id_from_current_prose(reference):
-    from tools.knowledge_export import filter_delivery
-
-    payload = (DELIVERY_FIXTURES / 'valid' / 'wave2-full-delivery.json').read_bytes()
-    full = json.loads(payload.replace(b'1' * 32 + b'-15', b'a' * 32 + b'-15'))
-    source, = public_row(full, 'north-v3')['citation_source_ids']
-    assert source != source.upper()
-    public_row(full, 'check-v2')['text'] = f'Inspect {reference.format(source=source, upper=source.upper())}.'
-    _, selection = draw(full, None)
-    selection['units'] = [dict(unit, withheld=unit['id'] == 'north-v3') for unit in selection['units']]
-    delivered = filter_delivery(full, selection)
-    assert public_row(delivered, 'check-v2')['text'] == 'Details unavailable.'
-    assert source not in json.dumps(delivered).lower()
+        with pytest.raises(ValueError, match='unsupported delivered knowledge') as refused:
+            _validate_delivery(document)
+        assert refused.type is ValueError, path.name
 
 
 def rows(value):
@@ -103,40 +81,17 @@ def store():
     return value
 
 
-def test_draw_is_independent_half_in_id_order_and_shared_facts_follow_either_article():
-    value=store()
-    layout=units(value)
-    assert layout['shared']==[dict(fact_id='fact-3',article_ids=['article-0','article-1'])]
-    assert all('fact-3' not in unit['fact_ids'] for unit in layout['units'])
-    assert layout['units'][0]['fact_ids']==['fact-0']
-    # Four independent coins: two articles and the two unfiled facts.
-    for seed in range(100):
-        delivered,record=draw(value,seed)
-        rng=random.Random(seed)
-        assert [u['withheld'] for u in record['units']]==[rng.random()<.5 for _ in units(value)['units']]
-        assert [u['id'] for u in record['units']]==sorted(u['id'] for u in record['units'])
-        kept={u['id'] for u in record['units'] if not u['withheld']}
-        assert ('fact-3' in {f['id'] for f in delivered['facts']})==bool(kept & {'article-0','article-1'})
-        public={a['id'] for a in delivered['articles']}
-        assert all(link['target'] in public for a in delivered['articles'] for link in a['links'])
-        assert value==store(),'the full version remains unchanged'
-    assert any(not draw(value,s)[0]['articles'] for s in range(100))
-    assert any(len(draw(value,s)[0]['articles'])==2 for s in range(100))
-
-
-def test_export_freezes_full_and_draw_privately_and_omits_withheld_names(tmp_path):
+def test_export_freezes_full_and_unit_layout_privately(tmp_path):
     from harness.jsonio import file_sha256
     value=store()
-    seed=next(s for s in range(100) if len(draw(value,s)[0]['articles'])==1)
-    hashes=export(tmp_path,value,seed,world='the farm')
+    hashes=export(tmp_path,value,world='the farm')
     assert set(hashes)=={'delivered-knowledge.json','private/knowledge-full.json','private/units.json'}
     assert all(file_sha256(tmp_path/name)==digest for name,digest in hashes.items())
     assert json.loads((tmp_path/'private/knowledge-full.json').read_text()) == dict(value, selection=dict(
         world='the farm', lineage=None, context={}, session_aliases={}, excluded_unknown_axis=0, delivered_sha256=hashes['delivered-knowledge.json']))
     delivered = read_delivery(tmp_path/'delivered-knowledge.json')
     assert 'selection' not in delivered
-    absent = next(article for article in value['articles'] if resolution(delivered, article['id']) == 'unknown')
-    assert absent['title'] not in json.dumps(delivered)
+    assert {row['id'] for row in rows(delivered)} == {row['id'] for row in rows(value)}
 
 
 def test_empty_is_the_same_required_file_shape_and_old_formats_are_refused(tmp_path,capsys):
@@ -147,8 +102,8 @@ def test_empty_is_the_same_required_file_shape_and_old_formats_are_refused(tmp_p
     with pytest.raises(FileExistsError):export(tmp_path,empty())
     path=tmp_path/'old.json';path.write_text(json.dumps(dict(empty(),schema='delivered-knowledge/0')))
     with pytest.raises(ValueError):read_delivery(path)
-    with pytest.raises(ValueError, match='expected delivered-knowledge/7'):
-        draw(dict(empty(), schema='delivered-knowledge/4'), None)
+    with pytest.raises(ValueError, match='unsupported delivered knowledge'):
+        export(tmp_path/'old', dict(empty(), schema='delivered-knowledge/4'))
 
 
 def test_fact_text_is_data_and_delivery_has_no_hard_size_cap(tmp_path):
@@ -161,8 +116,11 @@ def test_fact_text_is_data_and_delivery_has_no_hard_size_cap(tmp_path):
 
 def test_a_published_version_names_its_commit_and_the_first_version_of_its_repository(tmp_path):
     from tests.synthetic_knowledge_repo import build_cycle_and_withholding_repo
-    from tools.knowledge_export import published, tag_commit
+    from harness.curator.knowledge import Repository
+    from tools.knowledge_export import published
     fixture = build_cycle_and_withholding_repo(tmp_path)
+    def tag_commit(path, version):
+        return Repository(path.parent, path.name).tag_commit(version)
     repo = fixture['repo_path']
     assert published(repo, 'v0') == empty()
     earlier, later = (published(repo, version) for version in ('v1', fixture['version']))
@@ -243,15 +201,6 @@ def test_published_export_refuses_old_or_invalid_records_even_if_retired(tmp_pat
         published(repo, version)
 
 
-def test_tag_commit_resolves_published_git_tag(tmp_path):
-    from harness.curator.knowledge import Repository
-    from tools.knowledge_export import tag_commit
-    repo = Repository(tmp_path, 'game')
-    repo.ensure()
-    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo.path).decode().strip()
-    assert tag_commit(repo.path, 'v0') == head
-
-
 def test_batched_snapshots_pin_versions_and_commit_ids(tmp_path):
     from harness.curator.knowledge import Repository
 
@@ -270,80 +219,6 @@ def test_batched_snapshots_pin_versions_and_commit_ids(tmp_path):
         assert reader['v1']['coverage.json'] == b'{}'
 
 
-def test_study_draw_block_balance_determinism_placebos_and_export(tmp_path, monkeypatch, capsys):
-    from tools import knowledge_export as ke
-    from tools import memory_measure as mm
-    value = store()
-    design = ke.study_draw(value, 9, ['save-a:4', 'save-b:5'], 653, ['fact-4'], commit=COMMIT, world='farm')
-    assert design == ke.study_draw(value, 9, ['save-a:4', 'save-b:5'], 653, ['fact-4'], commit=COMMIT, world='farm')
-    assert design != ke.study_draw(value, 9, ['save-a:4', 'save-b:5'], 654, ['fact-4'], commit=COMMIT, world='farm')
-    assert design['layout'] == units(value)
-    assert (design['schema'], design['commit'], design['world']) == ('withholding-study-draw/2', COMMIT, 'farm')
-    for row in design['assignment']:
-        indices = {s['index'] for s in design['starts'] if s['block'] == row['block']}
-        assert set(row['withheld']) <= indices
-        assert row['half_size'] == len(row['withheld'])
-        assert row['half_size'] in ({2} if row['block'] == 'save-a' else {2, 3})
-    # Odd-block floor and ceil really are drawn, independently of unit.
-    sizes = {r['half_size'] for seed in range(10) for r in ke.study_draw(value, 3, ['odd:3'], seed, commit=COMMIT)['assignment']}
-    assert sizes == {1, 2}
-    path = tmp_path / 'draw.json'
-    def publish(path, version, *, world, lineage, context):
-        assert path.name == 'repository' and version == 'v8' and world == 'farm'
-        return value
-    monkeypatch.setattr(ke, 'published', publish)
-    monkeypatch.setattr(ke, 'tag_commit', lambda *args: COMMIT)
-    main(['draw-study', 'repository', '--version', 'v8', '--starts', '9', '--blocks', 'save-a:4', 'save-b:5',
-          '--seed', '653', '--placebo', 'fact-4', '--out', str(path), '--world', 'farm'])
-    assert ke.read_study_draw(path) == design
-    package = tmp_path / 'package'
-    export(package, value, study=path, start_index=4, world='farm', commit=COMMIT)
-    capsys.readouterr()
-    record = json.loads((package / 'private/units.json').read_text())
-    assert record['schema'] == 'knowledge-units/2'
-    assert record['start_index'] == 4 and record['block'] == 'save-b' and record['seed'] == 653
-    assert record['draw_sha256'] == mm.file_sha256(path)
-    assert [u['id'] for u in record['units'] if u['placebo']] == ['fact-4']
-    delivered = json.loads((package / 'delivered-knowledge.json').read_text())
-    assert {f['id'] for f in delivered['facts']} == ke.delivered_fact_ids(record)
-    assert delivered == ke.filter_delivery(value, record)
-
-
-@pytest.mark.parametrize('n,blocks,placebo', [
-    (1, ['save:1'], []), (4, ['save:3'], []), (4, ['save:4'], ['unknown']),
-    (4, ['save:4'], ['fact-4', 'fact-4']), (4, ['save:2', 'save:2'], []), (4, ['save:0', 'other:4'], []),
-    (4, ['save:1', 'other:3'], [])])
-def test_study_draw_refusals(n, blocks, placebo):
-    from tools.knowledge_export import study_draw
-    with pytest.raises(ValueError):
-        study_draw(store(), n, blocks, 653, placebo, commit=COMMIT)
-
-
-def test_study_export_refuses_wrong_version_index_seed_and_changed_draw(tmp_path):
-    from tools import knowledge_export as ke
-    path = tmp_path / 'draw.json'
-    value = store()
-    path.write_text(json.dumps(ke.study_draw(value, 4, ['save:4'], 653, commit=COMMIT)))
-    for kwargs in (dict(seed=1, study=path, start_index=0), dict(study=path),
-                   dict(study=path, start_index=-1), dict(study=path, start_index=4), dict(start_index=0)):
-        with pytest.raises(ValueError):
-            export(tmp_path / 'invalid', value, commit=COMMIT, **kwargs)
-    for changed_value, commit, world in ((dict(value, version='v9'), COMMIT, None),
-                                         (value, 'b'*40, None), (value, COMMIT, 'farm'),
-                                         (dict(value, facts=value['facts'][:-1]), COMMIT, None)):
-        with pytest.raises(ValueError, match='version, commit, world or layout'):
-            export(tmp_path / 'invalid', changed_value, study=path, start_index=0, commit=commit, world=world)
-    changed = json.loads(path.read_text())
-    changed['assignment'][0]['half_size'] = 0
-    path.write_text(json.dumps(changed))
-    with pytest.raises(ValueError, match='seeded blocked assignment'):
-        ke.read_study_draw(path)
-    changed['schema'] = 'withholding-study-draw/1'
-    path.write_text(json.dumps(changed))
-    with pytest.raises(ValueError, match='expected withholding-study-draw/2'):
-        ke.read_study_draw(path)
-
-
 @pytest.fixture
 def two_worlds(tmp_path):
     from tests.synthetic_knowledge_repo import build_two_world_two_lineage_repo
@@ -355,8 +230,8 @@ def publish(fixture, **target):
     return published(fixture['repo_path'], fixture['version'], **target)
 
 
-def freeze(tmp_path, fixture, seed=None, **target):
-    hashes = export(tmp_path, fixture['repo_path'], seed, version=fixture['version'], **target)
+def freeze(tmp_path, fixture, **target):
+    hashes = export(tmp_path, fixture['repo_path'], version=fixture['version'], **target)
     value = json.loads((tmp_path/'delivered-knowledge.json').read_text())
     full = json.loads((tmp_path/'private/knowledge-full.json').read_text())
     selection = full.pop('selection')
@@ -403,33 +278,29 @@ def test_delivered_bytes_carry_no_operator_label(tmp_path, two_worlds):
 
 def test_no_delivered_reference_leaves_the_public_sets(tmp_path, two_worlds):
     target = dict(world=two_worlds['worlds'][0], lineage=two_worlds['lineages'][0], context={'ruleset': 'standard'})
-    for seed in (None, 1, 4, 10):
-        reader, _ = freeze(tmp_path/f'package-{seed}', two_worlds, seed, **target)
-        value = reader
-        history = value['history']
-        public = {r['id'] for r in rows(reader)}
-        public_history = set(history['replaced']) | set(history['ended']) | set(history['retracted'])
-        assert not (public & public_history)
-        assert all(set(entry['by']) <= public for entry in history['replaced'].values())
-        assert all(resolution(reader, name) != 'unknown' for name in public_history)
-        for record in rows(reader):
-            if 'body' in record:
-                assert all(set(claim['facts']) <= public for claim in record['body'])
-                assert record['revision'].startswith(record['id'] + '@')
-            for field in ('cited_by_articles', 'shadowed_by', 'contradicted_by'):
-                assert set(record.get(field, [])) <= public
-            assert {link['target'] for link in record['links']} <= public
-            assert {link['source'] for link in record['backlinks']} <= public
-            assert set(record['stale_citations']) <= public_history
-        if seed is not None:
-            assert history == {'replaced': {}, 'ended': [], 'retracted': [], 'retirement_evidence_candidates': {}}
-        else:
-            assert history['replaced']['broad-shelter-loot'] == dict(reason='narrowed', by=['alpha-shelter-loot'], premise='uncertain')
-            assert history['replaced']['boil-water-old'] == dict(reason='restated', by=['boil-water-final'], premise='uncertain')
-            assert history['replaced']['bad-claim-1'] == dict(reason='corrected', by=['tin-can-capacity'], premise='stale')
-            assert history['replaced']['camp-guide@v1'] == dict(reason='restated', by=['camp-guide'], premise='uncertain')
-            assert history['retracted'] == ['wrong-rumor']
-            assert history['ended'] == ['alpha-fire-lit', 'old-draft-guide']
+    reader, _ = freeze(tmp_path/'package', two_worlds, **target)
+    value = reader
+    history = value['history']
+    public = {r['id'] for r in rows(reader)}
+    public_history = set(history['replaced']) | set(history['ended']) | set(history['retracted'])
+    assert not (public & public_history)
+    assert all(set(entry['by']) <= public for entry in history['replaced'].values())
+    assert all(resolution(reader, name) != 'unknown' for name in public_history)
+    for record in rows(reader):
+        if 'body' in record:
+            assert all(set(claim['facts']) <= public for claim in record['body'])
+            assert record['revision'].startswith(record['id'] + '@')
+        for field in ('cited_by_articles', 'shadowed_by', 'contradicted_by'):
+            assert set(record.get(field, [])) <= public
+        assert {link['target'] for link in record['links']} <= public
+        assert {link['source'] for link in record['backlinks']} <= public
+        assert set(record['stale_citations']) <= public_history
+    assert history['replaced']['broad-shelter-loot'] == dict(reason='narrowed', by=['alpha-shelter-loot'], premise='uncertain')
+    assert history['replaced']['boil-water-old'] == dict(reason='restated', by=['boil-water-final'], premise='uncertain')
+    assert history['replaced']['bad-claim-1'] == dict(reason='corrected', by=['tin-can-capacity'], premise='stale')
+    assert history['replaced']['camp-guide@v1'] == dict(reason='restated', by=['camp-guide'], premise='uncertain')
+    assert history['retracted'] == ['wrong-rumor']
+    assert history['ended'] == ['alpha-fire-lit', 'old-draft-guide']
 
 
 def test_article_eligibility_and_scope_vs_when(tmp_path, two_worlds):
@@ -481,14 +352,13 @@ def test_default_keeps_current_unbound_and_matching_world_only(tmp_path):
         assert all(f['unverified_branch'] is ('world' in f['scope']) for f in delivered['facts'])
 
 
-def test_target_review_fixed_point_is_order_independent_and_withholding_drops_only_current_dependency(tmp_path, monkeypatch):
+def test_target_review_fixed_point_is_order_independent(tmp_path, monkeypatch):
     from harness.curator.knowledge import Repository
     from tests.synthetic_knowledge_repo import build_cycle_and_withholding_repo
     fixture = build_cycle_and_withholding_repo(tmp_path/'cycles')
     target = dict(world=fixture['world'], lineage=fixture['lineage'])
     original = publish(fixture, **target)
     assert publish(fixture, **target) == original
-    assert draw(original, None)[0] == original
     read_records = Repository.records
 
     def shuffled(self, version=None):
@@ -504,16 +374,6 @@ def test_target_review_fixed_point_is_order_independent_and_withholding_drops_on
     for name in ('dirty-cycle-a', 'dirty-cycle-b', 'stale-cycle-a', 'stale-cycle-b', 'stale-dependent'):
         assert by_id[name]['needs_review'] is True
     assert by_id['stale-cycle-a']['stale_citations'] == ['stale-premise']
-
-    seed = next(seed for seed in range(100) if
-                all(u['withheld'] == (u['id'] == 'base-dep') for u in draw(original, seed)[1]['units']
-                    if u['id'] in ('base-dep', 'dependent-fact', 'stale-dependent')))
-    reader, _ = freeze(tmp_path/'package', fixture, seed, **target)
-    assert resolution(reader, 'base-dep') == 'unknown'
-    dependent = public_row(reader, 'dependent-fact')
-    assert dependent['needs_review'] is False and dependent['stale_citations'] == dependent['links'] == []
-    stale = public_row(reader, 'stale-dependent')
-    assert stale['needs_review'] is True and stale['stale_citations'] == []
 
 
 def test_nested_cut_replays_parent_view_and_limits_history_to_visible_ends(tmp_path):
@@ -544,7 +404,7 @@ def test_parent_target_keeps_fact_ended_only_in_child(tmp_path):
             assert public_row(reader, 'camp-fire')['branch_relation'] == expected
 
 
-def test_restore_replays_postsaves_and_applies_visible_end_under_withholding(tmp_path):
+def test_restore_replays_postsaves_and_applies_visible_end(tmp_path):
     from tests.synthetic_knowledge_repo import build_restore_repo
     fixture = build_restore_repo(tmp_path/'restore')
     target = dict(world=fixture['world'], lineage=fixture['lineage'])
@@ -553,8 +413,6 @@ def test_restore_replays_postsaves_and_applies_visible_end_under_withholding(tmp
     assert public_row(reader, 'post-restore-note')['branch_relation'] == 'same'
     assert resolution(reader, 'abandoned-loot') == 'unknown'
     assert resolution(reader, 'lit-fire') == 'ended'
-    withheld, _ = freeze(tmp_path/'draw', fixture, 5, **target)
-    assert resolution(withheld, 'lit-fire') == 'unknown'
 
 
 def test_two_restores_cannot_readmit_a_discarded_publication_with_surviving_evidence(tmp_path):
@@ -587,7 +445,7 @@ def test_two_restores_cannot_readmit_a_discarded_publication_with_surviving_evid
     with ke._target(builder.path, version, 'pond', 'main', {}) as target:
         assert target.evidence(target.snapshot.positions(old), 'main', target.snapshot) is True
         assert target.relation(old, 'main') is None
-        assert not target.disclose_old_id(old, set(), False)
+        assert not target.disclose_old_id(old, set())
     delivered = ke.published(builder.path, version, world='pond', lineage='main')
     assert old['id'] not in json.dumps(delivered)
 
@@ -888,8 +746,8 @@ def test_changed_clocks_anchor_display_mobile_frame_and_two_strength_depends_on(
     assert ff1 not in fork_view['frame_clocks']
 
 
-def test_b2_anchor_display_never_leaks_across_lineages_retracted_or_withheld_facts(tmp_path):
-    """B2: anchor_display uses delivered facts only (or surviving non-retracted lineage history when unwithheld)."""
+def test_anchor_display_never_leaks_across_lineages_or_retracted_facts(tmp_path):
+    """anchor_display uses surviving non-retracted lineage history only."""
     from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, position
     from tools import knowledge_export
 
@@ -938,44 +796,11 @@ def test_b2_anchor_display_never_leaks_across_lineages_retracted_or_withheld_fac
     assert crate['anchor_display'] == public_row(fork_delivered, 'van-wrong')['subject']
     assert 'Burned-out van wreck' not in json.dumps(fork_delivered)
 
-    # Withholding draw: if `van-burned` is withheld on main, `ash-in-van` MUST NOT leak 'Burned-out van wreck'!
     main_full = knowledge_export.published(builder.path, version, world='world', lineage='main')
     assert next(f for f in main_full['facts'] if f['id'] == 'ash-in-van')['anchor_display'] == 'Burned-out van wreck'
-    draw_rec = knowledge_export._draw_record(main_full, seed=0)
-    for unit in draw_rec['units']:
-        unit['withheld'] = (unit['id'] == 'van-burned')
-    filtered = knowledge_export.filter_delivery(main_full, draw_rec)
-    assert [f['id'] for f in filtered['facts']] == ['ash-in-van']
-    assert filtered['facts'][0]['anchor_display'] == 'camp van'
-
-    # Repo-level _project with withholding also never falls back into snapshot history when anchor is withheld.
-    with knowledge_export._target(builder.path, version, 'world', 'main', {}) as target:
-        eligible, _ = target.knowledge()
-        repo_draw = knowledge_export._draw_record(eligible, seed=0)
-        for unit in repo_draw['units']:
-            unit['withheld'] = (unit['id'] == 'van-burned')
-        repo_filtered = knowledge_export._project(eligible, repo_draw, withholds=True, target=target)
-    assert repo_filtered['facts'][0]['anchor_display'] == 'camp van'
-
-    # K2 parity: when an anchor key ended historically, filter_delivery under withholding matches repo-level _project.
-    f3 = builder.add_frame(sid_main, 3, 30)
-    builder.retire_fact_ended('van-burned', reason='Van towed away.', end='absence',
-                              end_citations=[f3], published_in='v3', session='c3')
-    v3 = builder.commit_version(coverage_session='main-s1', last_step=30)
-    main_ended_full = knowledge_export.published(builder.path, v3, world='world', lineage='main')
-    assert next(f for f in main_ended_full['facts'] if f['id'] == 'ash-in-van')['anchor_display'] == 'Burned-out van wreck'
-    ended_draw = knowledge_export._draw_record(main_ended_full, seed=0)
-    for unit in ended_draw['units']:
-        unit['withheld'] = False
-    ended_filtered = knowledge_export.filter_delivery(main_ended_full, ended_draw)
-    assert ended_filtered['facts'][0]['anchor_display'] == 'camp van'
-    with knowledge_export._target(builder.path, v3, 'world', 'main', {}) as target_v3:
-        elig_v3, _ = target_v3.knowledge()
-        repo_ended_filtered = knowledge_export._project(elig_v3, ended_draw, withholds=True, target=target_v3)
-    assert repo_ended_filtered['facts'][0]['anchor_display'] == 'camp van'
 
 
-def test_wave2_full_and_seeded_delivery_match_frozen_goldens(tmp_path, monkeypatch):
+def test_full_delivery_matches_frozen_golden(tmp_path, monkeypatch):
     from pathlib import Path
 
     from jsonschema import Draft202012Validator
@@ -1029,20 +854,13 @@ def test_wave2_full_and_seeded_delivery_match_frozen_goldens(tmp_path, monkeypat
     disclose_old_id = ke._TargetView.disclose_old_id
     hidden = {'merge-private-origin', 'south-private-hop'}
     monkeypatch.setattr(ke._TargetView, 'disclose_old_id',
-                        lambda self, row, live, withholds: row['id'] not in hidden
-                        and disclose_old_id(self, row, live, withholds))
+                        lambda self, row, live: row['id'] not in hidden and disclose_old_id(self, row, live))
     target = dict(world='golden-world', lineage='golden-main')
     full = ke.published(builder.path, version, **target)
-    seed = next(seed for seed in range(1_000)
-                if {unit['id'] for unit in ke.draw(full, seed)[1]['units'] if unit['withheld']} == {'merge-v3'})
-    package = tmp_path/'package'
-    ke.export(package, builder.path, seed, version=version, **target)
-    seeded = read_delivery(package/'delivered-knowledge.json')
-
     root = Path(__file__).resolve().parents[1]
     validator = Draft202012Validator(json.loads((root/'schemas/delivered-knowledge.schema.json').read_bytes()))
     golden = root/'tests/fixtures/delivered-knowledge-7/valid'
-    for document, name in [(full, 'wave2-full-delivery.json'), (seeded, 'wave2-seeded-withholding.json')]:
+    for document, name in [(full, 'wave2-full-delivery.json')]:
         expected = json.loads((golden/name).read_bytes())
         validator.validate(document)
         validator.validate(expected)
@@ -1050,7 +868,6 @@ def test_wave2_full_and_seeded_delivery_match_frozen_goldens(tmp_path, monkeypat
         stamps = {field: expected[field] for field in ('version', 'commit', 'repository_id')}
         assert dict(document, **stamps) == expected
         assert all(identity not in json.dumps(document) for identity in hidden)
-    assert ke.draw(full, seed)[0] == seeded
 
 
 def test_stale_state_key_resolves_to_terminal_history_and_shared_end_evidence(tmp_path):
@@ -1089,11 +906,10 @@ def test_stale_state_key_resolves_to_terminal_history_and_shared_end_evidence(tm
     assert full['history']['retirement_evidence_candidates'] == {
         'work-in-progress': ['completion-dialogue', 'work-completed'],
     }
-    package = tmp_path / 'withholding'
-    export(package, builder.path, 0, version=version, **target)
-    withheld = read_delivery(package / 'delivered-knowledge.json')
-    assert withheld['history']['retirement_evidence_candidates'] == {}
-    assert all(not fact['stale_citations'] for fact in withheld['facts'])
+    package = tmp_path / 'package'
+    export(package, builder.path, version=version, **target)
+    delivered = read_delivery(package / 'delivered-knowledge.json')
+    assert delivered['history']['retirement_evidence_candidates'] == full['history']['retirement_evidence_candidates']
 
 
 def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
@@ -1163,59 +979,6 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
     unknown = ke.published(builder.path, version, world=world)
     assert unknown['archive']['records'] == []
     assert unknown['history'] == {'replaced': {}, 'ended': [], 'retracted': [], 'retirement_evidence_candidates': {}}
-
-
-def test_withholding_hides_conflicting_peer_and_history_in_both_projection_paths(tmp_path):
-    from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder
-    from tools import knowledge_export as ke
-
-    builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
-    sid = '3' * 32
-    builder.add_session(sid, 'recorded-run', world='land', lineage='main')
-    frame = builder.add_frame(sid, 1, 1)
-    last = builder.add_frame(sid, 2, 2)
-
-    def fact(identity, text, citations, **fields):
-        return builder.make_fact(fact_id=identity, text=text, citations=citations,
-                                 published_in=builder.next_version(), session='curator', bind_world=True, **fields)
-
-    builder.records.extend([
-        fact('public-peer', 'The private-peer reading conflicts with this one.', [frame]),
-        fact('private-peer', 'The measured reserve is empty.', [frame],
-             links=[dict(rel='contradicts', target='public-peer')]),
-        fact('old-reading', 'The cache was open.', [frame], subject='Sensitive prior name',
-             statement_kind='state', state_key='cache-key'),
-    ])
-    builder.commit_version(coverage_session='recorded-run', last_step=1)
-    builder.retire_fact_ended('old-reading', reason='The cache was closed.', end='transition',
-                              end_citations=[last], published_in=builder.next_version(), session='curator')
-    builder.records.append(fact('cache-note', 'I visited the old-reading.', [last], anchor='cache-key'))
-    version = builder.commit_version(coverage_session='recorded-run', last_step=2)
-    target = dict(world='land', lineage='main')
-    full = ke.published(builder.path, version, **target)
-    assert full['archive']['records']
-    assert public_row(full, 'cache-note')['anchor_display'] == 'Sensitive prior name'
-    assert public_row(full, 'public-peer')['contradicted_by'] == ['private-peer']
-    for wanted in ({'private-peer'}, set()):
-        for seed in range(100):
-            _, selection = ke.draw(full, seed)
-            if {unit['id'] for unit in selection['units'] if unit['withheld']} == wanted:
-                break
-        else:
-            pytest.fail('withholding seed did not produce the desired draw')
-        package = tmp_path/f'draw-{seed}'
-        ke.export(package, builder.path, seed, version=version, **target)
-        emitted = read_delivery(package/'delivered-knowledge.json')
-        filtered = ke.filter_delivery(full, selection)
-        for delivery in (emitted, filtered):
-            assert delivery['archive'] == {'records': []}
-            assert delivery['history'] == {'replaced': {}, 'ended': [], 'retracted': [], 'retirement_evidence_candidates': {}}
-            assert public_row(delivery, 'cache-note')['anchor_display'] == 'cache key'
-            hidden = wanted | {'old-reading', 'Sensitive prior name'}
-            assert all(identity not in json.dumps(delivery) for identity in hidden)
-            if wanted:
-                peer = public_row(delivery, 'public-peer')
-                assert peer['needs_review'] is True and peer['contradicted_by'] == []
 
 
 def test_changed_restatement_changed_back_never_recovers_equivalence(tmp_path):

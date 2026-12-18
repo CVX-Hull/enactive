@@ -9,6 +9,8 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Discovery-learning second attempt: failed
 
+## At a glance
+
 `discovery-learning-002` is closed and failed. The player and its fresh successor
 made useful progress with procedural memory and concurrent advice, but normal
 saving failed after a malformed lifecycle root revoked the lease. No coherent

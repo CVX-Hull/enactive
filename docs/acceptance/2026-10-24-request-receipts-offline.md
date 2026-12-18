@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-24
 scope: Synthetic/real-component source qualification and timing-capture cost; no real-game result
 ---
 
 # Request refusal and settlement: offline evidence
+
+## At a glance
 
 This assesses the [adopted boundary066](../changes/request-receipts.md) for
 [#207](https://github.com/CVX-Hull/enactive/issues/207) and

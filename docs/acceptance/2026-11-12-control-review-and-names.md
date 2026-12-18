@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-11-12'
 scope: 'Review of every control against the charter''s scope of use on 12 November 2026: the controls removed or simplified and why, the controls kept after challenge, the owner decisions taken and left open, the workspace cleanup, and the mapping from retired ordinal labels to descriptive names (#553)'
 ---
 
 # Control review against the scope of use, and descriptive names, 12 November 2026
+
+## At a glance
 
 The owner asked that every control be tied to a realistic risk in what Enactive is: a
 local gameplay player on a personal computer, for someone who supplies the game and

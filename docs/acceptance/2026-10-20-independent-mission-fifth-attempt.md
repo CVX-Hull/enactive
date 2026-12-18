@@ -9,6 +9,8 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Independent mission005: stopped at a distraction question
 
+## At a glance
+
 The player normally created/adopted Morgan Enactive, found food and completed four
 purposeful navigation steps with a direction change. A sound interrupted its
 30-minute shelter wait. The semantic layer rejected the actual distraction

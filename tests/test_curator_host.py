@@ -1,4 +1,4 @@
-"""The Pi curator host, its broker and the shadow runner with loopback stand-ins and no spend (#454).
+"""The Pi curator host and its broker with loopback stand-ins and no spend (#454).
 
 A local stand-in streams scripted OpenRouter chat completions. The real Node host runs through the
 real spend broker and, on macOS, the real Seatbelt sandbox via `run_session` over a synthetic sealed
@@ -31,7 +31,7 @@ from tests.curator_stand_in import StandIn
 from tests.curator_trace import archive_package, make_long_session
 from tests.test_curator_sandbox import custodian  # noqa: F401 - the escape suite's real listeners
 from tests.test_trace_projection import make_session, make_store
-from tools.curator_host import runtime, shadow
+from tools.curator_host import runtime
 from tools.curator_host.providers import OPENROUTER
 from tools.spend_authorization import Ledger
 from tools.spend_broker import ProviderRoute, SpendBroker
@@ -44,13 +44,13 @@ INSTALL_HINT = (
 )
 native = pytest.mark.skipif(sys.platform != 'darwin' or not Path(sandbox.SANDBOX_EXEC).exists(),
                             reason='Seatbelt lane: macOS with /usr/bin/sandbox-exec')
-PRICES = shadow.load_prices(shadow.DEFAULT_PRICES)
+PRICES = runtime.load_prices(runtime.DEFAULT_PRICES)
 KEY = 'stand-in-provider-key'
 BROKER_URL = 'http://127.0.0.1:9/cap/' + 'a' * 64
 
 
 def start_broker(tmp_path, upstream, *, cap='1', arm='terra', model_config=None):
-    selected = shadow.ARMS[arm]
+    selected = runtime.ARMS[arm]
     routing = model_config['model']['compat']['openRouterRouting'] if model_config else None
     route = ProviderRoute(arm, OPENROUTER, upstream, KEY, {selected.model: PRICES[selected.model]},
                           routing=routing, max_output_tokens=4096)
@@ -75,7 +75,7 @@ def provider_statuses(broker):
 
 
 def _require_curator_host() -> str:
-    assert (shadow.HOST_DIR/'node_modules').is_dir(), INSTALL_HINT
+    assert (runtime.HOST_DIR/'node_modules').is_dir(), INSTALL_HINT
     node = shutil.which('node')
     assert node is not None, 'node is required to run curator host tests'
     return node
@@ -85,7 +85,7 @@ def host_config(tmp_path: Path, arm='terra', **override):
     values = dict(effort='medium', max_requests=10, max_output_tokens=4096, request_timeout_seconds=30, wall_seconds=60,
                   max_context_images=4, workbench_timeout_seconds=30)
     values.update(override)
-    config = shadow.host_configuration(shadow.ARMS[arm], PRICES, **values)
+    config = runtime.host_configuration(runtime.ARMS[arm], PRICES, **values)
     directory = (tmp_path/'host-config').resolve()
     directory.mkdir(exist_ok=True)
     path = directory/f'{arm}.json'
@@ -95,14 +95,14 @@ def host_config(tmp_path: Path, arm='terra', **override):
 
 def session_config(tmp_path, upstream, *, cap='1', arm='terra', argv=None, **override):
     _require_curator_host()
-    tools = shadow.host_tools()
+    tools = runtime.host_tools()
     config, path, directory = host_config(tmp_path, arm, **override)
     broker = start_broker(tmp_path, upstream, cap=cap, arm=arm, model_config=config)
     url = broker.issue_token('curator', 'shadow-test', actor_id='curator-test')['base_url']
     path.write_text(json.dumps(dict(config, broker_url=url, actor_id='curator-test')))
-    config = SessionConfig(argv=argv or shadow.host_argv(tools, path), tools=(*tools['roots'], path),
+    config = SessionConfig(argv=argv or runtime.host_argv(tools, path), tools=(*tools['roots'], path),
                            limits=sandbox.Limits(wall_seconds=90), proxy_port=broker.port, extra_env=tools['env'],
-                           host=shadow.host_identity(tools, config), grooming_brief=shadow.HOST_DIR/'grooming.md')
+                           host=runtime.host_identity(tools, config), grooming_brief=runtime.HOST_DIR/'grooming.md')
     return broker, config
 
 
@@ -112,12 +112,12 @@ def world(tmp_path):
 
 
 def events(record_dir: Path):
-    return shadow._lines(record_dir/'host-output.log')
+    return runtime._lines(record_dir/'host-output.log')
 
 
 # ---------------------------------------------------------------- the host through the proxy and the sandbox
-def test_shadow_verdict_summary_distinguishes_submissions_and_unresolved_results():
-    from tools.curator_host.shadow import verdict_summary
+def test_verdict_summary_distinguishes_submissions_and_unresolved_results():
+    from tools.curator_host.runtime import verdict_summary
     def result(operation, status, schema='curator-gate/3'):
         return dict(schema=schema, operation=operation, status=status, submission='s', version=None, diagnostics=[])
     summary = verdict_summary([result('submission', 'published'), result('submission', 'rejected'),
@@ -226,14 +226,14 @@ def test_the_host_cannot_read_or_write_outside_the_workspace(tmp_path, world):
              "for(const [k,p] of Object.entries({knowledge:'knowledge/x',trace:'trace/x',tmp:'/tmp/curator-node-escape'})){try{fs.writeFileSync(p,'x');r['w'+k]='wrote'}catch(e){r['w'+k]=e.code}}"
              "try{fs.writeFileSync('scratch/ok','x');r.scratch='wrote'}catch(e){r.scratch=e.code}"
              "console.log('PROBE '+JSON.stringify(r))")
-    tools = shadow.host_tools()
+    tools = runtime.host_tools()
     planted_credentials = tmp_path/'runtime-like'/'credentials.json'
     planted_credentials.parent.mkdir()
     planted_credentials.write_text('{"key": "planted"}')
-    probing = SessionConfig(argv=(str(tools['python']), '-I', str(shadow.HOST_DIR/'launch.py'), str(tools['node']), '-e', probe,
-                                  str(secret), str(planted_credentials), str(shadow.HOST_DIR/'providers.py'),
-                                  str(shadow.HOST_DIR/'shadow.py'), str(shadow.HOST_DIR/'host.mjs'),
-                                  str(shadow.HOST_DIR/'prompt.md')),
+    probing = SessionConfig(argv=(str(tools['python']), '-I', str(runtime.HOST_DIR/'launch.py'), str(tools['node']), '-e', probe,
+                                  str(secret), str(planted_credentials), str(runtime.HOST_DIR/'providers.py'),
+                                  str(runtime.HOST_DIR/'live_runner.py'), str(runtime.HOST_DIR/'host.mjs'),
+                                  str(runtime.HOST_DIR/'prompt.md')),
                             tools=tools['roots'], limits=sandbox.Limits(wall_seconds=60), extra_env=tools['env'])
     record = run_session(repo, trace, probing)
     out = (repo.state/'sessions'/record['manifest']['id']/'host-output.log').read_text()
@@ -245,8 +245,8 @@ def test_the_host_cannot_read_or_write_outside_the_workspace(tmp_path, world):
 
 
 def test_the_readable_host_files_hold_no_python_but_the_launcher():
-    host = shadow.HOST_DIR.resolve()
-    inside = [(host/name).resolve() for name in shadow.HOST_READABLE]
+    host = runtime.HOST_DIR.resolve()
+    inside = [(host/name).resolve() for name in runtime.HOST_READABLE]
     assert host not in inside and all(host in root.parents for root in inside)
     files = [f for root in inside for f in ([root] if root.is_file() else root.rglob('*'))]
     assert [f for f in files if f.suffix == '.py'] == [host/'launch.py']
@@ -256,12 +256,12 @@ def test_the_readable_host_files_hold_no_python_but_the_launcher():
 @native
 def test_the_sandbox_reads_exactly_the_readable_host_files():
     _require_curator_host()
-    tools = shadow.host_tools()  # needs the macOS loader tools to find node's libraries
-    host = shadow.HOST_DIR.resolve()
+    tools = runtime.host_tools()  # needs the macOS loader tools to find node's libraries
+    host = runtime.HOST_DIR.resolve()
     inside = [Path(root) for root in tools['roots'] if Path(root) == host or host in Path(root).parents]
-    assert sorted(p.name for p in inside) == sorted(shadow.HOST_READABLE)
+    assert sorted(p.name for p in inside) == sorted(runtime.HOST_READABLE)
     # No host-package Python besides the launcher is on any root, including a root that contains the package.
-    for name in ('shadow.py', 'providers.py'):
+    for name in ('live_runner.py', 'providers.py'):
         assert not any(Path(root) == host/name or Path(root) in (host, *host.parents) for root in tools['roots']), name
 
 
@@ -273,7 +273,7 @@ def test_the_escape_suite_still_passes_with_the_curator_hosts_tool_roots(tmp_pat
     _require_curator_host()
     from tests import test_curator_sandbox as suite
 
-    tools = shadow.host_tools()
+    tools = runtime.host_tools()
     original = suite.make_layout
 
     def with_host(base):
@@ -295,7 +295,7 @@ def test_the_footprint_is_recorded_for_the_documentation(tmp_path, world, capsys
         finally:
             broker.shutdown()
     provenance = record['manifest']['provenance']
-    digest = shadow.telemetry(events(repo.state/'sessions'/record['manifest']['id']))
+    digest = runtime.telemetry(events(repo.state/'sessions'/record['manifest']['id']))
     with capsys.disabled():
         print(f"\ncurator host footprint: seconds={provenance['seconds']} peak_memory_mb={provenance['peak_memory_bytes'] >> 20} "
               f"time_to_first_request={digest['time_to_first_request_seconds']}")
@@ -303,80 +303,30 @@ def test_the_footprint_is_recorded_for_the_documentation(tmp_path, world, capsys
     assert provenance['peak_memory_bytes'] < sandbox.Limits().memory_bytes
 
 
-# ---------------------------------------------------------------- the shadow runner
-def synthetic_evidence(root: Path, lineage='397', names=('sd1a1',)) -> Path:
-    evidence = root/'evidence'
-    for name in names:
-        directory = shadow.LINEAGES[lineage]['directory']
-        entry = next(e for e in archive_sessions().values() if (e.study, e.run) == (directory, name))
-        archive_package(make_session(evidence/directory/'computer-sessions', name, session_id=entry.session), entry)
-    return evidence
-
-
-def run_cli(tmp_path, broker_url, *extra, names=('sd1a1',), lineage='397'):
-    _require_curator_host()
-    runtime = tmp_path/'runtime'
-    evidence = synthetic_evidence(tmp_path, lineage, names)
-    out = runtime/'curator-shadow'/'dry-run'
-    code = shadow.main(['--arm', 'terra', '--lineage', lineage, '--sessions', *names, '--broker-url', broker_url,
-                        '--runtime-root', str(runtime), '--evidence-root', str(evidence), '--out', str(out),
-                        '--max-output-tokens', '4096', '--wall-seconds', '120', *extra])
-    return code, out, runtime
-
-
-def test_the_runner_refuses_held_out_and_unsampled_names(tmp_path, monkeypatch, capsys):
-    out = tmp_path/'runtime'/'curator-shadow'/'x'
-    base = ['--arm', 'terra', '--broker-url', BROKER_URL, '--runtime-root', str(tmp_path/'runtime'), '--out', str(out)]
-    for lineage, sessions in (('lh1', []), ('lh2', []), ('lh3', []), ('372-382-dev-loop', []), ('397', ['lh1a1']), ('397', ['sd1a1', 'lh3a2']),
-                              ('372', ['lh2a1']), ('372', ['aidA1']), ('397', ['sd1a9']), ('372', ['sd1a1'])):
-        code = shadow.main([*base, '--lineage', lineage, *(['--sessions', *sessions] if sessions else [])])
-        message = capsys.readouterr().err
-        assert code == 2 and 'curator_shadow:' in message, (lineage, sessions)
-        assert not out.exists()
-    for lineage, sessions in (('lh4', None), ('397', ['lh4b1']), ('372', ['lh4b2'])):   # #522's held-out lineage
-        with pytest.raises(shadow.ShadowError, match='held-out'):
-            shadow.select(lineage, sessions)
-    assert shadow.select('372', ['aidA5', 'aidB3'])[1] == ['aidB3', 'aidA5']  # lineage order, not request order
-    assert shadow.select('397', None)[1] == [f'sd1a{n}' for n in range(1, 8)]
-
-
-def test_the_runner_requires_a_loopback_capability(tmp_path, capsys):
-    base = ['--arm', 'terra', '--lineage', '397', '--runtime-root', str(tmp_path/'runtime'),
-            '--out', str(tmp_path/'runtime'/'curator-shadow'/'x')]
-    with pytest.raises(SystemExit, match='2'):
-        shadow.main(base)
-    assert '--broker-url' in capsys.readouterr().err
-    for url in ('https://example.com', 'http://192.168.0.5:80', 'http://127.0.0.1:9'):
-        assert shadow.main([*base, '--broker-url', url]) == 2
-        assert 'Broker URL' in capsys.readouterr().err
-    assert shadow.main([*base[:-1], str(tmp_path/'elsewhere'), '--broker-url', BROKER_URL]) == 2
-    assert 'inside' in capsys.readouterr().err
-
-
 def test_tool_roots_that_expose_the_disk_home_or_runtime_are_refused():
-    for broad in (Path('/'), Path.home().resolve(), shadow.ROOT.resolve(), shadow.ROOT.resolve()/'.runtime',
-                  shadow.ROOT.resolve()/'.runtime'/'evidence'):
-        with pytest.raises(shadow.ShadowError, match='too much'):
-            shadow.refuse_broad_root(broad)
-    shadow.refuse_broad_root(shadow.HOST_DIR.resolve())          # the host package itself is fine
-    shadow.refuse_broad_root(Path(sys.base_prefix).resolve())
+    for broad in (Path('/'), Path.home().resolve(), runtime.ROOT.resolve(), runtime.ROOT.resolve()/'.runtime',
+                  runtime.ROOT.resolve()/'.runtime'/'evidence'):
+        with pytest.raises(runtime.CuratorHostError, match='too much'):
+            runtime.refuse_broad_root(broad)
+    runtime.refuse_broad_root(runtime.HOST_DIR.resolve())          # the host package itself is fine
+    runtime.refuse_broad_root(Path(sys.base_prefix).resolve())
 
 
 def test_the_hosts_node_unit_tests_pass():
     node = _require_curator_host()
-    done = subprocess.run([node, '--test', *sorted(str(p) for p in (shadow.HOST_DIR/'test').glob('*.test.mjs'))],
-                          cwd=shadow.HOST_DIR, capture_output=True, text=True, timeout=300, check=False)
+    done = subprocess.run([node, '--test', *sorted(str(p) for p in (runtime.HOST_DIR/'test').glob('*.test.mjs'))],
+                          cwd=runtime.HOST_DIR, capture_output=True, text=True, timeout=300, check=False)
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
 
 
 def test_missing_curator_host_node_modules_fails_explicitly(tmp_path, monkeypatch):
-    monkeypatch.setattr(shadow, 'HOST_DIR', tmp_path)
+    monkeypatch.setattr(runtime, 'HOST_DIR', tmp_path)
     with pytest.raises(AssertionError, match=r'--prefix tools/curator_host ci'):
         _require_curator_host()
 
 
 def test_the_prompt_states_the_gate_and_carries_no_game_knowledge():
-    prompt = (shadow.HOST_DIR/'prompt.md').read_text()
+    prompt = (runtime.HOST_DIR/'prompt.md').read_text()
     for needed in ('curator-submission/5', 'curator-fact/8', 'add_fact', 'supersede_fact', 'narrow_fact',
                    'edit_article', 'remap_citations', 'retag', 'validate_submission', 'base_version',
                    'from_drafts', 'submissions/', 'drafts/', 'scratch/', 'view_frame', 'run_workbench',
@@ -392,19 +342,19 @@ def test_the_prompt_states_the_gate_and_carries_no_game_knowledge():
 
 
 def test_the_prompt_defines_game_neutral_facts_articles_and_grooming():
-    prompt = (shadow.HOST_DIR/'prompt.md').read_text()
+    prompt = (runtime.HOST_DIR/'prompt.md').read_text()
     for needed in ('`subject`', '`text`', '`seen`', '`last_confirmed`',
                    'grooming.md', 'hypotheses'):
         assert needed in prompt, needed
     for path in ('knowledge/coverage.json', 'knowledge/provenance.json', 'grooming.md'):
         assert f'| `{path}` |' in prompt, path
     for brief in ('prompt.md', 'grooming.md'):
-        assert not re.search(r'\b(places?|goods|items?|hazards?)\b', (shadow.HOST_DIR/brief).read_text().lower()), brief
+        assert not re.search(r'\b(places?|goods|items?|hazards?)\b', (runtime.HOST_DIR/brief).read_text().lower()), brief
 
 
 @pytest.mark.parametrize('context', [{}, {'ruleset': 'standard'}])
 def test_the_prompt_procedure_example_passes_the_curator_gate(tmp_path, context):
-    prompt = (shadow.HOST_DIR/'prompt.md').read_text()
+    prompt = (runtime.HOST_DIR/'prompt.md').read_text()
     example = re.search(r'^Example submission \(durable game-wide procedure\):\n\n```json\n(.*?)\n```$',
                         prompt, re.M | re.S)
     assert example is not None
@@ -459,7 +409,7 @@ def test_the_prompt_procedure_example_passes_the_curator_gate(tmp_path, context)
 
 @pytest.mark.parametrize('context', [{}, {'ruleset': 'standard'}])
 def test_the_prompt_world_article_example_passes_the_curator_gate(tmp_path, context):
-    prompt = (shadow.HOST_DIR/'prompt.md').read_text()
+    prompt = (runtime.HOST_DIR/'prompt.md').read_text()
     example = re.search(r'^Example submission \(current world article\):\n\n```json\n(.*?)\n```$',
                         prompt, re.M | re.S)
     assert example is not None
@@ -545,7 +495,7 @@ def test_the_prompt_world_article_example_passes_the_curator_gate(tmp_path, cont
 
 
 def test_the_prompt_guides_evidence_selection_and_fact_authoring():
-    prompt = ' '.join((shadow.HOST_DIR/'prompt.md').read_text().split())
+    prompt = ' '.join((runtime.HOST_DIR/'prompt.md').read_text().split())
     for phrase in (
         '16-image-part cap',
         'before repetitive travel or approach frames',
@@ -559,13 +509,13 @@ def test_the_prompt_guides_evidence_selection_and_fact_authoring():
 
 
 def test_the_frozen_prices_cover_exactly_the_two_arms():
-    assert sorted(PRICES) == sorted(arm.model for arm in shadow.ARMS.values())
+    assert sorted(PRICES) == sorted(arm.model for arm in runtime.ARMS.values())
     terra, opus = PRICES['openai/gpt-6.1-terra'], PRICES['anthropic/claude-opus-5.5']
     assert (terra.input, terra.output, terra.cache_read, terra.cache_write) == (Decimal(1), Decimal(5), Decimal('0.05'), Decimal('1.25'))
     longer = terra.at(272000)
     assert (longer.input, longer.output, longer.cache_read, longer.cache_write) == (Decimal(2), Decimal('7.5'), Decimal('0.1'), Decimal('2.5'))
     assert (opus.input, opus.output, opus.cache_read, opus.cache_write) == (Decimal(4), Decimal(20), Decimal('0.2'), Decimal(8))
-    data = json.loads(shadow.DEFAULT_PRICES.read_text())
+    data = json.loads(runtime.DEFAULT_PRICES.read_text())
     assert data['source'] == 'https://openrouter.ai/api/v1/models' and data['fetched'] == '2026-11-08'
 
 
@@ -577,32 +527,32 @@ def test_the_frozen_prices_cover_exactly_the_two_arms():
     ('long_prompt', 'unexpected', '1'),
 ])
 def test_invalid_price_components_and_tiers_are_refused(tmp_path, tier, field, value):
-    data = json.loads(shadow.DEFAULT_PRICES.read_text())
+    data = json.loads(runtime.DEFAULT_PRICES.read_text())
     row = data['models']['openai/gpt-6.1-terra']
     (row[tier] if tier else row)[field] = value
     path = tmp_path/'prices.json'
     path.write_text(json.dumps(data))
-    with pytest.raises(shadow.ShadowError):
-        shadow.load_prices(path)
+    with pytest.raises(runtime.CuratorHostError):
+        runtime.load_prices(path)
 
 
 @pytest.mark.parametrize('tier', [None, [], {}, {'min_prompt_tokens': 272000, 'input': '2'}])
 def test_a_present_long_prompt_tier_must_be_complete(tmp_path, tier):
-    data = json.loads(shadow.DEFAULT_PRICES.read_text())
+    data = json.loads(runtime.DEFAULT_PRICES.read_text())
     data['models']['openai/gpt-6.1-terra']['long_prompt'] = tier
     path = tmp_path/'prices.json'
     path.write_text(json.dumps(data))
-    with pytest.raises(shadow.ShadowError):
-        shadow.load_prices(path)
+    with pytest.raises(runtime.CuratorHostError):
+        runtime.load_prices(path)
 
 
 def test_the_reservation_bounds_reachable_tiers_without_mixing_prices(tmp_path):
-    data = json.loads(shadow.DEFAULT_PRICES.read_text())
+    data = json.loads(runtime.DEFAULT_PRICES.read_text())
     tier = data['models']['openai/gpt-6.1-terra']['long_prompt']
     tier.update(input='0.5', cache_write='0')
     path = tmp_path/'prices.json'
     path.write_text(json.dumps(data))
-    price = shadow.load_prices(path)['openai/gpt-6.1-terra']
+    price = runtime.load_prices(path)['openai/gpt-6.1-terra']
     assert price.reservation(271999, 100) == price.charge(271999, 100)
     assert price.reservation(272000, 100) == price.charge(271999, 100)
     assert price.reservation(700000, 100) == price.at(700000).charge(700000, 100)
@@ -625,8 +575,8 @@ def test_long_prompt_prices_bound_reservation_and_fallback_without_repricing_rep
 
 
 def test_both_arms_configure_a_host_the_proxy_allows():
-    for arm in shadow.ARMS.values():
-        config = shadow.host_configuration(arm, PRICES, effort=arm.effort, max_requests=5, max_output_tokens=4096,
+    for arm in runtime.ARMS.values():
+        config = runtime.host_configuration(arm, PRICES, effort=arm.effort, max_requests=5, max_output_tokens=4096,
                                            request_timeout_seconds=30, wall_seconds=60, max_context_images=4,
                                            workbench_timeout_seconds=30)
         assert config['model']['compat']['maxTokensField'] == 'max_completion_tokens'
@@ -634,7 +584,7 @@ def test_both_arms_configure_a_host_the_proxy_allows():
         script = ("import {validateConfiguration} from './host.mjs';"
                   "validateConfiguration(JSON.parse(process.argv[1]));console.log('valid')")
         node = _require_curator_host()
-        done = subprocess.run([node, '--input-type=module', '-e', script, json.dumps(dict(config, broker_url=BROKER_URL, actor_id="curator-test"))], cwd=shadow.HOST_DIR,
+        done = subprocess.run([node, '--input-type=module', '-e', script, json.dumps(dict(config, broker_url=BROKER_URL, actor_id="curator-test"))], cwd=runtime.HOST_DIR,
                               capture_output=True, text=True)
         assert done.stdout.strip() == 'valid', done.stderr
 
@@ -655,241 +605,6 @@ SUMMARY_FIELDS = {'window', 'coverage', 'schema', 'kind', 'arm', 'model', 'effor
                   'published_before', 'session_kind'}
 
 
-@native
-def test_a_dry_run_writes_a_complete_summary_per_session_and_per_run(tmp_path, monkeypatch):
-    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url) as (_, url):
-        code, out, runtime = run_cli(tmp_path, url)
-    assert code == 0
-    session = json.loads((out/'397'/'sd1a1'/'summary.json').read_text())
-    assert set(session) == SUMMARY_FIELDS, set(session) ^ SUMMARY_FIELDS
-    assert session['schema'] == 'curator-shadow/2' and session['kind'] == 'session' and session['session_state'] == 'sealed'
-    assert session['escalation_reason'] is None
-    assert session['host_reported_cost_usd'] == '0.0036' and session['requests'] == 3 and session['first_request_prompt_tokens'] == 1000
-    assert session['host_cost_complete'] is True
-    assert session['tokens'] == dict(prompt=3300, completion=120, cached=1600, cache_write=0, reasoning=30)
-    assert session['broker_refusals'] == [] and session['submissions'] == 1
-    assert (session['accepted'], session['rejected']) == (1, 0)
-    assert session['verdicts'][0]['status'] == 'published' and session['drafts']['created'] == ['notes']
-    assert session['tool_calls']['by_name']['write_file'] == 2 and session['tool_calls']['failed'] == 1
-    assert [(row['name'], row['kind']) for row in session['tool_failures']] == [('read_file', 'refused')]
-    assert session['finish_diagnostics'] == dict(calls=1, rejected=0, continuation_notes=0)
-    assert session['time_to_first_request_seconds'] > 0 and session['host_end'] == dict(reason='finished', ok=True)
-    assert session['memory']['passed'] is False and Path(session['record']).is_dir()
-    run = json.loads((out/'summary.json').read_text())
-    assert run['schema'] == 'curator-shadow/2' and run['kind'] == 'run' and run['complete'] is True and run['stopped'] is None
-    assert run['host_reported_cost_usd'] == '0.0036' and run['published_version'] == 'v1' and run['sessions_run'] == 1
-    # Each run has its own fresh repository, named by its output directory.
-    assert (runtime/'knowledge'/'shadow-454'/'dry-run'/'terra'/'397'/'cdda').is_dir()
-    assert json.loads((out/'397'/'sd1a1'/'summary.json').read_text())['published_before'] == 'v0'
-    assert KEY not in ''.join(p.read_text(errors='replace') for p in out.rglob('*') if p.is_file())
-
-
-def run_windows(tmp_path, broker_url, windows, *extra, out_name='windows', steps=12, lineage='397', session='sd1a1'):
-    runtime = tmp_path/'runtime'
-    evidence = tmp_path/'evidence'
-    if not (evidence/shadow.LINEAGES[lineage]['directory']).exists():
-        directory = shadow.LINEAGES[lineage]['directory']
-        entry = next(e for e in archive_sessions().values() if (e.study, e.run) == (directory, session))
-        archive_package(make_long_session(evidence/directory/'computer-sessions', session,
-                                          steps=steps, session_id=entry.session), entry)
-    listing = tmp_path/'windows.json'
-    listing.write_text(json.dumps(windows))
-    out = runtime/'curator-shadow'/out_name
-    code = shadow.main(['--arm', 'terra', '--lineage', lineage, '--windows-file', str(listing), '--broker-url', broker_url, '--runtime-root', str(runtime), '--evidence-root', str(evidence),
-                        '--out', str(out), '--max-output-tokens', '4096', '--wall-seconds', '120', *extra])
-    return code, out, runtime
-
-
-@native
-def test_a_window_run_goes_through_the_stand_in_one_window_after_another_on_one_repository(tmp_path, monkeypatch):
-    windows = [dict(session='sd1a1', actor='actor-1', first=1, last=4),
-               dict(session='sd1a1', actor='actor-1', first=5, last=8)]
-    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url) as (_, url):
-        code, out, runtime = run_windows(tmp_path, url, windows)
-    assert code == 0
-    first = json.loads((out/'397'/'sd1a1-actor-1-1-4'/'summary.json').read_text())
-    second = json.loads((out/'397'/'sd1a1-actor-1-5-8'/'summary.json').read_text())
-    assert first['window'] == dict(session='sd1a1', actor='actor-1', first=1, last=4)
-    assert first['session_state'] == 'sealed' and (first['accepted'], first['rejected']) == (1, 0)
-    assert first['coverage'] == dict(schema='curator-coverage/2', session='sd1a1', actor='actor-1', last_step=4)
-    assert first['published_before'] == 'v0' and second['published_before'] == 'v1'  # the store as the last left it
-    assert second['coverage']['last_step'] == 8
-    assert (second['accepted'], second['rejected']) == (0, 1)  # the stand-in repeats its fact id: the gate refuses it
-    for summary in (first, second):
-        assert summary['host_reported_cost_usd'] == '0.0036' and summary['wall_seconds'] > 0 and summary['memory']['passed'] is False
-    run = json.loads((out/'summary.json').read_text())
-    assert run['complete'] is True and run['sessions_planned'] == ['sd1a1-actor-1-1-4', 'sd1a1-actor-1-5-8']
-    assert run['windows'] == windows
-    assert run['windows_sha256'] == shadow.windows_digest([shadow.Window.read(w) for w in windows])
-    assert [(s['label'], s['host_reported_cost_usd']) for s in run['sessions']] == [
-        ('sd1a1-actor-1-1-4', '0.0036'), ('sd1a1-actor-1-5-8', '0.0036')]
-    assert all(s['wall_seconds'] > 0 for s in run['sessions']) and run['host_reported_cost_usd'] == '0.0072'
-    prompt = hashlib.sha256((shadow.HOST_DIR/'prompt.md').read_bytes()).hexdigest()
-    assert run['host']['prompt_sha256'] == prompt
-    for summary in (first, second):
-        pinned = json.loads((Path(summary['record'])/'manifest.json').read_text())['pinned']
-        assert pinned['host']['prompt_sha256'] == prompt
-    repo = Repository(runtime/'knowledge'/'shadow-454'/'windows'/'terra'/'397', 'cdda')
-    assert repo.published() == 'v1' and [f['id'] for f in repo.facts()] == ['f1']
-
-
-@native
-def test_rolling_windows_then_a_short_tail_reach_the_provider_with_accurate_window_wording(tmp_path):
-    import time
-    from harness.curator.knowledge import Repository
-    from harness.curator.runner import LiveReader, Outcome, Runner, Settings
-    from harness.curator.session import SessionConfig, run_session
-    from harness.curator.window import Window
-    from harness.trace.stores import write_drain_request
-    from tests import curator_stand_in
-    from tests.test_curator_runner import Clock, op
-    from tests.test_trace_snapshot import prepare_actor
-    from tests.test_trace_stores import Run
-
-    run = Run(tmp_path)
-    for _ in range(6):
-        run.settle(frame=True)
-    prepare_actor(run, operations=6)
-    runner_dir = tmp_path / 'runner'
-    runner_dir.mkdir()
-    repo = Repository(tmp_path / 'knowledge', 'cdda')
-    configured = Settings(trigger_steps=4, ceiling_steps=4, poll_seconds=15, watch_seconds=60,
-                          op_page_limit=6, change_page_limit=2)
-    reader = LiveReader(run.directory, runner_dir, configured)
-
-    with StandIn() as stand_in:
-        broker, config = session_config(tmp_path, stand_in.url, max_requests=4)
-        try:
-            def call_session(read, window, label, **route):
-                result = run_session(repo, [read.directory], config, window=window)
-                assert result['manifest']['lifecycle']['state'] == 'sealed', result['manifest']['lifecycle']
-                return Outcome('sealed', (), session_id=label)
-
-            runner = Runner(runner_dir, run.directory.name, snapshot=reader, stage=reader.stage, session_call=call_session,
-                            look=lambda: {}, settings=configured, clock=Clock(), sleep=lambda _s: None, run=run.directory)
-            assert runner.poll()
-            run.store.seal_and_close()
-            runner.drain_session = run.session
-            runner.run_directory = run.directory
-            write_drain_request(runner_dir / 'drain-request.json', run.session, 6, op(6), time.time() + 600)
-            for _ in range(4):
-                if not runner.poll():
-                    break
-            assert runner.reason == 'drained' and runner.cursor == 6
-        finally:
-            broker.shutdown()
-
-    openings = [r['body']['messages'] for r in stand_in.requests
-                if not any(m.get('role') == 'assistant' for m in r['body']['messages'])]
-    assert len(openings) == 2
-    for messages, (count, first, last) in zip(openings, [(4, 1, 4), (2, 5, 6)], strict=True):
-        users = '\n'.join(curator_stand_in._text(m) for m in messages if m.get('role') == 'user')
-        assert re.search(rf"This trace is a window of {count} supplied steps for actor `actor-1` "
-                         rf"\(canonical `seq` {first} to {last}\), and nothing else\.", users), users
-        assert 'in all' not in users and 'Session kind: admission.' in users
-        assert 'final.txt' not in users and 'trace/memory.json' not in users
-    bodies = json.dumps([m for r in stand_in.requests for m in r['body']['messages'] if m.get('role') in ('system', 'user')])
-    for retired in ('python -m harness.trace.workbench', '`grooming`', 'dollars', 'trace/memory.json'):
-        assert retired not in bodies, retired
-
-
-def test_windows_are_one_list_written_two_ways_and_selected_with_the_runners_refusals(tmp_path):
-    from argparse import Namespace
-    plan = Namespace(windows_file=None, window_plan=['sd1a1', 'actor-1', '1', '20', '10'], sessions=None)
-    windows = shadow.read_windows(plan)
-    assert [(w.first, w.last) for w in windows] == [(n * 20 + 1, n * 20 + 20) for n in range(10)]
-    listing = tmp_path/'w.json'
-    listing.write_text(json.dumps([w.record() for w in windows]))
-    assert shadow.read_windows(Namespace(windows_file=str(listing), window_plan=None, sessions=None)) == windows
-    assert shadow.windows_digest(windows) == shadow.windows_digest(shadow.read_windows(Namespace(
-        windows_file=str(listing), window_plan=None, sessions=None)))
-    spec, units = shadow.select_units('397', None, windows)
-    assert spec is shadow.LINEAGES['397'] and units[0] == ('sd1a1-actor-1-1-20', 'sd1a1', windows[0]) and len(units) == 10
-    assert shadow.read_windows(Namespace(windows_file=None, window_plan=None, sessions=None)) is None
-    for bad in (Namespace(windows_file=str(listing), window_plan=['sd1a1', 'actor-1', '1', '20', '2'], sessions=None),
-                Namespace(windows_file=None, window_plan=['sd1a1', 'actor-1', '1', '20', '2'], sessions=['sd1a1']),
-                Namespace(windows_file=None, window_plan=['sd1a1', 'actor-1', '0', '20', '2'], sessions=None),
-                Namespace(windows_file=None, window_plan=['sd1a1', 'actor-1', 'x', '20', '2'], sessions=None)):
-        with pytest.raises(shadow.ShadowError):
-            shadow.read_windows(bad)
-    for held_out in ('lh1a1', 'lh4b1', 'sd1a9'):
-        with pytest.raises(shadow.ShadowError):
-            shadow.select_units('397', None, [shadow.Window(held_out, 'actor-1', 1, 2)])
-    with pytest.raises(shadow.ShadowError, match='listed once'):
-        shadow.select_units('397', None, [shadow.Window('sd1a1', 'actor-1', 1, 2)]*2)
-
-
-@pytest.mark.parametrize('option', ['--cap-usd', '--session-cap-usd', '--double-session-cap'])
-def test_shadow_rejects_retired_cap_options(tmp_path, option, capsys):
-    with pytest.raises(SystemExit, match='2'):
-        shadow.main(['--arm', 'terra', '--lineage', '397', '--broker-url', BROKER_URL,
-                     '--out', str(tmp_path/'out'), option])
-    assert f'unrecognized arguments: {option}' in capsys.readouterr().err
-
-
-@pytest.mark.parametrize('rows', [
-    [dict(session='sd1a1', actor='../001', first=1, last=4)], [dict(session='sd1a1/x', actor='actor-1', first=1, last=4)],
-    [dict(session='sd1a1', actor='actor-1', first='1', last=4)], [dict(session='sd1a1', actor='actor-1', first=5, last=4)],
-    [dict(session='sd1a1', actor='actor-1', first=1)], [dict(session='sd1a1', actor='actor-1', first=1, last=2.5)]])
-def test_a_malformed_window_is_a_refusal_not_a_traceback(tmp_path, monkeypatch, capsys, rows):
-    code, out, _ = run_windows(tmp_path, BROKER_URL, rows)
-    assert code == 2 and 'curator_shadow: windows:' in capsys.readouterr().err and not out.exists()
-
-
-@native
-def test_stop_on_reject_stops_the_run_at_the_first_rejected_submission(tmp_path, monkeypatch):
-    windows = [dict(session='sd1a1', actor='actor-1', first=n, last=n + 3) for n in (1, 5, 9)]
-    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url) as (_, url):  # the stand-in repeats its fact id, so every window after the first is rejected
-        code, out, _ = run_windows(tmp_path, url, windows, '--stop-on-reject', out_name='stopped')
-        again, free, _ = run_windows(tmp_path, url, windows, out_name='free')
-    assert code == again == 0
-    stopped, free_run = (json.loads((path/'summary.json').read_text()) for path in (out, free))
-    assert stopped['stopped'] == 'submission-rejected' and stopped['sessions_run'] == 2 and stopped['complete'] is False
-    assert not (out/'397'/'sd1a1-actor-1-9-12').exists()
-    assert free_run['stopped'] is None and free_run['sessions_run'] == 3 and free_run['complete'] is True
-
-
-@native
-@pytest.mark.parametrize('how', ['outside', 'symlink', 'dotdot'])
-def test_a_continued_repository_outside_the_runtimes_knowledge_directory_is_refused(tmp_path, monkeypatch, capsys, how):
-    one = [dict(session='sd1a1', actor='actor-1', first=1, last=4)]
-    elsewhere = tmp_path/'outside'/'terra'/'397'  # a real repository of the right arm and lineage
-    Repository(elsewhere, 'cdda').ensure()
-    runtime = tmp_path/'runtime'
-    if how == 'outside':
-        root = elsewhere
-    elif how == 'symlink':
-        root = runtime/'knowledge'/'shadow-454'/'linked'/'terra'/'397'
-        root.parent.mkdir(parents=True)
-        root.symlink_to(elsewhere)
-    else:
-        root = runtime/'knowledge'/'..'/'..'/'outside'/'terra'/'397'
-    code, out, _ = run_windows(tmp_path, BROKER_URL, one, '--knowledge-root', str(root),
-                               out_name='refused')
-    assert code == 2 and 'must be an existing repository root inside' in capsys.readouterr().err and not out.exists()
-
-
-@native
-def test_a_window_never_exposes_the_memory_store_to_the_session(tmp_path, monkeypatch):
-    one = [dict(session='aidB3', actor='actor-1', first=1, last=4)]
-    store = tmp_path/'evidence'/shadow.LINEAGES['372']['directory']/'player-memory-aidB3.sqlite3'
-    entry = next(e for e in archive_sessions().values() if e.run == 'aidB3')
-    archive_package(make_long_session(store.parent/'computer-sessions', 'aidB3', session_id=entry.session), entry)
-    make_store(store)
-    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url) as (_, url):
-        code, out, _ = run_windows(tmp_path, url, one, lineage='372', session='aidB3',
-                                   out_name='windowed')
-        runtime, evidence = tmp_path/'runtime', tmp_path/'evidence'
-        again = shadow.main(['--arm', 'terra', '--lineage', '372', '--sessions', 'aidB3', '--broker-url', url, '--runtime-root', str(runtime), '--evidence-root', str(evidence),
-                             '--out', str(runtime/'curator-shadow'/'whole'), '--max-output-tokens', '4096',
-                             '--wall-seconds', '120'])
-    assert code == again == 0
-    windowed = json.loads((out/'372'/'aidB3-actor-1-1-4'/'summary.json').read_text())
-    assert windowed['memory']['passed'] is False and windowed['memory']['note'].startswith('a window never reads')
-    control = json.loads((runtime/'curator-shadow'/'whole'/'372'/'aidB3'/'summary.json').read_text())
-    assert control['memory']['passed'] is True  # the store is there to be read: the window refused it, not its absence
-
-
 def test_restrict_removes_the_memory_store_a_projection_carries(tmp_path):
     entry = next(e for e in archive_sessions().values() if e.run == 'sd1a1')
     session = make_long_session(tmp_path/'evidence', session_id=entry.session)
@@ -902,17 +617,6 @@ def test_restrict_removes_the_memory_store_a_projection_carries(tmp_path):
     out = tmp_path/'trace'
     manifest = restrict(out, project_historical([session], out, memory=store), Window('s1', 'actor-1', 1, 3))
     assert not (out/'memory.json').exists() and 'memory.json' not in manifest['files']
-
-
-def test_a_continued_repository_must_belong_to_the_arm_and_lineage_of_the_run(tmp_path, monkeypatch, capsys):
-    one = [dict(session='sd1a1', actor='actor-1', first=1, last=4)]
-    runtime = tmp_path/'runtime'
-    for arm, lineage in (('opus', '397'), ('terra', '372')):  # a real repository, of the wrong arm or lineage
-        root = runtime/'knowledge'/'shadow-454'/'earlier'/arm/lineage
-        Repository(root, 'cdda').ensure()
-        code, out, _ = run_windows(tmp_path, BROKER_URL, one, '--knowledge-root', str(root),
-                                   out_name=f'wrong-{arm}-{lineage}')
-        assert code == 2 and f'arm {arm!r}, lineage {lineage!r}' in capsys.readouterr().err and not out.exists()
 
 
 @pytest.mark.parametrize('other_end', [
@@ -978,7 +682,7 @@ def test_an_upstream_429_retry_is_counted_and_recovers_through_the_real_proxy_an
     assert spent == Decimal('0.0036')
     assert stand_in.requests[0]['body'] == stand_in.requests[1]['body']
     log = repo.state/'sessions'/record['manifest']['id']
-    telemetry = shadow.telemetry(events(log))
+    telemetry = runtime.telemetry(events(log))
     assert telemetry['requests'] == 4 and telemetry['host_end'] == dict(reason='finished', ok=True)
     assert len([e for e in events(log) if e.get('retry')]) == 1
 
@@ -1002,23 +706,6 @@ def test_an_upstream_retry_veto_survives_the_real_proxy(tmp_path, world):
 
 
 @native
-@pytest.mark.parametrize('revoked', [False, True])
-def test_the_shadow_run_stops_on_a_broker_refusal_or_revocation(tmp_path, revoked):
-    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url, cap='0.000001') as (broker, url):
-        if revoked:
-            broker.revoke_all()
-        code, out, _ = run_cli(tmp_path, url, names=('sd1a1', 'sd1a2'))
-    assert code == 0
-    reason = 'broker-revoked' if revoked else 'broker-refusal'
-    run = json.loads((out/'summary.json').read_text())
-    first = json.loads((out/'397'/'sd1a1'/'summary.json').read_text())
-    assert (run['stopped'], run['sessions_run'], run['complete']) == (reason, 1, False)
-    assert first['host_end']['reason'] == reason and first['published_after'] == 'v0'
-    assert len(first['broker_refusals']) == 1
-    assert not stand_in.requests and not (out/'397'/'sd1a2').exists()
-
-
-@native
 @pytest.mark.parametrize('file_all', [True, False], ids=['files-every-fact', 'advises-about-unfiled-fact'])
 def test_grooming_runs_end_to_end_with_the_stand_in_and_advises_about_unfiled_facts(tmp_path, world, file_all):
     from harness.curator.gate import current
@@ -1029,7 +716,7 @@ def test_grooming_runs_end_to_end_with_the_stand_in_and_advises_about_unfiled_fa
         try:
             from dataclasses import replace
             custom_brief = tmp_path/'configured-grooming.md'
-            custom_brief.write_text((shadow.HOST_DIR/'grooming.md').read_text() + '\nConfigured brief marker.\n')
+            custom_brief.write_text((runtime.HOST_DIR/'grooming.md').read_text() + '\nConfigured brief marker.\n')
             config = replace(config, grooming_brief=custom_brief)
             admission = run_session(repo, trace, config, session_id='admission')
             assert admission['published_after'] == 'v1', admission
@@ -1108,7 +795,7 @@ def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_
         before = len(stand_in.requests)
         broker, config = session_config(tmp_path, stand_in.url, max_requests=8, max_context_images=0, text_only=True)
         try:
-            config = replace(config, grooming_brief=shadow.HOST_DIR/'grooming.md')
+            config = replace(config, grooming_brief=runtime.HOST_DIR/'grooming.md')
             hygiene = run_session(repo, trace, config, session_id='hygiene', session_kind='hygiene')
         finally:
             broker.shutdown()
@@ -1592,7 +1279,7 @@ def test_live_hygiene_handles_evicted_frame_before_later_citation_or_first_op(tm
 
 
 def _prompt_example(title):
-    prompt = (shadow.HOST_DIR/'prompt.md').read_text()
+    prompt = (runtime.HOST_DIR/'prompt.md').read_text()
     example = re.search(rf'^{re.escape(title)}:\n\n```json\n(.*?)\n```$', prompt, re.M | re.S)
     assert example is not None, title
     return json.loads(example[1])
@@ -1657,7 +1344,7 @@ def test_absence_retirement_without_later_evidence_is_refused(tmp_path, end_fram
 
 
 def test_the_prompt_hint_resolution_example_is_valid_and_malformed_rows_are_refused(tmp_path):
-    prompt = (shadow.HOST_DIR/'prompt.md').read_text()
+    prompt = (runtime.HOST_DIR/'prompt.md').read_text()
     match = re.search(r'^Example `resolutions/hint-resolutions.json`.*?```json\n(.*?)\n```$', prompt, re.M | re.S)
     assert match is not None
     document = json.loads(match[1])

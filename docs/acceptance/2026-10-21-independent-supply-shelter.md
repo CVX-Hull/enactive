@@ -9,6 +9,8 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Independent supply-and-shelter mission024
 
+## At a glance
+
 Alex Enactive completed the original bounded development mission through two
 independent player contexts: useful supplies, responsive food care, six purposeful
 navigation steps, a genuine replan/correction, thirty actual minutes of shelter

@@ -8,6 +8,8 @@ scope: Bounded OpenRouter screening and organic endpoint cases001–003; diagnos
 
 # Fixed endpoints through real gameplay
 
+## At a glance
+
 The [selected #280 scope](https://github.com/CVX-Hull/enactive/issues/280#issuecomment-6483917908)
 was exercised with the mandatory generic Pi host. OpenRouter BaseTen and Fireworks
 both read actual game images, used current tools and completed bounded episodes

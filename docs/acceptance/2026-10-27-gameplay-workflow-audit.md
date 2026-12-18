@@ -8,6 +8,10 @@ scope: Principles, standards, workflow, repository/documentation ownership and h
 
 # Gameplay, workflow and repository assessment
 
+## At a glance
+
+Principles, standards, workflow, repository/documentation ownership and host settlement review; no new gameplay qualification.
+
 ## Decision
 
 Authentic useful gameplay is the primary behavioral feedback loop. The repository

@@ -1,13 +1,15 @@
 ---
 owner: lead
 status: historical
-kind: decision
+kind: review
 date: '2026-10-21'
 scope: Dated candidate observations and qualification limits; not current instructions
   or live work status
 ---
 
 # Independent seven-day readiness
+
+## At a glance
 
 Decision: the [mission024 evidence](2026-10-21-independent-supply-shelter.md) and
 [bounded current learning006 result](2026-10-22-discovery-learning-sixth-attempt.md) support preparing **one bounded fresh seven-day development assessment** through

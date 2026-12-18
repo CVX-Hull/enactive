@@ -8,6 +8,8 @@ kind: run
 
 # Treatment investigation stopped before day four
 
+## At a glance
+
 **Days one through three are accepted; day four and seven-day survival are not.**
 The [midpoint report](2026-10-19-midpoint-survival.md) verifies the normal native
 restart, exact saved-turn reload and genuine fresh F replacement. This subsequent

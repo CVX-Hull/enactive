@@ -8,6 +8,8 @@ scope: Same-character007 daylight discovery, partial practice, failed complete-d
 
 # Daylight verified; the medical work plan remained incomplete
 
+## At a glance
+
 Ned Meyers/Belgium reached **Spring61 11:29:53**, turn5225393, alive and without
 displayed thirst or hunger.007 advanced18m25s; original elapsed time is3h29m53s.
 **No survival day is accepted.** Discovery stopped after47of60player inputs because

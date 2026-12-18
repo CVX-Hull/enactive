@@ -8,6 +8,8 @@ scope: Registered owned launch/exit source and windowed native qualification; fa
 
 # Owned launch and normal menu exit
 
+## At a glance
+
 The bounded native retest002 accepted owned windowed launch and normal untouched-menu
 exit; attempt001 remains failed. The final input ACK remains unknown in both.
 Neither attempt created, loaded or saved a character. They do not complete #155,

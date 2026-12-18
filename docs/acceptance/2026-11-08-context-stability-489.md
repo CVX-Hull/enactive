@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-11-08'
 scope: 'Request stability and clarity for the actor and curator hosts, the no-spend serialization proof, and one paid curator session checking whether session affinity raises the cached share (#489)'
 ---
 
 # Context stability and clarity (#489)
+
+## At a glance
 
 ADR 009's P1.0 asked for the actor's and the curator's request contexts to be stable and
 clear before P1. The owner allowed changes to the running actor host for cache and clarity
@@ -175,7 +177,7 @@ each kind carries the wrap-up instructions; later ones update the figure. A cura
 about 40–80 tokens, so 120 requests add at most about 10k.
 
 **Raw figures.** Every token figure above and the spend are tracked, usage only, in
-[`data/curator/cache-diagnosis-489.json`](../../data/curator/cache-diagnosis-489.json). The charges
+[`data/curator/cache-diagnosis-489.json`](https://github.com/CVX-Hull/enactive/blob/db026f95/data/curator/cache-diagnosis-489.json). The charges
 come from the proxy ledgers: $0.0686 for the capped session, $0.4024 for the replays and $0.0639
 for the notes-kept run. The driver scripts and captured bodies were scratch and are not retained.
 

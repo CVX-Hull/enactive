@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-18
 scope: Round014 final-leg guard repair, gated experiment preparation and scoped hosted workflow maintenance; no comparative efficacy or survival claim
 ---
 
 # Waypoint readiness — round 014
+
+## At a glance
 
 The cardinal skill can complete a reached waypoint beside a cupboard and request
 a fresh return plan. A blocked tile still stops any further step. This delivers

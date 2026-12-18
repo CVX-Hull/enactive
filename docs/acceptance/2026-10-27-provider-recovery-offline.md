@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-27
 scope: Bounded provider HTTP429 recovery and attempt accounting; no external inference or native game
 ---
 
 # Bounded provider recovery: offline evidence
+
+## At a glance
 
 The user selected an offline provider recovery repair under
 [#264](https://github.com/CVX-Hull/enactive/issues/264) after

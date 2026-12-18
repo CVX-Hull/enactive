@@ -8,6 +8,8 @@ scope: Engineering qualification006 partial character, memory, item, activity an
 
 # A character was created and saved; independent gameplay remains unqualified
 
+## At a glance
+
 Engineering qualification006 used checked source
 b44afbe77d32d7e732d6948bd917621e80eb7565 and installed native4 SHA
 6cc8078455401c9ae8094dddeb596820e93f207c609cad65da747e2ce5d4907a.

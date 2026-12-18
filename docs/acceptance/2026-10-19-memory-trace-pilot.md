@@ -8,6 +8,8 @@ scope: Bounded issue71 development extraction and label-readiness pilot; two cor
 
 # First-campaign memory trace pilot
 
+## At a glance
+
 [#71](https://github.com/CVX-Hull/enactive/issues/71) asks whether actual retained
 player-visible traces support a small extraction/label protocol. **Yes, with
 important limits:** two episodes from one supervised campaign supply seven useful

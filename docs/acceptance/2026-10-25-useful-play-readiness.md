@@ -8,6 +8,8 @@ scope: Closed005/006 bounded assessment; configuration rejected, scoped local an
 
 # Useful-play readiness: fast local programs, incomplete independent play
 
+## At a glance
+
 **The assessed configuration remains unqualified for the next seven-day run.**
 006 demonstrated player-authored procedure revision, fresh-successor application
 and useful ordinary play during actual advisory work. It ended with an open map

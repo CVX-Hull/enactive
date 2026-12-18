@@ -8,6 +8,8 @@ scope: Fresh independent development campaign; normal ending after67game seconds
 
 # Fresh015: useful discovery, followed by premature development ending
 
+## At a glance
+
 An independent Sol/low player created EnactiveSurvivalFifteen/Avery and used
 ordinary visible interaction, transferred executable procedures and one newly
 authored doorway procedure. It obtained supplies, explored the shelter/basement

@@ -1,9 +1,8 @@
 ---
 owner: lead
-status: active
+status: historical
 date: '2026-11-28'
 scope: 'Approved CDDA visible-outcome and shared blinded-packet contract for #681 and #677, plus the $0 feasibility stop deferring formal qualification and paid acquisition under #666'
-review_trigger: 'An owner-named representation or memory comparison decision requires a qualified visible outcome, #677 reports its belief-replay feasibility verdict, or harness/evaluation/core/ packet readers change'
 ---
 
 # Assessing memory during CDDA play

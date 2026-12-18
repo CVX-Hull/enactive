@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-11-08'
 scope: 'Removal of stale worktrees, merged branches, second copies of sealed evidence and unused downloads on 8 November 2026, with what was archived first (ADR 010, #501)'
 ---
 
 # Retirement of stale resources and second copies, 8 November 2026
+
+## At a glance
 
 The owner approved removing stale resources that would not lose data, and asked that no
 second copy be kept without a reason ([ADR 010](../decisions/010-streamlined-delivery.md)).

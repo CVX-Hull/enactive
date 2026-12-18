@@ -8,6 +8,8 @@ scope: Offline assurance navigation and finite test-impact experiment; PR owns p
 
 # Verification pilots: useful trace, unsuitable selector
 
+## At a glance
+
 [#225](https://github.com/CVX-Hull/enactive/issues/225), with children
 [#227](https://github.com/CVX-Hull/enactive/issues/227) and
 [#228](https://github.com/CVX-Hull/enactive/issues/228), delivers two advisory

@@ -26,7 +26,11 @@ def test_only_selected_fresh_package_is_read(tmp_path):
 
 @pytest.mark.parametrize('field', ['authorization', 'config', 'parent', 'reflection', 'withholding'])
 def test_package_rejects_wrong_lineage_authorization_or_private_policy(tmp_path, monkeypatch, field):
-    directory, profile = package(tmp_path, live=field == 'withholding', seed=214 if field == 'withholding' else None)
+    directory, profile = package(tmp_path, live=field == 'withholding')
+    if field == 'withholding':
+        units = directory / 'private/units.json'
+        units.write_text(json.dumps(dict(json.loads(units.read_text()), seed=214)))
+        profile['private_files']['units.json'] = file_sha256(units)
     if field == 'authorization':
         profile['authorization']['policy_sha256'] = 'invalid'
     elif field == 'config':

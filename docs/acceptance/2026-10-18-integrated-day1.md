@@ -8,6 +8,8 @@ scope: Integrated003 stopped before its first day; acquired supplies, planning c
 
 # Supplies secured; first day incomplete
 
+## At a glance
+
 The designated player secured additional food, clean water, first aid, a boiling
 can and wood, but could not credibly finish the first day within its remaining
 ordinary input allowance. It paused and relinquished authority. The lead closed

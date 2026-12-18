@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-24
 scope: Post-audit source/documentation/control repairs and offline evidence closeout; no new gameplay, native or complete-campaign qualification
 ---
 
 # Audit follow-through: fewer authorities, targeted source repairs
+
+## At a glance
 
 The [original audit](2026-10-24-architecture-governance-audit.md) identified both
 fixed documentation problems and owned follow-ups. The maintainer then requested

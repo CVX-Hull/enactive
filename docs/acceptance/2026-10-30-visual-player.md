@@ -8,6 +8,8 @@ scope: Qwen visual-player rejection after endpoint diagnosis, fixed visual asses
 
 # Visual-player qualification through actual consequences
 
+## At a glance
+
 [#302](https://github.com/CVX-Hull/enactive/issues/302) **rejects adoption of the
 tested Qwen3.8-27B configuration**. Wafer served two substantive native cases
 without an HTTP failure, including fresh Load and separate normal endings. The

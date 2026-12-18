@@ -1,5 +1,4 @@
-// A synthetic actor decision stream with real Notes input and working-state persistence,
-// plus `--sealed-briefings` replay for `tools/player_host_replay_benchmark.py`.
+// A synthetic actor decision stream with real Notes input and working-state persistence.
 import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
 import {readFile, writeFile} from 'node:fs/promises';

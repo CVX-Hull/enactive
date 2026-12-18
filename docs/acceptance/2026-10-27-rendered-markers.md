@@ -8,6 +8,8 @@ scope: Literal rendered inventory markers and normal technical lifecycle; no gam
 
 # Rendered inventory markers: bounded native qualification
 
+## At a glance
+
 [#268](https://github.com/CVX-Hull/enactive/issues/268) exposes the literal mark
 drawn beside a visible row separately from its label and focus. The single
 technical admission observed **`- → + → -` on the same pocket-knife row**, canceled

@@ -1,13 +1,15 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-10-17'
 scope: Dated candidate observations and qualification limits; not current instructions
   or live work status
 ---
 
 # Native recovery and planner verification
+
+## At a glance
 
 Round 008 source and native scenarios have passed local acceptance and independent
 review; protected publication remains pending at this source checkpoint. The planner port is bounded and tested,

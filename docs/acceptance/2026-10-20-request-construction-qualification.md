@@ -8,6 +8,8 @@ kind: run
 
 # Native009 request-construction failure
 
+## At a glance
+
 **Native009 failed before its declared inventory-binding probe.** The operator
 submitted identity inspection with `phase_id: null` instead of the creation root.
 The request sent no input, but the designed failure handling revoked its phase.

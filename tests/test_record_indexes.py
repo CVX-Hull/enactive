@@ -7,7 +7,7 @@ from tools import documents
 
 
 def record(root: Path, name: str, date: str, scope: str, title: str, kind: str | None = "run",
-           body: str = "Body.") -> None:
+           body: str = "## At a glance\n\nBody.") -> None:
     kind_line = f"kind: {kind}\n" if kind else ""
     (root / "docs/acceptance" / name).write_text(
         f"---\nowner: lead\nstatus: historical\n{kind_line}date: '{date}'\nscope: '{scope}'\n---\n\n# {title}\n\n{body}\n")
@@ -27,16 +27,15 @@ def test_a_dated_record_names_its_kind_and_the_index_shows_it(tmp_path):
     name = "docs/acceptance/2026-01-01-kindless.md"
     record(root, "2026-01-01-kindless.md", "2026-01-01", "No kind", "Kindless", kind=None)
     assert documents.check_metadata(root) == [
-        f"{name}: front matter needs kind: run | study | measurement | review | decision | change ({documents.RECORD_RULE})"]
+        f"{name}: front matter needs kind: run | study | measurement | review ({documents.RECORD_RULE})"]
     record(root, "2026-01-01-kindless.md", "2026-01-01", "Wrong kind", "Kindless", kind="note")
     assert "kind" in "\n".join(documents.check_metadata(root))
-    for earlier in ("study", "change", "decision"):  # records written before the rule keep all six kinds
-        record(root, "2026-01-01-kindless.md", "2026-01-01", "A record", "Kindless", kind=earlier)
-        assert documents.check_metadata(root) == []
-    assert "| [Kindless](2026-01-01-kindless.md) | decision | A record |" in documents.render_index(root, "docs/acceptance/index.md")
+    record(root, "2026-01-01-kindless.md", "2026-01-01", "A record", "Kindless", kind="study")
+    assert documents.check_metadata(root) == []
+    assert "| [Kindless](2026-01-01-kindless.md) | study | A record |" in documents.render_index(root, "docs/acceptance/index.md")
     (root / "docs/changes").mkdir()
     assert "| Kind |" not in documents.render_index(root, "docs/changes/index.md")
-    # A new record is evidence: a decision is a log row and a change is a pull request.
+    # A record is evidence: a decision is a log row and a change is a pull request.
     glance = "## At a glance\n\nShort."
     for refused in ("decision", "change"):
         record(root, "2026-12-01-new.md", "2026-12-01", "New", "New", kind=refused, body=glance)
@@ -49,10 +48,8 @@ def test_a_dated_record_names_its_kind_and_the_index_shows_it(tmp_path):
     assert documents.check_metadata(root) == ["docs/design/page.md: kind belongs to dated records under docs/acceptance only"]
 
 
-def test_new_records_and_proposed_designs_open_with_at_a_glance(tmp_path):
+def test_records_and_proposed_designs_open_with_at_a_glance(tmp_path):
     root = metadata_root(tmp_path)
-    record(root, "2026-11-13-before.md", "2026-11-13", "Before the rule", "Before")
-    assert documents.check_metadata(root) == []
     missing = f"the first section after the title must be '## At a glance' ({documents.REVIEWER_RULE})"
     # Not first, a deeper heading, or inside a code fence: none of these opens the page.
     for body in ("Body.", "## Method\n\nText.\n\n## At a glance\n\nLate.", "### At a glance\n\nDeeper.",
@@ -162,6 +159,6 @@ def test_an_unquoted_hash_in_front_matter_is_rejected(tmp_path):
     record(tmp_path, "2026-01-01-quoted.md", "2026-01-01", "Audit #400 of things", "Quoted")
     assert documents.check_metadata(tmp_path) == []
     (tmp_path / "docs/acceptance/2026-01-02-bare.md").write_text(
-        "---\nowner: lead\nstatus: historical\nkind: review\ndate: '2026-01-02'\nscope: Audit #400 of things\n---\n\n# Bare\n")
+        "---\nowner: lead\nstatus: historical\nkind: review\ndate: '2026-01-02'\nscope: Audit #400 of things\n---\n\n# Bare\n\n## At a glance\n\nBody.\n")
     assert documents.check_metadata(tmp_path) == [
         "docs/acceptance/2026-01-02-bare.md: quote a front-matter value containing ' #'; YAML reads the rest as a comment"]

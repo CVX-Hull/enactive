@@ -8,6 +8,8 @@ scope: 'Hosted measurements of 12 November 2026 for splitting the pull-request c
 
 # Parallel jobs behind the required check, 12 November 2026
 
+## At a glance
+
 The [proposal](../design/parallel-check-jobs.md) for
 [#557](https://github.com/CVX-Hull/enactive/issues/557), the cost of the pull-request
 check, asked for a hosted measurement before anything was built. The owner approved

@@ -8,6 +8,8 @@ scope: Loaded-state useful007; normal ending verified, whole-player readiness un
 
 # Useful007: normal ending, narrow learned programs, unqualified cadence
 
+## At a glance
+
 **The player and a fresh successor made useful progress and ended normally. The
 configuration remains unqualified for the next seven-day campaign.** The original
 collected supplies and closed the shelter entrance and curtains; the successor

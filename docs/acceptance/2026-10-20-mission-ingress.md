@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-20
 scope: Coordinated mission ingress, historical observer and continuity reducer source qualification; no game launch or mission admission
 ---
 
 # One mission ingress and historical memory observer
+
+## At a glance
 
 The candidate removes the live waypoint runtime, `/api/gameplay` and `gameplay-*`
 CLI. One MissionRuntime accepts strict mission/2 through `/api/mission` and

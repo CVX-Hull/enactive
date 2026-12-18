@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-17
 scope: Issues 29 and 32 native-v2 authority and passive gameplay evidence, on one macOS host; full recovery and gameplay pipeline excluded
 ---
 
 # Input authority and evidence foundation acceptance
+
+## At a glance
 
 This increment gives each native input boundary explicit authority, replaces world
 sessions on reload, and retains uncertain requests through host restart. A passive

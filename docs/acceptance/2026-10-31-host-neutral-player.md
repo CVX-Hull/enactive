@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-31
 scope: Host-neutral player-host/1 contract, Pi adapter conformance, offline native driver preflight and Codex/Claude Code fresh-clone setup; no campaign or gameplay effect
 ---
 
 # Host-neutral player host and coding-agent setup
+
+## At a glance
 
 The deciding player's host is now a substitutable adapter behind the
 [player host contract](../contracts/player-host.md), and the lead's coding agent is

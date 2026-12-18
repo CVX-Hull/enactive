@@ -3,10 +3,12 @@ date: '2026-10-17'
 owner: lead
 scope: Engineering-system acceptance — 2026-10-17
 status: historical
-kind: change
+kind: review
 ---
 
 # Engineering-system acceptance — 2026-10-17
+
+## At a glance
 
 Owner: lead. Status: locally verified increment. Scope: documentation, development
 controls and CI definition; no game/controller/native behavior changed. The Git

@@ -8,6 +8,8 @@ scope: Prospective unchanged-guide gameplay diagnosis; no readiness, cadence, le
 
 # Observed effects and useful continuation
 
+## At a glance
+
 Two organic episodes on the unchanged fast configuration produced limited useful
 exploration and some local corrections, but **no retained new provisions, treatment,
 consumption or demonstrated needs improvement**. This completes the finite

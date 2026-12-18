@@ -8,6 +8,8 @@ scope: Failed setup diagnostic and source repair; no routine or normal-ending qu
 
 # Luna responsiveness diagnostic005: rejection was mistaken for an uncertain effect
 
+## At a glance
+
 The finite development attempt used source
 `14d3e59788c41dc7f5fe450b70a22ddd751bd94c`, unchanged signed native
 `40acb88b75cabf50a1b8a1134336c210d3f20503dcedd910fa2463019bdbcd56`,

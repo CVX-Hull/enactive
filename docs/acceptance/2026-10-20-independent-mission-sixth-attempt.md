@@ -9,6 +9,8 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Independent mission006: creation phase exhausted by Resume
 
+## At a glance
+
 The designated player assigned one primitive to the entire creation phase.
 Resume consumed it. The next menu proposal was refused before dispatch because
 its parent phase had no remaining inputs, even though the child requested four.

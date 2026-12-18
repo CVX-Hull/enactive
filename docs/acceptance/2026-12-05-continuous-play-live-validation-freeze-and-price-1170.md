@@ -231,7 +231,7 @@ The selected route uses `openai/gpt-6.1-terra` at `medium` effort on OpenRouter 
 
 ### Live curator and rolling Sleep (`curator-runner-config/4` and `sleep-consolidation/2`)
 
-The `terra` arm selects `openai/gpt-6.1-terra` at `medium` effort with `service_tier: "flex"`, the `40/60` cadence, `#1068`/`#1136` tuned hygiene, and opt-in session-boundary `flex_escalation`. Under `spend-authorization/2`, live curation and hygiene draw from the single shared rolling envelope with zero artificial sub-caps (validated SHA-256 `9d4d91b9de62532dd139f98aa922262d83b504f4b3ef2102fa196a20d734ea9a`). [Curator route decision](../decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027) · [Tracked arms](../../data/curator/shadow-arms.json) · [Runner configuration](../../tools/curator_host/live_runner.py)
+The `terra` arm selects `openai/gpt-6.1-terra` at `medium` effort with `service_tier: "flex"`, the `40/60` cadence, `#1068`/`#1136` tuned hygiene, and opt-in session-boundary `flex_escalation`. Under `spend-authorization/2`, live curation and hygiene draw from the single shared rolling envelope with zero artificial sub-caps (validated SHA-256 `9d4d91b9de62532dd139f98aa922262d83b504f4b3ef2102fa196a20d734ea9a`). [Curator route decision](../decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027) · [Tracked arms](https://github.com/CVX-Hull/enactive/blob/db026f95/data/curator/shadow-arms.json) · [Runner configuration](../../tools/curator_host/live_runner.py)
 
 ```json
 {

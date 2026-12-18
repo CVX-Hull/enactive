@@ -8,6 +8,8 @@ scope: Qualified ordinary menu repair; failed first probe and unexercised direct
 
 # Ordinary item menus work; acceptance remains partial
 
+## At a glance
+
 The corrected native build opens and cancels nearby-item examination, two-item
 comparison, crafting and construction in the actual game. Normal Save/Quit returned
 to the main menu, then ordinary app Quit closed the process without user keys.

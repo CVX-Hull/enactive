@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-11-08'
 scope: 'The Enactive Project reduced to four statuses, Priority on leaves and Horizon on outcomes, with every item''s earlier field values exported first (ADR 010 L5, #503)'
 ---
 
 # Project simplification, 8 November 2026
+
+## At a glance
 
 [ADR 010](../decisions/010-streamlined-delivery.md)'s owner decision 4 reduced the Project
 to the statuses Backlog, Ready, In progress and Done, Priority on leaves and Horizon on

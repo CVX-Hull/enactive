@@ -8,6 +8,8 @@ scope: Independent Load reconciliation and one stored but inadequately grounded 
 
 # Luna diagnostic012: lifecycle deadline and unsupported identity memory
 
+## At a glance
+
 Frozen source `51c4968fa14f2506c6900f622ddb3d75f74aa5da` and signed native
 `690fe96e27e5d31046e1600918caad1ccd9f5964ff291ea9b01a33d4f25a86b1`
 ran with one fresh CLI 0.162.1 Luna/low player and no adviser. All 30 frozen files,

@@ -9,6 +9,8 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Independent mission007: editor source expired before dispatch
 
+## At a glance
+
 The player reached the world-name editor, then autonomously Stopped after a
 freshness failure. `TEXT.CLEAR` was proposed but never dispatched: no native
 request UUID or publication was created. The semantic request remains unknown;

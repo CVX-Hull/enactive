@@ -608,7 +608,7 @@ def evaluate_probes_998(knowledge: production.Knowledge, probes: tuple[Probe998,
 
 
 def load_corpora_998(admission: Path) -> dict[str, production.Knowledge]:
-    from tools.player_host_replay_benchmark import export_sealed_v3_tag
+    from tools.replay_helpers import export_sealed_v3_tag
 
     run = admission / 'run'
     path = run / 'curator-runner' / 'delivered' / 'v97.json'

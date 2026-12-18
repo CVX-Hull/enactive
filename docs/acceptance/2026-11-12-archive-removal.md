@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-11-12'
 scope: 'Removal of the local archive directory and its five items on the owner''s decision of 12 November 2026, after the workspace cleanup of the same day (#553)'
 ---
 
 # Local archive removed, 12 November 2026
+
+## At a glance
 
 The [workspace cleanup](2026-11-12-control-review-and-names.md#workspace-cleanup) of
 12 November 2026 moved material that was neither merged nor sealed into

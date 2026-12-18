@@ -8,6 +8,8 @@ kind: run
 
 # Independent seven-day campaign: second attempt
 
+## At a glance
+
 **FAILED after normal identity adoption.** The player acquired three protein
 rations and waited thirty actual game minutes, then a zero-input semantic request
 error revoked its owned consume prompt. No daily milestone, real player handoff,

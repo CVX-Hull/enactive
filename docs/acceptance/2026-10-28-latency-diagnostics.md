@@ -8,6 +8,8 @@ scope: Retained Pi host diagnostics and public endpoint research; no new paid in
 
 # Retained latency evidence and endpoint selection
 
+## At a glance
+
 Observed October 28, 2026 under [#280](https://github.com/CVX-Hull/enactive/issues/280),
 with useful apparent latency still owned by [#164](https://github.com/CVX-Hull/enactive/issues/164).
 The owner requested better telemetry, analysis of retained data and provider-neutral

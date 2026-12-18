@@ -8,6 +8,10 @@ scope: Repository and GitHub architecture/governance audit; source improvements,
 
 # Architecture, documentation and workflow assessment
 
+## At a glance
+
+Repository and GitHub architecture/governance audit; source improvements, coverage limits and owned dispositions, without gameplay qualification.
+
 ## Finding and decision
 
 The project has a useful foundation but its application has drifted: architecture

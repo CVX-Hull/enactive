@@ -306,7 +306,7 @@ The [gate result](../../harness/curator/gate.py) is `curator-gate/2`. It records
 `submission` and `session` are null and `from_drafts` is empty. For a submission,
 `restored_from` is null. A rejection has no result version. An unknown result reports
 a version only if established. Only a published submission promotes drafts. The
-[shadow runner](../../tools/curator_host/shadow.py) counts submission outcomes in its
+[shadow runner](https://github.com/CVX-Hull/enactive/blob/db026f95/tools/curator_host/shadow.py) counts submission outcomes in its
 `curator-shadow/2` summaries and stops on an unresolved outcome.
 
 An unsupported active journal prevents repository mutation and curator host launch.

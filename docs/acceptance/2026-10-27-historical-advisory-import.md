@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-27
 scope: Original routine lineage through current advisory export, retrieval and synthetic current authoring; no gameplay-model assessment
 ---
 
 # Historical routine lineage: current advisory import
+
+## At a glance
 
 [#270](https://github.com/CVX-Hull/enactive/issues/270) preserves the actual
 native011→native012 routine and supporting images through one current advisory

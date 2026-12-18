@@ -9,6 +9,8 @@ scope: Dated candidate observations and qualification limits; not current instru
 
 # Discovery learning: fifth attempt failed on native JSON parsing
 
+## At a glance
+
 `discovery-learning-005` is a closed failed attempt. The independent player
 created and adopted Morgan, reached the real shelter and moved one tile. Its
 first ordinary pickup key then triggered CDDA's JSON diagnostic. No coherent

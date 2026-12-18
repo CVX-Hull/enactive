@@ -107,16 +107,14 @@ log row per owner decision and a reviewer's attention to tense; no check enforce
   approval moves its row to that archive in the same change.
 - **A dated record names its kind** in its front matter. The generated index shows it,
   so a reader can find the runs without reading past the reviews, and the document
-  check requires it. A new record is one of four kinds:
+  check requires it. A record is one of four kinds:
   - `run`: what real play, a campaign, a lineage or a native acceptance session did;
   - `study`: a designed comparison and its result, gates or stops;
   - `measurement`: a measurement of the system or its evidence that is not a study;
   - `review`: an independent assessment of work, a design or evidence, including the
     evidence that an issue's outcome is met.
 
-  Two more kinds, `decision` and `change`, label records written before
-  14 November 2026; the check refuses them on a later record, because a decision is a
-  log row and a change is a pull request.
+  A decision is a log row and a change is a pull request, so neither is a record kind.
 - **A research page is current only while its question is open.** When the decision it
   informs is made, the page becomes `historical` and its conclusion is stated, with a
   link, on the page that owns the resulting rule.

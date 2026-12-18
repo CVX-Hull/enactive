@@ -8,6 +8,8 @@ scope: Integrated004 unsupported filter transition, stopped investigation, retai
 
 # Crafting transition stopped the continuation
 
+## At a glance
+
 Integrated004 stopped without beginning a recipe or advancing the game clock.
 The player obeyed the frozen unsupported-state stop and relinquished authority.
 The lead used normal Save and application Quit. **No first-day or seven-day

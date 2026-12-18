@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: decision
+kind: review
 date: '2026-11-13'
 scope: 'The owner''s premise on long-term memory and fourteen owner decisions of 13 November 2026 on the memory direction, the memory screen, the curator''s failed-request charge, the responsiveness criterion, the route, the context, the smaller model, text budgets, the timing reader, the replay probe and the spend limit''s real check (#445, #442, #164, #25, #441, #556, #555)'
 ---
 
 # Memory and cadence decisions, 13 November 2026
+
+## At a glance
 
 Two design notes were written, independently reviewed and merged on 13 November 2026:
 [memory for long-horizon play](../design/long-horizon-memory.md) (#588, #589) and the

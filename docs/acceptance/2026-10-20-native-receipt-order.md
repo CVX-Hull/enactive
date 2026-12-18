@@ -8,6 +8,8 @@ scope: Native004 and005 failures, scoped editor timing, independent receipt-cloc
 
 # A steady editor worked; later setup exposed wait and receipt-order limits
 
+## At a glance
+
 Both separate engineering attempts used source
 bdd44f61497522a02621fb6e097d4137a5bbafe8, installed native4 SHA
 6cc8078455401c9ae8094dddeb596820e93f207c609cad65da747e2ce5d4907a

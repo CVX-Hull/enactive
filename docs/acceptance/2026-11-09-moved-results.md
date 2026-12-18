@@ -8,6 +8,8 @@ scope: 'Results and incident observations that current pages held until 9 Novemb
 
 # Results moved from current pages
 
+## At a glance
+
 [ADR 010](../decisions/010-streamlined-delivery.md) keeps dated results out of current
 pages. No other dated record, research page or data file held the passages below, so they
 are kept here, as the pages stated them. Each section names the page that now links here.

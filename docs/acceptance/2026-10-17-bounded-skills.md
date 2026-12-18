@@ -1,13 +1,15 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-10-17'
 scope: Dated candidate observations and qualification limits; not current instructions
   or live work status
 ---
 
 # Bounded skills and native visible evidence
+
+## At a glance
 
 Round 009 implements passive cardinal movement stages and verifies the existing
 native observation pipeline for this bounded task. A real one-tile outbound and

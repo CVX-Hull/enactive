@@ -1,12 +1,14 @@
 ---
 owner: lead
 status: historical
-kind: decision
+kind: review
 date: '2026-11-03'
 scope: Owner decision on the ADR-007 first slice after the offline comparison screen; no runtime qualification
 ---
 
 # ADR 007 first-slice outcome
+
+## At a glance
 
 On 3 November 2026 the owner approved retaining the current player and recording
 that decision on main. **V4 benefit remains unestablished.** The planned

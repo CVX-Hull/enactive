@@ -8,6 +8,8 @@ scope: Pinned native direction-menu rebuild, saved-character reload and bounded 
 
 # Direction pickup works without a rescue keystroke
 
+## At a glance
+
 The rebuilt engine handled the actual **“Pick up items where?”** query through
 the harness: Escape cancelled it, selecting the east cupboard opened real item
 names, and the registered current-tile `pause` action returned normally on an

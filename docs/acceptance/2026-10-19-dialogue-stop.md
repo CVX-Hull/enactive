@@ -8,6 +8,8 @@ kind: run
 
 # Exact reload verified; ordinary dialogue exposed a coverage gap
 
+## At a glance
+
 Days1–3 remain accepted; day four and seven-day survival are incomplete. Under
 user-approved prospective044 resources, sourcef0b05ad and unchanged native2095,
 lead normally loaded Ned Meyers from Belgium. Load10 timed out and remains unknown;

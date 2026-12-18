@@ -1,12 +1,16 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-10-17'
 scope: Public source, project management, hosted portable checks and branch-rule verification
 ---
 
 # Public workflow acceptance
+
+## At a glance
+
+Public source, project management, hosted portable checks and branch-rule verification.
 
 ## Delivered surfaces and authority
 

@@ -8,6 +8,8 @@ kind: run
 
 # Survival progress and the failed second-day study
 
+## At a glance
+
 **One survival day is accepted. Seven-day survival is not established.** The same
 normally created Ned Meyers in Belgium remains alive at Spring63 03:30:01, but the
 day-two study stopped4h29m59 before its target. Failed investigation, working
