@@ -546,6 +546,7 @@ def run_node_with_dependencies(tmp_path: Path, script: str) -> dict:
     work = tmp_path / 'node'
     shutil.copytree(campaign_resume.ROOT / 'tools' / 'player_host', work / 'tools' / 'player_host',
                     ignore=shutil.ignore_patterns('test', 'node_modules'))
+    shutil.copytree(campaign_resume.ROOT / 'tools' / 'host_shared', work / 'tools' / 'host_shared')
     shutil.copytree(campaign_resume.ROOT / 'schemas', work / 'schemas')
     (work / 'tools' / 'player_host' / 'node_modules').symlink_to(packages)
     done = subprocess.run(['node', '--input-type=module', '-e', script], cwd=work, capture_output=True, text=True,

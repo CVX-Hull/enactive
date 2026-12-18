@@ -308,12 +308,18 @@ def test_terminal_quit_input_lost_to_normal_exit_advances_and_resumes(tmp_path, 
     board = serialize_working_state(dict(empty_working_state(), situation=situation))
     (successor / 'prompt.txt').write_bytes(mission)
     (successor / 'working-state.json').write_bytes(board)
+    from tools.campaign_player import _actor_opening
     profile = dict(session='a1' * 16, lineage=binding)
-    opening = _actor_prompt(successor, profile, 1)
-    handoff = _actor_prompt(successor, profile, 2)
-    for prompt in (opening, handoff):
+    prompt_1 = _actor_prompt(successor, profile, 1)
+    prompt_2 = _actor_prompt(successor, profile, 2)
+    opening = _actor_opening(profile, 1)
+    handoff = _actor_opening(profile, 2)
+    for prompt in (prompt_1, prompt_2):
         assert prompt.encode().startswith(mission)
-        assert 'zero pending uncertain operations' in prompt
+        assert 'Verified clean Resume.' not in prompt
+        assert 'zero pending uncertain operations' not in prompt
+    for notice in (opening, handoff):
+        assert 'zero pending uncertain operations' in notice
     assert 'Verified clean Resume.' in opening
     assert 'normal native exit zero without a forced signal' in opening
     assert 'save-manifest fingerprint matches' in opening
