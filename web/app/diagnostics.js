@@ -242,7 +242,7 @@ function Metrics({s}) {
     groups.get(title).push(m);
   }
   return html`<${Panel} title="Run facts" note=${evaluationNote(s)} span="s4"><dl class="kv"><dt>Run</dt><dd>${shortId(s.run)}</dd><dt>Decisions</dt><dd>${s.decisions ?? '—'} <${Pv} source="recorded" /></dd><dt>Episodes</dt><dd>${(s.outcome || {}).episodes ?? '—'}</dd>
-      <dt>Arm · start</dt><dd>${labels.arm || '—'} · ${labels.start || '—'}</dd><dt>Scenario</dt><dd>${labels.scenario || '—'}</dd><dt>Source commit</dt><dd>${String(facts.source_commit || '').slice(0, 7) || '—'}</dd>
+      <dt>World</dt><dd>${labels.world || '—'}</dd><dt>Lineage</dt><dd>${labels.lineage || '—'}</dd><dt>Source commit</dt><dd>${String(facts.source_commit || '').slice(0, 7) || '—'}</dd>
       <dt>Evaluator</dt><dd>core ${s.versions?.core_version} · ${s.versions?.binding_id} ${s.versions?.binding_version}</dd></dl><//>
     ${[...groups.entries()].map(([name, list]) => html`<${Panel} title=${name} span="s4"><dl class="kv metrics">${list.map(m => html`<dt>${label(m.name.split('.').slice(1).join('.'))}${m.key ? ` · ${label(m.key)}` : ''} <${Pv} source=${m.source} /><${Unvalidated} metric=${m} /></dt>
       <dd title=${metricNote(m)}>${metricText(m)} <span class="note sub">${metricNote(m)}</span></dd>`)}</dl><//>`)}

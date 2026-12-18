@@ -359,7 +359,7 @@ def evaluate(run_dir: Path, binding: Binding, root: Path, memory_store: Path | N
             outcome=inputs.end.outcome, finish_up=inputs.end.finish_up, custody=custody, **derived))
 
     return write_record(Path(root), inputs, binding, memory_store, replace, created_wall, state, score,
-                        after_seq=after_seq, extra_metadata={'arm': arm or (inputs.manifest.get('labels') or {}).get('arm')})
+                        after_seq=after_seq, extra_metadata={'arm': arm})
 
 
 def write_record(root, inputs, binding, memory_store, replace, created_wall, state, score, *,

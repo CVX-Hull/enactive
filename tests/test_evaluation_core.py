@@ -3620,3 +3620,42 @@ def test_final_evaluation_matches_paged_live_fold(tmp_path):
     assert rows['mode.out_of_play_run', 'max'].value == 19
     assert rows['survival.game_hours'].value['episode'] == 1
     run.store.close()
+
+
+def test_lagging_host_trace_rebinds_milestone_clocks_to_match_final(tmp_path):
+    """R2 #1447 I4: a milestone rung first reached while host trace lags refreshes its clocks to match final."""
+    run = Run(tmp_path / 'run')
+    actor = run.actor()
+    ongoing = tmp_path / 'live'
+    # First step stays in menu with host trace written.
+    run.step(actor, 'input', [key('ESC')], F('menu', identity=1, fill=1))
+    run.finish(close=False)
+    live = evaluate(run.directory, FakeBinding(), ongoing, state='live')
+    last = run.count
+
+    # Second step reaches in_play (first rung!) while host trace lags behind on disk.
+    saved_host = list(run.host[actor])
+    run.step(actor, 'input', [key('j')], F('in_play', 3600, identity=1, fill=2),
+             usage=Run.usage(cache_write=4000, total=0.05))
+    lagged_host = list(run.host[actor])
+    run.host[actor] = saved_host
+    run.finish(close=False)
+    evaluate(run.directory, FakeBinding(), ongoing, after_seq=last, state='live')
+    last = run.count
+
+    # Third step flushes the lagged host trace plus a new step.
+    run.host[actor] = lagged_host
+    run.step(actor, 'input', [key('j')], F('in_play', 3660, identity=1, fill=3),
+             usage=Run.usage(cache_write=2000, total=0.02))
+    run.finish(close=False)
+    evaluate(run.directory, FakeBinding(), ongoing, after_seq=last, state='live')
+    final = evaluate(run.directory, FakeBinding(), tmp_path / 'final')
+
+    live_rows, final_rows = dump(live), dump(final)
+    event_identity = lambda data: sorted(
+        (event['seq_start'], event['seq_end'], event['kind'], event['source'], event['confidence'],
+         json.dumps(event['payload'], sort_keys=True)) for event in data['events'])
+    assert event_identity(live_rows) == event_identity(final_rows)
+    for name in ('steps', 'readings', 'metrics', 'run_facts', 'requests', 'tool_calls'):
+        assert live_rows[name] == final_rows[name], name
+    run.store.close()

@@ -655,8 +655,10 @@ class LiveTimeline:
                 unassessed |= rung.id not in human_rungs
             elif rung.id in reached:
                 sample = reached[rung.id]
-                clocks = dict(wall=sample['wall'], decision=sample['rank'], tokens=sample['tokens'],
-                              dollars=sample['dollars'], game_time=sample.get('game_time'))
+                rebound = self.rows.db.execute('SELECT tokens, dollars FROM steps WHERE seq=?', (sample['seq'],)).fetchone()
+                tokens, dollars = rebound if rebound is not None else (sample['tokens'], sample['dollars'])
+                clocks = dict(wall=sample['wall'], decision=sample['rank'], tokens=tokens,
+                              dollars=dollars, game_time=sample.get('game_time'))
                 distance = sample['rank'] - base
                 entry.update(status='reached', seq=sample['seq'], decisions=distance, clocks=clocks)
                 self._event(sample['seq'], 'milestone', dict(rung=rung.id, label=rung.label, position=position,
