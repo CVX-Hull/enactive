@@ -191,6 +191,26 @@ test('keyboard-confirmed Pause sends the reason through the gateway to the arbit
   assert.deepEqual(page.problems, []);
 });
 
+test('a partial input shows its delivered prefix on the control strip and fences input', async () => {
+  // A real two-key input whose second key the target rejects over the native wire.
+  const fresh = await S.startFixture();
+  const p = await S.open(browser, fresh.url);
+  try {
+    await S.ready(p);
+    assert.equal((await fresh.partialInput()).status, 'partial');
+    const status = await fresh.get('/api/status');
+    assert.deepEqual([status.last_operation.status, status.last_operation.delivery.delivered,
+      status.last_operation.delivery.remaining, status.stop.stop_requested], ['partial', 1, 'refused', true]);
+    await S.until(p, () => /last input partial/.test(document.getElementById('statussub').textContent));
+    assert.match(await p.$eval('#statussub', n => n.textContent.replace(/\s+/g, ' ')),
+      /last input partial · 1 of 2 actions delivered, rest refused/);
+    assert.deepEqual(p.problems, []);
+  } finally {
+    await p.close();
+    await fresh.stop();
+  }
+});
+
 test('control status failing shows the error line and keeps Pause available', async () => {
   const fresh = await S.startFixture();
   const p = await S.open(browser, fresh.url);

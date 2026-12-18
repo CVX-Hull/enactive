@@ -31,7 +31,7 @@ ID = SESSION + '-1'
 
 
 def _make_closed_run(root: Path, name: str, *, session=SESSION, world='world', lineage='lineage',
-                     schema='campaign-run/19', states=('retained', 'evicted', 'retained')) -> Path:
+                     schema='campaign-run/20', states=('retained', 'evicted', 'retained')) -> Path:
     run = root / '.runtime' / 'computer-sessions' / name
     run.mkdir(parents=True)
     atomic_sidecar(run / 'manifest.json', dict(schema=schema, session=session,
@@ -146,11 +146,11 @@ def test_read_verified_does_not_traverse_and_checks_hash(tmp_path, fault, reason
 @pytest.mark.parametrize(('fault', 'message'), [
     ('other-scope', 'world or lineage'), ('old', 'unsupported manifest'),
     ('no-terminal', 'watch-terminal'), ('pause-marker', 'pause-requested'),
-    ('wal', 'uncheckpointed'), ('unsealed', 'sealed state'), ('old-store', 'computer-session/2'),
+    ('wal', 'uncheckpointed'), ('unsealed', 'sealed state'), ('old-store', 'computer-session/3'),
 ])
 def test_explicit_ancestor_requires_current_bound_terminal_and_sealed_store(tmp_path, fault, message):
     run = _make_closed_run(tmp_path, 'ancestor', states=(), world='other' if fault == 'other-scope' else 'world',
-                           schema='campaign-run/17' if fault == 'old' else 'campaign-run/19')
+                           schema='campaign-run/17' if fault == 'old' else 'campaign-run/20')
     if fault == 'no-terminal':
         (run / 'watch-terminal.json').unlink()
     elif fault == 'pause-marker':

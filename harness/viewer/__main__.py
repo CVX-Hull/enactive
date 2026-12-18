@@ -4,8 +4,7 @@
 
 With `--run`, a background thread evaluates the live run incrementally into its `live` store under `--root`
 about once a second. Without it, the viewer only reads the stores already under `--root`. With `--curator-runner-status FILE`, the
-spectator's Curator view reads the curator runner's `status.json` read-only at each request. With `--sleep-consolidation
-FILE`, the run whose session that `sleep-consolidation/2` summary's closed Wake segment belongs to shows it. With
+spectator's Curator view reads the curator runner's `status.json` read-only at each request. With
 `--sealed-episodes FILE`, the tracked sealed `probe-episodes/1` lineages that `python -m harness.historical.probes --out
 FILE` decoded to structured anchors are listed on the archive's episode route; the viewer never imports that reader.
 """
@@ -18,8 +17,6 @@ import sys
 from typing import Sequence
 
 import uvicorn
-
-from harness.contracts import SLEEP_CONSOLIDATION
 
 from .app import LOOPBACK_HOSTS, create_app
 from .curator import parse_sources
@@ -44,8 +41,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--curator-drafts', action='append', default=[], metavar='LABEL=DIR')
     parser.add_argument('--curator-runner-status', type=Path, default=None, metavar='FILE',
                         help="the curator runner's status.json, read without a lock at each request")
-    parser.add_argument('--sleep-consolidation', type=Path, default=None, metavar='FILE',
-                        help=f"one {SLEEP_CONSOLIDATION} summary, shown only for the run whose session its Wake segment belongs to")
     parser.add_argument('--sealed-episodes', type=Path, default=None, metavar='FILE',
                         help='sealed probe episodes decoded by `python -m harness.historical.probes --out FILE`')
     arguments = parser.parse_args(argv)
@@ -74,7 +69,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         app = create_app(catalog, evaluator, frame_sources=FrameSources(curator_results=curator_results,
             curator_sessions=curator_sessions, curator_runner_status=arguments.curator_runner_status,
-            sleep_consolidation=arguments.sleep_consolidation, curator_drafts=curator_drafts,
+            curator_drafts=curator_drafts,
             sealed_episodes=sealed_episodes), recorded_page=arguments.recorded_page)
         uvicorn.run(app, host=arguments.host, port=arguments.port, log_level='warning')
     finally:

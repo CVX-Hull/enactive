@@ -259,8 +259,6 @@ class Repository:
             'knowledge.json': _dump({'schema': SCHEMA, 'game': self.game}),
             'facts.jsonl': b'',
             'provenance.json': _dump({'frames': {}, 'frame_clocks': {}, 'sessions': {}, 'branches': {}, 'restores': []}),
-            'programs/.keep': b'',
-            'tests/.keep': b'',
         }
         self._publish(files, f'Initialize {self.game} knowledge repository', 'v0')
         return self.published()

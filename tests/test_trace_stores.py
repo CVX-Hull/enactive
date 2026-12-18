@@ -65,7 +65,8 @@ class Run:
                 self.store.connection.execute('INSERT INTO sources(id,op_seq,created_wall,metadata,bytes) VALUES(?,?,?,?,?)',
                                               (source_id, seq, self.wall, meta, len(data)))
                 self.store.connection.execute(
-                    "INSERT INTO native_intents(id,operation,op_seq,receipt,source,timing) VALUES(?,?,?,'{}',?,'{}')",
+                    "INSERT INTO native_intents(id,operation,op_seq,request_kind,receipt,source,timing) "
+                    "VALUES(?,?,?,'observe','{}',?,'{}')",
                     (f'n-{self.count}', identity, seq, source_id))
         return seq, identity, source_id
 

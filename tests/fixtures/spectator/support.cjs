@@ -45,6 +45,7 @@ async function startFixture() {
       view: (run, route) => json(`${origin}/api/view/run/${sessions[run]}/${route}`),
       state: () => json(control + '/__ctl/state'), viewer: mode => post(`viewer?mode=${mode}`),
       advance: n => post(`advance?n=${n}`), finalize: () => post('finalize'),
+      partialInput: () => post('partial_input'),
       amendEviction: seq => post(`amend_eviction?seq=${seq}`),
       pauseMode: mode => post(`pause_mode?mode=${mode}`),
       custodianDown: () => post('custodian?mode=down')};

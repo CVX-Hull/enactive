@@ -176,7 +176,7 @@ def test_complete_validation_precedes_all_events_with_no_session_caps(tmp_path):
         assert counts(runtime.store)['inputs'] == 0
         for _ in range(35):
             operation, png = runtime.input(actor['actor_id'], [key()])
-            assert operation['schema'] == 'computer-operation/2'
+            assert operation['schema'] == 'computer-operation/3'
             assert operation['status'] == 'completed' and png == channel.png
         assert counts(runtime.store)['inputs'] == 35
         assert operation['seq'] == operation['settled_through'] == 35
@@ -215,6 +215,48 @@ def test_unknown_is_charged_late_collection_cannot_replay_or_restore(tmp_path):
         with pytest.raises(ControlError):
             runtime.input(actor['actor_id'], [key()])
         assert len(channel.calls) == 1
+    finally:
+        runtime.close()
+
+
+def test_delivered_prefix_then_native_rejection_is_partial_and_fences_input(tmp_path):
+    runtime, channel, actor = make_runtime(tmp_path)
+    try:
+        original = channel.send_prepared
+        def reject_second_input(identity, kind, value, deadline):
+            if kind == 'input' and sum(call[0] == 'input' for call in channel.calls) == 1:
+                channel.calls.append((kind, value, deadline, identity))
+                return dict(schema='computer-receipt/2', id=identity, session='a'*32,
+                    disposition='rejected', emitted_events=0, reason='native rejected', frame=None), None
+            return original(identity, kind, value, deadline)
+        channel.send_prepared = reject_second_input
+        result, _ = runtime.input(actor['actor_id'], [key(), key('y'), key('z')])
+        assert result['status'] == 'partial'
+        assert result['delivery'] == dict(actions=3, delivered=1, remaining='refused', reason='native rejected')
+        assert channel.stopped.is_set() and 'partial' in channel.stop_reason
+        calls = len(channel.calls)
+        with pytest.raises(ControlError, match='fenced'):
+            runtime.input(actor['actor_id'], [key()])
+        assert len(channel.calls) == calls
+        assert not runtime.lease_healthy()
+    finally:
+        runtime.close()
+
+
+def test_refusal_before_any_delivery_keeps_custody_open(tmp_path):
+    runtime, channel, actor = make_runtime(tmp_path)
+    try:
+        original = channel.send_prepared
+        def reject_first(identity, kind, value, deadline):
+            if kind == 'input' and not any(call[0] == 'input' for call in channel.calls):
+                channel.calls.append((kind, value, deadline, identity))
+                return dict(schema='computer-receipt/2', id=identity, session='a'*32,
+                    disposition='rejected', emitted_events=0, reason='native rejected', frame=None), None
+            return original(identity, kind, value, deadline)
+        channel.send_prepared = reject_first
+        result, _ = runtime.input(actor['actor_id'], [key(), key('y')])
+        assert result['status'] == 'refused' and not channel.stopped.is_set()
+        assert runtime.input(actor['actor_id'], [key()])[0]['status'] == 'completed'
     finally:
         runtime.close()
 
@@ -282,7 +324,10 @@ def test_failed_png_publication_keeps_ids_receipts_and_original_receive_time(tmp
             raise OSError('controlled source publication failure')
         monkeypatch.setattr(runtime,'_capture',fail)
         first,_=runtime.input(actor['actor_id'],[key()])
-        assert first['status']=='unknown'
+        # The key was delivered; only the post-input observation is unresolved, and it never undoes delivery.
+        assert first['status']=='completed'
+        assert first['delivery']==dict(actions=1,delivered=1,remaining='none',reason=None)
+        assert first['observation']['status']=='unresolved'
         assert len(first['receipts'])==2
         assert all(r['schema']=='computer-receipt/2' for r in first['receipts'])
         capture_id=channel.calls[-1][3]
@@ -290,7 +335,7 @@ def test_failed_png_publication_keeps_ids_receipts_and_original_receive_time(tmp
         monkeypatch.setattr(runtime,'_capture',original)
         collected,png=runtime.result(actor['actor_id'],first['operation_id'])
         assert len(channel.calls)==2 and png==channel.png
-        assert len(collected['receipts'])==2 and collected['status']=='unknown'
+        assert len(collected['receipts'])==2 and collected['status']=='completed'
         assert collected['source']['received_wall']==received
         assert channel.stopped.is_set()
         with pytest.raises(ControlError):
@@ -473,12 +518,12 @@ def test_ready_and_status_report_seq_storage_and_typed_latest_source(tmp_path):
     runtime, channel, actor = make_runtime(tmp_path, free_bytes_fn=lambda _: 0)
     try:
         ready = runtime.ready(1234)
-        assert ready['schema'] == 'computer-ready/2'
+        assert ready['schema'] == 'computer-ready/3'
         assert ready['seq'] == ready['settled_through'] == 0
         value, png = runtime.observe(actor['actor_id'])
         assert png == channel.png
         status = runtime.status()
-        assert status['schema'] == 'computer-status/3'
+        assert status['schema'] == 'computer-status/4'
         assert status['seq'] == status['settled_through'] == value['seq'] == 1
         assert status['storage']['finish_up_id'] == value['storage']['finish_up_id']
         assert status['storage']['finish_up_id']

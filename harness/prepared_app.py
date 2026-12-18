@@ -25,18 +25,32 @@ def game_lock(runtime: Path):
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
+def prepared_executable(root: Path) -> Path:
+    """The installed game binary the prepared wrapper executes."""
+    return root.resolve() / ".runtime" / "Cataclysm.app" / "Contents" / "Resources" / "cataclysm-tiles"
+
+
+def prepared_userdir(root: Path) -> Path:
+    """The project userdir the prepared wrapper passes to the game."""
+    return root.resolve() / ".runtime" / "user"
+
+
 def wrapper_source(root: Path) -> str:
-    """Return the fixed script for this canonical checkout; never execute it."""
+    """Return the fixed script for this canonical checkout; never execute it.
+
+    The script executes exactly `prepared_executable(root)` with `prepared_userdir(root)`, so a
+    target descriptor naming this wrapper attests to those two paths and no others."""
     runtime = root.resolve() / ".runtime"
+    executable = prepared_executable(root)
     return (
         "#!/bin/sh\nset -eu\n"
-        f"cd {shlex.quote(str(runtime / 'Cataclysm.app' / 'Contents' / 'Resources'))}\n"
+        f"cd {shlex.quote(str(executable.parent))}\n"
         "export SDL_MAC_BACKGROUND_APP=1 SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN=1\n"
         'export DYLD_LIBRARY_PATH="$PWD" DYLD_FRAMEWORK_PATH="$PWD"\n'
         # Protected /bin/sh strips inherited DYLD variables on macOS. The
         # computer launcher supplies and validates this non-DYLD library path.
         'export DYLD_INSERT_LIBRARIES="$ENACTIVE_COMPUTER_LIBRARY"\n'
         f"mkdir -p {shlex.quote(str(runtime / 'logs'))}\n"
-        f"exec ./cataclysm-tiles --userdir {shlex.quote(str(runtime / 'user') + '/')} "
+        f"exec ./{shlex.quote(executable.name)} --userdir {shlex.quote(str(prepared_userdir(root)) + '/')} "
         f">>{shlex.quote(str(runtime / 'logs' / 'game.log'))} 2>&1\n"
     )

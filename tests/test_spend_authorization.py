@@ -91,14 +91,14 @@ def test_expiry_is_a_strict_utc_rfc3339_timestamp(tmp_path, stamp):
 
 def test_every_lane_draws_from_one_pool_with_no_sub_caps(tmp_path):
     ledger = make(tmp_path, '10', '0')
-    admitted = [hold(ledger, lane, '3', session=f's{index}') for index, lane in enumerate(sorted(spend.LANES))]
+    admitted = [hold(ledger, lane, '4.5', session=f's{index}') for index, lane in enumerate(sorted(spend.LANES))]
     assert all(decision.admitted for decision in admitted)
     assert totals(ledger)['active_holds'] == '9'
     refused = hold(ledger, 'curator', '1.1')
     assert not refused.admitted and refused.code == 'envelope-exhausted'
     # A single lane can use the whole envelope: there are no per-lane or per-admission slices.
     solo = make(tmp_path / 'solo', '10', '0')
-    assert hold(solo, 'sleep', '10', session='s').admitted
+    assert hold(solo, 'curator', '10', session='s').admitted
 
 
 def test_ordinary_requests_leave_the_protected_reserve_intact(tmp_path):
@@ -106,7 +106,7 @@ def test_ordinary_requests_leave_the_protected_reserve_intact(tmp_path):
     assert hold(ledger, 'curator', '8').admitted
     refused = hold(ledger, 'player', '0.5')
     assert (refused.admitted, refused.code) == (False, 'spend-reserve-reached')
-    for lane in ('curator', 'sleep'):
+    for lane in ('curator',):
         assert hold(ledger, lane, '0.5', session='other').code == 'reserve-protected'
     assert totals(ledger)['finish_spent_or_held'] == '0'
 
@@ -114,7 +114,7 @@ def test_ordinary_requests_leave_the_protected_reserve_intact(tmp_path):
 def test_only_the_finishing_foreground_may_draw_the_reserve(tmp_path):
     ledger = make(tmp_path, '10', '2')
     assert hold(ledger, 'curator', '8').admitted
-    for lane in ('curator', 'sleep'):
+    for lane in ('curator',):
         assert hold(ledger, lane, '0.5', finish_up=True).code == 'finish-up-foreground-only'
     first = hold(ledger, 'player', '1.5', finish_up=True)
     assert first.admitted
@@ -229,7 +229,7 @@ def test_recovery_frees_holds_from_dead_brokers_and_expired_holds(tmp_path):
     dead = hold(ledger, 'curator', '4', broker='broker-dead')
     ledger.mark_dispatched(dead.hold_id)
     live = hold(ledger, 'curator', '3', broker=BROKER)
-    stale = hold(ledger, 'sleep', '2', broker=BROKER, expires=time.time() - 1)
+    stale = hold(ledger, 'curator', '2', broker=BROKER, expires=time.time() - 1)
     assert hold(ledger, 'curator', '2').code == 'envelope-exhausted'
     recovered = ledger.recover_orphaned_holds(ledger.envelope_id, active_broker_instance_id=BROKER)
     assert {row['hold_id'] for row in recovered} == {dead.hold_id, stale.hold_id}
@@ -398,10 +398,10 @@ def test_rate_breaker_admit_reports_transactional_retry_after_and_session_live_h
     c_hold = hold(ledger, 'curator', session='s1')
     other = hold(ledger, 'curator', session='s2')
     assert {row['hold_id'] for row in ledger.session_live_holds('s1')} == {p_hold.hold_id, c_hold.hold_id}
-    assert {row['hold_id'] for row in ledger.session_live_holds('s1', lanes=('curator', 'sleep'))} == {c_hold.hold_id}
+    assert {row['hold_id'] for row in ledger.session_live_holds('s1', lanes=('curator',))} == {c_hold.hold_id}
     assert {row['hold_id'] for row in ledger.session_live_holds('s2', lanes=('curator',))} == {other.hold_id}
     ledger.settle_hold(c_hold.hold_id, Decimal('0.01'))
-    assert ledger.session_live_holds('s1', lanes=('curator', 'sleep')) == []
+    assert ledger.session_live_holds('s1', lanes=('curator',)) == []
 
 
 def test_session_live_holds_reads_under_concurrent_sqlite_writer_lock(tmp_path):
@@ -410,7 +410,7 @@ def test_session_live_holds_reads_under_concurrent_sqlite_writer_lock(tmp_path):
     writer = sqlite3.connect(ledger.path, isolation_level=None)
     try:
         writer.execute('BEGIN IMMEDIATE')
-        live = ledger.session_live_holds('s1', lanes=('curator', 'sleep'), timeout=0.2)
+        live = ledger.session_live_holds('s1', lanes=('curator',), timeout=0.2)
         assert [row['hold_id'] for row in live] == [c_hold.hold_id]
     finally:
         writer.execute('ROLLBACK')

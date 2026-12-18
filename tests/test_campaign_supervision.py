@@ -25,6 +25,12 @@ from harness.watch_terminal import (
 from tests.test_campaign_resume import QUIT_TAIL, put, quit_eof_record, sealed_with_driver
 from tests.test_campaign_resume import launched as resume_launched
 from tests.test_campaign_run import CAPS, CLAIM, COMMIT, SESSION, package
+from harness.computer.store import SessionStore
+
+
+def empty_sealed_store(run: Path) -> dict:
+    """A clean closeout before any operation: the custodian's sealed empty store and its seal."""
+    return SessionStore(run, SESSION).seal_and_close()
 from tools import campaign_supervision as guard
 from tools import campaign_resume as resume
 from tools.campaign_resume import atomic_sidecar
@@ -59,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_GET(self):
-        body = json.dumps(dict(schema='spectator-view/16', items=[])).encode()
+        body = json.dumps(dict(schema='spectator-view/17', items=[])).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -67,14 +73,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
 """
-# Prepended to a custodian double: publish `ready.json` and serve `computer-status/3` + `/api/source/<id>`, then hold until release.
+# Prepended to a custodian double: publish `ready.json` and serve `computer-status/4` + `/api/source/<id>`, then hold until release.
 CUSTODIAN_READY = """import json, os, pathlib, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 _session = os.environ['FIXTURE_SESSION']
 _port = int(os.environ['FIXTURE_PORT'])
 _run = pathlib.Path(os.environ['FIXTURE_RUN'])
-_release = pathlib.Path(os.environ['ENACTIVE_ADMISSION_RELEASE_FILE'])
-_expected = dict(session=_session, token=os.environ['ENACTIVE_ADMISSION_RELEASE_TOKEN'])
+_ownership = int(os.environ['ENACTIVE_SUPERVISOR_FD'])
+_expected = (os.environ['ENACTIVE_ADMISSION_RELEASE_TOKEN'] + '\\n').encode()
 _stop_req = os.environ.get('FIXTURE_STOP_REQUESTED', '0') == '1'
 _native_rc = int(os.environ['FIXTURE_NATIVE_RC']) if os.environ.get('FIXTURE_NATIVE_RC') else None
 _png = b'\\x89PNG\\r\\n\\x1a\\nfixture'
@@ -90,7 +96,7 @@ class _Status(BaseHTTPRequestHandler):
             self.wfile.write(_png)
             return
         body = json.dumps(dict(
-            schema='computer-status/3', session=_session,
+            schema='computer-status/4', session=_session,
             target=dict(window_id=1),
             stop=dict(stop_requested=_stop_req),
             native_returncode=_native_rc,
@@ -104,10 +110,14 @@ if os.environ.get('FIXTURE_STATUS', '1') == '1':
     _server = ThreadingHTTPServer(('127.0.0.1', _port), _Status)
     threading.Thread(target=_server.serve_forever, daemon=True).start()
     if os.environ.get('FIXTURE_READY_MARKER', '1') == '1':
-        (_run / 'ready.json').write_text(json.dumps(dict(schema='computer-ready/2', session=_session,
+        (_run / 'ready.json').write_text(json.dumps(dict(schema='computer-ready/3', session=_session,
                                                          viewer_url=f'http://127.0.0.1:{_port}/')))
-while not (_release.is_file() and json.loads(_release.read_bytes()) == _expected):
-    time.sleep(.01)
+_received = b''
+while _received != _expected:  # admission arrives only on the bound ownership pipe
+    _chunk = os.read(_ownership, 4096)
+    if not _chunk or not _expected.startswith(_received + _chunk):
+        raise SystemExit(3)
+    _received += _chunk
 pathlib.Path(os.environ['FIXTURE_RELEASED']).touch()
 """
 RUNNER_POLLED = """import json, pathlib, sys, time
@@ -198,7 +208,7 @@ def test_loopback_override_binds_the_sentinel_key_and_never_reads_a_credential(t
     try:
         player = broker.routes['player']
         assert (player.upstream, player.key) == ('http://127.0.0.1:9', guard.STAND_IN_KEY)
-        assert set(caps) == {'player', 'sleep'}
+        assert set(caps) == {'player'}
     finally:
         broker.shutdown()
     reader.assert_not_called()
@@ -230,7 +240,7 @@ def test_flex_curator_broker_waits_for_headers_until_the_route_deadline(tmp_path
     broker, caps, _ = guard._broker(profile, route, config, run, root=tmp_path, upstream_override=config['upstream'])
     try:
         assert {lane: broker._tokens[url.rsplit('/', 1)[-1]].route for lane, url in caps.items()} == {
-            'player': 'player', 'curator': 'curator', 'sleep': 'player', 'curator_default': 'curator-default',
+            'player': 'player', 'curator': 'curator', 'curator_default': 'curator-default',
         }
     finally:
         broker.shutdown()
@@ -409,7 +419,7 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
     run, profile = package(tmp_path, curator=curator if phase in ('planned-drain', 'clean', 'clean-fsync-failure') else None)
     digest = file_sha256(run / 'manifest.json')
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
-    caps = CAPS | {'curator': CAPS['player'], 'sleep': CAPS['player']}
+    caps = CAPS | {'curator': CAPS['player']}
     broker = SimpleNamespace(
         revoke_all=Mock(), shutdown=Mock(), close_background_admission=Mock(return_value=True),
         _thread=SimpleNamespace(is_alive=lambda: True),
@@ -423,16 +433,18 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
     clean = finishing or phase == 'planned-drain'
     expected = 'orderly_stop' if clean else 'interrupted'
     receipt = dict(schema='campaign-receipt/11', session=SESSION, manifest_sha256=digest, outcome=expected,
+        started_at='2026-01-01T00:00:00Z', ended_at='2026-01-01T00:01:00Z',
         custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
                      input_authority_revoked=True), pause=not clean,
-        store_seal=dict(sealed=True, settled_through=0), driver_ref=None, save_evidence_ref=None)
+        store_seal=dict(session=SESSION, sealed=True, settled_through=0, wal_bytes=0), driver_ref=None,
+        save_evidence_ref=None, spend=None)
     if clean:
         driver = run / 'driver.json'
         index = run / 'actors.jsonl'
         index.touch()
-        atomic_sidecar(driver, dict(schema='player-driver/11', session=SESSION, board_tip=None,
-            outcome='orderly_stop', actor_count=0, actor_index_sha256=file_sha256(index), settled_through=0,
-            last_actor=None, operation_tail=None, terminal_unacknowledged_input=None))
+        atomic_sidecar(driver, dict(schema='player-driver/12', session=SESSION, board_tip=None,
+            outcome='orderly_stop', finish_up=None, actor_count=0, actor_index_sha256=file_sha256(index),
+            settled_through=0, last_actor=None, operation_tail=None, terminal_unacknowledged_input=None))
         save = run / 'save-manifest.jsonl'
         save.touch()
         receipt |= dict(driver_ref=dict(ref='driver.json', sha256=file_sha256(driver), actor_count=0),
@@ -497,6 +509,8 @@ time.sleep(float(sys.argv[3]))
             assert json.loads(env['ENACTIVE_CAMPAIGN_CAPABILITIES']) == CAPS
             assert '/api/pause' in env['ENACTIVE_PAUSE_URL'] and env['ENACTIVE_FENCE_TOKEN']
             assert (run / 'released').exists() is False
+            if clean:
+                assert empty_sealed_store(run) == receipt['store_seal']
             children['custodian'] = custodian_double(run, profile, child_code,
                                                      [str(run), json.dumps(receipt), str(int(clean)), phase, drain_payload],
                                                      kwargs)
@@ -554,7 +568,6 @@ time.sleep(float(sys.argv[3]))
             guard.run_supervised(run, popen=popen)
         assert not supervisor_live(run)
         assert lineage.read()[0]['claim']['state'] == 'active'
-        assert not (run / 'private' / 'sleep-broker-url').exists()
         broker.shutdown.assert_called_once()
         recovered = resume.advance_deferred_cli(run, root=tmp_path)
         assert recovered['action'] == 'advanced'
@@ -624,7 +637,7 @@ def test_unexpected_exception_still_cleans_up_and_releases_the_supervisor_lock(t
     run, profile = package(tmp_path)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
     broker = stand_in_broker()
-    supervised(run, profile, lineage, broker, CAPS | {'sleep': CAPS['player']}, monkeypatch, tmp_path)
+    supervised(run, profile, lineage, broker, CAPS, monkeypatch, tmp_path)
 
     def broken_gateway(*_args, **_kwargs):
         raise AttributeError('unexpected fixture failure')
@@ -634,7 +647,6 @@ def test_unexpected_exception_still_cleans_up_and_releases_the_supervisor_lock(t
     assert terminal['outcome'] == 'failed_pre_actor' and 'AttributeError' in terminal['reason']
     broker.shutdown.assert_called_once()
     assert not supervisor_live(run)
-    assert not (run / 'private' / 'sleep-broker-url').exists()
 
 
 def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverge(tmp_path, monkeypatch):
@@ -644,24 +656,25 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
     driver = run / 'driver.json'
     index = run / 'actors.jsonl'
     index.touch()
-    atomic_sidecar(driver, dict(schema='player-driver/11', session=SESSION, board_tip=None,
-        outcome='orderly_stop', actor_count=0, actor_index_sha256=file_sha256(index), settled_through=0,
-        operation_tail=None, terminal_unacknowledged_input=None))
+    atomic_sidecar(driver, dict(schema='player-driver/12', session=SESSION, board_tip=None,
+        outcome='orderly_stop', finish_up=None, actor_count=0, actor_index_sha256=file_sha256(index),
+        settled_through=0, last_actor=None, operation_tail=None, terminal_unacknowledged_input=None))
     save = run / 'save-manifest.jsonl'
     save.touch()
     receipt = dict(schema='campaign-receipt/11', session=SESSION, manifest_sha256=digest, outcome='orderly_stop',
-        custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
+        started_at='2026-01-01T00:00:00Z', ended_at='2026-01-01T00:01:00Z', custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
                      input_authority_revoked=True), pause=False,
-        store_seal=dict(sealed=True, settled_through=0),
+        store_seal=dict(session=SESSION, sealed=True, settled_through=0, wal_bytes=0),
         driver_ref=dict(ref='driver.json', sha256=file_sha256(driver), actor_count=0),
         save_evidence_ref=dict(ref=save.name, sha256=file_sha256(save)),
         spend=dict(reported_usd='0', observed_attempts=1, unreported_attempts=1, complete=False))
     holds = [dict(session=SESSION, lane='player', state='settled', settled_usd='0.05', diagnostic_json='{}')]
     broker = stand_in_broker(holds)
-    supervised(run, profile, lineage, broker, CAPS | {'sleep': CAPS['player']}, monkeypatch, tmp_path)
+    supervised(run, profile, lineage, broker, CAPS, monkeypatch, tmp_path)
 
     def spawn(argv, **kwargs):
         if 'tools.campaign_run' in argv:
+            assert empty_sealed_store(run) == receipt['store_seal']
             atomic_sidecar(run / 'receipt.json', receipt)
             return custodian_double(run, profile, '', [], kwargs)
         if 'harness.viewer' in argv:
@@ -689,7 +702,7 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
 def test_planned_closeout_admits_only_a_verified_terminal_quit_input(tmp_path, driver_changes, receipt_changes,
                                                                      returncode, planned):
     run = tmp_path / 'run'
-    put(run / 'manifest.json', dict(schema='campaign-run/19', session=SESSION))
+    put(run / 'manifest.json', dict(schema='campaign-run/20', session=SESSION))
     sealed_with_driver(run, settled_through=68, tail=QUIT_TAIL, terminal_input=quit_eof_record(),
                        driver_changes=driver_changes, receipt_changes=receipt_changes)
     receipt = json.loads((run / 'receipt.json').read_bytes())
@@ -714,10 +727,10 @@ def test_publish_clean_aborts_if_cancellation_arrives_during_staging_fsync(tmp_p
     assert not (run / 'watch-terminal.json').exists()
 
 
-def test_supervised_viewer_attaches_the_session_sleep_summary(tmp_path, monkeypatch):
+def test_supervised_viewer_receives_only_the_evaluation_root(tmp_path, monkeypatch):
     run, profile = package(tmp_path)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
-    supervised(run, profile, lineage, stand_in_broker(), CAPS | {'sleep': CAPS['player']}, monkeypatch, tmp_path)
+    supervised(run, profile, lineage, stand_in_broker(), CAPS, monkeypatch, tmp_path)
     seen = []
 
     def spawn(argv, **_kwargs):
@@ -726,8 +739,7 @@ def test_supervised_viewer_attaches_the_session_sleep_summary(tmp_path, monkeypa
 
     guard.run_supervised(run, popen=spawn)
     [viewer] = [argv for argv in seen if 'harness.viewer' in argv]
-    expected = str(lineage.path / 'sleep' / profile['session'] / 'sleep-summary.json')
-    assert viewer[viewer.index('--sleep-consolidation') + 1] == expected
+    assert not any(argument.startswith('--sleep') for argument in viewer)
     assert viewer[viewer.index('--root') + 1] == str(tmp_path / '.runtime' / 'evaluations')
 
 
@@ -737,7 +749,7 @@ def _handshake(tmp_path, monkeypatch, *, curator=False):
     run, profile = package(tmp_path, curator=config if curator else None)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
     broker = stand_in_broker()
-    caps = CAPS | {'sleep': CAPS['player']} | ({'curator': CAPS['player']} if curator else {})
+    caps = CAPS | ({'curator': CAPS['player']} if curator else {})
     supervised(run, profile, lineage, broker, caps, monkeypatch, tmp_path)
     real_gateway, ports = guard.watch_gateway, []
 
@@ -753,7 +765,6 @@ def _handshake(tmp_path, monkeypatch, *, curator=False):
 
 def _never_admitted(run, *, released=False):
     assert not list(run.glob('actors*')) and not (run / 'private' / 'admission-release.json').exists()
-    assert not (run / 'private' / 'sleep-broker-url').exists()
     assert (run / 'released').exists() is released
     assert not supervisor_live(run)
 
@@ -846,7 +857,6 @@ while True:
         while not (run / 'released').exists():
             assert time.monotonic() < end
             time.sleep(.02)
-        assert (run / 'private' / 'sleep-broker-url').exists()
         viewers[0].kill()
         viewers[0].wait(5)
         time.sleep(.5)
@@ -855,7 +865,7 @@ while True:
             status.request('GET', '/api/status')
             response = status.getresponse()
             body = json.loads(response.read())
-            assert response.status == 200 and body['schema'] == 'computer-status/3'
+            assert response.status == 200 and body['schema'] == 'computer-status/4'
             status.request('GET', f'/api/source/{SESSION}-1')
             frame_resp = status.getresponse()
             assert frame_resp.status == 200 and frame_resp.read() == b'\x89PNG\r\n\x1a\nfixture'
@@ -890,7 +900,8 @@ def test_default_entry_points_preserve_root_none_into_preflight(tmp_path, monkey
     with pytest.raises(ValueError, match='stop-after-preflight'):
         guard.run_supervised(run)
     with pytest.raises(ValueError, match='stop-after-preflight'):
-        campaign_run.run_campaign(run, capabilities=CAPS)
+        campaign_run.run_campaign(run, capabilities=CAPS, fence_token='f', supervisor_pause_url='http://x/api/pause',
+                                  admission_release_token='t', supervisor_fd=0)
     assert seen == [None, None]
 
 

@@ -10,7 +10,7 @@ One [campaign custodian](../../tools/campaign_run.py) owns fresh mechanical targ
 store/server lifetime and final cleanup. The [driver](../../tools/campaign_player.py)
 rotates the frozen [player host](../contracts/player-host.md)/MCP groups under one
 original lease. The [package validator](../../tools/campaign_package.py) is authoritative
-for the closed `campaign-run/19` admission. Admission is that package check alone: it reads
+for the closed `campaign-run/20` admission. Admission is that package check alone: it reads
 no game phase or identity, and no semantic mission service exists.
 
 A run is launched through [the maintained supervisor](campaign-supervision.md),
@@ -24,30 +24,40 @@ does not accept gameplay.
 ## Frozen data
 
 Select one fresh canonical project-local directory under `.runtime/computer-sessions/`.
-Its manifest binds the exact clean source commit and SHA256 of eight required inputs
-(`route.json`, `mcp-template.json`, `context.txt`, `prompt.txt`, `target.json`,
-`delivered-knowledge.json`, `source-index.json` and `working-state.json`). The seven inputs
+Its manifest binds the exact clean source commit and SHA256 of seven required inputs
+(`route.json`, `mcp-template.json`, `context.txt`, `prompt.txt`,
+`delivered-knowledge.json`, `source-index.json` and `working-state.json`). The six inputs
 other than `delivered-knowledge.json` are each at most 1 MiB. Create the knowledge file in the
 [export step](#freeze-delivered-knowledge), including for empty knowledge, alongside the
 frozen same-lineage `player-source-index/2` (`source-index.json`) and starting
 `player-working-state/5` (`working-state.json`, empty when starting fresh).
-It also freezes native executable/adapter bytes, bounded initial target files,
-shared-lock path, explicit `player-journal/3` store (`player_store`), player host argv, effort,
-loopback port, the per-operation `operation_bounds`, the `recovery` rate breakers, the
+It also freezes the one bound `target` descriptor (below), bounded initial target files,
+the explicit `player-journal/3` store (`player_store`), player host argv, effort,
+loopback port, the `recovery` rate breakers, the
 [`storage`](#storage-and-recovery-bounds) policy, the `finish_up` grace, the `lineage` binding
 (`key`, `config_sha256`, `parent_checkpoint_sha256`, `claim_id`), the `authorization` reference
-(`id`, `policy_sha256`) to the [spend envelope](#spend-authorization), the optional
-`experiment_overlay` (always null) and the operator-only [`labels`](#operator-labels) (`world` and `lineage`).
-The immutable `lineage-config/2` that the lineage key selects holds the settings that outlive one
+(`id`, `policy_sha256`) to the [spend envelope](#spend-authorization), and the operator-only [`labels`](#operator-labels) (`world` and `lineage`).
+The immutable `lineage-config/3` that the lineage key selects holds the settings that outlive one
 package: whether [newer knowledge versions reach a running actor](#live-knowledge-updates)
 (`live_knowledge_updates`), the optional `curator` runner binding with its
-`drain_seconds`, the `persistence` mode, and the same `storage`, `recovery` and `finish_up` values the
+`drain_seconds`, and the same `storage`, `recovery` and `finish_up` values the
 package repeats. Source/directory mismatch refuses before launch.
 The [player ports contract](../contracts/player-ports.md#player-journal)
 governs which journals the package can reopen.
 
-`target.json` has explicit argv/cwd/environment; its first executable and selected
-working directory are absolute. Keep the prepared wrapper/windowed project userdir
+The manifest's `target` is one bound prepared-target descriptor with the closed fields
+`executable` and `adapter` (each `{path, sha256}`: the installed game binary and the qualified
+bridge), `argv` (1–32 explicit strings whose first entry is a frozen `initial_files` wrapper), `cwd` and `userdir`
+(canonical project-local directories, never symlinks), `env` and `lock` (the exact shared game lock
+of the preparation/userdir). The launch itself names the attested executable and userdir: either
+`argv` is exactly the prepared wrapper whose bytes `harness/prepared_app.py` generates for the
+project root (it executes the prepared executable with the prepared userdir), or `argv[0]` is the
+attested executable and the userdir appears as an argument or is the working directory. Preflight
+verifies it, and the custodian verifies the same descriptor again under the held game lock immediately
+before launch; that one descriptor supplies the launch and the save capture, so the launched
+executable, adapter, wrapper, working directory and userdir are the frozen ones; nothing about the
+target is derived from another path.
+Keep the prepared wrapper/windowed project userdir
 and normal input configuration. The target receives only the permitted environment
 and inherited mechanical descriptors, not provider credentials.
 The custodian creates `.runtime/logs/` before launch for the prepared wrapper's log.
@@ -68,7 +78,7 @@ Freeze the player guide/current schema and ongoing user objective in context/pro
 Select the [Benchmark](../../data/assignments/benchmark-profile.md) or
 [Authentic Campaign](../../data/assignments/authentic-campaign-profile.md) assignment
 profile for the campaign and freeze its bytes, with the campaign brief's game bindings,
-into `prompt.txt`. Both profiles run on the same `campaign-run/19` package and
+into `prompt.txt`. Both profiles run on the same `campaign-run/20` package and
 `player-working-state/5`; the
 [profile split](../workflows/campaign-admission.md) owns what each requires.
 Keep experiment plans and stop rules in operator files.
@@ -98,9 +108,8 @@ Freeze one explicitly selected route per finite admission, with no hidden fallba
 changed routing requires a fresh package.
 
 This is an engineering preparation step, outside the deciding player's tools.
-Prepare the required inputs before hashing the package. Use the closed `target.json`
-shape
-`{"argv":["ABSOLUTE_PREPARED_WRAPPER"],"cwd":"ABSOLUTE_PROJECT_ROOT","env":{}}`.
+Prepare the required inputs before hashing the package. Use the closed `target`
+shape shown in the manifest below.
 Normal wrapper preparation supplies the windowed project userdir. Optional target
 environment names are only PATH, LANG, SDL_AUDIODRIVER, SDL_VIDEODRIVER,
 DYLD_LIBRARY_PATH and DYLD_FRAMEWORK_PATH; never include credentials. The
@@ -127,34 +136,36 @@ successor binding), and `authorization.policy_sha256` is the `policy_sha256` of 
 
 ```json
 {
-  "schema": "campaign-run/19",
+  "schema": "campaign-run/20",
   "session": "NEW_32_LOWERCASE_HEX_ID",
   "source_commit": "EXACT_40_HEX_CLEAN_HEAD",
   "labels": {"world": "WORLD_LABEL", "lineage": "LINEAGE_LABEL"},
   "context": {},
   "files": {
     "route.json": "SHA256", "mcp-template.json": "SHA256",
-    "context.txt": "SHA256", "prompt.txt": "SHA256", "target.json": "SHA256",
+    "context.txt": "SHA256", "prompt.txt": "SHA256",
     "delivered-knowledge.json": "SHA256", "source-index.json": "SHA256",
     "working-state.json": "SHA256"
   },
   "private_files": {"knowledge-full.json": "SHA256", "units.json": "SHA256"},
   "initial_files": {"ABSOLUTE_PREPARED_WRAPPER": "SHA256", "ABSOLUTE_OPTIONS_FILE": "SHA256"},
-  "native": {"path": "ABSOLUTE_INSTALLED_GAME_BINARY", "sha256": "SHA256"},
-  "library": {"path": "ABSOLUTE_QUALIFIED_BRIDGE", "sha256": "SHA256"},
-  "shared_lock": "ABSOLUTE_PROJECT_ROOT/.runtime/bridge/game.lock",
+  "target": {
+    "executable": {"path": "ABSOLUTE_INSTALLED_GAME_BINARY", "sha256": "SHA256"},
+    "adapter": {"path": "ABSOLUTE_QUALIFIED_BRIDGE", "sha256": "SHA256"},
+    "argv": ["ABSOLUTE_PREPARED_WRAPPER"], "cwd": "ABSOLUTE_PROJECT_ROOT", "env": {},
+    "userdir": "ABSOLUTE_PROJECT_ROOT/PREPARED_USERDIR",
+    "lock": "ABSOLUTE_PROJECT_ROOT/.runtime/bridge/game.lock"
+  },
   "player_store": "ABSOLUTE_SELECTED_CURRENT_PLAYER_SQLITE",
   "host": {"argv": ["ABSOLUTE_EXISTING_NODE_EXECUTABLE", "ABSOLUTE_PROJECT_ROOT/tools/player_host/run.mjs"]},
   "effort": "medium", "port": 8766,
-  "operation_bounds": {},
   "recovery": {"consecutive_failures": 5, "failures_per_hour": 30, "backoff_seconds": 10},
-  "storage": {"floor_bytes": 536870912, "finish_bytes": 1073741824,
+  "storage": {"finish_bytes": 1073741824,
               "recent_frame_seconds": 300, "pin_all_frames": false},
   "finish_up": {"grace_seconds": 600},
   "lineage": {"key": "LINEAGE_KEY_32_HEX", "config_sha256": "SHA256",
               "parent_checkpoint_sha256": null, "claim_id": "NEW_32_LOWERCASE_HEX_ID"},
-  "authorization": {"id": "SELECTED_ENVELOPE_ID", "policy_sha256": "SHA256"},
-  "experiment_overlay": null
+  "authorization": {"id": "SELECTED_ENVELOPE_ID", "policy_sha256": "SHA256"}
 }
 ```
 
@@ -166,12 +177,13 @@ value outside them before any native effect.
 
 | Field | Meaning and bound |
 | --- | --- |
-| `operation_bounds` | An object that must not carry `max_inputs`, `max_requests`, `max_frames` or `max_bytes`. The bounds that apply to one operation are in [`harness/computer/protocol.py`](../../harness/computer/protocol.py): at most 64 KiB of packet header and 64 MiB of PNG payload per capture, the 5 s start deadline for the first command event, and the closed key, text and click shapes of a request. |
 | `recovery` | Rolling breakers, not lifetime ceilings: `consecutive_failures` 0–100, `failures_per_hour` 0–3600 and `backoff_seconds` 0–300 between recovery attempts. |
-| `storage` | `floor_bytes` and `finish_bytes` (integers, `0 <= floor_bytes <= finish_bytes`), `recent_frame_seconds` (finite, non-negative) and `pin_all_frames` (Boolean). Defaults are 512 MiB, 1 GiB, 300 s and `false`. Eviction acts on `finish_bytes`; `floor_bytes` is validated and carried but no code path reads it. |
+| `storage` | `finish_bytes` (non-negative integer), `recent_frame_seconds` (finite, non-negative) and `pin_all_frames` (Boolean). Defaults are 1 GiB, 300 s and `false`. Eviction acts on `finish_bytes`. |
 | `finish_up` | `grace_seconds` 1–1800: how long a finishing actor may run after a [finish-up request](#ending-reserve-and-external-stop) before the custodian stops it. |
 
-The session store (`computer-session/2`, SQLite WAL) sets `PRAGMA journal_size_limit` to
+The bounds that apply to one operation are fixed in [`harness/computer/protocol.py`](../../harness/computer/protocol.py), not in the package: at most 64 KiB of packet header and 64 MiB of PNG payload per capture, the 5 s start deadline for the first command event, and the closed key, text and click shapes of a request.
+
+The session store (`computer-session/3`, SQLite WAL) sets `PRAGMA journal_size_limit` to
 64 MiB (a post-checkpoint truncation limit, not a hard WAL ceiling while a reader pins WAL
 frames), runs opportunistic `wal_checkpoint(TRUNCATE)`, and truncates the WAL when it seals.
 After each native capture returns and before writing the PNG to the store, the runtime reserves
@@ -212,11 +224,11 @@ discovery accepts current packages only. Freeze all hashes in `files` and
 files reach the player.
 
 
-Every unit is delivered: `private/units.json` records the unit layout with `seed: null`.
+Every unit is delivered: `private/units.json` is the `knowledge-units/2` unit layout of the frozen knowledge.
 
 ### Live knowledge updates
 
-`live_knowledge_updates` is a required Boolean in the frozen `lineage-config/2`. With `false`, every
+`live_knowledge_updates` is a required Boolean in the frozen `lineage-config/3`. With `false`, every
 actor plays the frozen version for the whole lineage session. With `true`, on each poll the
 driver adopts the highest newer version the
 [curator runner](../components/curator.md#delivery-to-a-running-actor) has confirmed and
@@ -238,8 +250,7 @@ after a restore.
 Set it only for a lineage whose configuration names a curator runner
 ([supervision](campaign-supervision.md#freeze-launch-and-inspect)); without the
 runner no newer version arrives and play keeps the frozen version. Preflight refuses
-a `private/units.json` that records a withholding seed or a study draw, and
-`experiment_overlay` must be null.
+a `private/units.json` that is not exactly that layout.
 
 <a id="spend-limit"></a>
 
@@ -292,7 +303,7 @@ spectator use these values to describe the run; the lineage key is the hash of t
 
 Strings are printable ASCII only (space through `~`), with no control or non-ASCII
 characters, and neither label is null. A missing field, extra field or out-of-bound value refuses the
-package before effects, like the rest of the manifest. Preflight accepts only `campaign-run/19`.
+package before effects, like the rest of the manifest. Preflight accepts only `campaign-run/20`.
 
 The required top-level `context` object (`{}` by default) declares 0 to 8 **run-wide
 invariant** axes (`[a-z][a-z0-9_]{0,31}`, never `game`, `world` or `lineage`; printable
@@ -320,7 +331,6 @@ wins durably; later requests find the existing one. Recorded causes are:
 | `spend-reserve-reached` | The broker, when an ordinary foreground request is refused by the protected reserve; the finishing foreground may then draw it |
 | `broker-crash` | The supervisor, when the broker thread has stopped |
 | `operator` | `python -m tools.campaign_resume request-finish-up --run RUN [--reason TEXT]` |
-| `experiment-policy` | Retired: its only requester, the experiment overlay, no longer exists |
 
 The driver delivers the request to the running actor as an `orderly_stop` control and gives it
 `finish_up.grace_seconds` from the request's `observed_at` (or until its earlier `hard_deadline`); at expiry the custodian fences input.
@@ -356,8 +366,10 @@ before starting native. The driver writes its close-out to `driver.json`.
 Both the driver and the custodian receipt carry the exact package references.
 The custodian writes `ready.json` after starting
 its service. The driver creates exclusive per-actor inputs/host traces and
-operator-only resource notes. `frozen.json` is `player-host-inputs/9`, which also binds
-the actor's one-time `opening.txt`.
+operator-only resource notes. `frozen.json` is `player-host-inputs/10`, which also binds
+the actor's one-time `opening.txt` and its `source-availability.json`: the custodian-owned
+`player-source-availability/1` projection (`session`, `indexed`, `available`) of which frozen Board
+source pins are indexed and still retained, which the host reads instead of probing the filesystem.
 With [live knowledge updates](#live-knowledge-updates) each actor directory also
 holds `knowledge-updates.jsonl` and the adopted versions under `knowledge/`.
 The driver passes the frozen `working-state.json` through `--working-state` and
@@ -428,7 +440,7 @@ fence remains `interrupted` through adapter closure.
 Generic stop control can succeed without a normal native exit. Apply any separately
 frozen game-persistence or exit criterion to its own evidence lane, using
 [the settlement contract](../contracts/player-host.md#settlement-and-handoff).
-The separately persisted `driver.json` summary (`player-driver/11`, bound by `receipt.json`'s
+The separately persisted `driver.json` summary (`player-driver/12`, bound by `receipt.json`'s
 `driver_ref`) is a bounded root summary
 (`session`, `outcome`, `finish_up`, `actor_count`, `last_actor`, `actor_index_sha256`,
 `board_tip`, `operation_tail`, `settled_through`, `terminal_unacknowledged_input`).
@@ -493,7 +505,7 @@ unknown entry records native-channel EOF, none is partial, and native exited wit
 code 0 and no signals. The lock-captured save manifest must be bound to the sealed custodian
 receipt (`save_evidence_ref`).
 
-A lineage's `lineage-head/3` is created with its `lineage-config/2` and moves only by closeout
+A lineage's `lineage-head/4` is created with its `lineage-config/3` and moves only by closeout
 (see [lineage checkpoints](migration.md#lineage-checkpoints)); there is no conversion of a
 retained predecessor. After a claimed run closes cleanly, the supervisor advances
 the head (`advance_on_closeout`); if that advancement was deferred, run
@@ -504,30 +516,20 @@ saves without touching them; before native launch of the successor, the custodia
 `expected-save-manifest.jsonl` and the parent checkpoint's `save_manifest_sha256`, and verifies
 the successor's frozen `working-state.json` against the parent checkpoint's `board_tip`
 under `.runtime/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`.
-Persistence is judged from the receipt-bound userdir inventory and normal native exit; the
-lineage configuration's `persistence` object has no further live effect.
+Persistence is judged from the receipt-bound userdir inventory and normal native exit.
 
 The lineage key is the first 32 hex characters of SHA-256 over canonical JSON
 `[world, lineage]`. Print it with
 `python -m tools.lineage_head key --world WORLD --lineage LINEAGE`.
-Under `.runtime/lineages/KEY/`, `config.json` is the immutable `lineage-config/2`, `head.json` is the
-active `lineage-head/3` and `lineage.lock` serializes changes. The head holds the configuration digest, the
+Under `.runtime/lineages/KEY/`, `config.json` is the immutable `lineage-config/3`, `head.json` is the
+active `lineage-head/4` and `lineage.lock` serializes changes. The head holds the configuration digest, the
 latest `checkpoint` and its digest (null until the first clean closeout), and at most one launch
 `claim`. A checkpoint pins the clean `session`, its parent checkpoint digest, the closeout (terminal)
-digest, the save-manifest digest, and the plan commit, knowledge commit, notes tip and source
-catalog tip where present. Plan commits are kept under `board-commits/`. A launch claim binds one
+digest, the save-manifest digest and the plan commit (`board_tip`). Plan commits are kept under `board-commits/`. A launch claim binds one
 successor session, claim ID and manifest digest and is in state `starting`, `active` or
 `paused_terminal`. A `starting` claim is written before the supervisor publishes `watch-start.json`
 and becomes `active` once it is published (a two-phase launch). `paused_terminal` is written by
-Emergency Pause and refuses every later launch, advance and Resume on that lineage. The head's
-`notes_tip`, when non-null, is the 64-hex SHA-256 of a verified content-addressed `operational-notes/2`
-artifact under `.runtime/lineages/KEY/operational-notes/<sha256>.json`, and an active claim's
-progress sits in `notes-head.json` (`operational-notes-head/1`). `tools/campaign_player.py`
-freezes the verified revision as a separate `operational-notes.json` actor input, and
-`tools/player_host/host.mjs` renders it as a separate fenced non-authoritative user message
-alongside `prompt.txt` (leaving package `context.txt` and `prompt.txt` pure `OPERATOR_CONTRACT`,
-while `trace-projection/4` omits `operational-notes.json` and redacts Notes phrases from
-projected player prose).
+Emergency Pause and refuses every later launch, advance and Resume on that lineage.
 
 ```sh
 python -m tools.campaign_resume request-finish-up --run .runtime/computer-sessions/PREDECESSOR
@@ -551,7 +553,7 @@ wins; terminal or Pause evidence refuses it). Launch claims follow three distinc
    pass that bare working state file to `tools.source_index --prior-working-state`; if `board_tip`
    is null, omit `--prior-working-state` so an empty `player-working-state/5` is written. Resume requires a current working-state checkpoint. Start a fresh lineage after a working-state schema cutover.
 2. `tools/campaign_package.freeze_manifest` writes `manifest.json` (generating its own fresh
-   `lineage.claim_id`) and `lineage-config/2` without acquiring a launch claim; multiple candidate
+   `lineage.claim_id`) and `lineage-config/3` without acquiring a launch claim; multiple candidate
    packages may be prepared against the same parent checkpoint.
 3. The supervisor (`tools/campaign_supervision.py`) acquires the exclusive two-phase launch claim
    (`starting` before `watch-start.json` is published, then `active`) at launch under the shared
@@ -591,7 +593,7 @@ python -m tools.spend_authorization create AUTHORIZATION --lineage-key LINEAGE_K
 ```
 
 One rolling envelope (`limit_usd`, `finish_reserve_usd`, `expires_at`) serves the foreground
-player, live curator and hygiene, and Sleep with no per-admission slices and no
+player and live curator and hygiene with no per-admission slices and no
 background sub-caps. The supervisor resolves the provider credential from the environment or
 the mapped keychain item and hands it only to its own loopback broker (`tools/spend_broker.py`),
 which injects it on each upstream request. Hosts receive scoped capability URLs. Each request
@@ -601,7 +603,7 @@ Only the finishing foreground may draw the reserve. The envelope stores running 
 in nano-USD or finer units when an amount requires more precision. Wire dollars use canonical
 decimal text.
 
-Construct the unstarted `campaign-run/19` package with explicit world and lineage labels. The
+Construct the unstarted `campaign-run/20` package with explicit world and lineage labels. The
 package's `authorization` reference pins the envelope ID and its `policy_sha256`; the supervisor
 refuses a launch whose envelope is revoked, expired or bound to another lineage key or policy
 digest. The envelope's `expires_at` is also a finish-up trigger: within `finish_up.grace_seconds` of
@@ -627,7 +629,7 @@ owns the slot. A capacity deferral releases it without resetting the failure cou
 leaves the breaker half-open. A successful probe closes the breaker, and a failed probe
 reopens it with backoff.
 
-On non-Pause closeout the supervisor closes new background (`curator`/`sleep`) broker
+On non-Pause closeout the supervisor closes new background (`curator`) broker
 admission (`402 broker-closing`) and waits up to 20 s for already-dispatched background
 holds to settle before terminating the curator runner.
 

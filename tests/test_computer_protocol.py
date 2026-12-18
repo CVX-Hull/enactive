@@ -95,8 +95,8 @@ class ComputerProtocolTests(unittest.TestCase):
         self.assertEqual(
             (protocol.SCHEMA, protocol.OPERATION_SCHEMA, protocol.START_SCHEMA,
              protocol.READY_SCHEMA, protocol.STATUS_SCHEMA, protocol.SESSION_SCHEMA),
-            ('computer-request/4', 'computer-operation/2', 'computer-start/2',
-             'computer-ready/2', 'computer-status/3', 'computer-session/2'))
+            ('computer-request/4', 'computer-operation/3', 'computer-start/2',
+             'computer-ready/3', 'computer-status/4', 'computer-session/3'))
         self.assertEqual(protocol.actor_id_ordinal('actor-1024'), 1024)
         for actor in ('actor-0', 'actor-01', 'actor-+1', 'actor-1\n', 'actor-١', 1):
             with self.subTest(actor=actor), self.assertRaises(ControlError):
@@ -113,8 +113,8 @@ class ComputerProtocolTests(unittest.TestCase):
         self.assertEqual(policy, protocol.DEFAULT_STORAGE_POLICY)
         self.assertIsNot(policy, protocol.DEFAULT_STORAGE_POLICY)
         for invalid in (
-            dict(policy, extra=1), dict(policy, floor_bytes=-1), dict(policy, finish_bytes=0),
-            dict(policy, floor_bytes=False), dict(policy, finish_bytes=1.5),
+            dict(policy, extra=1), dict(policy, floor_bytes=0), dict(policy, finish_bytes=-1),
+            dict(policy, finish_bytes=False), dict(policy, finish_bytes=1.5),
             dict(policy, recent_frame_seconds=float('inf')), dict(policy, recent_frame_seconds=float('nan')),
             dict(policy, recent_frame_seconds=-1), dict(policy, pin_all_frames=1),
         ):

@@ -1,8 +1,7 @@
-"""Shared validators for `campaign-watch-start/5`, `campaign-watch-terminal/5`,
-`operational-notes-head/1`, and strict integer sighting order.
+"""Shared validators for `campaign-watch-start/5`, `campaign-watch-terminal/5`, and strict integer sighting order.
 
 Neutral: standard library plus `harness.jsonio` and `harness.finish_up` only, so
-supervision, lineage, resume, evaluation, trace, curator, and Sleep all share one
+supervision, lineage, resume, evaluation, trace and curator all share one
 authoritative contract implementation without violating Import Linter boundaries.
 """
 from __future__ import annotations
@@ -26,7 +25,6 @@ RECEIPT_FILE = 'receipt.json'
 
 WATCH_START_SCHEMA = 'campaign-watch-start/5'
 WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/5'
-OPERATIONAL_NOTES_HEAD_SCHEMA = 'operational-notes-head/1'
 
 WATCH_START_FIELDS = frozenset({
     'schema', 'session', 'claim_id', 'manifest_sha256', 'viewer_port', 'source_commit',
@@ -40,18 +38,12 @@ WATCH_TERMINAL_OUTCOMES = frozenset({
 })
 ADVANCE_ELIGIBLE_OUTCOMES = frozenset({'completed', 'orderly_stop'})
 
-OPERATIONAL_NOTES_HEAD_FIELDS = frozenset({
-    'schema', 'lineage_key', 'session_id', 'claim_id', 'parent_checkpoint_sha256',
-    'notes_sha256', 'notes_cursor', 'pinned_inputs_sha256',
-})
-
 MAX_SAFE_INT = (1 << 53) - 1
 
 _HEX32_RE = re.compile(r'\A[0-9a-f]{32}\Z')
 _HEX64_RE = re.compile(r'\A[0-9a-f]{64}\Z')
 _COMMIT_RE = re.compile(r'\A[0-9a-f]{7,40}\Z')
 _ACTOR_ID_RE = re.compile(r'\Aactor-([1-9][0-9]*)\Z')
-_LINEAGE_KEY_RE = re.compile(r'\A[a-z0-9][a-z0-9._-]{0,63}\Z')
 _MAX_ARTIFACT_BYTES = 262_144
 
 
@@ -336,28 +328,3 @@ def verify_watch_terminal_on_disk(
         require_zero_actors=(outcome == 'failed_pre_actor'),
     )
     return terminal, receipt
-
-
-def validate_operational_notes_head(value: object) -> dict[str, Any]:
-    """Validate one `operational-notes-head/1` active-lineage pointer."""
-    if type(value) is not dict or set(value) != OPERATIONAL_NOTES_HEAD_FIELDS:
-        raise ValueError('Invalid operational-notes-head/1 fields')
-    if value['schema'] != OPERATIONAL_NOTES_HEAD_SCHEMA:
-        raise ValueError(f'Expected {OPERATIONAL_NOTES_HEAD_SCHEMA!r}')
-    if not isinstance(value['lineage_key'], str) or _LINEAGE_KEY_RE.fullmatch(value['lineage_key']) is None:
-        raise ValueError('Invalid operational-notes-head lineage_key')
-    if not is_hex32(value['session_id']):
-        raise ValueError('Invalid operational-notes-head session_id')
-    if not is_hex32(value['claim_id']):
-        raise ValueError('Invalid operational-notes-head claim_id')
-    parent_sha = value['parent_checkpoint_sha256']
-    if parent_sha is not None and not is_hex64(parent_sha):
-        raise ValueError('Invalid operational-notes-head parent_checkpoint_sha256')
-    if not is_hex64(value['notes_sha256']):
-        raise ValueError('Invalid operational-notes-head notes_sha256')
-    cursor = value['notes_cursor']
-    if type(cursor) is not int or not (0 <= cursor <= MAX_SAFE_INT):
-        raise ValueError('Invalid operational-notes-head notes_cursor')
-    if not is_hex64(value['pinned_inputs_sha256']):
-        raise ValueError('Invalid operational-notes-head pinned_inputs_sha256')
-    return value

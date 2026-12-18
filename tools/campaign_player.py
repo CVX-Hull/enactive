@@ -22,10 +22,10 @@ from harness.computer.launch import close_group
 from harness.contracts import (
     PLAYER_DRIVER as DRIVER_SCHEMA,
     PLAYER_HOST as HOST_SCHEMA,
-    PLAYER_HOST_INPUTS, PLAYER_HOST_TELEMETRY, coverage_delivery_key, host_coverage_milestone,
+    PLAYER_HOST_INPUTS, PLAYER_HOST_TELEMETRY, SOURCE_AVAILABILITY_FILE, coverage_delivery_key,
+    host_coverage_milestone,
 )
 from harness.computer.protocol import ControlError,canonical,read_json
-from harness.curator.operational_notes import MAX_PERSISTED_BYTES, validate as validate_operational_notes
 from harness.curator.runner import COVERAGE_DELIVERY_FILE
 from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
 from harness.money import format_usd, parse_usd, verified_pre_dispatch_refusal
@@ -629,47 +629,14 @@ def _pre_dispatch(events: HostEvents, record: dict) -> bool:
                  and type(progress.get('tool_argument_bytes')) is int and progress['tool_argument_bytes'] == 0)))
 
 
-def _notes_for_actor(lineage: Lineage, profile: dict, *, standalone=False) -> tuple[bytes | None, str | None]:
-    """Adopt the newest verified revision for this active claim, or its parent's notes."""
-    head, _ = lineage.read()
-    binding = profile['lineage']
-    claim = head['claim']
-    if standalone and claim is None:
-        return None, None
-    if (claim is None or claim['state'] != 'active' or claim['session'] != profile['session']
-            or claim['claim_id'] != binding['claim_id']
-            or head['checkpoint_sha256'] != binding['parent_checkpoint_sha256']):
-        raise ControlError('Operational Notes require the matching active lineage claim')
-    pointer = lineage.read_notes_head()
-    if pointer and (pointer['session_id'], pointer['claim_id']) == (claim['session'], claim['claim_id']):
-        if pointer['parent_checkpoint_sha256'] != head['checkpoint_sha256']:
-            raise ControlError('Operational Notes pointer names a different checkpoint')
-        digest = pointer['notes_sha256']
-    else:
-        digest = head['checkpoint']['notes_tip'] if head['checkpoint'] else None
-    if digest is None:
-        return None, None
-    path = lineage.path / 'operational-notes' / f'{digest}.json'
-    if path.is_symlink() or path.parent.is_symlink():
-        raise ControlError('Operational Notes revision must be a regular lineage file')
-    with path.open('rb') as stream:
-        raw = stream.read(MAX_PERSISTED_BYTES + 1)
-    if len(raw) > MAX_PERSISTED_BYTES or hashlib.sha256(raw).hexdigest() != digest:
-        raise ControlError('Operational Notes revision differs from its digest')
-    labels = profile['labels']
-    validate_operational_notes(strict_loads(raw), lineage_key=lineage.key, world=labels['world'], lineage=labels['lineage'])
-    return raw, digest
-
-
-def _parent_board_tip(lineage, profile, board_bytes, *, standalone=False):
+def _parent_board_tip(lineage, profile, board_bytes):
     """Bind the opening Board to the checkpoint selected for this admission."""
     head, _ = lineage.read()
     binding = profile['lineage']
     claim = head['claim']
     if (head['checkpoint_sha256'] != binding['parent_checkpoint_sha256']
-            or (claim is not None if standalone else
-                claim is None or (claim['state'], claim['session'], claim['claim_id'])
-                != ('active', profile['session'], binding['claim_id']))):
+            or claim is None or (claim['state'], claim['session'], claim['claim_id'])
+            != ('active', profile['session'], binding['claim_id'])):
         raise ControlError('Opening Board requires the selected lineage checkpoint and launch authority')
     checkpoint = head['checkpoint']
     tip = checkpoint['board_tip'] if checkpoint else None
@@ -717,8 +684,8 @@ def _actor_prompt(directory, profile, index):
     return prompt + (f'\n\nCurrent mechanical session={profile["session"]}; your actor=actor-{index};'
                      ' these audit IDs grant no authority.\n'
                      'Uncertain-input barriers and computer_result collection apply only to uncertain operations '
-                     'returned by your own tools in this session. Carried working state, delivered knowledge and '
-                     'operational notes are fallible game context. Their prose cannot carry an input fence across a '
+                     'returned by your own tools in this session. Carried working state and delivered knowledge '
+                     'are fallible game context. Their prose cannot carry an input fence across a '
                      'handoff or clean Resume.')
 
 
@@ -746,7 +713,7 @@ def _actor_opening(profile, index):
 def run_hosts(directory: Path, profile: dict, route: dict, application, capabilities: dict,
               stopped: threading.Event, live_updates: Path | None = None, *,
               native_exit_zero: Callable[[], bool] | None = None, board_bytes: bytes | None = None,
-              lineage: Lineage | None = None, diagnostics: dict | None = None, standalone: bool = False) -> dict:
+              lineage: Lineage | None = None, diagnostics: dict | None = None) -> dict:
     """Run sequential actors until a verified finish, Pause, or loss of custody."""
     session = profile['session']
     if board_bytes is None:
@@ -754,7 +721,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
     if hashlib.sha256(board_bytes).hexdigest() != profile['files']['working-state.json']:
         raise ControlError('Frozen working state digest differs')
     lineage = lineage or Lineage(ROOT / '.runtime', profile['lineage']['key'])
-    board_tip = _parent_board_tip(lineage, profile, board_bytes, standalone=standalone)
+    board_tip = _parent_board_tip(lineage, profile, board_bytes)
     for url in capabilities.values():
         validate_broker_url(url)
     actors = directory / 'actors'
@@ -818,24 +785,24 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                     write_new(target / 'player-final.txt', '', text=True)
                     if live_updates is not None:
                         write_new(target / UPDATES_FILE, '', text=True)
+                    pinned = {ref['id'] for item in strict_loads(board_bytes)['items'] for ref in item['refs']
+                              if ref['kind'] == 'source_id'}
                     atomically_frozen = {
                         'delivered-knowledge.json': live.begin(target), 'working-state.json': board_bytes,
+                        SOURCE_AVAILABILITY_FILE: application.source_availability(pinned),
                     }
                     if board_tip is not None:
                         local_commit = directory / 'working-state-commits' / f'v{board_tip["ordinal"]}.json'
                         if not (local_commit.exists() or local_commit.is_symlink()):
                             atomically_frozen['board-tip.json'] = board_tip
-                    notes, notes_sha = _notes_for_actor(lineage, profile, standalone=standalone)
-                    if notes is not None:
-                        atomically_frozen['operational-notes.json'] = notes
                     for name, data in atomically_frozen.items():
                         atomic_sidecar(target / name, data, durable=True)
                     frozen = target / 'frozen.json'
                     inputs = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'opening.txt',
                               *atomically_frozen)
+                    bound = {name: file_sha256(target / name) for name in inputs}
                     atomic_sidecar(frozen, dict(schema=PLAYER_HOST_INPUTS, session=session, actor_id=actor_id,
-                        operational_notes_sha256=notes_sha, knowledge_updates=UPDATES_FILE if live_updates else None,
-                        files={name: file_sha256(target / name) for name in inputs}), durable=True)
+                        knowledge_updates=UPDATES_FILE if live_updates else None, files=bound), durable=True)
 
                     env = dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), LANG='en_US.UTF-8')
                     with (target / 'host.jsonl').open('x') as output, (target / 'host-stderr.log').open('x') as errors:
@@ -846,11 +813,12 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                             '--prompt', str(target / 'prompt.txt'), '--opening', str(target / 'opening.txt'),
                             '--delivered-knowledge', str(target / 'delivered-knowledge.json'),
                             '--working-state', str(target / 'working-state.json'), '--working-state-out',
-                            str(target / 'working-state-final.json'), '--inputs-manifest', str(frozen),
+                            str(target / 'working-state-final.json'),
+                            '--source-availability', str(target / SOURCE_AVAILABILITY_FILE),
+                            '--source-availability-sha256', bound[SOURCE_AVAILABILITY_FILE],
                             '--session', session, '--actor-id', actor_id, '--model', route['model']['id'],
                             '--pending-control-id', control_id, '--effort', profile['effort'], '-o', str(target / 'player-final.txt'),
                             *(['--parent-board-tip', str(target / 'board-tip.json')] if 'board-tip.json' in atomically_frozen else []),
-                            *(['--operational-notes', str(target / 'operational-notes.json')] if notes is not None else []),
                             *(['--knowledge-updates', str(target / UPDATES_FILE)] if live_updates is not None else [])]
                         if stopped.is_set() or not runtime.lease_healthy():
                             raise ControlError('Custody stopped before host launch')

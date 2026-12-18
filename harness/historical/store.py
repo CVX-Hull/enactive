@@ -1,12 +1,31 @@
-"""Frozen computer-session/1 and computer-operation/1 record decoding."""
+"""Frozen computer-session/1 and computer-operation/1 record decoding, and the sealed paged-store versions."""
 from pathlib import Path
 import sqlite3
 
+from harness.contracts import COMPUTER_OPERATION, COMPUTER_SESSION
 from harness.evaluation.core.records import EvaluationError, loads
 from harness.evaluation.core.sources import Operation, _connect_readonly
+from harness.trace.stores import STORE_USER_VERSION
 
 SESSION_SCHEMA = 'computer-session/1'
 OPERATION_SCHEMA = 'computer-operation/1'
+#: Paged session stores the shared snapshot reader can page, by `(user_version, schema)`, with the operation
+#: version their final records carry. `computer-session/2` stores (the `campaign-run/18` and `/19` archives)
+#: share every column the page reader selects; their native intents predate request kinds and action ordinals.
+PAGED_STORES = {
+    (2, 'computer-session/2'): 'computer-operation/2',
+    (STORE_USER_VERSION, COMPUTER_SESSION): COMPUTER_OPERATION,
+}
+
+
+def paged_store(db: sqlite3.Connection, where: str) -> tuple[tuple[int, str], str]:
+    """The `(user_version, schema)` of one sealed paged store and its operation version, or refuse."""
+    version = db.execute('PRAGMA user_version').fetchone()[0]
+    row = db.execute("SELECT value FROM metadata WHERE key='schema'").fetchone()
+    store = (version, loads(row[0], where) if row else None)
+    if store not in PAGED_STORES:
+        raise EvaluationError(f'{where}: unsupported session store {store[1]!r} (user_version {version})')
+    return store, PAGED_STORES[store]
 
 
 def _session_connection(path: Path) -> tuple[sqlite3.Connection, str]:

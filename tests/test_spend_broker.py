@@ -214,11 +214,11 @@ def test_hosts_see_neither_the_key_nor_the_upstream_and_cannot_choose_either(sta
     assert len(upstream.seen) == 1
 
 
-def test_a_sleep_capability_uses_frozen_routing_if_the_host_omits_it(stack):
+def test_a_curator_capability_uses_frozen_routing_if_the_host_omits_it(stack):
     upstream = Upstream()
     pinned = dict(only=['example'], order=['example'])
     _, broker, _ = stack(upstream, route_kwargs=dict(routing=pinned))
-    capability = broker.issue_token('sleep', 'sleep-session')
+    capability = broker.issue_token('curator', 'curator-session')
     for request in (request_body(), request_body(provider=None), request_body(provider=pinned)):
         assert post(broker, capability, request)[0] == 200
     status, headers, data = post(broker, capability, request_body(provider=dict(only=['other'])))
@@ -232,21 +232,23 @@ def test_all_lanes_share_one_pool_and_the_correlation_ids_are_persisted(stack):
     ledger, broker, route = stack(upstream, units=3)
     unit = unit_hold(route)
     upstream.cost = unit / 2
-    for lane in ('player', 'curator', 'sleep'):
-        capability = broker.issue_token(lane, f'{lane}-session')
-        status, _, _ = post(broker, capability, headers={'x-enactive-actor-id': f'actor-{lane}',
-                                                         'x-enactive-request-id': f'request-{lane}'})
+    callers = (('player', 'player-session'), ('curator', 'curator-session'), ('curator', 'other-session'))
+    for lane, session in callers:
+        capability = broker.issue_token(lane, session)
+        status, _, _ = post(broker, capability, headers={'x-enactive-actor-id': f'actor-{session}',
+                                                         'x-enactive-request-id': f'request-{session}'})
         assert status == 200
-    rows = {row['lane']: row for row in holds(ledger)}
-    assert {lane: (row['actor_id'], row['request_id'], row['state']) for lane, row in rows.items()} == {
-        lane: (f'actor-{lane}', f'request-{lane}', 'settled') for lane in rows} and len(rows) == 3
+    rows = {row['session']: row for row in holds(ledger)}
+    assert {session: (row['lane'], row['actor_id'], row['request_id'], row['state'])
+            for session, row in rows.items()} == {
+        session: (lane, f'actor-{session}', f'request-{session}', 'settled') for lane, session in callers}
     assert all(is_canonical_usd(row['hold_usd']) and is_canonical_usd(row['settled_usd']) for row in rows.values())
     assert ledger.status()['tracked_spend'] == format_usd(unit * Decimal('1.5'))
     # One lane may take everything left; there is no slice or sub-cap to hit first.
-    sleeper = broker.issue_token('sleep', 'sleep-session')
+    taker = broker.issue_token('curator', 'taker-session')
     for _ in range(2):
-        assert post(broker, sleeper)[0] == 200
-    status, headers, data = post(broker, sleeper)
+        assert post(broker, taker)[0] == 200
+    status, headers, data = post(broker, taker)
     assert status == 402 and refusal_code(headers, data) == 'envelope-exhausted'
     assert len(upstream.seen) == 5
 
@@ -312,8 +314,8 @@ def test_foreground_reaching_the_reserve_requests_finish_up_and_unlocks_it_only_
     directory = tmp_path / 'session'
     directory.mkdir()
     player = broker.issue_token('player', SESSION, session_dir=directory)
-    background = {lane: broker.issue_token(lane, f'{lane}-s', session_dir=directory)
-                  for lane in ('curator', 'sleep')}
+    background = {name: broker.issue_token('curator', f'{name}-s', session_dir=directory)
+                  for name in ('curator', 'hygiene')}
     for _ in range(2):
         assert post(broker, background['curator'])[0] == 200
     for lane, capability in background.items():
@@ -821,17 +823,17 @@ def test_keepalives_and_metadata_do_not_reset_idle_budget(stack, event):
     assert ledger.rate_breaker_status('router:curator:default')['failures'] == 1
 
 
-def test_a_stalled_sleep_call_takes_exactly_one_hold_and_upstream_attempt(stack):
+def test_a_stalled_background_call_takes_exactly_one_hold_and_upstream_attempt(stack):
     upstream = Upstream()
     upstream.script = keepalive_only(upstream)
     ledger, broker, _ = stack(upstream, route_kwargs=dict(semantic_idle_timeout=0.2))
-    status, headers, data = post(broker, broker.issue_token('sleep', 's'))
+    status, headers, data = post(broker, broker.issue_token('curator', 's'))
     assert status == 504 and refusal_code(headers, data) == 'upstream-stall'
     assert headers[DISPATCHED_HEADER.lower()] == '1'
     assert len(upstream.seen) == 1
     row, = holds(ledger)
     assert (row['state'], row['settled_usd']) == ('missing_usage', '0')
-    assert ledger.rate_breaker_status('router:sleep:default')['failures'] == 1
+    assert ledger.rate_breaker_status('router:curator:default')['failures'] == 1
 
 
 def test_a_pre_output_stall_takes_exactly_one_hold_and_never_sends_a_second_post(stack, tmp_path):
@@ -997,13 +999,13 @@ def test_close_background_admission_refuses_new_background_requests_without_abor
     upstream = Upstream(script)
     ledger, broker, _ = stack(upstream)
     curator_cap = broker.issue_token('curator', 'c-session')
-    sleep_cap = broker.issue_token('sleep', 's-session')
+    other_cap = broker.issue_token('curator', 'o-session')
     with ThreadPoolExecutor(max_workers=1) as pool:
         inflight = pool.submit(post, broker, curator_cap)
         assert started.wait(5)
         broker.close_background_admission()
         try:
-            for cap in (curator_cap, sleep_cap):
+            for cap in (curator_cap, other_cap):
                 status, headers, data = post(broker, cap)
                 assert status == 402 and refusal_code(headers, data) == 'broker-closing'
                 assert headers[DISPATCHED_HEADER.lower()] == '0'
@@ -1214,7 +1216,7 @@ def test_a_blocked_dns_lookup_cannot_run_past_the_request_deadline(stack, monkey
 
     monkeypatch.setattr(socket, 'getaddrinfo', blocked)
     try:
-        status, headers, data = post(broker, broker.issue_token('sleep', 's'), timeout=2)
+        status, headers, data = post(broker, broker.issue_token('curator', 's'), timeout=2)
         assert resolving.is_set()
         assert status == 504 and refusal_code(headers, data) == 'upstream-stall'
         assert headers[DISPATCHED_HEADER.lower()] == '0'
@@ -1275,7 +1277,7 @@ def test_sse_line_endings_deliver_output_before_the_upstream_completes(stack, pa
 
     upstream = Upstream(script)
     _, broker, _ = stack(upstream)
-    with raw_client(broker, broker.issue_token('sleep', 's')) as sock:
+    with raw_client(broker, broker.issue_token('curator', 's')) as sock:
         sock.settimeout(2)
         with http.client.HTTPResponse(sock) as response:
             try:

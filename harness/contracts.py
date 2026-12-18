@@ -6,27 +6,31 @@ import re
 from pathlib import Path
 import sys
 
-SPECTATOR_VIEW = 'spectator-view/16'
-COMPUTER_STATUS = 'computer-status/3'
+SPECTATOR_VIEW = 'spectator-view/17'
+COMPUTER_STATUS = 'computer-status/4'
 COMPUTER_SOURCE = 'computer-source/1'
 COMPUTER_PAUSE = 'computer-pause/1'
 COMPUTER_REQUEST = 'computer-request/4'
-COMPUTER_OPERATION = 'computer-operation/2'
+COMPUTER_OPERATION = 'computer-operation/3'
 COMPUTER_START = 'computer-start/2'
-COMPUTER_READY = 'computer-ready/2'
-COMPUTER_SESSION = 'computer-session/2'
+COMPUTER_READY = 'computer-ready/3'
+COMPUTER_SESSION = 'computer-session/3'
 COMPUTER_WIRE = 'computer-wire/1'
 COMPUTER_TARGET = 'computer-target/2'
 COMPUTER_RECEIPT = 'computer-receipt/2'
-CAMPAIGN_RUN = 'campaign-run/19'
-PLAYER_DRIVER = 'player-driver/11'
+CAMPAIGN_RUN = 'campaign-run/20'
+PLAYER_DRIVER = 'player-driver/12'
 CAMPAIGN_RECEIPT = 'campaign-receipt/11'
 PLAYER_HOST = 'player-host/20'
 PLAYER_HOST_TELEMETRY = 20
-PLAYER_HOST_INPUTS = 'player-host-inputs/9'
+PLAYER_HOST_INPUTS = 'player-host-inputs/10'
 DELIVERED_KNOWLEDGE = 'delivered-knowledge/7'
 PLAYER_KNOWLEDGE = 'player-knowledge/5'
 PLAYER_SOURCE_READ = 'player-source-read/3'
+#: The custodian's per-actor projection of which frozen Board source pins are indexed and still retained.
+SOURCE_AVAILABILITY = 'player-source-availability/1'
+#: The actor-frozen file holding that projection; `player-host-inputs/10` binds it by SHA-256.
+SOURCE_AVAILABILITY_FILE = 'source-availability.json'
 #: Where a `player-source-read/3` frame came from: the current mechanical session or a same-lineage ancestor.
 SOURCE_ORIGIN_SCOPES = ('current-session', 'ancestor-session')
 #: The fixed recall label on every available `player-source-read/3` result (LLM-visible).
@@ -120,8 +124,6 @@ CURATOR_RUNNER_EXAMINED = 'curator-runner-examined/3'
 CURATOR_RUNNER_STOPPED = 'curator-runner-stopped/1'
 CURATOR_GATE = 'curator-gate/3'
 CURATOR_COVERAGE = 'curator-coverage/2'
-SLEEP_CONSOLIDATION = 'sleep-consolidation/2'
-SLEEP_PINNED_INPUTS = 'sleep-pinned-inputs/1'
 CONTAINER_INDEX = 'container-index/1'
 CONTAINER_MANIFEST = 'container-manifest/1'
 SEALED_PROBE_EPISODES = 'sealed-probe-episodes/1'
@@ -149,6 +151,7 @@ CONTRACTS: dict[str, str] = dict(
     DELIVERED_KNOWLEDGE=DELIVERED_KNOWLEDGE,
     PLAYER_KNOWLEDGE=PLAYER_KNOWLEDGE,
     PLAYER_SOURCE_READ=PLAYER_SOURCE_READ,
+    SOURCE_AVAILABILITY=SOURCE_AVAILABILITY,
     PLAYER_JOURNAL=PLAYER_JOURNAL,
     PLAYER_WORKING_STATE=PLAYER_WORKING_STATE,
     PLAYER_HINT=PLAYER_HINT,
@@ -163,8 +166,6 @@ CONTRACTS: dict[str, str] = dict(
     CURATOR_RUNNER_STOPPED=CURATOR_RUNNER_STOPPED,
     CURATOR_GATE=CURATOR_GATE,
     CURATOR_COVERAGE=CURATOR_COVERAGE,
-    SLEEP_CONSOLIDATION=SLEEP_CONSOLIDATION,
-    SLEEP_PINNED_INPUTS=SLEEP_PINNED_INPUTS,
     CONTAINER_INDEX=CONTAINER_INDEX,
     CONTAINER_MANIFEST=CONTAINER_MANIFEST,
     SEALED_PROBE_EPISODES=SEALED_PROBE_EPISODES,

@@ -262,12 +262,15 @@ def test_short_result_of_a_partial_or_unknown_delivery_names_the_operation_and_t
     channel.unknown = True
     raw = call(app, actor, 'computer_input', {'actions': [key()]})
     assert raw['status'] == 'unknown'
-    for status in ('unknown', 'partial'):
-        record = dict(raw, status=status)
+    prefix = {'actions': 2, 'delivered': 1, 'remaining': 'refused', 'reason': 'Unsupported basic key'}
+    for status, delivery, next_step in (('unknown', raw['delivery'], 'computer_result'),
+                                        ('partial', prefix, 'Observe before continuing')):
+        record = dict(raw, status=status, delivery=delivery)
         result = mcp_call(SimpleNamespace(config={}, call=lambda name, args: (record, None, False)), 'computer_input')
         shown = json.loads(result.content[0].text)
         assert shown['status'] == status and shown['operation_id'] == raw['operation_id']
-        assert 'never replayed' in shown['reason'] and 'computer_result' in shown['reason']
+        assert 'never replayed' in shown['reason'] and next_step in shown['reason']
+        assert 'delivery' not in shown and 'observation' not in shown
         assert 'receipts' not in shown and 'session' not in shown and 'actor_id' not in shown
         assert result.structured_content['receipts'] == actor_result(record)['receipts']
     pending = dict(raw, status='pending', source=None)
@@ -276,6 +279,26 @@ def test_short_result_of_a_partial_or_unknown_delivery_names_the_operation_and_t
     refused = short_result(actor_result(dict(raw, status='refused', reason='Unsupported basic key')))
     assert refused['status'] == 'refused' and refused['reason'] == 'Unsupported basic key'
     assert refused['operation_id'] == raw['operation_id']  # a refusal can follow a part-delivered batch
+
+
+def test_unknown_or_unfinished_input_keeps_its_known_prefix_and_a_collected_frame_is_not_denied(service):
+    """I2: the model reads the delivered prefix of an unresolved input, and never "no new observation"
+    beside a frame collected after the operation ended."""
+    app, runtime, channel, actor = service
+    channel.unknown = True
+    raw = call(app, actor, 'computer_input', {'actions': [key()]})
+    unresolved = dict(actions=3, delivered=2, remaining='unresolved', reason='Native receive failed')
+    for status in ('unknown', 'pending'):
+        shown = actor_result(dict(raw, status=status, delivery=unresolved))
+        assert shown['reason'].startswith('Delivered 2 of 3 basic actions; the effect of the rest is unknown.')
+        assert 'never replayed' in shown['reason'] and 'computer_result' in shown['reason']
+    crashed = dict(actions=3, delivered=1, remaining='not_attempted', reason='Custodian ended')
+    assert actor_result(dict(raw, status='pending', delivery=crashed))['reason'].startswith(
+        'Delivered 1 of 3 basic actions; the rest were not attempted.')
+    late = dict(raw, kind='observe', status='unknown', reason='Native receive failed', delivery=None,
+                observation=dict(status='captured', reason=None))
+    reason = actor_result(late)['reason']
+    assert 'no new observation' not in reason and reason.startswith('Observation collected after the operation ended')
 
 
 def test_computer_result_returns_the_full_record_and_every_other_result_is_unchanged(service):

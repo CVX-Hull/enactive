@@ -32,7 +32,7 @@ Your working directory is the workspace. All paths are relative to it.
 | `trace/` | The window of recorded sessions. The brief says when it is a range of one actor's steps | read |
 | `trace/manifest.json` | Sessions, actors, step and frame counts, a digest of every file, and the range when there is one | read |
 | `trace/frames/<id>.png` | Every recorded frame. `<id>` is the frame's source id, the id a citation names | cite |
-| `trace/<session>/<actor>/steps.jsonl` | The actor's operations in order: kind, input actions, status, frame | read |
+| `trace/<session>/<actor>/steps.jsonl` | The actor's operations in order: kind, input actions, status, frame; an input's `delivery` says how many leading actions were delivered and whether the rest were refused, not attempted or unresolved | read |
 | `trace/<session>/<actor>/tools.jsonl` | The actor's tool calls: tool name, arguments, outcome | read |
 | `trace/<session>/<actor>/received.txt`, `guide.txt` | What the actor was given, when they exist | read |
 | `trace/<session>/<actor>/final.txt` | The actor's final report; only in a whole-admission trace, never in a window or hygiene pass, and only when it exists | read |

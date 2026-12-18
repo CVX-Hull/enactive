@@ -44,13 +44,10 @@ with `live_knowledge_updates`. Otherwise the actor uses its frozen knowledge exp
 ```mermaid
 flowchart LR
   accTitle: Curator pipeline from live trace to delivered knowledge
-  accDescr: During play a bounded snapshot under a shared read lock is projected and a runner session examines one window, submitting knowledge proposals to the gate which alone publishes a repository version tag, and writing optional editorial hint proposals under resolutions/ that close-out validates against gate-accepted publications into a separate hint-resolution/2 ledger and delayed-outcome-queue/1 outside curator-fact/8. Facts and articles carry declared scopes and typed links. A confirmed live version is exported for the running actor with the unbroken covered prefix, and a restore invalidates that prefix. After a closed non-overlapping Wake range ends, Sleep consolidation evaluates sealed Wake evidence and atomically pins operational-notes/2 via lineage-head/3 without submitting to the curator gate; those non-authoritative notes are adopted at the next Wake boundary.
+  accDescr: During play a bounded snapshot under a shared read lock is projected and a runner session examines one window, submitting knowledge proposals to the gate which alone publishes a repository version tag, and writing optional editorial hint proposals under resolutions/ that close-out validates against gate-accepted publications into a separate hint-resolution/2 ledger and delayed-outcome-queue/1 outside curator-fact/8. Facts and articles carry declared scopes and typed links. A confirmed live version is exported for the running actor with the unbroken covered prefix, and a restore invalidates that prefix.
   subgraph L["During an admission: curator runner"]
     S["Live write-ahead-log store<br/>Bounded snapshot under store-read.lock"] --> P["trace-projection/4<br/>Allowlisted, secret-guarded"]
     P --> W["Window session in the sandbox<br/>v1 to vN"]
-  end
-  subgraph B["After a closed Wake range: operator"]
-    Z["Closed non-overlapping<br/>Wake range"] --> Q["tools.curator_host.sleep<br/>Sleep consolidation"]
   end
   W -->|"Submission"| G["Gate, curator-gate/3<br/>Pure checks, scopes, fixed point"]
   W -.->|"Optional resolutions/<br/>curator-hint-resolutions/1"| E["Editorial state (outside curator-fact/8)<br/>hint-resolution/2 & delayed-outcome-queue/1"]
@@ -63,13 +60,11 @@ flowchart LR
   D --> A["Driver to running actor"]
   C --> A
   K -->|"Exported into a later package"| F["Frozen delivered-knowledge.json"]
-  Q -->|"Deterministic gate and CAS"| N["Lineage operational-notes/2<br/>notes_tip in lineage-head/3"]
-  N -.->|"Wake-boundary fenced block"| A
 ```
 
 This diagram answers “How does what happened in play become knowledge an actor can
-read?” Boxes are data or the step that writes it, the two frames separate work beside
-play from work after it, and arrows give the direction of data. The dashed arrow is the
+read?” Boxes are data or the step that writes it, the frame holds the work beside play,
+and arrows give the direction of data. The dashed arrow is the
 invalidation the runner writes after a restore. After `repo.ensure()` initializes `v0`,
 the gate is the only writer of subsequent repository versions and operator restores, and
 nothing here holds custody. The sections below own each step.
@@ -93,7 +88,6 @@ actor uses the covered prefix.
 | [Curator host](../../tools/curator_host) (an adapter) | Workspace-only tools (`validate_submission`, atomic writes), budget phases and a frozen prompt with no game knowledge. [Operations](../operations/curator-hosts.md) |
 | [Curator runner](../../harness/curator/runner.py) | Window triggers, the durable record of examined ranges, publication watching, covered prefix and lag, stops, and status. [Runner windows](#runner-windows) |
 | [Runner process](../../tools/curator_host/live_runner.py) (an adapter) | The process the guardian starts when the lineage configuration names a curator: its `curator-runner-config/5` file (defaulting `flex`-capable arms to `service_tier: "flex"` on their pinned non-real-time endpoint), sessions through the [shared session runtime](../../tools/curator_host/runtime.py) over the supervisor-owned spend broker (including tier-configurable routing and bounded interleaved hygiene passes), its own knowledge repository, signal handling and [delivery to a running actor](#delivery-to-a-running-actor) |
-| [Sleep consolidation](../../tools/curator_host/sleep.py) (an adapter) | Consolidates a closed non-overlapping Wake range into lineage-pinned `operational-notes/2` from a strict-schema model delta that the host materializes, under frozen-manifest, `<5%` RSI Tax, and deterministic source-anchor and prune gates, charging `spend-authorization/4` (`lane='sleep'`). Writes a `sleep-consolidation/2` receipt (`sleep-summary.json`). |
 
 ## Projection and evidence readers
 
@@ -171,7 +165,7 @@ checkpointing. An overrun can leave a log the sealed reader refuses.
 The staged directory keeps the session name and one bounded range of an actor's
 settled operations, ordered by canonical `op_seq`. Its `curator-window-store/1`
 database contains projection inputs. The live paged reader requires
-`computer-session/2`. Staging uses a per-actor host-log byte cursor to index complete
+`computer-session/3`. Staging uses a per-actor host-log byte cursor to index complete
 new lines and extracts the selected window's answered tool calls. It includes
 verified frames and the frozen inputs used by the projection. Failed snapshots are
 discarded, and a poll releases its staged copy. A drain materializes at most one
@@ -191,8 +185,7 @@ at or below the target. The runner also applies a restore record that arrives af
 its version is observed.
 
 The live runner runs ingestion and interleaved hygiene against the knowledge
-repository. [Sleep consolidation](../contracts/curator.md#sleep-consolidation-sleep-consolidation2)
-uses its own broker lane and publishes private Notes to the active lineage Notes head.
+repository.
 
 ### Delivery to a running actor
 

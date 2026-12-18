@@ -184,7 +184,7 @@ test('Memory links articles, facts, live citations and the host Usage & Claims r
   assert.match(await text('#kb-usage'), /Delivered index: Stream location \(fact\): The stream is east of the trail\./);
 });
 
-test('Curator renders runner, session and gate records and reports the observed Sleep tax and spend', async () => {
+test('Curator renders runner, session and gate records', async () => {
   await open();
   await go('#curator', '#cur-sessions tbody tr');
   assert.ok((await text('#cur-runner')).includes(CURATOR_RUNNER_STATUS));
@@ -208,10 +208,7 @@ test('Curator renders runner, session and gate records and reports the observed 
   assert.equal(closeOut.source_status, 'available');
   assert.equal(closeOut.header.id, 'curator-water');
   assert.equal(closeOut.items[0].status, 'published');
-  assert.equal(data.sleep_consolidation.source_status, 'available');
-  assert.equal(data.sleep_consolidation.spend_usd, '0.0001');
-  assert.equal(data.sleep_consolidation.tokens.rsi_tax_ratio, 0.04);
-  assert.equal(data.sleep_consolidation.tokens.rsi_tax_within_budget, true);
+  assert.ok(!('sleep_consolidation' in data));
   assert.match(await text('#cur-sessions'), /water-session.*Window.*flex/i);
   await page.click('[data-session="curator-water"] button');
   await S.visible(page, '#cur-session-tokens');
@@ -221,19 +218,15 @@ test('Curator renders runner, session and gate records and reports the observed 
   await disclosure('#cur-gates');
   await S.visible(page, '#cur-gates tbody tr');
   assert.match(await text('#cur-gates'), /published v1 curator-water.*water-draft/);
-  await disclosure('#cur-sleep');
-  await S.visible(page, '#cur-sleep-tax');
-  assert.match(await text('#cur-sleep-tax'), /observed 4\.00%.*within budget/);
-  assert.equal(await page.$eval('#cur-sleep-spend', n => n.title), '0.0001');
-  assert.match(await text('#cur-sleep-spend'), /\$/);
+  assert.equal(await page.$('#cur-sleep'), null);
 });
 
-test('Diagnostics separates reported player and curator spend, the estimate, and the observed Sleep charge', async () => {
+test('Diagnostics separates reported player and curator spend and the estimate', async () => {
   await open();
   await go('#diagnostics/requests', '#top-costliest tbody button');
   assert.match(await text('#kpi-spend'), /Loop spend.*Player.*provider-reported.*Curator total.*Configured-rate estimate/i);
   assert.deepEqual(await page.$$eval('#kpi-spend [data-exact]', terms => terms.map(n => n.dataset.exact)), ['0.012', '0.006']);
-  assert.match(await text('#spend-sleep'), /40 tokens.*host-reported.*RSI tax 4(?:\.0)?% within budget.*shared envelope/);
+  assert.equal(await page.$('#spend-sleep'), null);
   const telemetry = await fx.view('live', 'telemetry');
   assert.equal(telemetry.top_costliest.length, 4);
   assert.ok(telemetry.top_costliest.every(r => r.reported_cost_usd === '0.003' && r.estimated_dollars === 0.007));

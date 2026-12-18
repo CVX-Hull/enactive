@@ -24,6 +24,7 @@ from typing import Callable
 
 import pytest
 
+from harness.contracts import SOURCE_AVAILABILITY
 from harness.computer.launch import close_group
 from harness.player.knowledge import empty
 from tools.player_working_state import empty_working_state, parse_working_state, serialize_working_state
@@ -190,7 +191,8 @@ class Hosted:
         self.adapter, self.directory, self.provider, self.effort = adapter, directory, provider, effort
         self.paths = {name: directory / name for name in ("route.json", "delivered-knowledge.json", "mcp.json", "context.txt", "prompt.txt", "opening.txt", "final.txt",
                                                           "host.jsonl", "host-stderr.log", "mcp-log", "mcp-pid",
-                                                          "working-state.json", "working-state-final.json")}
+                                                          "working-state.json", "working-state-final.json",
+                                                          "source-availability.json")}
         self.route = route(adapter, provider.base_url)
         self.paths["route.json"].write_text(json.dumps(self.route))
         self.paths["mcp.json"].write_text(json.dumps(self.mcp(enabled_tools)))
@@ -200,6 +202,8 @@ class Hosted:
         self.paths["prompt.txt"].write_text("Offline mission")
         self.paths["opening.txt"].write_text("Actor opening: offline fixture.")
         self.paths["final.txt"].write_text("reserved")
+        self.paths["source-availability.json"].write_text(json.dumps(dict(
+            schema=SOURCE_AVAILABILITY, session="2" * 32, indexed=[], available=[])))
         self.process: subprocess.Popen | None = None
 
     def mcp(self, enabled_tools) -> dict:
@@ -214,7 +218,10 @@ class Hosted:
                 "--session", "2" * 32, "--actor-id", ACTOR_ID, "--pending-control-id", "none", "--delivered-knowledge", str(self.paths["delivered-knowledge.json"]), "--model", "fixture", "--effort", self.effort,
                 "-o", str(self.paths["final.txt"]),
                 "--working-state", str(self.paths["working-state.json"]),
-                "--working-state-out", str(self.paths["working-state-final.json"])]
+                "--working-state-out", str(self.paths["working-state-final.json"]),
+                "--source-availability", str(self.paths["source-availability.json"]),
+                "--source-availability-sha256",
+                hashlib.sha256(self.paths["source-availability.json"].read_bytes()).hexdigest()]
 
     def start(self, arguments: list[str] | None = None) -> "Hosted":
         arguments = ["run", *self.flags()] if arguments is None else arguments

@@ -192,7 +192,7 @@ def published_history(repo: Repository) -> tuple[Mapping[str, dict[str, bytes]],
 
 def _history(repo: Repository) -> tuple[Mapping[str, dict[str, bytes]], set[str], dict, set[str]]:
     """Verify every tagged commit on each call, read snapshot files lazily, and validate new tags in causal order."""
-    required = {'knowledge.json', 'facts.jsonl', 'provenance.json', 'programs/.keep', 'tests/.keep'}
+    required = {'knowledge.json', 'facts.jsonl', 'provenance.json'}
     snapshots = repo.snapshots()
     commits = {version: snapshots.commit(version) for version in snapshots}
 
@@ -216,10 +216,9 @@ def _history(repo: Repository) -> tuple[Mapping[str, dict[str, bytes]], set[str]
             for version in uncached:
                 files = snapshots[version]
                 try:
-                    if set(files) not in (required, required | {'coverage.json'}):
+                    # Live curation accepts only the current snapshot layout.
+                    if set(files) - {'coverage.json'} != required:
                         raise ValueError('unsupported snapshot layout')
-                    if files['programs/.keep'] or files['tests/.keep']:
-                        raise ValueError('unsupported program or test content')
                     if _knowledge_metadata(files['knowledge.json']) != {'schema': SCHEMA, 'game': repo.game}:
                         raise ValueError('foreign knowledge metadata')
                     provenance = strict_loads(files['provenance.json'])

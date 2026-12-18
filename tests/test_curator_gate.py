@@ -229,9 +229,9 @@ def test_mutated_snapshot_object_with_unchanged_oid_is_rejected_when_read(tmp_pa
 def test_gate_and_restore_reject_bad_layout_in_an_older_tag(tmp_path, symlink, reason):
     repo = seeded(tmp_path)
     _history(repo)
-    extra = repo.path / 'tests' / 'extra'
+    extra = repo.path / 'extra'
     if symlink:
-        extra.symlink_to('../facts.jsonl')
+        extra.symlink_to('facts.jsonl')
     else:
         extra.write_bytes(b'extra')
     knowledge._git(repo.path, 'add', '-A')
@@ -264,11 +264,24 @@ def test_cold_history_schema_dedup_still_checks_cross_snapshot_provenance(tmp_pa
     assert_history_rejected(repo, tmp_path, 'v2', 'has no recorded provenance')
 
 
+@pytest.mark.parametrize('payload', [b'', b'program'], ids=['empty', 'content'])
+def test_live_gate_rejects_placeholder_snapshot_layouts(tmp_path, payload):
+    """Live curation accepts only the current layout: `programs/.keep` and `tests/.keep`, empty or not, are refused."""
+    repo = seeded(tmp_path)
+    for name in ('programs', 'tests'):
+        (repo.path / name).mkdir()
+        (repo.path / name / '.keep').write_bytes(payload if name == 'tests' else b'')
+    knowledge._git(repo.path, 'add', '-A')
+    knowledge._git(repo.path, 'commit', '--amend', '--no-edit')
+    knowledge._git(repo.path, 'tag', '-f', 'v1')
+    assert_history_rejected(repo, tmp_path, 'v1', 'unsupported snapshot layout')
+
+
 def test_warm_history_cache_rejects_consistent_rewrite_of_cached_tag(tmp_path):
     repo = seeded(tmp_path)
     _history(repo)
-    (repo.path / 'tests' / '.keep').write_bytes(b'payload')
-    knowledge._git(repo.path, 'add', 'tests/.keep')
+    (repo.path / 'stray').write_bytes(b'payload')
+    knowledge._git(repo.path, 'add', 'stray')
     knowledge._git(repo.path, 'commit', '--amend', '--no-edit')
     knowledge._git(repo.path, 'tag', '-f', 'v1')
     directory = submission(tmp_path, [change_fact('fresh')], name='warm-rewrite', base_version='v1')
@@ -286,7 +299,7 @@ def test_warm_history_cache_rejects_consistent_rewrite_of_cached_tag(tmp_path):
     assert cold.published() == 'v1'
     cold_gate = run(cold, directory)
     assert cold_gate['status'] == 'rejected' and cold_gate['version'] is None
-    assert 'v1: unsupported program or test content' in cold_gate['diagnostics'][0]
+    assert 'v1: unsupported snapshot layout' in cold_gate['diagnostics'][0]
     cold_restore = restore(cold, expected_base='v1', target='v0')
     assert cold_restore['status'] == 'rejected' and cold_restore['version'] is None
     assert cold_restore['diagnostics'] == ['incompatible or unavailable history']
@@ -446,7 +459,7 @@ def test_restore_refuses_incompatible_published_history(tmp_path, files):
 
 def test_restore_refuses_non_regular_snapshot_entries(tmp_path):
     repo = seeded(tmp_path)
-    (repo.path/'tests'/'link').symlink_to('../facts.jsonl')
+    (repo.path/'link').symlink_to('facts.jsonl')
     knowledge._git(repo.path, 'add', '-A')
     knowledge._git(repo.path, 'commit', '-m', 'unsupported symlink')
     knowledge._git(repo.path, 'tag', 'v2')
@@ -649,7 +662,7 @@ def test_ensure_is_idempotent_and_starts_at_v0(tmp_path):
         'schema': 'curator-knowledge/7', 'game': 'cdda'}
     assert repo.provenance() == {'frames': {}, 'frame_clocks': {}, 'sessions': {}, 'branches': {}, 'restores': []}
     assert 'ontology/types.json' not in repo.snapshot('v0')
-    assert (repo.path / 'programs' / '.keep').exists() and (repo.path / 'tests' / '.keep').exists()
+    assert not (repo.path / 'programs').exists() and not (repo.path / 'tests').exists()
     assert repo.state == tmp_path / 'knowledge' / 'cdda.state'
 
 

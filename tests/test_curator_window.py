@@ -242,7 +242,7 @@ def test_window_hints_require_the_direct_player_hint_projection(tmp_path):
 
 
 def test_projected_session_window_opens_on_its_hinted_frames(tmp_path):
-    """End-to-end projection -> restrict -> hint_sources -> opening_frames on a current campaign-run/19 trace."""
+    """End-to-end projection -> restrict -> hint_sources -> opening_frames on a current campaign-run/20 trace."""
     trace = make_long_session(tmp_path/'evidence', steps=8, actors=('actor-1',))
     host_path = trace/'actors'/'actor-1'/'host.jsonl'
     events = [json.loads(line) for line in host_path.read_text().splitlines()]

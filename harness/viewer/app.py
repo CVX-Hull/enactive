@@ -131,8 +131,7 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         return reply(dict(body, host_telemetry=telemetry.summary(host),
             working_state=telemetry.working_state_summary(info, host),
             published_knowledge_head=delivered.published_head(info),
-            curator_spend=telemetry.curator_spend(info),
-            sleep_consolidation=telemetry.sleep_consolidation(info, sources.sleep_consolidation)))
+            curator_spend=telemetry.curator_spend(info)))
 
     def feed(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)

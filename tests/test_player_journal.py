@@ -37,7 +37,7 @@ def test_source_references_resolve_verified_store_pixels_or_report_eviction(tmp_
     journal_dir.mkdir()
     path = journal_dir / 'player.sqlite3'
     runtime, channel, actor = make_runtime(tmp_path, storage=dict(
-        floor_bytes=1, finish_bytes=1, recent_frame_seconds=0, pin_all_frames=False))
+        finish_bytes=1, recent_frame_seconds=0, pin_all_frames=False))
     store = runtime.store
     try:
         operation, png = runtime.observe(actor['actor_id'])

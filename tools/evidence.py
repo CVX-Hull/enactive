@@ -20,6 +20,7 @@ A missing store is then an error. Without it (a fresh clone or CI), the store is
 from __future__ import annotations
 
 import argparse
+from collections.abc import Collection
 import hashlib
 import json
 import os
@@ -214,18 +215,25 @@ def seal(study: str, sources: list[tuple[str, Path, str]], cited_by: list[str], 
 
 
 def verify(*, full: bool, store: Path, manifests: Path = MANIFESTS, root: Path = ROOT,
-           expected: bool = False, index_only: bool = False) -> tuple[list[str], list[str]]:
+           expected: bool = False, index_only: bool = False,
+           studies: Collection[str] | None = None) -> tuple[list[str], list[str]]:
     """(errors, notes). Each indexed study's manifest must match its recorded hash and its citing records must
     exist; a present study must hold exactly the manifest's files with the indexed total bytes and no write
     permission, and with --full every file's hash. With `index_only`, inspect study directories and
-    tracked metadata only. With `expected`, an absent store is an error."""
+    tracked metadata only. With `expected`, an absent store is an error. `studies` restricts the check to the
+    named studies, each of which must be indexed."""
     errors, notes = [], []
     if index_only and not (manifests / 'index.json').is_file():
         return ['index.json: evidence index is missing'], []
     index = read_index(manifests)
-    stray = {p.stem for p in manifests.glob('*.sha256')} - set(index['studies'])
-    errors += [f'{name}.sha256 has no index entry' for name in sorted(stray)]
-    for study, entry in sorted(index['studies'].items()):
+    selected = index['studies']
+    if studies is None:
+        stray = {p.stem for p in manifests.glob('*.sha256')} - set(index['studies'])
+        errors += [f'{name}.sha256 has no index entry' for name in sorted(stray)]
+    else:
+        errors += [f'{study}: not an indexed study' for study in sorted(set(studies) - set(selected))]
+        selected = {study: entry for study, entry in selected.items() if study in studies}
+    for study, entry in sorted(selected.items()):
         errors += [f'{study}: cited record {record} is missing' for record in entry['cited_by']
                    if not (root / record).is_file()]
         if entry.get('availability') == 'removed':

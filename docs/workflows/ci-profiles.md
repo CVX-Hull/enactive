@@ -150,7 +150,7 @@ Chrome caches use the applicable package lockfiles.
 **Scale tests.** A pull request touching `harness/computer/store.py`,
 `harness/trace/snapshot.py` or `harness/curator/runner.py` enables the 72-hour
 synthetic soak in the full Python lane. The normal Python suite for other full
-pull requests retains the small-store query-plan, eviction, WAL, Sleep and
+pull requests retains the small-store query-plan, eviction, WAL and
 amendment pagination assertions. Use [the local scale command](../testing.md#select-checks-from-the-changed-responsibility)
 to run the soak on demand.
 

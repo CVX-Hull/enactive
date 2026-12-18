@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from harness.finish_up import CAUSE_DISK_PRESSURE, read_finish_up_request, request_finish_up, sync_directory
+from harness.trace.stores import CUSTODY_ENDED_REASON, _durable_observation, durable_progress
 
 from .protocol import (
     DEFAULT_STORAGE_POLICY, MAX_FRAME_BYTES, OPERATION_SCHEMA, SESSION_SCHEMA, ControlError,
@@ -22,7 +23,7 @@ from .protocol import (
 )
 
 STORE_SCHEMA = SESSION_SCHEMA
-STORE_USER_VERSION = 2
+STORE_USER_VERSION = 3
 STORE_READ_LOCK = 'store-read.lock'
 STORE_CLOSING_MARKER = 'store-closing.json'
 WAL_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024
@@ -76,6 +77,8 @@ class SessionStore:
             CREATE INDEX idx_sources_state_op_seq ON sources(state,op_seq);
             CREATE TABLE native_intents(id TEXT PRIMARY KEY,operation TEXT NOT NULL REFERENCES operations(id),
                 op_seq INTEGER NOT NULL REFERENCES operations(seq),
+                request_kind TEXT NOT NULL CHECK(request_kind IN ('input','observe')),
+                action_index INTEGER CHECK((request_kind='input')=(action_index IS NOT NULL AND action_index>=0)),
                 receipt TEXT,source TEXT REFERENCES sources(id),timing TEXT NOT NULL);
             CREATE INDEX idx_native_intents_op_seq ON native_intents(op_seq);
             CREATE INDEX idx_native_intents_unreceipted ON native_intents(op_seq) WHERE receipt IS NULL;
@@ -228,7 +231,7 @@ class SessionStore:
     def _settle(self, seq: int) -> int:
         changed = self.connection.execute('''
             UPDATE operations SET settled=1 WHERE seq=? AND settled=0
-                AND status IN ('completed','refused','sealed') AND final_json IS NOT NULL
+                AND status IN ('completed','partial','refused','sealed') AND final_json IS NOT NULL
                 AND NOT EXISTS (SELECT 1 FROM native_intents WHERE op_seq=? AND receipt IS NULL)
         ''', (seq, seq)).rowcount
         if changed:
@@ -236,13 +239,18 @@ class SessionStore:
             return self.recompute_settled_through()
         return self.settled_through()
 
-    def native_intent(self, operation_id: str, native_id: str) -> None:
+    def native_intent(self, operation_id: str, native_id: str, request_kind: str, action_index: int | None) -> None:
+        """Record one native request, its kind and (for input) the action ordinal, before dispatch."""
         validate_native_id(native_id)
+        if request_kind not in ('input', 'observe') or (request_kind == 'input') != (
+                type(action_index) is int and action_index >= 0):
+            raise ControlError('Native intent needs its request kind and input action ordinal')
         with self.lock, self.connection:
             cursor = self.connection.execute('''
-                INSERT INTO native_intents(id,operation,op_seq,timing)
-                SELECT ?,id,seq,? FROM operations WHERE id=? AND status='pending'
-            ''', (native_id, canonical(dict(intent_wall=time.time(), intent_monotonic=time.monotonic())), operation_id))
+                INSERT INTO native_intents(id,operation,op_seq,request_kind,action_index,timing)
+                SELECT ?,id,seq,?,?,? FROM operations WHERE id=? AND status='pending'
+            ''', (native_id, request_kind, action_index,
+                  canonical(dict(intent_wall=time.time(), intent_monotonic=time.monotonic())), operation_id))
             if cursor.rowcount != 1:
                 raise ControlError('Native intent needs an original pending operation')
 
@@ -305,16 +313,32 @@ class SessionStore:
 
     def operation(self, identity: str, actor: str | None = None) -> dict[str, Any]:
         with self.lock:
-            row = self.connection.execute('SELECT seq,actor,kind,created_wall,final_json FROM operations WHERE id=?',
-                                          (identity,)).fetchone()
+            row = self.connection.execute(
+                'SELECT seq,actor,kind,created_wall,final_json,input_json FROM operations WHERE id=?',
+                (identity,)).fetchone()
             if row is None or actor is not None and row[1] != actor:
                 raise ControlError('Unknown original operation for this actor')
-            seq, actor_id, kind, created_wall, final = row
-            result = (decode_json(final, 262144) if final is not None else
-                      dict(schema=OPERATION_SCHEMA, operation_id=identity, session=self.session,
-                           actor_id=actor_id, kind=kind, status='pending', created_wall=created_wall,
-                           receipts=[], source=None, storage=self.storage.copy(),
-                           reason='Original intent retained; delivery not settled', handoff=None))
+            seq, actor_id, kind, created_wall, final, actions = row
+            intents = [(request, index, decode_json(receipt) if receipt is not None else None)
+                       for request, index, receipt in self.connection.execute(
+                           'SELECT request_kind,action_index,receipt FROM native_intents WHERE op_seq=? ORDER BY rowid',
+                           (seq,))]
+            if final is not None:
+                result = decode_json(final, 262144)
+                # The final record stays the original outcome; a receipt collected after it resolves only
+                # the observation the operation left unresolved, read from the durable collection row.
+                if (result.get('observation') or {}).get('status') == 'unresolved':
+                    effective = _durable_observation(intents)
+                    if effective['status'] != 'unresolved':
+                        result['observation'] = effective
+            else:
+                # The custodian never finalized it: the durable native rows alone establish what was delivered.
+                delivery, observation = durable_progress(kind, decode_json(actions), intents)
+                result = dict(schema=OPERATION_SCHEMA, operation_id=identity, session=self.session,
+                              actor_id=actor_id, kind=kind, status='pending', created_wall=created_wall,
+                              receipts=[], source=None, storage=self.storage.copy(),
+                              reason='Original intent retained; delivery not settled', handoff=None,
+                              delivery=delivery, observation=observation)
             result.update(seq=seq, settled_through=self.settled_through())
             original = self.connection.execute(
                 'SELECT receipt,source FROM native_intents WHERE op_seq=? AND receipt IS NOT NULL ORDER BY id', (seq,))

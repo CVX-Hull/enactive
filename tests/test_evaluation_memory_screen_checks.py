@@ -507,18 +507,18 @@ def build_store(run: Path, traces: list[Trace]) -> None:
     """The run's `session.sqlite3`: one settled input operation for each operation the traces' calls created, numbered
     in the order the traces made them (actor by actor), as the live store numbers `op_seq`."""
     SEQ.clear()
-    store = SessionStore(run, SESSION, dict(floor_bytes=0, finish_bytes=0, recent_frame_seconds=10, pin_all_frames=False))
+    store = SessionStore(run, SESSION, dict(finish_bytes=0, recent_frame_seconds=10, pin_all_frames=False))
     for number, trace in enumerate(traces):
         if number:
             store.set_actor_stage(traces[number - 1].actor, 'sealed')
         store.add_actor(trace.actor, hashlib.sha256(trace.actor.encode()).hexdigest())
         for name in trace.created:
-            record = dict(schema='computer-operation/2', operation_id=opid(name), session=SESSION, actor_id=trace.actor,
+            record = dict(schema='computer-operation/3', operation_id=opid(name), session=SESSION, actor_id=trace.actor,
                 kind='input', status='completed', created_wall=BASE, deadline_monotonic=1e9, receipts=[], source=None,
                 remaining={}, reason='fixture', handoff=None)
             SEQ[name] = store.begin(record, [dict(type='key', key='e', modifiers=[])], deadline=1e9)
             native = hashlib.sha256(name.encode()).hexdigest()[32:]
-            store.native_intent(opid(name), native)
+            store.native_intent(opid(name), native, 'input', 0)
             store.native_result(native, dict(schema='computer-receipt/2', id=native, session=SESSION, disposition='delivered',
                 emitted_events=1, reason='fixture', frame=None), None)
             store.finish(record)
@@ -881,7 +881,7 @@ def test_sealed_flat_poll_is_decoded_only_for_its_indexed_archive(tmp_path, monk
 
     run = tmp_path / 'run'
     run.mkdir()
-    (run / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/19', session=SESSION, context={})))
+    (run / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/20', session=SESSION, context={})))
     directory = runner_files(run, [dict(poll(BASE, None), schema=poll_schema,
         decision=dict(leading_actor='actor-1', leading_run_length=40, actor_ended=False,
             regular_threshold=40, disposition='regular', window_label='w1'),
@@ -890,6 +890,8 @@ def test_sealed_flat_poll_is_decoded_only_for_its_indexed_archive(tmp_path, monk
     with pytest.raises(ScheduleError, match='expected curator-runner-poll/4'):
         schedule_from_runner(run)
 
+    # The same rows beside an archived manifest are decoded only through its indexed combination.
+    (run / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/19', session=SESSION, context={})))
     combination = next(c for c in archive.ARCHIVE_COMBINATIONS if c.versions['host'] == host)
     index = tmp_path / 'index.json'
     index.write_text(json.dumps(dict(schema=archive.ARCHIVE_INDEX_SCHEMA,

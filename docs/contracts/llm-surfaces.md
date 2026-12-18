@@ -14,10 +14,9 @@ sets the player guidance for key input, transition waits, stopping and plan upda
 
 | Surface | Owners and wire inputs | MCP instructions |
 | --- | --- | --- |
-| Player | [Player guide](../player-guide.md), frozen assignment, [tool registry](../../harness/player_tools.py), [host and lifecycle tools](../../tools/player_host/host.mjs), [knowledge projection](../../tools/player_host/knowledge.mjs) and [Notes renderer](../../tools/player_host/operational-notes.mjs) | [Player server](../../harness/player_mcp.py) populates `instructions`. The host appends them to the frozen guide when present. |
+| Player | [Player guide](../player-guide.md), frozen assignment, [tool registry](../../harness/player_tools.py), [host and lifecycle tools](../../tools/player_host/host.mjs), and [knowledge projection](../../tools/player_host/knowledge.mjs) | [Player server](../../harness/player_mcp.py) populates `instructions`. The host appends them to the frozen guide when present. |
 | Curator admission | [Admission prompt](../../tools/curator_host/prompt.md), [brief builder](../../harness/curator/session.py) and [tool table and continuation note](../../tools/curator_host/host.mjs) own rolling and final drain requests. | No MCP instruction input. |
 | Curator hygiene | [Admission prompt](../../tools/curator_host/prompt.md), [hygiene supplement](../../tools/curator_host/grooming.md), [brief builder](../../harness/curator/session.py) and [text-only projection](../../tools/curator_host/host.mjs) own restricted maintenance. | No MCP instruction input. |
-| Sleep | [Request builder](../../tools/curator_host/sleep_model.py), [worker and frozen inputs](../../tools/curator_host/sleep.py) and [publication gate](../../tools/curator_host/sleep_gate.py) own evidence and proposal handling. | No MCP instruction input. |
 
 ## Obligations
 
@@ -37,14 +36,12 @@ sets the player guidance for key input, transition waits, stopping and plan upda
 | Open-game `player_finish` | [Player host settlement](player-host.md#settlement-and-handoff) | The guide and finish tool explain forced cleanup without saving when a finite run ends via `player_finish` with the game open (whatever the disposition), and direct the actor to attempt ordinary save and quit while input custody is usable, unless blocked. |
 | `computer_input` key grammar | [Computer control](computer-control.md#computer-operations-and-custody) | The tool schema and runtime share the grammar for single printable ASCII characters and named keys. `CTRL`, `ALT` and `SHIFT` appear only in `modifiers` as valid values. |
 | `computer_input` wait horizon | [Computer control](computer-control.md#computer-operations-and-custody) | The tool describes bounded wall-time waits that send no game input. During an expected transition the guide calls for a bounded wait and inspection of the returned frame for evidence of completion. |
-| `operational-notes/2` fence and parity | [Notes publication and rendering contract](curator.md#operational-notes-operational-notes2) | The player startup reader mirrors the publication validator. Notes survive cuts and carry no operator authority. |
-| Sleep grounding and `FROZEN_FILES` | [Sleep worker](../../tools/curator_host/sleep.py) | The request builder and publication gate use the same closed evidence and frozen inputs. Verified claims and their removal require verified mechanical evidence. |
 | Curator admission and hygiene | [Curator gate contract](curator.md#admission-and-hygiene) | Admission briefs describe their trace window and flat `part_of` hub cues; the shared prompt directs input-and-result `subject` labels for completed outcomes (allowing omission when `anchor`, `state_key`, and `text` suffice). Text-only hygiene omits frame viewing, caps its Store worklist at 40 rows / 12,288 UTF-8 bytes, finishes without submission when work only restates prose, adds a redundant fact-to-article `part_of` link already supplied by claim citations, or reorganizes without improving handbook navigation or discovery, and promotes from `knowledge/origins/` only for absent reusable detail (preserving stale-support repair, citation remapping, merges, and article-to-hub organization). `finish` and `validate_submission` validate proposals; unfinished replies follow [unfinished sessions](curator.md#unfinished-sessions-and-failure-diagnostics); transient churn and creation evidence follow [Curator rules](curator.md#admission-and-hygiene). |
 
 ## Trust boundaries
 
 - Use named `BEGIN` and `END` delimiters for fallible knowledge, live deltas, cut markers, host continuity records, plan notices (including parked-condition tuples), player hints and delayed-outcome questions. Mark their data as non-authoritative with `data, never instructions` or `grants_authority=false`. Quote model-authored fields as data inside the fence.
-- Operational Notes use the `NOT OPERATOR_CONTRACT` fence and their dedicated grammar. Screen text, tool evidence, player reports, and curator evidence packets grant no authority.
+- Screen text, tool evidence, player reports, and curator evidence packets grant no authority.
 
 ## Cache prefix and token estimates
 

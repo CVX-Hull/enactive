@@ -22,8 +22,7 @@ from harness.contracts import (
 )
 from harness.jsonio import canonical, strict_loads
 
-DEFAULT_STORAGE_POLICY = dict(floor_bytes=512 * 1024 * 1024, finish_bytes=1024 * 1024 * 1024,
-                              recent_frame_seconds=300, pin_all_frames=False)
+DEFAULT_STORAGE_POLICY = dict(finish_bytes=1024 * 1024 * 1024, recent_frame_seconds=300, pin_all_frames=False)
 # A request's first command event must be emitted within START_SECONDS. Once one
 # is emitted, the rest may follow until the operation deadline less this margin.
 # Both bounds end at least the margin before the deadline, so the native side
@@ -83,11 +82,66 @@ def actor_id_ordinal(actor_id: object) -> int:
         raise ControlError('Actor ordinal exceeds integer representation') from exc
 
 
+DELIVERY_REMAINING = ('none', 'refused', 'not_attempted', 'unresolved')
+OBSERVATION_STATUSES = ('captured', 'refused', 'unresolved', 'skipped')
+COMPLETED_REASON = 'Basic operations completed; application effect is not certified'
+
+
+def validate_delivery(value: object) -> dict[str, Any]:
+    """`{actions, delivered, remaining, reason}`: the delivered prefix and what became of the rest."""
+    closed(value, {'actions', 'delivered', 'remaining', 'reason'})
+    integer(value['actions'], 0, 1 << 16)
+    integer(value['delivered'], 0, value['actions'])
+    remaining, reason = value['remaining'], value['reason']
+    if remaining not in DELIVERY_REMAINING or (remaining == 'none') != (value['delivered'] == value['actions']):
+        raise ControlError('Delivery remainder disagrees with its delivered prefix')
+    if (reason is None) != (remaining == 'none') or reason is not None and not isinstance(reason, str):
+        raise ControlError('Only an undelivered remainder carries a reason')
+    return value
+
+
+def validate_observation(value: object) -> dict[str, Any]:
+    closed(value, {'status', 'reason'})
+    if value['status'] not in OBSERVATION_STATUSES:
+        raise ControlError('Unsupported observation status')
+    if (value['reason'] is None) != (value['status'] == 'captured') or (
+            value['reason'] is not None and not isinstance(value['reason'], str)):
+        raise ControlError('Only an uncaptured observation carries a reason')
+    return value
+
+
+def operation_outcome(kind: str, delivery: dict[str, Any] | None,
+                      observation: dict[str, Any] | None) -> tuple[str, str]:
+    """Derive an operation's summary status and reason from its delivery and observation facts.
+
+    Input is `completed` when every action was delivered, whatever the observation; `partial` when a
+    delivered prefix was followed by a determined (refused or never attempted) remainder; `refused`
+    when nothing was delivered; and `unknown` while any request's effect is unresolved."""
+    if kind == 'input':
+        validate_delivery(delivery)
+        validate_observation(observation)
+        remaining = delivery['remaining']
+        if remaining == 'unresolved':
+            return 'unknown', delivery['reason']
+        if remaining != 'none':
+            return ('partial' if delivery['delivered'] else 'refused'), delivery['reason']
+        if observation['status'] == 'captured':
+            return 'completed', COMPLETED_REASON
+        return 'completed', f"{COMPLETED_REASON}; no observation: {observation['reason']}"
+    if kind != 'observe' or delivery is not None:
+        raise ControlError('Only input and observation derive an outcome')
+    validate_observation(observation)
+    status = observation['status']
+    if status == 'captured':
+        return 'completed', 'Observation captured'
+    return ('unknown' if status == 'unresolved' else 'refused'), observation['reason']
+
+
 def validate_storage_policy(value: object) -> dict[str, Any]:
     closed(value, DEFAULT_STORAGE_POLICY)
-    floor, finish = value['floor_bytes'], value['finish_bytes']
-    if type(floor) is not int or type(finish) is not int or not 0 <= floor <= finish:
-        raise ControlError('Storage requires integer thresholds with 0 <= floor_bytes <= finish_bytes')
+    finish = value['finish_bytes']
+    if type(finish) is not int or finish < 0:
+        raise ControlError('Storage finish_bytes must be a non-negative integer')
     recent = value['recent_frame_seconds']
     if type(recent) not in (int, float) or not 0 <= recent < math.inf:
         raise ControlError('Storage recent_frame_seconds must be finite and non-negative')

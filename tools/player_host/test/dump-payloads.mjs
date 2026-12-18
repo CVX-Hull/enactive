@@ -1,13 +1,10 @@
 // R-REGRESSION: capture serialized requests from the real host and MCP registry.
 // All HTTP replies and mechanical results come from offline fixtures.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readOperationalNotes } from '../operational-notes.mjs';
+import { pathToFileURL } from 'node:url';
 import { deliveryScenario, knowledge, listUpdate } from './delivery-scenario.mjs';
 import { fact, python, realDelay, reply, usageRecord } from './host-scenario.mjs';
 
@@ -21,15 +18,7 @@ const utf8 = path => readFile(new URL(path, import.meta.url), 'utf8');
 const content = message => typeof message.content === 'string' ? message.content
   : (message.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n');
 
-async function operationalNotes() {
-  const bytes = execFileSync(python, [fileURLToPath(new URL('./llm-surface-notes.py', import.meta.url))]);
-  const manifest = Buffer.from(JSON.stringify({schema:'player-host-inputs/9', session, actor_id:actorId,
-    operational_notes_sha256:createHash('sha256').update(bytes).digest('hex')}));
-  return readOperationalNotes({'--inputs-manifest':'manifest','--operational-notes':'notes',
-    '--session':session,'--actor-id':actorId}, async path => path === 'manifest' ? manifest : bytes);
-}
-
-export async function capture({notes = false, stopAt = null, cut = false} = {}) {
+export async function capture({stopAt = null, cut = false} = {}) {
   assert.ok(python, 'Set ENACTIVE_TEST_PYTHON to a Python with the official mcp package');
   const dir = await mkdtemp(join(tmpdir(),'player-llm-surfaces-'));
   let lastOperation, stopped = false, collected = false;
@@ -57,7 +46,6 @@ export async function capture({notes = false, stopAt = null, cut = false} = {}) 
   try {
     const result = await deliveryScenario(dir,{
       context:await utf8('../../../docs/player-guide.md'), enabledTools:toolNames, knowledge:knowledge('v1'),
-      operationalNotes:notes ? await operationalNotes() : undefined,
       unknownInput:Boolean(stopAt), knowledgeUpdates:cut,
       configuration:{context_cut:cut ? cutPolicy : null, max_context_images:20,
         context_reserve_tokens:stopAt === 'opening' ? 95_000 : 15_000},
@@ -111,10 +99,10 @@ export async function capture({notes = false, stopAt = null, cut = false} = {}) 
 
 export const matrix = [
   {name:'plain'},
-  {name:'opening-stop-with-notes',notes:true,stopAt:'opening'},
+  {name:'opening-stop',stopAt:'opening'},
   {name:'steady-stop',stopAt:'steady'},
-  {name:'cut-with-notes-and-updates',notes:true,cut:true},
-  {name:'cut-stop-with-notes',notes:true,cut:true,stopAt:'cut'},
+  {name:'cut-with-updates',cut:true},
+  {name:'cut-stop',cut:true,stopAt:'cut'},
 ];
 
 export async function dump() {

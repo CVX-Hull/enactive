@@ -33,7 +33,12 @@ let loadingKey = null;     // a source being fetched; a slow fetch must not be r
 
 const short = id => (id.length > 12 ? `${id.slice(0, 8)}…` : id);
 const val = x => (x === null || x === undefined ? 'unreported' : String(x));
-const bytes = n => (Number.isFinite(n) ? (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`) : 'unreported');
+/** An input's known delivered prefix whenever not every action was delivered: an unknown or partial
+ * input still says how many actions are known delivered, never only that delivery is unknown. */
+const prefix = delivery => (delivery && delivery.remaining !== 'none' && Number.isInteger(delivery.delivered)
+  && Number.isInteger(delivery.actions) ? ` · ${delivery.delivered} of ${delivery.actions} actions delivered, rest ${
+    String(delivery.remaining).replace('_', ' ')}` : '');
+const bytes = n => (Number.isFinite(n) ?(n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`) : 'unreported');
 
 function stateLine(status) {
   const stop = status.stop || {};
@@ -59,7 +64,7 @@ function renderSub() {
     const actors = (latest.actors || []).filter(a => a.stage === 'active');
     if (actors.length) parts.push(el('span', '', `${actors.map(a => a.actor_id).join(', ')} active`));
     const op = latest.last_operation;
-    if (op) parts.push(el('span', '', `last ${val(op.kind)} ${val(op.status)}`));
+    if (op) parts.push(el('span', '', `last ${val(op.kind)} ${val(op.status)}${prefix(op.delivery)}`));
     if (Number.isFinite(latest.seq)) parts.push(el('span', '', `seq ${latest.seq} · settled through ${val(latest.settled_through)}`));
     const st = latest.storage;
     if (st) parts.push(el('span', '', `${val(st.evicted_count)} frames evicted · ${bytes(st.wal_bytes)} log`));

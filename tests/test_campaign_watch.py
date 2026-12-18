@@ -62,7 +62,7 @@ def fixture(tmp_path, *, viewer='thread'):
 
         def do_GET(self):
             if self.path == '/api/status':
-                value = dict(schema='computer-status/3', session=state['status_session'],
+                value = dict(schema='computer-status/4', session=state['status_session'],
                     native_returncode=state['native'],
                     stop=dict(stop_requested=state['paused'], reason=state['reason']))
                 data = json.dumps(value).encode()

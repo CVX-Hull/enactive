@@ -29,7 +29,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from harness.contracts import PLAYER_WORKING_STATE, SLEEP_CONSOLIDATION as SLEEP_SCHEMA, host_coverage_milestone
+from harness.contracts import PLAYER_WORKING_STATE, host_coverage_milestone
 from harness.evaluation.core.host import HostFacts, ToolCall, host_facts
 from harness.money import verified_pre_dispatch_refusal
 from harness.evaluation.core.metrics import nearest_rank
@@ -50,7 +50,6 @@ ENDPOINT_LIMIT = 50
 TRIGGER_LIMIT = 10
 MAX_POINTS = 2000
 MAX_CUTS = 1000
-SLEEP_DISPOSITIONS = frozenset(('published', 'abstained', 'rejected', 'failed'))
 UNKNOWN_ENDPOINT = 'unknown'
 #: `context-cut` outcomes as the host writes them, and as the view names them.
 CUT_OUTCOMES = {'cut': 'applied', 'held-back': 'held_back', 'applied': 'applied'}
@@ -1145,118 +1144,3 @@ def curator_spend(info: RunInfo) -> dict | None:
     from .curator_ops import curator_spend as spend
 
     return spend(info)
-
-
-def _sleep_text(value, limit=ID_LIMIT):
-    text = identifier(value, limit)
-    return text if text is not None and '/' not in text and chr(92) not in text else None
-
-
-def _sleep_digest(value) -> bool:
-    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value, re.ASCII) is not None
-
-
-def _sleep_hex(value) -> bool:
-    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value, re.ASCII) is not None
-
-
-def _finite_nonneg(value) -> bool:
-    """True for a strict int >= 0 within IEEE-754 finite range, or finite float >= 0 (never OverflowError)."""
-    if type(value) is int:
-        return 0 <= value <= 10 ** 300
-    return type(value) is float and math.isfinite(value) and value >= 0
-
-
-def _sleep_wall(value) -> bool:
-    return _finite_nonneg(value)
-
-
-def _sleep_range(value, *, empty: bool) -> list | None:
-    """An inclusive `[first, last]` pair of positive JS-safe integers; an attempt range may be empty (`last == first - 1`)."""
-    if (not isinstance(value, list) or len(value) != 2
-            or not all(type(item) is int and 0 <= item <= MAX_SAFE_INT for item in value)
-            or value[0] < 1 or value[1] < value[0] - (1 if empty else 0)):
-        return None
-    return list(value)
-
-
-TOKEN_COUNTS = ('wake_foreground_tokens', 'sleep_tokens', 'sleep_attempts', 'sleep_retries', 'sleep_rejections',
-                'rsi_tax_budget_tokens')
-TOKEN_FLAGS = ('wake_usage_complete', 'sleep_usage_complete')
-
-
-def _sleep_tokens(value) -> dict | None:
-    if (not isinstance(value, dict)
-            or not all(type(value.get(key)) is int and 0 <= value[key] <= MAX_SAFE_INT for key in TOKEN_COUNTS)
-            or not all(type(value.get(key)) is bool for key in TOKEN_FLAGS)):
-        return None
-    limit = value.get('rsi_tax_limit_ratio')
-    if type(limit) is not float or not math.isfinite(limit) or not 0 < limit < 1:
-        return None
-    if 'rsi_tax_ratio' not in value:
-        return None
-    ratio = value['rsi_tax_ratio']
-    if ratio is not None and not _finite_nonneg(ratio):
-        return None
-    if type(value.get('rsi_tax_within_budget')) is not bool:
-        return None
-    return {key: value[key] for key in (*TOKEN_COUNTS, *TOKEN_FLAGS)} | dict(
-        rsi_tax_limit_ratio=limit, rsi_tax_ratio=ratio, rsi_tax_within_budget=value['rsi_tax_within_budget'])
-
-
-def _sleep_projection(value) -> dict | None:
-    """The bounded projection of a `sleep-consolidation/2` summary, or None where any field breaks the contract.
-
-    A summary refused before Sleep began (its launch claim was superseded or fenced) has no `sleep_id` and no
-    `tokens`; every other summary carries both."""
-    if (not isinstance(value, dict) or value.get('schema') != SLEEP_SCHEMA
-            or not isinstance(value.get('disposition'), str) or value['disposition'] not in SLEEP_DISPOSITIONS):
-        return None
-    session, reason = value.get('session'), value.get('reason')
-    if not _sleep_hex(session) or (reason is not None and _sleep_text(reason) is None):
-        return None
-    segment = value.get('wake_segment')
-    if not isinstance(segment, dict) or segment.get('session') != session or not _sleep_hex(segment.get('segment_id')):
-        return None
-    ops, attempts = _sleep_range(segment.get('op_seq_range'), empty=False), _sleep_range(segment.get('attempt_range'), empty=True)
-    if ops is None or attempts is None:
-        return None
-    if not all(value.get(key) is None or _sleep_digest(value[key]) for key in ('notes_base', 'notes_sha256', 'pinned_inputs_sha256')):
-        return None
-    spend_usd = value.get('spend_usd', False)
-    if spend_usd is not None and not is_canonical_usd(spend_usd):
-        return None
-    if not all(_sleep_wall(value.get(key)) for key in ('started_wall', 'ended_wall')) or value['ended_wall'] < value['started_wall']:
-        return None
-    sleep_id = value.get('sleep_id')
-    if sleep_id is None:
-        if value['disposition'] != 'rejected' or value.get('tokens') is not None:
-            return None
-        tokens, cursor = None, None
-    else:
-        tokens, cursor = _sleep_tokens(value.get('tokens')), value.get('notes_cursor_before')
-        if not _sleep_hex(sleep_id) or tokens is None or type(cursor) is not int or not 0 <= cursor <= MAX_SAFE_INT:
-            return None
-    return dict(sleep_id=sleep_id, disposition=value['disposition'], reason=reason,
-        wake_segment=dict(segment_id=segment['segment_id'], session=session, op_seq_range=ops, attempt_range=attempts),
-        notes=dict(base_sha256=value.get('notes_base'), cursor_before=cursor, published_sha256=value.get('notes_sha256')),
-        pinned_inputs_sha256=value.get('pinned_inputs_sha256'), tokens=tokens, spend_usd=spend_usd,
-        started_wall=value['started_wall'], ended_wall=value['ended_wall'])
-
-
-def sleep_consolidation(info: RunInfo, path: Path | None) -> dict:
-    """The configured Sleep consolidation summary, for a run whose session its closed Wake segment belongs to. Sleep
-    writes outside every run package; no filesystem path is projected."""
-    blank = dict(source_status='not_configured', sleep_id=None, disposition=None, reason=None, wake_segment=None,
-        notes=None, pinned_inputs_sha256=None, tokens=None, spend_usd=None, started_wall=None, ended_wall=None)
-    if path is None:
-        return blank
-    state, value = _document(read_file(path))
-    if state != 'available':
-        return dict(blank, source_status=state)
-    projected = _sleep_projection(value)
-    if projected is None:
-        return dict(blank, source_status='unsupported')
-    if info.session != projected['wake_segment']['session']:
-        return dict(blank, source_status='other_run')
-    return dict(source_status='available', **projected)

@@ -11,7 +11,7 @@ const {pathToFileURL} = require('node:url');
 const {isDeepStrictEqual} = require('node:util');
 const S = require('../tests/fixtures/spectator/support.cjs');
 
-const PROBE_SCHEMA = 'spectator-probe/1';
+const PROBE_SCHEMA = 'spectator-probe/2';
 const FETCH_TIMEOUT_MS = 10000;
 const RETAINED_RESPONSES = 100;
 const SESSION_RE = /^[0-9a-f]{32}$/;
@@ -83,51 +83,6 @@ const options = page => page.$$eval('#runpick option', os => os.map(o => ({
   value: o.value, label: o.textContent.trim(),
   optgroup: o.parentElement.tagName === 'OPTGROUP' ? o.parentElement.label : null, selected: o.selected,
 })));
-
-async function inspectRenderedSleep(page) {
-  await S.visible(page, '#cur-sleep');
-  await page.evaluate(() => {
-    const details = document.getElementById('cur-sleep');
-    if (details && details.tagName === 'DETAILS' && !details.open) details.open = true;
-  });
-  await S.until(page, () => document.querySelector('#cur-sleep-receipt, #cur-sleep-none'));
-  return page.evaluate(() => {
-    const receipt = document.getElementById('cur-sleep-receipt');
-    const none = document.getElementById('cur-sleep-none');
-    const tax = document.getElementById('cur-sleep-tax');
-    const spend = document.getElementById('cur-sleep-spend');
-    const segment = document.getElementById('cur-sleep-segment');
-    return {
-      open: Boolean(document.getElementById('cur-sleep')?.open),
-      mode: receipt ? 'receipt' : (none ? 'none' : 'missing'),
-      none_text: none ? none.innerText.replace(/\s+/g, ' ').trim() : null,
-      segment_text: segment ? segment.innerText.replace(/\s+/g, ' ').trim() : null,
-      tax_text: tax ? tax.innerText.replace(/\s+/g, ' ').trim() : null,
-      spend_text: spend ? spend.innerText.replace(/\s+/g, ' ').trim() : null,
-      spend_title: spend ? (spend.getAttribute('title') ?? null) : null,
-    };
-  });
-}
-
-function sleepMatchesRendered(apiSleep, rendered) {
-  if (!apiSleep || !rendered || !rendered.open) return false;
-  if (apiSleep.source_status !== 'available') {
-    if (rendered.mode !== 'none' || !rendered.none_text) return false;
-    if (apiSleep.source_status === 'not_configured' || apiSleep.source_status === 'other_run') {
-      return rendered.none_text.includes('No summary for this run is attached');
-    }
-    return rendered.none_text.startsWith('Summary ');
-  }
-  if (rendered.mode !== 'receipt' || !rendered.segment_text) return false;
-  const expectedTitle = apiSleep.spend_usd == null ? '' : String(apiSleep.spend_usd);
-  if (rendered.spend_title !== expectedTitle) return false;
-  if (apiSleep.tokens) {
-    if (!rendered.tax_text) return false;
-    const budgetText = apiSleep.tokens.rsi_tax_within_budget ? 'within budget' : 'over budget';
-    if (!rendered.tax_text.includes(budgetText)) return false;
-  }
-  return true;
-}
 
 async function inspectRenderedWorkingState(page, summary, workingState, events) {
   const plan = workingState.snapshots.at(-1);
@@ -425,7 +380,6 @@ async function observe(page, args, record, contracts) {
 
   const reads = {};
   const bodies = {};
-  let apiSleep = null;
   if (session) {
     const prefix = `/api/view/run/${session}`;
     for (const name of ['summary', 'working-state', 'working-state/events', 'curator']) {
@@ -439,17 +393,7 @@ async function observe(page, args, record, contracts) {
         };
       }
       if (name === 'curator') {
-        apiSleep = body?.sleep_consolidation ?? null;
         record.curator = {
-          sleep_consolidation: apiSleep && {
-            sleep_id: apiSleep.sleep_id ?? null,
-            source_status: apiSleep.source_status ?? null,
-            spend_usd: apiSleep.spend_usd ?? null,
-            tokens: apiSleep.tokens ?? null,
-            wake_segment: apiSleep.wake_segment ?? null,
-          },
-          rendered_sleep: null,
-          rendered_sleep_matches_api: false,
           rendered_hints_matches_api: false,
           rendered_poll_matches_api: false,
         };
@@ -490,11 +434,8 @@ async function observe(page, args, record, contracts) {
     }, FETCH_TIMEOUT_MS);
   } finally { page.allowProbePostStatus = false; }
 
-  await S.go(page, '#curator', '#cur-sleep');
-  const renderedSleep = await inspectRenderedSleep(page);
+  await S.go(page, '#curator', '#cur-hints');
   if (record.curator) {
-    record.curator.rendered_sleep = renderedSleep;
-    record.curator.rendered_sleep_matches_api = sleepMatchesRendered(apiSleep, renderedSleep);
     await S.waitFor(async () => {
       const {status, body} = await getJson(page, `/api/view/run/${session}/curator`);
       record.curator.rendered_hints_matches_api = status === 200 && body?.schema === contracts.SPECTATOR_VIEW
@@ -514,17 +455,8 @@ async function observe(page, args, record, contracts) {
     const sibling = args['sibling-session'];
     await S.pickSession(page, sibling);
     const {status: sibHttp, body: sibBody} = await getJson(page, `/api/view/run/${sibling}/curator`);
-    const sibSleep = sibBody?.sleep_consolidation ?? null;
-    await S.go(page, '#curator', '#cur-sleep');
-    const sibRendered = await inspectRenderedSleep(page);
-    record.sibling = {
-      session: sibling,
-      http: sibHttp,
-      schema: sibBody?.schema ?? null,
-      sleep_source_status: sibSleep?.source_status ?? null,
-      rendered_sleep: sibRendered,
-      rendered_sleep_matches_api: sleepMatchesRendered(sibSleep, sibRendered),
-    };
+    await S.go(page, '#curator', '#cur-hints');
+    record.sibling = {session: sibling, http: sibHttp, schema: sibBody?.schema ?? null};
     if (session) await S.pickSession(page, session);
   }
   await S.go(page, '#watch', '#feed');
@@ -612,13 +544,8 @@ async function main() {
   const workingStateOk = record.working_state?.intermediate_commits_without_bytes === 0;
   const renderedState = record.rendered_working_state;
   const renderedStateOk = renderedState?.dock_matches_api && renderedState.snapshot_matches_api && renderedState.commits_match_api;
-  const sleepOk = record.curator?.rendered_sleep_matches_api === true;
   const siblingOk = !args['sibling-session'] || (
-    record.sibling?.http === 200
-    && record.sibling?.schema === contracts.SPECTATOR_VIEW
-    && record.sibling?.sleep_source_status === 'other_run'
-    && record.sibling?.rendered_sleep_matches_api === true
-  );
+    record.sibling?.http === 200 && record.sibling?.schema === contracts.SPECTATOR_VIEW);
   record.ok = !record.error
     && record.problems.length === 0
     && record.blocked_mutations.length === 0
@@ -637,7 +564,6 @@ async function main() {
     && record.rendered_briefing_text?.matches_api === true
     && record.curator?.rendered_hints_matches_api === true
     && record.curator?.rendered_poll_matches_api === true
-    && sleepOk
     && siblingOk;
   record.captured_ended_at = new Date().toISOString();
   fs.writeFileSync(path.join(args.out, 'probe.json'), JSON.stringify(record, null, 2) + '\n');
@@ -646,4 +572,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 2; });
-module.exports = {PROBE_SCHEMA, parse, sleepMatchesRendered, openReadOnlyPage, inspectRenderedPoll};
+module.exports = {PROBE_SCHEMA, parse, openReadOnlyPage, inspectRenderedPoll};

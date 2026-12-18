@@ -92,7 +92,7 @@ def test_custodian_serves_only_status_source_pause_and_actor_routes(service):
         assert get(port,path)[0]==404,path
     assert post(port,'/api/investigation',{})[0]==400
     status,body,reply=get(port,'/api/status')
-    assert status==200 and json.loads(body)['schema']=='computer-status/3'
+    assert status==200 and json.loads(body)['schema']=='computer-status/4'
     assert reply.getheader('Content-Security-Policy')=="default-src 'none'; frame-ancestors 'none'"
     assert get(port,'/api/source/'+app.runtime.session+'-1')[0]==404
     assert len(channel.calls)==before and not channel.stopped.is_set()
@@ -187,7 +187,8 @@ def test_explicit_mcp_cancellation_can_stop_the_current_sealed_actor(service):
     assert result['stop_requested'] and channel.stopped.is_set()
 
 
-@pytest.mark.parametrize('state', ['pending','unreceipted','unknown','partial'])
+# A `partial` input has a determined remainder and settles; it is not an uncertain writer.
+@pytest.mark.parametrize('state', ['pending','unreceipted','unknown'])
 def test_idle_adapter_cannot_retire_an_uncertain_writer(service, state):
     app,channel,actor,_,client=service
     runtime=app.runtime
@@ -195,7 +196,7 @@ def test_idle_adapter_cannot_retire_an_uncertain_writer(service, state):
         created_wall=time.time())
     operation['seq'] = runtime.store.begin(operation, [key()], deadline=time.monotonic() + 5)
     if state == 'unreceipted':
-        runtime.store.native_intent(operation['operation_id'],'d'*32)
+        runtime.store.native_intent(operation['operation_id'],'d'*32,'input',0)
     if state != 'pending':
         runtime.store.finish(dict(operation,status=state if state != 'unreceipted' else 'completed'))
     client.close()

@@ -42,7 +42,7 @@ MODES = ['loading', 'menu', 'in_play', 'prompt', 'dead', 'unknown', 'ui']
 THREATS = [None, 'none', 'low', 'high', 'lethal']
 LIMITS = dict(max_inputs=10**6, max_requests=10**6, max_frames=10**6, max_bytes=10**9)
 AUTHORIZATION = dict(id='9' * 32, policy_sha256='8' * 64)
-STORAGE = dict(floor_bytes=0, finish_bytes=0, recent_frame_seconds=10, pin_all_frames=False)
+STORAGE = dict(finish_bytes=0, recent_frame_seconds=10, pin_all_frames=False)
 RECOVERY = dict(consecutive_failures=3, backoff_seconds=5)
 CLAIM = dict(key='fixture', config_sha256='d' * 64, parent_checkpoint_sha256=None, claim_id='e' * 32)
 
@@ -145,7 +145,7 @@ class Run:
         self.historical = historical
         directory.mkdir(parents=True, exist_ok=True)
         self.store = (LegacySessionStore(directory, session) if historical else SessionStore(
-            directory, session, dict(floor_bytes=0, finish_bytes=0, recent_frame_seconds=10, pin_all_frames=False)))
+            directory, session, dict(finish_bytes=0, recent_frame_seconds=10, pin_all_frames=False)))
         self.actors: list[str] = []
         self.host: dict[str, list[dict]] = {}
         self.count = 0
@@ -227,14 +227,17 @@ class Run:
             self.request(actor, usage)
             tool = dict(input='computer_input', observe='computer_observe', handoff='player_handoff')[kind]
             self.call(actor, tool, dict(actions=actions or []), dict(operation_id=operation), wall=wall - 1)
-        record = dict(schema='computer-operation/1' if self.historical else 'computer-operation/2', operation_id=operation, session=self.session, actor_id=actor,
+        record = dict(schema='computer-operation/1' if self.historical else 'computer-operation/3', operation_id=operation, session=self.session, actor_id=actor,
             kind=kind, status=status, created_wall=wall, deadline_monotonic=1e9, receipts=[], source=None,
             remaining={}, reason=reason, handoff=handoff)
         seq = (self.store.begin(record, actions if kind == 'input' else None, len(actions or []), deadline=1e9)
                if self.historical else self.store.begin(record, actions if kind == 'input' else None, deadline=1e9))
         native = f'{self.count:032x}'
         if kind != 'handoff':
-            self.store.native_intent(operation, native)
+            if self.historical:
+                self.store.native_intent(operation, native)
+            else:
+                self.store.native_intent(operation, native, *(('input', 0) if kind == 'input' else ('observe', None)))
             metadata = None
             if frame is not None:
                 png = png_bytes(frame)
@@ -281,7 +284,7 @@ class Run:
             (directory / 'actor.json').write_text(json.dumps(dict(schema='player-adapter/1' if self.historical else 'player-adapter/2', actor_id=actor)))
             (directory / 'context.txt').write_text('GUIDE')
             (directory / 'prompt.txt').write_text(f'ASSIGNMENT {index}')
-        self.manifest = dict(schema='campaign-run/7' if self.historical else 'campaign-run/19', session=self.session,
+        self.manifest = dict(schema='campaign-run/7' if self.historical else 'campaign-run/20', session=self.session,
                              source_commit='fixture', **({} if self.historical else {'context': {}, 'lineage': CLAIM}), **manifest)
         if memory is not None:
             self.manifest['player_store'] = str(memory)
@@ -1599,13 +1602,13 @@ def test_unsupported_input_versions_are_errors(tmp_path):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
     # The versions the dollar limit replaced are refused like any other old version: this session is not archived.
     (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/5', session=SESSION)))
-    with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/5.*expected campaign-run/19'):
+    with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/5.*expected campaign-run/20'):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
     # The manifest version before delivery of a newer knowledge version to a running actor is refused too.
     (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/11', session=SESSION)))
     with pytest.raises(EvaluationError, match=r"manifest\.json.*unsupported manifest version 'campaign-run/11'"):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
-    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/19', context={}, session=SESSION)))
+    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/20', context={}, session=SESSION)))
     host = directory / 'actors' / 'actor-1' / 'host.jsonl'
     original = host.read_text()
     # An older trace, the immediately previous version included, is not read for a session the index does not list.
@@ -2048,7 +2051,7 @@ def test_an_unknown_delivery_never_settles_and_the_supervisor_terminal_classifie
 def test_live_end_facts_read_the_verified_terminal_and_the_finish_up_request(tmp_path):
     from harness.evaluation.core.sources import read_end_facts
     session = 'f' * 32
-    current = dict(schema='campaign-run/19', context={}, session=session, lineage=CLAIM)
+    current = dict(schema='campaign-run/20', context={}, session=session, lineage=CLAIM)
     directory = tmp_path / 'end'
     directory.mkdir()
     (directory / 'manifest.json').write_text(json.dumps(current))
@@ -2088,7 +2091,7 @@ def test_live_end_facts_read_the_verified_terminal_and_the_finish_up_request(tmp
     with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*receipt\.json but file is missing'):
         read_end_facts(directory, current)
     # A terminal beside a retired manifest is refused before any file is read.
-    with pytest.raises(EvaluationError, match='campaign-run/18.*expected campaign-run/19'):
+    with pytest.raises(EvaluationError, match='campaign-run/18.*expected campaign-run/20'):
         read_end_facts(directory, dict(current, schema='campaign-run/18'))
 
 
@@ -2665,7 +2668,7 @@ def test_a_current_run_with_a_v2_terminal_is_an_error(tmp_path, monkeypatch):
     archive_of(tmp_path, monkeypatch, {SESSION: dict(run='old01')})
     directory = ended_run(tmp_path / 'current', files={'watch-terminal.json': dict(
         schema='campaign-watch-terminal/2', reason='operator_pause')})
-    assert json.loads((directory / 'manifest.json').read_text())['schema'] == 'campaign-run/19'
+    assert json.loads((directory / 'manifest.json').read_text())['schema'] == 'campaign-run/20'
     with pytest.raises(EvaluationError, match='watch-terminal.json.*campaign-watch-terminal/5'):
         evaluate(directory, FakeBinding(), tmp_path / 'evals')
 
@@ -2748,7 +2751,7 @@ def test_run_facts_labels_and_host_rows(tmp_path):
         run.host[a].append(run.event(a, 'context-image-projection', iso(BASE + 22), request_id='request-1', omitted_images=2))
         run.finish(labels=dict(arm='X', start='S1', scenario='s', lineage=None, world='farm'),
             effort='medium', files={'context.txt': 'g' * 64, 'prompt.txt': 'p' * 64},
-            authorization=AUTHORIZATION, operation_bounds=LIMITS, storage=STORAGE, recovery=RECOVERY,
+            authorization=AUTHORIZATION, storage=STORAGE, recovery=RECOVERY,
             finish_up=dict(grace_seconds=60))
         return directory
     path = run_and_evaluate(tmp_path, build)
@@ -2758,8 +2761,9 @@ def test_run_facts_labels_and_host_rows(tmp_path):
     assert (facts['model'], facts['provider'], facts['route'], facts['effort']) == ('m/x', 'p', dict(only=['p']), 'medium')
     assert (facts['guide_sha256'], facts['assignment_sha256']) == ('g' * 64, 'p' * 64)
     # A current run records the frozen bindings that replaced the per-package limits.
-    assert (facts['manifest_schema'], facts['lineage'], facts['authorization'], facts['operation_bounds']) == (
-        'campaign-run/19', CLAIM, AUTHORIZATION, LIMITS)
+    assert (facts['manifest_schema'], facts['lineage'], facts['authorization']) == (
+        'campaign-run/20', CLAIM, AUTHORIZATION)
+    assert 'operation_bounds' not in facts
     assert (facts['storage'], facts['recovery'], facts['finish_up']) == (STORAGE, RECOVERY, dict(grace_seconds=60))
     assert not {'limits', 'spend_allowance_usd', 'declared_ceiling_usd', 'prior_reserved_usd'} & set(facts)
     assert read_metadata(connection)['labels'] == facts['labels'] and read_metadata(connection)['arm'] == 'X'

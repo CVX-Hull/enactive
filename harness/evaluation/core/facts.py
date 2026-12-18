@@ -17,5 +17,5 @@ def run_facts(manifest: dict, host: Mapping[str, Sequence[HostEvent]], actors: S
                 effort=manifest.get('effort', start.get('effort')), route=start.get('provider_routing'),
                 guide_sha256=files.get('context.txt'), assignment_sha256=files.get('prompt.txt'),
                 lineage=manifest.get('lineage'), authorization=manifest.get('authorization'),
-                operation_bounds=manifest.get('operation_bounds'), storage=manifest.get('storage'),
+                storage=manifest.get('storage'),
                 recovery=manifest.get('recovery'), finish_up=manifest.get('finish_up'))

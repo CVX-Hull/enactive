@@ -17,21 +17,21 @@ rule still decide acceptance. No evaluation value reaches the player.
 ## Inputs
 
 The evaluator reads one run directory read-only:
-- `session.sqlite3` (`computer-session/2`);
+- `session.sqlite3` (`computer-session/3`);
 - `sources/*.png`;
 - each `actors/actor-N/host.jsonl` (`player-host/20`, telemetry 20), including its per-request context
   manifest;
-- `actors/actor-N/frozen.json` (`player-host-inputs/9`, which binds `opening.txt`) and matching frozen
+- `actors/actor-N/frozen.json` (`player-host-inputs/10`, which binds `opening.txt`) and matching frozen
   `delivered-knowledge/7`;
 - available `player-working-state/5` input and lifecycle output for verified continuity evidence;
-- frozen references to `lineage-head/3` and `spend-authorization/4` in current
+- frozen references to `lineage-head/4` and `spend-authorization/4` in current
   packages, drivers and receipts when attached. These are recorded references in
   the run directory. Evaluation has no access to the mutable head or spend ledger;
 - the handoff contexts under `contexts/*.json` (`player-handoff-context/2`),
   the unchanged custody and audit record. ADR006 leaves `harness/application.py`
   and this record free of plan semantics;
-- `manifest.json` (`campaign-run/19` or an indexed sealed archive tuple), including its operator labels and `context`;
-- `receipt.json` (`campaign-receipt/11`, with `player-driver/11`) and
+- `manifest.json` (`campaign-run/20` or an indexed sealed archive tuple), including its operator labels and `context`;
+- `receipt.json` (`campaign-receipt/11`, with `player-driver/12`) and
   `watch-terminal.json` (`campaign-watch-terminal/5`), when recorded;
 - the run's `player-journal/3` public call and hint store.
 
@@ -373,7 +373,7 @@ IQR and bootstrap intervals are not percentiles of this kind: they use numpy's d
 
 | Table | Columns | Meaning |
 | --- | --- | --- |
-| `run_facts` | `key`, `value` | From `manifest.json` and frozen inputs: `labels` (`world` and `lineage`; `arm`, `start` and `scenario` are `null`, and a manifest with a non-null `experiment_overlay` is refused), `source_commit`, model id, effort, route, guide and assignment SHA-256 digests, and package policy (`lineage`, `authorization`, `operation_bounds`, `storage`, `recovery`, `finish_up`) |
+| `run_facts` | `key`, `value` | From `manifest.json` and frozen inputs: `labels` (`world` and `lineage`; `arm`, `start` and `scenario` are `null`, and a manifest with a non-null `experiment_overlay` is refused), `source_commit`, model id, effort, route, guide and assignment SHA-256 digests, and package policy (`lineage`, `authorization`, `storage`, `recovery`, `finish_up`) |
 | `tool_calls` | `request_id`, `tool_call_id`, `actor`, `decision`, `tool`, `status` (`ok`, `error`, `refused`), `latency_ms`, `result_bytes`, `wall` | One row per tool call, from host `tool-start`, `tool-result` and `tool-refused` |
 | `requests` | `request_id`, `actor`, `wall`, `attempt`, `input_tokens`, `cache_read`, `cache_write`, `output_tokens`, `dollars`, `retry_class`, `omitted_images`, `manifest` | One row per HTTP attempt. `manifest` is `exact` when a `context-manifest` event exists, else `absent`. |
 
@@ -458,11 +458,15 @@ final native EOF into an earlier provider failure.
   to `s03`) share those outer records and `player-host/19` (telemetry 19) but carry
   `player-working-state/5`; because the two `player-host/19` combinations differ only in the
   plan, both index entries also name `working_state`.
+  Every `campaign-run/19` session is historical on `campaign-run/20`: its `computer-session/2`
+  store pages through the shared snapshot reader behind `harness/historical/` and its Sleep and
+  Operational Notes records (`sleep-consolidation/2`, `operational-notes/2`, `notes_tip`) are read
+  only there, never by a live path.
   Mixed tuples are refused and absent fields remain
   unavailable. All historical archive decoding and reads of
   `data/evaluation/archive-sessions.json` are isolated behind the explicit read-only
   `harness/historical/` entry point (`tools/evaluate.py --historical`); live evaluation,
-  trace projection, curation, Sleep, and viewer paths never import `harness.historical`
+  trace projection, curation and viewer paths never import `harness.historical`
   or read `archive-sessions.json` (enforced by Import Linter contracts in
   `pyproject.toml` under [S-MIGRATION](../standards/migration.md)).
   The index also includes `spend-limit-run-555` under the

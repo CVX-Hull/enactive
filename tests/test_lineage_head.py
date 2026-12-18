@@ -1,8 +1,6 @@
-"""Offline oracles for durable claim transitions and active Notes authority."""
-from concurrent.futures import ThreadPoolExecutor
+"""Offline oracles for durable claim transitions and lineage checkpoints."""
 import hashlib
 from pathlib import Path
-from threading import Barrier
 
 import pytest
 
@@ -18,15 +16,12 @@ SESSION = 'a' * 32
 CLAIM = 'b' * 32
 MANIFEST = 'c' * 64
 BOUND = dict(session=SESSION, claim_id=CLAIM, manifest_sha256=MANIFEST)
-CLOSEOUT = dict(closeout_sha256='d' * 64, save_manifest_sha256='e' * 64)
-NOTES = dict(session_id=SESSION, claim_id=CLAIM, parent_checkpoint_sha256=None, notes_base=None,
-             expected_cursor=0, pinned_inputs_sha256='1' * 64, expected_pinned_inputs_sha256='1' * 64,
-             new_notes_sha256='2' * 64, new_notes_cursor=3)
+CLOSEOUT = dict(closeout_sha256='d' * 64, save_manifest_sha256='e' * 64, board_tip=None)
 
 
 def config(key):
     return dict(schema=heads.LINEAGE_CONFIG_SCHEMA, lineage_key=key, world='world',
-                live_knowledge_updates=False, curator=None, persistence={},
+                live_knowledge_updates=False, curator=None,
                 storage=dict(DEFAULT_STORAGE_POLICY), recovery={}, finish_up={'grace_seconds': 60})
 
 
@@ -87,7 +82,7 @@ def test_genesis_freezes_config_and_rejects_changed_bytes(lineage_run):
     lineage, _ = lineage_run
     settings = config(lineage.key)
     digest = lineage.write_config(settings)
-    assert lineage.read()[0] == dict(schema='lineage-head/3', lineage_key=lineage.key,
+    assert lineage.read()[0] == dict(schema='lineage-head/4', lineage_key=lineage.key,
                                      config_sha256=digest, checkpoint_sha256=None, checkpoint=None, claim=None)
     assert lineage.read_config() == settings
     for change in (dict(labels={}), dict(contracts={}), dict(finish_up={'grace_seconds': True})):
@@ -204,16 +199,6 @@ def test_recovery_requires_a_liveness_proof_and_refuses_a_live_supervisor(lineag
     assert lineage.recover_pre_spawn_claim(run, processes_alive_fn=DEAD) == {'action': 'failed_pre_actor'}
 
 
-def test_notes_require_the_expected_pinned_inputs_digest(lineage_run):
-    lineage, run = lineage_run
-    launch(lineage, run)
-    without = {key: value for key, value in NOTES.items() if key != 'expected_pinned_inputs_sha256'}
-    with pytest.raises(TypeError):
-        lineage.publish_operational_notes(**without)
-    with pytest.raises(ValueError, match='pinned inputs'):
-        lineage.publish_operational_notes(**(NOTES | dict(expected_pinned_inputs_sha256='3' * 64)))
-
-
 @pytest.mark.parametrize('artifact', ['session.sqlite3', 'actors/actor-10', 'pause-requested.json', 'receipt.json'])
 @pytest.mark.parametrize('starting', [True, False])
 def test_recovery_keeps_ambiguous_launch_fenced(lineage_run, artifact, starting):
@@ -236,10 +221,9 @@ def test_recovery_keeps_ambiguous_launch_fenced(lineage_run, artifact, starting)
 
 
 @pytest.mark.parametrize('outcome', ['completed', 'orderly_stop'])
-def test_advance_requires_verified_terminal_and_captures_notes(lineage_run, outcome):
+def test_advance_requires_verified_terminal(lineage_run, outcome):
     lineage, run = lineage_run
     launch(lineage, run)
-    lineage.publish_operational_notes(**NOTES)
     seal_run(run, outcome, receipt=True)
     path = run / 'watch-terminal.json'
     terminal = path.read_bytes()
@@ -255,25 +239,11 @@ def test_advance_requires_verified_terminal_and_captures_notes(lineage_run, outc
 
     head = lineage.advance_on_closeout(run, **CLOSEOUT)
     checkpoint = head['checkpoint']
-    assert checkpoint == dict(session=SESSION, parent_checkpoint_sha256=None, **CLOSEOUT,
-                              board_tip=None, knowledge_commit=None, source_catalog_tip=None,
-                              notes_tip=NOTES['new_notes_sha256'])
+    assert checkpoint == dict(session=SESSION, parent_checkpoint_sha256=None, **CLOSEOUT)
     assert head['checkpoint_sha256'] == hashlib.sha256(canonical(checkpoint, sort_keys=True).encode()).hexdigest()
     assert head['claim'] is None
-    with pytest.raises(ValueError, match='active'):
-        lineage.publish_operational_notes(**NOTES)
-
-    successor = run.with_name('successor')
-    successor.mkdir()
-    lineage.launch_start_two_phase(successor, session='4' * 32, manifest_sha256='5' * 64,
-                                   claim_id='6' * 32, viewer_port=None, source_commit='f' * 40)
-    with pytest.raises(ValueError, match='session, claim or parent'):
-        lineage.publish_operational_notes(**NOTES)
-    successor_notes = lineage.publish_operational_notes(**(NOTES | dict(
-        session_id='4' * 32, claim_id='6' * 32, parent_checkpoint_sha256=head['checkpoint_sha256'],
-        notes_base=checkpoint['notes_tip'],
-    )))
-    assert successor_notes['notes_cursor'] == NOTES['new_notes_cursor']
+    with pytest.raises(ValueError, match='closed'):
+        heads.validate_head(dict(head, checkpoint=dict(checkpoint, notes_tip=None)))
 
 
 @pytest.mark.parametrize('outcome', ['failed_post_actor', 'paused', 'failed_pre_actor', 'cancelled_starting'])
@@ -311,72 +281,24 @@ def test_emergency_pause_persists_and_never_releases_claim(lineage_run, starting
         lambda: reopened.advance_on_closeout(run, **CLOSEOUT),
         lambda: reopened.abandon_pre_actor(run),
         lambda: reopened.recover_pre_spawn_claim(run, processes_alive_fn=DEAD),
-        lambda: reopened.publish_operational_notes(**NOTES),
     ):
         with pytest.raises(ValueError, match='paused_terminal'):
             operation()
         assert reopened.read()[0] == sealed
 
 
-@pytest.mark.parametrize(('field', 'wrong'), [
-    ('session_id', '3' * 32), ('claim_id', '3' * 32), ('parent_checkpoint_sha256', '3' * 64),
-    ('notes_base', '3' * 64), ('expected_cursor', 1), ('pinned_inputs_sha256', '3' * 64),
-])
-def test_notes_compare_all_six_fields(lineage_run, field, wrong):
-    lineage, run = lineage_run
-    launch(lineage, run)
-    before = lineage.read()
-    with pytest.raises(ValueError, match='CAS'):
-        lineage.publish_operational_notes(**(NOTES | {field: wrong}))
-    assert lineage.read_notes_head() is None
-    published = lineage.publish_operational_notes(**NOTES)
-    assert published == lineage.read_notes_head()
-    assert published['schema'] == 'operational-notes-head/1'
-    assert lineage.read() == before
-
-
-def test_notes_reject_changed_existing_input_pin_and_nonmonotonic_cursor(lineage_run):
-    lineage, run = lineage_run
-    launch(lineage, run)
-    lineage.publish_operational_notes(**NOTES)
-    update = NOTES | dict(notes_base=NOTES['new_notes_sha256'], expected_cursor=NOTES['new_notes_cursor'])
-    with pytest.raises(ValueError, match='must advance'):
-        lineage.publish_operational_notes(**update)
-    with pytest.raises(ValueError, match='pinned inputs'):
-        lineage.publish_operational_notes(**(update | dict(
-            new_notes_cursor=4, pinned_inputs_sha256='3' * 64, expected_pinned_inputs_sha256='3' * 64,
-        )))
-
-
-def test_notes_cas_race_has_one_winner(lineage_run):
-    lineage, run = lineage_run
-    launch(lineage, run)
-    ready = Barrier(2)
-
-    def attempt(digest):
-        ready.wait(timeout=5)
-        try:
-            return lineage.publish_operational_notes(**(NOTES | dict(new_notes_sha256=digest)))
-        except ValueError as exc:
-            assert 'CAS' in str(exc)
-            return None
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(attempt, ('5' * 64, '6' * 64)))
-    assert [result for result in results if result is not None] == [lineage.read_notes_head()]
-
-
-def test_current_lineage_refuses_old_versions_and_reflection_settings(lineage_run):
+def test_current_lineage_refuses_old_versions_and_retired_settings(lineage_run):
     lineage, _ = lineage_run
     current = config(lineage.key)
-    with pytest.raises(ValueError, match='lineage-config/2'):
-        heads.validate_lineage_config(dict(current, schema='lineage-config/1'))
-    with pytest.raises(ValueError, match='closed lineage fields'):
-        heads.validate_lineage_config(dict(current, reflection=None))
+    with pytest.raises(ValueError, match='lineage-config/3'):
+        heads.validate_lineage_config(dict(current, schema='lineage-config/2'))
+    for retired in ('reflection', 'persistence'):
+        with pytest.raises(ValueError, match='closed lineage fields'):
+            heads.validate_lineage_config(dict(current, **{retired: None}))
 
     head, _ = lineage.read()
-    with pytest.raises(ValueError, match='lineage-head/3'):
-        heads.validate_head(dict(head, schema='lineage-head/2'))
+    with pytest.raises(ValueError, match='lineage-head/4'):
+        heads.validate_head(dict(head, schema='lineage-head/3'))
 
 
 def test_curator_drain_default_is_frozen_at_420_seconds(tmp_path):

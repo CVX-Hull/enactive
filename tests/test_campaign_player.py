@@ -104,11 +104,12 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
     (tmp_path / 'context.txt').write_text('')
     (tmp_path / 'delivered-knowledge.json').write_text(json.dumps(empty()))
     profile = dict(session=session, files={'working-state.json': digest}, port=12345, effort='low',
-                   lineage=dict(parent_checkpoint_sha256=None), host=dict(argv=['fixture-host']),
+                   lineage=dict(parent_checkpoint_sha256=None, claim_id='c' * 32), host=dict(argv=['fixture-host']),
                    finish_up=dict(grace_seconds=5))
     route = dict(model=dict(id='fixture', provider='fixture'), request_timeout_seconds=0.2)
     lineage = Mock()
-    lineage.read.return_value = (dict(checkpoint_sha256=None, checkpoint=None, claim=None), None)
+    lineage.read.return_value = (dict(checkpoint_sha256=None, checkpoint=None, claim=dict(
+        state='active', session=session, claim_id='c' * 32)), None)
     now = 0.0
     fenced = threading.Event()
     native = SimpleNamespace(poll=lambda: 0 if not fence and now >= .1 else None)
@@ -185,10 +186,11 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
 
     monkeypatch.setattr(campaign_player, 'subprocess', SimpleNamespace(Popen=popen, PIPE=subprocess.PIPE))
     monkeypatch.setattr(campaign_player, 'close_group', close_group)
-    result = run_hosts(tmp_path, profile, route, SimpleNamespace(runtime=runtime),
+    availability = lambda pins: dict(schema='player-source-availability/1', session=session, indexed=[], available=[])
+    result = run_hosts(tmp_path, profile, route, SimpleNamespace(runtime=runtime, source_availability=availability),
                        dict(player=f"http://127.0.0.1:12345/cap/{'c' * 64}"),
                        SimpleNamespace(is_set=lambda: False, wait=wait),
-                       board_bytes=board, lineage=lineage, standalone=True)
+                       board_bytes=board, lineage=lineage)
     record = json.loads((tmp_path / result['last_actor']['ref']).read_bytes())
     return result, record, runtime, now
 
@@ -615,7 +617,7 @@ def test_quit_input_cut_off_by_game_exit_is_the_sole_unsettled_tail(tmp_path, ac
     from harness.computer.runtime import ComputerRuntime
     from tests.test_computer_channel import native_receipt, receive_packet
     from tools.campaign_player import settled_tail
-    from tools.campaign_run import _terminal_input
+    from tools.campaign_resume import verify_terminal_input_in_store as terminal_input
 
     session = 'a' * 32
     left, right = socket.socketpair()
@@ -643,7 +645,14 @@ def test_quit_input_cut_off_by_game_exit_is_the_sole_unsettled_tail(tmp_path, ac
         right.close()
         worker.join(5)
         operation = results[0][0]
-        assert (operation['kind'], operation['status'], operation['reason']) == ('input', 'unknown', NATIVE_EOF_REASON)
+        # Delivery and observation stay separate facts: a delivered Quit is not undone by the lost frame.
+        if acknowledged:
+            assert (operation['kind'], operation['status']) == ('input', 'completed')
+            assert operation['delivery'] == dict(actions=1, delivered=1, remaining='none', reason=None)
+            assert operation['observation'] == dict(status='unresolved', reason=NATIVE_EOF_REASON)
+        else:
+            assert (operation['kind'], operation['status'], operation['reason']) == ('input', 'unknown', NATIVE_EOF_REASON)
+            assert operation['delivery'] == dict(actions=1, delivered=0, remaining='unresolved', reason=NATIVE_EOF_REASON)
         assert channel.stop_origin()['reason'] == NATIVE_EOF_REASON
         # Only a verified normal exit excuses the EOF fence; nothing replays the input.
         assert finish_interruption(channel, native_exit_zero=lambda: True) is None
@@ -658,9 +667,10 @@ def test_quit_input_cut_off_by_game_exit_is_the_sole_unsettled_tail(tmp_path, ac
         seal = runtime.close()
     assert seal['settled_through'] == settled
     driver = dict(session=session, operation_tail=tail, last_actor=dict(actor_id=actor))
-    assert _terminal_input(tmp_path, driver, settled) == dict(
-        tail, kind='input', status='unknown', reason=NATIVE_EOF_REASON, native_exit_zero=True)
-    assert _terminal_input(tmp_path, dict(driver, last_actor=dict(actor_id='actor-2')), settled) is None
+    assert terminal_input(tmp_path, driver, settled) == dict(
+        tail, request_kind='observe' if acknowledged else 'input', action_index=None if acknowledged else 0,
+        native_exit_zero=True)
+    assert terminal_input(tmp_path, dict(driver, last_actor=dict(actor_id='actor-2')), settled) is None
 
 
 def test_spoofed_native_eof_reason_string_cannot_impersonate_real_channel_eof():

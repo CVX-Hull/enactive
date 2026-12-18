@@ -2,13 +2,11 @@
 
 It serves `/api/v1/chat/completions` on `127.0.0.1:0`. A streamed request receives OpenRouter's server-sent
 events: a `: OPENROUTER PROCESSING` comment, the tool-call or content delta, the finish chunk, a final chunk
-with `usage` (whose `cost` is a JSON number) and `[DONE]`. A non-streamed request receives one completion
-object. The usage records are the recorded pilot records in `tests/fixtures/provider-usage-cost.json`, so
+with `usage` (whose `cost` is a JSON number) and `[DONE]`. A non-streamed request is refused. The usage records are the recorded pilot records in `tests/fixtures/provider-usage-cost.json`, so
 the player host, the spend broker and the curator read the cost exactly as they read a real response.
 
 Each request goes to one programmable lane:
 
-- `sleep`: a non-streamed request (the Sleep consolidation call); the handler returns the proposal object.
 - `player`: a request offering the player tools (`computer_*`, `player_*`); the handler returns tool calls.
 - `curator`: any other streamed request; by default the scripted curator session in `tests.curator_stand_in`.
 
@@ -37,13 +35,12 @@ def pilot_usage(name: str) -> dict:
 
 TOOL_USAGE = 'pilot: tool call, streamed'
 TEXT_USAGE = 'pilot: plain reply, streamed as the host sends it'
-COMPLETION_USAGE = 'pilot: plain reply, not streamed'
 CACHE_WRITE_USAGE = 'pilot: long prompt, first time (cache write), streamed'
 
 
 def recorded_usage(kind: str, calls: Calls) -> dict:
-    """The default record per lane: the pilot's non-streamed reply for Sleep, else its tool or text turn."""
-    return pilot_usage(COMPLETION_USAGE if kind == 'sleep' else TOOL_USAGE if calls else TEXT_USAGE)
+    """The default record per lane: the pilot's tool or text turn."""
+    return pilot_usage(TOOL_USAGE if calls else TEXT_USAGE)
 
 
 def message_text(message: dict) -> str:
@@ -75,14 +72,6 @@ def stream(calls: Calls, usage: dict | None, turn: int, *, text: str = 'done') -
     return sse(chunks)
 
 
-def completion(content: str, usage: dict, turn: int = 0) -> bytes:
-    """One non-streamed completion object."""
-    return json.dumps(dict(id=f'gen-{turn}', model='stand-in-backend', provider='stand-in', object='chat.completion',
-                           choices=[dict(index=0, finish_reason='stop',
-                                         message=dict(role='assistant', content=content))],
-                           usage=usage)).encode()
-
-
 class LoopbackServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -99,9 +88,9 @@ def serve(handler: type[BaseHTTPRequestHandler]) -> tuple[LoopbackServer, str]:
     return server, f'http://127.0.0.1:{server.server_port}'
 
 
-def lane(body: dict) -> str:
+def lane(body: dict) -> str | None:
     if not body.get('stream'):
-        return 'sleep'
+        return None
     names = {tool.get('function', {}).get('name', '') for tool in body.get('tools') or [] if isinstance(tool, dict)}
     return 'player' if any(name.startswith(('computer_', 'player_')) for name in names) else 'curator'
 
@@ -112,17 +101,16 @@ def _curator(body: dict) -> Calls:
 
 
 class OpenRouterStandIn:
-    """Programmable `player`, `curator` and `sleep` lanes behind one loopback origin.
+    """Programmable `player` and `curator` lanes behind one loopback origin.
 
-    `player(body)` and `curator(body)` return tool calls (`[(name, arguments)]`) or None for a text turn;
-    `sleep(body)` returns the proposal object (or None). `usage(lane, calls)` returns the usage record
+    `player(body)` and `curator(body)` return tool calls (`[(name, arguments)]`) or None for a text turn.
+    `usage(lane, calls)` returns the usage record
     (default `recorded_usage`). `requests` records every request in arrival order.
     """
 
     def __init__(self, *, player: Callable[[dict], Calls] | None = None, curator: Callable[[dict], Calls] = _curator,
-                 sleep: Callable[[dict], dict | None] | None = None,
                  usage: Callable[[str, Calls], dict] = recorded_usage):
-        self.handlers = dict(player=player, curator=curator, sleep=sleep)
+        self.handlers = dict(player=player, curator=curator)
         self.usage_for = usage
         self.requests: list[dict] = []
         self.usage: list[dict] = []
@@ -146,18 +134,14 @@ class OpenRouterStandIn:
                 with outer.lock:
                     outer.requests.append(dict(path=self.path, lane=kind, body=body,
                                                headers={k.lower(): v for k, v in self.headers.items()}))
-                handler = outer.handlers[kind]
+                handler = outer.handlers.get(kind)
                 if self.path != ROUTE or handler is None:
                     self.reply(404, 'application/json', json.dumps(dict(error=dict(code=404))).encode())
                     return
                 turn = sum(1 for m in body['messages'] if m.get('role') == 'assistant')
-                if kind == 'sleep':
-                    usage = outer.usage_for(kind, None)
-                    data, media = completion(json.dumps(handler(body)), usage, turn), 'application/json'
-                else:
-                    calls = handler(body)
-                    usage = outer.usage_for(kind, calls)
-                    data, media = stream(calls, usage, turn), 'text/event-stream'
+                calls = handler(body)
+                usage = outer.usage_for(kind, calls)
+                data, media = stream(calls, usage, turn), 'text/event-stream'
                 with outer.lock:
                     outer.usage.append(dict(lane=kind, usage=usage))
                 self.reply(200, media, data)

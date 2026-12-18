@@ -18,18 +18,22 @@ from harness.computer.protocol import ControlError, closed, decode_json, integer
 from harness.contracts import valid_world_label
 from harness.evaluation.core.sources import HOST_SCHEMA, MANIFEST_SCHEMA
 from harness.jsonio import file_sha256, strict_loads
-from harness.prepared_app import game_lock_path
+from harness.prepared_app import game_lock_path, prepared_executable, prepared_userdir, wrapper_source
 from harness.trace.projection import PACKAGE_LABELS, valid_context
 from harness.watch_terminal import is_hex32, is_hex64
 from tools.campaign_resume import atomic_sidecar
 from tools.lineage_head import Lineage, lineage_key
 from tools.configure_player_tools import ROOT,configuration
 
-FILES={'route.json','mcp-template.json','context.txt','prompt.txt','target.json','delivered-knowledge.json','source-index.json','working-state.json'}
-FIELDS = {'schema', 'session', 'source_commit', 'files', 'initial_files', 'native', 'library',
-          'shared_lock', 'player_store', 'host', 'effort', 'port', 'operation_bounds', 'recovery',
-          'experiment_overlay', 'lineage', 'authorization', 'storage', 'finish_up', 'labels',
+FILES={'route.json','mcp-template.json','context.txt','prompt.txt','delivered-knowledge.json','source-index.json','working-state.json'}
+FIELDS = {'schema', 'session', 'source_commit', 'files', 'initial_files', 'target', 'player_store', 'host',
+          'effort', 'port', 'recovery', 'lineage', 'authorization', 'storage', 'finish_up', 'labels',
           'context', 'private_files'}
+#: The one bound prepared-target descriptor: the installed game executable and the qualified bridge
+#: adapter (each with its frozen digest), the launch argv, cwd and environment, the prepared userdir
+#: and the shared game lock. Nothing about the target is derived from another path.
+TARGET_FIELDS = {'executable', 'adapter', 'argv', 'cwd', 'env', 'userdir', 'lock'}
+TARGET_ENV = {'PATH', 'LANG', 'SDL_AUDIODRIVER', 'SDL_VIDEODRIVER', 'DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH'}
 RUNNER_DIRECTORY = 'curator-runner'
 DELIVERED_DIRECTORY = 'delivered'
 PACKAGE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}')
@@ -123,9 +127,84 @@ def read_lineage_config(profile: dict, *, root: Path | None = None, verify_paren
     return config
 
 
+def canonical_directory(value: object, root: Path) -> Path:
+    """A canonical project-local directory that is not a symbolic link."""
+    path = Path(value) if isinstance(value, str) else None
+    if (path is None or not path.is_absolute() or path != path.resolve() or not path.is_relative_to(root)
+            or path.is_symlink() or not path.is_dir()):
+        raise ControlError('Target directory must be a canonical project-local directory')
+    return path
+
+
+def _bind_launch(target: dict, launched: Path, base: Path) -> None:
+    """The launch itself must name the attested executable and userdir.
+
+    Either `argv` is exactly the prepared wrapper whose bytes `harness.prepared_app` generates for
+    this root (it executes the prepared executable with the prepared userdir), or `argv[0]` is the
+    attested executable itself with at most one unambiguous `--userdir` matching `userdir` (or no
+    `--userdir` flag at all when `cwd == userdir`). Conflicting, duplicate or dangling userdir
+    arguments are always refused."""
+    argv, executable, userdir = target['argv'], target['executable']['path'], target['userdir']
+    if argv[0] == executable:
+        userdir_flags: list[str] = []
+        index = 1
+        while index < len(argv):
+            arg = argv[index]
+            if arg == '--userdir':
+                if index + 1 >= len(argv):
+                    raise ControlError('Direct target launch has a dangling --userdir flag')
+                userdir_flags.append(argv[index + 1])
+                index += 2
+                continue
+            if arg.startswith('--userdir='):
+                userdir_flags.append(arg.split('=', 1)[1])
+            elif arg in ('-u', '--datadir', '--savedir') or arg.startswith(('--datadir=', '--savedir=')):
+                raise ControlError(f'Direct target launch contains conflicting directory flag {arg!r}')
+            index += 1
+        if userdir_flags:
+            if len(userdir_flags) != 1 or userdir_flags[0] not in (userdir, userdir + '/'):
+                raise ControlError('Direct target launch --userdir must unambiguously match the attested userdir')
+        elif target['cwd'] != userdir:
+            raise ControlError('Direct target launch must name the attested userdir')
+        return
+    if (len(argv) != 1 or launched.read_bytes() != wrapper_source(base).encode()
+            or executable != str(prepared_executable(base)) or userdir != str(prepared_userdir(base))):
+        raise ControlError('Target wrapper must be the prepared wrapper for the attested executable and userdir')
+
+
+def verify_target(target: object, initial_files: dict, *, root: Path | None = None) -> dict:
+    """Verify the bound prepared-target descriptor against the bytes and paths it names.
+
+    Preflight calls this, and the custodian calls it again under the held game lock immediately
+    before launch, so the launched executable, adapter, wrapper, cwd and userdir are the frozen ones."""
+    base = ROOT if root is None else root
+    closed(target, TARGET_FIELDS)
+    for name in ('executable', 'adapter'):
+        closed(target[name], {'path', 'sha256'})
+        if not is_hex64(target[name]['sha256']) or file_sha256(local_file(target[name]['path'], root=base)) != target[name]['sha256']:
+            raise ControlError('Frozen target executable or adapter bytes differ')
+    argv = target['argv']
+    if (type(argv) is not list or not 1 <= len(argv) <= 32
+            or any(not isinstance(a, str) or not a or len(a) > 8192 for a in argv)):
+        raise ControlError('Select explicit bounded target argv')
+    launched = local_file(argv[0], root=base)
+    if file_sha256(launched) != initial_files.get(argv[0]):
+        raise ControlError('Target argv[0] must be a frozen initial file')
+    canonical_directory(target['cwd'], base)
+    canonical_directory(target['userdir'], base)
+    _bind_launch(target, launched, base)
+    if type(target['env']) is not dict or any(key not in TARGET_ENV or not isinstance(value, str) or len(value) > 8192
+                                              for key, value in target['env'].items()):
+        raise ControlError('Target environment contains unsupported or credential settings')
+    if target['lock'] != str(game_lock_path(base / '.runtime').resolve()):
+        raise ControlError('Current game admission must share the exact preparation/userdir lock')
+    lock = Path(target['lock'])
+    if lock.is_symlink() or lock.exists() and not lock.is_file():
+        raise ControlError('Game lock must be a regular project-local file')
+    return target
+
+
 def _bounds(profile: dict) -> None:
-    if profile.get('experiment_overlay') is not None:
-        raise ControlError('Experiment overlays are retired; experiment_overlay must be null')
     integer(profile['port'], 1024, 65535)
     recovery = profile['recovery']
     closed(recovery, RECOVERY_FIELDS)
@@ -135,9 +214,6 @@ def _bounds(profile: dict) -> None:
     validate_storage_policy(profile['storage'])
     closed(profile['finish_up'], {'grace_seconds'})
     integer(profile['finish_up']['grace_seconds'], 1, 1800)
-    bounds = profile['operation_bounds']
-    if not isinstance(bounds, dict) or set(bounds) & {'max_inputs', 'max_requests', 'max_frames', 'max_bytes'}:
-        raise ControlError('Invalid per-operation policy')
     binding, authorization = profile['lineage'], profile['authorization']
     closed(binding, {'key', 'config_sha256', 'parent_checkpoint_sha256', 'claim_id'})
     closed(authorization, {'id', 'policy_sha256'})
@@ -226,8 +302,6 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
         raise ControlError(f'Unsupported private full knowledge; expected {SCHEMA}')
     if not selection_matches(full.get('selection'), profile):
         raise ControlError('Private knowledge selection differs from the package world, lineage, context or delivered SHA-256')
-    if profile['experiment_overlay'] is not None:
-        raise ControlError('Experiment overlays are retired; experiment_overlay must be null')
     try:
         drawn = strict_loads(units_path.read_bytes(), ControlError)
     except (ValueError, RecursionError) as exc:
@@ -238,7 +312,7 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
 
     if _exact_json(drawn) != _exact_json(draw_record(full)):
-        raise ControlError('private/units.json records withholding or a draw, which are retired; it must be exactly the unwithheld knowledge-units/1 layout of the frozen knowledge')
+        raise ControlError('private/units.json must be exactly the knowledge-units/2 layout of the frozen knowledge')
     delivered_path = local_file(str(directory / 'delivered-knowledge.json'), root=base)
     try:
         delivered = strict_loads(delivered_path.read_bytes(), ControlError)
@@ -247,10 +321,6 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
     expected_public = {key: value for key, value in full.items() if key != 'selection'}
     if _exact_json(delivered) != _exact_json(expected_public):
         raise ControlError('delivered-knowledge.json omits or alters units relative to private/knowledge-full.json; withholding is retired')
-    for name in ('native','library'):
-        closed(profile[name],{'path','sha256'})
-        if file_sha256(local_file(profile[name]['path'], root=base))!=profile[name]['sha256']:
-            raise ControlError('Frozen target/adapter bytes differ')
     initial=profile['initial_files']
     if type(initial) is not dict or not 1<=len(initial)<=16:raise ControlError('Freeze bounded initial target files')
     if profile['lineage']['parent_checkpoint_sha256'] is not None and str(directory / EXPECTED_SAVE_MANIFEST) not in initial:
@@ -268,12 +338,10 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
         if file_sha256(local_file(name, root=base))!=sha:raise ControlError('Initial target configuration differs')
     if any((directory/name).exists() for name in ('started.json','session.sqlite3','native-process.json','actors','contexts')):
         raise ControlError('Selected package has prior/partial application; never reopen it')
-    lock=Path(profile['shared_lock']);player=Path(profile['player_store'])
-    if lock!=game_lock_path(base/'.runtime').resolve():
-        raise ControlError('Current game admission must share the exact preparation/userdir lock')
-    for path in (lock,player):
-        if not path.is_absolute() or path!=path.resolve() or not path.is_relative_to(base) or path.is_symlink():
-            raise ControlError('Selected mutable store/lock must be canonical and project-local')
+    target = verify_target(profile['target'], initial, root=base)
+    player = Path(profile['player_store'])
+    if not player.is_absolute() or player != player.resolve() or not player.is_relative_to(base) or player.is_symlink():
+        raise ControlError('Selected mutable store must be canonical and project-local')
     route=read_json(directory/'route.json',1048576)
     if type(route) is not dict or route.get('schema')!=HOST_SCHEMA:
         raise ControlError('Unsupported player host route; old routes are inert history')
@@ -281,17 +349,6 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
         raise ControlError('Unsupported reflection field in current player host route')
     template=read_json(directory/'mcp-template.json',1048576)
     if template!=configuration('@ACTOR_CONFIG@'):raise ControlError('Only the current explicit actor MCP profile is supported')
-    target=read_json(directory/'target.json',1048576)
-    closed(target,{'argv','cwd','env'})
-    if (type(target['argv']) is not list or not 1<=len(target['argv'])<=32
-            or any(not isinstance(a,str) or not a or len(a)>8192 for a in target['argv'])
-            or not Path(target['argv'][0]).is_absolute()):raise ControlError('Select explicit bounded target argv')
-    if not Path(target['cwd']).is_absolute() or Path(target['cwd']).resolve()!=Path(target['cwd']) or not Path(target['cwd']).is_relative_to(base):
-        raise ControlError('Target working directory must be canonical and project-local')
-    if type(target['env']) is not dict:raise ControlError('Select explicit target environment')
-    for key,value in target['env'].items():
-        if (key not in {'PATH','LANG','SDL_AUDIODRIVER','SDL_VIDEODRIVER','DYLD_LIBRARY_PATH','DYLD_FRAMEWORK_PATH'}
-                or not isinstance(value,str) or len(value)>8192):raise ControlError('Target environment contains unsupported or credential settings')
     # Static refusals precede any adapter code; the bound below relies on the
     # adapter having accepted the route's closed model shape.
     subprocess.run([*profile['host']['argv'],'validate','--config',str(directory/'route.json'),

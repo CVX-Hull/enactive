@@ -18,17 +18,17 @@ from harness.evaluation.core import records, sources
 from harness.historical import (iter_historical_host, read_historical_knowledge, read_historical_manifest,
                                 read_historical_plans, run_archive_entry)
 from harness.historical.archive import ArchiveSession
+from harness.historical.store import paged_store
 from harness.historical.evaluation import briefing_shown_ids as archived_briefing_shown_ids
 from harness.historical.working_state import archived_cut_fields
 from harness.jsonio import canonical, strict_loads
-from harness.trace.projection import tool_result, tool_result_values
-from harness.trace.stores import sealed
+from harness.trace.projection import LIVE_HOST, tool_result, tool_result_values
+from harness.trace.stores import STORE_SCHEMA, STORE_USER_VERSION, sealed
 from harness.watch_terminal import actor_id_ordinal, is_hex64
-from tools import campaign_resume as boundary
+from tools import campaign_evidence, campaign_resume as boundary
 from tools.player_working_state import MAX_BYTES, parse_working_state, read_board_commit, working_state_sha256
-from tools.curator_host import sleep, sleep_model, wake_metrics
 
-SCHEMA = 'endurance-eval/3'
+SCHEMA = 'endurance-eval/4'
 KNOWLEDGE_TOOLS = {'player_knowledge_query', 'player_knowledge_read'}
 CONTROL_WINDOW = 10
 FACT_LIMIT = 24
@@ -149,7 +149,6 @@ class Admission:
     actors: set = field(default_factory=set)
     traces: dict = field(default_factory=dict)
     opening_walls: dict = field(default_factory=dict)
-    replay: dict = field(default_factory=dict)
     exposure: dict = field(default_factory=dict)
     archive: ArchiveSession | None = None
     archived_plans: dict = field(default_factory=dict)
@@ -177,7 +176,7 @@ class Admission:
 
     def actor_traces(self):
         if self.archive is None:
-            return sleep.sealed_actor_traces(self.run, self.session)
+            return campaign_evidence.sealed_actor_traces(self.run, self.session)
         traces = {path.parent.name: path for path in (self.run/'actors').glob('*/host.jsonl')}
         return dict(sorted(traces.items(), key=lambda pair: actor_id_ordinal(pair[0])))
 
@@ -323,7 +322,7 @@ def _trace_difficulties(turns):
                 # qualify a loop. The capture digest checks equality locally, never across admissions.
                 actions = [action for action in strict_loads(op['input_json']) if action['type'] != 'wait']
                 if captured and captured == prior_frame and actions:
-                    signature = ', '.join(map(wake_metrics._action, actions))
+                    signature = ', '.join(map(_action, actions))
                     repeats = repeats + 1 if signature == prior_repeat else 1
                     prior_repeat = signature
                     if repeats >= 2:
@@ -344,100 +343,26 @@ def _trace_difficulties(turns):
                 prior_frame = captured
 
 
+def _action(action):
+    """A compact, text-free description of one input action, for loop signatures."""
+    kind = action['type']
+    if kind == 'key':
+        return 'key ' + '+'.join([*action['modifiers'], repr(action['key'])])
+    if kind == 'click':
+        return f"{action['button']} click ({action['x']}, {action['y']})"
+    if kind == 'wait':
+        return f"wait {action['seconds']}s"
+    if kind == 'text':
+        return f"type {len(action['text'])} code points"
+    return ''
+
+
 def _boundary(prior, later):
     if prior['session'] != later['session']:
         return 'session'
     if prior['actor'] != later['actor']:
         return 'actor'
     return 'context-cut'
-
-
-def _parse_packed_request(raw):
-    try:
-        body = strict_loads(raw)
-        messages = body['messages']
-        packet = strict_loads(messages[1]['content'])
-        if not isinstance(packet, dict):
-            raise ValueError('Sleep packet must be a JSON object')
-        obs_rows = packet['observations']
-        ctx_rows = packet['context']
-        if not isinstance(obs_rows, list) or not isinstance(ctx_rows, list):
-            raise ValueError('Sleep packet observations and context must be lists')
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
-        raise ValueError(f'Invalid Sleep shadow replay request_json: {exc}') from exc
-
-    def _rows_to_pairs(rows, label):
-        pairs = []
-        for row in rows:
-            if (not isinstance(row, dict) or not isinstance(row.get('source_id'), str)
-                    or type(row.get('op_seq')) is not int):
-                raise ValueError(f'Invalid Sleep packet {label} entry')
-            pairs.append((row['source_id'], row['op_seq']))
-        return pairs
-
-    obs_pairs = _rows_to_pairs(obs_rows, 'observation')
-    ctx_pairs = _rows_to_pairs(ctx_rows, 'context')
-    unchanged_obs = sum(row.get('frame_changed') is False for row in obs_rows)
-    nearby_seqs = set()
-    for row in (*obs_rows, *ctx_rows):
-        nearby = row.get('nearby_operations', ())
-        if not isinstance(nearby, list):
-            raise ValueError('Invalid Sleep packet nearby_operations')
-        for entry in nearby:
-            if not isinstance(entry, str):
-                raise ValueError('Invalid Sleep packet nearby_operations entry')
-            if match := sleep._NEARBY_OP_SEQ.match(entry):
-                nearby_seqs.add(int(match.group(1)))
-    return obs_pairs, ctx_pairs, nearby_seqs, len(obs_rows), len(ctx_rows), unchanged_obs
-
-
-def _segment_packet_index(segment):
-    raw = segment.get('request_json')
-    packed = segment.get('packed_packet')
-    if raw is None:
-        if segment.get('prompt_fits') is True:
-            raise ValueError('Sleep shadow replay fitting segment is missing request_json')
-        if packed is not None:
-            if (not isinstance(packed, dict) or packed.get('observation_count', 0) != 0
-                    or packed.get('context_count', 0) != 0
-                    or packed.get('observation_sources', []) != []
-                    or packed.get('observation_op_seqs', []) != []
-                    or packed.get('context_sources', []) != []
-                    or packed.get('context_op_seqs', []) != []
-                    or packed.get('nearby_op_seqs', []) != []
-                    or packed.get('unchanged_observations', 0) != 0):
-                raise ValueError('Sleep shadow replay packed_packet disagrees with empty request_json')
-        return [], [], set(), 0, 0
-    if not isinstance(raw, str) or not raw:
-        raise ValueError('Sleep shadow replay request_json must be a non-empty string or null')
-    obs_pairs, ctx_pairs, nearby_seqs, obs_count, ctx_count, unchanged_obs = _parse_packed_request(raw)
-    if packed is not None:
-        if not isinstance(packed, dict):
-            raise ValueError('Sleep shadow replay packed_packet must be an object')
-        obs_sources = [src for src, _ in obs_pairs]
-        obs_seqs = [seq for _, seq in obs_pairs]
-        ctx_sources = [src for src, _ in ctx_pairs]
-        ctx_seqs = [seq for _, seq in ctx_pairs]
-        if (packed.get('observation_count') != obs_count
-                or packed.get('context_count') != ctx_count
-                or packed.get('observation_sources') != obs_sources
-                or packed.get('observation_op_seqs') != obs_seqs
-                or packed.get('context_sources') != ctx_sources
-                or packed.get('context_op_seqs') != ctx_seqs
-                or packed.get('nearby_op_seqs') != sorted(nearby_seqs)
-                or packed.get('unchanged_observations') != unchanged_obs):
-            raise ValueError('Sleep shadow replay packed_packet disagrees with request_json')
-    return obs_pairs, ctx_pairs, nearby_seqs, obs_count, ctx_count
-
-
-def _matches_prior_entry(pairs, source_id, op_seq):
-    if source_id is None and op_seq is None:
-        return False
-    return any(
-        (source_id is None or src == source_id)
-        and (op_seq is None or seq == op_seq)
-        for src, seq in pairs
-    )
 
 
 def _recurrence(turns):
@@ -467,58 +392,16 @@ def _recurrence(turns):
             if control is not None and abs(turn.index - control) <= CONTROL_WINDOW:
                 row = turns[control]
                 negative = dict(at=row.where(), **row.control_input, expected='ignore_advice')
-            # A full closed session packet may have seen the target. Only name earlier sessions'
-            # packets or earlier actors' packets in the same session as prospective Sleep inputs.
-            eligible = []
-            prior_src, prior_seq = prior.get('source_id'), prior.get('op_seq')
-            has_identity = bool(prior_src is not None or prior_seq is not None)
-            for segment in prior_turn.admission.replay['segments']:
-                actor_ord = actor_id_ordinal(segment['actor'])
-                before_target = (prior_turn.admission is not turn.admission
-                                 or actor_ord < actor_id_ordinal(turn.actor))
-                anchors_prior = (segment['actor'] == prior_turn.actor and
-                                 (prior_seq is None or segment['op_seq_range'][0] <= prior_seq
-                                  <= segment['op_seq_range'][1]))
-                if before_target and anchors_prior and segment['prompt_fits']:
-                    obs_pairs, ctx_pairs, nearby_seqs, obs_count, ctx_count = _segment_packet_index(segment)
-                    in_obs = _matches_prior_entry(obs_pairs, prior_src, prior_seq)
-                    in_ctx = _matches_prior_entry(ctx_pairs, prior_src, prior_seq)
-                    in_nearby = bool(prior_seq is not None and prior_seq in nearby_seqs)
-                    eligible.append(dict(
-                        session=prior_turn.admission.session,
-                        actor=segment['actor'],
-                        op_seq_range=segment['op_seq_range'],
-                        packed_observation_count=obs_count,
-                        packed_context_count=ctx_count,
-                        prior_evidence_has_identity=has_identity,
-                        prior_in_observations=in_obs,
-                        prior_in_context=in_ctx,
-                        prior_in_nearby=in_nearby,
-                        prior_included_in_packet=in_obs or in_ctx,
-                    ))
             packets.append(dict(signature=list(signature), boundary=_boundary(prior['at'], signal['at']),
                                 prior_evidence=prior, target=signal, negative_control=negative,
-                                prior_eligible_sleep_ranges=eligible, target_decisions=turn.inputs,
+                                target_decisions=turn.inputs,
                                 decision_effect=None))
             prior_epoch = (turn, signal)
-    prior_eligible = sum(bool(row['prior_eligible_sleep_ranges']) for row in packets)
-    prior_inclusions = sum(
-        any(entry['prior_included_in_packet'] for entry in row['prior_eligible_sleep_ranges'])
-        for row in packets
-    )
-    prior_unanchored = sum(
-        bool(row['prior_eligible_sleep_ranges'])
-        and not (row['prior_evidence']['source_id'] is not None or row['prior_evidence']['op_seq'] is not None)
-        for row in packets
-    )
     return dict(signal_occurrences=sum(len(group) for group in by_signature.values()),
                 repeated_signatures=sum(len({turn.index for turn, _ in group}) > 1
                                         for group in by_signature.values()),
                 recurring_signatures=len({tuple(row['signature']) for row in packets}), recurrence_packets=packets,
-                paired_negative_controls=sum(row['negative_control'] is not None for row in packets),
-                prior_eligible_recurrences=prior_eligible,
-                prior_packed_sleep_inclusions=prior_inclusions,
-                prior_unanchored_eligible_recurrences=prior_unanchored)
+                paired_negative_controls=sum(row['negative_control'] is not None for row in packets))
 
 
 def _safe_actor_dir(run: Path, actor: str, *, allow_missing: bool = False) -> Path:
@@ -1139,7 +1022,7 @@ def _verified_aborted_transitions(admission):
                         last_tip = next_tip
                         verified_ordinals.append(expected_ord)
             if (host_starts != 1 or not isinstance(first_event, dict) or first_event.get('type') != 'host-start'
-                    or (first_event.get('schema'), first_event.get('telemetry_version')) != sleep.LIVE_HOST
+                    or (first_event.get('schema'), first_event.get('telemetry_version')) != LIVE_HOST
                     or first_event.get('session') != admission.session or first_event.get('actor_id') != actor):
                 return {}
             if settled_count != 1 or last_event != dr_settled or dr_settled.get('board_tip') != last_tip:
@@ -1408,18 +1291,17 @@ def _observed_hours(admission, knowledge):
     return hours, (dict(kind='observed-clock-labels', sources=by_frame) if hours is not None else None)
 
 
-def evaluate(paths, *, campaign_dir=None, lineage_dir=None, knowledge_dir=None, metric_paths=(),
-             model='offline-replay', seed_path=None, candidate=None):
+def evaluate(paths, *, campaign_dir=None, knowledge_dir=None, metric_paths=()):
     """Score one lineage in supplied admission order from sealed packages only."""
-    if lineage_dir is None and campaign_dir is not None and (campaign_dir/'lineage'/'head.json').is_file():
-        lineage_dir = campaign_dir/'lineage'
     admissions = []
     input_paths = set()
     for path in paths:
-        run, manifest = sleep.closed_campaign(path)
+        run = campaign_evidence.session_run(path)
         archive = run_archive_entry(run)
         plans = {}
-        if archive:
+        if archive is None:
+            run, manifest = campaign_evidence.closed_campaign(run)
+        else:
             manifest = read_historical_manifest(run)
             if archive.combination.working_state != PLAYER_WORKING_STATE:
                 plans = {(plan.source, plan.commit['ordinal'] if plan.commit else plan.actor): plan
@@ -1441,21 +1323,12 @@ def evaluate(paths, *, campaign_dir=None, lineage_dir=None, knowledge_dir=None, 
     metrics = _game_metrics(campaign_dir, metric_paths, input_paths)
     knowledge = Knowledge(knowledge_dir)
     for admission in admissions:
-        if admission.archive:
-            if seed_path is not None or candidate is not None:
-                raise ValueError('Sleep proposal replay requires a current session')
-            for page in sleep.sealed_wake_pages(admission.run, admission.session):
-                admission.ingest_page(page)
-            wake = wake_metrics.new_state()
-            wake_metrics.advance(wake, admission.actor_traces())
-            admission.replay = dict(status='archived-wake-counts', spend_usd='0', segments=[],
-                                    wake_foreground_tokens=wake['tokens'], wake_foreground_responses=wake['attempts'],
-                                    wake_usage_complete=wake['complete'],
-                                    rsi_tax_budget_tokens=wake_metrics.rsi_budget(wake['tokens']))
-        else:
-            admission.replay = sleep.shadow_replay(admission.run, settings=sleep_model.ModelSettings(model),
-                                               lineage_dir=lineage_dir, seed_path=seed_path, candidate=candidate,
-                                               _on_page=admission.ingest_page)
+        store = (STORE_USER_VERSION, STORE_SCHEMA)
+        if admission.archive is not None:
+            with sealed(admission.run/'session.sqlite3') as db:
+                store, _ = paged_store(db, str(admission.run))
+        for page in campaign_evidence.sealed_store_pages(admission.run, admission.session, store):
+            admission.ingest_page(page)
     turns = _turns(admissions)
     difficulty_recurrence = _recurrence(turns)
     briefing_omissions, interrupted_goals = _knowledge_and_board(admissions, turns, knowledge)
@@ -1474,7 +1347,7 @@ def evaluate(paths, *, campaign_dir=None, lineage_dir=None, knowledge_dir=None, 
                 difficulty_recurrence=difficulty_recurrence, briefing_omissions=briefing_omissions,
                 interrupted_goals=interrupted_goals,
                 sessions=[dict(session=admission.session, directory=sources.run_name(admission.run),
-                               exposure=admission.exposure, sleep_shadow=admission.replay)
+                               exposure=admission.exposure)
                           for admission in admissions])
 
 
@@ -1494,14 +1367,9 @@ def markdown(report):
         'difficulty_recurrence', 'briefing_omissions', 'interrupted_goals'))
     rows = [row(session['session'], session['exposure']) for session in report['sessions']]
     rows.append(row('Lineage', report['exposure']))
-    replay = [segment for session in report['sessions'] for segment in session['sleep_shadow']['segments']]
     lines = ['# Endurance evaluation', '', header, *rows, '',
              f"- Difficulty recurrence found {len(recurrence['recurrence_packets'])} cross-boundary "
-             f"recurrences ({recurrence['prior_eligible_recurrences']} with eligible Sleep ranges, "
-             f"{recurrence['prior_packed_sleep_inclusions']} packed-packet inclusions, "
-             f"{recurrence['prior_unanchored_eligible_recurrences']} unanchored) with "
-             f"{recurrence['paired_negative_controls']} paired negative controls. "
-             f"{sum(segment['prompt_fits'] for segment in replay)} of {len(replay)} Sleep ranges fit.",
+             f"recurrences with {recurrence['paired_negative_controls']} paired negative controls.",
              f"- Briefing omissions recorded {omissions['omission_instances']} omission instances and "
              f"{omissions['discovered']} same-epoch discoveries "
              f"({omissions['distinct_discovery_events']} distinct discovery events).",
@@ -1524,30 +1392,24 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('sessions', nargs='+', type=Path, help='Sealed campaign directories in admission order')
     parser.add_argument('--campaign-dir', type=Path)
-    parser.add_argument('--lineage-dir', type=Path)
     parser.add_argument('--knowledge-dir', type=Path, help='Optional directory of delivered version snapshots')
     parser.add_argument('--metrics', action='append', default=[], type=Path, help='Recorded run-metrics/2 JSON Lines')
-    parser.add_argument('--model', default='offline-replay', help='Name used in offline Sleep request packing')
-    parser.add_argument('--base-notes', type=Path)
-    parser.add_argument('--candidate-notes', type=Path)
     parser.add_argument('--out', type=Path, help='New JSON report file (default: stdout)')
     parser.add_argument('--markdown', type=Path, help='Optional new Markdown report file')
     args = parser.parse_args(argv)
     try:
-        report = evaluate(args.sessions, campaign_dir=args.campaign_dir, lineage_dir=args.lineage_dir,
-                          knowledge_dir=args.knowledge_dir, metric_paths=args.metrics, model=args.model,
-                          seed_path=args.base_notes,
-                          candidate=_json(args.candidate_notes) if args.candidate_notes else None)
+        report = evaluate(args.sessions, campaign_dir=args.campaign_dir, knowledge_dir=args.knowledge_dir,
+                          metric_paths=args.metrics)
         rendered = json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + '\n'
-        protected = [*args.sessions, *(path for path in (args.campaign_dir, args.lineage_dir, args.knowledge_dir)
+        protected = [*args.sessions, *(path for path in (args.campaign_dir, args.knowledge_dir)
                                        if path is not None)]
         if args.out:
-            sleep.write_offline_report(args.out, rendered, *protected)
+            campaign_evidence.write_offline_report(args.out, rendered, *protected)
         else:
             sys.stdout.write(rendered)
         if args.markdown:
-            sleep.write_offline_report(args.markdown, markdown(report), *protected)
-    except (*sleep.ERRORS, records.EvaluationError) as exc:
+            campaign_evidence.write_offline_report(args.markdown, markdown(report), *protected)
+    except (*campaign_evidence.READ_ERRORS, records.EvaluationError) as exc:
         print(f'endurance_eval: {exc}', file=sys.stderr)
         return 2
     return 0

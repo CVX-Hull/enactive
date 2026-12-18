@@ -1,25 +1,26 @@
 // Generated from harness/contracts.py — run: python -m harness.contracts --write
 export const CONTRACTS = Object.freeze({
-  "SPECTATOR_VIEW": "spectator-view/16",
-  "COMPUTER_STATUS": "computer-status/3",
+  "SPECTATOR_VIEW": "spectator-view/17",
+  "COMPUTER_STATUS": "computer-status/4",
   "COMPUTER_SOURCE": "computer-source/1",
   "COMPUTER_PAUSE": "computer-pause/1",
   "COMPUTER_REQUEST": "computer-request/4",
-  "COMPUTER_OPERATION": "computer-operation/2",
+  "COMPUTER_OPERATION": "computer-operation/3",
   "COMPUTER_START": "computer-start/2",
-  "COMPUTER_READY": "computer-ready/2",
-  "COMPUTER_SESSION": "computer-session/2",
+  "COMPUTER_READY": "computer-ready/3",
+  "COMPUTER_SESSION": "computer-session/3",
   "COMPUTER_WIRE": "computer-wire/1",
   "COMPUTER_TARGET": "computer-target/2",
   "COMPUTER_RECEIPT": "computer-receipt/2",
-  "CAMPAIGN_RUN": "campaign-run/19",
-  "PLAYER_DRIVER": "player-driver/11",
+  "CAMPAIGN_RUN": "campaign-run/20",
+  "PLAYER_DRIVER": "player-driver/12",
   "CAMPAIGN_RECEIPT": "campaign-receipt/11",
   "PLAYER_HOST": "player-host/20",
-  "PLAYER_HOST_INPUTS": "player-host-inputs/9",
+  "PLAYER_HOST_INPUTS": "player-host-inputs/10",
   "DELIVERED_KNOWLEDGE": "delivered-knowledge/7",
   "PLAYER_KNOWLEDGE": "player-knowledge/5",
   "PLAYER_SOURCE_READ": "player-source-read/3",
+  "SOURCE_AVAILABILITY": "player-source-availability/1",
   "PLAYER_JOURNAL": "player-journal/3",
   "PLAYER_WORKING_STATE": "player-working-state/5",
   "PLAYER_HINT": "player-hint/2",
@@ -34,8 +35,6 @@ export const CONTRACTS = Object.freeze({
   "CURATOR_RUNNER_STOPPED": "curator-runner-stopped/1",
   "CURATOR_GATE": "curator-gate/3",
   "CURATOR_COVERAGE": "curator-coverage/2",
-  "SLEEP_CONSOLIDATION": "sleep-consolidation/2",
-  "SLEEP_PINNED_INPUTS": "sleep-pinned-inputs/1",
   "CONTAINER_INDEX": "container-index/1",
   "CONTAINER_MANIFEST": "container-manifest/1",
   "SEALED_PROBE_EPISODES": "sealed-probe-episodes/1",
@@ -63,6 +62,7 @@ export const PLAYER_HOST_INPUTS = CONTRACTS.PLAYER_HOST_INPUTS;
 export const DELIVERED_KNOWLEDGE = CONTRACTS.DELIVERED_KNOWLEDGE;
 export const PLAYER_KNOWLEDGE = CONTRACTS.PLAYER_KNOWLEDGE;
 export const PLAYER_SOURCE_READ = CONTRACTS.PLAYER_SOURCE_READ;
+export const SOURCE_AVAILABILITY = CONTRACTS.SOURCE_AVAILABILITY;
 export const PLAYER_JOURNAL = CONTRACTS.PLAYER_JOURNAL;
 export const PLAYER_WORKING_STATE = CONTRACTS.PLAYER_WORKING_STATE;
 export const PLAYER_HINT = CONTRACTS.PLAYER_HINT;
@@ -77,8 +77,6 @@ export const CURATOR_RUNNER_EXAMINED = CONTRACTS.CURATOR_RUNNER_EXAMINED;
 export const CURATOR_RUNNER_STOPPED = CONTRACTS.CURATOR_RUNNER_STOPPED;
 export const CURATOR_GATE = CONTRACTS.CURATOR_GATE;
 export const CURATOR_COVERAGE = CONTRACTS.CURATOR_COVERAGE;
-export const SLEEP_CONSOLIDATION = CONTRACTS.SLEEP_CONSOLIDATION;
-export const SLEEP_PINNED_INPUTS = CONTRACTS.SLEEP_PINNED_INPUTS;
 export const CONTAINER_INDEX = CONTRACTS.CONTAINER_INDEX;
 export const CONTAINER_MANIFEST = CONTRACTS.CONTAINER_MANIFEST;
 export const SEALED_PROBE_EPISODES = CONTRACTS.SEALED_PROBE_EPISODES;

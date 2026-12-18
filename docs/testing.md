@@ -32,7 +32,7 @@ portable regression with the routine test suite. Add `--scale` to include the
 72-hour synthetic soak of 262,144 operations and 4,096 PNGs. For just the scale
 test file, run `ENACTIVE_RUN_SCALE=1 .venv/bin/python -m pytest -q
 tests/test_continuous_play_scale.py`. Small-store checks still cover the query plan,
-eviction and amendment pagination, along with WAL and Sleep integration.
+eviction and amendment pagination, along with WAL integration.
 Use the explicit CI profiles under the protected CI policy. Broad
 source changes require full regression before merge. Checks never install packages.
 The hosted check runs a profile as separate

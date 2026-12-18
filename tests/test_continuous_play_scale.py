@@ -3,8 +3,8 @@
 One real `computer-session/2` `SessionStore` is filled in bulk batched SQLite transactions with 262,144 operations
 (72 hours at one operation per ~1 s), 131,072 native publications and 1,024 actors `actor-1..actor-1024`, on a
 synthetic clock. The real current producers then read it: the bounded-page reader, the curator runner and its
-`curator-runner-status/3`, the lineage with its launch claim and `operational-notes-head/1`, the loopback spend
-broker, and rolling Sleep. No game, no provider, no spend, no real sleeps.
+`curator-runner-status/3`, the lineage with its launch claim and the loopback spend broker. No game, no provider,
+no spend, no real sleeps.
 
 Each test names the Section 5 verification checkpoint it covers.
 """
@@ -56,7 +56,7 @@ def build_store(directory: Path, actors: int = ACTORS) -> Big:
     """Fill the real store in a handful of bulk transactions."""
     operations = actors * PER_ACTOR
     began = time.perf_counter()
-    store = SessionStore(directory, SESSION, dict(floor_bytes=0, finish_bytes=0, recent_frame_seconds=300,
+    store = SessionStore(directory, SESSION, dict(finish_bytes=0, recent_frame_seconds=300,
                                                   pin_all_frames=False))
     from tests.test_evaluation_core import F, png_bytes
 
@@ -81,7 +81,7 @@ def build_store(directory: Path, actors: int = ACTORS) -> Big:
               canonical(dict(source_id=f'{SESSION}-{seq}', sha256=digest, clock_label=None)), len(pixels))
              for seq in frames if seq % FRAME_EVERY == 0))
         db.executemany(
-            'INSERT INTO native_intents(id,operation,op_seq,receipt,source,timing) VALUES(?,?,?,?,?,?)',
+            "INSERT INTO native_intents(id,operation,op_seq,request_kind,receipt,source,timing) VALUES(?,?,?,'observe',?,?,?)",
             ((f'{seq:032x}', f'{seq:032x}', seq, canonical(dict(id=f'{seq:032x}', disposition='delivered')),
               f'{SESSION}-{seq}' if seq % FRAME_EVERY == 0 else None, '{}') for seq in frames))
         db.execute('UPDATE session_state SET settled_through=?', (operations,))
@@ -245,11 +245,58 @@ def test_runner_polls_status_bytes_and_construction_time_stay_constant_across_a_
     assert (runner.directory / 'status.json').stat().st_size < 1500
 
 
+def curator_broker(tmp_path):
+    """A real `SpendBroker` in front of a local upstream that answers one priced completion per request."""
+    from datetime import datetime, timedelta, timezone  # noqa: PLC0415
+    from decimal import Decimal  # noqa: PLC0415
+
+    from harness.curator.proxy import Price  # noqa: PLC0415
+    from tests.test_spend_broker import Upstream  # noqa: PLC0415
+    from tools.curator_host.providers import OPENROUTER  # noqa: PLC0415
+    from tools.spend_authorization import Ledger  # noqa: PLC0415
+    from tools.spend_broker import ProviderRoute, SpendBroker  # noqa: PLC0415
+
+    def script(handler, _number):
+        body = json.dumps(dict(choices=[dict(message=dict(content='{}'))],
+                               usage=dict(prompt_tokens=30, completion_tokens=10, cost=0.0001)))
+        Upstream.reply(handler, body.encode(), status=200, content_type='application/json')
+
+    upstream = Upstream(script)
+    route = ProviderRoute('router', OPENROUTER, upstream.origin, 'real-key', {MODEL: Price(Decimal(1), Decimal(1))},
+                          header_timeout=5, semantic_idle_timeout=5, absolute_timeout=20)
+    stamp = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    ledger = Ledger.create('lineage-1', '100', '0', stamp, path=tmp_path / 'ledger' / 'l.sqlite3')
+    broker = SpendBroker(ledger, route)
+    broker.start()
+    broker.stand_in_ledger = ledger
+    return upstream, broker
+
+
+def brokered_status(url: str, request_id: str) -> int:
+    """POST one non-streamed completion through a broker capability URL and return the HTTP status."""
+    from http.client import HTTPConnection  # noqa: PLC0415
+    from urllib.parse import urlsplit  # noqa: PLC0415
+
+    parts = urlsplit(url)
+    body = json.dumps(dict(model=MODEL, stream=False, max_completion_tokens=8, service_tier='default',
+                           messages=[dict(role='user', content='curate the final window')]))
+    client = HTTPConnection(parts.hostname, parts.port, timeout=30)
+    try:
+        client.request('POST', parts.path + '/api/v1/chat/completions', body,
+                       {'Content-Type': 'application/json', 'x-enactive-request-id': request_id})
+        response = client.getresponse()
+        response.read()
+        return response.status
+    finally:
+        client.close()
+
+
+MODEL = 'vendor/curator-model'
+
+
 @SCALE_ONLY
 def test_a_thousand_actor_drain_succeeds_with_a_live_brokered_curator_request_after_custodian_exit(big, tmp_path):
-    from tests.test_sleep_consolidation import stand_in  # noqa: PLC0415
-    from tools.curator_host import sleep_model  # noqa: PLC0415
-    upstream, broker, _ = stand_in(tmp_path, content=dict(evidence_resolved=False, upserts=[], prunes=[]), limit='100')
+    upstream, broker = curator_broker(tmp_path)
     url = None
     requests = []
     exited = {'custodian': False}
@@ -257,13 +304,10 @@ def test_a_thousand_actor_drain_succeeds_with_a_live_brokered_curator_request_af
     def curator(read, window, label, **route):
         if window.last == OPERATIONS:  # the final window of the frozen prefix runs after the custodian has exited
             assert exited['custodian'], 'the custodian has exited before the last curator window'
-            body = json.dumps(dict(model='vendor/sleep-model', stream=False, max_completion_tokens=8, service_tier='default',
-                                   messages=[dict(role='user', content='curate the final window')])).encode()
-            reply = sleep_model.call(url, body, request_id=f'drain-{label}'[:100])
-            requests.append(reply)
+            requests.append(brokered_status(url, f'drain-{label}'[:100]))
         return Outcome('sealed', (), session_id=label)
 
-    url = broker.issue_token('curator', SESSION)['base_url']  # the curator lane's capability, not Sleep's
+    url = broker.issue_token('curator', SESSION)['base_url']
     runner, _ = make_runner(tmp_path / 'drain-runner', big, curator, drain_session=SESSION)
     big.store.set_actor_stage(f'actor-{ACTORS}', 'sealed')
     sealed = big.store.seal_and_close()  # the custodian exits: sealed, WAL truncated, read lock released
@@ -277,7 +321,7 @@ def test_a_thousand_actor_drain_succeeds_with_a_live_brokered_curator_request_af
     status = json.loads((runner.directory / 'status.json').read_text())
     assert runner.reason == 'drained' and runner.cursor == OPERATIONS
     assert status['drain']['state'] == 'drained' and len(json.dumps(status)) < 1500
-    assert len(requests) == 1 and requests[0].failure is None and requests[0].status == 200  # broker still live
+    assert requests == [200]  # the broker is still live after the custodian exited
     holds = broker.stand_in_ledger.status(include_holds=True)['holds']
     assert [(row['lane'], row['state']) for row in holds] == [('curator', 'settled')]
     broker.shutdown()
@@ -368,12 +412,12 @@ def test_a_late_original_collection_receipt_holds_then_advances_settled_through_
     from tests.test_computer_store import ACTOR, begin, capture, receipt  # noqa: PLC0415
     directory = tmp_path / 'late'
     directory.mkdir()
-    store = SessionStore(directory, SESSION, dict(floor_bytes=0, finish_bytes=0, recent_frame_seconds=10,
+    store = SessionStore(directory, SESSION, dict(finish_bytes=0, recent_frame_seconds=10,
                                                   pin_all_frames=False))
     store.add_actor(ACTOR, 'token-hash')
     first, second = begin(store, 1), begin(store, 2)
     native = f'{1:032x}'
-    store.native_intent(first['operation_id'], native)
+    store.native_intent(first['operation_id'], native, 'observe', None)
     store.finish(dict(first, status='completed'))
     store.finish(dict(second, status='completed'))
     assert store.settled_through() == 0  # the unreceipted original holds the prefix, whatever settled after it
@@ -394,7 +438,7 @@ def test_opportunistic_checkpoints_never_trip_the_busy_timeout_under_readers_and
     from tests.test_computer_store import ACTOR, begin  # noqa: PLC0415
     directory = tmp_path / 'wal'
     directory.mkdir()
-    store = SessionStore(directory, SESSION, dict(floor_bytes=0, finish_bytes=0, recent_frame_seconds=10,
+    store = SessionStore(directory, SESSION, dict(finish_bytes=0, recent_frame_seconds=10,
                                                   pin_all_frames=False))
     store.add_actor(ACTOR, 'token-hash')
     stop, failures, reads = threading.Event(), [], []
@@ -438,7 +482,7 @@ def test_disk_pressure_eviction_keeps_every_pin_class_and_recent_frames_and_asks
     from tests.test_computer_store import ACTOR, begin, capture  # noqa: PLC0415
     directory = tmp_path / 'pressure'
     directory.mkdir()
-    store = SessionStore(directory, SESSION, dict(floor_bytes=1 << 40, finish_bytes=1 << 41, recent_frame_seconds=300,
+    store = SessionStore(directory, SESSION, dict(finish_bytes=1 << 41, recent_frame_seconds=300,
                                                   pin_all_frames=False))
     store.add_actor(ACTOR, 'token-hash')
     now = 10_000.0
@@ -450,7 +494,7 @@ def test_disk_pressure_eviction_keeps_every_pin_class_and_recent_frames_and_asks
     store.release_pin('latest_view', ACTOR)
     store.acquire_pin('board', 'tip', frames[1])
     store.acquire_pin('curator_window', 'w', frames[3], expires_at=now + 600)
-    store.acquire_pin('sleep', 'expired', frames[4], expires_at=now - 1)  # an expired pin protects nothing
+    store.acquire_pin('board', 'expired', frames[4], expires_at=now - 1)  # an expired pin protects nothing
     journal_dir = tmp_path / 'journal'
     journal_dir.mkdir()
     journal = Journal(journal_dir / 'player.sqlite3')  # the player names two frames before pressure begins
@@ -486,7 +530,7 @@ def test_recent_unpinned_frames_that_prevent_headroom_trigger_finish_up_instead_
     from tests.test_computer_store import ACTOR, begin, capture  # noqa: PLC0415
     directory = tmp_path / 'recent'
     directory.mkdir()
-    store = SessionStore(directory, SESSION, dict(floor_bytes=1 << 40, finish_bytes=1 << 41, recent_frame_seconds=300,
+    store = SessionStore(directory, SESSION, dict(finish_bytes=1 << 41, recent_frame_seconds=300,
                                                   pin_all_frames=False))
     store.add_actor(ACTOR, 'token-hash')
     now = 10_000.0
@@ -501,23 +545,6 @@ def test_recent_unpinned_frames_that_prevent_headroom_trigger_finish_up_instead_
 
 
 # ---- checkpoint 5: spend broker, reserve R, best-effort recovery, Pause revocation, cross-runtime USD --------
-
-def test_pause_revokes_the_sleep_lane_like_every_other_and_sleep_reports_the_refusal_without_retrying(tmp_path):
-    from tests.test_sleep_consolidation import stand_in  # noqa: PLC0415
-    from tools.curator_host import sleep_model  # noqa: PLC0415
-    upstream, broker, url = stand_in(tmp_path, content=dict(evidence_resolved=False, upserts=[], prunes=[]))
-    body = json.dumps(dict(model='vendor/sleep-model', stream=False, max_completion_tokens=8, service_tier='default',
-                           messages=[dict(role='user', content='hi')])).encode()
-    assert sleep_model.call(url, body, request_id='sleep-live').failure is None
-    broker.revoke_all()  # Pause: every capability, the sleep lane included, is revoked at once
-    refused = sleep_model.call(url, body, request_id='sleep-after-pause')
-    assert (refused.failure, refused.status, refused.tokens, refused.spend_usd) == (
-        'sleep_broker_refused:broker-revoked', 402, 0, '0')
-    assert len(upstream.seen) == 1  # the refusal never reached the provider and was not retried
-    assert [row['lane'] for row in broker.stand_in_ledger.status(include_holds=True)['holds']] == ['sleep']
-    broker.shutdown()
-    upstream.close()
-
 
 def test_a_wire_usd_amount_is_the_same_canonical_string_in_python_and_node(tmp_path):
     from harness.money import is_canonical_usd, parse_usd  # noqa: PLC0415
@@ -558,7 +585,7 @@ def run_node_with_dependencies(tmp_path: Path, script: str) -> dict:
 # ---- checkpoint 6: crash-atomic launch start, /5 terminal validation, strictly terminal Pause --------------
 
 from tests.test_lineage_head import (  # noqa: E402
-    BOUND, CLOSEOUT, MANIFEST, NOTES, SESSION as LINEAGE_SESSION, SimulatedCrash, crash, launch, lineage_run, seal_run,
+    BOUND, CLOSEOUT, MANIFEST, SESSION as LINEAGE_SESSION, SimulatedCrash, crash, launch, lineage_run, seal_run,
 )
 from harness.watch_terminal import verify_watch_terminal_on_disk  # noqa: E402
 
@@ -659,7 +686,6 @@ def test_a_paused_terminal_head_refuses_advance_continue_and_rollback_across_res
             lambda: reopened.advance_on_closeout(run, **CLOSEOUT),
             lambda: reopened.abandon_pre_actor(run),
             lambda: reopened.recover_pre_spawn_claim(run, processes_alive_fn=lambda: False),
-            lambda: reopened.publish_operational_notes(**NOTES),
         ):
             with pytest.raises(ValueError, match='paused_terminal'):
                 operation()
@@ -695,98 +721,18 @@ def test_scale_terminal_rename_and_a_losing_pause_keep_one_bounded_disposition(t
     assert (run / 'receipt.json').stat().st_size < 1024
 
 
-# ---- checkpoint 7: rolling Sleep over the 72-hour session -----------------------------------------------
+# ---- checkpoint 7: restart drains both cursors over the closed session -------------------------------------
 
-from tests.test_sleep_consolidation import MODEL as SLEEP_MODEL  # noqa: E402, F401
-from tools import lineage_head as lineage_heads  # noqa: E402
-from tools.curator_host import sleep as sleep_worker  # noqa: E402
-
-
-@SCALE_ONLY
-def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_through_in_constant_time(big, tmp_path):
-    """Sleep over the 72-hour store: strictly below `settled_through`, never overlapping, `O(1)` per segment."""
-    from harness.curator import operational_notes as notes  # noqa: PLC0415
-    from tests.test_lineage_head import config  # noqa: PLC0415
-    from tests.test_sleep_consolidation import LABEL, WORLD, write_trace  # noqa: PLC0415
-    from tools.curator_host.sleep_model import ModelSettings  # noqa: PLC0415
-    lineage = lineage_heads.Lineage(tmp_path / '.runtime', lineage_heads.lineage_key(WORLD, LABEL))
-    lineage.write_config(config(lineage.key))
-    lineage.begin_launch_claim(SESSION, 'c' * 64, claim_id='b' * 32)
-    lineage.activate_launch_claim(SESSION, 'b' * 32, 'c' * 64)
-    # 8,192 foreground attempts over the run: one per 32 operations, 500 tokens each.
-    trace = tmp_path / 'trace' / 'actor-1' / 'host.jsonl'
-    write_trace(trace, [dict(type='response-complete', request_id=f'r{n}', purpose='player', usage_available=True,
-                             usage=dict(input=400, output=100, cacheRead=0, cacheWrite=0)) for n in range(8192)])
-    worker = sleep_worker.Sleep(lineage, big.directory, session=SESSION, world=WORLD, label=LABEL,
-                                traces=lambda: {'actor-1': trace}, frontier_attempt=lambda end: 1 + end // 32,
-                                pin_inputs=lambda binding: 'f' * 64, broker_url='http://127.0.0.1:0',
-                                settings=ModelSettings(SLEEP_MODEL))
-    segments, seconds = [], []
-    before = lineage.read()[0]
-    while True:
-        began = time.perf_counter()
-        segment = worker.claim_segment()
-        seconds.append(time.perf_counter() - began)
-        if segment is None:
-            break
-        segments.append(segment)
-        assert segment.observations
-        if len(segments) in (1, 33):  # publish two consecutive revisions through the real CAS
-            from dataclasses import replace  # noqa: PLC0415
-            source = max(segment.observations)
-            observation = segment.observations[source]
-            grounded = replace(segment, observations={
-                **segment.observations,
-                source: replace(observation, mechanically_grounded=True,
-                                verified_evidence=('Closed Wake operation frame verified.',)),
-            })
-            base = sleep_worker.read_binding(lineage, SESSION)[1]
-            previous = sleep_worker.read_notes(lineage, base.notes_sha256, world=WORLD, label=LABEL)
-            seed = worker._seed(previous, base.notes_sha256)
-            from tests.test_operational_notes import record  # noqa: PLC0415
-            seed['records'] = [*seed['records'], record(
-                identity=f'note-{len(segments)}', revision=seed['revision'], session=SESSION,
-                op_seq=observation.op_seq, source_id=source, source_sha256=observation.source_sha256,
-                wall=observation.observed_wall)]
-            seed['token_count'] = notes.estimate_tokens(seed)
-            assert worker.consolidate(
-                grounded, candidate=dict(notes=seed, prunes=[], evidence_resolved=True)
-            )['disposition'] == 'published'
-        else:
-            assert worker.consolidate(segment)['reason'] == 'no_grounded_wake_evidence'
-    ranges = [segment.op_seq_range for segment in segments]
-    closed = OPERATIONS if read_page(big.directory, OPERATIONS - 1, 0).sealed else OPERATIONS - 1
-    # Strictly below settled_through while the custodian runs; through its last operation once the store is sealed.
-    assert len(segments) == 64 and ranges[0] == (1, 4096) and ranges[-1][1] == closed
-    assert all(left[1] + 1 == right[0] for left, right in zip(ranges, ranges[1:]))  # disjoint and gap free
-    attempts = [segment.attempt_range for segment in segments]
-    assert attempts[0][0] == 1 and all(a[1] + 1 == b[0] for a, b in zip(attempts, attempts[1:]))
-    assert sum(segment.wake_tokens for segment in segments[-1:]) == (attempts[-1][1]) * 500  # incremental, not rescanned
-    early, late = statistics.median(seconds[:8]), statistics.median(seconds[-8:-1])
-    assert late <= 3 * early + 0.05  # a segment costs its own pages, never the history before it
-    assert lineage.read()[0] == before  # lineage-head/3 never changed: Sleep only moved notes-head.json
-    pointer = lineage.read_notes_head()
-    assert pointer['notes_cursor'] == ranges[32][1] and (pointer['session_id'], pointer['claim_id']) == (SESSION, 'b' * 32)
-    METRICS.update(sleep_segments=len(segments), sleep_segment_early_ms=round(early * 1000, 2),
-                   sleep_segment_late_ms=round(late * 1000, 2))
-
-
-def test_scale_restart_drains_both_cursors_and_projects_the_brokered_sleep_summary(tmp_path, monkeypatch):
-    """Pass 4 #13: the real producer, both cursor consumers, staged drain, and Sleep-to-Watch handoff."""
+def test_scale_restart_drains_both_cursors(tmp_path, monkeypatch):
+    """Pass 4 #13: the real producer, both cursor consumers and the staged drain."""
     from importlib import import_module
 
     from harness.curator.knowledge import Repository
-    from harness.curator.operational_notes import SCHEMA as NOTES_SCHEMA, MAX_TOKENS, estimate_tokens
     from harness.curator.runner import TagLook
     from harness.evaluation.core.pipeline import evaluate
     from harness.evaluation.core.records import open_readonly, read_metadata
-    from harness.viewer.catalog import RunInfo
-    from harness.viewer.telemetry import sleep_consolidation
     from tests.test_curator_gate import change_fact, publish, seeded
     from tests.test_evaluation_core import BASE, F, FakeBinding, PassCost, Run, key
-    from tests.test_lineage_head import config
-    from tests.test_operational_notes import record
-    from tests.test_sleep_consolidation import CLAIM, LABEL, WORLD, stand_in
 
     page_size = snapshot.DEFAULT_OP_PAGE_LIMIT
     change_size = snapshot.DEFAULT_CHANGE_PAGE_LIMIT
@@ -852,9 +798,13 @@ def test_scale_restart_drains_both_cursors_and_projects_the_brokered_sleep_summa
     actor_dir = trace.parent
     (actor_dir / 'working-state.json').write_text('{}')
     (actor_dir / 'opening.txt').write_text('Actor opening: scale fixture.')
+    (actor_dir / 'source-availability.json').write_text(json.dumps(dict(
+        schema='player-source-availability/1', session=run.session, indexed=[], available=[])))
     files = {name: hashlib.sha256((actor_dir / name).read_bytes()).hexdigest()
-             for name in ('context.txt', 'prompt.txt', 'opening.txt', 'working-state.json')}
-    (actor_dir / 'frozen.json').write_text(json.dumps(dict(schema=snapshot.FROZEN_SCHEMA, actor_id=actor, files=files)))
+             for name in ('context.txt', 'prompt.txt', 'opening.txt', 'working-state.json',
+                          'source-availability.json')}
+    (actor_dir / 'frozen.json').write_text(json.dumps(dict(
+        schema=snapshot.FROZEN_SCHEMA, session=run.session, actor_id=actor, files=files)))
     staged = []
 
     def session_call(read, window, label, **route):
@@ -944,38 +894,6 @@ def test_scale_restart_drains_both_cursors_and_projects_the_brokered_sleep_summa
     with open_readonly(path) as db:
         assert db.execute('SELECT COUNT(*), COUNT(DISTINCT seq) FROM steps').fetchone() == (total, total)
         assert {identity for identity, in db.execute("SELECT source_id FROM steps WHERE frame_state='evicted'")} == evicted
-
-    lineage = lineage_heads.Lineage(tmp_path / '.runtime', lineage_heads.lineage_key(WORLD, LABEL))
-    lineage.write_config(config(lineage.key))
-    digest = hashlib.sha256((run.directory / 'manifest.json').read_bytes()).hexdigest()
-    lineage.begin_launch_claim(SESSION, digest, claim_id=CLAIM)
-    lineage.activate_launch_claim(SESSION, CLAIM, digest)
-    source = f'{SESSION}-{total}'
-    metadata = json.loads(read_page(run.directory, total - 1, final_change).sources[0]['metadata'])
-    note = record(identity='last-settled-frame', revision=1, session=SESSION, op_seq=total, source_id=source,
-                  source_sha256=metadata['sha256'], wall=run.wall())
-    upsert = dict(
-        id=note['id'], polarity=note['polarity'], authority_tier=note['authority_tier'],
-        precondition=note['precondition'], guidance=note['guidance'], source_id=source,
-        provenance={name: note['provenance'][name] for name in ('root_cause', 'rationale', 'predicted_vs_observed')},
-    )
-    upstream, broker, url = stand_in(tmp_path, content=dict(evidence_resolved=True, upserts=[upsert], prunes=[]))
-    try:
-        out = tmp_path / 'out'
-        result = sleep_worker.main(['--runtime-root', str(lineage.runtime), '--world', WORLD, '--lineage', LABEL,
-                                   '--run', str(run.directory), '--session', SESSION, '--evidence-dir', str(trace.parent.parent),
-                                   '--broker-url', url, '--model', SLEEP_MODEL, '--out', str(out)])
-        assert result == 0 and len(upstream.seen) == 1
-        holds = broker.stand_in_ledger.status(include_holds=True)['holds']
-        assert [(row['lane'], row['state']) for row in holds] == [('sleep', 'settled')]
-        info = RunInfo(SESSION, run.directory.name, path, run.directory, final_meta, {}, {}, total, 0)
-        displayed = sleep_consolidation(info, out / 'sleep-summary.json')
-        assert (displayed['source_status'], displayed['disposition']) == ('available', 'published')
-        assert displayed['tokens']['sleep_tokens'] == 40
-        assert displayed['wake_segment']['op_seq_range'] == [1, total]
-    finally:
-        broker.shutdown()
-        upstream.close()
 
 
 @pytest.mark.parametrize('large', [pytest.param(False, id='small'), pytest.param(True, marks=SCALE_ONLY, id='72-hour')])
@@ -1104,7 +1022,7 @@ def test_drain_waits_for_an_amendment_backlog_that_outlasts_the_operations(large
 @SCALE_ONLY
 def test_the_synthetic_72_hour_run_report():
     """The metrics this fixture measured, printed with `-s`; skipped when the scale tests did not run first."""
-    if not {'early_poll_ms', 'status_bytes', 'sleep_segments'} <= METRICS.keys():
+    if not {'early_poll_ms', 'status_bytes'} <= METRICS.keys():
         pytest.skip('the scale measurements were not collected in this selection')
     assert {'operations', 'publications', 'actors', 'early_poll_ms', 'late_poll_ms', 'status_bytes'} <= METRICS.keys()
     print('\n72-hour synthetic scale report: ' + json.dumps(METRICS, sort_keys=True))

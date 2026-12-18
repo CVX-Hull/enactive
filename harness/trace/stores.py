@@ -7,6 +7,7 @@ from math import isfinite
 import os
 from pathlib import Path
 import sqlite3
+from typing import Any
 
 from harness.contracts import COMPUTER_SESSION as STORE_SCHEMA
 from harness.jsonio import strict_loads
@@ -19,7 +20,7 @@ from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 # lock, and a reader's whole hold of the shared lock fits that bound.
 STORE_READ_LOCK = 'store-read.lock'
 STORE_CLOSING_MARKER = 'store-closing.json'
-STORE_USER_VERSION = 2
+STORE_USER_VERSION = 3
 # The curator stages only projection inputs. This store carries no custody or paging state.
 STAGED_SCHEMA = 'curator-window-store/1'
 STAGED_USER_VERSION = 1
@@ -30,6 +31,64 @@ DRAIN_FIELDS = frozenset(('schema', 'session', 'settled_through', 'last_operatio
 LAST_OPERATION_FIELDS = frozenset(('actor_id', 'op_seq', 'operation'))
 PLANNED_OUTCOMES = frozenset(('player_task_complete_unassessed', 'player_cannot_continue_unassessed',
                               'player_external_stop_complete_unassessed'))
+#: Why an operation the custodian never finalized has no settled delivery or observation.
+CUSTODY_ENDED_REASON = 'Custodian ended before the operation was finalized'
+
+
+def durable_progress(kind: str, actions: object, intents: list[tuple[str, int | None, dict | None]]
+                     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The delivery and observation facts an operation's durable native rows establish by themselves.
+
+    `intents` are `(request_kind, action_index, receipt or None)`. Every native request is durable
+    before any byte is published, so an action with no intent was never attempted; an intent with no
+    receipt is unresolved. A wait counts as delivered only when a later request proves it elapsed.
+    Read-only: this never fabricates a receipt or changes the stored final record."""
+    if kind not in ('input', 'observe'):
+        return None, None
+    delivery = None
+    if kind == 'input':
+        actions = actions if isinstance(actions, list) else []
+        inputs = {index: receipt for request, index, receipt in intents if request == 'input'}
+        later = max([index for index in inputs] + ([len(actions)] if any(
+            request == 'observe' for request, _, _ in intents) else []), default=-1)
+        delivered, remaining, reason = 0, 'none', None
+        for index, action in enumerate(actions):
+            if isinstance(action, dict) and action.get('type') == 'wait':
+                if index < later:
+                    delivered += 1
+                    continue
+                remaining, reason = 'not_attempted', CUSTODY_ENDED_REASON
+                break
+            if index not in inputs:
+                remaining, reason = 'not_attempted', CUSTODY_ENDED_REASON
+                break
+            receipt = inputs[index]
+            if receipt is None:
+                remaining, reason = 'unresolved', CUSTODY_ENDED_REASON
+                break
+            if receipt.get('disposition') != 'delivered':
+                remaining = 'unresolved' if receipt.get('disposition') in ('partial', 'unknown') else 'refused'
+                reason = receipt.get('reason') if isinstance(receipt.get('reason'), str) else CUSTODY_ENDED_REASON
+                break
+            delivered += 1
+        delivery = dict(actions=len(actions), delivered=delivered, remaining=remaining, reason=reason)
+        if remaining != 'none':
+            return delivery, dict(status='skipped', reason='Delivery ended before observation')
+    return delivery, _durable_observation(intents)
+
+
+def _durable_observation(intents: list[tuple[str, int | None, dict | None]]) -> dict[str, Any]:
+    observed = [receipt for request, _, receipt in intents if request == 'observe']
+    if not observed:
+        return dict(status='skipped', reason=CUSTODY_ENDED_REASON)
+    receipt = observed[-1]
+    if receipt is None:
+        return dict(status='unresolved', reason=CUSTODY_ENDED_REASON)
+    if receipt.get('frame') is not None:
+        return dict(status='captured', reason=None)
+    reason = receipt.get('reason') if isinstance(receipt.get('reason'), str) else CUSTODY_ENDED_REASON
+    return dict(status='unresolved' if receipt.get('disposition') in ('partial', 'unknown') else 'refused',
+                reason=reason)
 
 
 def valid_last_operation(value: object) -> bool:

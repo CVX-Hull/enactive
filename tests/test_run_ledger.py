@@ -30,7 +30,7 @@ def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, outcome: s
     """A finished package: its manifest, the supervisor's terminal and the receipt it binds."""
     directory = root / name
     directory.mkdir(parents=True)
-    manifest = json.dumps(dict(schema='campaign-run/19', context={}, session=session, source_commit=COMMIT,
+    manifest = json.dumps(dict(schema='campaign-run/20', context={}, session=session, source_commit=COMMIT,
         labels=dict(world='cdda-main', lineage='L9'), experiment_overlay=experiment_overlay,
         lineage=dict(key='k' * 8, config_sha256='d' * 64, parent_checkpoint_sha256=None, claim_id=CLAIM))).encode()
     (directory / 'manifest.json').write_bytes(manifest)
@@ -318,7 +318,7 @@ def test_conservative_totals_count_all_lanes_and_keep_receipt_accounting_incompl
     hold(ledger, '3', state='missing_usage', cost='1')
     hold(ledger, '1', finish=True, cost='1')
     hold(ledger, '1', session='background-only', lane='curator', cost='1')
-    hold(ledger, '0.5', session='background-only', lane='sleep', state='missing_usage', cost='1')
+    hold(ledger, '0.5', session='background-only', lane='curator', state='missing_usage', cost='1')
     hold(ledger, '1', state='released')
     rows = [row(spend_complete=False, unreported_attempts=1, provider_usd='3', spend_usd=None),
             row(run='second', session='b' * 32, spend_complete=False, provider_usd='0', spend_usd=None)]
@@ -406,7 +406,7 @@ def test_conservative_totals_enforces_finish_reserve_and_remaining_time_margins(
 def test_current_evaluation_records_ordinary_labels_into_metrics_snapshots(tmp_path, extra_arm, expected_arm):
     from harness.evaluation.core.facts import run_facts
     from harness.evaluation.core.records import RecordWriter
-    manifest = dict(schema='campaign-run/19', session=SESSION, source_commit=COMMIT,
+    manifest = dict(schema='campaign-run/20', session=SESSION, source_commit=COMMIT,
                     labels=dict(world='cdda-main', lineage='L9'), experiment_overlay=None,
                     files={}, lineage=dict(key='k' * 8, config_sha256='d' * 64, parent_checkpoint_sha256=None, claim_id=CLAIM))
     facts = run_facts(manifest, {}, ())
@@ -440,7 +440,7 @@ def test_current_evaluation_and_ledger_reject_a_retired_experiment_overlay(tmp_p
     from harness.evaluation.core.records import EvaluationError
     overlay = dict(schema='experiment-overlay/2', plan_id='p1', arm='long-horizon', start='S4')
     with pytest.raises(EvaluationError, match='retired'):
-        run_facts(dict(schema='campaign-run/19', labels={}, experiment_overlay=overlay), {}, ())
+        run_facts(dict(schema='campaign-run/20', labels={}, experiment_overlay=overlay), {}, ())
     directory = package(tmp_path / 'packages', experiment_overlay=overlay)
     with pytest.raises(LedgerError, match='retired'):
         package_row(directory, study='s', label='x')

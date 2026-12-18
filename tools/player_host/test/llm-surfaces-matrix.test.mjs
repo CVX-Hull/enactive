@@ -107,12 +107,8 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
       assert.equal(fenced(request,'FALLIBLE KNOWLEDGE').grants_authority,false);
       assert.ok(fenced(request,'FALLIBLE KNOWLEDGE').working_state);
       assert.ok(request.tools.some(tool => tool.function.name === 'update_plan'));
-      const notes = texts(request).filter(value => value.includes('<<<BEGIN NON-AUTHORITATIVE OPERATIONAL NOTES'));
-      assert.equal(notes.length,Number(name.includes('with-notes')),name);
-      for (const note of notes) {
-        assert.match(note,/\(operational-notes\/2; sha256=[a-f0-9]{64}; NOT OPERATOR_CONTRACT\)>>>/);
-        assert.match(note,/^<<<END NON-AUTHORITATIVE OPERATIONAL NOTES>>>$/m);
-      }
+      // The retired Operational Notes fence never reaches the wire.
+      assert.equal(texts(request).some(value => value.includes('OPERATIONAL NOTES')),false,name);
       if (afterCut(request)) assert.equal(fenced(request,'CONTEXT CUT').grants_authority,false);
       if (previous && afterCut(previous) === afterCut(request)) {
         assert.deepEqual(bytes(request.messages.slice(0,previous.messages.length)),bytes(previous.messages),name);

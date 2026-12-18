@@ -2,7 +2,7 @@
 
 Real `campaign_package` freezing and preflight, `campaign_supervision` (pre-admission readiness, gateway, broker),
 `campaign_run` over the portable `computer-wire/1` target, `tools/player_host/run.mjs` with the stdio MCP adapter,
-Sleep, the viewer and (where available) sandboxed Chrome, then a second admission through Clean Resume. Run data stays below
+the viewer and (where available) sandboxed Chrome, then a second admission through Clean Resume. Run data stays below
 `tmp_path`: the supervisor and custodian take an explicit Python `root`, and the broker's only upstream is the
 in-process loopback stand-in bound by `upstream_override` with the fixed stand-in key. No credential is read.
 """
@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,11 +27,11 @@ import pytest
 from PIL import Image
 
 from harness.computer.launch import group_alive
-from harness.contracts import COMPUTER_STATUS, SLEEP_CONSOLIDATION, SPECTATOR_VIEW
+from harness.contracts import COMPUTER_STATUS, SPECTATOR_VIEW
 from harness.jsonio import file_sha256
 from harness.watch_terminal import verify_watch_terminal_on_disk
 from tests.fixtures.openrouter_stand_in import (
-    CACHE_WRITE_USAGE, COMPLETION_USAGE, ROUTE, TEXT_USAGE, TOOL_USAGE, OpenRouterStandIn, message_text, pilot_usage,
+    CACHE_WRITE_USAGE, ROUTE, TEXT_USAGE, TOOL_USAGE, OpenRouterStandIn, message_text, pilot_usage,
     recorded_usage,
 )
 from tests.test_campaign_run import SESSION, package
@@ -86,20 +87,18 @@ macos_curator_stack = pytest.mark.skipif(
 def test_stand_in_streams_recorded_usage_with_numeric_cost():
     """Each lane answers in OpenRouter's shape and the costs read exactly as the shared fixture records them."""
     cases = {case['name']: case for case in json.loads((ROOT / 'tests/fixtures/provider-usage-cost.json').read_bytes())['cases']}
-    seed = dict(schema='operational-notes/2', revision=1)
 
     def player(_body):
         return [('computer_observe', {'intent': 'Look'})]
 
-    with OpenRouterStandIn(player=player, sleep=lambda body: json.loads(body['messages'][1]['content'])['seed']) as stand_in:
+    with OpenRouterStandIn(player=player) as stand_in:
         replies = {}
         for name, body in [
                 ('player', dict(model='m', stream=True, messages=[dict(role='user', content='go')],
                                 tools=[dict(type='function', function=dict(name='computer_observe'))])),
                 ('curator', dict(model='m', stream=True, messages=[dict(role='user', content='go')],
                                  tools=[dict(type='function', function=dict(name='read_file'))])),
-                ('sleep', dict(model='m', stream=False, messages=[dict(role='system', content='s'),
-                                                                  dict(role='user', content=json.dumps(dict(seed=seed)))]))]:
+                ('unstreamed', dict(model='m', stream=False, messages=[dict(role='user', content='go')]))]:
             connection = HTTPConnection('127.0.0.1', int(stand_in.origin.rsplit(':', 1)[1]), timeout=5)
             try:
                 connection.request('POST', ROUTE, json.dumps(body), {'Content-Type': 'application/json'})
@@ -107,16 +106,15 @@ def test_stand_in_streams_recorded_usage_with_numeric_cost():
                 replies[name] = (response.status, response.getheader('content-type'), response.read())
             finally:
                 connection.close()
-        assert [request['lane'] for request in stand_in.requests] == ['player', 'curator', 'sleep']
-    for name, usage_name in (('player', TOOL_USAGE), ('curator', TOOL_USAGE), ('sleep', COMPLETION_USAGE)):
+        assert [request['lane'] for request in stand_in.requests] == ['player', 'curator', None]
+    assert replies['unstreamed'][0] == 404  # no lane answers an unstreamed request
+    for name, usage_name in (('player', TOOL_USAGE), ('curator', TOOL_USAGE)):
         status, media, raw = replies[name]
-        assert status == 200 and media == ('application/json' if name == 'sleep' else 'text/event-stream')
+        assert status == 200 and media == 'text/event-stream'
         assert reported_cost(raw) == Decimal(cases[usage_name]['curator'])
-        if name != 'sleep':
-            assert raw.startswith(b': OPENROUTER PROCESSING\n\n') and raw.endswith(b'data: [DONE]\n\n')
-            usage = json.loads(raw.split(b'data: ')[-2])['usage']
-            assert type(usage['cost']) is float and usage == cases[usage_name]['usage']
-    assert json.loads(json.loads(replies['sleep'][2])['choices'][0]['message']['content']) == seed
+        assert raw.startswith(b': OPENROUTER PROCESSING\n\n') and raw.endswith(b'data: [DONE]\n\n')
+        usage = json.loads(raw.split(b'data: ')[-2])['usage']
+        assert type(usage['cost']) is float and usage == cases[usage_name]['usage']
     text = json.loads(json.dumps(pilot_usage(TEXT_USAGE)), parse_float=Decimal)
     assert OPENROUTER.usage_cost(text) == Decimal(cases[TEXT_USAGE]['curator']) == Decimal(cases[TEXT_USAGE]['player_host'])
 
@@ -174,6 +172,16 @@ def _head() -> str:
     return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
 
 
+def bind_target(profile: dict, *, executable: Path, argv: list[str], cwd: Path, userdir: Path,
+                env: dict | None = None, adapter: Path | None = None) -> None:
+    """Rebind the package's prepared-target descriptor; argv[0] is frozen with the initial files."""
+    pin = lambda path: dict(path=str(path), sha256=file_sha256(path))  # noqa: E731
+    target = profile['target']
+    profile['target'] = dict(target, executable=pin(executable), argv=argv, cwd=str(cwd), env=env or {},
+                             userdir=str(userdir), **({} if adapter is None else dict(adapter=pin(adapter))))
+    profile['initial_files'][argv[0]] = file_sha256(Path(argv[0]))
+
+
 def live_package(root: Path, *, curator: dict | None = None, live: bool = False,
                  drain_seconds: int = 60, realistic=False, knowledge=None, predecessor=None) -> tuple[Path, dict]:
     """Freeze a current package under `root` with the real player host and the portable target."""
@@ -188,11 +196,15 @@ def live_package(root: Path, *, curator: dict | None = None, live: bool = False,
                      baseUrl='https://openrouter.ai/api/v1', input=['text', 'image'], reasoning=False,
                      cost=dict(input=.45, output=1.8, cacheRead=.045, cacheWrite=.45), contextWindow=200000,
                      maxTokens=4096, compat=dict(openRouterRouting=routing)))
-    target = dict(argv=['/usr/bin/env', sys.executable, str(TARGET), '--userdir', str(root / '.runtime/user'),
-                        '--startup-delay-ms', '150', *(['--realistic-png'] if realistic else [])], cwd=str(root), env={})
-    for name, value in (('route.json', route), ('target.json', target)):
-        (run / name).write_text(json.dumps(value))
-        profile['files'][name] = file_sha256(run / name)
+    (run / 'route.json').write_text(json.dumps(route))
+    profile['files']['route.json'] = file_sha256(run / 'route.json')
+    # The bound target's argv[0] is a frozen project-local launcher for the portable transport target.
+    launcher = root / '.runtime/transport-target.sh'
+    launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(TARGET))} "$@"\n')
+    launcher.chmod(0o755)
+    bind_target(profile, executable=launcher, argv=[str(launcher), '--userdir', str(root / '.runtime/user'),
+                '--startup-delay-ms', '150', *(['--realistic-png'] if realistic else [])],
+                cwd=root, userdir=root / '.runtime/user')
     if predecessor is not None:
         profile['session'] = RESUMED_SESSION
         profile['authorization'] = dict(profile['authorization'], id='fixture-resumed-envelope')
@@ -375,38 +387,13 @@ class Player:
 
 
 def long_context(kind: str, calls) -> dict:
-    """Scale the cache-write record so one closed Wake attempt funds Sleep with an inherited note."""
+    """Scale the cache-write record so the player lane reports a long cached context."""
     if kind != 'player':
         return recorded_usage(kind, calls)
     record = pilot_usage(CACHE_WRITE_USAGE)
     record.update(prompt_tokens=120000, total_tokens=120005)
     record['prompt_tokens_details']['cache_write_tokens'] = 119900
     return record
-
-
-NOTE_GUIDANCE = 'Reobserve the window after moving to check the position of the light band.'
-
-
-def sleep_reply(body: dict) -> dict:
-    """Propose one grounded note in Session 1 and retain it during the resumed check."""
-    assert body['response_format']['type'] == 'json_schema' and body['response_format']['json_schema']['strict'] is True
-    packet = json.loads(body['messages'][1]['content'])
-    source = packet['observations'][0]['source_id']
-    upserts = []
-    if source.startswith(SESSION + '-'):
-        upserts.append(dict(id='reobserve-the-light-band', polarity='success', authority_tier='AGENT_HYPOTHESIS',
-            precondition='the fixture window displays a light band after a move', guidance=NOTE_GUIDANCE,
-            source_id=source, provenance=dict(root_cause='A move can change the band position.',
-                rationale='The fixture capture shows the band.',
-                predicted_vs_observed='The captured window supplied a visible position to check.')))
-    return dict(evidence_resolved=True, upserts=upserts, prunes=[])
-
-
-def run_sleep(root: Path, run: Path, session: str, broker_url: str, out: Path) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, '-m', 'tools.curator_host.sleep', '--runtime-root', str(root / '.runtime'),
-                           '--world', WORLD, '--lineage', LINEAGE, '--run', str(run), '--session', session,
-                           '--broker-url', broker_url, '--model', 'fixture', '--out', str(out)],
-                          cwd=ROOT, capture_output=True, text=True, timeout=120, check=False)
 
 
 BROWSER_SCRIPT = r"""
@@ -430,13 +417,8 @@ const [S, url, userDataDir] = [require(process.argv[1]), process.argv[2], proces
     result.dock = await S.text(page, '#working-state-dock');
     await S.go(page, '#memory', '#delivery-diff[data-kind="opening_briefing"]');
     result.memory = await S.text(page, '#delivery-diff');
-    await S.go(page, '#curator', '#cur-sleep');
-    await page.$eval('#cur-sleep', n => { n.open = true; });
-    await S.visible(page, '#cur-sleep-tax');
-    result.sleep = [await S.text(page, '#cur-sleep-tax'), await page.$eval('#cur-sleep-spend', n => n.title)];
     await S.go(page, '#diagnostics/requests', '#kpi-spend');
     result.spend = await S.text(page, '#kpi-spend');
-    result.sleepSpend = await S.text(page, '#spend-sleep');
     result.problems = page.problems;
   } finally {
     await browser.close();
@@ -467,9 +449,15 @@ def assert_spectator_probe(url, out, *, session, sibling_session=None):
     probe = json.loads(probe_path.read_bytes())
     assert done.returncode == 0 and probe['ok'] is True, probe
     assert probe['working_state']['intermediate_commits_without_bytes'] == 0
-    assert probe['curator']['rendered_sleep_matches_api'] is True
-    if sibling_session is not None:
-        assert probe['sibling']['rendered_sleep_matches_api'] is True
+
+
+def first_source(run: Path) -> str:
+    """The first retained frame a closed session recorded, for a citation the successor can resolve."""
+    import sqlite3  # noqa: PLC0415
+
+    with sqlite3.connect(f'file:{run / "session.sqlite3"}?mode=ro', uri=True) as db:
+        (identity,) = db.execute("SELECT id FROM sources WHERE state='retained' ORDER BY op_seq LIMIT 1").fetchone()
+    return identity
 
 
 def assert_closeout(run, profile, terminal, launched):
@@ -478,8 +466,11 @@ def assert_closeout(run, profile, terminal, launched):
     bound, receipt = verify_watch_terminal_on_disk(run, expected_session=session)
     assert bound == terminal and receipt['outcome'] == 'completed' and Decimal(receipt['spend']['reported_usd']) > 0
     driver = json.loads((run / 'driver.json').read_bytes())
-    assert driver['terminal_unacknowledged_input']['reason'].startswith('Native')
-    assert not supervisor_live(run) and not (run / 'private/sleep-broker-url').exists()
+    terminal_input = driver['terminal_unacknowledged_input']
+    assert set(terminal_input) == {'actor_id', 'op_seq', 'operation', 'request_kind', 'action_index',
+                                   'native_exit_zero'}
+    assert terminal_input['request_kind'] == 'input'
+    assert not supervisor_live(run)
     assert all(process.poll() is not None and not group_alive(process.pid) for process in launched.values())
     return driver
 
@@ -497,7 +488,7 @@ def assess_closeout(root, run, session):
         assert json.loads(result.stdout)['session'] == session
 
 
-def assert_browser(seen, summary, opening, updated):
+def assert_browser(seen, opening, updated):
     assert seen['problems'] == [] and seen['frame'] == [960, 640, False]
     assert 'Pause permanently ends this run' in seen['sheet']
     assert f'r{opening}' in seen['plan'] and f'r{updated}' in seen['plan'], seen['plan']
@@ -505,8 +496,6 @@ def assert_browser(seen, summary, opening, updated):
     assert 'Opening briefing' in seen['memory'] and 'delivered' in seen['memory'].lower(), seen['memory']
     assert 'undefined' not in seen['memory']
     assert re.search(r'\$0\.0\d*[1-9]', seen['spend']), seen['spend']
-    assert seen['sleep'][1] == summary['spend_usd']
-    assert '$' in seen['sleepSpend'] and 'undefined' not in seen['sleepSpend']
 
 
 @live_stack
@@ -527,12 +516,6 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         port = ports[-1]
         status, body = get(port, '/api/status')
         assert status == 200 and body['schema'] == COMPUTER_STATUS and body['session'] == session
-        broker_url = (run / 'private/sleep-broker-url').read_text().strip()
-        summary_path = lineage.path / 'sleep' / session / 'sleep-summary.json'
-        slept = run_sleep(tmp_path, run, session, broker_url, summary_path)
-        assert slept.returncode == 0 and summary_path.is_file(), slept.stdout + slept.stderr
-        summary = json.loads(summary_path.read_bytes())
-        assert summary['schema'] == SLEEP_CONSOLIDATION and Decimal(summary['spend_usd']) > 0
         status, view = get(port, '/api/view/runs')
         assert status == 200 and view['schema'] == SPECTATOR_VIEW
         expected = {session: run.name}
@@ -542,18 +525,14 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         for visible_session in expected:
             status, view = get(port, f'/api/view/run/{visible_session}/summary')
             assert status == 200 and view['schema'] == SPECTATOR_VIEW
-            sleep = view['sleep_consolidation']
-            if visible_session == session:
-                assert sleep['source_status'] == 'available' and sleep['disposition'] == summary['disposition']
-            else:
-                assert sleep['source_status'] == 'other_run'
+            assert 'sleep_consolidation' not in view
         seen = None
         if use_browser:
             url = f'http://127.0.0.1:{port}/'
             assert_spectator_probe(url, tmp_path / 'spectator-probe' / session, session=session,
                                    sibling_session=SESSION if sibling is not None else None)
             seen = spectate(url, profile_dir / session)
-        return summary, seen
+        return seen
 
     def supervise(run, profile, *, sibling=None):
         launched = {}
@@ -569,22 +548,15 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
                                              root=tmp_path, runs=runs_dir, upstream_override=stand_in.origin)
         return assert_closeout(run, profile, terminal, launched), evidence
 
-    with OpenRouterStandIn(player=player, sleep=sleep_reply, usage=long_context) as stand_in:
+    with OpenRouterStandIn(player=player, usage=long_context) as stand_in:
         run1, profile1 = live_package(tmp_path, realistic=True, knowledge=published(0))
         lineage = Lineage(tmp_path / '.runtime', profile1['lineage']['key'])
-        driver1, (summary1, seen1) = supervise(run1, profile1)
-        assert summary1['disposition'] == 'published' and summary1['gate']['passed'] is True
-        notes_sha = summary1['notes_sha256']
-        assert notes_sha is not None
-        assert summary1['tokens']['sleep_usage_complete'] is True
-        assert summary1['tokens']['rsi_tax_within_budget'] is True
-        notes = json.loads((lineage.path / 'operational-notes' / f'{notes_sha}.json').read_bytes())
-        assert notes['schema'] == 'operational-notes/2' and notes['records'][0]['guidance'] == NOTE_GUIDANCE
+        driver1, seen1 = supervise(run1, profile1)
         if seen1 is not None:
-            assert_browser(seen1, summary1, 0, 1)
+            assert_browser(seen1, 0, 1)
         assert driver1['actor_count'] == 2 and driver1['board_tip']['ordinal'] == 4
         quit_input = driver1['terminal_unacknowledged_input']
-        assert quit_input['status'] == 'unknown' and quit_input['native_exit_zero'] is True
+        assert quit_input['request_kind'] == 'input' and quit_input['native_exit_zero'] is True
         predecessor_state = (run1 / 'actors/actor-2/working-state-final.json').read_bytes()
         stale_situation = json.loads(predecessor_state)['situation']
         assert stale_situation == f'Native Quit confirmation delivery unknown, operation {quit_input["operation"]}; no replay.'
@@ -592,7 +564,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         head1 = lineage.read()[0]
         assert head1['claim'] is None and head1['checkpoint']['session'] == SESSION
         assert head1['checkpoint']['board_tip'] == driver1['board_tip']
-        assert head1['checkpoint']['notes_tip'] == notes_sha
+        assert 'notes_tip' not in head1['checkpoint']
         assess_closeout(tmp_path, run1, SESSION)
 
         requests1 = stand_in.lane_requests('player')
@@ -605,7 +577,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         resumed = campaign_resume.prepare_resume(run1, root=tmp_path)
         knowledge = published(1)
         knowledge['facts'][0].update(text='The fixture window shows a light band.', scope={'game': 'cdda'},
-            citation_source_ids=[notes['records'][0]['temporal_anchor']['source_id']])
+            citation_source_ids=[first_source(run1)])
         run2, profile2 = live_package(tmp_path, realistic=True, knowledge=knowledge, predecessor=run1)
         assert all(profile2['lineage'][field] == resumed[field]
                    for field in ('key', 'config_sha256', 'parent_checkpoint_sha256'))
@@ -613,7 +585,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         package_prompt = (run2 / 'prompt.txt').read_bytes()
         assert (run2 / 'working-state.json').read_bytes() == predecessor_state
 
-        driver2, (summary2, seen2) = supervise(run2, profile2, sibling=run1)
+        driver2, seen2 = supervise(run2, profile2, sibling=run1)
         requests2 = stand_in.lane_requests('player')[len(requests1):]
         opening_messages = requests2[0]['body']['messages']
         opening_parts = list(map(message_text, opening_messages))
@@ -627,17 +599,12 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         for request in (requests1[0], requests2[4]):
             assert request['body']['messages'][0] == opening_messages[0]
             assert request['body']['tools'] == requests2[0]['body']['tools']
-        fence = (f'<<<BEGIN NON-AUTHORITATIVE OPERATIONAL NOTES (operational-notes/2; '
-                 f'sha256={notes_sha}; NOT OPERATOR_CONTRACT)>>>')
-        note_parts = [part for part in opening_parts if fence in part]
-        assert len(note_parts) == 1
-        fenced = note_parts[0].split(fence, 1)[1].split('<<<END NON-AUTHORITATIVE OPERATIONAL NOTES>>>', 1)
-        assert len(fenced) == 2 and NOTE_GUIDANCE in fenced[0]
         assert any('"version":"v1"' in part and '"index":"The fixture window shows a light band"' in part
                    for part in opening_parts)
-        assert [r['lane'] for r in stand_in.requests if r['lane'] != 'player'] == ['sleep', 'sleep']
+        assert all('OPERATIONAL NOTES' not in part for part in opening_parts)
+        assert [r['lane'] for r in stand_in.requests if r['lane'] != 'player'] == []
         if seen2 is not None:
-            assert_browser(seen2, summary2, 4, 6)
+            assert_browser(seen2, 4, 6)
 
     actor = run2 / 'actors/actor-1'
     successor = run2 / 'actors/actor-2'
@@ -803,16 +770,11 @@ def test_macos_seatbelt_and_compiled_sdl_dress_rehearsal(tmp_path, monkeypatch):
                        upstream=stand_in.origin, trigger_steps=20, ceiling_steps=20,
                        poll_seconds=.1, watch_seconds=.1, hygiene=dict(enabled=False))
         run, profile = live_package(tmp_path, curator=curator, live=True)
-        # Rebind target.json and library/native pins to the exact-HEAD compiled SDL fixture + bridge.dylib.
-        sdl_target = dict(
-            argv=[str(fixture_bin), str(run / 'sdl-events.jsonl'), '--hidden', '--exit-after-ms', '30000'],
-            cwd=str(run),
-            env=dict(DYLD_FRAMEWORK_PATH=str(resources), DYLD_LIBRARY_PATH=str(resources)),
-        )
-        (run / 'target.json').write_text(json.dumps(sdl_target))
-        profile['files']['target.json'] = file_sha256(run / 'target.json')
-        profile['native'] = dict(path=str(fixture_bin), sha256=file_sha256(fixture_bin))
-        profile['library'] = dict(path=str(bridge_lib), sha256=file_sha256(bridge_lib))
+        # Rebind the prepared target to the exact-HEAD compiled SDL fixture + bridge.dylib.
+        bind_target(profile, executable=fixture_bin, adapter=bridge_lib,
+                    argv=[str(fixture_bin), str(run / 'sdl-events.jsonl'), '--hidden', '--exit-after-ms', '30000'],
+                    cwd=run, userdir=tmp_path / '.runtime/user',
+                    env=dict(DYLD_FRAMEWORK_PATH=str(resources), DYLD_LIBRARY_PATH=str(resources)))
         selected = {k: v for k, v in profile.items()
                     if k not in ('schema', 'lineage', 'storage', 'recovery', 'finish_up')}
         (run / 'manifest.json').unlink()

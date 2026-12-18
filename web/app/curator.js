@@ -11,31 +11,7 @@ const isNumber = v => typeof v === 'number' && Number.isFinite(v);
 const runQuery = () => (store.runId ? `run=${encodeURIComponent(store.runId)}&` : '');
 const versionLink = v => (v && v !== 'unknown' ? html`<a href=${`#memory?${runQuery()}version=${encodeURIComponent(v)}`}>${v} → Memory</a>` : html`<span>${v === null ? 'none' : 'unknown'}</span>`);
 
-const digest = v => (v ? html`<span title=${v}>${v.slice(0, 12)}…</span>` : 'none');
 const wall = v => (isNumber(v) ? new Date(v * 1000).toISOString().replace('.000Z', 'Z') : 'unknown');
-const ratio = v => (isNumber(v) ? `${(v * 100).toFixed(2)}%` : 'none');
-
-/** One rolling Sleep summary (`sleep-consolidation/2`), read-only: the closed Wake segment it consolidated, its
- *  disposition, the operational-notes compare-and-swap and its token totals. A summary refused before Sleep began
- *  carries no Sleep identity and no token totals. Sleep spend is the host-reported amount, charged to the shared envelope and never part of a run's player + curator subtotal. */
-function SleepReceipt({sleep}) {
-  if (sleep.source_status !== 'available') {
-    return html`<p class="note" id="cur-sleep-none">${sleep.source_status === 'not_configured' || sleep.source_status === 'other_run' ? 'No summary for this run is attached: Sleep consolidation is recorded outside the run.' : `Summary ${label(sleep.source_status)}.`}</p>`;
-  }
-  const {wake_segment: segment, notes, tokens} = sleep;
-  const [first, last] = segment.op_seq_range, [from, to] = segment.attempt_range;
-  return html`<dl class="kv" id="cur-sleep-receipt">
-    <dt>Disposition</dt><dd>${sleep.disposition}${sleep.reason ? ` · ${label(sleep.reason)}` : ''}</dd>
-    <dt>Wake segment</dt><dd id="cur-sleep-segment">operations ${first}–${last} · ${to < from ? 'no foreground attempt' : `attempts ${from}–${to}`}</dd>
-    <dt>Operational notes</dt><dd>${digest(notes.base_sha256)} → ${digest(notes.published_sha256)}${notes.cursor_before === null ? '' : ` · cursor ${notes.cursor_before}`}</dd>
-    <dt>Pinned inputs</dt><dd>${digest(sleep.pinned_inputs_sha256)}</dd>
-    ${tokens ? html`<dt>Wake tokens</dt><dd>foreground ${count(tokens.wake_foreground_tokens)}${tokens.wake_usage_complete ? '' : ' (incomplete)'}</dd>
-    <dt>Sleep tokens</dt><dd>${count(tokens.sleep_tokens)} · ${plural(tokens.sleep_attempts, 'attempt')} · ${plural(tokens.sleep_retries, 'retry')} · ${plural(tokens.sleep_rejections, 'rejection')}${tokens.sleep_usage_complete ? '' : ' · incomplete'}</dd>
-    <dt>RSI Tax</dt><dd id="cur-sleep-tax">${tokens.rsi_tax_ratio === null || tokens.rsi_tax_ratio === undefined ? 'observed unavailable' : `observed ${ratio(tokens.rsi_tax_ratio)}`} of a ${ratio(tokens.rsi_tax_limit_ratio)} limit · budget ${count(tokens.rsi_tax_budget_tokens)} tokens · ${tokens.rsi_tax_within_budget ? 'within budget' : 'over budget'}</dd>`
-      : html`<dt>Tokens</dt><dd>none: refused before Sleep began</dd>`}
-    <dt>Sleep spend <small>host-reported, shared envelope</small></dt><dd id="cur-sleep-spend" title=${sleep.spend_usd ?? ''}>${sleep.spend_usd == null ? 'unavailable' : usd2(sleep.spend_usd)}</dd>
-    <dt>Ran</dt><dd>${wall(sleep.started_wall)} → ${wall(sleep.ended_wall)}</dd></dl>`;
-}
 
 function Stat({name, children, id}) {
   return html`<div class="stat" id=${id}><span class="name">${name}</span><span class="val num">${children}</span></div>`;
@@ -256,7 +232,6 @@ export function CuratorTab({csess}) {
     <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`${gateNote} · ${draftNote}`}>${() => html`<${GateRows} gates=${gates} drafts=${drafts} sessionVerdicts=${sessionVerdicts} sessionDrafts=${sessionDrafts} />`}<//>
     <${Disclosure} id="cur-wal" title="Runner status" note="the curator runner's bounded status, read without a lock">${() => html`<${Panel} span="s12">
       <h3>Latest poll</h3><${LatestPoll} read=${data.latest_poll} /><details class="runnerbox"><summary>Every runner status figure</summary><${RunnerDetail} data=${runner} /></details><//>`}<//>
-    <${Disclosure} id="cur-sleep" title="Sleep consolidation" note="after the Wake range closes, outside its packages">${() => html`<${Panel} span="s12"><${SleepReceipt} sleep=${data.sleep_consolidation} /><//>`}<//>
     <${Disclosure} id="cur-hints" title="Hint resolutions & delayed outcomes">${() => html`<${EditorialPanel} resolutions=${data.hint_resolutions} queue=${data.delayed_outcomes} />`}<//>
     </section>`;
 }

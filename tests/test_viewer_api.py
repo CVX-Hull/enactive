@@ -996,7 +996,7 @@ def test_the_viewer_reads_only_manifests_of_a_supported_version(tmp_path):
     current, unversioned, future, replaced = (tmp_path / 'runs' / name for name in ('current', 'unversioned', 'future', 'replaced'))
     # The immediately prior manifest is refused for a session the closed archive does not list.
     for directory, manifest in ((current, dict(schema=CAMPAIGN_RUN, session='1' * 32, context={})), (unversioned, dict(session='2' * 32)),
-                (future, dict(schema='campaign-run/20', session='3' * 32, context={})), (replaced, dict(schema='campaign-run/18', session='4' * 32, context={}))):
+                (future, dict(schema='campaign-run/21', session='3' * 32, context={})), (replaced, dict(schema='campaign-run/18', session='4' * 32, context={}))):
         directory.mkdir()
         (directory / 'manifest.json').write_text(json.dumps(manifest))
     catalog = Catalog(tmp_path / 'root', (tmp_path / 'runs',), data_dir=data_directory(tmp_path))
@@ -1827,148 +1827,16 @@ def test_curator_spend_is_unknown_and_never_zero_where_nothing_can_be_read(missi
     assert get() is None
 
 
-def real_sleep_summaries(tmp_path: Path) -> tuple[dict, dict]:
-    """Two `sleep-consolidation/2` summaries written by the real `tools/curator_host/sleep.py` against a real store and
-    lineage: one published, and one refused before Sleep began because its launch claim was superseded."""
-    from tests.test_sleep_consolidation import Fixture, notes_proposal
-    (tmp_path / 'sleep').mkdir()
-    fixture = Fixture(tmp_path / 'sleep')
-    try:
-        worker = fixture.worker()
-        segment = worker.claim_segment()
-        published = worker.consolidate(segment, candidate=notes_proposal(fixture.candidate(worker, segment)))
-        fixture.settle(2)
-        later = worker.claim_segment()
-        paused = fixture.tmp_path / '.runtime' / 'computer-sessions' / 'paused'
-        paused.mkdir(parents=True)
-        fixture.lineage.record_paused_terminal(paused, reason='operator pause')
-        refused = worker.consolidate(later, candidate={'not': 'notes'})
-    finally:
-        fixture.close()
-    return json.loads(json.dumps(published)), json.loads(json.dumps(refused))
-
-
-def sleep_receipt(session=SESSION, **changes) -> dict:
-    """A `sleep-consolidation/2` summary in exactly the shape the real Sleep worker writes, for this run's session."""
-    value = dict(schema='sleep-consolidation/2', sleep_id='c' * 32, session=session, lineage_key='k' * 64,
-        wake_segment=dict(segment_id='e' * 32, session=session, op_seq_range=[1, 11], attempt_range=[1, 12]),
-        notes_base=None, notes_cursor_before=0, disposition='published', reason=None, notes_sha256='4' * 64,
-        tokens=dict(sleep_tokens=40, sleep_attempts=2, sleep_retries=1, sleep_rejections=0, sleep_usage_complete=True,
-            wake_foreground_tokens=1000, wake_usage_complete=True, rsi_tax_budget_tokens=49, rsi_tax_limit_ratio=0.05,
-            rsi_tax_ratio=0.04, rsi_tax_within_budget=True),
-        spend_usd='0.0001', started_wall=1.0, pinned_inputs_sha256='5' * 64, gate=dict(passed=True), ended_wall=2.0)
-    return dict(value, **changes)
-
-
-def test_a_real_sleep_consolidation_v2_summary_is_projected_for_its_own_session(mission, tmp_path):
-    """Summaries the real rolling Sleep worker writes (`sleep-consolidation/2`, `wake_segment`) are projected, not
-    rejected; the projection is shown only for the run whose session the closed Wake segment belongs to."""
-    client, _, _, _ = mission
-    published, refused = real_sleep_summaries(tmp_path)
-    assert published['schema'] == refused['schema'] == 'sleep-consolidation/2'
-    assert 'sleep_id' not in refused and 'tokens' not in refused and refused['reason'] == 'claim_paused_terminal'
-    receipt = tmp_path / 'sleep-summary.json'
-    attached = TestClient(create_app(client.app.state.catalog, frame_sources=FrameSources(sleep_consolidation=receipt)))
-    get = lambda: attached.get('/api/view/run/mission/summary').json()['sleep_consolidation']
-    assert published['session'] == refused['session'] == SESSION      # the real worker ran over this run's session
-    receipt.write_text(json.dumps(published))                         # the worker's bytes, unmodified
-    segment = published['wake_segment']
-    assert get() == dict(source_status='available', sleep_id=published['sleep_id'], disposition='published', reason=None,
-        wake_segment=dict(segment_id=segment['segment_id'], session=SESSION, op_seq_range=[1, 11], attempt_range=[1, 12]),
-        notes=dict(base_sha256=None, cursor_before=0, published_sha256=published['notes_sha256']),
-        pinned_inputs_sha256=published['pinned_inputs_sha256'],
-        tokens={key: published['tokens'][key] for key in (
-            'wake_foreground_tokens', 'sleep_tokens', 'sleep_attempts', 'sleep_retries', 'sleep_rejections',
-            'rsi_tax_budget_tokens', 'wake_usage_complete', 'sleep_usage_complete', 'rsi_tax_limit_ratio',
-            'rsi_tax_ratio', 'rsi_tax_within_budget')},
-        spend_usd=published['spend_usd'], started_wall=published['started_wall'], ended_wall=published['ended_wall'])
-    receipt.write_text(json.dumps(refused))
-    shown = get()
-    assert (shown['source_status'], shown['sleep_id'], shown['disposition'], shown['reason'], shown['tokens'], shown['notes']) == (
-        'available', None, 'rejected', 'claim_paused_terminal', None, dict(base_sha256=None, cursor_before=None, published_sha256=None))
-    assert shown['wake_segment']['op_seq_range'] == refused['wake_segment']['op_seq_range'] == [12, 13]
-    other = 'f' * 32
-    receipt.write_text(json.dumps(dict(published, session=other, wake_segment=dict(segment, session=other))))
-    assert get()['source_status'] == 'other_run'
-
-
-def test_sleep_consolidation_is_shown_only_from_a_configured_summary_for_this_runs_wake_segment(mission, tmp_path):
-    client, directory, _, _ = mission
-    absent = client.get('/api/view/run/mission/summary').json()['sleep_consolidation']
-    assert absent == dict(source_status='not_configured', sleep_id=None, disposition=None, reason=None, wake_segment=None, notes=None,
-        pinned_inputs_sha256=None, tokens=None, spend_usd=None, started_wall=None, ended_wall=None)
-    assert 'boundary_grooming' not in client.get('/api/view/run/mission/summary').json()
-    receipt = tmp_path / 'sleep-summary.json'
-    attached = TestClient(create_app(client.app.state.catalog, frame_sources=FrameSources(sleep_consolidation=receipt)))
-    get = lambda: attached.get('/api/view/run/mission/summary').json()['sleep_consolidation']
-    assert get() == dict(absent, source_status='missing')
-    (directory.parent / 'sleep-summary.json').write_text(json.dumps(sleep_receipt()))     # a neighbour is never looked for
-    assert get() == dict(absent, source_status='missing')
-    receipt.write_text(json.dumps(sleep_receipt()))
-    shown = get()
-    assert shown == dict(source_status='available', sleep_id='c' * 32, disposition='published', reason=None,
-        wake_segment=dict(segment_id='e' * 32, session=SESSION, op_seq_range=[1, 11], attempt_range=[1, 12]),
-        notes=dict(base_sha256=None, cursor_before=0, published_sha256='4' * 64), pinned_inputs_sha256='5' * 64,
-        tokens=dict(wake_foreground_tokens=1000, wake_usage_complete=True, sleep_tokens=40, sleep_attempts=2, sleep_retries=1,
-            sleep_rejections=0, sleep_usage_complete=True, rsi_tax_budget_tokens=49, rsi_tax_limit_ratio=0.05,
-            rsi_tax_ratio=0.04, rsi_tax_within_budget=True),
-        spend_usd='0.0001', started_wall=1.0, ended_wall=2.0)
-    assert str(tmp_path) not in attached.get('/api/view/run/mission/summary').text
-    curator = attached.get('/api/view/run/mission/curator').json()
-    assert curator['sleep_consolidation'] == shown and 'grooming' not in curator
-    receipt.write_text(json.dumps(sleep_receipt(spend_usd=None, tokens=dict(sleep_receipt()['tokens'], rsi_tax_ratio=None))))
-    assert get()['spend_usd'] is None and get()['tokens']['rsi_tax_ratio'] is None   # unavailable, never zero
-    receipt.write_text(json.dumps(sleep_receipt(session='d' * 32)))        # a closed Wake segment of another session
-    assert get() == dict(absent, source_status='other_run')
-    # An empty attempt range (no foreground attempt closed in the segment) is still a closed segment.
-    receipt.write_text(json.dumps(sleep_receipt(wake_segment=dict(sleep_receipt()['wake_segment'], attempt_range=[13, 12]))))
-    assert get()['wake_segment']['attempt_range'] == [13, 12]
-    base = sleep_receipt()
-    def changed(**fields):
-        return dict(base, **{key: dict(base[key], **value) if isinstance(value, dict) else value for key, value in fields.items()})
-    retired = dict({key: value for key, value in base.items() if key not in ('session', 'wake_segment')}, schema='sleep-consolidation/1',
-        wake_range=dict(sessions=[SESSION], admissions=[1], first_session=SESSION, last_session=SESSION, non_overlapping=True))
-    for text, status in (('{"schema":', 'malformed'), ('', 'empty'), ('[]', 'unsupported'),
-                         (json.dumps(retired), 'unsupported'),                           # S-MIGRATION: `/1` is rejected
-                         (json.dumps(dict(base, schema='sleep-consolidation/1')), 'unsupported'),
-                         (json.dumps(dict(base, schema='curator-boundary-grooming/2')), 'unsupported'),
-                         (json.dumps(changed(disposition='x')), 'unsupported'),
-                         (json.dumps(changed(sleep_id='a/b')), 'unsupported'),
-                         (json.dumps(changed(reason='a\\b')), 'unsupported'),
-                         (json.dumps(changed(wake_segment=dict(session='b' * 32))), 'unsupported'),
-                         (json.dumps(changed(wake_segment=dict(op_seq_range=[5, 4]))), 'unsupported'),
-                         (json.dumps(changed(wake_segment=dict(op_seq_range=[0, 4]))), 'unsupported'),
-                         (json.dumps(changed(wake_segment=dict(attempt_range=[3, 1]))), 'unsupported'),
-                         (json.dumps(changed(wake_segment=dict(segment_id='/private/x'))), 'unsupported'),
-                         (json.dumps(changed(notes_sha256='zz')), 'unsupported'),
-                         (json.dumps(changed(notes_cursor_before=-1)), 'unsupported'),
-                         (json.dumps(changed(disposition='rejected', notes_cursor_before=None)), 'unsupported'),
-                         (json.dumps(changed(sleep_id=None)), 'unsupported'),           # only a pre-start refusal has none
-                         (json.dumps(changed(tokens=dict(sleep_tokens=-1))), 'unsupported'),
-                         (json.dumps(changed(tokens=dict(rsi_tax_limit_ratio=0))), 'unsupported'),
-                         (json.dumps(changed(tokens=dict(rsi_tax_ratio=-0.1))), 'unsupported'),
-                         (json.dumps(changed(tokens=dict(rsi_tax_ratio='0.1'))), 'unsupported'),
-                         (json.dumps(changed(tokens=dict(rsi_tax_within_budget=1))), 'unsupported'),
-                         (json.dumps(changed(spend_usd='-1')), 'unsupported'),
-                         (json.dumps(changed(spend_usd=0.5)), 'unsupported'),
-                         (json.dumps(changed(spend_usd='1e-3')), 'unsupported'),
-                         (json.dumps(changed(ended_wall=0.5)), 'unsupported')):
-        receipt.write_text(text)
-        assert get() == dict(absent, source_status=status), text[:60]
-
-
-def test_the_viewer_command_passes_the_sleep_consolidation_receipt_and_rejects_the_retired_flag(monkeypatch, tmp_path):
+def test_the_viewer_command_rejects_the_retired_sleep_and_grooming_flags(monkeypatch, tmp_path):
     from harness.viewer import __main__ as command
     seen = {}
     monkeypatch.setattr(command, 'create_app', lambda catalog, evaluator, **options: seen.update(options))
     monkeypatch.setattr(command.uvicorn, 'run', lambda *a, **k: None)
-    command.main(['--root', str(tmp_path), '--sleep-consolidation', str(tmp_path / 'receipt.json')])
-    assert seen['frame_sources'].sleep_consolidation == tmp_path / 'receipt.json'
     command.main(['--root', str(tmp_path)])
-    assert seen['frame_sources'].sleep_consolidation is None
-    with pytest.raises(SystemExit):
-        command.main(['--root', str(tmp_path), '--curator-grooming', str(tmp_path / 'receipt.json')])
-    assert not hasattr(FrameSources(), 'curator_grooming')
+    for retired in ('--sleep-consolidation', '--curator-grooming'):
+        with pytest.raises(SystemExit):
+            command.main(['--root', str(tmp_path), retired, str(tmp_path / 'receipt.json')])
+    assert not any(hasattr(FrameSources(), name) for name in ('sleep_consolidation', 'curator_grooming'))
 
 
 def test_the_viewer_command_parses_repeatable_draft_source_labels(monkeypatch, tmp_path):
@@ -3207,10 +3075,8 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
         draft = draft_manifest(name)
         draft['provenance']['sessions'] = [session]
         write_draft(drafts, 'drafts', draft)
-    sleep = tmp_path / 'sleep-summary.json'
-    sleep.write_text(json.dumps(sleep_receipt(sleep_id='d' * 32)))
     client = TestClient(create_app(client.app.state.catalog, frame_sources=FrameSources(
-        curator_results=(('gate', gate),), curator_drafts=(('drafts', drafts),), sleep_consolidation=sleep)))
+        curator_results=(('gate', gate),), curator_drafts=(('drafts', drafts),))))
     url = '/api/view/run/mission'
     calls = []
     compact = curator_ops._compact
@@ -3223,7 +3089,7 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
     payload = client.get(f'{url}/curator')
     data = payload.json()
     assert payload.status_code == 200 and hidden not in payload.text and '"record"' not in payload.text
-    assert data['schema'] == API and data['sleep_consolidation']['sleep_id'] == 'd' * 32
+    assert data['schema'] == API and 'sleep_consolidation' not in data
     status = data['runner']['status']
     assert status['status_schema'] == 'curator-runner-status/3' and status['state'] == 'in-session'
     assert status['hygiene'] == dict(state='running', last_version=1, pending_count=0)
@@ -4394,34 +4260,6 @@ def test_working_state_playhead_pages_actors_after_the_last_commit(tmp_path):
     assert body['actors'] == dict(total=130, shown=64, omitted=1, previous=1, next=65)
     [snapshot] = [row for row in body['snapshots'] if row['source'] == 'actor-opening']
     assert (snapshot['actor_index'], snapshot['wall_time'], snapshot['working_state_sha256']) == (65, begun, sha)
-
-
-def test_malformed_sleep_receipts_return_unsupported_without_crashing(tmp_path):
-    from harness.viewer.telemetry import _sleep_projection
-
-    valid = dict(
-        schema='sleep-consolidation/2', session=SESSION, sleep_id='b' * 32, disposition='published', reason=None,
-        wake_segment=dict(segment_id='c' * 32, session=SESSION, op_seq_range=[1, 5], attempt_range=[1, 2]),
-        notes_base=None, notes_cursor_before=0, notes_sha256='d' * 64, pinned_inputs_sha256='e' * 64,
-        spend_usd='0.01', started_wall=1.0, ended_wall=2.0,
-        tokens=dict(wake_foreground_tokens=1000, sleep_tokens=50, sleep_attempts=1, sleep_retries=0,
-                    sleep_rejections=0, rsi_tax_budget_tokens=100, wake_usage_complete=True,
-                    sleep_usage_complete=True, rsi_tax_limit_ratio=0.1, rsi_tax_ratio=0.05,
-                    rsi_tax_within_budget=True),
-    )
-    assert _sleep_projection(valid)['spend_usd'] == '0.01'
-    # Unhashable array disposition must return None, never TypeError.
-    assert _sleep_projection(valid | dict(disposition=['published'])) is None
-    # Huge JSON integers in rsi_tax_ratio, token counts, ranges, or cursor must return None cleanly.
-    assert _sleep_projection(valid | dict(tokens=valid['tokens'] | dict(rsi_tax_ratio=10 ** 400))) is None
-    assert _sleep_projection(valid | dict(tokens=valid['tokens'] | dict(rsi_tax_limit_ratio=10 ** 400))) is None
-    assert _sleep_projection(valid | dict(tokens=valid['tokens'] | dict(sleep_tokens=10 ** 400))) is None
-    assert _sleep_projection(valid | dict(notes_cursor_before=10 ** 400)) is None
-    assert _sleep_projection(valid | dict(wake_segment=valid['wake_segment'] | dict(op_seq_range=[1, 10 ** 400]))) is None
-    # Omitted rsi_tax_ratio must be rejected (explicit null is allowed).
-    without_ratio = {k: v for k, v in valid['tokens'].items() if k != 'rsi_tax_ratio'}
-    assert _sleep_projection(valid | dict(tokens=without_ratio)) is None
-    assert _sleep_projection(valid | dict(tokens=valid['tokens'] | dict(rsi_tax_ratio=None)))['tokens']['rsi_tax_ratio'] is None
 
 
 def test_a_reused_run_directory_never_binds_another_sessions_raw_artifacts(archive, tmp_path):

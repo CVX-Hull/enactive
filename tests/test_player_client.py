@@ -23,9 +23,9 @@ def client(tmp_path, monkeypatch):
 
 
 def operation(status, handoff=None):
-    return dict(schema='computer-operation/2', operation_id=HANDOFF, session=SESSION, actor_id=ACTOR, kind='handoff',
+    return dict(schema='computer-operation/3', operation_id=HANDOFF, session=SESSION, actor_id=ACTOR, kind='handoff',
                 status=status, handoff=handoff, created_wall=1., seq=1, settled_through=0,
-                receipts=[], source=None, storage={}, reason='fixture')
+                receipts=[], source=None, storage={}, reason='fixture', delivery=None, observation=None)
 
 
 def sealed():
@@ -134,7 +134,7 @@ def test_stop_requests_join_shares_one_monotonic_deadline():
     dict(reason=42),
     dict(submission='uncertain'),
     dict(operation_id=None, submission='uncertain'),
-    dict(schema='player-response/1', value={'schema': 'computer-operation/2'}),
+    dict(schema='player-response/1', value={'schema': 'computer-operation/3'}),
 ], ids=['bad-status-line', 'incomplete-http', 'bad-json', 'bad-utf8', 'overflow',
         'deep-json', 'extra-field', 'unknown-submission', 'non-string-submission',
         'wrong-operation', 'non-text-reason', 'uncertain-submission', 'uncertain-unbound', 'malformed-operation'])
