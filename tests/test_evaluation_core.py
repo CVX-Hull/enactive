@@ -2824,7 +2824,7 @@ def test_run_facts_labels_and_host_rows(tmp_path):
     assert 'operation_bounds' not in facts
     assert (facts['storage'], facts['recovery'], facts['finish_up']) == (STORAGE, RECOVERY, dict(grace_seconds=60))
     assert not {'limits', 'spend_allowance_usd', 'declared_ceiling_usd', 'prior_reserved_usd'} & set(facts)
-    assert read_metadata(connection)['labels'] == facts['labels'] and read_metadata(connection)['arm'] == 'X'
+    assert read_metadata(connection)['labels'] == facts['labels'] and read_metadata(connection)['arm'] is None
     calls = read_tool_calls(connection)
     by_status = {c.status: c for c in calls}
     assert len(calls) == 3 and set(by_status) == {'ok', 'error', 'refused'} and {c.tool for c in calls} == {'computer_input'}
