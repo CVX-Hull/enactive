@@ -278,7 +278,7 @@ def test_a_thousand_actor_drain_succeeds_with_a_live_brokered_curator_request_af
     assert runner.reason == 'drained' and runner.cursor == OPERATIONS
     assert status['drain']['state'] == 'drained' and len(json.dumps(status)) < 1500
     assert len(requests) == 1 and requests[0].failure is None and requests[0].status == 200  # broker still live
-    holds = broker.stand_in_ledger.status()['holds']
+    holds = broker.stand_in_ledger.status(include_holds=True)['holds']
     assert [(row['lane'], row['state']) for row in holds] == [('curator', 'settled')]
     broker.shutdown()
     upstream.close()
@@ -514,7 +514,7 @@ def test_pause_revokes_the_sleep_lane_like_every_other_and_sleep_reports_the_ref
     assert (refused.failure, refused.status, refused.tokens, refused.spend_usd) == (
         'sleep_broker_refused:broker-revoked', 402, 0, '0')
     assert len(upstream.seen) == 1  # the refusal never reached the provider and was not retried
-    assert [row['lane'] for row in broker.stand_in_ledger.status()['holds']] == ['sleep']
+    assert [row['lane'] for row in broker.stand_in_ledger.status(include_holds=True)['holds']] == ['sleep']
     broker.shutdown()
     upstream.close()
 
@@ -964,7 +964,7 @@ def test_scale_restart_drains_both_cursors_and_projects_the_brokered_sleep_summa
                                    '--run', str(run.directory), '--session', SESSION, '--evidence-dir', str(trace.parent.parent),
                                    '--broker-url', url, '--model', SLEEP_MODEL, '--out', str(out)])
         assert result == 0 and len(upstream.seen) == 1
-        holds = broker.stand_in_ledger.status()['holds']
+        holds = broker.stand_in_ledger.status(include_holds=True)['holds']
         assert [(row['lane'], row['state']) for row in holds] == [('sleep', 'settled')]
         info = RunInfo(SESSION, run.directory.name, path, run.directory, final_meta, {}, {}, total, 0)
         displayed = sleep_consolidation(info, out / 'sleep-summary.json')

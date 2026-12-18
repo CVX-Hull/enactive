@@ -138,7 +138,7 @@ def test_an_unpriced_or_online_model_is_refused_before_reaching_openrouter(tmp_p
     with openrouter(tmp_path, {}) as (ledger, port, token, seen):
         for model in ('vendor/model-a:online', 'other/model'):
             assert post(port, body(model=model), token)[0] == 400
-        assert seen == [] and ledger.status()['holds'] == []
+        assert seen == [] and ledger.status(include_holds=True)['holds'] == []
 
 
 def test_only_a_positive_integer_output_limit_is_forwarded(tmp_path):
@@ -146,7 +146,7 @@ def test_only_a_positive_integer_output_limit_is_forwarded(tmp_path):
         for limit in (None, True, 1.5, '1', 0, -1, 4097):
             status, payload = post(port, body(max_completion_tokens=limit), token)
             assert status == 400 and b'output limit must be between 1 and 4096' in payload
-        assert seen == [] and ledger.status()['holds'] == []
+        assert seen == [] and ledger.status(include_holds=True)['holds'] == []
 
 
 def test_the_reported_cost_settles_and_the_key_stays_with_the_broker(tmp_path):
@@ -184,7 +184,7 @@ def test_inline_images_reserve_a_bounded_token_count_not_their_encoding(tmp_path
     assert refusal(ANTHROPIC, dict(nested, model='m', max_tokens=1)) is None
     with openrouter(tmp_path, dict(cost=0.0001)) as (ledger, port, token, seen):
         assert post(port, request, token)[0] == 200
-        (row,) = ledger.status()['holds']
+        (row,) = ledger.status(include_holds=True)['holds']
         encoded = len(json.dumps(request, separators=(',', ':')).encode())
         expected = ((encoded - sum(map(len, inline_images(request))) + 2 * IMAGE_TOKENS) * Decimal('2.5') + 100 * 10) / Decimal(1_000_000)
         assert Decimal(row['hold_usd']) == expected < Decimal('0.06')
@@ -292,7 +292,7 @@ def test_only_image_blocks_are_discounted_as_images():
 def test_charges_above_the_hold_are_recorded_and_flagged(tmp_path, usage, state, cost):
     with openrouter(tmp_path, usage) as (ledger, port, token, _seen):
         assert post(port, body(), token)[0] == 200
-        (row,) = ledger.status()['holds']
+        (row,) = ledger.status(include_holds=True)['holds']
         assert (row['state'], row['settled_usd']) == (state, cost)
         assert json.loads(row['diagnostic_json'])['above_hold']
 
@@ -307,7 +307,7 @@ def test_charges_above_the_hold_are_recorded_and_flagged(tmp_path, usage, state,
 def test_invalid_usage_is_diagnosed_and_the_hold_is_freed(tmp_path, usage):
     with openrouter(tmp_path, usage) as (ledger, port, token, _seen):
         assert post(port, body(), token)[0] == 200
-        snapshot = ledger.status()
+        snapshot = ledger.status(include_holds=True)
         (row,) = snapshot['holds']
         assert (row['state'], row['settled_usd'], snapshot['active_holds']) == ('missing_usage', '0', '0')
         assert json.loads(row['diagnostic_json'])['missing_usage'] == 'no-usage'
@@ -316,7 +316,7 @@ def test_invalid_usage_is_diagnosed_and_the_hold_is_freed(tmp_path, usage):
 def test_unrepresentable_provider_cost_leaves_a_diagnosed_hold(tmp_path):
     with openrouter(tmp_path, b'data: {"usage":{"cost":1e1000000}}\n\n') as (ledger, port, token, _seen):
         assert post(port, body(), token)[0] == 200
-        (row,) = ledger.status()['holds']
+        (row,) = ledger.status(include_holds=True)['holds']
         assert (row['state'], row['settled_usd']) == ('missing_usage', '0')
         assert json.loads(row['diagnostic_json'])['accounting_error'] == 'ValueError'
 
@@ -325,7 +325,7 @@ def test_valid_cost_survives_another_malformed_usage_record(tmp_path):
     broken = b'data: {"usage":{"cost":"bad"}}\n\n'
     with openrouter(tmp_path, broken + sse(dict(cost=0.00042))) as (ledger, port, token, _seen):
         assert post(port, body(), token)[0] == 200
-        (row,) = ledger.status()['holds']
+        (row,) = ledger.status(include_holds=True)['holds']
         assert (row['state'], row['settled_usd']) == ('settled', '0.00042')
         assert json.loads(row['diagnostic_json'])['accounting_error'] == 'ValueError'
 
@@ -340,18 +340,18 @@ def test_stream_error_classification_keeps_only_allowlisted_provider_fields(tmp_
     response = b'event: error\r\ndata: {"error":\r\ndata: ' + error + b'}\r\n\r\n'
     with openrouter(tmp_path, response) as (ledger, port, token, _seen):
         assert post(port, body(), token)[0] == 200
-        (row,) = ledger.status()['holds']
+        (row,) = ledger.status(include_holds=True)['holds']
         error = json.loads(row['diagnostic_json'])['response_error']
         assert error == dict(kind='provider-error-event', error_type=expected_type, error_code=expected_code)
         assert 'SECRET' not in row['diagnostic_json']
-        assert ledger.rate_breaker_status('router:curator')['failures'] == 1
+        assert ledger.rate_breaker_status('router:curator:default')['failures'] == 1
 
 
 @pytest.mark.parametrize('status', [400, 429, 503])
 def test_http_error_status_preserves_cost_when_reported(tmp_path, status):
     with openrouter(tmp_path, sse(dict(cost=0.002)), status=status) as (ledger, port, token, _seen):
         assert post(port, body(), token)[0] == status
-        (row,) = ledger.status()['holds']
+        (row,) = ledger.status(include_holds=True)['holds']
         assert (row['state'], row['settled_usd']) == ('settled', '0.002')
         assert json.loads(row['diagnostic_json'])['status'] == status
 
@@ -360,10 +360,10 @@ def test_a_truncated_error_is_charged_if_it_contains_an_exact_cost(tmp_path):
     with openrouter(tmp_path, dict(cost=0.002), truncated=True, status=500) as (ledger, port, token, _seen):
         with pytest.raises(http.client.IncompleteRead):
             post(port, body(), token)
-        (row,) = ledger.status()['holds']
+        (row,) = ledger.status(include_holds=True)['holds']
         assert (row['state'], row['settled_usd']) == ('settled', '0.002')
         assert json.loads(row['diagnostic_json'])['transport'] == 'IncompleteRead'
-        assert ledger.rate_breaker_status('router:curator')['failures'] == 1
+        assert ledger.rate_breaker_status('router:curator:default')['failures'] == 1
 
 
 def usage_event(cost):

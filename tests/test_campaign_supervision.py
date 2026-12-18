@@ -149,7 +149,7 @@ def stand_in_broker(holds=()):
         revoke_all=Mock(), shutdown=Mock(), close_background_admission=Mock(return_value=True),
         _thread=SimpleNamespace(is_alive=lambda: True),
         ledger=SimpleNamespace(
-            status=lambda timeout=None: dict(holds=list(holds)),
+            status=lambda timeout=None, include_holds=False: dict(holds=list(holds)),
             session_live_holds=lambda session, lanes=None, timeout=None: [],
         ))
 
@@ -414,7 +414,7 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
         revoke_all=Mock(), shutdown=Mock(), close_background_admission=Mock(return_value=True),
         _thread=SimpleNamespace(is_alive=lambda: True),
         ledger=SimpleNamespace(
-            status=lambda timeout=None: dict(holds=[]),
+            status=lambda timeout=None, include_holds=False: dict(holds=[]),
             session_live_holds=lambda session, lanes=None, timeout=None: [],
         ))
     addr_ready, child_sealed, relay_failed = [threading.Event() for _ in range(3)]
@@ -1008,7 +1008,7 @@ def test_broker_holds_dispatch_until_admitted_and_runner_poll_requires_fresh_tim
             assert resp.getheader(DISPATCHED_HEADER) == '0'
         finally:
             conn.close()
-        assert ledger.status()['holds'] == []
+        assert ledger.status(include_holds=True)['holds'] == []
     finally:
         broker.shutdown()
 
@@ -1139,7 +1139,7 @@ def test_failed_non_pause_closeout_quiesces_inflight_curator_stream_before_sigte
         assert terminal['outcome'] == 'failed_pre_actor'
         assert second_status['first'] == 200
         assert second_status['second'] == (402, 'broker-closing', '0')
-        holds = ledger.status()['holds']
+        holds = ledger.status(include_holds=True)['holds']
         assert [(h['lane'], h['state'], h['settled_usd']) for h in holds] == [('curator', 'settled', '0.0042')]
     finally:
         release.set()

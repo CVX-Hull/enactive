@@ -66,7 +66,7 @@ def stamp(wall):
     return datetime.fromtimestamp(wall, timezone.utc).isoformat()
 
 
-def write_run(run, *, sealed=False, number=1, start=BASE, wire=False):
+def write_run(run, *, sealed=False, number=1, start=BASE, wire=False, failed_eviction_retry=False):
     """One actor's trace of eight requests, the last a retry of the seventh. A current run's actor is `actor-<number>`,
     a sealed historical run's `00<number>`; each request's `computer_input` makes the operation named
     `<actor>-<request>`, and request n starts at `start + n`. Returns the operations' names, in order."""
@@ -145,7 +145,12 @@ def write_run(run, *, sealed=False, number=1, start=BASE, wire=False):
         write = 20_000 if number in (4, 6, 7) else 1000
         if number == 8:
             write = 0
-        response(request_id, 'player', usage(write, read=read))
+        if failed_eviction_retry and number == 7:
+            emit('response-complete', request_id=request_id, purpose='player', usage_available=False,
+                 stop_reason='error', reported_cost_usd='0', spent_usd=str(spent))
+        else:
+            write = 56_676 if failed_eviction_retry and number == 8 else write
+            response(request_id, 'player', usage(write, read=read))
         if number != 8:
             name = f'{actor}-{number}'
             created.append(name)
@@ -154,7 +159,8 @@ def write_run(run, *, sealed=False, number=1, start=BASE, wire=False):
             emit('tool-result', request_id=request_id, tool_call_id=f'input-{number}', tool='computer_input',
                  result=dict(content=[dict(type='text', text=json.dumps(dict(operation_id=name if sealed else opid(name))))],
                              isError=False))
-        previous_cached = read + write
+        if not (failed_eviction_retry and number == 7):
+            previous_cached = read + write
         previous, previous_id = parts, request_id
     emit('settled', spent_usd=str(spent))
     (actor_dir / 'host.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
@@ -192,6 +198,20 @@ def test_exact_manifest_diff_and_eviction_coincidence(tmp_path):
     assert cut['evicted_images'] == 1
     assert retry['retry'] and retry['first_change'] is None and retry['cut'] is None
     assert report['spend']['reported_spend_usd'] == Decimal('0.24')
+
+
+def test_diverse_s02_paid_identical_retry_keeps_the_failed_attempts_eviction_cause(tmp_path):
+    write_run(tmp_path, failed_eviction_retry=True)
+    report = read_runs([tmp_path], details=True)['runs'][0]['actor_breakdown']['actor-1']
+    failed, paid = report['requests'][-2:]
+    assert failed['logical_request_id'] == paid['logical_request_id']
+    assert failed['event'] == paid['event'] == 'image-eviction+cut'
+    assert failed['reported_cost_usd'] == '0'
+    assert paid['reported_cost_usd'] == '0.03' and paid['retry'] and paid['first_change'] is None
+    assert paid['cache_write_tokens'] == 56_676
+    assert report['observed']['image-eviction+cut'] == 1
+    assert report['observed']['large_eviction_write_tokens'] == 56_676
+    assert report['observed']['large_eviction_reported_usd'] == Decimal('0.03')
 
 
 def test_charge_uses_the_recorded_endpoint_and_warm_reference():

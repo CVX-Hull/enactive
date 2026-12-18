@@ -380,8 +380,8 @@ def test_conservative_totals_reads_committed_wal_without_a_writer_transaction(tm
 def test_conservative_totals_rejects_unsupported_spend_ledger(tmp_path):
     ledger = authorization(tmp_path)
     with ledger._transaction() as db:
-        db.execute('PRAGMA user_version = 2')
-    with pytest.raises(LedgerError, match='Expected spend-authorization/3 spend ledger'):
+        db.execute('PRAGMA user_version = 3')
+    with pytest.raises(LedgerError, match='Expected spend-authorization/4 spend ledger'):
         totals([], 999, Decimal('16'), spend_ledger=ledger.path)
 
 
@@ -618,3 +618,22 @@ def test_a_session_already_recorded_under_another_run_name_is_refused(tmp_path, 
     assert f'session {SESSION} is already recorded as study 999 run lh9a1' in capsys.readouterr().err
     # Nothing was appended, so the ledger still reads.
     assert ledger.read_bytes() == before and [r['run'] for r in read_ledger(ledger)] == ['lh9a1']
+
+
+def test_terminal_timestamp_accepts_epoch_seconds_only():
+    from tools.run_ledger import _timestamp
+
+    assert _timestamp(1.5).timestamp() == 1.5
+    with pytest.raises(LedgerError, match='numeric epoch seconds'):
+        _timestamp('2026-12-17T00:00:00Z')
+
+
+def test_recovered_finish_up_exposure_draws_the_same_reserve_as_live_admission(tmp_path):
+    ledger = authorization(tmp_path)
+    hold(ledger, '1.25', state='dispatched', finish=True)
+    ledger.recover_orphaned_holds(ledger.envelope_id, dead_broker_instance_ids=['broker'])
+    result = totals([], 999, Decimal('16'), spend_ledger=ledger.path)
+    live = ledger.status()
+    assert result['conservative_exposure_usd'] == live['unresolved_exposure'] == '1.25'
+    assert live['finish_spent_or_held'] == '1.25'
+    assert result['remaining_finish_reserve_usd'] == '0.75'

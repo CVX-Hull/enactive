@@ -104,7 +104,7 @@ Node tests: `cd tools/curator_host && npm test`.
   endpoint, and it holds no key.
 - An interleaved hygiene pass clamps its request output limit to
   `min(host.max_output_tokens, 8,192)`. It sets no dollar cap: its spend is drawn from the shared
-  rolling `spend-authorization/3` envelope, which the broker holds and settles. Configurable
+  rolling `spend-authorization/4` envelope, which the broker holds and settles. Configurable
   `hygiene` fields in `curator-runner-config/5` are `enabled`, `min_windows: 3`,
   `max_unexamined_steps: 25`, `max_requests: 8`, `wall_seconds: 150` (`120 s` host wall) and
   `max_consecutive_failures: 2`, the defaults of `HygieneSettings` in `harness/curator/runner.py`.
@@ -154,20 +154,22 @@ Node tests: `cd tools/curator_host && npm test`.
 
 **Broker accounting.** The supervisor-owned broker is the only place a curator request is held and
 settled, and its accounting lives in the envelope ledger, not in a per-session shutdown record.
-- **Hold and settle.** Every request takes a hold from the shared envelope first and settles it
-  best-effort: the provider's exact reported cost, else a token estimate (`missing_usage` with
-  `estimated-from-tokens`), else a zero `missing_usage` row with a `no-usage` diagnostic. A request
-  without usage never revokes the envelope or blocks later requests. A hold that never settles
-  (a crashed broker or dropped stream) is freed by `tools.spend_authorization recover`, which leaves
-  the envelope in force.
+- **Hold and settle.** Each upstream request takes a hold from the shared `spend-authorization/4`
+  envelope first. Provider-reported cost settles the hold. A token estimate
+  (`missing_usage` with `estimated-from-tokens`) retains any part of the hold above that estimate
+  as unresolved exposure. Without usable usage, the `no-usage` diagnostic accompanies
+  `missing_usage` and the full hold ceiling stays reserved as exposure. Recovery releases
+  unsent holds and retains the full ceiling of dispatched orphans. A verified pre-output Flex
+  capacity refusal settles as `capacity_deferred` with zero cost and exposure.
 - **Refusals.** A broker refusal returns an `X-Enactive-Broker-Refusal` code (`402` for policy
   refusals such as `reserve-protected`, `spend-reserve-reached`, `broker-revoked` or
-  `broker-closing`; `503` with `Retry-After` for transient admission refusals `rate-breaker-open`
-  and `concurrency-limit`). The host ends cleanly on `402` policy refusals and `503` transient
+  `broker-closing`; `503` with `Retry-After` for `rate-breaker-open`, `concurrency-limit`
+  and `ledger-unavailable`). A body read that times out receives `408 client-timeout` before
+  admission to the ledger. The host ends cleanly on `402` policy refusals and `503` transient
   admission refusals without blind 1 s retries, and the runner treats `rate-breaker-open` and
-  `concurrency-limit` as transient. A persisted route/lane breaker opens after three failures in
-  five minutes.
-- **Bounds.** A request body is at most 8 MiB (`MAX_BODY`), the response accounting buffer is capped
+  `concurrency-limit` as transient. The persisted breaker opens after three failures in five
+  minutes and uses `route:lane:tier`, keeping Flex and Standard independent.
+- **Bounds.** A request body is at most 24 MiB (`BROKER_MAX_BODY`), the response accounting buffer is capped
   at 32 MiB (`MAX_RESPONSE`), and the broker's output-token and upstream deadlines apply. Exceeding
   the response buffer aborts the request.
 - **Client disconnects.** A client disconnect or Pause closes the upstream immediately and settles
@@ -201,9 +203,9 @@ the base rates and any recorded `long_prompt` tier separately. The broker reserv
 the `default` price file's highest tier reachable by the request's prompt-token bound (on Terra:
 `$1 / $5 / $0.05 / $1.25` per MTok below `272,000` tokens, and `$2 / $7.50 / $0.10 / $2.50` per
 MTok at or above `272,000` tokens), and missing-cost fallback estimates from the response's actual token usage at the tier matching
-its prompt tokens; when usage itself is absent, the broker records a zero-dollar `missing_usage`
-row (`spend-authorization/3`), leaving the actual charge unknown rather than estimating from the
-worst reachable tier. Reported actual fees remain
+its prompt tokens. Without usable usage, the actual charge remains unknown and the
+`spend-authorization/4` ledger retains the full hold ceiling as `missing_usage` exposure.
+Reported actual fees remain
 authoritative; old receipts are not repriced. The [#1047 `flex` probe](../acceptance/2026-11-27-flex-tier-probe-1047.md)
 confirmed on 27 November 2026 that pinned `openai/flex` with `service_tier: "flex"` applies `flex`
 on `20/20` base-tier (`< 272,000` prompt-token) requests and settles at exact `0.5000×` of `default`
@@ -237,18 +239,16 @@ Nothing else Pi sends may be refused: the broker allowlist and the ledger's refu
 `flex_escalation` omitted or `null` by default. On a Flex-capable arm with the
 Flex tier and its automatic provider pin, set `"flex_escalation": {}` to opt in.
 The three closed keys let the operator set the deferral threshold (`after_deferrals`,
-default 3) and shorten the cooldown (`cooldown_windows` and `cooldown_seconds`,
+default 2) and shorten the cooldown (`cooldown_windows` and `cooldown_seconds`,
 default and maximum 2 and 600). Each escalated session freezes the arm's
 `default` route. This includes eligible interleaved hygiene.
 [Live runner configuration](../contracts/curator.md#live-runner-configuration)
 
-**Flex capacity deferral.** The host, not the broker, recognizes a Flex capacity limit: an HTTP 200 SSE
-response whose first and only data event is a typed rate limit (integer code `429` or
-`metadata.error_type: "rate_limit_exceeded"`) with no choices, delta, content or tool calls ends the
-session with `flex-capacity-deferred` and exit code `76`. The broker settles that response like any
-other, by its reported usage or a diagnosed `missing_usage` row; there is no reservation release, no
-per-session or per-admission release allowance and no ledger-recovered count
-([R-OVERSPEND](../risks.md#operating-risks)).
+**Flex capacity deferral.** The host reports `flex-capacity-deferred` with exit code `76` for
+recognized Flex capacity refusals. The broker independently verifies that the reply completed
+before output or billable usage and records `capacity_deferred` with zero cost and exposure.
+The ledger retains any reported charge or unresolved exposure on an ambiguous or interrupted reply.
+See [spend authorization](campaign-run.md#spend-authorization).
 
 **Tool roots.** Node is a Homebrew build linked against about twenty kegs through
 `/opt/homebrew/opt/<name>` links. The tool roots are the node keg, each keg its libraries live in
@@ -277,8 +277,8 @@ the layout; the [#454 record](../acceptance/2026-11-08-curator-shadow-454.md#iso
 
 **Image cap, byte budget and cache stability.** On every attempt, the broker computes a full-request hold against the shared rolling envelope, counting each inline image as a bounded number of input tokens (`IMAGE_TOKENS`), not its base64 bytes, at the arm's highest reachable input price.
 The host enforces a hard per-session cap of `--max-context-images` (default `16`) and a pre-append
-serialized request-body guard (`REQUEST_BODY_BUDGET_BYTES = 7,500,000`, below the broker's 8 MiB
-`MAX_BODY`), plus exact pixel-hash duplicate short-circuiting. Mid-session image eviction is
+serialized request-body guard (`REQUEST_BODY_BUDGET_BYTES = 7,500,000`, below the broker's 24 MiB
+`BROKER_MAX_BODY`), plus exact pixel-hash duplicate short-circuiting. Mid-session image eviction is
 removed: once the image or byte cap is reached, additional `view_frame` requests return text-only
 pointers so earlier images and the prompt-cache prefix stay byte-for-byte intact.
 - **Reservation.** Pinned-route Terra 960×640 PNG frames (`PNG_960X640_PREFIX`) reserve
@@ -290,7 +290,7 @@ pointers so earlier images and the prompt-cache prefix stay byte-for-byte intact
 - **Body size.** The largest of the 1,932 frames in the sealed `397-seven-day` study (the
   [#397 lineage](../acceptance/2026-11-07-seven-day-397.md)) is 322,175 bytes, or 429,568 as
   base64, a design input. Sixteen such frames stay under the `7,500,000`-byte pre-append guard and
-  the broker's 8 MiB request limit (`MAX_BODY`).
+  the broker's 24 MiB request limit (`BROKER_MAX_BODY`).
 
 **Cache stability.** A prompt cache only helps when each request extends the last
 byte for byte, so:
@@ -394,7 +394,7 @@ admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live in
   `sleep-summary.json` in the lineage Sleep directory).
 - A model-backed attempt needs `--broker-url` and `--model`. The model call goes through
   the supervisor's loopback spend broker, which charges the shared
-  `spend-authorization/3` envelope under `lane: "sleep"`. The Sleep worker holds no
+  `spend-authorization/4` envelope under `lane: "sleep"`. The Sleep worker holds no
   provider key and no game or lineage lock while the model runs. Broker revocation or
   refusal ends the segment terminally without retrying.
 - The model answers only a strict JSON Schema `sleep_proposal` (OpenRouter

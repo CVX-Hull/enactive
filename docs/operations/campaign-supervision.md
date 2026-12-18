@@ -31,7 +31,7 @@ spending or new admission. General unattended operation remains unqualified.
 ```mermaid
 flowchart TB
   accTitle: Supervised processes, input custody and spend of one campaign run
-  accDescr: The guardian runs the gateway and the loopback spend broker as threads of its own process, watches for broker failure and envelope expiry, and launches each child in its own process group. Before Actor 1 is admitted and before the broker opens dispatch or publishes the Sleep capability, the guardian enforces a bounded pre-admission readiness handshake: viewer /api/view/runs through the gateway, custodian ready.json plus /api/status through the gateway, and any configured curator runner's first fresh store poll. Failure or timeout before release ends as failed_pre_actor at $0; Pause can win at any point. Once the guardian commits the private admission-release file atomically against Pause, ADR 008 mid-run isolation applies: loss of the custodian or native game ends the run (while a verified pre-dispatch player-host abort can recover with a successor actor inside the same lease under the package's rolling recovery breakers), whereas viewer, keep-awake helper, and curator runner exits never stop play. The custodian runs the driver and owns the game and the single input writer. EOF on the guardian's ownership pipe cancels custody. It starts the player host, which owns its MCP child. Only the spend broker holds provider keys. The guardian issues scoped capability URLs, never a raw key, for the player lane through the custodian, for the curator runner, and for Sleep. Every model request goes through the broker, which holds and settles it against the one shared rolling spend-authorization/3 envelope. No process starts or settles a per-lane slice. Pause revokes every capability.
+  accDescr: The guardian runs the gateway and the loopback spend broker as threads of its own process, watches for broker failure and envelope expiry, and launches each child in its own process group. Before Actor 1 is admitted and before the broker opens dispatch or publishes the Sleep capability, the guardian enforces a bounded pre-admission readiness handshake: viewer /api/view/runs through the gateway, custodian ready.json plus /api/status through the gateway, and any configured curator runner's first fresh store poll. Failure or timeout before release ends as failed_pre_actor at $0; Pause can win at any point. Once the guardian commits the private admission-release file atomically against Pause, ADR 008 mid-run isolation applies: loss of the custodian or native game ends the run (while a verified pre-dispatch player-host abort can recover with a successor actor inside the same lease under the package's rolling recovery breakers), whereas viewer, keep-awake helper, and curator runner exits never stop play. The custodian runs the driver and owns the game and the single input writer. EOF on the guardian's ownership pipe cancels custody. It starts the player host, which owns its MCP child. Only the spend broker holds provider keys. The guardian issues scoped capability URLs, never a raw key, for the player lane through the custodian, for the curator runner, and for Sleep. Every model request goes through the broker, which holds and settles it against the one shared rolling spend-authorization/4 envelope. The ledger retains unresolved exposure when usage is missing. No process starts or settles a per-lane slice. Pause revokes every capability.
   U["Operator"] -->|"Pause with a reason"| W
   U -->|"Signal"| G
   subgraph GP["Guardian process, campaign_supervision.py"]
@@ -66,8 +66,8 @@ flowchart TB
   L -->|"One session at a time"| X
   H -->|"Model requests"| B
   X -->|"Model requests"| B
-  D["Spend ledger, spend-authorization/3<br/>.runtime/spend-authorizations/ID/ledger.sqlite3"]
-  B -->|"Holds and settles each request<br/>in the shared rolling envelope"| D
+  D["Spend ledger, spend-authorization/4<br/>.runtime/spend-authorizations/ID/ledger.sqlite3"]
+  B -->|"Holds and settles each request<br/>Retains unresolved exposure"| D
 ```
 
 This diagram answers “Which process owns what in one supervised run, and which can
@@ -98,10 +98,14 @@ key, to three lanes:
   that admits `/api/v1/chat/completions` (a direct route admitting only `/chat/completions` is
   rejected by the broker for Sleep's path).
 
-Every request takes a hold from the one shared rolling `spend-authorization/3` envelope
-and settles best-effort against it: the exact provider cost when reported, otherwise a
-`missing_usage` settlement using a token-based estimate when usable token counts are available
-or `$0` when neither cost nor usage is available. The envelope
+Every upstream request takes a hold from the shared rolling `spend-authorization/4` envelope.
+The broker settles at the reported cost when available. A `missing_usage` settlement retains
+the full hold ceiling as unresolved exposure without usable usage, or the portion above a
+token-based estimate when only token counts are available. A verified pre-output Flex capacity
+refusal settles as `capacity_deferred` with zero cost and zero exposure. The persisted
+failure breaker uses `route:lane:tier`, so Flex failures leave the Standard breaker independent.
+A request body that times out receives `408 client-timeout` before a hold is placed.
+See [spend authorization](campaign-run.md#spend-authorization). The envelope
 keeps the protected finish-up reserve. No process starts or settles a per-lane slice, and
 no package carries its own spend limit. Pause revokes every capability at once. A broker
 that stops, or an envelope within `finish_up.grace_seconds` of expiry, requests an orderly

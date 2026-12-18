@@ -53,6 +53,9 @@ LAGS = (10, 20, 47, 94)
 DELIVERY_BYTES_PER_TOKEN = 4  # Simulation approximation: four UTF-8 bytes per text token.
 DELIVERY_COUNT_KEYS = ('update_count', 'update_tokens', 'reminder_count', 'reminder_tokens', 'unmatched_deliveries')
 BRIEFING_CONFLICT = '--recorded-deliveries requires --briefing-tokens to be zero'
+SCHEDULE_SCHEMA = 'curator-coverage-schedule/2'
+HISTORICAL_SCHEDULE_SCHEMA = historical_schedule.SCHEDULE_SCHEMA
+ScheduleError = historical_schedule.ScheduleError
 
 
 # --- the lineage's requests -------------------------------------------------------------------------------------
@@ -79,11 +82,7 @@ class Run:
     directories: tuple[str, ...]  # each actor's directory name, in the order of `facts.actors`
     path: Path | None = None
     archived: bool = False  # a sealed historical run, read through `harness/historical/`
-    flat_archive: bool = False
-
-    @property
-    def legacy_schedule(self) -> bool:
-        return self.archived and not self.flat_archive
+    schedule_schema: str = SCHEDULE_SCHEMA
 
 
 def read_lineage(runs: Sequence[Path]) -> tuple[list[Run], list[Actor]]:
@@ -98,7 +97,8 @@ def read_lineage(runs: Sequence[Path]) -> tuple[list[Run], list[Actor]]:
         facts = host_facts(tuple(host), host)
         carry_reader = read_historical_carry if entry is not None and not flat_archive else read_carry
         lineage.append(Run(run.name, facts, carry_reader(run), offset,
-            tuple(names[actor] for actor in host), run, entry is not None, flat_archive))
+            tuple(names[actor] for actor in host), run, entry is not None,
+            HISTORICAL_SCHEDULE_SCHEMA if entry is not None and not flat_archive else SCHEDULE_SCHEMA))
         spans: dict[str, list] = {}
         for request in facts.requests:
             if request.role != 'player':continue
@@ -450,30 +450,21 @@ def summarise(label: str, actors: Sequence[Sequence[dict]], recorded_write: floa
 #: A current run's schedule places each change by the store's `op_seq`; a sealed historical run's schedule
 #: (`curator-coverage-schedule/1`, read through `harness/historical/schedule.py`) places it by actor and step. A
 #: schedule of one kind is never replayed over a run of the other.
-SCHEDULE_SCHEMA = 'curator-coverage-schedule/2'
-HISTORICAL_SCHEDULE_SCHEMA = historical_schedule.SCHEDULE_SCHEMA
-ScheduleError = historical_schedule.ScheduleError
 
 
 def _finite(value: object) -> bool:
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def check_schedule(value: object, actors: Sequence[str], *, archived: bool = False) -> list[dict]:
+def check_schedule(value: object, actors: Sequence[str]) -> list[dict]:
     """A schedule's changes, refused with the change named when a field is missing or of the wrong type, when a time
     decreases, when a prefix moves backwards without a restore or names an actor not in `actors` (the run's actor
     directories in admission order). A `curator-coverage-schedule/2` change is `{wall, end, restore}` with `end` null
     or `{actor_id, op_seq, operation}`; its `op_seq` is at least one and, without a restore, never decreases.
-    Nothing is repaired or reordered. A schedule whose kind differs from the run's (`archived`) is refused."""
+    Nothing is repaired or reordered."""
     found = value.get('schema') if isinstance(value, dict) else None
-    if found == HISTORICAL_SCHEDULE_SCHEMA:
-        if not archived:
-            raise ScheduleError(f'{found} is the sealed historical schedule; a current run takes {SCHEDULE_SCHEMA}')
-        return historical_schedule.check_schedule(value, actors)
     if found != SCHEDULE_SCHEMA:
         raise ScheduleError(f'unsupported coverage schedule schema; expected {SCHEDULE_SCHEMA}')
-    if archived:
-        raise ScheduleError(f'{found} is the current schedule; a sealed historical run takes {HISTORICAL_SCHEDULE_SCHEMA}')
     changes = value.get('changes')
     if not isinstance(changes, list):
         raise ScheduleError('the schedule has no list of changes')
@@ -610,8 +601,20 @@ def schedule_coverage(run: Run, changes: Sequence[dict], requests: dict[str, Seq
     request takes the latest change timed strictly before its start, or a restore timed at or before it; with no
     start time it takes the coverage of the request before it. A change without a restore whose placed turns are
     below those of the change placed before it is refused."""
+    numbered = {operation.seq: operation for operation in read_operations(run.path)[1]}
+
+    def resolve(end):
+        position = run.directories.index(end['actor_id'])
+        held = numbered.get(end['op_seq'])
+        if held is None or held.actor != run.facts.actors[position] or end['operation'] not in (UNKNOWN, held.operation_id):
+            return position, UNKNOWN
+        return position, UNKNOWN if end['operation'] == UNKNOWN else held.operation_id
+
+    return _place_schedule(run, changes, requests, resolve)
+
+
+def _place_schedule(run, changes, requests, resolve):
     created, last = {}, {}
-    numbered = {} if run.legacy_schedule else {operation.seq: operation for operation in read_operations(run.path)[1]}
     for call in run.facts.calls:
         if call.tool in CREATING_TOOLS and not call.error and call.operation_id is not None and call.decision is not None:
             created.setdefault((call.actor, call.operation_id), call.decision)
@@ -621,15 +624,10 @@ def schedule_coverage(run: Run, changes: Sequence[dict], requests: dict[str, Seq
     for number, change in enumerate(changes, 1):
         end, reach = change['end'], (-1, 0)
         if end is not None:
-            position = run.directories.index(end['actor'] if run.legacy_schedule else end['actor_id'])
+            position, operation = resolve(end)
             actor = run.facts.actors[position]
-            operation = end['operation']
-            if not run.legacy_schedule:
-                held = numbered.get(end['op_seq'])
-                operation = (None if held is None or held.actor != actor
-                             or end['operation'] not in (UNKNOWN, held.operation_id) else held.operation_id)
             decision = created.get((actor, operation))
-            if end['operation'] == UNKNOWN or operation is None or decision not in turns.get(actor, {}):
+            if operation == UNKNOWN or decision not in turns.get(actor, {}):
                 left_out += 1
                 if not change['restore']:
                     continue
@@ -652,6 +650,29 @@ def schedule_coverage(run: Run, changes: Sequence[dict], requests: dict[str, Seq
             limits.append(len(rows) if position < reach else count if position == reach else 0)
         covered[actor] = limits
     return covered, left_out
+
+
+def _replay_historical_schedule(run: Run, schedule: object) -> tuple[list[dict], dict, int]:
+    """The archived actor-step schedule resolves directly to a recorded operation ID."""
+    if isinstance(schedule, dict) and schedule.get('schema') == SCHEDULE_SCHEMA:
+        raise ScheduleError(f'{SCHEDULE_SCHEMA} is the current schedule; a sealed historical run takes {HISTORICAL_SCHEDULE_SCHEMA}')
+    changes = historical_schedule.check_schedule(schedule, run.directories)
+
+    def resolve(end):
+        return run.directories.index(end['actor']), end['operation']
+
+    covered, left_out = _place_schedule(run, changes, turn_starts(run), resolve)
+    return changes, covered, left_out
+
+
+def replay_schedule(run: Run, schedule: object) -> tuple[list[dict], dict, int]:
+    if run.schedule_schema == HISTORICAL_SCHEDULE_SCHEMA:
+        return _replay_historical_schedule(run, schedule)
+    if isinstance(schedule, dict) and schedule.get('schema') == HISTORICAL_SCHEDULE_SCHEMA:
+        raise ScheduleError(f'{HISTORICAL_SCHEDULE_SCHEMA} is the sealed historical schedule; a current run takes {SCHEDULE_SCHEMA}')
+    changes = check_schedule(schedule, run.directories)
+    covered, left_out = schedule_coverage(run, changes, turn_starts(run))
+    return changes, covered, left_out
 
 
 def recorded_deliveries_for_run(run: Run) -> dict[str, tuple[int, list[int], dict]]:
@@ -694,7 +715,7 @@ def cut_report(runs: Sequence[Path], model: CutModel, lags: Sequence[int], sched
     if schedule is not None and len(runs) != 1:
         raise ScheduleError(f'a schedule is replayed over exactly one run; {len(runs)} were given')
     lineage, actors = read_lineage(runs)
-    changes = None if schedule is None else check_schedule(schedule, lineage[0].directories, archived=lineage[0].legacy_schedule)
+    replayed = None if schedule is None else replay_schedule(lineage[0], schedule)
     sequences, recorded = [], []
     briefings = {}
     diagnoses = {}
@@ -741,12 +762,12 @@ def cut_report(runs: Sequence[Path], model: CutModel, lags: Sequence[int], sched
             recorded.append(actor)
     total = sum(row['write'] for actor in recorded for row in actor)
     table = [summarise('recorded', recorded, total)]
-    for label, lag in [('no cut', None), *((f'lag {lag}', lag) for lag in (lags if changes is None else ()))]:
+    for label, lag in [('no cut', None), *((f'lag {lag}', lag) for lag in (lags if replayed is None else ()))]:
         table.append(summarise(label, [simulate(images, model, lag, briefing_tokens=briefing, delivery_tokens=extras)
             for _, images, briefing, extras in sequences], total))
     report = dict(runs=len(lineage), actors=len(actors), model=asdict(model), rows=table)
-    if changes is not None:
-        covered, left_out = schedule_coverage(lineage[0], changes, turn_starts(lineage[0]))
+    if replayed is not None:
+        changes, covered, left_out = replayed
         table.append(summarise('schedule', [simulate(images, model, None, covered[name], briefing_tokens=briefing,
             delivery_tokens=extras) for name, images, briefing, extras in sequences], total))
         report['schedule'] = dict(read=len(changes), applied=len(changes) - left_out, left_out=left_out)

@@ -618,7 +618,7 @@ matching the player telemetry vocabulary (`credits-or-limit`, `moderation`, `aut
 requires its own authorized `lane: "sleep"` slice.
 The reader accepts only this version and its defined fields. An omitted or `null` `flex_escalation` disables
 escalation. An object opts in and accepts only the positive integer fields
-`after_deferrals` (default 3), `cooldown_windows` (default and maximum 2), and
+`after_deferrals` (default 2), `cooldown_windows` (default and maximum 2), and
 `cooldown_seconds` (default and maximum 600). This policy requires
 `service_tier: "flex"`, an arm with a non-real-time route, and no explicit provider
 override.

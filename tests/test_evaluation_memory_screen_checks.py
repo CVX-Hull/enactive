@@ -14,7 +14,7 @@ from harness.computer.store import SessionStore
 from harness.curator.knowledge import Repository
 from harness.historical import archive
 from tools.memory_screen_checks import (CutModel, ScheduleError, StoreError, check_schedule, covered_turns, cut_report,
-    fact_history, main, read_lineage, read_versions, recorded_deliveries_for_run, render_replay, replay, schedule_coverage,
+    fact_history, main, read_lineage, read_versions, recorded_deliveries_for_run, render_replay, replay, replay_schedule, schedule_coverage,
     schedule_from_runner, simulate, store_report, summarise, turn_starts)
 
 SESSION = 'c' * 32
@@ -943,14 +943,12 @@ def test_a_sealed_schedule_with_a_restore_is_timed_by_the_row_before_it_and_repl
     assert schedule_from_runner(run) == recorded
     lineage_run, = read_lineage([run])[0]
     assert lineage_run.archived and lineage_run.directories == ('001',)
-    covered_turns_by_actor, left_out = schedule_coverage(lineage_run, check_schedule(recorded, lineage_run.directories, archived=True),
-        turn_starts(lineage_run))
+    _, covered_turns_by_actor, left_out = replay_schedule(lineage_run, recorded)
     # requests start at BASE + 1 .. + 4; the restore (at BASE + 3, the poll before the one that shows it) takes the prefix back to a1 for the third request on
     assert (covered_turns_by_actor, left_out) == ({'actor-1': [0, 0, 1, 1]}, 0)
     # without the restore the same prefix keeps b1 covered
     kept = [sealed_change(BASE + 1), sealed_change(BASE + 2, '001', 2, 'b1')]
-    assert schedule_coverage(lineage_run, check_schedule(dict(recorded, changes=kept), lineage_run.directories, archived=True),
-        turn_starts(lineage_run))[0] == {'actor-1': [0, 0, 2, 2]}
+    assert replay_schedule(lineage_run, dict(recorded, changes=kept))[1] == {'actor-1': [0, 0, 2, 2]}
     report = cut_report([run], CutModel(coverage='schedule'), [], recorded)
     assert report['schedule'] == dict(read=4, applied=4, left_out=0)
 

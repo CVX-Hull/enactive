@@ -71,7 +71,7 @@ def fixture_broker(tmp_path, upstream, **kwargs):
 
 
 def provider_statuses(broker):
-    return [json.loads(row['diagnostic_json'])['status'] for row in broker.ledger.status()['holds']]
+    return [json.loads(row['diagnostic_json'])['status'] for row in broker.ledger.status(include_holds=True)['holds']]
 
 
 def _require_curator_host() -> str:
@@ -148,7 +148,7 @@ def test_a_scripted_session_runs_through_the_proxy_and_the_sandbox_and_is_gated(
     assert record['drafts']['created'] == ['notes']
     assert provider_statuses(broker) == [200, 200, 200]
     assert all(row['actor_id'] == 'curator-test' and row['state'] == 'settled'
-               for row in broker.ledger.status()['holds'])
+               for row in broker.ledger.status(include_holds=True)['holds'])
     assert all(request['headers']['authorization'] == f'Bearer {KEY}' for request in stand_in.requests)
     assert spent == Decimal('0.0036')
     # What the host sent: the frozen route and tools, and the frame as an inline image.

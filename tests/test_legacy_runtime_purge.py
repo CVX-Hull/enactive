@@ -56,7 +56,7 @@ def test_spend_refuses_the_retired_grooming_lane(tmp_path):
     ledger = make(tmp_path)
     with pytest.raises(ValueError, match="Unsupported spend lane 'grooming'"):
         hold(ledger, lane='grooming')
-    assert ledger.status()['holds'] == []
+    assert ledger.status(include_holds=True)['holds'] == []
 
 
 def test_viewer_projects_no_persisted_grooming_runner_kind(tmp_path):

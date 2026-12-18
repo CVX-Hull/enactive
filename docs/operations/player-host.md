@@ -24,7 +24,7 @@ order and record rates for each endpoint using the
 The current campaign accepts the explicit default
 service tier. Configuration metadata/prices are not invoice, quality or latency
 attestation. New live calls remain bounded by the shared rolling
-`spend-authorization/3` envelope and the package's storage and recovery policy.
+`spend-authorization/4` envelope and the package's storage and recovery policy.
 
 The package freezes `route.json` (`player-host/19`), `delivered-knowledge.json`, `source-index.json`,
 `working-state.json`, `mcp-template.json`, `context.txt`, `prompt.txt` and `target.json`. The route declares explicit model
@@ -78,7 +78,7 @@ Every actor starts fresh under the same `campaign-run/19` custody lease.
 The driver rewrites each actor's frozen `route.json` with the supervisor-issued loopback
 `broker_url`. There is no per-actor dollar limit,
 wall-clock deadline or actor-count ceiling: the supervisor-owned spend broker enforces the shared
-rolling `spend-authorization/3` envelope and finish-up reserve per request. The
+rolling `spend-authorization/4` envelope and finish-up reserve per request. The
 [request-stability contract](../contracts/player-host.md#request-stability-and-tail-notices)
 defines which request fields stay fixed across actors and how images are omitted.
 Handoff can seal any active actor and start a successor while the lease is healthy and not

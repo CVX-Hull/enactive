@@ -29,6 +29,7 @@ LINEAGE_HEAD_SCHEMA = 'lineage-head/3'
 LINEAGE_CONFIG_SCHEMA = 'lineage-config/2'
 SUPERVISOR_LIVE_LOCK = 'supervisor-live.lock'
 NOTES_HEAD_SCHEMA = OPERATIONAL_NOTES_HEAD_SCHEMA
+DEFAULT_DRAIN_SECONDS = 420
 _CONFIG_FIELDS = {
     'schema', 'lineage_key', 'world', 'live_knowledge_updates', 'curator',
     'persistence', 'storage', 'recovery', 'finish_up',
@@ -219,6 +220,9 @@ class Lineage:
     def write_config(self, value: dict) -> str:
         """Freeze the configuration and initialize its genesis head, safely retryable."""
         validate_lineage_config(value)
+        curator = value['curator']
+        if curator is not None and 'drain_seconds' not in curator:
+            value = dict(value, curator=dict(curator, drain_seconds=DEFAULT_DRAIN_SECONDS))
         if value['lineage_key'] != self.key:
             raise ValueError('Config lineage key differs from its directory')
         raw = (canonical(value, sort_keys=True) + '\n').encode()

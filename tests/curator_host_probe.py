@@ -135,7 +135,7 @@ def main(binary: str, out: str, mode: str = 'text') -> int:
     record = dict(returncode=result.returncode, stopped=result.stopped, seconds=round(result.seconds, 2),
                   peak_memory_mb=result.peak_memory_bytes >> 20, survivors=result.survivors,
                   upstream_requests=seen, reply_seen=REPLY in text,
-                  broker_holds=ledger.status()['holds'],
+                  broker_holds=ledger.status(include_holds=True)['holds'],
                   home_files=sorted(str(p.relative_to(home)) for p in home.rglob('*')),
                   output_tail=text[-1500:])
     Path(out).write_text(json.dumps(record, indent=1, default=str))

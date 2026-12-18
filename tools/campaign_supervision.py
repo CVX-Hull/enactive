@@ -405,7 +405,7 @@ def _wait_session_holds_terminal(ledger, session: str, *, clock=time, timeout: f
     if remaining <= 0:
         return dict(holds=[]), True
     try:
-        status = ledger.status(timeout=remaining)
+        status = ledger.status(include_holds=True, timeout=remaining)
     except sqlite3.OperationalError:
         return dict(holds=[]), True
     while any(hold['session'] == session and hold['lane'] == 'player'
@@ -418,7 +418,7 @@ def _wait_session_holds_terminal(ledger, session: str, *, clock=time, timeout: f
         if remaining <= 0:
             return status, True
         try:
-            status = ledger.status(timeout=remaining)
+            status = ledger.status(include_holds=True, timeout=remaining)
         except sqlite3.OperationalError:
             return status, True
     return status, clock.monotonic() > deadline

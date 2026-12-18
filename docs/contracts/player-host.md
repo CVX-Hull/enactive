@@ -147,7 +147,7 @@ The broker accepts request bodies up to 24 MiB. A Flex curator route uses its
 configured request timeout for the header deadline, bounded by the broker's
 absolute request deadline.
 
-The broker uses one SQLite WAL `spend-authorization/3` envelope across its three
+The broker uses one SQLite WAL `spend-authorization/4` envelope across its three
 lanes (`player`, `curator`, `sleep`). The envelope declares `limit_usd`, `finish_reserve_usd` and `expires_at`.
 Before dispatch, the broker reserves the bound from the request and frozen prices.
 Ordinary holds must fit alongside recorded spend, active holds and the protected
