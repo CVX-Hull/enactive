@@ -386,6 +386,12 @@ async function observe(page, args, record, contracts) {
       const {status: http, body} = await getJson(page, `${prefix}/${name}`);
       reads[name] = {http, schema: body?.schema ?? null};
       bodies[name] = body;
+      if (name === 'summary') {
+        const names = new Set((body?.metrics || []).map(row => row.name));
+        record.frame_progress_current = ['no_effect.longest', 'no_effect.count', 'loop.longest', 'loop.count',
+          'mode.out_of_play_run', 'host.stall_notices'].every(name => names.has(name))
+          && (!body.host_telemetry || Object.hasOwn(body.host_telemetry, 'knowledge_deliveries'));
+      }
       if (name === 'working-state') {
         record.working_state = {
           available: body?.available ?? null,
@@ -558,6 +564,7 @@ async function main() {
     && pickerOk
     && runsOk
     && readsOk
+    && record.frame_progress_current === true
     && workingStateOk
     && renderedStateOk
     && record.rendered_intents?.matches_api === true

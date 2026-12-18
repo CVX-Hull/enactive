@@ -1,5 +1,5 @@
 // Watch: the game screen, the continuity timeline, the player's working state and the story feed, on one shared step.
-import {html, useEffect, useLayoutEffect, useMemo, useRef, useState, Panel, Pv, Segmented, Waiting, Disclosure, clockTime, gameClock, keyText, kilo,
+import {html, useEffect, useLayoutEffect, useMemo, useRef, useState, Panel, Pv, Segmented, Waiting, Disclosure, clockTime, keyText, kilo,
   label, mmss, count, plural, readingNote, secs, actorNumber} from './ui.js';
 import {store, set, framePath, selectedRun, setCursorIndex, setCursorSeq, cursorIndex, goLive, isLive, runStart, setFeedWide,
   recordedPage, runPath, useView, memoryHref, windowAtHead, windowHasEarlier} from './data.js';
@@ -22,7 +22,7 @@ function savedScale() {
 const keysText = step => (step && step.keys && step.keys.length ? step.keys.map(keyText).join(' ') : '(observe)');
 /** The words under the frame: which decision it shows and what the player sent (#437). */
 function caption(step, prefix = '') {
-  return step ? `${prefix}decision ${step.decision} · ${gameClock(step.game_time)} · ${label(step.mode || 'unknown')} · keys ${keysText(step)}` : '';
+  return step ? `${prefix}decision ${step.decision} · ${(step.game_time_label ?? '—')} · ${label(step.mode || 'unknown')} · keys ${keysText(step)}` : '';
 }
 const SHORTCUTS = [['Space', 'hold or resume the view'], ['← / →', 'previous or next recorded frame'], ...(recordedPage ? [] : [['L', 'live']]),
   ['I', 'inspect the step'], ['T', 'wide player'], ['F', 'full screen'], ['0 1 2 3', 'Fit, 1:1, 2×, 3×']];
@@ -208,7 +208,7 @@ function FeedPlayer({run, step, onShown}) {
       <canvas ref=${canvas} id="feed" role="img" hidden=${!shown || !!absent} data-source-id=${shown?.sourceId}
         aria-label=${shown ? `Game screen, ${where}` : 'Game screen not yet shown'}></canvas></div>
     <div class="stagerow"><div class="stagetop">${pill}${atLatest ? null : html`<button type="button" class="stageback" id="backlive" onClick=${actions.live}>${liveRunSelected ? 'Return to live' : 'Latest step'}</button>`}</div>
-      <div class="stagemeta" id="playinfo" role="status">${step ? html`<b>Step ${step.seq}${following ? ' (live)' : ''}${step.source_id ? '' : ' · No frame at this step'}</b><span>Decision ${step.decision ?? '—'}</span><span>${gameClock(step.game_time)}</span><span>${label(step.mode || 'unknown')}</span>
+      <div class="stagemeta" id="playinfo" role="status">${step ? html`<b>Step ${step.seq}${following ? ' (live)' : ''}${step.source_id ? '' : ' · No frame at this step'}</b><span>Decision ${step.decision ?? '—'}</span><span>${(step.game_time_label ?? '—')}</span><span>${label(step.mode || 'unknown')}</span>
       ${badges.map(b => html`<span class="vital ${b.critical ? 'critical' : ''}" title=${`read · ${readingNote(b.reading)}`}>${b.name}: ${b.text}</span>`)}
       ${step.source_id ? html`<span class="mono src" title=${step.source_id}>source ${step.source_id.split('-').pop()}</span>` : null}` : 'No steps yet.'}</div></div>
     ${retained ? html`<div class="player-retained badge stale" id="feed-retained" role="status">${retained}</div>` : null}

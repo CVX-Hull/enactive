@@ -1,4 +1,4 @@
-// Improve: did a change work, what fails most, and how do components differ by arm.
+// Improve: did a change work, what fails most, and how do components differ by lineage.
 import {html, useState, useMemo, Panel, Pv, Waiting, Table, Insufficient, Callout, Verdict, fmtMoney, pct, trim, median, quantile, label} from './ui.js';
 import {store, useView, selectRun} from './data.js';
 import {Chart, dotsOption} from './charts.js';
@@ -66,19 +66,19 @@ export function Failures() {
 
 const COMPONENT_METRICS = [['Routine pace (game s / decision)', 'pace.routine_seconds_per_decision'], ['Out-of-play share', 'mode.out_of_play_share', 'pct'],
   ['Game-screen share', 'mode.ui_share', 'pct'], ['Interruption share', 'mode.interruption_share', 'pct'],
-  ['Longest stall', 'stall.longest'], ['Stalls', 'stall.count'], ['$ per decision', 'host.dollars_per_decision', 'money'],
+  ['Longest unchanged run', 'no_effect.longest'], ['Unchanged runs', 'no_effect.count'], ['Frame loops', 'loop.count'], ['$ per decision', 'host.dollars_per_decision', 'money'],
   ['Large-rewrite share of spend', 'host.large_rewrite_share', 'pct'], ['Survival (game h)', 'survival.game_hours']];
 export function Components() {
   const runs = store.runs;
-  if (!runs) return html`<${Panel} title="Components by arm" span="s12"><${Waiting} store=${store} what="runs" /><//>`;
+  if (!runs) return html`<${Panel} title="Components by lineage" span="s12"><${Waiting} store=${store} what="runs" /><//>`;
   const scored = runs.filter(r => !r.outcome.lost);
-  const arms = [...new Set(scored.map(r => r.labels.arm || 'unlabelled'))];
-  const inArm = a => scored.filter(r => (r.labels.arm || 'unlabelled') === a);
+  const lineages = [...new Set(scored.map(r => r.labels.lineage || 'unlabelled'))];
+  const inLineage = l => scored.filter(r => (r.labels.lineage || 'unlabelled') === l);
   const fmt = (v, kind) => (v === null || v === undefined ? '—' : kind === 'pct' ? pct(v) : kind === 'money' ? `$${v.toFixed(4)}` : trim(Math.round(v * 100) / 100));
   const lost = runs.filter(r => r.outcome.lost).map(r => r.run);
-  return html`<${Panel} title="Components by arm" note="median [interquartile range] · n = scored runs · lost runs excluded and listed · no thresholds until each has a stated source" span="s12">
-    <div class="scroll"><table class="data"><thead><tr><th>Metric</th>${arms.map(a => html`<th class="num">${a}<br /><span class="note">n = ${inArm(a).length}</span></th>`)}</tr></thead>
-      <tbody>${COMPONENT_METRICS.map(([name, key, kind]) => html`<tr><td>${name}</td>${arms.map(a => { const v = inArm(a).map(r => r.headline[key]);
+  return html`<${Panel} title="Components by lineage" note="median [interquartile range] · n = scored runs · lost runs excluded and listed · no thresholds until each has a stated source" span="s12">
+    <div class="scroll"><table class="data"><thead><tr><th>Metric</th>${lineages.map(l => html`<th class="num">${l}<br /><span class="note">n = ${inLineage(l).length}</span></th>`)}</tr></thead>
+      <tbody>${COMPONENT_METRICS.map(([name, key, kind]) => html`<tr><td>${name}</td>${lineages.map(l => { const v = inLineage(l).map(r => r.headline[key]);
         return html`<td class="num">${fmt(median(v), kind)}<br /><span class="note">[${fmt(quantile(v, 0.25), kind)}–${fmt(quantile(v, 0.75), kind)}]</span></td>`; })}</tr>`)}</tbody></table></div>
-    <p class="note"><${Pv} source="derived" detail="computed in this page from the viewer's per-run headline metrics" /> Arms ran one after another, so differences mix the arm with run order, code fixes and provider drift. Read this table as exploratory unless a change page pre-registered the metric. Excluded: ${lost.join(', ') || 'none'}.</p><//>`;
+    <p class="note"><${Pv} source="derived" detail="computed in this page from the viewer's per-run headline metrics" /> Lineages ran sequentially, so differences mix lineage with run order, code fixes and provider drift. Read this table as exploratory unless a change page pre-registered the metric. Excluded: ${lost.join(', ') || 'none'}.</p><//>`;
 }

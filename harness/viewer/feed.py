@@ -28,9 +28,9 @@ from .views import page
 from .knowledge import source_read
 
 #: Findings that are story milestones; the summary lists the rest.
-STORY_FINDINGS = ('stall', 'death', 'custody_stop', 'handoff', 'run_end')
+STORY_FINDINGS = ('no_effect', 'loop', 'death', 'custody_stop', 'handoff', 'run_end')
 #: Findings whose payload grows while they last, so that it is no part of what identifies them.
-GROWING_FINDINGS = ('stall',)
+GROWING_FINDINGS = ('no_effect', 'loop')
 PREVIEW_LIMIT = 2048
 PAYLOAD_LIMIT = 2048
 KEYS_LIMIT = 64

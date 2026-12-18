@@ -2,7 +2,7 @@
 const {test, before, after} = require('node:test');
 const assert = require('node:assert/strict');
 const {setTimeout: delay} = require('node:timers/promises');
-const {COMPUTER_PAUSE, COMPUTER_SOURCE, COMPUTER_STATUS} = require('../web/app/contracts.js');
+const {COMPUTER_PAUSE, COMPUTER_SOURCE, COMPUTER_STATUS, SPECTATOR_VIEW} = require('../web/app/contracts.js');
 const S = require('./fixtures/spectator/support.cjs');
 
 let fx, browser, page;
@@ -41,6 +41,10 @@ test('the real control strip reports custody, storage, a decoded PNG and the gat
   }
   assert.ok(status.storage.available_bytes > 0);
 
+  const summary = await fx.get(`/api/view/run/${session}/summary`);
+  assert.equal(summary.schema, SPECTATOR_VIEW);
+  assert.ok(summary.metrics.some(row => row.name === 'no_effect.count'));
+  assert.ok(summary.metrics.some(row => row.name === 'host.stall_notices'));
   const html = await fetch(fx.url);
   assert.equal(html.headers.get('content-security-policy'), "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'");
   const source = await fetch(`${fx.origin}/api/source/${status.latest_source.source_id}`);

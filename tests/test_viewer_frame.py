@@ -1,9 +1,4 @@
-"""The spectator's frame (`spectator-view/9`, ADR 009's spectator direction) over synthetic runs, container indexes and episodes.
-
-No sealed evidence is read: one synthetic run stands in for an actor session, a synthetic index describes it and a
-synthetic `probe-episodes/2` document anchors episodes in its frames. The tracked #397 index and episodes are
-checked only for shape, with an empty catalog.
-"""
+"""Spectator operator sources and curator read-only projections."""
 from __future__ import annotations
 
 import json
@@ -14,10 +9,9 @@ import pytest
 from harness.contracts import SPECTATOR_VIEW
 from harness.evaluation.core.pipeline import evaluate
 from harness.evaluation.core.sources import MANIFEST_SCHEMA
-from harness.trace.sidecar import INDEX_SCHEMA, SCHEMA
 from harness.viewer.app import MAX_BYTES, create_app
 from harness.viewer.catalog import API, Catalog
-from harness.viewer.frame import DATA_ROOT, FrameSources
+from harness.viewer.frame import FrameSources
 from harness.viewer import curator_runner
 from tests.test_curator_gate import current_contracts  # noqa: F401  (an autouse fixture: the gate's contracts)
 from tests.test_evaluation_core import FakeBinding, main_scenario
@@ -25,36 +19,6 @@ from tests.test_viewer_api import TestClient, data_directory, host_summary, snap
 from tools.curator_host.runtime import telemetry
 
 SESSION = 'a' * 32
-ABSENT = 'e' * 32
-FRAME = SPECTATOR_VIEW
-ROUTES = ['/api/view/archive/containers', '/api/view/archive/episodes']
-
-
-def manifest(name: str, session: str, state: str = 'sealed') -> dict:
-    return dict(schema=SCHEMA, id=f'syn/{name}', kind='actor-session', owner_role='actor',
-        inputs=dict(session_id=session, actors=[dict(directory='actor-1', actor_id='actor-one', given_sha256={})]),
-        pinned=dict(source_commit='c0ffee', run_manifest_sha256=None), budgets={}, lifecycle=dict(state=state),
-        provenance=dict(evidence_study='syn', path=f'computer-sessions/{name}'),
-        retention=dict(policy='evidence', note='sealed'))
-
-
-def anchor(session: str, number: int | None, run: str = 'base1', actor: str = 'actor-1', text: str | None = None) -> dict:
-    return dict(run=run, actor=actor, frame=None if number is None else f'{session}-{number}', text=text)
-
-
-def episode(name: str, observed: dict, needed: dict, acted_without: dict | None = None) -> dict:
-    return dict(id=name, title=f'Episode {name}', fact='F1', record=None, observed=observed, lost_at='base1-001>base1-002',
-        probe=dict(boundary='base1-001>base1-002', failing=True, costly=True, annotation='blinded'), needed=needed,
-        acted_without=acted_without)
-
-
-def episodes_document() -> dict:
-    return dict(schema='probe-episodes/2', lineage='syn', study='syn', source='synthetic', note='synthetic evaluation data',
-        episodes=[
-            episode('served', anchor(SESSION, 1), anchor(SESSION, 3), anchor(SESSION, 4)),
-            episode('missing', anchor(SESSION, None, text='stated in the actor text only'), anchor(SESSION, 9999)),
-            episode('elsewhere', anchor(ABSENT, 5, run='gone'), anchor(ABSENT, 6, run='gone'))])
-
 
 def evaluate_frame_scenario(run: Path, root: Path, *, session: str, created_wall: float) -> None:
     main_scenario(run, session=session)
@@ -70,73 +34,9 @@ def evaluate_frame_scenario(run: Path, root: Path, *, session: str, created_wall
 def frame(tmp_path):
     runs = tmp_path / 'runs'
     evaluate_frame_scenario(runs / 'base1', tmp_path / 'root', session=SESSION, created_wall=1.0)
-    containers = tmp_path / 'containers'
-    containers.mkdir()
-    index = dict(schema=INDEX_SCHEMA, study='syn', containers=[manifest('base1', SESSION), manifest('gone', ABSENT)])
-    (containers / 'syn.json').write_text(json.dumps(index))
-    probes = tmp_path / 'probes'
-    (probes / 'syn').mkdir(parents=True)
-    (probes / 'syn' / 'episodes.json').write_text(json.dumps(episodes_document()))
-    (probes / 'syn' / 'a.jsonl').write_text('{}\n')     # other probe files sit beside the episodes and are ignored
-    (probes / 'plain').mkdir()                           # a lineage without episodes contributes nothing
     catalog = Catalog(tmp_path / 'root', (runs,), data_dir=data_directory(tmp_path))
-    sources = FrameSources(containers, probes)
+    sources = FrameSources()
     return TestClient(create_app(catalog, frame_sources=sources)), catalog, sources, tmp_path
-
-
-def test_every_frame_route_has_its_schema_and_stays_bounded(frame):
-    client, *_ = frame
-    for route in [*ROUTES, '/api/view/archive/containers/syn/base1']:
-        response = client.get(route)
-        assert response.status_code == 200, (route, response.text[:200])
-        assert response.headers['content-type'] == 'application/json'
-        assert response.json()['schema'] == API == FRAME
-        assert len(response.content) < MAX_BYTES
-    for bad in ('limit=501', 'limit=0', 'after=-1', 'after=x'):
-        assert client.get(f'/api/view/archive/containers?{bad}').status_code == 400, bad
-    for path in ('health', 'curator-runner', 'containers', 'episodes', 'curator-sources', 'nothing'):
-        response = client.get(f'/api/view/frame/{path}')
-        assert response.status_code == 404 and response.json()['schema'] == API
-
-
-def test_containers_list_one_generic_inventory_and_detail_is_the_manifest(frame):
-    client, *_ = frame
-    listing = client.get('/api/view/archive/containers').json()
-    assert listing['total'] == 2 and listing['kinds'] == {'actor-session': 2} and listing['next'] is None
-    row = listing['items'][0]
-    assert row == dict(id='syn/base1', kind='actor-session', owner_role='actor', lifecycle_state='sealed',
-        retention_policy='evidence', evidence_study='syn', index_study='syn')
-    page = client.get('/api/view/archive/containers?limit=1').json()
-    assert len(page['items']) == 1 and page['next'] == 1 and page['total'] == 2
-    assert client.get('/api/view/archive/containers?limit=1&after=1').json()['items'][0]['id'] == 'syn/gone'
-    detail = client.get('/api/view/archive/containers/syn/base1').json()
-    assert detail['container'] == manifest('base1', SESSION) and detail['index_study'] == 'syn'
-    missing = client.get('/api/view/archive/containers/syn/nothing')
-    assert missing.status_code == 404 and missing.json()['error'] == 'unknown_container'
-
-
-@pytest.mark.parametrize('damage', ['kind', 'state', 'fields', 'schema', 'repeat'])
-def test_an_invalid_manifest_or_index_is_refused_not_listed(frame, damage):
-    client, _, sources, _ = frame
-    path = sources.containers / 'syn.json'
-    index = json.loads(path.read_text())
-    broken = index['containers'][0]
-    if damage == 'kind':
-        broken['kind'] = 'cupboard'
-    elif damage == 'state':
-        broken['lifecycle']['state'] = 'active'          # an actor session is only ever sealed
-    elif damage == 'fields':
-        del broken['retention']
-    elif damage == 'schema':
-        index['schema'] = 'container-index/0'
-    else:
-        index['containers'][1]['id'] = broken['id']
-    path.write_text(json.dumps(index))
-    for route in ('/api/view/archive/containers', '/api/view/archive/containers/syn/base1',
-            '/api/view/archive/episodes'):
-        response = client.get(route)
-        assert response.status_code == 500, (damage, route)
-        assert response.json()['error'] in ('invalid_container', 'bad_data_file')
 
 
 def runner_status(**changes) -> dict:
@@ -154,7 +54,7 @@ def test_the_runner_status_of_a_selected_run_is_its_own(frame):
     _, catalog, sources, tmp_path = frame
     configured = tmp_path / 'live-status.json'
     configured.write_text(json.dumps(runner_status(state='polling', publication_count=1)))
-    client = TestClient(create_app(catalog, frame_sources=FrameSources(sources.containers, sources.probes, curator_runner_status=configured)))
+    client = TestClient(create_app(catalog, frame_sources=FrameSources(curator_runner_status=configured)))
     assert client.get(RUNNER_STATUS).json()['runner']['source_status'] == 'missing'
     own = tmp_path / 'runs' / 'base1' / 'curator-runner' / 'status.json'
     own.parent.mkdir()
@@ -206,7 +106,7 @@ def test_the_runner_status_never_leaves_the_run_package_through_a_symlink(frame,
     own = run / 'curator-runner' / 'status.json'
     own.parent.mkdir()
     own.write_text(json.dumps(runner_status(state='ended', publication_count=7)))
-    client = TestClient(create_app(catalog, frame_sources=FrameSources(sources.containers, sources.probes, curator_runner_status=own)))
+    client = TestClient(create_app(catalog, frame_sources=FrameSources(curator_runner_status=own)))
     assert client.get(RUNNER_STATUS).json()['runner']['status']['publication_count'] == 7
     (run / component).rename(tmp_path / 'aside')
     (run / component).symlink_to(tmp_path / 'aside', target_is_directory=component == 'curator-runner')
@@ -214,174 +114,27 @@ def test_the_runner_status_never_leaves_the_run_package_through_a_symlink(frame,
     assert curator_runner.status(own, 2000.0)['source_status'] == 'unreadable'
 
 
-def test_episodes_resolve_anchors_to_runs_and_say_when_a_frame_cannot_be_served(frame):
-    client, _, _, tmp_path = frame
-    body = client.get('/api/view/archive/episodes').json()
-    assert len(body['lineages']) == 1
-    lineage = body['lineages'][0]
-    assert (lineage['lineage'], lineage['study']) == ('syn', 'syn')
-    served, missing, elsewhere = lineage['episodes']
-    assert served['title'] == 'Episode served' and served['lost_at'] == 'base1-001>base1-002'
-    assert served['probe'] == dict(boundary='base1-001>base1-002', failing=True, costly=True, annotation='blinded')
-    for key, number in (('observed', 1), ('needed', 3), ('acted_without', 4)):
-        assert served[key] == dict(run='base1', actor='actor-1', frame=f'{SESSION}-{number}', text=None, container='syn/base1',
-            source_id=f'{SESSION}-{number}', available=True, availability='retained', reason=None)
-    # An anchor the existing frame route would refuse is listed as unavailable with the route's own reason.
-    assert missing['observed'] == dict(run='base1', actor='actor-1', frame=None, text='stated in the actor text only',
-        container='syn/base1', source_id=None, available=False, availability='missing', reason='no_frame')
-    assert missing['needed']['available'] is False and missing['needed']['reason'] == 'unknown_frame'
-    assert missing['acted_without'] is None
-    assert elsewhere['needed'] == dict(run='gone', actor='actor-1', frame=f'{ABSENT}-6', text=None, container='syn/gone',
-        source_id=f'{ABSENT}-6', available=False, availability='missing', reason='run_not_in_catalog')
-    # The anchor's run name is the one the existing per-run routes accept.
-    route = f'/api/view/run/{served["needed"]["run"]}/frame/{served["needed"]["source_id"]}'
-    assert client.get(route).status_code == 200
-    png = tmp_path / 'runs' / 'base1' / 'sources' / f'{SESSION}-3.png'
-    png.write_bytes(b'tampered')
-    again = client.get('/api/view/archive/episodes').json()['lineages'][0]['episodes'][0]
-    assert again['needed']['available'] is False and again['needed']['reason'] == 'frame_digest_mismatch'
-    assert again['observed']['available'] is True
+def test_retired_archive_routes_are_unavailable(frame):
+    client, *_ = frame
+    for route in ('archive/episodes', 'archive/containers', 'archive/containers/syn/base1'):
+        assert client.get(f'/api/view/{route}').status_code == 404
 
 
-def test_an_invalid_episodes_document_is_refused(frame):
-    client, _, sources, _ = frame
-    path = sources.probes / 'syn' / 'episodes.json'
-    for damage in ('no needed frame', 'repeated id', 'numeric title', 'unknown anchor field'):
-        document = episodes_document()
-        if damage == 'no needed frame':
-            document['episodes'][0]['needed']['frame'] = None
-        elif damage == 'repeated id':
-            document['episodes'][1]['id'] = document['episodes'][0]['id']
-        elif damage == 'numeric title':
-            document['episodes'][0]['title'] = 7
-        else:
-            document['episodes'][0]['observed']['url'] = 'https://example.com'
-        path.write_text(json.dumps(document))
-        response = client.get('/api/view/archive/episodes')
-        assert response.status_code == 500 and response.json()['error'] == 'bad_data_file', damage
+def test_viewer_summary_projects_each_source_once(frame, monkeypatch):
+    from harness.viewer import telemetry, views
 
+    client, *_ = frame
+    calls = []
+    for module, name in [(views, 'summary'), (telemetry, 'summary'), (telemetry, 'read')]:
+        original = getattr(module, name)
 
-def test_a_run_name_shared_by_two_sessions_is_not_reported_available(frame):
-    _, _, sources, tmp_path = frame
-    other = 'b' * 32
-    twin = tmp_path / 'twin-runs'
-    evaluate_frame_scenario(twin / 'base1', tmp_path / 'root', session=other, created_wall=2.0)
-    catalog = Catalog(tmp_path / 'root', (tmp_path / 'runs', twin), data_dir=data_directory(tmp_path))
-    document = episodes_document()
-    document['episodes'][0]['needed'] = anchor(other, 3)
-    (sources.probes / 'syn' / 'episodes.json').write_text(json.dumps(document))
-    client = TestClient(create_app(catalog, frame_sources=sources))
-    needed = client.get('/api/view/archive/episodes').json()['lineages'][0]['episodes'][0]['needed']
-    assert needed['available'] is False and needed['reason'] == 'ambiguous_run'
-    # The route really would refuse it: the name selects the other session's run.
-    assert client.get(f'/api/view/run/base1/frame/{other}-3').status_code == 404
+        def counted(*args, original=original, key=(module.__name__, name), **kwargs):
+            calls.append(key)
+            return original(*args, **kwargs)
 
-
-def test_an_anchor_whose_session_is_absent_never_borrows_a_same_named_run(frame):
-    client, _, sources, _ = frame
-    document = episodes_document()
-    document['episodes'][0]['needed'] = anchor(ABSENT, 3)           # the run names base1, the frame another session
-    (sources.probes / 'syn' / 'episodes.json').write_text(json.dumps(document))
-    needed = client.get('/api/view/archive/episodes').json()['lineages'][0]['episodes'][0]['needed']
-    # The anchor's recorded run name is echoed; availability follows the frame's session, never the name.
-    assert needed['run'] == 'base1' and needed['available'] is False
-    assert needed['reason'] == 'run_not_in_catalog' and needed['container'] == 'syn/gone'
-
-
-def test_an_unreadable_store_marks_its_anchors_and_leaves_the_routes_up(frame, monkeypatch):
-    from harness.viewer.catalog import ViewError
-    client, catalog, _, _ = frame
-
-    def broken(_info):
-        raise ViewError(503, 'record_unavailable', 'synthetic')
-
-    monkeypatch.setattr(catalog, 'connect', broken)
-    episodes = client.get('/api/view/archive/episodes')
-    assert episodes.status_code == 200
-    served = episodes.json()['lineages'][0]['episodes'][0]
-    assert served['needed']['available'] is False and served['needed']['reason'] == 'record_unavailable'
-
-
-def test_the_viewer_launcher_decodes_the_tracked_sealed_episodes_and_serves_them(tmp_path, monkeypatch):
-    """Pass 4 #11: the historical reader decodes the tracked sealed `probe-episodes/1` document
-    (`python -m harness.historical.probes --out FILE`) and `python -m harness.viewer --sealed-episodes FILE` passes it to
-    the frame, so the recorded view lists lineage 397 on its episode route. The viewer never imports that reader."""
-    from harness.historical import probes
-    from harness.viewer import __main__ as command
-    decoded = tmp_path / 'sealed.json'
-    assert probes.main(['--out', str(decoded)]) == 0
-    assert json.loads(decoded.read_text())['schema'] == 'sealed-probe-episodes/1'
-    seen = {}
-    monkeypatch.setattr(command, 'create_app', lambda catalog, evaluator, **options: seen.update(options, catalog=catalog))
-    monkeypatch.setattr(command.uvicorn, 'run', lambda *a, **k: None)
-    assert command.main(['--root', str(tmp_path / 'none'), '--recorded-page', '--sealed-episodes', str(decoded)]) == 0
-    sealed = seen['frame_sources'].sealed_episodes
-    assert sealed == probes.sealed_documents()
-    assert [e['id'] for e in sealed[0]['episodes']] == ['batteries', 'fishing-rod', 'rations', 'roof-tank']
-    client = TestClient(create_app(Catalog(tmp_path / 'none', data_dir=tmp_path), frame_sources=seen['frame_sources'],
-                                   recorded_page=True))
-    lineages = client.get('/api/view/archive/episodes').json()['lineages']
-    assert [lineage['lineage'] for lineage in lineages] == ['397'] and len(lineages[0]['episodes']) == 4
-    observed = lineages[0]['episodes'][0]['observed']
-    assert (observed['run'], observed['actor']) == ('sd1a1', '001')
-    assert command.main(['--root', str(tmp_path / 'none')]) == 0 and seen['frame_sources'].sealed_episodes == ()
-    # Another version, a raw sealed `/1` document or an undecoded anchor refuses the launch, never a half-read lineage.
-    raw = json.loads((DATA_ROOT / 'evaluation' / 'probes' / '397' / 'episodes.json').read_text())
-    good = json.loads(decoded.read_text())
-    for bad in (dict(good, schema='sealed-probe-episodes/2'), raw, dict(good, documents=[raw]),
-                dict(good, documents=[dict(good['documents'][0], schema='probe-episodes/2')])):
-        decoded.write_text(json.dumps(bad))
-        with pytest.raises(SystemExit):
-            command.main(['--root', str(tmp_path / 'none'), '--sealed-episodes', str(decoded)])
-    # An altered tracked document is refused by the historical reader itself.
-    altered = tmp_path / 'probes' / '397'
-    altered.mkdir(parents=True)
-    (altered / 'episodes.json').write_text((DATA_ROOT / 'evaluation' / 'probes' / '397' / 'episodes.json').read_text() + ' ')
-    with pytest.raises(SystemExit):
-        probes.main(['--out', str(decoded), '--root', str(tmp_path / 'probes')])
-
-
-def test_the_tracked_data_follows_the_shapes_the_frame_reads(tmp_path):
-    """The tracked #397 index validates, and its sealed `probe-episodes/1` document, decoded by the historical reader
-    to the same structured anchors, shows beside live ones; with no evidence in the catalog every anchor is
-    honestly unavailable."""
-    from harness.historical.probes import read_episodes
-    sealed = read_episodes(DATA_ROOT / 'evaluation' / 'probes' / '397' / 'episodes.json')
-    catalog = Catalog(tmp_path / 'none', data_dir=tmp_path)
-    client = TestClient(create_app(catalog, frame_sources=FrameSources(sealed_episodes=(sealed,))))
-    containers = client.get('/api/view/archive/containers').json()
-    assert containers['total'] >= 7 and all(i['kind'] == 'actor-session' for i in containers['items'])
-    assert any(i['id'].startswith('397-seven-day/') for i in containers['items'])
-    episodes = client.get('/api/view/archive/episodes').json()['lineages']
-    assert [lineage['lineage'] for lineage in episodes] == ['397']
-    assert len(episodes[0]['episodes']) == 4
-    needed = [e['needed'] for e in episodes[0]['episodes']]
-    assert all(a['available'] is False and a['reason'] == 'run_not_in_catalog' for a in needed)
-    first = sealed['episodes'][0]['observed']
-    assert (first['run'], first['actor']) == ('sd1a1', '001')
-    observed = episodes[0]['episodes'][0]['observed']
-    assert (observed['run'], observed['actor'], observed['frame'], observed['text']) == (
-        first['run'], first['actor'], first['frame'], first['text'])
-    # Without the historical reader's decoded documents the viewer shows no sealed lineage, never a half-read one.
-    bare = TestClient(create_app(catalog)).get('/api/view/archive/episodes').json()['lineages']
-    assert bare == []
-    assert DATA_ROOT.joinpath('containers', '397-seven-day.json').is_file()
-
-
-def test_the_frame_writes_nothing_and_accepts_no_write_method(frame):
-    client, _, _, tmp_path = frame
-    # The tracked data and the run directories. (The evaluation store's own WAL index may move under any reader.)
-    watched = [tmp_path / 'containers', tmp_path / 'probes', tmp_path / 'runs']
-    before = [snapshot(directory) for directory in watched]
-    assert before[0] and before[1] and before[2]
-    for route in [*ROUTES, '/api/view/archive/containers/syn/base1', '/api/view/archive/containers?limit=1']:
-        assert client.get(route).status_code == 200, route
-    assert client.get('/api/view/archive/containers/syn/nothing').status_code == 404
-    assert [snapshot(directory) for directory in watched] == before
-    for method in ('post', 'put', 'delete', 'patch'):
-        for route in [*ROUTES, '/api/view/archive/containers/syn/base1']:
-            assert getattr(client, method)(route).status_code == 405, (method, route)
-    assert [snapshot(directory) for directory in watched] == before
+        monkeypatch.setattr(module, name, counted)
+    assert client.get('/api/view/run/base1/summary').status_code == 200
+    assert len(calls) == len(set(calls)) == 3
 
 
 def curator_row(**changes):

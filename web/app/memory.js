@@ -5,7 +5,7 @@ import {html, useEffect, useRef, useState, Panel, Pv, Segmented, Waiting, Insuff
 import {DELIVERED_KNOWLEDGE} from './contracts.js';
 import {store, runPath, useView, jumpToSeq, framePath, sessionOf, selectRun} from './data.js';
 import {Replacements, RecordedKnowledge, Handoffs, clockText, conditionText, replacementText} from './records.js';
-import {CHAIN_STATUS, DELTA_BUCKETS, LEGACY_BUCKETS, deliveryWord, deliveryTone, deltaChips} from './continuity.js';
+import {CHAIN_STATUS, DELTA_BUCKETS, deliveryWord, deliveryTone, deltaChips} from './continuity.js';
 
 /* ---------------------------------------------------------------- the version chain */
 function chainWord(row) {
@@ -44,7 +44,7 @@ function DeliveryPanel({data}) {
   const phrases = summaryText.toLowerCase().split(' · ');
   const changes = deltaChips(d.delta_counts);
   const chips = changes.filter(c => !phrases.includes(c.text.toLowerCase()));
-  const buckets = [...DELTA_BUCKETS, ...LEGACY_BUCKETS];
+  const buckets = DELTA_BUCKETS;
   const preview = [...(d.delta_preview || [])].sort((a, b) => buckets.indexOf(a.bucket) - buckets.indexOf(b.bucket));
   const extraParts = [];
   if (d.leads_count !== null && d.leads_count !== undefined && !/\bleads?\b/.test(summaryText)) extraParts.push(plural(d.leads_count, 'lead'));

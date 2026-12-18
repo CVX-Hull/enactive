@@ -451,7 +451,7 @@ Example submission (state transition with `frame_clocks`, atomic world-article r
 ```json
 {"schema": "curator-submission/5", "base_version": "v4",
  "summary": "Record updated container fuel level and menu key",
- "frame_clocks": {"0f1e2d3c4b5a69788796a5b4c3d2e1f0-40": "Spring, day 61 10:15 AM"},
+ "frame_clocks": {"0f1e2d3c4b5a69788796a5b4c3d2e1f0-40": "2026-01-05T10:15:00"},
  "changes": [
   {"op": "supersede_fact", "ids": ["camp-brazier-fuel-full"], "reason_kind": "changed",
    "fact": {"schema": "curator-fact/8", "record": "fact", "id": "camp-brazier-fuel-empty",
@@ -466,7 +466,7 @@ Example submission (state transition with `frame_clocks`, atomic world-article r
      "facts": ["camp-brazier-fuel-empty"]}]},
   {"op": "add_fact", "fact": {"schema": "curator-fact/8", "record": "fact", "id": "help-key-lists-commands",
    "statement_kind": "observation", "tags": ["key-binding"],
-   "text": "On the map view, sending key ? (recorded with empty modifiers; shifted punctuation implies Shift) opened the keybindings screen listing commands and their keys.",
+   "text": "On the map screen, pressing the exclamation-mark key opened the command list. The input recorded the shifted character itself with an empty modifiers list.",
    "scope": {}, "links": [], "citations": ["0f1e2d3c4b5a69788796a5b4c3d2e1f0-40"]}}
  ]}
 ```

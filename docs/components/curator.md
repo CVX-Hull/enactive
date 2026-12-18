@@ -130,7 +130,7 @@ The sidecar manifest describes actor sessions, curator sessions, submissions and
 by identity, kind, owner role, inputs, pinned versions, budgets, lifecycle, provenance
 and retention. The actor-session index records frozen prompt and context digests
 beside the sealed evidence and excludes custody and route files from those input
-digests. [Tracked sidecar example](../../data/containers/397-seven-day.json)
+digests. [Tracked sidecar example](https://github.com/CVX-Hull/enactive/blob/15b28e21/data/containers/397-seven-day.json)
 
 ## Runner windows
 

@@ -1458,6 +1458,15 @@ test('the shared prompt keeps its inspection and authoring rules game-general', 
   assert.match(prompt, /MUST update the affected citing world-article claim block/);
 });
 
+test('the submission example records an observed shifted character and its modifiers', () => {
+  const [, json] = REAL_PROMPT.match(/Example submission \(state transition[^\n]*:\n\n```json\n([\s\S]*?)\n```/);
+  const example = JSON.parse(json);
+  const observation = example.changes.find(change => change.op === 'add_fact').fact;
+  assert.match(observation.text, /exclamation-mark key.*command list.*shifted character.*empty modifiers/);
+  assert.doesNotMatch(json, /Spring, day 61|key \?/);
+  assert.match(example.frame_clocks[observation.citations[0]], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
+});
+
 test('a text-only hygiene prompt holds grooming.md and no view_frame text; admission keeps the viewer', () => {
   const textOnly = instructionsFor({ prompt: REAL_PROMPT, grooming: REAL_GROOMING, textOnly: true });
   assert.doesNotMatch(textOnly, /view_frame/);

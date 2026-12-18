@@ -835,3 +835,23 @@ Provider: OpenAI is active here.
 def test_owner_log_bracketed_descriptions_pass_the_normal_page_scan(relative):
     assert page_violations(relative, current_page('“Use [the lead’s coding agent].”')) == []
     assert page_violations(relative, current_page('“Use Codex.”')) == [f'{relative}:5: “Use Codex.”']
+
+
+def test_game_semantics_live_at_binding_boundary():
+    root = Path(__file__).resolve().parents[1]
+    files = [
+        *(root / 'harness/evaluation/core').glob('*.py'),
+        *(root / 'harness/viewer').glob('*.py'),
+        *(root / 'web/app').glob('*.js'),
+        *(root / 'tools/curator_host').glob('*.py'),
+        root / 'tools/curator_host/prompt.md',
+        root / 'tools/endurance_eval.py',
+    ]
+    game_terms = re.compile(
+        r'\b(?:cdda|cataclysm|hunger|thirst|weariness|lethal|86400|86_400)\b'
+        r'|vital\.limb\.|creatures listed|spring, day|death_cause[\x22\x27]',
+        re.IGNORECASE)
+    binding_contract = root / 'harness/evaluation/core/binding.py'
+    assert not [(path.relative_to(root), match[0])
+                for path in files for match in game_terms.finditer(path.read_text())
+                if (path, match[0]) != (binding_contract, 'lethal')]

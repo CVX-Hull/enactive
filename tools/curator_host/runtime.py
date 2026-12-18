@@ -57,7 +57,6 @@ HOST_READABLE = ('host.mjs', 'run.mjs', 'workspace-tools.mjs', 'prompt.md', 'pac
 #: The neutral modules both hosts import: the generated contract constants and the Retry-After reading.
 SHARED_DIR = ROOT/'tools'/'host_shared'
 DEFAULT_PRICES = ROOT/'data'/'curator'/'openrouter-prices-2026-11-08.json'
-GAME = 'cdda'
 SERVICE_TIERS = ('default', 'flex')
 # Defaults for the host's per-session limits (the live runner's `host` settings).
 HOST_DEFAULTS = dict(effort=None, max_requests=120, max_output_tokens=16384, request_timeout_seconds=240,

@@ -5,22 +5,18 @@ import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
 import re
 import sys
+from typing import Callable
 
 from harness.contracts import (CAMPAIGN_RECEIPT, CAMPAIGN_RUN, DELIVERED_KNOWLEDGE, PLAYER_DRIVER,
                                PLAYER_HOST_INPUTS, PLAYER_KNOWLEDGE, PLAYER_WORKING_STATE)
 from harness.evaluation.core import records, sources
-from harness.historical import (iter_historical_host, read_historical_knowledge, read_historical_manifest,
-                                read_historical_plans, run_archive_entry)
-from harness.historical.archive import ArchiveSession
-from harness.historical.store import paged_store
-from harness.historical.evaluation import briefing_shown_ids as archived_briefing_shown_ids
-from harness.historical.working_state import archived_cut_fields
+from harness.evaluation.core.sources import iter_host, read_bound_knowledge
+from harness.evaluation.registry import DEFAULT_BINDING, binding_type
 from harness.jsonio import canonical, strict_loads
 from harness.trace.projection import LIVE_HOST, tool_result, tool_result_values
 from harness.trace.stores import STORE_SCHEMA, STORE_USER_VERSION, sealed
@@ -28,15 +24,13 @@ from harness.watch_terminal import actor_id_ordinal, is_hex64
 from tools import campaign_evidence, campaign_resume as boundary
 from tools.player_working_state import MAX_BYTES, parse_working_state, read_board_commit, working_state_sha256
 
-SCHEMA = 'endurance-eval/4'
+SCHEMA = 'endurance-eval/5'
 KNOWLEDGE_TOOLS = {'player_knowledge_query', 'player_knowledge_read'}
 CONTROL_WINDOW = 10
 FACT_LIMIT = 24
 BOARD_EVENTS = {'working-state-commit', 'handoff', 'player-finish'}
 TRACE_EVENTS = BOARD_EVENTS | {'request-start', 'response-complete', 'tool-start', 'tool-result', 'tool-refused',
                                'context-cut', 'knowledge-delivery', 'tail-notice'}
-CLOCK = re.compile(r'(?:(?P<era>.*?)[, ]+)?day (?P<day>\d+)[, ]+(?P<time>\d{1,2}:\d{2}(?::\d{2})?)'
-                   r'(?:\s+(?P<period>AM|PM))?', re.I)
 DIAGNOSTIC = re.compile(r'\b(error|mismatch|refus(?:al|ed)|fail(?:ed|ure)|invalid|unchanged|no[- ]op|stalled)\b', re.I)
 DYNAMIC_ID = re.compile(r'\b[0-9a-f]{16,}(?:-\d+)?\b|\b\d+\b', re.I)
 
@@ -58,31 +52,8 @@ def _rows(path, limit=32 * 1024 * 1024):
                 yield line, strict_loads(raw)
 
 
-def _day_clock(label):
-    if re.match(r'^\d{4}-\d\d-\d\d[T ]', label):
-        try:
-            date = datetime.fromisoformat(label)
-        except ValueError:
-            return None
-        return ('iso', date.utcoffset()), date.toordinal() * 86400 + date.hour * 3600 + date.minute * 60 + date.second
-    match = CLOCK.fullmatch(label.strip())
-    if match is None:
-        return None
-    hour, minute, *second = map(int, match['time'].split(':'))
-    seconds = second[0] if second else 0
-    if minute >= 60 or seconds >= 60:
-        return None
-    if match['period']:
-        if not 1 <= hour <= 12:
-            return None
-        hour = hour % 12 + (12 if match['period'].upper() == 'PM' else 0)
-    if hour >= 24:
-        return None
-    return ('day', (match['era'] or '').strip().casefold()), int(match['day']) * 86400 + hour * 3600 + minute * 60 + seconds
-
-
-def _clock_hours(labels):
-    readings = [reading for label in labels if isinstance(label, str) and (reading := _day_clock(label))]
+def _clock_hours(labels, parse_clock):
+    readings = [reading for label in labels if isinstance(label, str) and (reading := parse_clock(label))]
     if len(readings) < 2:
         return None
     basis, start = readings[0]
@@ -106,8 +77,8 @@ def _game_metrics(campaign, explicit, sessions):
         for _, row in _rows(path):
             if row.get('session') not in sessions:
                 continue
-            if row.get('schema') != 'run-metrics/2':
-                raise ValueError(f'{path}: expected run-metrics/2')
+            if row.get('schema') != 'run-metrics/3':
+                raise ValueError(f'{path}: expected run-metrics/3')
             metric = row.get('metrics', {}).get('survival.game_hours')
             if isinstance(metric, dict) and isinstance(metric.get('value'), dict):
                 metric = metric['value']
@@ -116,7 +87,7 @@ def _game_metrics(campaign, explicit, sessions):
                 session = row['session']
                 if session in values and values[session][0] != hours:
                     raise ValueError(f'{path}: conflicting game-hour metrics for {session}')
-                values[session] = (hours, dict(kind='run-metrics/2', file=path.name))
+                values[session] = (hours, dict(kind='run-metrics/3', file=path.name))
     if campaign is not None:
         for session in sorted(sessions - values.keys()):
             candidates = {path for directory in (campaign/'evaluations', campaign/'staging'/'evaluations')
@@ -150,8 +121,15 @@ class Admission:
     traces: dict = field(default_factory=dict)
     opening_walls: dict = field(default_factory=dict)
     exposure: dict = field(default_factory=dict)
-    archive: ArchiveSession | None = None
-    archived_plans: dict = field(default_factory=dict)
+    store_version: tuple = (STORE_USER_VERSION, STORE_SCHEMA)
+    traces_on_disk: dict | None = None
+    read_trace: Callable = iter_host
+    frozen_schema: str = PLAYER_HOST_INPUTS
+    delivery_schema: str = DELIVERED_KNOWLEDGE
+    read_knowledge: Callable = read_bound_knowledge
+    plan_states: dict | None = None
+    briefing_ids: Callable | None = None
+    cut_fields: Callable | None = None
 
     @property
     def session(self):
@@ -164,21 +142,10 @@ class Admission:
             raise ValueError('Campaign manifest lineage must be an object or null')
         return lineage.get('parent_checkpoint_sha256') is not None if lineage is not None else False
 
-    @property
-    def uses_archived_plans(self):
-        return self.archive is not None and self.archive.combination.working_state != PLAYER_WORKING_STATE
-
-    @property
-    def uses_archived_delivery(self):
-        return (self.archive is not None
-                and (self.archive.combination.inputs is None
-                     or self.archive.combination.inputs[1] != DELIVERED_KNOWLEDGE))
-
     def actor_traces(self):
-        if self.archive is None:
-            return campaign_evidence.sealed_actor_traces(self.run, self.session)
-        traces = {path.parent.name: path for path in (self.run/'actors').glob('*/host.jsonl')}
-        return dict(sorted(traces.items(), key=lambda pair: actor_id_ordinal(pair[0])))
+        if self.traces_on_disk is not None:
+            return self.traces_on_disk
+        return campaign_evidence.sealed_actor_traces(self.run, self.session)
 
     def ingest_page(self, page):
         self.operations.update((op['id'], op) for op in page['operations'])
@@ -195,6 +162,7 @@ class Turn:
     actor: str
     request: str
     epoch: int
+    logical_request: str
     events: list = field(default_factory=list)
     inputs: list = field(default_factory=list)
     control_input: dict | None = None
@@ -218,7 +186,7 @@ def _turns(admissions):
             epoch += 1
             requests, cuts, pending = {}, set(), defaultdict(list)
             turn = None
-            for entry in iter_historical_host(path, actor, admission.archive, session=admission.session, partial_tail=True):
+            for entry in admission.read_trace(path, actor, session=admission.session, partial_tail=True):
                 line, event, kind = entry.line, entry.fields, entry.type
                 if entry.wall is not None:
                     event = dict(event, _wall=entry.wall)
@@ -235,7 +203,7 @@ def _turns(admissions):
                 if kind == 'request-start' and event.get('purpose') == 'player':
                     if request in cuts:
                         epoch += 1
-                    turn = Turn(len(turns), admission, actor, request, epoch)
+                    turn = Turn(len(turns), admission, actor, request, epoch, event.get('logical_request_id') or request)
                     turn.events.extend(sorted([*pending.pop(None, ()), *pending.pop(request, ())]))
                     requests[request] = turn
                     turns.append(turn)
@@ -251,8 +219,10 @@ def _turns(admissions):
         start, end = (admission.receipt.get(key) for key in ('started_at', 'ended_at'))
         wall = end - start if type(start) in (float, int) and type(end) in (float, int) and end >= start else None
         admission.exposure = dict(
-            foreground_turns=sum(any(e['type'] == 'response-complete' and e.get('purpose') == 'player'
-                                     for _, e in turn.events) for turn in turns[turns_before:]),
+            foreground_turns=len({(turn.actor, turn.logical_request) for turn in turns[turns_before:]
+                                  if any(e['type'] == 'response-complete' and e.get('purpose') == 'player'
+                                         and e.get('stop_reason') in ('stop', 'toolUse')
+                                         for _, e in turn.events)}),
             foreground_attempts=len(turns) - turns_before,
             input_operations=len(inputs), hands_on_decisions=sum(op['status'] == 'completed' for op in inputs),
             input_actions=sum(action['type'] != 'wait' for op in inputs for action in strict_loads(op['input_json'])),
@@ -461,8 +431,7 @@ class Knowledge:
         return self.actors[identity]
 
     def _actor_snapshots(self, admission, actor):
-        archive = admission.archive
-        frozen_schema, delivery_schema = archive.combination.inputs[:2] if archive else (PLAYER_HOST_INPUTS, DELIVERED_KNOWLEDGE)
+        frozen_schema, delivery_schema = admission.frozen_schema, admission.delivery_schema
         actor_dir = _safe_actor_dir(admission.run, actor, allow_missing=True)
         initial = next((path for path in (actor_dir/'delivered-knowledge.json',
                                           admission.run/'delivered-knowledge.json') if path.is_file()), None)
@@ -478,8 +447,7 @@ class Knowledge:
             if not isinstance(files, dict):
                 raise ValueError(f'{admission.run / "manifest.json"}: manifest files must be a mapping')
         known_digest = files.get('delivered-knowledge.json')
-        reader = read_historical_knowledge if admission.uses_archived_delivery else sources.read_bound_knowledge
-        start = (reader(initial.parent, known_digest, delivery_schema, strict=True)
+        start = (admission.read_knowledge(initial.parent, known_digest, delivery_schema, strict=True)
                  if initial and known_digest else self.load(initial, delivery_schema) if initial else None)
         entries = {}
         local = {}
@@ -587,8 +555,8 @@ def _committed_state(admission, actor, event, previous_tip):
     if type(ordinal) is not int or ordinal < 1:
         raise ValueError('Working-state trace commit ordinal must be positive')
     tip = {key: event[key] for key in ('ordinal', 'commit_sha256', 'state_sha256')}
-    if admission.uses_archived_plans:
-        return admission.archived_plans['commit', ordinal].state
+    if admission.plan_states is not None:
+        return admission.plan_states['commit', ordinal]
     path = _commit_path(admission, actor, ordinal)
     # An incomplete bundle can omit the initial pointer. Still verify its first visible commit against
     # the matching trace event and every later visible commit against the verified predecessor.
@@ -660,7 +628,7 @@ def _items(state):
     return {row['id']: row for row in state['items']} if state else {}
 
 
-def _matches_cut(commit, event, line):
+def _matches_cut(commit, event, line, cut_fields):
     if commit is None:
         return False
     point, before, after = commit
@@ -682,11 +650,11 @@ def _matches_cut(commit, event, line):
         return False
     expected = dict(before, revision=before['revision'] + 1, cut_count=before['cut_count'] + 1,
                     items=items, recent_closed=recent_closed)
-    if before['schema'] == PLAYER_WORKING_STATE:
+    if cut_fields:
+        expected.update(cut_fields(before))
+    else:
         expected['active_unchanged_cuts'] = (before['active_unchanged_cuts'] + 1
                                              if any(item['status'] == 'active' for item in items) else 0)
-    else:
-        expected.update(archived_cut_fields(before))
     return after == expected
 
 
@@ -805,10 +773,8 @@ class BoardLifecycle:
         self.previous_final, self.previous_point = final, point
 
 
-def _briefing_shown_ids(event, *, archived=False):
+def _briefing_shown_ids(event):
     """Full-prose fact exposure from the fitted briefing."""
-    if archived:
-        return archived_briefing_shown_ids(event)
     printed = event.get('printed')
     if not isinstance(printed, dict):
         raise ValueError('delivered briefing is missing typed printed IDs')
@@ -881,7 +847,7 @@ def _read_opening_board_tip(actor_dir, frozen_files, opening_state):
 
 def _verified_aborted_transitions(admission):
     """Fail-closed session-wide verification returning verified aborted-actor transitions keyed by successor actor."""
-    if admission.archive is not None or admission.manifest.get('schema') != CAMPAIGN_RUN:
+    if admission.manifest.get('schema') != CAMPAIGN_RUN:
         return {}
     try:
         manifest_bytes = boundary._bytes(admission.run / 'manifest.json', 1024 * 1024)
@@ -1101,8 +1067,8 @@ def _knowledge_and_board(admissions, turns, knowledge):
             actor_turns = admission.traces.get(actor, [])
             actor_dir = admission.run/'actors'/actor
             start, find = knowledge.for_actor(admission, actor)
-            if admission.uses_archived_plans:
-                initial = admission.archived_plans['actor-opening', actor].state
+            if admission.plan_states is not None:
+                initial = admission.plan_states['actor-opening', actor]
             else:
                 initial = _board_state(actor_dir/'working-state.json')
                 if initial is None and actor_id_ordinal(actor) == 1:
@@ -1112,7 +1078,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
             local_sources = admission.sources
             board.start_actor(initial, actor_point, start, local_sources, admission.opening_walls.get(actor),
                               can_resume=same_admission or admission.resumed)
-            if same_admission and actor in aborted_transitions and not admission.uses_archived_plans:
+            if same_admission and actor in aborted_transitions and admission.plan_states is None:
                 transition = aborted_transitions[actor]
                 if initial == transition['state']:
                     board.register_aborted_actor_carries(transition, actor_point, initial, transition['opening_sha256'])
@@ -1128,7 +1094,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
                     kind = event['type']
                     if kind == 'context-cut':
                         if event.get('outcome') == 'cut':
-                            if _matches_cut(receiving_cut, event, line):
+                            if _matches_cut(receiving_cut, event, line, admission.cut_fields):
                                 before, _, carried = receiving_cut
                                 board.register_carries(before, point, carried)
                             else:
@@ -1142,7 +1108,7 @@ def _knowledge_and_board(admissions, turns, knowledge):
                         if snapshot is not None:
                             repository = snapshot['repository_id']
                         if event.get('kind') == 'briefing':
-                            shown = _briefing_shown_ids(event, archived=admission.uses_archived_delivery)
+                            shown = (admission.briefing_ids or _briefing_shown_ids)(event)
                             row = _briefing_row(turn, line, event, snapshot, opening, shown)
                             briefings.append(((turn.index, line), turn.epoch, row))
                             for identity in shown:
@@ -1177,9 +1143,8 @@ def _knowledge_and_board(admissions, turns, knowledge):
                     for identity, method, article in _knowledge_evidence(event, snapshot):
                         discoveries[repository, identity].append(((turn.index, line), dict(at=point, method=method,
                                                                              article_id=article)))
-            if admission.uses_archived_plans:
-                archived_final = admission.archived_plans.get(('actor-final', actor))
-                final = archived_final.state if archived_final else None
+            if admission.plan_states is not None:
+                final = admission.plan_states.get(('actor-final', actor))
             else:
                 final = _board_state(actor_dir/'working-state-final.json')
                 if final is not None and final_digest and working_state_sha256(final) != final_digest:
@@ -1270,7 +1235,7 @@ def _board_summary(snapshots, carries, notices, events, aborted_boundaries=(), a
                 premise_degraded_notices=sum(row['kind'] == 'premise-degraded' for row in notices))
 
 
-def _observed_hours(admission, knowledge):
+def _observed_hours(admission, knowledge, parse_clock):
     labels = {}
     for actor in sorted(admission.actors, key=actor_id_ordinal):
         initial, find = knowledge.for_actor(admission, actor)
@@ -1284,33 +1249,32 @@ def _observed_hours(admission, knowledge):
                     labels[identity] = clock.get('label') if isinstance(clock, dict) else clock
     for identity, source in admission.sources.items():
         candidate = source.get('clock_label')
-        if candidate and (identity not in labels or (_day_clock(candidate) and not _day_clock(labels[identity]))):
+        if candidate and (identity not in labels or (parse_clock(candidate) and not parse_clock(labels[identity]))):
             labels[identity] = candidate
     by_frame = sorted(labels, key=lambda identity: int(identity.rsplit('-', 1)[1]))
-    hours = _clock_hours([labels[identity] for identity in by_frame])
+    hours = _clock_hours([labels[identity] for identity in by_frame], parse_clock)
     return hours, (dict(kind='observed-clock-labels', sources=by_frame) if hours is not None else None)
 
 
-def evaluate(paths, *, campaign_dir=None, knowledge_dir=None, metric_paths=()):
+def evaluate(paths, *, campaign_dir=None, knowledge_dir=None, metric_paths=(), binding_id=DEFAULT_BINDING, historical=False):
     """Score one lineage in supplied admission order from sealed packages only."""
+    parse_clock = binding_type(binding_id).parse_clock_label
     admissions = []
     input_paths = set()
     for path in paths:
         run = campaign_evidence.session_run(path)
-        archive = run_archive_entry(run)
-        plans = {}
-        if archive is None:
-            run, manifest = campaign_evidence.closed_campaign(run)
+        options = {}
+        if historical:
+            from harness.historical.endurance import admission_inputs
+
+            manifest, options = admission_inputs(run)
         else:
-            manifest = read_historical_manifest(run)
-            if archive.combination.working_state != PLAYER_WORKING_STATE:
-                plans = {(plan.source, plan.commit['ordinal'] if plan.commit else plan.actor): plan
-                         for plan in read_historical_plans(run)}
+            run, manifest = campaign_evidence.closed_campaign(run)
         receipt_path = run/'receipt.json'
         receipt = _json(receipt_path, CAMPAIGN_RECEIPT) if receipt_path.exists() else {}
         if receipt and receipt['session'] != manifest['session']:
             raise ValueError(f'{receipt_path}: receipt belongs to another session')
-        admissions.append(Admission(run, manifest, receipt, archive=archive, archived_plans=plans))
+        admissions.append(Admission(run, manifest, receipt, **options))
         input_paths.add(manifest['session'])
     if not admissions or len(admissions) != len(input_paths):
         raise ValueError('Provide one or more distinct sessions in admission order')
@@ -1323,18 +1287,14 @@ def evaluate(paths, *, campaign_dir=None, knowledge_dir=None, metric_paths=()):
     metrics = _game_metrics(campaign_dir, metric_paths, input_paths)
     knowledge = Knowledge(knowledge_dir)
     for admission in admissions:
-        store = (STORE_USER_VERSION, STORE_SCHEMA)
-        if admission.archive is not None:
-            with sealed(admission.run/'session.sqlite3') as db:
-                store, _ = paged_store(db, str(admission.run))
-        for page in campaign_evidence.sealed_store_pages(admission.run, admission.session, store):
+        for page in campaign_evidence.sealed_store_pages(admission.run, admission.session, admission.store_version):
             admission.ingest_page(page)
     turns = _turns(admissions)
     difficulty_recurrence = _recurrence(turns)
     briefing_omissions, interrupted_goals = _knowledge_and_board(admissions, turns, knowledge)
     for admission in admissions:
         hours, provenance = (metrics[admission.session] if admission.session in metrics
-                             else _observed_hours(admission, knowledge))
+                             else _observed_hours(admission, knowledge, parse_clock))
         admission.exposure.update(elapsed_game_hours=hours, game_hours_evidence=provenance)
     exposure = {key: sum(admission.exposure[key] for admission in admissions)
                 for key in admissions[0].exposure
@@ -1391,15 +1351,17 @@ def markdown(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('sessions', nargs='+', type=Path, help='Sealed campaign directories in admission order')
+    parser.add_argument('--historical', action='store_true', help='Inspect indexed sealed admissions')
+    parser.add_argument('--binding', default=DEFAULT_BINDING)
     parser.add_argument('--campaign-dir', type=Path)
     parser.add_argument('--knowledge-dir', type=Path, help='Optional directory of delivered version snapshots')
-    parser.add_argument('--metrics', action='append', default=[], type=Path, help='Recorded run-metrics/2 JSON Lines')
+    parser.add_argument('--metrics', action='append', default=[], type=Path, help='Recorded run-metrics/3 JSON Lines')
     parser.add_argument('--out', type=Path, help='New JSON report file (default: stdout)')
     parser.add_argument('--markdown', type=Path, help='Optional new Markdown report file')
     args = parser.parse_args(argv)
     try:
         report = evaluate(args.sessions, campaign_dir=args.campaign_dir, knowledge_dir=args.knowledge_dir,
-                          metric_paths=args.metrics)
+                          metric_paths=args.metrics, binding_id=args.binding, historical=args.historical)
         rendered = json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + '\n'
         protected = [*args.sessions, *(path for path in (args.campaign_dir, args.knowledge_dir)
                                        if path is not None)]

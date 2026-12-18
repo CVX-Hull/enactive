@@ -74,9 +74,9 @@ def test_viewer_does_not_relabel_a_persisted_grooming_summary(tmp_path):
     directory.mkdir(parents=True)
     path = directory / 'summary.json'
     put(path, dict(session_kind='grooming'))
-    assert curator_ops._compact(tmp_path, group, label)['session_kind'] is None
+    assert curator_ops._compact(group, label, json.loads(path.read_text()))['session_kind'] is None
     put(path, dict(session_kind='hygiene'))
-    assert curator_ops._compact(tmp_path, group, label)['session_kind'] == 'hygiene'
+    assert curator_ops._compact(group, label, json.loads(path.read_text()))['session_kind'] == 'hygiene'
 
 
 def test_curator_sessions_refuse_the_retired_grooming_kind(tmp_path):

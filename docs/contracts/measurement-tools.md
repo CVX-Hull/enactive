@@ -13,8 +13,7 @@ Every value these tools report is interpretive and none reaches the player
 ## Diagnostics owned by this contract
 
 `tools/evaluate.py` also prints two read-only diagnostics. They report recorded intervals and
-counts, are interpretive like every value these tools report, and give no verdict. The evaluator reuses
-their numbers for latency and delivery counts.
+counts, are interpretive like every value these tools report, and give no verdict. The evaluator derives its metrics from the current operations and host telemetry fold.
 
 | Command | Output format | Reports |
 | --- | --- | --- |
@@ -22,27 +21,27 @@ their numbers for latency and delivery counts.
 | `control-summary` | `control-analysis/1` | Per `computer-session/3` database: original native dispositions and the timing distributions between intent, send and receipt. |
 | `python -m tools.memory_screen_checks` | text, or `--json`; `schedule` writes `curator-coverage-schedule/2` (`/1` for a sealed historical run) | Four [subcommands](#memory-screen-checks) for the [coverage-gated cut](player-host.md#coverage-gated-context-cut): `store`, `replay`, `cut` and `schedule`. |
 
-### Endurance evaluation (`endurance-eval/3`)
+### Endurance evaluation (`endurance-eval/5`)
 
 ```sh
 python -m tools.endurance_eval --campaign-dir CAMPAIGN SESSION... --out REPORT.json --markdown SUMMARY.md
 ```
 
 The command reads sealed `campaign-run/20` sessions from one lineage in admission
-order. Each path can name the run directory or a sealed bundle with a `run/`
+order. Pass `--historical` for indexed sealed admissions. `--binding` selects the clock reader. Each path can name the run directory or a sealed bundle with a `run/`
 subdirectory. The report goes to standard output when `--out` is absent. Named
 outputs use new files outside the evidence and lineage directories. The tool
 opens SQLite with `mode=ro&immutable=1` and refuses a nonempty write-ahead log.
 It spends $0 and makes zero network or model calls.
 
-Per-session and lineage exposure includes completed foreground responses,
+Per-session and lineage exposure includes distinct foreground logical requests with a non-error completion,
 foreground attempts, completed input operations (hands-on decisions), recorded
 non-wait actions, actor counts and boundaries, successful context cuts, handoffs,
 and session and Resume boundaries. Wall duration uses receipt timestamps. Game
-hours come from recorded `run-metrics/2` rows (also supplied via repeatable
+hours come from recorded `run-metrics/3` rows (also supplied via repeatable
 `--metrics`) or a finalized evaluation database in the campaign's evaluations
 directory. With neither metric, the reader uses comparable nondecreasing
-day-bearing clock readings from source metadata or adopted knowledge's frame
+binding-parsed clock readings from source metadata or adopted knowledge's frame
 clocks. Missing or incomparable readings give `null`. Lineage duration sums
 admission durations and is `null` when a session lacks that duration.
 

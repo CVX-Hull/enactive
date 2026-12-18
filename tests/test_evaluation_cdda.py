@@ -445,7 +445,9 @@ class LadderTests(unittest.TestCase):
         return next(r for r in BINDING.ladder if r.id == rung_id)
 
     def reached(self, rung_id, history):
-        return BINDING.rung_reached(self.rung(rung_id), history)
+        state = {}
+        return next((index for index, frame in enumerate(history)
+                     if rung_id in BINDING.advance_rungs(state, frame)), None)
 
     def test_ladder_ids_and_evidence(self):
         ids = [r.id for r in BINDING.ladder]
@@ -458,7 +460,7 @@ class LadderTests(unittest.TestCase):
         history = [frame(t=at(0, 61))]
         for r in BINDING.ladder:
             if r.evidence == 'human':
-                self.assertIsNone(BINDING.rung_reached(r, history))
+                self.assertIsNone(self.reached(r.id, history))
 
     def test_in_play_first_index(self):
         self.assertEqual(self.reached('in_play', [frame('menu'), frame('loading'), frame('in_play'), frame('in_play')]), 2)

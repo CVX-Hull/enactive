@@ -141,7 +141,7 @@ function ContextPill({s, live}) {
 /** The knowledge version the player holds now, and how far the curator's coverage lags play, when its runner says. */
 function HeadPill({s, run, live}) {
   const host = s.host_telemetry;
-  const version = host ? (host.knowledge_deliveries && host.knowledge_deliveries.latest_version) || host.knowledge_updates.latest_version : null;
+  const version = host ? host.knowledge_deliveries.latest_version : null;
   const curator = useView(version && run ? runPath(run, 'curator') : null, live ? 10000 : 0);
   if (!version) return null;
   const status = curator.data && curator.data.runner && curator.data.runner.status;
@@ -172,7 +172,7 @@ const lineageLabelled = r => Boolean(r.labels?.lineage) && (r.run.length > 12 ||
 function runOption(r) {
   const admission = hasAdmission(r) ? ` · a${String(r.labels.admission).padStart(2, '0')}` : '';
   const base = r.labels?.lineage && !hasAdmission(r) ? r.run : runName(r);
-  const name = lineageInPicker(r) ? r.labels.lineage : `${base}${r.labels?.arm ? ` · ${r.labels.arm}` : ''}`;
+  const name = lineageInPicker(r) ? r.labels.lineage : `${base}${r.labels?.world ? ` · ${r.labels.world}` : ''}`;
   return `${name}${admission}${r.state === 'live' ? ' · live' : r.state === 'unfinished' ? ' · not finalized' : ''}${r.outcome.lost ? ' · lost' : ''}`;
 }
 /** Runs grouped by lineage, in the order the viewer lists them; runs of no lineage stand alone. */

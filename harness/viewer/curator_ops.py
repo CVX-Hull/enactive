@@ -156,9 +156,7 @@ def settlement(summary: dict) -> tuple[Decimal | None, bool]:
     return amount, amount is not None and complete and (isinstance(summary.get('host_end'), dict) or idle)
 
 
-def _compact(run_dir, group, label):
-    parts = (*SESSIONS, group, label)
-    summary = _json(run_dir, *parts, 'summary.json')
+def _compact(group, label, summary):
     amount, settled = settlement(summary)
     session_id = _safe(summary.get('session_id'))
     tiers = {tier for tier in _list(summary.get('applied_service_tiers')) if tier in TIERS}
@@ -272,10 +270,11 @@ def index(info: RunInfo) -> SessionIndex:
             return cached[1]
         rows, hygiene_failed = [], 0
         for group, label in members:
-            row = _compact(run_dir, group, label)
+            summary = _json(run_dir, *SESSIONS, group, label, 'summary.json')
+            row = _compact(group, label, summary)
             rows.append(row)
             if row['session_kind'] == 'hygiene':
-                hygiene_failed += _session_failed(row, _json(run_dir, *SESSIONS, group, label, 'summary.json'))
+                hygiene_failed += _session_failed(row, summary)
         rows.sort(key=lambda row: (row['started_wall'] is None, row['started_wall'] or 0, row['group'], row['label']))
         result = SessionIndex(rows, groups, _spend(rows, unread, hygiene_failed))
         _cache[run_dir] = stamp, result

@@ -119,4 +119,4 @@ owner role, inputs and pinned versions, budgets, lifecycle, provenance and reten
 
 A `container-index/1` records manifests beside the sealed evidence. Its input digests
 cover the actor's prompt and context and exclude files that hold custody or routes.
-[Tracked sidecar example](../../data/containers/397-seven-day.json)
+[Tracked sidecar example](https://github.com/CVX-Hull/enactive/blob/15b28e21/data/containers/397-seven-day.json)

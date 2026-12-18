@@ -33,9 +33,7 @@ export function spendParts(s) {
   const open = Math.max(hostOpen ?? 0, receiptOpen ?? 0);
   const unpriced = hostOpen ?? open;
   const receiptComplete = receipt ? receipt.complete === true : null;
-  const settled = host && host.spend_complete !== null
-    ? (host.spend_complete && receiptComplete !== false)
-    : receiptComplete;
+  const settled = host ? host.spend_complete && receiptComplete !== false : receiptComplete;
   const player = {usd: traced ? host.reported_cost_usd : receipt ? receipt.reported_usd : null, closed: settled === true && !open};
   const live = {usd: curator ? curator.spent_usd : null, closed: !!curator && curator.spend_complete};
   const ingestion = {usd: curator ? curator.ingestion_usd ?? null : null};
@@ -78,14 +76,14 @@ function ContextCard({s}) {
   if (!host) return html`<${Card} id="kpi-context" title="Context and cuts" big="—" sub="no host trace for this run" />`;
   const t = host.token_summary, cuts = host.context_cuts, waits = host.coverage_waits, d = host.knowledge_deliveries;
   const rescue = (cuts.by_result || {}).rescue || 0;
-  const head = d ? d.latest_version : host.knowledge_updates.latest_version;
+  const head = d.latest_version;
   return html`<${Card} id="kpi-context" title="Context and cuts" big=${`${kilo(t.p50_prompt_tokens)} tok`} sub=${`p50 prompt · max ${kilo(t.max_prompt_tokens)} · latest ${kilo(t.latest_prompt_tokens)}`} chips=${html`<${Pv} source="recorded" detail="host trace" />`}>
     <dl class="kv"><dt>Cache hit share</dt><dd>${pct(t.cache_hit_share, 1)}</dd>
       <dt>Applied cuts</dt><dd id="ctx-cuts">${cuts.applied} · ${cuts.applied - (cuts.uncovered_cuts || 0)} covered · ${cuts.uncovered_cuts || 0} uncovered${rescue ? ` · ${rescue} rescue` : ''}</dd>
       ${cuts.held_back ? html`<dt>Held back</dt><dd>${count(cuts.held_back)}</dd>` : null}
       <dt>Coverage waits</dt><dd id="ctx-waits">${waits ? `${count(waits.count)}${waits.count ? ` · longest ${secs(waits.longest_seconds)} · peak ${kilo(waits.peak_tokens)} tok` : ''}${waits.active_count ? ` · ${waits.active_count} holding now` : ''}` : '—'}</dd>
       ${host.tail_notices?.count > 0 ? html`<dt>Tail notices</dt><dd id="ctx-tail-notices">${count(host.tail_notices.count)}${noticeKinds(host.tail_notices) ? ` · ${noticeKinds(host.tail_notices)}` : ''}</dd>` : null}
-      <dt>Knowledge deliveries</dt><dd id="ctx-deliveries">${d ? count(d.total) : count(host.knowledge_updates.count)}${head ? html` · <a href=${memoryHref(head)}>head ${head}</a>` : null}</dd></dl><//>`;
+      <dt>Knowledge deliveries</dt><dd id="ctx-deliveries">${count(d.total)}${head ? html` · <a href=${memoryHref(head)}>head ${head}</a>` : null}</dd></dl><//>`;
 }
 
 function tierText(counts) {
@@ -212,7 +210,7 @@ function ReaderCoverage({s}) {
       {title: 'Status', render: r => (r.validation ? html`<span class="state ${r.validation.pass === true ? 'clear' : 'watch'}">${r.validation.pass === true ? 'passes' : r.validation.pass === false ? 'below floor' : 'unmeasured'}</span>` : html`<span class="note">not validated</span>`)}]} rows=${s.reader_coverage || []} empty="No reader coverage recorded." /><//>`;
 }
 
-const GROUPS = {survival: 'Survival', custody: 'Custody', pace: 'Pace and game time', stall: 'Stalls', mode: 'Mode', host: 'Host and spend', input: 'Input',
+const GROUPS = {survival: 'Survival', custody: 'Custody', pace: 'Pace and game time', no_effect: 'Unchanged frames', loop: 'Frame loops', mode: 'Mode', host: 'Host and spend', input: 'Input',
   knowledge: 'Knowledge', context: 'Context', working_state: 'Working state', source: 'Source reads', handoff: 'Handoffs',
   tools: 'Tool calls', needs: 'Needs', lineage: 'Lineage', run: 'Run losses'};
 /** One metric's value as words. A recorded object is read for its value, never shown as JSON. */
@@ -244,7 +242,7 @@ function Metrics({s}) {
     groups.get(title).push(m);
   }
   return html`<${Panel} title="Run facts" note=${evaluationNote(s)} span="s4"><dl class="kv"><dt>Run</dt><dd>${shortId(s.run)}</dd><dt>Decisions</dt><dd>${s.decisions ?? '—'} <${Pv} source="recorded" /></dd><dt>Episodes</dt><dd>${(s.outcome || {}).episodes ?? '—'}</dd>
-      <dt>Arm · start</dt><dd>${labels.arm || '—'} · ${labels.start || '—'}</dd><dt>Scenario</dt><dd>${labels.scenario || '—'}</dd><dt>Source commit</dt><dd>${String(facts.source_commit || '').slice(0, 7) || '—'}</dd>
+      <dt>World</dt><dd>${labels.world || '—'}</dd><dt>Lineage</dt><dd>${labels.lineage || '—'}</dd><dt>Source commit</dt><dd>${String(facts.source_commit || '').slice(0, 7) || '—'}</dd>
       <dt>Evaluator</dt><dd>core ${s.versions?.core_version} · ${s.versions?.binding_id} ${s.versions?.binding_version}</dd></dl><//>
     ${[...groups.entries()].map(([name, list]) => html`<${Panel} title=${name} span="s4"><dl class="kv metrics">${list.map(m => html`<dt>${label(m.name.split('.').slice(1).join('.'))}${m.key ? ` · ${label(m.key)}` : ''} <${Pv} source=${m.source} /><${Unvalidated} metric=${m} /></dt>
       <dd title=${metricNote(m)}>${metricText(m)} <span class="note sub">${metricNote(m)}</span></dd>`)}</dl><//>`)}

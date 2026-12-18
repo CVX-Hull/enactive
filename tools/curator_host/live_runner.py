@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 
+from harness.evaluation.registry import BINDINGS, DEFAULT_BINDING
 from harness.contracts import COVERAGE_REFUSAL_REASONS, coverage_delivery_key, wall_seconds  # noqa: E402
 from harness.curator import hint_resolutions, hygiene as curator_hygiene  # noqa: E402
 from harness.curator.gate import journal  # noqa: E402
@@ -53,7 +54,7 @@ from tools.curator_host import runtime as host_runtime  # noqa: E402
 CONFIG_SCHEMA = 'curator-runner-config/5'
 REQUIRED = {'schema', 'knowledge_root', 'arm'}
 SETTINGS = ('trigger_steps', 'ceiling_steps', 'poll_seconds', 'watch_seconds', 'op_page_limit', 'change_page_limit')
-OPTIONAL = {'service_tier', 'provider', 'flex_escalation', 'hygiene', 'upstream', 'prices', 'host', *SETTINGS}
+OPTIONAL = {'binding_id', 'service_tier', 'provider', 'flex_escalation', 'hygiene', 'upstream', 'prices', 'host', *SETTINGS}
 HOST = ('effort', 'max_requests', 'max_output_tokens', 'request_timeout_seconds', 'wall_seconds',
         'max_context_images')
 HYGIENE_FIELDS = ('enabled', 'min_windows', 'max_unexamined_steps', 'max_requests', 'wall_seconds',
@@ -110,6 +111,9 @@ def read_config(path: Path, runtime: Path) -> dict:
         raise ConfigError(f'{path}: not a {CONFIG_SCHEMA} file')
     if REQUIRED - data.keys() or data.keys() - REQUIRED - OPTIONAL:
         raise ConfigError(f'{path}: needs {sorted(REQUIRED)}; may have {sorted(OPTIONAL)}')
+    binding_id = data.get('binding_id', DEFAULT_BINDING)
+    if not isinstance(binding_id, str) or binding_id not in BINDINGS:
+        raise ConfigError(f'unknown game binding {binding_id!r}')
     knowledge = _path(data['knowledge_root'], 'knowledge_root')
     if Path(runtime).resolve()/'knowledge' not in knowledge.parents:
         raise ConfigError(f'knowledge_root must be inside {Path(runtime).resolve()/"knowledge"}')
@@ -150,7 +154,7 @@ def read_config(path: Path, runtime: Path) -> dict:
             raise ValueError('Select the OpenRouter origin or a loopback stand-in origin')
     except (ValueError, TypeError) as exc:
         raise ConfigError(str(exc)) from exc
-    return dict(knowledge_root=knowledge, arm=data['arm'],
+    return dict(knowledge_root=knowledge, binding_id=binding_id, arm=data['arm'],
                 service_tier=service_tier, provider=provider, flex_escalation=escalation, hygiene=hygiene, upstream=upstream,
                 prices=_path(data['prices'], 'prices') if 'prices' in data else host_runtime.DEFAULT_PRICES,
                 settings=settings, host=host)
@@ -580,7 +584,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConfigError('Select the runner directory belonging to the supervised run')
             enabled, world, lineage, context, session = delivery_target(run, session_id=args.session,
                                                                          root=args.runtime_root.resolve().parent)
-            repo = Repository(config['knowledge_root'], host_runtime.GAME)
+            repo = Repository(config['knowledge_root'], config['binding_id'])
             journal(repo)
             repo.ensure()
             directory.mkdir(mode=0o700, exist_ok=True)

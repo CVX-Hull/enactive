@@ -65,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_GET(self):
-        body = json.dumps(dict(schema='spectator-view/17', items=[])).encode()
+        body = json.dumps(dict(schema='spectator-view/18', items=[])).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))

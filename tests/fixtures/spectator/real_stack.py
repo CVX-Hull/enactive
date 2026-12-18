@@ -66,8 +66,7 @@ def digest(path):
 def labels(name):
     # Reuse a lineage name across worlds to exercise the composite grouping key.
     world = 'Pine Valley' if name in ('live', 'complete', 'receipt') else 'River Valley'
-    return dict(world=world, lineage='Trail survey', arm='aid' if name in ('live', 'complete', 'hostile') else 'base',
-                start='north' if world == 'Pine Valley' else 'south', scenario='trail')
+    return dict(world=world, lineage='Trail survey')
 
 
 def opening_delivery(directory, session, hostile=False):

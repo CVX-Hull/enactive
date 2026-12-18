@@ -78,7 +78,7 @@ class RunInfo:
 
     @property
     def lost(self) -> bool:
-        return bool(self.metric('run.infrastructure_loss'))
+        return bool(self.metric('run.lost'))
 
 
 def stamp(path: Path) -> tuple:

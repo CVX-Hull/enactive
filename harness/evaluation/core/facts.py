@@ -3,7 +3,7 @@ from .records import EvaluationError
 from .sources import HostEvent
 from typing import Mapping, Sequence
 
-LABEL_KEYS = ('arm', 'start', 'scenario', 'lineage', 'world')
+LABEL_KEYS = ('world', 'lineage')
 
 
 def run_facts(manifest: dict, host: Mapping[str, Sequence[HostEvent]], actors: Sequence[str]) -> dict:

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "dev-run/4: one development run in data/evaluation/runs.jsonl",
+  "title": "dev-run/5: one development run in data/evaluation/runs.jsonl",
   "description": "A verified terminal and its development-run accounting, if available.",
   "type": "object",
   "additionalProperties": false,
@@ -9,8 +9,6 @@
     "study",
     "run",
     "label",
-    "arm",
-    "start",
     "lineage",
     "session",
     "source_commit",
@@ -26,7 +24,7 @@
   ],
   "properties": {
     "schema": {
-      "const": "dev-run/4"
+      "const": "dev-run/5"
     },
     "study": {
       "description": "The GitHub issue that owns the study, e.g. 372 or 382.",
@@ -42,21 +40,6 @@
       "description": "The run's short name in its study's dated record (e.g. T1, or the run name).",
       "type": "string",
       "minLength": 1
-    },
-    "arm": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "minLength": 1
-    },
-    "start": {
-      "description": "The experiment overlay's start label (S1 to S99), or null for ordinary play.",
-      "type": [
-        "string",
-        "null"
-      ],
-      "pattern": "^S[1-9][0-9]?$"
     },
     "lineage": {
       "description": "The manifest's lineage label (e.g. L1), or null for a single-run admission.",

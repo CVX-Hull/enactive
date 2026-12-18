@@ -37,8 +37,8 @@ lineage. Preserve the previous stores as sealed evidence. Build new exports thro
 | Delivery and reads | `delivered-knowledge/7`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/3`, `player-source-availability/1`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
 | Editorial state | `player-hint/2`, `hint-resolution/2`, `curator-hint-resolutions/1`, `delayed-outcome-queue/1` |
 | Computer boundary | `computer-session/3`, `computer-request/4`, `computer-operation/3`, `computer-start/2`, `computer-ready/3`, `computer-status/4`, `player-journal/3` |
-| Closure and spectator | `campaign-receipt/11`, `player-driver/12`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/17`, `trace-projection/4` |
-| Evaluation records | `dev-run/4`, `run-metrics/2`, `probe-episodes/2` |
+| Closure and spectator | `campaign-receipt/11`, `player-driver/12`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/18`, `trace-projection/4` |
+| Evaluation records | `dev-run/5`, `run-metrics/3`, `evaluation-record/2` |
 | Actor projection | `player-computer-result/2`, `player-computer-operation/2`, `player-error/2`, `player-transport/2` |
 
 Sleep and Operational Notes are retired: no live path writes `sleep-state.sqlite3`,

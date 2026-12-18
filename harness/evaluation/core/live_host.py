@@ -17,24 +17,12 @@ def _request_counts(request):
     priced = request.dollars is not None
     cost = request.dollars or 0.0
     large = (request.cache_write_tokens or 0) > LARGE_REWRITE_CACHE_TOKENS and priced
-    player = request.role == 'player'
     return dict(requests=1, priced=int(priced), cost=cost,
         missing_usage=int(not request.usage_available and not request.pre_dispatch_refusal),
         cache=request.cache_write_dollars or 0.0 if priced else 0.0,
         cache_requests=int(priced and bool(request.cache_write_dollars)), large=int(large),
-        large_cost=cost if large else 0.0, players=int(player), retry=int(player and request.retry),
-        aborted=int(player and request.aborted), non_tool=int(player and request.non_tool_stop),
-        flagged=int(player and (request.retry or request.aborted or request.non_tool_stop))) | (
+        large_cost=cost if large else 0.0) | (
         {f'{request.rewrite_cause}_large': 1, f'{request.rewrite_cause}_cost': cost} if large else {})
-
-
-def _latencies(request):
-    start, end = request.start_ms, request.end_ms
-    fetch, first = request.fetch_ms, request.first_ms
-    return {
-        'response': end - start if request.completed and start is not None and end >= start else None,
-        'first_chunk': first - fetch if request.role == 'player' and first is not None and fetch is not None and first >= fetch else None,
-    }
 
 
 class LiveHost:
@@ -91,7 +79,10 @@ class LiveHost:
                     pending_retry = self.rows.get('retry', dumps([actor, key]))
                     requests[key] = Request(key, logical, actor, decision,
                                             event.monotonic_ms, event.wall, attempt, retry=bool(pending_retry))
-                    self.rows.put('logical', identity, dict(key=key, attempt=attempt, decision=decision))
+                    if inherited := self.rows.get('rewrite', identity):
+                        requests[key].rewrite_cause = inherited[1]
+                    self.rows.put('logical', identity, dict(previous or {}, key=key, attempt=attempt, decision=decision,
+                                                           start_ms=previous['start_ms'] if previous else event.monotonic_ms))
                 elif kind == 'provider-retry':
                     request = request_for(key, logical=fields.get('stage') == 'started')
                     if fields.get('stage') == 'started':
@@ -114,6 +105,8 @@ class LiveHost:
                             self.rows.put('accounting', str(request.decision), [self.state['tokens'], self.state['dollars']])
                     elif kind == 'request-fetch-start':
                         request.fetch_ms = event.monotonic_ms
+                        if logical := self.rows.get('logical', dumps([actor, request.logical])):
+                            logical.setdefault('first_fetch_ms', event.monotonic_ms)
                     elif kind == 'response-first-chunk':
                         request.first_ms = event.monotonic_ms
                     else:
@@ -138,8 +131,9 @@ class LiveHost:
                     exposed = kind == 'knowledge-delivery' and is_delivered_exposure(fields)
                     outcome = ('undelivered' if kind == 'knowledge-undelivered' else
                                fields.get('outcome', 'delivered' if exposed else None))
-                    if outcome in ('delivered', 'empty-suppressed', 'refused', 'undelivered'):
-                        self.knowledge[outcome] += 1
+                    if isinstance(outcome, str):
+                        outcomes = self.state.setdefault('delivery_outcomes', {})
+                        outcomes[outcome] = outcomes.get(outcome, 0) + 1
                     if exposed:
                         self.knowledge['exposed'] += 1
                         version = fields.get('version')
@@ -147,6 +141,8 @@ class LiveHost:
                         if fields.get('kind') == 'briefing':
                             self.state.setdefault('briefing', version)
                         self.state['closing'] = version
+                elif kind == 'tail-notice':
+                    self.counts['stall_notices'] += 'stall-detected' in (fields.get('kinds') or ())
                 elif kind in ('control-accepted', 'player-finish', 'settled'):
                     self._ending(state, event)
             for key, request in requests.items():
@@ -160,7 +156,7 @@ class LiveHost:
         key = fields.get('request_id')
         projection = dumps([actor, key])
         if event.type == 'context-cut':
-            if fields.get('outcome') in ('cut', 'applied'):
+            if fields.get('outcome') == 'cut':
                 self.knowledge['cuts'] += 1
                 uncovered = fields.get('uncovered_turns')
                 if type(uncovered) is int and uncovered >= 0:
@@ -218,11 +214,7 @@ class LiveHost:
             if item:
                 for key, value in _request_counts(item).items():
                     self.counts[key] += sign * value
-        before = _latencies(previous) if previous else {}
-        for series, value in _latencies(request).items():
-            if before.get(series) != value:
-                self.rows.sample(series, before.get(series), -1)
-                self.rows.sample(series, value)
+        self._save_logical(request)
         host = HostFacts((), requests=[request])
         if (omitted := self.rows.get('omitted', scoped)) is not None:
             host.omitted[request.actor, request.key] = omitted
@@ -230,6 +222,31 @@ class LiveHost:
         self.db.execute('INSERT OR REPLACE INTO requests(request_id,actor,wall,attempt,input_tokens,cache_read,cache_write,'
                         'output_tokens,dollars,retry_class,omitted_images,manifest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                         tuple(asdict(row).values()))
+
+    def _save_logical(self, request):
+        logical = self.rows.get('logical', dumps([request.actor, request.logical]))
+        before = logical.get('summary', {})
+        abort = before.get('aborted', False) or request.aborted
+        non_tool = request.stop_reason == 'stop' or before.get('non_tool', False)
+        retry = logical['attempt'] > 1 or request.retry
+        after = dict(players=True, retry=retry, aborted=abort, non_tool=non_tool,
+                     flagged=retry or abort or non_tool)
+        for key, value in after.items():
+            self.counts[key] += int(value) - int(before.get(key, False))
+        logical['summary'] = after
+        if request.completed:
+            start, fetch = logical['start_ms'], logical.get('first_fetch_ms')
+            times = {
+                'response': request.end_ms - start if start is not None and request.end_ms >= start else None,
+                'first_chunk': request.first_ms - fetch
+                if fetch is not None and request.first_ms is not None and request.first_ms >= fetch else None,
+            }
+            for series, value in times.items():
+                old = logical.get(series)
+                if old != value:
+                    self.rows.sample(series, old, -1)
+                    self.rows.sample(series, value)
+                    logical[series] = value
 
     def _tool(self, state, event, request):
         actor, fields, kind = event.actor, event.fields, event.type
@@ -348,42 +365,42 @@ class LiveHost:
     def present(self):
         return bool(self.counts['requests'])
 
-    def metrics(self, input_count, hours, external):
+    def metrics(self, decisions, hours, survival):
         counts, knowledge, tools = self.counts, self.knowledge, self.tools
         priced, dollars, players = counts['priced'], counts['cost'], counts['players']
-        no_host = None if self.present else 'no_host_trace'
-        missing = None if self.present else 'no_host'
-        reasons = 'zero_game_hours' if self.present else no_host
-        rows = [_row('pace.dollars_per_game_hour', dollars / hours if hours and self.present else None,
-                     priced, hours, None if hours and self.present else reasons),
-                _row('host.dollars_per_decision', dict(value=dollars / input_count if input_count and self.present else None,
-                     excluded=counts['missing_usage']), priced, input_count,
-                     no_host or ('missing_usage_excluded' if counts['missing_usage'] else None)),
+        missing = None if self.present else 'no_host_requests'
+        span_priced, span_dollars = 0, 0
+        if survival is not None:
+            span_priced, span_dollars = self.db.execute(
+                'SELECT COUNT(dollars), COALESCE(SUM(dollars), 0) FROM requests WHERE wall BETWEEN ? AND ?',
+                (survival['start']['wall'], survival['end_wall'])).fetchone()
+        rows = [_row('pace.dollars_per_game_hour', span_dollars / hours if hours and span_priced else None,
+                     span_priced, hours, missing or ('zero_game_hours' if not hours else
+                                                     'no_priced_requests_in_span' if not span_priced else None)),
+                _row('host.dollars_per_decision', dict(value=dollars / decisions if decisions and self.present else None,
+                     excluded=counts['missing_usage']), priced, decisions,
+                     missing or ('no_completed_decisions' if not decisions else
+                                 'missing_usage_excluded' if counts['missing_usage'] else None)),
+                _row('host.stall_notices', counts['stall_notices'], counts['stall_notices'], None),
                 _row('host.cache_write_share', counts['cache'] / dollars if dollars else None,
-                     counts['cache_requests'], dollars, None if dollars else (no_host or 'zero_dollars')),
+                     counts['cache_requests'], dollars, None if dollars else (missing or 'zero_dollars')),
                 _row('host.large_rewrite_share', counts['large_cost'] / dollars if dollars else None, counts['large'],
-                     dollars, None if dollars else (no_host or 'zero_dollars'))]
+                     dollars, None if dollars else (missing or 'zero_dollars'))]
         for cause in ('cut', 'eviction', 'unknown'):
             rows.append(_row('host.large_rewrite_share_by_cause', counts[f'{cause}_cost'] / dollars if dollars else None,
-                counts[f'{cause}_large'], dollars, None if dollars else (no_host or 'zero_dollars'), key=cause))
+                counts[f'{cause}_large'], dollars, None if dollars else (missing or 'zero_dollars'), key=cause))
         for series in ('response', 'first_chunk'):
-            values = external.get(f'{series}_ms')
             for label, fraction in (('p50', .5), ('p95', .95)):
-                if values is None:
-                    value, size = self.rows.quantile(series, fraction)
-                else:
-                    from .metrics import nearest_rank
-                    value, size = nearest_rank(values, fraction), len(values)
+                value, size = self.rows.quantile(series, fraction)
                 rows.append(_row('host.latency', value, size, players,
-                                 None if size else (no_host or 'no_samples'), key=f'{series}.{label}'))
+                                 None if size else (missing or 'no_samples'), key=f'{series}.{label}'))
         rows.append(_row('host.retry_share', dict(value=counts['flagged'] / players if players else None,
-            retries=counts['retry'], aborts=counts['aborted'], non_tool_stops=counts['non_tool']), counts['flagged'], players, no_host))
-        reads, deliveries = counts['memory_reads'], knowledge['exposed'] + knowledge['empty-suppressed']
-        rows.append(_row('knowledge.reads', reads if self.present else None, reads, None, no_host))
+            retries=counts['retry'], aborts=counts['aborted'], non_tool_stops=counts['non_tool']), counts['flagged'], players, missing))
+        reads, deliveries = counts['memory_reads'], knowledge['exposed'] + self.state.get('delivery_outcomes', {}).get('empty-suppressed', 0)
+        rows.append(_row('knowledge.reads', reads if self.present else None, reads, None, missing))
         rows.append(_row('knowledge.deliveries', deliveries if self.present else None, deliveries, knowledge['events'] or None, missing))
-        for outcome in ('delivered', 'empty-suppressed', 'refused', 'undelivered'):
-            if knowledge[outcome]:
-                rows.append(_row('knowledge.deliveries', knowledge[outcome], knowledge[outcome], knowledge['events'], key=outcome))
+        for outcome, count in sorted(self.state.get('delivery_outcomes', {}).items()):
+            rows.append(_row('knowledge.deliveries', count, count, knowledge['events'], key=outcome))
         cuts, measured, uncovered = knowledge['cuts'], knowledge['cut_fields'], knowledge['uncovered']
         rows.append(_row('context.uncovered_cuts', uncovered if self.present and (measured > 0 or cuts == 0) else None,
             uncovered, measured, missing or ('no_cuts' if not cuts else 'unrecorded_uncovered_turns' if measured < cuts else None)))
@@ -391,7 +408,7 @@ class LiveHost:
         rows.append(_row('source.ancestor_reads', counts['ancestors'] if self.present else None, counts['ancestors'],
                          sources or None, missing or ('no_source_reads' if not sources else None)))
         rows.extend(_row('tools.calls', entry, entry['calls'], counts['tools'], key=tool) for tool, entry in tools.items())
-        rows.append(_row('tools.calls', counts['zoom'] if self.present else None, counts['zoom'], sources, no_host, key='player_source+zoom'))
+        rows.append(_row('tools.calls', counts['zoom'] if self.present else None, counts['zoom'], sources, missing, key='player_source+zoom'))
         if not tools:
-            rows.append(_row('tools.calls', None, 0, 0, no_host or 'no_calls'))
+            rows.append(_row('tools.calls', None, 0, 0, missing or 'no_calls'))
         return rows

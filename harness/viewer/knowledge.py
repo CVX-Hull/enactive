@@ -45,7 +45,7 @@ AXIS_CHARACTERS = 64
 RECORD_STATE = ('branch_relation', 'lifecycle_state', 'needs_review', 'unverified_branch')
 #: The rows of a delivery's text: a briefing's or reminder's leads and index, an update's fitted delta buckets.
 DELTA_BUCKETS = ('corrections', 'state_changes', 'flag_changes', 'added_facts', 'claim_updates', 'article_changes')
-DELIVERY_ROWS = ('leads', 'index', *DELTA_BUCKETS, 'added', 'updated', 'removed')
+DELIVERY_ROWS = ('leads', 'index', *DELTA_BUCKETS)
 ID_FIELDS = frozenset(('id', 'request_id', 'receiving_player_request_id',
                        'tool_call_id', 'source_id', 'operation_id', 'actor_id', 'state_key', 'anchor',
                        'depiction_source_id', 'resolved_from'))
@@ -392,7 +392,7 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
         update = f.get('kind') == 'update'
         if (printed := briefing_printed_counts(f)) is not None:
             item['printed_counts'] = printed
-        for name in ('article_ids', 'fact_ids', 'index_ids', *(('removed_ids',) if update else ())):
+        for name in ('article_ids', 'fact_ids', 'index_ids'):
             add_ids(item, name, f.get(name))
         if update:
             item['coverage'] = marker(f.get('coverage'), blinded=True)

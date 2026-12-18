@@ -81,10 +81,10 @@ weaken either: once play is live, a viewer failure shows **viewer unavailable**
 
 <a id="spectator-view-api-spectator-view12"></a>
 
-## Spectator view API (`spectator-view/17`)
+## Spectator view API (`spectator-view/18`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/17"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/18"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -94,9 +94,14 @@ Unmatched paths under `/api/view/` return `404` with `error: "not_found"` and
 use the viewer JSON error envelope and the viewer's `no-store` and
 `nosniff` headers. Static routes keep their own responses.
 
+
+Binding presentation supplies the game-state reading rows and vital badges,
+each step's `game_time_label`, and the danger markers on the pre-death sequence.
+The raw game clock and reader values remain available with their provenance.
+
 | Route | Returns |
 | --- | --- |
-| `/api/view/runs` | One summary per known run: facts, state (`live` only for the run this viewer evaluates; `unfinished` for any other run whose store is still `live`, because its final pass never ran; otherwise `final`; `versions.state` and the summary's `state` stay the store's own `live` or `final`), outcome (hours, died, `censor_reason`), decisions, dollars, headline metrics, versions. Scans record stores read-only and caches the catalog. Skips stores with a non-current core. `skipped_non_current` counts sessions with older or otherwise non-current stores and no current Core 5 store. |
+| `/api/view/runs` | One summary per known run: facts, state (`live` only for the run this viewer evaluates; `unfinished` for any other run whose store is still `live`, because its final pass never ran; otherwise `final`; `versions.state` and the summary's `state` stay the store's own `live` or `final`), outcome (hours, died, `censor_reason`), decisions, dollars, headline metrics, versions. Scans record stores read-only and caches the catalog. Skips stores with a non-current core. `skipped_non_current` counts sessions with older or otherwise non-current stores and no current Core 6 store. |
 | `/api/view/run/<run>/summary` | Facts, evaluator outcome, recorded `custodian_receipt`, Pause conditions (below), game state with provenance, findings, ladder, metrics with `source`, `count`, `denominator`, `missing`, and reader coverage with held-out validation status. [`evaluator_freshness`, `latest_step_seq`, working-state lifecycle, `host_telemetry`, and `curator_spend`](#host-telemetry-and-curator-spend) |
 | `/api/view/run/<run>/feed?after=&limit=` | The [story feed](#story-feed): steps, context cuts, coverage waits, knowledge deliveries, working-state events and findings in one order |
 | `/api/view/run/<run>/telemetry` | The [request series](#request-telemetry), context cuts, coverage waits, costly requests, recent plan commits, curator sessions, handoffs, service tiers and spend |
@@ -114,12 +119,10 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | `/api/view/run/<run>/handoffs` | Handoffs with position, decisions to resume, carry ratio, carry size and working-state continuation metadata |
 | `/api/view/improve/changes` | Change records with per-run target, uptake and guard values for each arm, and bootstrap intervals |
 | `/api/view/improve/failures` | Failure modes from derived events and human labels: occurrences, runs, decisions and dollars inside, source |
-| `/api/view/compare?group=arm\|start&runs=` | Per group: n, deaths, censored, Kaplan–Meier with Greenwood bounds, median or `not_reached`, restricted mean to the stated horizon with a bootstrap interval, excluded runs, version facts |
-| `/api/view/explore?arm=&start=&outcome=&metric=` | Cohort rows; the metric's n, median, IQR and bootstrap interval for the median (n ≥ 5); the 12 decisions before each death |
+| `/api/view/compare?group=lineage\|world&runs=` | Per group: n, deaths, censored, Kaplan–Meier with Greenwood bounds, median or `not_reached`, restricted mean to the stated horizon with a bootstrap interval, excluded runs, version facts |
+| `/api/view/explore?world=&lineage=&outcome=&metric=` | Cohort rows; the metric's n, median, IQR and bootstrap interval for the median (n ≥ 5); the 12 decisions before each death |
 | `/api/view/run/<run>/curator` | [Runner status](#curator-runner-status), spend, compact sessions and run-filtered gate verdicts and drafts |
 | `/api/view/run/<run>/curator/session/<session_id>` | [Bounded session detail](#run-curator-sessions) from its session summary |
-| `/api/view/archive/containers?after=&limit=`, `/api/view/archive/containers/<container_id>` | The [container inventory](#archive) and one manifest |
-| `/api/view/archive/episodes` | The [tracked forgetting episodes](#archive) with anchors resolved against recorded runs |
 | `/api/view/curator-sources/draft-sources?after=&limit=` | Configured draft source labels |
 | `/api/view/curator-sources/drafts?source=&after=&limit=&snapshot=` | Paged active and archived [draft metadata](#curator-drafts) |
 | `/api/view/curator-sources/result-sources?after=&limit=` | Configured result source labels |
@@ -264,8 +267,8 @@ directories are the operator's choice.
   Diagnostics shows when no host trace is present.
   `spend_complete` is true only when every directory under `actors/` has a readable trace,
   every actor has settled, its settlement equals the events read, every start has a priced
-  response and every response a start. Otherwise the cost is a subtotal. A trace that
-  records no cost field has `null` completeness. The summary's
+  response and every response a start. Otherwise it is false and any recorded cost is
+  a subtotal. The summary's
   `dollars` stays the configured-rate estimate. `spend_reserve_reached` has the
   event `count` and the `latest` event in actor and trace order, or `null`. The latest
   event has `actor`, recorded `actor_id`, `wall_time`, the refused `request_id` and
@@ -288,8 +291,7 @@ directories are the operator's choice.
   `token_summary` has the latest, median (`p50_prompt_tokens`) and largest prompt of the
   player's own requests. `cache_hit_share` covers every response with usage.
   It divides cache reads by prompt tokens (`input + cacheRead + cacheWrite`).
-- **Knowledge.** `knowledge_updates` has the `count` of versions delivered during play and
-  the `latest_version` the player holds. `knowledge_deliveries` summarizes the
+- **Knowledge.** `knowledge_deliveries` summarizes the
   delivery kinds in the [story feed](#story-feed). `coverage_waits` summarizes
   recorded spans, active waits, longest duration and peak tokens. `service_tiers`
   gives player response counts and the latest recorded player tier.
@@ -325,7 +327,7 @@ The feed is one list, sorted and paginated by each item's integer `order`; `afte
 step, cut, knowledge delivery or working-state lifecycle event has an integer ID derived from its
 actor and trace line, or step number when there is no trace. A coverage wait uses
 the actor index and opening trace line. A finding is identified by its kind, first step, source and
-payload as text, because the evaluator renumbers its events on every pass; a stall, whose
+payload as text, because the evaluator renumbers its events on every pass; a frame-progress run, whose
 payload grows while it lasts, by the first three. Findings that state exactly the same
 thing are numbered. A finding the evaluator adds late can move the `order` of other items
 but changes no `id`, and may appear behind a cursor. The page therefore re-reads the recent
@@ -349,7 +351,7 @@ request number; neither replaces the other.
 | `knowledge_coverage` | A bounded [host milestone](player-host-telemetry.md#telemetry), with stage, actor, version, endpoint, milestone wall, and the adoption request and uncovered-operation count or refusal reason when present. |
 | `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, typed `printed_counts` (`world`, `world_compact`, `leads`, `index`, `article_fact_ids`, `read_ids_world`, `read_ids_tactical`, `handbook`, `stale_premises`, `stale_dependents`) on briefings, and recorded delta counts and preview. |
 | `working_state` | `event` identifies a plan commit (`update_plan`, `cut`, `handoff` or `finish` cause), tail notice, handoff or finish. A commit includes its `ordinal` and digests. |
-| `finding` | `finding_kind` (`stall`, `death`, `custody_stop`, `handoff` or `run_end`), `seq_end`, `source`, `payload` |
+| `finding` | `finding_kind` (`no_effect`, `loop`, `death`, `custody_stop`, `handoff` or `run_end`), `seq_end`, `source`, `payload` |
 
 An applied cut joins a delivered post-cut briefing using the cut's request ID and
 the briefing's `receiving_player_request_id` within the same actor. It exposes
@@ -513,8 +515,7 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
   and original trace line (with `outcome: "undelivered"` rows labelled as attempted
   rather than delivered in the page). An update event also has `outcome`, `previous_version`,
   its coverage marker, its fitted `DELTA_BUCKETS` (`corrections`, `state_changes`, `flag_changes`,
-  `added_facts`, `claim_updates`, `article_changes`) and `delta_ids` (older archived updates retain
-  `removed_ids` and `added`/`updated`/`removed` rows). Selection, delivery and an explicit read are distinct.
+  `added_facts`, `claim_updates`, `article_changes`) and `delta_ids`. Selection, delivery and an explicit read are distinct.
   Missing delivery text or a missing join stays unavailable; proximity proves no use.
 - `snapshot_status` is `verified`, `unavailable`, `hash_unavailable` or
   `hash_mismatch`. Entries are served only after the actor's version-matched
@@ -788,51 +789,10 @@ body and error message. Host paths are withheld.
 
 ### Archive
 
-The Archive page shows the tracked container inventory and forgetting probes.
-The container and probe roots default to `data/containers` and
-`data/evaluation/probes`. Tests can override them with `create_app(frame_sources=)`.
-The viewer's run routes read current `campaign-run/20` sessions. Explicit offline
-tools use [the historical readers](measurement-tools.md#trace-projection) to inspect
-indexed sealed runs.
-
-- **Containers.** Every `data/containers/*.json` index (`container-index/1`), each manifest
-  checked with `harness.trace.sidecar.validate`. The list pages like the run list: `items`
-  (`id`, `kind`, `owner_role`, `lifecycle_state`, `retention_policy`, `evidence_study`,
-  `index_study`), `total`, `kinds`. The detail route returns `container` (the manifest
-  unchanged) and `index_study`; an unknown ID is `404 unknown_container`. An invalid
-  manifest, index or repeated ID refuses the routes with `500 invalid_container` or
-  `bad_data_file`; the inventory never lists a manifest that does not validate. Age is not
-  reported, because a sealed manifest records no creation time.
-- **Episodes.** `lineages`, one per `data/evaluation/probe-episodes/*/episodes.json`
-  (`probe-episodes/2`, validated by `harness.evaluation.core.probes.episodes`), followed by
-  the sealed `probe-episodes/1` lineages the isolated historical reader
-  (`python -m harness.historical.probes --out FILE`) decoded into the file
-  `--sealed-episodes FILE` names. The viewer never decodes `/1` itself.
-  - **Each lineage** has `lineage`, `study`, `note`, `source` and its `episodes`.
-  - **Each episode** has `id`, `title`, `fact`, `record` (a memory record ID prefix or null)
-    and `lost_at`. It also has `probe` (`boundary`, `failing`, `costly`, and `annotation`,
-    which is `blinded` or `adjudicated`), and the anchors `observed`, `needed` and
-    `acted_without` (null when not recorded).
-  - **Each anchor** has the recorded `run`, `actor`, `frame` and `text`, plus `source_id`
-    (the frame), `container` (the manifest describing the frame's session, or null),
-    `available`, `availability` (`retained`, `evicted` or `missing`) and `reason`.
-  - **`run`** is the catalog run name for the frame's session. An anchor without a frame,
-    or whose session is absent from the catalog, keeps its recorded run name.
-  - **`available`** is true only when `/api/view/run/<run>/frame/<source_id>` would serve
-    that frame now. Otherwise `reason` is one of:
-    - `no_frame`;
-    - `run_not_in_catalog`;
-    - `ambiguous_run`: another session's run has the same name, and that route resolves the
-      name to it;
-    - that route's own error code. An unreadable store gives `record_unavailable` for that
-      anchor rather than failing the route.
-
-  The page opens anchors through the per-run views; frames are served only by that route.
-  Anchor checks reuse the [frame verification cache](#recorded-frames).
-
-The gateway forwards only the statuses listed under
-[Control path and viewer](#control-path-and-viewer), so a `500` from these
-routes reaches the page as "viewer unavailable".
+The Archive page shows the operator's configured curator drafts, gate results
+and session receipts. Its sources are lineage-wide. The per-run curator route
+filters its evidence to the selected run. Use the [historical inspection
+tools](measurement-tools.md#trace-projection) for indexed sealed runs.
 
 ## Pause conditions
 

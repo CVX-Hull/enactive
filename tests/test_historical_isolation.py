@@ -257,49 +257,6 @@ def test_live_evaluation_ignores_retired_tools_and_fields(tmp_path):
         assert not any(tool in path.read_text() for tool in retired_tools), path
 
 
-def test_sealed_probe_episodes_and_benchmark_projections_are_read_only_historical_derivations(tmp_path):
-    """Pass 4 #11: only the registered sealed `probe-episodes/1` lineages decode, from the historical reader, into the
-    derived file the recorded viewer takes; no live package names the historical decoders."""
-    from harness.historical import probes
-    from harness.viewer.frame import SEALED_EPISODES_SCHEMA, read_sealed_episodes
-
-    tracked = probes.PROBES / '397' / 'episodes.json'
-    before = tracked.read_bytes()
-    documents = probes.sealed_documents()
-    assert [document['schema'] for document in documents] == ['probe-episodes/1'] and tracked.read_bytes() == before
-    root = tmp_path / 'probes'
-    for lineage in ('397', '999'):
-        (root / lineage).mkdir(parents=True)
-        (root / lineage / 'episodes.json').write_bytes(before)    # an unregistered lineage is never read
-    assert probes.sealed_documents(root) == documents
-    out = tmp_path / 'sealed.json'
-    assert probes.main(['--out', str(out), '--root', str(root)]) == 0
-    assert probes.SEALED_EPISODES_SCHEMA == SEALED_EPISODES_SCHEMA
-    assert read_sealed_episodes(out) == documents
-    live = Path(__file__).resolve().parents[1] / 'harness'
-    for package in ('viewer', 'evaluation', 'trace', 'player'):
-        for path in (live / package).rglob('*.py'):
-            text = path.read_text()
-            assert 'harness.historical' not in text.replace('`python -m harness.historical.probes', ''), path
-
-
-def test_probes_module_entry_point_runs_as_a_script(tmp_path):
-    """Pass 4 R2 #13: `python -m harness.historical.probes` defines its readers before its entry point runs, so the
-    command writes the decoded sealed lineages instead of failing on a name defined below the guard."""
-    import subprocess
-    import sys
-
-    from harness.historical import probes
-    from harness.viewer.frame import read_sealed_episodes
-
-    out = tmp_path / 'sealed.json'
-    root = Path(__file__).resolve().parents[1]
-    done = subprocess.run([sys.executable, '-m', 'harness.historical.probes', '--out', str(out)], cwd=root,
-                          capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0, done.stderr
-    assert read_sealed_episodes(out) == probes.sealed_documents()
-
-
 def test_six_sealed_wave1_admissions_read_at_their_original_versions(tmp_path):
     import shutil
     from unittest.mock import patch

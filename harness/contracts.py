@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 import sys
 
-SPECTATOR_VIEW = 'spectator-view/17'
+SPECTATOR_VIEW = 'spectator-view/18'
 COMPUTER_STATUS = 'computer-status/4'
 COMPUTER_SOURCE = 'computer-source/1'
 COMPUTER_PAUSE = 'computer-pause/1'
@@ -126,9 +126,6 @@ CURATOR_GATE = 'curator-gate/3'
 CURATOR_COVERAGE = 'curator-coverage/2'
 CONTAINER_INDEX = 'container-index/1'
 CONTAINER_MANIFEST = 'container-manifest/1'
-SEALED_PROBE_EPISODES = 'sealed-probe-episodes/1'
-SEALED_PROBE_SOURCE = 'probe-episodes/1'  # Source schema of decoded sealed episodes.
-LIVE_PROBE_EPISODES = 'probe-episodes/2'
 
 CONTRACTS: dict[str, str] = dict(
     SPECTATOR_VIEW=SPECTATOR_VIEW,
@@ -168,9 +165,6 @@ CONTRACTS: dict[str, str] = dict(
     CURATOR_COVERAGE=CURATOR_COVERAGE,
     CONTAINER_INDEX=CONTAINER_INDEX,
     CONTAINER_MANIFEST=CONTAINER_MANIFEST,
-    SEALED_PROBE_EPISODES=SEALED_PROBE_EPISODES,
-    SEALED_PROBE_SOURCE=SEALED_PROBE_SOURCE,
-    LIVE_PROBE_EPISODES=LIVE_PROBE_EPISODES,
 )
 
 ROOT = Path(__file__).resolve().parents[1]

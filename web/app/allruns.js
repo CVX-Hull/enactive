@@ -33,7 +33,7 @@ function LineageRow({run, previous}) {
   const {data, error} = useView(runPath(run.session, 'summary'), run.state === 'live' ? 10000 : 0);
   const p = data ? spendParts(data) : null;
   const host = data && data.host_telemetry;
-  const delivered = host?.knowledge_deliveries?.latest_version || host?.knowledge_updates?.latest_version;
+  const delivered = host?.knowledge_deliveries?.latest_version;
   const head = delivered || data?.published_knowledge_head;
   const plan = data?.working_state?.latest || data?.working_state?.initial;
   const admission = admissionOf(run);

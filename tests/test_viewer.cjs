@@ -178,6 +178,7 @@ test('Memory links articles, facts, live citations and the host Usage & Claims r
   await S.until(page, () => document.querySelector('.knowledge-reader')?.innerText.includes('briefing · delivered'));
   await disclosure('.knowledge-reader details');
   assert.match(await text('#kb-usage'), /Recorded knowledge and public reports.*briefing · delivered/);
+  assert.match(await text('#kb-usage'), /Evaluator outcome.*\blost: no\b/is);
   assert.match(await text('#kb-usage'), /Delivered lead: Finding water \(article · fact_ids: fact-water\): The stream is east of the trail\./);
   assert.equal(await page.$eval('[data-hint-kind="question"]', row => row.dataset.hintAbout), '["water-location"]');
   assert.match(await text('[data-hint-resolution="incorporated"]'), /incorporated · v1 · fact-water/);
@@ -283,20 +284,26 @@ test('All runs groups the same lineage name by world and Compare and Explore req
 
   await go('#runs/explore', '#cohorttable tbody tr');
   const before = await page.$$eval('#cohorttable tbody tr', rows => rows.length);
-  const filtered = page.waitForResponse(r => r.url().includes('/api/view/explore?arm=aid'));
-  await page.select('#cohortf select[data-cf="arm"]', 'aid');
+  const filtered = page.waitForResponse(r => r.url().includes('/api/view/explore?world=Pine%20Valley'));
+  await page.select('#cohortf select[data-cf="world"]', 'Pine Valley');
   assert.equal((await filtered).status(), 200);
   await S.until(page, n => {
     const rows = [...document.querySelectorAll('#cohorttable tbody tr')];
-    return rows.length > 0 && rows.length < n && rows.every(r => r.cells[1].textContent === 'aid');
+    return rows.length > 0 && rows.length < n && rows.every(r => r.cells[1].textContent === 'Pine Valley');
   }, before);
 
   await go('#runs/compare', '[data-section="compare"] tbody tr');
-  assert.match(await text('[data-section="compare"]'), /Survival by arm.*not reached.*Are these runs comparable/i);
-  const split = page.waitForResponse(r => r.url().endsWith('/api/view/compare?group=start'));
+  assert.match(await text('[data-section="compare"]'), /Survival by lineage.*not reached.*Are these runs comparable/i);
+  const split = page.waitForResponse(r => r.url().endsWith('/api/view/compare?group=world'));
   await page.click('#strat');
   assert.equal((await split).status(), 200);
-  await S.until(page, () => [...document.querySelectorAll('[data-section="compare"] tbody tr')].some(r => r.cells[0].textContent === 'north'));
+  await S.until(page, () => [...document.querySelectorAll('[data-section="compare"] tbody tr')].some(r => r.cells[0].textContent === 'Pine Valley'));
+
+  await go('#runs/archive', '#archive-nav');
+  const archive = await text('#archive-nav');
+  assert.doesNotMatch(archive, /Forgetting episodes|Containers/);
+  const retired = (await fetch(`${fx.origin}/api/view/archive/episodes`)).status;
+  assert.equal(retired, 404);
 });
 
 test('hostile run, tool, finding and knowledge bytes are rendered as inert text', async () => {

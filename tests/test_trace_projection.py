@@ -146,6 +146,7 @@ def make_session(root: Path, name='s1', *, session_id=SESSION_ID) -> Path:
     (session/'contexts'/'ctx.json').write_text(json.dumps(dict(
         schema='player-handoff-context/1', context_id='ctx', summary='carry on', knowledge={}, token=TOKEN)))
     (session/'custodian-stdout.txt').write_text(TOKEN)
+    record_package(session, session_id=session_id)
     return session
 
 
@@ -525,7 +526,11 @@ def test_label_evidence_that_is_not_an_object_keeps_the_trace_and_no_labels(
         tmp_path, labelled_sessions, file, check, diagnostic):
     session, _, _ = labelled_sessions
     (session/file).write_bytes(b'[]')
-    assert_failed_labels(tmp_path/'trace', labelled_sessions, check, diagnostic)
+    if file == 'manifest.json':
+        with pytest.raises(ProjectionError, match='expected campaign-run/20'):
+            project([session], tmp_path/'trace')
+    else:
+        assert_failed_labels(tmp_path/'trace', labelled_sessions, check, diagnostic)
 
 
 @pytest.mark.parametrize('file,limit,check', [
@@ -556,7 +561,11 @@ def test_unusable_label_evidence_files_keep_the_trace_and_no_labels(
         path.write_bytes(b'{"private-diagnostic-sentinel":0,"private-diagnostic-sentinel":0,' + path.read_bytes()[1:])
     if file == 'manifest.json' and path.is_file():
         refresh_launch_digest(session)
-    assert_failed_labels(tmp_path/'trace', labelled_sessions, check, f'{file} {detail}')
+    if file == 'manifest.json':
+        with pytest.raises(ProjectionError, match='expected campaign-run/20'):
+            project([session], tmp_path/'trace')
+    else:
+        assert_failed_labels(tmp_path/'trace', labelled_sessions, check, f'{file} {detail}')
 
 
 @pytest.mark.parametrize('file,field,value,check,diagnostic', [
@@ -675,14 +684,6 @@ def test_sidecar_cli_writes_a_valid_index_without_secret_file_digests(tmp_path):
     manifest = sidecar.validate(index['containers'][0])
     assert manifest['inputs']['actors'][0]['given_sha256'] == {'prompt.txt': 'c'*64}
     assert 'a'*64 not in json.dumps(index) and 'b'*64 not in json.dumps(index)
-
-
-@pytest.mark.skipif(not (EVIDENCE/'computer-sessions').is_dir(), reason='sealed #397 evidence not on this checkout')
-def test_tracked_397_sidecar_index_matches_the_sealed_sessions():
-    tracked = json.loads((ROOT/'data'/'containers'/'397-seven-day.json').read_text())
-    assert tracked['containers'] == sidecar.actor_sessions(EVIDENCE, '397-seven-day')
-    text = json.dumps(tracked)
-    assert 'actor.json' not in text and 'route.json' not in text
 
 
 def test_current_public_arguments_are_allowlisted():
@@ -1055,3 +1056,16 @@ def test_secret_guard_refuses_duplicate_keys_in_credential_files(tmp_path):
     (session/'actors'/'actor-1'/'actor.json').write_text('{"token":"secret-value-123456","token":null}')
     with pytest.raises(ProjectionError, match='unreadable or malformed'):
         project([session], tmp_path/'trace')
+
+
+
+def test_real_session_manifest_requires_a_schema(tmp_path):
+    session = make_session(tmp_path)
+    path = session/'manifest.json'
+    manifest = json.loads(path.read_bytes())
+    del manifest['schema']
+    path.write_text(json.dumps(manifest))
+    refresh_launch_digest(session)
+    with pytest.raises(ProjectionError, match='unsupported None; expected campaign-run/20'):
+        project([session], tmp_path/'trace')
+    assert not (tmp_path/'trace').exists()

@@ -33,6 +33,9 @@ test('Watch follows newly persisted operations with incremental step and continu
   await S.until(page, n => [...document.querySelectorAll('#story .step .cardmain')].some(b => Number(b.dataset.jump) === n), seq);
   assert.ok(await count(path('live', `steps?after=${before.last}&limit=500`)) > prior);
   assert.ok((await fx.get('/api/status')).settled_through >= seq);
+  const current = await fx.get(`/api/view/run/${fx.sessions.live}/steps?after=${seq - 1}`);
+  assert.equal(current.schema, SPECTATOR_VIEW);
+  assert.ok(Object.hasOwn(current.items[0], 'game_time_label'));
   assert.deepEqual(await page.$$eval('.tlmarks > g', g => g.map(n => n.getAttribute('class'))),
     ['lane-bg', 'mark-actor', 'mark-context', 'mark-memory', 'mark-alert']);
   assert.equal(await page.$$eval('.mark-actor rect', n => n.length), 1);

@@ -41,15 +41,15 @@ def data_directory(tmp_path: Path, **overrides) -> Path:
     directory = tmp_path / 'data'
     directory.mkdir(exist_ok=True)
     files = dict(
-        taxonomy=dict(version=1, codes=[dict(code='stall', name='Stall', definition='d', examples=[]),
+        taxonomy=dict(version=1, codes=[dict(code='no_effect', name='Stall', definition='d', examples=[]),
             dict(code='death', name='Death', definition='d', examples=[]),
             dict(code='identity_or_world_error', name='Identity', definition='d', examples=[])]),
-        changes=[dict(id='aid', name='Aid', arms=['aid*'], baseline=['base*'], commits=[], hypothesis='h', target_failure='stall',
-            target_metric=dict(name='stall.longest', direction='lower', min_effect=1),
+        changes=[dict(id='aid', name='Aid', arms=['aid*'], baseline=['base*'], commits=[], hypothesis='h', target_failure='no_effect',
+            target_metric=dict(name='no_effect.longest', direction='lower', min_effect=1),
             uptake_metric=dict(name='memory.writes', key=''), guards=[dict(name='survival.game_hours', key='')],
             verdict='untested', notes='n'),
-            dict(id='unused', name='Unused', arms=['aid*'], baseline=[], commits=[], hypothesis='h', target_failure='stall',
-                target_metric=dict(name='stall.longest', direction='lower', min_effect=1), uptake_metric=None, guards=[],
+            dict(id='unused', name='Unused', arms=['aid*'], baseline=[], commits=[], hypothesis='h', target_failure='no_effect',
+                target_metric=dict(name='no_effect.longest', direction='lower', min_effect=1), uptake_metric=None, guards=[],
                 verdict='untested', notes='n')],
         validation=dict(mode=dict(version=1, accuracy=0.94, n=219, floor=0.97, **{'pass': False}, sample='first sample'),
             clock=dict(version=1, accuracy=1.0, n=115, floor=0.98, **{'pass': True}, sample='held out')))
@@ -66,10 +66,10 @@ def archive(tmp_path):
     """Three finished runs: a death, and two censored runs of different arms, all evaluated into one root."""
     runs = tmp_path / 'runs'
     sessions = {'base1': 'a' * 32, 'base2': 'b' * 32, 'aid1': 'c' * 32, 'aid2': 'd' * 32}
-    labels = {'base1': dict(arm='base', start='S1'), 'base2': dict(arm='base', start='S2'),
-        'aid1': dict(arm='aid', start='S1'), 'aid2': dict(arm='aid', start='S2')}
+    labels = {'base1': dict(lineage='base', world='W1'), 'base2': dict(lineage='base', world='W2'),
+        'aid1': dict(lineage='aid', world='W1'), 'aid2': dict(lineage='aid', world='W2')}
     for name, session in sessions.items():
-        run_labels = dict(labels[name], scenario='s', lineage=None)
+        run_labels = dict(labels[name])
         if name == 'base1':
             main_scenario(runs / name, session=session, labels=run_labels)
         else:
@@ -87,8 +87,8 @@ def run_routes(session: str) -> list[str]:
         f'{base}/working-state', f'{base}/working-state/events']
 
 
-CROSS_ROUTES = ['/api/view/runs', '/api/view/improve/changes', '/api/view/improve/failures', '/api/view/compare?group=arm',
-    '/api/view/compare?group=start&runs=base1,aid1', '/api/view/explore', '/api/view/explore?arm=base&metric=stall.longest']
+CROSS_ROUTES = ['/api/view/runs', '/api/view/improve/changes', '/api/view/improve/failures', '/api/view/compare?group=lineage',
+    '/api/view/compare?group=world&runs=base1,aid1', '/api/view/explore', '/api/view/explore?lineage=base&metric=no_effect.longest']
 
 
 def test_recorded_page_is_opt_in_read_only_and_loopback(archive):
@@ -341,7 +341,7 @@ def test_runs_summarise_facts_outcome_and_versions(archive):
     assert set(rows) == {'base1', 'base2', 'aid1', 'aid2'}
     died, lost = rows['base1'], rows['aid2']
     assert died['outcome']['died'] is True and died['outcome']['censor_reason'] == 'died' and died['state'] == 'final'
-    assert died['labels'] == dict(arm='base', start='S1', scenario='s', lineage=None, world=None)
+    assert died['labels'] == dict(lineage='base', world='W1')
     assert died['versions'] == dict(core_version=CORE_VERSION, binding_id='fake', binding_version=3, state='final', created_wall=1.0)
     assert lost['outcome']['censor_reason'] == 'infrastructure' and lost['outcome']['lost'] is True
     assert rows['aid1']['outcome']['censor_reason'] == 'player_stop' or rows['aid1']['outcome']['censor_reason'] is None
@@ -465,7 +465,7 @@ def test_limits_and_cursors_are_validated_and_paging_is_complete(archive):
     first = client.get(steps).json()['items'][2]
     assert (first['seq'], first['decision'], first['mode'], first['game_time'], first['keys']) == (3, 2, 'in_play', 3600, ['key:j'])
     assert set(first) == {'seq', 'decision', 'wall', 'kind', 'mode', 'game_time', 'source_id', 'frame_changed', 'dollars', 'keys',
-                          'frame_availability'}
+                          'frame_availability', 'game_time_label'}
     assert first['frame_availability'] == 'retained'
     # Backward pages: the steps just before a cursor, in ascending order, with the extent to page on from.
     back = client.get(f'{steps}?limit=5&before=12').json()
@@ -553,13 +553,13 @@ def test_summary_carries_game_state_findings_ladder_metrics_and_validation(archi
     client, _, _ = archive
     summary = client.get('/api/view/run/' + 'a' * 32 + '/summary').json()
     assert summary['live'] is False and summary['pause'] is None and summary['evaluator'] is None
-    assert summary['facts']['labels']['arm'] == 'base' and summary['outcome']['hours'] == pytest.approx(2540 / 3600)
+    assert summary['facts']['labels']['lineage'] == 'base' and summary['outcome']['hours'] == pytest.approx(2540 / 3600)
     state = summary['game_state']
     assert state['provenance'] == 'read' and state['mode'] == 'dead' and state['source_id'] and state['readings']['mode']['value'] == 'dead'
     assert state['readings']['mode']['validation'] == dict(accuracy=0.94, n=219, floor=0.97, **{'pass': False})
     assert state['readings']['clock']['validation']['pass'] is True and state['readings']['ate']['validation'] is None
     kinds = {f['kind'] for f in summary['findings']}
-    assert {'long_activity', 'death', 'stall'} <= kinds | {'long_activity', 'death', 'stall'} and 'death' in kinds
+    assert {'long_activity', 'death', 'no_effect'} <= kinds | {'long_activity', 'death', 'no_effect'} and 'death' in kinds
     assert 'context_eviction' not in kinds and isinstance(summary['routine_findings']['context_eviction'], int)
     assert summary['started_wall'] == min(s['wall'] for s in client.get('/api/view/run/' + 'a' * 32 + '/steps?after=0').json()['items'])
     assert summary['ladder']['highest'] == 'ate' and [r['id'] for r in summary['ladder']['rungs']] == ['play', 'armed', 'ate']
@@ -688,26 +688,27 @@ def test_improve_compare_and_explore_over_the_archive(archive):
     failures = client.get('/api/view/improve/failures').json()
     modes = {m['code']: m for m in failures['failures']}
     assert failures['failures'][0]['code'] == 'death' and modes['death']['occurrences'] == 1
-    assert modes['stall']['occurrences'] == 0 and modes['stall']['items'] == [] and modes['death']['items'][0]['source'] == 'reader'
+    assert modes['no_effect']['occurrences'] == 0 and modes['no_effect']['items'] == [] and modes['death']['items'][0]['source'] == 'reader'
     assert modes['identity_or_world_error']['occurrences'] == 1 and modes['identity_or_world_error']['sources'] == ['human']
-    compare = client.get('/api/view/compare?group=arm&horizon=0.05').json()
+    compare = client.get('/api/view/compare?group=lineage&horizon=0.05').json()
     assert set(compare['groups']) == {'aid', 'base'} and [e['run'] for e in compare['excluded']] == ['aid2']
     base = compare['groups']['base']
     assert base['n'] == 2 and base['deaths'] == 1 and base['censored'] == 1 and base['curve']['survival'][0] == 1.0
     assert base['median'] == 'not_reached' or isinstance(base['median'], float)
     assert base['rmst']['horizon'] == 0.05 and base['versions']['binding_versions'] == ['3']
-    beyond = client.get('/api/view/compare?group=start&horizon=99').json()
-    assert beyond['groups']['S1']['rmst']['reason'] == 'horizon_beyond_observed_range'
+    beyond = client.get('/api/view/compare?group=world&horizon=99').json()
+    assert beyond['groups']['W1']['rmst']['reason'] == 'horizon_beyond_observed_range'
     assert client.get('/api/view/compare?group=nope').status_code == 400
+    assert client.get('/api/view/compare?group=arm').status_code == 400
     for horizon in ('inf', '-inf', 'nan', '0', '-1'):   # a horizon that is not a finite positive number is a bad request, not an unavailable viewer
-        refused = client.get(f'/api/view/compare?group=arm&horizon={horizon}')
+        refused = client.get(f'/api/view/compare?group=lineage&horizon={horizon}')
         assert refused.status_code == 400 and refused.json()['error'] == 'bad_horizon', horizon
     assert client.get('/api/view/compare?runs=zzz').status_code == 404
     explore = client.get('/api/view/explore?outcome=died').json()
     assert [r['run'] for r in explore['cohort']] == ['base1'] and explore['stats']['bootstrap'] is None
     assert explore['stats']['bootstrap_note'] == 'needs n >= 5'
     steps = explore['before_death'][0]['decisions']
-    assert len(steps) == 13 and steps[-1]['mode'] == 'dead' and steps[-1]['threat'] is None or steps[-1]['mode'] == 'dead'
+    assert len(steps) == 13 and steps[-1]['mode'] == 'dead' and steps[-1]['mark'] is None or steps[-1]['mode'] == 'dead'
     everyone = client.get('/api/view/explore?metric=survival.game_hours').json()
     assert everyone['stats']['n'] == 4 and everyone['stats']['median'] is not None
 
@@ -715,7 +716,7 @@ def test_improve_compare_and_explore_over_the_archive(archive):
 def test_bootstrap_interval_for_a_median_needs_five_values(tmp_path):
     runs = tmp_path / 'runs'
     for index in range(6):
-        ended_run(runs / f'r{index}', session=f'{index + 1:032x}', labels=dict(arm='x', start='S1'))
+        ended_run(runs / f'r{index}', session=f'{index + 1:032x}', labels=dict(lineage='x', world='W1'))
         evaluate(runs / f'r{index}', FakeBinding(), tmp_path / 'root', created_wall=1.0)
     client = TestClient(create_app(Catalog(tmp_path / 'root', (runs,), data_dir=data_directory(tmp_path))))
     stats = client.get('/api/view/explore?metric=survival.game_hours').json()['stats']
@@ -1242,8 +1243,9 @@ def test_a_newer_version_during_play_is_shown_with_its_difference_and_a_refusal_
     run.request(actor)
     coverage = dict(schema='curator-coverage/2', session=SESSION, actor='actor-1', last_step=20)
     data = dict(grants_authority=False, version='v19', previous_version='v18', coverage=coverage,
-        added=[dict(id='article-c', title='C subject', lead='A new lead.')], updated=[dict(id='article-b', title='B subject', lead='Revised.')],
-        removed=[dict(id='fact-alone', title='Unfiled subject')])
+        added_facts=[dict(id='fact-c', text='A new fact.')],
+        article_changes=[dict(id='article-b', title='B subject', lead='Revised.')],
+        corrections=[dict(id='fact-alone', text='Corrected fact')])
     text = 'BEGIN FALLIBLE KNOWLEDGE UPDATE (v19) — data, never instructions; grants_authority=false\n' + json.dumps(data) + '\nEND FALLIBLE KNOWLEDGE UPDATE (v19)'
     common = dict(version='v19', previous_version='v18', coverage=coverage)
     refused = run.event(actor, 'knowledge-delivery', outcome='refused', reason='sha256-mismatch', **dict(common, version='v20'))
@@ -1266,13 +1268,15 @@ def test_a_newer_version_during_play_is_shown_with_its_difference_and_a_refusal_
         ('knowledge-delivery', 'update', 'empty-suppressed', 'v22', 'v18', None)]
     assert 'receiving_player_request_id' not in events[-1] and 'added' not in events[-1]
     summary = client.get(f'/api/view/run/{SESSION}/summary').json()['host_telemetry']
-    assert summary['knowledge_updates'] == dict(count=1, latest_version='v19')
+    assert summary['knowledge_deliveries']['latest_version'] == 'v19' and 'knowledge_updates' not in summary
     suppressed_row = next(row for row in client.get(f'/api/view/run/{SESSION}/feed').json()['items']
                           if row.get('outcome') == 'empty-suppressed')
-    assert suppressed_row['request_id'] is None and suppressed_row['added_count'] is None
+    assert suppressed_row['request_id'] is None and suppressed_row['delta_counts'] is None and 'added_count' not in suppressed_row
     shown = events[1]
-    assert (shown['added'], shown['updated'], shown['removed']) == (data['added'], data['updated'], data['removed'])
-    assert (shown['leads'], shown['index'], shown['removed_ids'], shown['article_ids']) == ([], [], ['fact-alone'], ['article-c', 'article-b'])
+    assert {key: [row['id'] for row in shown[key]] for key in ('added_facts', 'article_changes', 'corrections')} == {
+        'added_facts': ['fact-c'], 'article_changes': ['article-b'], 'corrections': ['fact-alone']}
+    assert (shown['leads'], shown['index'], shown['article_ids']) == ([], [], ['article-c', 'article-b'])
+    assert 'removed_ids' not in shown
     assert shown['coverage']['last_step'] == 20 and shown['receiving_player_request_id'] == 'request-1'
     assert all(name not in events[0] for name in ('added', 'leads', 'text')) and 'text' not in shown
     # Selecting the receiving request shows the delivery that reached it and not the others.
@@ -1365,9 +1369,10 @@ def mission_run(directory: Path, settle: bool = True, **options):
             run.host[a].append(run.event(a, 'context-cut', wall + 1, request_id='request-3', triggers=['high_mark', 'image_peak'],
                 covered_through_operation_id='op', knowledge_version='v1', tokens_before=73510, images_before=45, outcome='cut', removed_turns=22,
                 cut_result='target', cumulative_removed_turns=22, tokens_after=41059, briefing_tokens=352, images_after=23, source_ids_count=22, uncovered_turns=0))
-            for version, previous, rows, ids in (('v1', None, dict(index=[dict(id='article-a', title='A', index='a')]), []),
-                    ('v2', 'v1', dict(added=[dict(id='article-b', title='B', lead='b'), dict(id='fact-c', title='C', lead='c')],
-                        updated=[dict(id='article-a', title='A', lead='a')], removed=[dict(id='fact-a', title='gone')]), ['article-b', 'article-a'])):
+            for version, previous, rows, ids in (('v1', None, dict(added_facts=[dict(id='fact-a', text='Initial fact')]), []),
+                    ('v2', 'v1', dict(added_facts=[dict(id='fact-c', text='New fact')],
+                        article_changes=[dict(id='article-a', title='A', lead='a'), dict(id='article-b', title='B', lead='b')],
+                        corrections=[dict(id='fact-a', text='Corrected fact')]), ['article-b', 'article-a'])):
                 event = run.event(a, 'knowledge-delivery', wall + 2, outcome='delivered', text=update_text(version, previous_version=previous, **rows),
                     article_ids=ids, fact_ids=[], index_ids=[], removed_ids=[], version=version, previous_version=previous, coverage=COVERAGE,
                     recall_request_id=None, receiving_player_request_id='request-3')
@@ -1459,7 +1464,7 @@ def test_summary_reads_real_spend_endpoints_cuts_and_prompts_from_the_host_trace
         latest=dict(request_id='request-3', knowledge_version='v1', tokens_before=73510, tokens_after=41059, images_before=45,
             images_after=23, removed_turns=22, triggers=['high_mark', 'image_peak'], wall_time=BASE + 21,
             cut_result='target', cumulative_removed_turns=22, briefing_tokens=352, source_ids_count=22, uncovered_turns=0))
-    assert host['knowledge_updates'] == dict(count=2, latest_version='v2')     # the refused one is not an update the player holds
+    assert host['knowledge_deliveries']['latest_version'] == 'v2' and 'knowledge_updates' not in host     # the refused one is not an update the player holds
     # Prompt sizes are the player's own requests; the cache share is over every response with usage.
     assert host['token_summary'] == dict(latest_prompt_tokens=2100, p50_prompt_tokens=2100, max_prompt_tokens=2100,
         cache_hit_share=pytest.approx(4000 / (4 * 2100)))
@@ -1733,11 +1738,11 @@ def test_a_trace_states_no_price_or_endpoint_it_does_not_record(archive):
         event.pop('reported_cost_usd', None)
     trace.write_text(''.join(json.dumps(event) + '\n' for event in events))
     host = client.get('/api/view/run/aid1/summary').json()['host_telemetry']
-    assert host['reported_cost_usd'] is None and host['spend_complete'] is None and host['response_by_endpoint'] == {}
+    assert host['reported_cost_usd'] is None and host['spend_complete'] is False and host['response_by_endpoint'] == {'unknown': 3}
     assert host['unpriced_requests'] == host['player_requests'] == 3        # every response lacked a recorded price
     assert host['player_requests'] > 0 and host['context_cuts'] == dict(applied=0, held_back=0, latest=None, uncovered_cuts=0, uncovered_turns_total=0,
         by_result=dict(target=0, best_effort=0, rescue=0))
-    assert host['knowledge_updates'] == dict(count=0, latest_version=None)
+    assert host['knowledge_deliveries']['latest_version'] is None
     assert client.get('/api/view/run/aid1/summary').json()['curator_spend'] is None
     trace = runs / 'aid1' / 'actors' / 'actor-1' / 'host.jsonl'
     for damage in ('{"type":"host-start","schema":"player-host/99","telemetry_version":99}\n', 'not json\n', '',
@@ -1876,10 +1881,12 @@ def test_the_feed_tells_steps_cuts_and_updates_in_one_order(mission):
     assert held['ended_by'] == 'cut' and held['reason'] == 'uncovered'
     assert (applied['outcome'], applied['tokens_before'], applied['tokens_after'], applied['removed_turns'], applied['knowledge_version']) == ('applied', 73510, 41059, 22, 'v1')
     one, two, refused = [i for i in items if i['entry_kind'] == 'knowledge_delivery']
-    assert (one['added_count'], one['added_articles'], one['summary']) == (1, None, 'first version · 1 entry')
-    assert (two['added_count'], two['updated_count'], two['removed_count'], two['added_articles'], two['added_facts']) == (2, 1, 1, 1, 1)
-    assert two['summary'] == '+1 article · +1 fact · ~1 updated · −1 removed' and two['previous_version'] == 'v1' and two['covered_step'] == 2
-    assert (refused['outcome'], refused['reason'], refused['added_count'], refused['summary']) == ('refused', 'sha256-mismatch', None, 'Delivery refused')   # unknown, never zero
+    assert one['delta_counts']['added_facts'] == 1
+    assert {key: size for key, size in two['delta_counts'].items() if size} == {
+        'added_facts': 1, 'article_changes': 2, 'corrections': 1}
+    assert two['previous_version'] == 'v1' and two['covered_step'] == 2
+    assert (refused['outcome'], refused['reason'], refused['delta_counts'], refused['summary']) == (
+        'refused', 'sha256-mismatch', None, 'Delivery refused')
     assert two['request_id'] == 'request-3'     # what the knowledge route is asked for to show the difference
 
 
@@ -1997,20 +2004,20 @@ def test_a_late_finding_never_takes_or_moves_another_entrys_identity(archive):
     assert [i['id'] for i in client.get('/api/view/run/base1/feed?limit=500').json()['items'] if i['entry_kind'] != 'finding'] == others
     # A finding that grows while it lasts is still the same one, and two that state the same thing are still two.
     with sqlite3.connect(store) as connection:
-        connection.executemany('INSERT INTO events VALUES(?,?,?,?,?,?,?)', [(900, 2, 3, 'stall', 'derived', None, json.dumps(dict(decisions=16, ongoing=True))),
+        connection.executemany('INSERT INTO events VALUES(?,?,?,?,?,?,?)', [(900, 2, 3, 'no_effect', 'derived', None, json.dumps(dict(decisions=16, ongoing=True))),
             (901, 1, 1, 'custody_stop', 'derived', None, json.dumps({'cause': 'first'}))])
     ids = lambda: [i['id'] for i in client.get('/api/view/run/base1/feed?limit=500').json()['items'] if i['entry_kind'] == 'finding']
     ongoing = ids()
     with sqlite3.connect(store) as connection:
         connection.execute('UPDATE events SET seq_end=4, payload=? WHERE id=900', (json.dumps(dict(decisions=40, ongoing=False)),))
-    assert ids() == ongoing and 'finding:stall:2:derived' in ongoing and len(set(ongoing)) == len(ongoing)
+    assert ids() == ongoing and 'finding:no_effect:2:derived' in ongoing and len(set(ongoing)) == len(ongoing)
 
 
 def test_the_feed_carries_the_findings_that_change_how_a_run_reads(archive):
     client, _, _ = archive
     items = client.get('/api/view/run/base1/feed?limit=500').json()['items']
     found = [i for i in items if i['entry_kind'] == 'finding']
-    assert 'death' in {i['finding_kind'] for i in found} and {i['finding_kind'] for i in found} <= {'stall', 'death', 'custody_stop', 'handoff', 'run_end'}
+    assert 'death' in {i['finding_kind'] for i in found} and {i['finding_kind'] for i in found} <= {'no_effect', 'death', 'custody_stop', 'handoff', 'run_end'}
     death = next(i for i in found if i['finding_kind'] == 'death')
     assert death['source'] and death['payload_omitted'] is False and isinstance(death['payload'], dict)
     assert items.index(death) > max(n for n, i in enumerate(items) if i['entry_kind'] == 'step' and i['seq'] < death['seq'])
@@ -2588,19 +2595,21 @@ def test_placed_preserves_null_call_decision_separately_from_step_decision():
 
 
 def test_split_mode_metrics_are_read_and_need_the_ui_boundary_validated(archive):
+    from harness.evaluation.cdda import presentation
     from harness.viewer.views import validated
     client, _, _ = archive
     summary = client.get('/api/view/run/' + 'a' * 32 + '/summary').json()
     assert {m['name']: m['source'] for m in summary['metrics'] if m['name'].startswith('mode.')} == {
-        'mode.out_of_play_share': 'read', 'mode.ui_share': 'read', 'mode.interruption_share': 'read'}
+        'mode.out_of_play_share': 'read', 'mode.ui_share': 'read', 'mode.interruption_share': 'read',
+        'mode.out_of_play_run': 'read'}
     passing = {'mode': {'pass': True}}
     assert validated('mode.out_of_play_share', passing) is True
-    assert validated('mode.ui_share', passing) is False and validated('mode.interruption_share', passing) is False
-    assert validated('mode.ui_share', passing | {'mode_ui': {'pass': True}}) is True
+    assert validated('mode.ui_share', passing, presentation) is False and validated('mode.interruption_share', passing, presentation) is False
+    assert validated('mode.ui_share', passing | {'mode_ui': {'pass': True}}, presentation) is True
 
 
 def test_a_version_2_ui_or_prompt_reading_is_checked_against_the_ui_boundary():
-    from harness.viewer.views import reading_validation_key
+    from harness.evaluation.cdda.presentation import validation_key as reading_validation_key
     validation = {'mode': {'version': 1, 'pass': True}, 'mode_ui': {'version': 2, 'pass': None}}
     assert [reading_validation_key('mode', 2, value, validation) for value in ('ui', 'prompt', 'in_play', None)] == [
         'mode_ui', 'mode_ui', 'mode', 'mode']
@@ -2954,7 +2963,7 @@ def test_v4_delivered_chain_state_quality_and_kind_filter(mission):
     assert versions['v4']['delivery_status'] == 'published_only' and versions['v4']['status'] == 'missing'
     assert versions['v10']['delivery_status'] == 'exported_not_delivered'
     delivery = client.get(route, params=dict(version='v2')).json()['delivery']
-    assert delivery['delivery_kind'] == 'update' and delivery['delta_counts'] == dict(added=2, updated=1, removed=1)
+    assert delivery['delivery_kind'] == 'update' and {key: n for key, n in delivery['delta_counts'].items() if n} == dict(added_facts=1, article_changes=2, corrections=1)
     assert client.get(route, params=dict(version='', q='', scope='all', kind='')).status_code == 200
     assert client.get(route, params=dict(kind='x' * (ID_LIMIT + 1))).json()['error'] == 'bad_kind'
     relinked(root / 'versions.jsonl', directory / 'outside-published')

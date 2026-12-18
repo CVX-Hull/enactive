@@ -604,7 +604,7 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *,
             actors.append(dict(directory=projected_name, actor_id=actor_id, steps=len(steps), frames=frames,
                                tool_calls=len(tools)))
         labels = read_labels(session, session_id,
-            package_schema=schema if schema is not None else LIVE_PACKAGE_SCHEMA, fields=fields,
+            package_schema=schema, fields=fields,
             context_required=context_required)
         handoffs = []
         for path in sorted((session/'contexts').glob('*.json')) if (session/'contexts').is_dir() else []:
@@ -652,7 +652,9 @@ def guard(out: Path, secrets: set[bytes]) -> None:
 
 def _live_package_contract(session, session_id, package):
     schema = package.get('schema') if isinstance(package, dict) else None
-    if schema is not None and schema != LIVE_PACKAGE_SCHEMA:
+    manifest = session / 'manifest.json'
+    campaign = package is not None or manifest.exists() or manifest.is_symlink() or (session / 'watch-start.json').exists()
+    if campaign and schema != LIVE_PACKAGE_SCHEMA:
         raise ProjectionError(f'{session / "manifest.json"}: unsupported {schema}; expected {LIVE_PACKAGE_SCHEMA}')
     return PACKAGE_LABELS, True, LIVE_HOST, _arguments, HANDOFF_FIELDS, None
 

@@ -12,7 +12,6 @@ export const isReadTool = tool => isKnowledgeTool(tool) || tool === 'player_sour
 
 /** The buckets a delivery states its changes in, in the host's order; an older trace states only the first three. */
 export const DELTA_BUCKETS = ['corrections', 'state_changes', 'flag_changes', 'added_facts', 'claim_updates', 'article_changes'];
-export const LEGACY_BUCKETS = ['added', 'updated', 'removed'];
 export const DELIVERY_KINDS = {opening_briefing: ['Opening briefing', 'brief'], post_cut_briefing: ['Post-cut briefing', 'brief'],
   update: ['Live delta', 'delta'], empty_suppressed: ['Adopted (empty-suppressed)', 'quiet'], refused: ['Refused', 'bad'],
   undelivered: ['Undelivered', 'bad']};
@@ -122,7 +121,7 @@ export const cutsUpTo = (seq, feed) => feed.filter(e => e.entry_kind === 'contex
 /** The non-zero buckets of a delivery's recorded counts, in the host's order. */
 export function deltaChips(counts) {
   if (!counts) return [];
-  const order = [...DELTA_BUCKETS, ...LEGACY_BUCKETS];
+  const order = DELTA_BUCKETS;
   return Object.entries(counts).filter(([, n]) => n).sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0])).map(([bucket, n]) => ({bucket, n, text: `${n} ${label(bucket)}`}));
 }
 

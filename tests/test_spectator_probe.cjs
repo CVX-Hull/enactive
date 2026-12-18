@@ -51,6 +51,7 @@ test('the probe observes the live run read-only and records a passing probe.json
     printed_deliveries_checked: 1, printed_counts_match_api: true,
     coverage_cards_checked: 1, coverage_matches_api: true,
   });
+  assert.equal(probe.frame_progress_current, true);
   assert.deepEqual(probe.rendered_briefing_text, {matches_api: true, rows_checked: 2, fact_ids_checked: 1});
   assert.equal(probe.curator.rendered_hints_matches_api, true);
   assert.equal(probe.curator.rendered_poll_matches_api, true);
