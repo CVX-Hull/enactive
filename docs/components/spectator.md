@@ -50,7 +50,7 @@ its exit leaves status, frames and Pause unchanged. The
 | [Server](../../harness/server.py) | Selected `127.0.0.1` host/origin checks, bounded JSON, passive `/api/status` and `/api/source/ID` routes, independent Pause and the actor tool routes. It serves no page and no derived view. |
 | [Gateway](../../tools/campaign_watch.py) | The page origin and static files, relayed status and source reads, Pause with a reason, and bounded forwarding of view reads. Its exit ends supervision, so it stays minimal. |
 | [Page](../../web/) | Source presentation, labels, resource status, Pause feedback and the viewer's views. Served by the gateway. |
-| Viewer (`harness/viewer`) | Read-only evaluator views, projections of the run package's host traces, delivered knowledge and curator runner files, and operator-selected curator records ([contract](../contracts/spectator-view.md#spectator-view-api-spectator-view17)). |
+| Viewer (`harness/viewer`) | Read-only evaluator views, projections of the run package's host traces, delivered knowledge and curator runner files, and operator-selected curator records ([contract](../contracts/spectator-view.md#spectator-view-api-spectator-view18)). |
 | [Supervisor](../../tools/campaign_supervision.py) | Starts and stops the custodian, gateway, keep-awake and viewer children; the guardian owns the custody deadline and the Pause receipt ([procedure](../operations/campaign-supervision.md)). |
 | [Custodian](../../tools/campaign_run.py) | Frozen admission validation, exact native target, store/server lifetime and final cleanup/accounting receipt. |
 | [Preparation](../../tools/prepare_game.py) | Project-local windowed options, normal mouse input, wrapper/userdir and shared exclusion before changes. |
@@ -169,9 +169,7 @@ The gateway forwards `GET /api/view/*` under the
 delivery for an actor and request, digest-verified snapshot entries, explicit
 reads and public reports. Source links use recorded IDs and frame verification.
 See the [recorded knowledge contract](../contracts/spectator-view.md#recorded-knowledge-and-public-reports).
-The [archive API](../contracts/spectator-view.md#archive) serves player records,
-forgetting episodes and the container inventory. A forgetting episode can open
-Watch at a verified frame or report why the frame is unavailable.
+The [Archive page](../contracts/spectator-view.md#archive) presents configured lineage-wide curator sources.
 
 Configured lineage-wide [drafts](../contracts/spectator-view.md#curator-drafts),
 [session receipts](../contracts/spectator-view.md#recorded-curator-sessions) and

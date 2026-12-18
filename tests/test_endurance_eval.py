@@ -243,7 +243,9 @@ def test_recorded_briefing_counts_direct_filed_rows_and_only_printed_citations()
                    index=[dict(id='standalone', kind='fact')])
     event = dict(text=f'BEGIN\n{json.dumps(payload)}\nEND', index_ids=['standalone'],
                  fact_ids=['filed', 'inline', 'not-printed'])
-    assert endurance_eval._briefing_shown_ids(event, archived=True) == {'filed', 'inline', 'standalone'}
+    from harness.historical.evaluation import briefing_shown_ids
+
+    assert briefing_shown_ids(event) == {'filed', 'inline', 'standalone'}
     printed = dict(world=['filed'], world_compact=['compact'], leads=['listed'], index=['standalone'],
                    article_fact_ids={'listed': ['inline']}, read_ids=dict(world=['pointer'], tactical=['tactical']),
                    handbook=['hub'], stale_premises=[dict(premise_id='stale', dependent_ids=['dependent'])])
@@ -329,7 +331,7 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
     campaign.commit(actor, 'request-3', resumed, parent=parent)
 
     report = endurance_eval.evaluate([campaign.seal()])
-    assert report['schema'] == 'endurance-eval/4'
+    assert report['schema'] == 'endurance-eval/5'
     goals = report['interrupted_goals']
     carries = goals['carry_opportunities']
     expected = [('request-1', 'request-2')]
@@ -442,7 +444,7 @@ def test_endurance_cli_rejects_retired_campaign_version_without_mutation(tmp_pat
     before = snapshot(run)
     markdown = tmp_path/'summary.md'
     assert endurance_eval.main([str(run.parent), '--markdown', str(markdown)]) == 2
-    assert 'campaign-run/18 session' in capsys.readouterr().err  # retired versions are read only when archived
+    assert 'expected campaign-run/20' in capsys.readouterr().err  # retired versions are read only when archived
     assert snapshot(run) == before
     assert not markdown.exists()
 
@@ -577,7 +579,7 @@ def test_archived_player_host_18_uses_frozen_working_state_and_current_delivery_
     campaign.operation(actor, 'request-1', PRESS, clock='Spring, day 61 8:00:00 AM')
     campaign.event(actor, type='player-finish', request_id='request-1', working_state_sha256=state_sha)
     (actor_dir/'working-state-final.json').write_bytes(canonical(updated).encode())
-    result = endurance_eval.evaluate([campaign.seal()])
+    result = endurance_eval.evaluate([campaign.seal()], historical=True)
     assert result['sessions'][0]['session'] == session
     assert result['exposure']['hands_on_decisions'] == 1
     assert result['interrupted_goals']['update_plan_commits'] == 1
@@ -1025,3 +1027,17 @@ def test_malformed_frozen_files_and_symlink_actor_dir_exit_cleanly(tmp_path):
     with pytest.raises(ValueError, match='lineage must be an object or null'):
         endurance_eval.evaluate([path3])
     assert endurance_eval.main([str(path3)]) == 2
+
+
+def test_foreground_turns_count_successful_logical_requests(tmp_path):
+    campaign = Campaign(tmp_path / 'retry-admission')
+    actor = 'actor-1'
+    for attempt, logical, stop in [('a', 'r1', 'error'), ('b', 'r1', 'error'),
+                                   ('c', 'r1', 'toolUse'), ('d', 'r2', 'error')]:
+        campaign.event(actor, type='request-start', purpose='player',
+                       request_id=attempt, logical_request_id=logical)
+        campaign.event(actor, type='response-complete', purpose='player',
+                       request_id=attempt, stop_reason=stop)
+    result = endurance_eval.evaluate([campaign.seal()])['exposure']
+    assert result['foreground_attempts'] == 4
+    assert result['foreground_turns'] == 1

@@ -1,4 +1,4 @@
-"""evaluation-record/1 storage (docs/contracts/evaluation-record.md).
+"""evaluation-record/2 storage (docs/contracts/evaluation-record.md).
 
 One SQLite file per run and version pair. Raw rows (steps, binding readings, the
 core's own `frame` and `input` readings) are appended once; an eviction amends only a
@@ -15,22 +15,22 @@ import math
 import os
 from pathlib import Path
 import sqlite3
-from typing import Any, Iterable, Sequence
+from typing import Any, ClassVar, Iterable, Sequence
 
 from harness.jsonio import canonical, strict_loads
 
-SCHEMA = 'evaluation-record/1'
+SCHEMA = 'evaluation-record/2'
 #: The SQLite layout of the current record: steps carry frame availability and its amendment, the metadata keeps
 #: the steps' extent (`step_extent`), and a live record keeps each actor's decoded host-trace prefix (`host_traces`,
 #: `host_events`, `host_purposes`), so a live pass reads only appended trace bytes. A record of any other layout is
 #: refused, never migrated; it is re-scored.
-STORAGE_VERSION = 4
+STORAGE_VERSION = 5
 #: The `step_extent` of a record without steps.
 EMPTY_EXTENT = dict(first_seq=None, last_seq=None, total=0)
-CORE_VERSION = 5
+CORE_VERSION = 6
 EVENT_SOURCES = ('harness', 'reader', 'derived', 'player_claim', 'human')
-EVENT_KINDS = ('mode_change', 'long_activity', 'stall', 'ineffective_repeat', 'vital_change', 'threat_change',
-    'milestone', 'death', 'handoff', 'memory_write', 'memory_read', 'program_save', 'program_run',
+EVENT_KINDS = ('mode_change', 'long_activity', 'no_effect', 'loop', 'ineffective_repeat', 'vital_change', 'threat_change',
+    'milestone', 'death', 'handoff', 'memory_read',
     'custody_stop', 'continuity', 'context_eviction', 'tool_refused', 'episode', 'run_end')
 #: Events a pass never rewrites: hand-recorded rows and lineage continuity.
 PRESERVED = "source = 'human' OR kind = 'continuity'"
@@ -95,6 +95,7 @@ class ReadingRow:
 
 @dataclass(frozen=True)
 class EventRow:
+    kinds: ClassVar[tuple[str, ...]] = EVENT_KINDS
     seq_start: int
     seq_end: int
     kind: str
@@ -103,7 +104,7 @@ class EventRow:
     payload: dict
 
     def __post_init__(self) -> None:
-        if self.kind not in EVENT_KINDS:
+        if self.kind not in self.kinds:
             raise ValueError(f'unknown event kind {self.kind!r}')
         if self.source not in EVENT_SOURCES:
             raise ValueError(f'unknown event source {self.source!r}')
@@ -176,7 +177,8 @@ def record_path(root: Path, session: str, binding_id: str, binding_version: int)
     return Path(root) / session / f'{CORE_VERSION}-{binding_id}-{binding_version}.sqlite3'
 
 
-_DDL = f'''
+def _ddl(event_kinds: Sequence[str]) -> str:
+    return f'''
 CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE steps(seq INTEGER PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE, actor TEXT NOT NULL,
     kind TEXT NOT NULL, wall REAL NOT NULL, decision INTEGER, tokens INTEGER, dollars REAL, game_time INTEGER,
@@ -199,7 +201,7 @@ CREATE TABLE readings(seq INTEGER NOT NULL REFERENCES steps(seq), reader TEXT NO
     reader_version INTEGER NOT NULL, value TEXT, confidence REAL, abstain TEXT,
     PRIMARY KEY(seq, reader), CHECK(abstain IS NULL OR value IS NULL));
 CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, seq_start INTEGER NOT NULL, seq_end INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK(kind IN ({','.join(repr(k) for k in EVENT_KINDS)})),
+    kind TEXT NOT NULL CHECK(kind IN ({','.join(repr(k) for k in event_kinds)})),
     source TEXT NOT NULL CHECK(source IN ({','.join(repr(s) for s in EVENT_SOURCES)})),
     confidence REAL CHECK(confidence IS NULL OR confidence BETWEEN 0 AND 1), payload TEXT NOT NULL);
 CREATE INDEX events_by_seq ON events(seq_start, kind);
@@ -242,7 +244,8 @@ class RecordWriter:
         self.connection = connection
 
     @classmethod
-    def create(cls, path: Path, metadata: dict[str, object], *, replace: bool = False) -> 'RecordWriter':
+    def create(cls, path: Path, metadata: dict[str, object], *, replace: bool = False,
+               event_kinds: Sequence[str] = EVENT_KINDS) -> 'RecordWriter':
         path = Path(path)
         if path.exists():
             if not replace:
@@ -256,7 +259,7 @@ class RecordWriter:
         writer = cls(path, connection)
         connection.execute('BEGIN IMMEDIATE')
         try:
-            for statement in _DDL.split(';\n'):
+            for statement in _ddl(event_kinds).split(';\n'):
                 if statement.strip():
                     connection.execute(statement)
             writer.set_metadata({'schema': SCHEMA, **metadata})
@@ -554,7 +557,7 @@ TRANSIENT_SQLITE = ('SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_CANTOPEN', 'SQLITE_N
 
 
 def _check_record(connection: sqlite3.Connection, path: Path) -> None:
-    """Close the connection and raise unless this is a current evaluation-record/1 file: `RecordIncompatible` when
+    """Close the connection and raise unless this is a current evaluation-record/2 file: `RecordIncompatible` when
     the file is another schema version or not an evaluation record at all, a plain `EvaluationError` when it could
     not be read just now (busy, locked or an I/O error)."""
     try:

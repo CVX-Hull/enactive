@@ -39,8 +39,6 @@ HOST_TELEMETRY = PLAYER_HOST_TELEMETRY
 CURRENT_INPUTS = (PLAYER_HOST_INPUTS, DELIVERED_KNOWLEDGE, PLAYER_KNOWLEDGE)
 WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/5'
 CONTEXT_SCHEMA = 'player-handoff-context/2'
-DEV_RUN_SCHEMA = 'dev-run/4'
-RUN_METRICS_SCHEMA = 'run-metrics/2'
 BUSY_TIMEOUT_SECONDS = 1.0
 #: Bounds of one JSON file and of one host trace (4096 traces and 8 GiB are `host-summary`'s selection bounds).
 MAX_JSON_FILE_BYTES = 16 * 1024 * 1024
@@ -93,13 +91,9 @@ class EndFacts:
 
     outcome: str | None = None
     ending_trigger: str | None = None
-    settled: tuple[dict, ...] = ()
-    finishes: tuple[str | None, ...] = ()
     paused: bool = False
     pause_reason: str | None = None
     normal_native_exit_zero: bool = False
-    host_finish_failed: bool = False
-    final_settled: dict | None = None
     finish_up: dict | None = None
     custody_failed: bool = False
 
@@ -195,12 +189,7 @@ def _manifest_document(run_dir: Path) -> tuple[Path, dict]:
 def _require_current_manifest(path: Path, value: dict) -> None:
     found = value.get('schema')
     if found != MANIFEST_SCHEMA:
-        message = f'{path}: unsupported manifest version {found!r}; expected {MANIFEST_SCHEMA}'
-        if isinstance(found, str) and found.startswith('campaign-run/'):
-            version = found.partition('/')[2]
-            if version.isascii() and version.isdecimal() and len(version) <= 4 and int(version) < int(MANIFEST_SCHEMA.partition('/')[2]):
-                message += f'. {found} is read only through indexed historical inspection'
-        raise EvaluationError(message)
+        raise EvaluationError(f'{path}: unsupported manifest version {found!r}; expected {MANIFEST_SCHEMA}')
 
 
 def read_manifest(run_dir: Path) -> dict:
@@ -383,18 +372,17 @@ def iter_host(path: Path, actor_hint: str, *, partial_tail: bool = False,
               session: str | None = None) -> Iterator[HostEvent]:
     """Stream one current player host trace."""
     return _iter_host(path, actor_hint, partial_tail=partial_tail, session=session,
-                      expected=(HOST_SCHEMA, HOST_TELEMETRY), inputs=CURRENT_INPUTS, purpose_contract='player_only')
+                      expected=(HOST_SCHEMA, HOST_TELEMETRY), validate=_validate_host_event)
 
 
-def _iter_host(path, actor_hint, *, partial_tail, session, expected, inputs, purpose_contract) -> Iterator[HostEvent]:
+def _iter_host(path, actor_hint, *, partial_tail, session, expected, validate) -> Iterator[HostEvent]:
     """Decode a trace under the caller's exact host header and output contract.
 
     Bounded: a line over `MAX_HOST_LINE_BYTES`, or more than `MAX_HOST_EVENTS` lines, is an error. A blank line is
     skipped. A duplicate key, a non-finite number or an event without a string `type` is an error. An unterminated
     final line that does not parse is an error too, unless `partial_tail` (a trace may still be appending) ignores
     it. A newline-terminated malformed line is always an error."""
-    decoder = _HostDecoder(path, actor_hint, session=session, expected=expected, inputs=inputs,
-                           purpose_contract=purpose_contract)
+    decoder = _HostDecoder(path, actor_hint, session=session, expected=expected, validate=validate)
     with path.open('rb') as stream:
         number = 0
         while line := stream.readline(MAX_HOST_LINE_BYTES + 1):
@@ -410,16 +398,60 @@ def _iter_host(path, actor_hint, *, partial_tail, session, expected, inputs, pur
     decoder.finish()
 
 
+def _validate_attempt(event, purposes, commit, where, allowed):
+    purpose, key = event.get('purpose'), event.get('request_id')
+    if purpose not in allowed or 'request_role' in event or not isinstance(key, str):
+        raise EvaluationError(f'{where}: invalid attempt purpose or request ID')
+    if event['type'] == 'request-start':
+        if commit:
+            purposes[key] = purpose
+    elif (known := purposes.get(key)) is not None and known != purpose:
+        raise EvaluationError(f'{where}: response purpose does not match its request')
+
+
+def _validate_knowledge(event, inputs, where):
+    from harness.trace.projection import tool_result_values
+
+    if event['type'] in ('knowledge-delivery', 'knowledge-undelivered'):
+        declared = event.get('delivered_knowledge_schema')
+        exposed = event['type'] == 'knowledge-delivery' and is_delivered_exposure(event)
+        if (declared is not None or exposed) and declared != inputs[1]:
+            raise EvaluationError(f'{where}: expected delivery schema {inputs[1]}')
+    if event['type'] == 'tool-result' and event.get('tool') in ('player_knowledge_query', 'player_knowledge_read'):
+        for value in tool_result_values(event.get('result')):
+            schema = value.get('schema') if isinstance(value, dict) else None
+            if isinstance(schema, str) and schema.startswith('player-knowledge/') and schema != inputs[2]:
+                raise EvaluationError(f'{where}: expected knowledge result schema {inputs[2]}')
+
+
+def _validate_host_event(event, purposes, commit, where):
+    from harness.trace.projection import tool_result_values
+
+    kind = event['type']
+    if kind == 'host-start' and 'reflection' in event:
+        raise EvaluationError(f'{where}: invalid current host header')
+    if kind in ('request-start', 'response-complete'):
+        _validate_attempt(event, purposes, commit, where, ('player',))
+    if kind == 'response-complete':
+        amount = event.get('reported_cost_usd')
+        if amount is not None and not is_canonical_usd(amount):
+            raise EvaluationError(f'{where}: invalid canonical USD')
+    _validate_knowledge(event, CURRENT_INPUTS, where)
+    if kind == 'tool-result':
+        for value in tool_result_values(event.get('result')):
+            schema = value.get('schema') if isinstance(value, dict) else None
+            if isinstance(schema, str) and schema.startswith('player-source-read/') and schema != PLAYER_SOURCE_READ:
+                raise EvaluationError(f'{where}: expected source read schema {PLAYER_SOURCE_READ}')
+
+
 class _HostDecoder:
     """The per-line rules of one host trace, with the state they carry from line to line (the header's actor, the
     decoded event count and each request's attempt purpose), so a trace can be decoded whole or one appended page
     at a time with the same result."""
 
-    def __init__(self, path, actor_hint, *, session, expected, inputs, purpose_contract, cursor=None, purposes=None):
-        if purpose_contract not in ('player_only', 'legacy_implicit', 'explicit_reflection'):
-            raise ValueError(f'unknown attempt purpose contract {purpose_contract!r}')
-        self.path, self.session, self.expected, self.inputs = path, session, expected, inputs
-        self.purpose_contract = purpose_contract
+    def __init__(self, path, actor_hint, *, session, expected, validate, cursor=None, purposes=None):
+        self.path, self.session, self.expected = path, session, expected
+        self.validate = validate
         self.actor = cursor.actor if cursor is not None and cursor.actor is not None else actor_hint
         self.count = cursor.count if cursor is not None else 0
         #: `request_id -> purpose`; any mapping with `get` and item assignment (a persisted index for a live record).
@@ -429,7 +461,6 @@ class _HostDecoder:
     def decode(self, number: int, line: bytes, *, commit: bool = True) -> HostEvent | None:
         """One line's event, or None for a blank line. `commit=False` decodes a line that may still change (an
         unterminated tail): it is checked but leaves the count and the purpose index as they were."""
-        from harness.trace.projection import tool_result_values
         path = self.path
         self.parse_failed = False
         if len(line) > MAX_HOST_LINE_BYTES:
@@ -445,7 +476,7 @@ class _HostDecoder:
             raise
         if not isinstance(event, dict):
             raise EvaluationError(f'{path}:{number}: expected an event object')
-        expected, session, inputs = self.expected, self.session, self.inputs
+        expected, session = self.expected, self.session
         if not self.count:
             if event.get('type') != 'host-start':
                 raise HostTraceUnsupported(f"{path}: not a host trace; the first event is {event.get('type')!r}", 'format')
@@ -459,41 +490,7 @@ class _HostDecoder:
                 self.actor = event['actor_id']
         elif not isinstance(event.get('type'), str):
             raise EvaluationError(f'{path}:{number}: expected an event with a type')
-        if self.purpose_contract == 'player_only' and event['type'] == 'host-start' and 'reflection' in event:
-            raise EvaluationError(f'{path}:{number}: invalid current host header')
-        if self.purpose_contract != 'legacy_implicit' and event['type'] in ('request-start', 'response-complete'):
-            purpose = event.get('purpose')
-            key = event.get('request_id')
-            allowed = ('player',) if self.purpose_contract == 'player_only' else ('player', 'reflection')
-            if (purpose not in allowed or 'request_role' in event
-                    or not isinstance(key, str)):
-                raise EvaluationError(f'{path}:{number}: invalid attempt purpose or request ID')
-            if event['type'] == 'request-start':
-                if commit:
-                    self.purposes[key] = purpose
-            elif (known := self.purposes.get(key)) is not None and known != purpose:
-                raise EvaluationError(f'{path}:{number}: response purpose does not match its request')
-        if expected == (HOST_SCHEMA, HOST_TELEMETRY) and event['type'] == 'response-complete':
-            amount = event.get('reported_cost_usd')
-            if amount is not None and not is_canonical_usd(amount):
-                raise EvaluationError(f'{path}:{number}: invalid canonical USD')
-        if inputs is not None and event['type'] in ('knowledge-delivery', 'knowledge-undelivered'):
-            declared = event.get('delivered_knowledge_schema')
-            exposed = event['type'] == 'knowledge-delivery' and is_delivered_exposure(event)
-            if (declared is not None or exposed) and declared != inputs[1]:
-                raise EvaluationError(f'{path}:{number}: expected delivery schema {inputs[1]}')
-        if inputs is not None and event['type'] == 'tool-result' and event.get('tool') in (
-                'player_knowledge_query', 'player_knowledge_read'):
-            for value in tool_result_values(event.get('result')):
-                schema = value.get('schema') if isinstance(value, dict) else None
-                if isinstance(schema, str) and schema.startswith('player-knowledge/') and schema != inputs[2]:
-                    raise EvaluationError(f'{path}:{number}: expected knowledge result schema {inputs[2]}')
-        # Older source-read versions belong only to historical inspection, which decodes its own archived traces.
-        if expected == (HOST_SCHEMA, HOST_TELEMETRY) and event['type'] == 'tool-result':
-            for value in tool_result_values(event.get('result')):
-                schema = value.get('schema') if isinstance(value, dict) else None
-                if isinstance(schema, str) and schema.startswith('player-source-read/') and schema != PLAYER_SOURCE_READ:
-                    raise EvaluationError(f'{path}:{number}: expected source read schema {PLAYER_SOURCE_READ}')
+        self.validate(event, self.purposes, commit, f'{path}:{number}')
         if commit:
             self.count += 1
         return HostEvent(self.actor, number, event['type'], _wall(event.get('wall_time')),
@@ -536,7 +533,7 @@ def read_host_tail(stream, name: str, actor_hint: str, cursor: HostCursor = Host
     if size is not None and size < cursor.offset:
         raise EvaluationError(f'{name}: host trace shrank below its decoded offset {cursor.offset}')
     decoder = _HostDecoder(name, actor_hint, session=session, expected=(HOST_SCHEMA, HOST_TELEMETRY),
-                           inputs=CURRENT_INPUTS, purpose_contract='player_only', cursor=cursor, purposes=purposes)
+                           validate=_validate_host_event, cursor=cursor, purposes=purposes)
     stream.seek(cursor.offset)
     offset, number, events, provisional, read_bytes = cursor.offset, cursor.line, [], None, 0
     offsets = []

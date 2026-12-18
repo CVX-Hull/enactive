@@ -1,6 +1,6 @@
 // Generated from harness/contracts.py — run: python -m harness.contracts --write
 export const CONTRACTS = Object.freeze({
-  "SPECTATOR_VIEW": "spectator-view/17",
+  "SPECTATOR_VIEW": "spectator-view/18",
   "COMPUTER_STATUS": "computer-status/4",
   "COMPUTER_SOURCE": "computer-source/1",
   "COMPUTER_PAUSE": "computer-pause/1",
@@ -36,10 +36,7 @@ export const CONTRACTS = Object.freeze({
   "CURATOR_GATE": "curator-gate/3",
   "CURATOR_COVERAGE": "curator-coverage/2",
   "CONTAINER_INDEX": "container-index/1",
-  "CONTAINER_MANIFEST": "container-manifest/1",
-  "SEALED_PROBE_EPISODES": "sealed-probe-episodes/1",
-  "SEALED_PROBE_SOURCE": "probe-episodes/1",
-  "LIVE_PROBE_EPISODES": "probe-episodes/2"
+  "CONTAINER_MANIFEST": "container-manifest/1"
 });
 
 export const SPECTATOR_VIEW = CONTRACTS.SPECTATOR_VIEW;
@@ -79,9 +76,6 @@ export const CURATOR_GATE = CONTRACTS.CURATOR_GATE;
 export const CURATOR_COVERAGE = CONTRACTS.CURATOR_COVERAGE;
 export const CONTAINER_INDEX = CONTRACTS.CONTAINER_INDEX;
 export const CONTAINER_MANIFEST = CONTRACTS.CONTAINER_MANIFEST;
-export const SEALED_PROBE_EPISODES = CONTRACTS.SEALED_PROBE_EPISODES;
-export const SEALED_PROBE_SOURCE = CONTRACTS.SEALED_PROBE_SOURCE;
-export const LIVE_PROBE_EPISODES = CONTRACTS.LIVE_PROBE_EPISODES;
 
 export const PLAYER_HOST_TELEMETRY = 20;
 export const MAX_SOURCE_IMAGE_BYTES = 16777216;

@@ -12,7 +12,7 @@ folders (4096 files / 8 GiB; 64 MiB per line; two million lines per trace).
 Use tools.host_analysis --historical for indexed sealed traces.
 control-summary selects 1..32 computer-session/1 databases/directories (512 MiB
 per database including SQLite sidecars; 200000 rows per selected table).
-evaluate-run reads one run directory read-only and writes an evaluation-record/1 store
+evaluate-run reads one run directory read-only and writes an evaluation-record/2 store
 under --root with the named game binding; it reuses the host and control summaries for
 latency and delivery counts. evaluate-runs does the same for every run directory (one that
 holds a manifest.json) below one directory, taking each run's memory store from --memory-dir
@@ -24,17 +24,16 @@ continuity rows into each record. evaluate-compare reads evaluation
 records and prints Kaplan-Meier curves, restricted mean survival to --horizon hours, bootstrap
 intervals and pairwise log-rank tests by arm (the record's arm metadata, or --arm RECORD=LABEL).
 evaluate-table prints a Markdown table of headline metrics from evaluation records (files, or
-roots holding <session>/<versions>.sqlite3) or run-metrics/2 snapshots (.jsonl) for the development-run
+roots holding <session>/<versions>.sqlite3) or run-metrics/3 snapshots (.jsonl) for the development-run
 log. --snapshot merges the selected records into the tracked data/evaluation/run-metrics.jsonl;
 --write and --check regenerate or verify the `<!-- evaluate-table study=N [lineage=L] core=C
-binding=ID:V -->` blocks in documents from that snapshot joined to the dev-run/4 ledger on session.
+binding=ID:V -->` blocks in documents from that snapshot joined to the dev-run/5 ledger on session.
 It never edits a record or a hand-scored table.
 Unsupported historical formats remain inert evidence, available in Git history.
 """
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 from pathlib import Path
 import re
@@ -42,20 +41,9 @@ import sys
 from typing import Any, Callable, Sequence
 
 from harness.computer.protocol import ControlError
+from harness.evaluation.registry import load_binding
 
 EVALUATION_COMMANDS = ('evaluate-run', 'evaluate-runs', 'evaluate-lineage', 'evaluate-compare', 'evaluate-table')
-# A game binding is imported only when it is named, so the core never depends on one.
-BINDINGS: dict[str, tuple[str, str]] = {'cdda': ('harness.evaluation.cdda', 'CddaBinding')}
-
-
-def load_binding(name: str) -> Any:
-    try:
-        module, attribute = BINDINGS[name]
-    except KeyError:
-        raise ValueError(f'Unknown binding {name!r}; available: {", ".join(sorted(BINDINGS))}') from None
-    return getattr(importlib.import_module(module), attribute)()
-
-
 def evaluate_one(run: Path, binding: Any, arguments: argparse.Namespace, memory: Path | None, label: str | None = None) -> Path:
     from harness.evaluation.core.pipeline import evaluate
     from harness.evaluation.core.sources import is_pre_store_terminal, read_manifest, read_terminal
@@ -131,16 +119,17 @@ def evaluate_compare(arguments: argparse.Namespace) -> dict:
     return compare_records(arguments.paths, arguments.horizon, arms)
 
 
-TABLE_COLUMNS = ('Run', 'Arm', 'Start', 'End', 'Game h', 'Decisions', 'Setup', 'Routine pace', 'Long activities',
-                 'Out of play', 'Longest stall', '$ / decision', 'Large rewrites')
+TABLE_COLUMNS = ('Run', 'End', 'Game h', 'Decisions', 'Setup', 'Routine pace', 'Long activities',
+                 'Out of play', 'Longest unchanged run', 'Frame loops', '$ / decision', 'Large rewrites')
 #: Shown after 'Out of play' only when a selected row carries the split (core version 3 and later), so a table of
 #: earlier rows keeps its columns.
 SPLIT_COLUMNS = ('UI', 'Interruptions')
 
 
-#: The metrics the table shows, copied verbatim into a run-metrics/2 snapshot row.
+#: The metrics the table shows, copied verbatim into a run-metrics/3 snapshot row.
 HEADLINE_METRICS = ('survival.game_hours', 'mode.out_of_play_share', 'mode.ui_share', 'mode.interruption_share',
-                    'pace.routine_seconds_per_decision', 'pace.long_activities', 'stall.longest',
+                    'pace.routine_seconds_per_decision', 'pace.long_activities', 'no_effect.longest', 'no_effect.count', 'loop.longest', 'loop.count', 'host.stall_notices',
+                    'run.lost', 'run.infrastructure_loss',
                     'host.dollars_per_decision', 'host.large_rewrite_share')
 SNAPSHOT = Path(__file__).resolve().parents[1] / 'data' / 'evaluation' / 'run-metrics.jsonl'
 # Markers are whole lines; a block's content may not contain another opening marker.
@@ -155,32 +144,34 @@ def has_blocks(text: str) -> bool:
 
 
 def headline(path: Path) -> dict:
-    """One run-metrics/2 row from an evaluation record: its key, labels and headline metric values."""
+    """One run-metrics/3 row from an evaluation record: its key, labels and headline metric values."""
     from harness.evaluation.core.records import open_readonly, read_metadata, read_metrics
     connection = open_readonly(path)
-    meta, metrics = read_metadata(connection), read_metrics(connection)
-    labels = meta.get('labels') or {}
-    return dict(schema='run-metrics/2', session=meta['session'], run=meta.get('run', ''),
+    try:
+        meta, metrics = read_metadata(connection), read_metrics(connection)
+        decisions = connection.execute('SELECT COALESCE(MAX(decision), 0) FROM steps').fetchone()[0]
+    finally:
+        connection.close()
+    return dict(schema='run-metrics/3', session=meta['session'], run=meta.get('run', ''),
         core_version=int(meta['core_version']), binding_id=meta['binding_id'], binding_version=int(meta['binding_version']),
-        arm=labels.get('arm') or meta.get('arm') or '', start=labels.get('start') or '',
-        decisions=connection.execute('SELECT COALESCE(MAX(decision), 0) FROM steps').fetchone()[0],
+        decisions=decisions,
         metrics={name: metrics[(name, '')].value for name in HEADLINE_METRICS if (name, '') in metrics})
 
 
 def snapshot_errors(row: object) -> list[str]:
-    """Schema violations of one run-metrics/2 row (schemas/run-metrics.schema.json)."""
+    """Schema violations of one run-metrics/3 row (schemas/run-metrics.schema.json)."""
     from jsonschema import Draft202012Validator
     schema = json.loads((SNAPSHOT.parents[2] / 'schemas' / 'run-metrics.schema.json').read_text())
     return [f'{e.json_path}: {e.message}' for e in Draft202012Validator(schema).iter_errors(row)]
 
 
 def read_snapshot(path: Path) -> list[dict]:
-    """Every run-metrics/2 row, schema-validated; any other row is an error naming the line."""
+    """Every run-metrics/3 row, schema-validated; any other row is an error naming the line."""
     rows = []
     for number, line in enumerate(path.read_text().splitlines(), 1):
         row = json.loads(line)
-        if not isinstance(row, dict) or row.get('schema') != 'run-metrics/2':
-            raise ValueError(f'{path.name}:{number}: not a run-metrics/2 row')
+        if not isinstance(row, dict) or row.get('schema') != 'run-metrics/3':
+            raise ValueError(f'{path.name}:{number}: not a run-metrics/3 row')
         errors = snapshot_errors(row)
         if errors:
             raise ValueError(f'{path.name}:{number}: {errors[0]}')
@@ -189,9 +180,8 @@ def read_snapshot(path: Path) -> list[dict]:
 
 
 def table(rows: list[dict]) -> str:
-    """The Markdown table of headline metrics, one row per run-metrics/2 row."""
-    split = any('mode.ui_share' in row['metrics'] for row in rows)
-    columns = (*TABLE_COLUMNS[:10], *SPLIT_COLUMNS, *TABLE_COLUMNS[10:]) if split else TABLE_COLUMNS
+    """The Markdown table of headline metrics, one row per run-metrics/3 row."""
+    columns = (*TABLE_COLUMNS[:8], *SPLIT_COLUMNS, *TABLE_COLUMNS[8:])
     lines = []
     for row in rows:
         value = row['metrics'].get
@@ -201,16 +191,15 @@ def table(rows: list[dict]) -> str:
         long = value('pace.long_activities') or {}
         share = lambda item: '—' if item is None else f'{round(item * 100)}%'
         number = lambda item, digits: '—' if item is None else f'{item:.{digits}f}'
-        splits = tuple(share(inner(value(name))) for name in ('mode.ui_share', 'mode.interruption_share')) if split else ()
-        lines.append((row['run'], row['arm'], row['start'],
+        splits = tuple(share(inner(value(name))) for name in ('mode.ui_share', 'mode.interruption_share'))
+        lines.append((row['run'],
             survival.get('censor_reason', '—'), number(survival.get('hours'), 2), str(row['decisions']),
             '—' if setup is None else str(setup), number(value('pace.routine_seconds_per_decision'), 1),
             f"{long.get('count', 0)} · {(long.get('total_game_seconds') or 0) / 3600:.2f} h",
             share(inner(value('mode.out_of_play_share'))), *splits,
-            '—' if value('stall.longest') is None else str(value('stall.longest')),
+            value('no_effect.longest'), value('loop.count'),
             number(inner(value('host.dollars_per_decision')), 4), share(value('host.large_rewrite_share'))))
-    order = {'pilot': 0, 'pre-loop': 1, 'ceiling': 2, 'zoom-aid': 3, 'game-help-aid': 4, 'reflection-aid': 5}
-    lines.sort(key=lambda line: (order.get(line[1], 9), str(line[0])))
+    lines.sort(key=lambda line: str(line[0]))
     header = f'| {" | ".join(columns)} |\n| {" | ".join("---" if k < 4 else "---:" for k in range(len(columns)))} |'
     cell = lambda item: '—' if item is None or item == '' else str(item).replace('\\', '\\\\').replace('|', r'\|').replace('\r', ' ').replace('\n', ' ')
     return '\n'.join([header, *(f'| {" | ".join(cell(item) for item in line)} |' for line in lines)])
@@ -234,7 +223,7 @@ def block_rows(selector: str, snapshot: list[dict], ledger: list[dict]) -> list[
     return [keyed[(r['session'], int(fields['core']), binding_id, int(binding_version))] for r in chosen]
 
 
-def write_blocks(documents: list[Path], snapshot: list[dict], ledger: list[dict], *, check: bool) -> list[str]:
+def write_blocks(documents: list[Path], snapshot: list[dict], ledger: list[dict], *, check: bool, render=table) -> list[str]:
     """Regenerate every marked block; with check, report stale blocks instead of writing. Every document is read,
     validated and rendered before any is written."""
     planned = []
@@ -244,7 +233,7 @@ def write_blocks(documents: list[Path], snapshot: list[dict], ledger: list[dict]
         if not opens == closes == len(BLOCK.findall(text)):
             raise ValueError(f'{document}: malformed evaluate-table markers ({opens} opening, {closes} closing, '
                              f'{len(BLOCK.findall(text))} well-formed blocks); fix the markers by hand')
-        fresh = BLOCK.sub(lambda m: m.group(1) + table(block_rows(m.group(2), snapshot, ledger)) + '\n' + m.group(4), text)
+        fresh = BLOCK.sub(lambda m: m.group(1) + render(block_rows(m.group(2), snapshot, ledger)) + '\n' + m.group(4), text)
         if fresh != text:
             planned.append((document, fresh))
     if not check:
@@ -259,14 +248,14 @@ def evaluate_table(arguments: argparse.Namespace) -> str:
 
     Generated from records only; it never edits hand-scored tables (ADR008)."""
     if getattr(arguments, 'historical', False):
-        from harness.historical.ledger import LEDGER, read_pair, read_snapshot as read_archive
+        from harness.historical.ledger import LEDGER, read_pair, read_snapshot as read_archive, render_table
 
         if arguments.check:
             ledger, rows = read_pair(arguments.ledger or LEDGER, tuple(arguments.paths))
-            if stale := write_blocks(arguments.check, rows, ledger, check=True):
+            if stale := write_blocks(arguments.check, rows, ledger, check=True, render=render_table):
                 raise ValueError(f'generated historical run tables are stale in {", ".join(stale)}')
             return 'Generated run tables: current.'
-        return table([row for path in arguments.paths for row in read_archive(path)])
+        return render_table([row for path in arguments.paths for row in read_archive(path)])
 
     rows: list[dict] = []
     for path in arguments.paths:
@@ -311,10 +300,10 @@ def main(argv: Sequence[str] | None = None, *, binding: Any = None,
     parser.add_argument('--arm', action='append',
         help='evaluate-run: arm label stored in the record; evaluate-compare: RECORD=LABEL (repeatable)')
     table_output = parser.add_mutually_exclusive_group()
-    table_output.add_argument('--snapshot', type=Path, help='evaluate-table: merge the selected records into this run-metrics/2 file')
+    table_output.add_argument('--snapshot', type=Path, help='evaluate-table: merge the selected records into this run-metrics/3 file')
     table_output.add_argument('--write', type=Path, nargs='+', help='evaluate-table: regenerate the marked blocks in these documents')
     table_output.add_argument('--check', type=Path, nargs='+', help='evaluate-table: fail if the marked blocks in these documents are stale')
-    parser.add_argument('--ledger', type=Path, help='evaluate-table --write/--check: the dev-run/4 ledger (default data/evaluation/runs.jsonl)')
+    parser.add_argument('--ledger', type=Path, help='evaluate-table --write/--check: the dev-run/5 ledger (default data/evaluation/runs.jsonl)')
     arguments = parser.parse_args(argv)
     if arguments.command != 'evaluate-table' and any(
             value is not None for value in (arguments.snapshot, arguments.write, arguments.check, arguments.ledger)):

@@ -1,8 +1,8 @@
 """CDDA milestone ladder, version 1, and the incremental rules that fire its reader rungs."""
 from __future__ import annotations
 
-from typing import Sequence
 
+from .clock import DAY_SECONDS
 from harness.evaluation.core.binding import FrameReading, Rung
 from harness.evaluation.cdda.readers import YEAR_SECONDS
 
@@ -43,7 +43,7 @@ def _elapsed(state: dict, clock: int) -> tuple[int, int] | None:
     delta = clock - start
     if delta < 0 and start >= 3 * YEAR_SECONDS // 4 and clock < YEAR_SECONDS // 4:
         delta += YEAR_SECONDS
-    if not 0 <= delta <= last + 3 * 86400:
+    if not 0 <= delta <= last + 3 * DAY_SECONDS:
         return None
     state['elapsed'] = max(last, delta)
     return delta, start
@@ -80,7 +80,7 @@ def advance_rungs(state: dict, frame: FrameReading) -> set[str]:
     if elapsed is not None:
         delta, start = elapsed
         newly.update(rung for rung, seconds in ELAPSED.items() if delta >= seconds)
-        if delta >= 86400 - start % 86400 + NIGHT_END:
+        if delta >= DAY_SECONDS - start % DAY_SECONDS + NIGHT_END:
             newly.add('survived_first_night')
         value = _vital(frame, 'weariness')
         if value is not None and 'slept' not in state.get('reached', ()) and _rested(state, delta, value):
@@ -88,12 +88,3 @@ def advance_rungs(state: dict, frame: FrameReading) -> set[str]:
     reached = set(state.get('reached', ()))
     state['reached'] = sorted(reached | newly)
     return newly - reached
-
-
-def rung_reached(rung: Rung, history: Sequence[FrameReading]) -> int | None:
-    if rung.evidence == 'human':
-        return None
-    if rung not in LADDER:
-        raise ValueError(f'unknown rung {rung.id!r}')
-    state: dict = {}
-    return next((i for i, frame in enumerate(history) if rung.id in advance_rungs(state, frame)), None)

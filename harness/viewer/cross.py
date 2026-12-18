@@ -18,12 +18,12 @@ from harness.evaluation.core.records import loads
 from harness.evaluation.core.survival import Observation, bootstrap_rmst, kaplan_meier, restricted_mean
 
 from .catalog import Catalog, RunInfo, ViewError
-from .views import run_row, scalar
+from .views import binding_for, run_row, scalar
 
 SEED = 383
 RESAMPLES = 4000
 MIN_MEDIAN_N = 5
-DERIVED_FAILURES = {'stall': 'stall', 'ineffective_repeat': 'ineffective_repeat', 'tool_refused': 'tool_refused', 'death': 'death'}
+DERIVED_FAILURES = {'no_effect': 'no_effect', 'loop': 'loop', 'ineffective_repeat': 'ineffective_repeat', 'tool_refused': 'tool_refused', 'death': 'death'}
 PRE_DEATH_DECISIONS = 12
 
 
@@ -125,15 +125,16 @@ def failures(catalog: Catalog, runs: list[RunInfo]) -> dict:
         finally:
             connection.close()
         for event_id, start, end, kind, source, confidence, d0, d1, c0, c1 in rows:
-            span = kind in ('stall', 'ineffective_repeat')
+            span = kind in ('no_effect', 'loop', 'ineffective_repeat')
             occurrences.setdefault(DERIVED_FAILURES[kind], []).append(dict(run=info.run, session=info.session, event_id=event_id,
                 seq_start=start, seq_end=end, decision_from=d0, decision_to=d1,
                 decisions=(d1 - d0 + 1) if span and d0 is not None and d1 is not None else 0,
                 dollars=max(0.0, (c1 or 0.0) - (c0 or 0.0)) if span else 0.0, source=source, confidence=confidence))
-        if info.survival and info.survival.get('censor_reason') in ('infrastructure', 'custody'):
-            occurrences.setdefault('infrastructure_loss', []).append(dict(run=info.run, session=info.session, event_id=None,
+        if info.lost:
+            loss = 'infrastructure_loss' if info.metric('run.infrastructure_loss') else 'custody_loss'
+            occurrences.setdefault(loss, []).append(dict(run=info.run, session=info.session, event_id=None,
                 seq_start=None, seq_end=None, decision_from=0, decision_to=info.decisions, decisions=info.decisions,
-                dollars=info.dollars, source='derived', confidence=None, reason=info.survival.get('censor_reason')))
+                dollars=info.dollars, source='derived', confidence=None, reason='infrastructure' if loss == 'infrastructure_loss' else 'custody'))
     for label in catalog.labels():
         info = by_session.get(label.get('session'))
         if info is None or label.get('verdict') != 'confirm':
@@ -208,7 +209,7 @@ def explore(catalog: Catalog, arm: str | None, start: str | None, outcome: str |
         value = info.survival or {}
         state = 'lost' if info.lost else value.get('outcome')
         return (not arm or info.labels.get('arm') == arm) and (not start or info.labels.get('start') == start) \
-            and (not outcome or state == outcome or (outcome == 'infra' and info.lost))
+            and (not outcome or state == outcome or (outcome == 'infra' and info.metric('run.infrastructure_loss')))
     cohort = [r for r in runs if keep(r)]
     name, _, key = (metric or 'survival.game_hours').partition(':')
     values = [(r, metric_value(r, name, key)) for r in cohort]
@@ -222,6 +223,8 @@ def explore(catalog: Catalog, arm: str | None, start: str | None, outcome: str |
     rows = [dict(run_row(r, live_session), value=v) for r, v in values]
     before = []
     for info in cohort:
+        binding = binding_for(info.meta.get('binding_id'))
+        presentation = binding.spectator if binding else None
         if not (info.survival and info.survival.get('outcome') == 'died'):
             continue
         connection = catalog.connect(info)
@@ -236,12 +239,11 @@ def explore(catalog: Catalog, arm: str | None, start: str | None, outcome: str |
             for decision, seq in reversed(decision_rows):
                 mode, keys = connection.execute('SELECT s.mode, r.value FROM steps s LEFT JOIN readings r ON r.seq=s.seq AND '
                     "r.reader='core.input' WHERE s.seq=?", (seq,)).fetchone()
-                threat = connection.execute("SELECT value FROM readings WHERE seq=? AND reader='threat'", (seq,)).fetchone()
-                value = loads(threat[0]) if threat and threat[0] else None
-                sequence.append(dict(decision=decision, seq=seq, mode=mode, keys=loads(keys) or [],
-                    threat=value.get('bucket') if isinstance(value, dict) else None,
-                    creatures=value.get('count') if isinstance(value, dict) else None))
+                frame = connection.execute("SELECT value FROM readings WHERE seq=? AND reader='core.frame'", (seq,)).fetchone()
+                value = (loads(frame[0]) if frame else None) or {}
+                marker = presentation.threat_marker(value) if presentation else dict(mark=None, detail=None)
+                sequence.append(dict(decision=decision, seq=seq, mode=mode, keys=loads(keys) or [], **marker))
         finally:
             connection.close()
-        before.append(dict(run=info.run, session=info.session, start=info.labels.get('start'), decisions=sequence))
+        before.append(dict(run=info.run, session=info.session, start=info.labels.get('start'), decisions=sequence, danger_legend=presentation.THREAT_LEGEND if presentation else None))
     return dict(cohort=rows, stats=stats, before_death=before)

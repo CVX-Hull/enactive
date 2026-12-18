@@ -31,18 +31,16 @@ from harness.trace.snapshot import committed_source_state
 from harness.watch_terminal import actor_id_ordinal
 
 from .binding import Binding
-from .derive import (CORE_READERS, CORE_VERSION, NO_FRAME, READER_CLOCK, READER_FRAME, READER_INPUT, READER_MAP,
-    build_timeline, clock_readings, core_events, describe_actions, frame_summary, map_change_fraction,
+from .derive import (CORE_READERS, NO_FRAME, READER_FRAME, READER_INPUT, READER_MAP,
+    describe_actions, frame_summary, map_change_fraction,
     operation_events, receipt_uncertain)
 from .facts import run_facts
-from .host import HostFacts, host_events, host_facts, seq_resolver
 from .live_host import LiveHost
 from .live_rows import LiveRows
-from .live_timeline import LiveTimeline
-from .metrics import compute_metrics
+from .live_timeline import RECONCILE_ROWS, LiveTimeline
 from .lineage import DAY_METRIC, ELAPSED_METRIC, KNOWLEDGE_METRIC, METRIC as LINEAGE_METRIC
 LINEAGE_METRICS = (LINEAGE_METRIC, ELAPSED_METRIC, DAY_METRIC, KNOWLEDGE_METRIC)
-from .records import (EvaluationError, EventRow, MetricRow, ReadingRow, RecordWriter, StepRow, dumps,
+from .records import (CORE_VERSION, EvaluationError, MetricRow, ReadingRow, RecordWriter, StepRow, dumps,
     record_path)
 from .sources import (CURRENT_INPUTS, HostCursor, HostEvent, RunInputs, list_actor_dirs, read_bound_knowledge,
     read_host_tail, read_manifest, read_run, run_name)
@@ -169,13 +167,13 @@ def advance_host_traces(writer: RecordWriter, inputs: RunInputs) -> dict[str, tu
     return new
 
 
-def _advance_live(writer, inputs, binding, external, opening_knowledge, recorded):
+def step(writer, inputs, binding, external, opening_knowledge, recorded, *, final=False):
     end = asdict(inputs.end)
     reconciling = LiveTimeline.reconciling(writer.connection)
     if not inputs.operations and inputs.change_cursor != recorded.get('change_cursor', 0) and not reconciling:
         return dict(first_in_play_seq=recorded.get('first_in_play_seq'))
 
-    host_delta = advance_host_traces(writer, inputs)
+    host_delta = inputs.host if final else advance_host_traces(writer, inputs)
     human = writer.connection.execute("SELECT MAX(id) FROM events WHERE source='human' AND kind='milestone'").fetchone()[0]
     signature = dumps(dict(end=end, human=human, custody=external['custody']))
     if not (inputs.operations or host_delta or reconciling or recorded.get('derived_signature') != signature):
@@ -192,9 +190,18 @@ def _advance_live(writer, inputs, binding, external, opening_knowledge, recorded
         writer.append_steps(steps, readings)
         if steps:
             rows.rebind_events(min(step.wall for step in steps), previous_wall)
-        timeline.advance(steps, readings, operation_events(inputs.operations, inputs.end))
+        timeline.advance(steps, readings, operation_events(inputs.operations))
     else:
         timeline.reconcile()  # a pass with no new operation still settles its bounded part of a queued branch
+    if final:
+        while timeline.state.get('reconcile'):
+            timeline.budget = RECONCILE_ROWS
+            timeline.reconcile()
+    return finalize(writer, rows, host, timeline, inputs, external, opening_knowledge, recorded, signature)
+
+
+def finalize(writer, rows, host, timeline, inputs, external, opening_knowledge, recorded, signature):
+    """Publish the current frontier without consuming additional operations."""
     timeline.record_carry(host)
 
     host_open = host.state.get('opening')
@@ -231,49 +238,6 @@ def _read_opening_knowledge(run_dir: Path, manifest: dict) -> tuple[str | None, 
         return None, None
     version = snapshot.get('version')
     return (version if isinstance(version, str) and version else None), expected
-
-
-def _knowledge_versions(inputs: RunInputs, facts: HostFacts, *, digests: bool, opening_knowledge: tuple[str | None, str | None]) -> dict[str, str | None]:
-    briefing = next((delivery for delivery in facts.deliveries if delivery.kind == 'briefing'), None)
-    frozen_version, digest = opening_knowledge
-    if digests and digest is not None:
-        inputs.digests['delivered-knowledge.json'] = digest
-    opening = briefing.version if briefing is not None and briefing.version is not None else frozen_version
-    return dict(opening_knowledge_version=opening,
-        closing_knowledge_version=facts.deliveries[-1].version if facts.deliveries else None)
-
-
-def _derive(writer: RecordWriter, inputs: RunInputs, binding: Binding, facts: HostFacts, external: Mapping[str, Any] | None,
-            *, digests: bool, opening_knowledge: tuple[str | None, str | None],
-            extra_event_deriver=None, extend_metrics=None, extend_facts=None) -> dict:
-    knowledge_versions = _knowledge_versions(inputs, facts, digests=digests, opening_knowledge=opening_knowledge)
-    steps = writer.steps()
-    timeline = build_timeline(steps, writer.readings(), binding)
-    clock = clock_readings(timeline, binding)
-    for row in clock:  # the guarded clock is a reader of its own, replacing any earlier pass's rows
-        timeline.readings.setdefault(row.seq, {})[READER_CLOCK] = row
-    resolve = seq_resolver([(s.seq, s.wall) for s in steps])
-    events = [*core_events(timeline, binding), *operation_events(inputs.operations, inputs.end),
-        *host_events(facts, resolve, extra_event_deriver=extra_event_deriver)]
-    human = frozenset(e['payload'].get('rung') for e in writer.events() if e['source'] == 'human' and e['kind'] == 'milestone')
-    metrics = compute_metrics(timeline, inputs.operations, events, facts, binding, human, external,
-        inputs.end, extend_metrics=extend_metrics)
-    if inputs.terminal_only:
-        metrics = [row if row.name.startswith('run.') else
-                   replace_row(row, value=None, count=None, denominator=None, missing='no_store') for row in metrics]
-    run = run_facts(inputs.manifest, inputs.host, inputs.actors)
-    if extend_facts is not None:
-        extend_facts(run)
-    run.update(knowledge_versions)
-    writer.replace_run_facts(run)
-    writer.replace_host_rows(facts.tool_rows(), facts.request_rows())
-    writer.set_metadata(dict(labels=run['labels']))
-    writer.replace_readings(READER_CLOCK, clock)
-    writer.set_game_times([(row.seq, row.value) for row in clock])
-    writer.replace_events(events)
-    writer.replace_metrics(metrics, keep=LINEAGE_METRICS)  # stitching owns these; a pass never drops them
-    writer.upsert_metrics([MetricRow(LINEAGE_METRIC, 1, [], 0, 0, None)], replace=False)
-    return dict(first_in_play_seq=steps[timeline.first_in_play].seq if timeline.first_in_play is not None else None)
 
 
 def existing_state(path: Path) -> str | None:
@@ -321,66 +285,59 @@ def evaluate(run_dir: Path, binding: Binding, root: Path, memory_store: Path | N
                       after_seq=after_seq, change_cursor=change_cursor, one_page=state == 'live',
                       read_hosts=state != 'live')
     opening = (None, None) if state == 'live' and after_seq is not None else _read_opening_knowledge(inputs.run_dir, inputs.manifest)
-    return _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, arm=arm,
-        external=external, created_wall=created_wall, state=state,
-        opening_knowledge=opening, change_cursor=change_cursor)
+    if state == 'final' and opening[1] is not None:
+        inputs.digests['delivered-knowledge.json'] = opening[1]
+
+    def score(writer):
+        recorded = writer.metadata()
+        if after_seq is not None:
+            if recorded.get('state') != state or state == 'final':
+                raise EvaluationError(f'{writer.path}: the record is {recorded.get("state")!r}; '
+                                      f'a {state!r} pass cannot continue it')
+            if recorded.get('session') != inputs.session or recorded.get('last_seq') != after_seq:
+                raise EvaluationError(f'{writer.path}: after_seq {after_seq} does not continue this record '
+                                      f'(last_seq {recorded.get("last_seq")})')
+            if recorded.get('change_cursor', 0) != change_cursor:
+                raise EvaluationError(f'{writer.path}: concurrent evaluation pass advanced a cursor')
+        custody = dict(recorded.get('custody') or {})
+        receipts = [r for op in inputs.operations for r in op.receipts]
+        custody['receipts'] = custody.get('receipts', 0) + len(receipts)
+        custody['uncertain'] = custody.get('uncertain', 0) + sum(map(receipt_uncertain, receipts))
+        writer.amend_evicted(inputs.evicted)
+        derived = step(writer, inputs, binding, {'custody': custody, **(external or {})}, opening, recorded,
+                       final=state == 'final')
+        writer.set_metadata(dict(last_seq=inputs.last_seq or after_seq or 0,
+            op_cursor=inputs.last_seq or after_seq or 0, change_cursor=inputs.change_cursor,
+            settled_through=inputs.settled_through, terminal_only=inputs.terminal_only,
+            outcome=inputs.end.outcome, finish_up=inputs.end.finish_up, custody=custody, **derived))
+
+    return write_record(Path(root), inputs, binding, memory_store, replace, created_wall, state, score,
+                        after_seq=after_seq, extra_metadata={'arm': arm or (inputs.manifest.get('labels') or {}).get('arm')})
 
 
-def _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, *, arm, external,
-                     created_wall, state, opening_knowledge, build_host_facts=host_facts,
-                     extra_event_deriver=None, extend_metrics=None, extend_facts=None, change_cursor=0):
-    run_dir = inputs.run_dir
+def write_record(root, inputs, binding, memory_store, replace, created_wall, state, score, *,
+                 after_seq=None, extra_metadata=None, create=RecordWriter.create):
+    """Update a current record transactionally or atomically publish a new one."""
     incremental = after_seq is not None
-    final = record_path(Path(root), inputs.session, binding.binding_id, binding.binding_version)
+    final = record_path(root, inputs.session, binding.binding_id, binding.binding_version)
     base = dict(core_version=CORE_VERSION, binding_id=binding.binding_id, binding_version=binding.binding_version,
-        game_time_unit=binding.game_time_unit, run=run_name(run_dir), run_dir=str(run_dir.resolve()),
-        session=inputs.session, arm=arm or (inputs.manifest.get('labels') or {}).get('arm'),
-        memory_store=str(memory_store) if memory_store else None, state=state)
+        game_time_unit=binding.game_time_unit, run=run_name(inputs.run_dir), run_dir=str(inputs.run_dir.resolve()),
+        session=inputs.session, memory_store=str(memory_store) if memory_store else None, state=state,
+        **(extra_metadata or {}))
     if state == 'live' and existing_state(final) == 'final':
         raise EvaluationError(f'{final}: a final evaluation record for these versions exists; a live pass never touches it')
-    recorded = {}
     if incremental:
-        writer = RecordWriter.open(final)
-        recorded = writer.metadata()
-        if recorded.get('state') != state or state == 'final':
-            writer.close()
-            raise EvaluationError(f'{final}: the record is {recorded.get("state")!r}; a {state!r} pass cannot continue it')
-        if recorded.get('session') != inputs.session or recorded.get('last_seq') != after_seq:
-            writer.close()
-            raise EvaluationError(f'{final}: after_seq {after_seq} does not continue this record '
-                f'(last_seq {recorded.get("last_seq")})')
         target = final
+        writer = RecordWriter.open(final)
     else:
         if final.exists() and not replace and existing_state(final) != 'live':
             raise EvaluationError(f'{final}: an evaluation record for these versions exists; pass replace=True to rewrite it')
         target = final.with_name(final.name + '.partial')
-        writer = RecordWriter.create(target, dict(base, created_wall=created_wall if created_wall is not None else time.time(),
+        writer = create(target, dict(base, created_wall=created_wall if created_wall is not None else time.time(),
             last_seq=0, first_in_play_seq=None, inputs=inputs.digests if state == 'final' else {}), replace=True)
     try:
         with writer.transaction():
-            if incremental and (writer.metadata_value('change_cursor', 0) != change_cursor
-                                or writer.metadata_value('last_seq') != after_seq):
-                raise EvaluationError(f'{final}: concurrent evaluation pass advanced a cursor')
-            custody = dict(recorded.get('custody') or {})
-            receipts = [r for op in inputs.operations for r in op.receipts]
-            custody['receipts'] = custody.get('receipts', 0) + len(receipts)
-            custody['uncertain'] = custody.get('uncertain', 0) + sum(map(receipt_uncertain, receipts))
-            external = {'custody': custody, **(external or {})}
-            writer.amend_evicted(inputs.evicted)
-            if state == 'live':
-                derived = _advance_live(writer, inputs, binding, external, opening_knowledge, recorded)
-            else:
-                facts = build_host_facts(inputs.actors, inputs.host)
-                steps, readings = _read_new_steps(inputs, binding, None, None, facts)
-                writer.append_steps(steps, readings)
-                derived = _derive(writer, inputs, binding, facts, external, digests=True,
-                                  opening_knowledge=opening_knowledge, extra_event_deriver=extra_event_deriver,
-                                  extend_metrics=extend_metrics, extend_facts=extend_facts)
-            writer.set_metadata(dict(last_seq=inputs.last_seq or after_seq or 0,
-                op_cursor=inputs.last_seq or after_seq or 0, change_cursor=inputs.change_cursor,
-                settled_through=inputs.settled_through, terminal_only=inputs.terminal_only,
-                outcome=inputs.end.outcome, finish_up=inputs.end.finish_up, custody=custody,
-                inputs=inputs.digests if state == 'final' else {}, **derived))
+            score(writer)
     except BaseException:
         writer.close()
         if not incremental:

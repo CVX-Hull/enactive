@@ -89,7 +89,7 @@ Each chunk's annotation is JSON Lines with three line types.
 
 ## Probes and rates (computed, not annotated)
 
-[`harness/evaluation/core/probes.py`](../../harness/evaluation/core/probes.py) derives
+[`harness/evaluation/core/probes.py`](https://github.com/CVX-Hull/enactive/blob/15b28e21/harness/evaluation/core/probes.py) derives
 these from the labels.
 - **Probe.** For a fact F and its first `needed` event at frame t in chunk c, take the
   last boundary b before c that F crossed while live (F observed in an earlier chunk).

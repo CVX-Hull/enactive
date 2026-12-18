@@ -9,7 +9,7 @@ record as `continuity` events (on the later admission) and the `lineage.continui
 Lineage-wide metrics are written to every admission's record as well:
 - `lineage.elapsed`: game time from admission 1's first reading to the lineage's last reading;
   a rewind lowers it. Also decisions, overall game seconds per decision and long activities.
-- `lineage.day_check`: the first step at or after one game day (`DAY_SECONDS`) with legible
+- `lineage.day_check`: the first step at or after one binding-defined game day with legible
   needs; it passes when no death was read before it and the binding reports no severe need.
 - `lineage.knowledge_carry`: adjacent admissions whose opening and preceding closing
   delivered knowledge versions match.
@@ -28,7 +28,6 @@ METRIC = 'lineage.continuity'
 ELAPSED_METRIC = 'lineage.elapsed'
 DAY_METRIC = 'lineage.day_check'
 KNOWLEDGE_METRIC = 'lineage.knowledge_carry'
-DAY_SECONDS = 24 * 3600
 
 
 @dataclass(frozen=True)
@@ -173,7 +172,7 @@ def day_check_metric(timelines: Sequence[Timeline], binding: Binding) -> MetricR
     if first is None:
         return MetricRow(DAY_METRIC, 1, None, 0, 1, 'no_game_time')
     flat = _flat(timelines)
-    below = [i for i, (_, _, seconds, _) in enumerate(flat) if seconds - first < DAY_SECONDS]
+    below = [i for i, (_, _, seconds, _) in enumerate(flat) if seconds - first < binding.game_day_seconds]
     after = below[-1] + 1 if below else 0
     if after >= len(flat):
         return MetricRow(DAY_METRIC, 1, None, 0, 1, 'not_reached')
@@ -191,7 +190,7 @@ def day_check_metric(timelines: Sequence[Timeline], binding: Binding) -> MetricR
             continue
         hours = (seconds - first) / 3600
         value = dict(base, scored_run=timelines[line_index].run, seq=seq, elapsed_hours=round(hours, 3),
-            lag_hours=round(hours - DAY_SECONDS / 3600, 3), died_before=False)
+            lag_hours=round(hours - binding.game_day_seconds / 3600, 3), died_before=False)
         # Alive at the day, then a death before the needs could be read: the day check cannot be scored.
         if any((index, crossing) < death <= (line_index, seq) for death in deaths):
             return MetricRow(DAY_METRIC, 1, dict(value, died_in_lag=True, severe=None, passed=None), 0, 1, 'died_in_lag')

@@ -4,24 +4,16 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import asdict
 
-from .derive import (CORE_VERSION, READER_CLOCK, READER_FRAME, READER_INPUT, STALL_DECISIONS, STUCK_CHANGE, STUCK_INPUTS,
+from .derive import (READER_CLOCK, READER_FRAME, READER_INPUT, STUCK_CHANGE, STUCK_INPUTS,
                      VITAL_STEP, frame_confidence, max_jump, movement_key, page_readings, unit_seconds)
 from .metrics import INSUFFICIENT, LOST_REASONS, _row, censor_reason
-from .records import EventRow, dumps, loads
+from .records import CORE_VERSION, EventRow, dumps, loads
 
 #: The most queued alternative-clock and episode rows one live pass settles: one operation page.
 RECONCILE_ROWS = 256
-
-
-def _successors(values):
-    """The next legible observation at every page position, computed in one reverse pass."""
-    following = None
-    result = [None] * len(values)
-    for index in range(len(values) - 1, -1, -1):
-        result[index] = following
-        if values[index] is not None:
-            following = values[index]
-    return result
+NO_EFFECT_DECISIONS = 3
+LOOP_WINDOW_DECISIONS = 8
+HANDOFF_RESUME_ACTIONS = 3
 
 
 class LiveTimeline:
@@ -33,7 +25,6 @@ class LiveTimeline:
         self.coverage = Counter(self.state.get('coverage', {}))
         self.handoff_rows = []
         self.new_handoff_actors = set()
-        self.closed_stalls = set()
         self.budget = RECONCILE_ROWS  # queued alternative rows this pass may still settle
 
     @staticmethod
@@ -45,15 +36,13 @@ class LiveTimeline:
     def advance(self, steps, readings, operation_events):
         self.reconcile()  # a branch queued by an earlier pass settles before this page's steps
         frames, actions, changes, by_seq = page_readings(steps, readings)
-        times = _successors([frame.game_time for frame in frames])
-        names = _successors([frame.identity for frame in frames])
         state = self.state
         handoffs = {event.seq_start: event for event in operation_events if event.kind == 'handoff'}
         for event in operation_events:
             self.rows.event(f'operation:{event.seq_start}:{event.kind}', event)
             if event.kind == 'custody_stop':
                 state['custody_stop'] = True
-        for step, frame, action, change, following, next_name in zip(steps, frames, actions, changes, times, names):
+        for step, frame, action, change in zip(steps, frames, actions, changes):
             seq = step.seq
             rank = step.decision
             confidence = frame_confidence([frame])
@@ -65,23 +54,25 @@ class LiveTimeline:
                 for name, reading in by_seq.get(seq, {}).items():
                     if name != READER_INPUT:
                         self.coverage[name] += int(reading.abstain is None)
-                self.coverage[READER_CLOCK] += 0
 
             sample = dict(seq=seq, rank=rank, wall=step.wall, tokens=step.tokens, dollars=step.dollars,
                           mode=frame.mode, confidence=confidence, captured=step.source_id is not None)
-            event = self._guard(sample, frame.identity, frame.game_time, following, next_name)
+            event = self._guard(sample, frame.identity, frame.game_time)
             if event:
                 self._record_episode(event)
             self._appearance(frame, seq, confidence)
             self._decision(sample, frame)
             if step.kind == 'input':
                 self._input(step, action, change)
+                if rank > state.get('last_input_rank', 0):
+                    self.counts['completed_decisions'] += 1
+                    self._frame_progress(step)
+                state['last_input_rank'] = rank
             if handoff := handoffs.get(seq):
                 self._handoff(handoff, rank)
             if pending := state.get('pending_identity'):
-                self._alternative_clock(pending, sample, frame.game_time, following)
+                self._alternative_clock(pending, sample, frame.game_time)
             self._milestones(sample, frame)
-        self._preview_stall()
         self._persist_aggregates()
 
     def _persist_aggregates(self):
@@ -93,7 +84,7 @@ class LiveTimeline:
         self.rows.event(key or f'timeline:{seq}:{kind}',
                         EventRow(seq, seq if end is None else end, kind, source, confidence, payload))
 
-    def _guard(self, sample, name, value, following, next_name):
+    def _guard(self, sample, name, value):
         state, seq, binding = self.state, sample['seq'], self.binding
         limit = max_jump(binding)
         episode = None
@@ -105,11 +96,8 @@ class LiveTimeline:
             elif previous_identity is not None and name != previous_identity:
                 if pending:
                     self._discard_alternative(pending)
-                if next_name == name:
-                    episode = self._episode(sample, 'identity_change', identity=name)
-                elif next_name is None:
-                    state['pending_identity'] = dict(name=name, sample=sample.copy(), raw=value,
-                                                    previous_clock=state.get('last_clock'), episode=state.get('episode', 0))
+                state['pending_identity'] = dict(name=name, sample=sample.copy(), raw=value,
+                                                 previous_clock=state.get('last_clock'), episode=state.get('episode', 0))
             elif previous_identity is None:
                 state['identity'] = name
             elif pending:
@@ -130,18 +118,14 @@ class LiveTimeline:
         accepted = state.get('clock')
         backward = accepted is not None and value < accepted
         forward = accepted is not None and value - accepted > limit
-        restart = backward and accepted - value > 86400 / unit_seconds(binding)
+        restart = backward and accepted - value > binding.game_day_seconds / unit_seconds(binding)
         if not backward and not forward:
-            self._accept_clock(sample, value)
-        elif (restart or forward) and following is not None and 0 <= following - value <= limit:
-            if restart:
-                episode = self._episode(sample, 'clock_backward', game_time=value)
             self._accept_clock(sample, value)
         else:
             reason = 'backward_step' if backward else 'implausible_jump'
             sample['clock_abstain'] = reason
             self.rows.clock(seq, None, reason, CORE_VERSION)
-            if (restart or forward) and following is None:
+            if restart or forward:
                 state['pending_clock'] = dict(sample=sample.copy(), raw=value, reason='clock_backward' if restart else reason)
         return episode
 
@@ -224,7 +208,7 @@ class LiveTimeline:
             if revised['sample']['captured']:
                 self.coverage[READER_CLOCK] += gain
             if state.get('first_dead') == seq:
-                self._death(seq, state['death_cause'], clock)
+                self._death(seq, state['death_detail'], clock)
             for rung in state.get('episode_rungs', {}).values():
                 if rung['seq'] == seq:
                     rung['game_time'] = clock
@@ -237,7 +221,7 @@ class LiveTimeline:
             self.rows.db.execute('INSERT OR IGNORE INTO live_episode_alternatives VALUES(?,?,NULL)',
                                  (pending['sample']['seq'], event.seq_start))
 
-    def _alternative_clock(self, pending, sample, raw, following):
+    def _alternative_clock(self, pending, sample, raw):
         alternative = pending.setdefault('alternative', {'count': 0})
         if raw is None:
             return
@@ -245,18 +229,12 @@ class LiveTimeline:
         last = alternative.get('last')
         jump = max_jump(self.binding)
         if last and raw < last['value']:
-            restart = last['value'] - raw > 86400 / unit_seconds(self.binding)
-            if restart and following is not None and 0 <= following - raw <= jump:
-                self._alternative_episode(pending, sample, raw)
-                self._save_alternative(pending, sample, raw, None)
-            else:
-                self._save_alternative(pending, sample, None, 'backward_step')
-                if restart and following is None:
-                    alternative['waiting'] = [sample.copy(), raw, 'clock_backward']
-        elif last and raw - last['value'] > jump and (following is None or not 0 <= following - raw <= jump):
+            self._save_alternative(pending, sample, None, 'backward_step')
+            if last['value'] - raw > self.binding.game_day_seconds / unit_seconds(self.binding):
+                alternative['waiting'] = [sample.copy(), raw, 'clock_backward']
+        elif last and raw - last['value'] > jump:
             self._save_alternative(pending, sample, None, 'implausible_jump')
-            if following is None:
-                alternative['waiting'] = [sample.copy(), raw, 'implausible_jump']
+            alternative['waiting'] = [sample.copy(), raw, 'implausible_jump']
         else:
             self._save_alternative(pending, sample, raw, None)
 
@@ -304,7 +282,7 @@ class LiveTimeline:
         state.update(binding=pending.get('binding', {}), episode_rungs=pending.get('rungs', {}),
                      episode_has_play=pending.get('has_play', False))
         if death := pending.get('death'):
-            state.update(dead=True, first_dead=death['seq'], last_death=death['seq'], death_cause=death['cause'])
+            state.update(dead=True, first_dead=death['seq'], last_death=death['seq'], death_detail=death['cause'])
             self._death(death['seq'], death['cause'], death['clock'])
 
     def _episode(self, sample, reason, *, identity=None, game_time=None):
@@ -336,7 +314,7 @@ class LiveTimeline:
             if reached['seq'] == seq:
                 reached['game_time'] = value
         if state.get('first_dead') == seq:
-            self._death(seq, state['death_cause'], value)
+            self._death(seq, state['death_detail'], value)
         if sample['mode'] == 'in_play' and state.get('episode_play') is None:
             state['episode_play'] = sample.copy()
         self._save_survival()
@@ -345,7 +323,7 @@ class LiveTimeline:
         state = self.state
         if state.get('episode_play') is not None:
             state['survival'] = dict(start=state['episode_play'], end=state['clock'], clocks=state['episode_clocks'],
-                                     index=state.get('episode', 0), seq=state.get('episode_start', 0))
+                                     index=state.get('episode', 0), seq=state.get('episode_start', 0), end_wall=state['last_clock']['wall'])
         if not state.get('episode') or state.get('episode_play') is not None:
             state['rungs'] = state.setdefault('episode_rungs', {})
 
@@ -409,7 +387,7 @@ class LiveTimeline:
 
     def _observe_death(self, frame, seq):
         state = self.state
-        cause = next((r for r in frame.readings if r.reader == 'death_cause' and r.abstain is None), None)
+        cause = next((r for r in frame.readings if r.reader == self.binding.death_detail_reader and r.abstain is None), None)
         detail = dict(cause=cause.value if cause and isinstance(cause.value, str) and cause.value else 'unknown',
                       confidence=cause.confidence if cause else None)
         clock = state['last_clock']['value'] if state.get('last_clock') and state['last_clock']['seq'] == seq else None
@@ -420,7 +398,7 @@ class LiveTimeline:
         if not state.get('dead'):
             state['dead'] = True
             state['first_dead'] = state['last_death'] = seq
-            state['death_cause'] = detail
+            state['death_detail'] = detail
             self._death(seq, detail, clock)
 
     def _death(self, seq, value, clock):
@@ -440,8 +418,7 @@ class LiveTimeline:
         pending['captured'] |= sample['captured']
         if frame.mode != 'unknown':
             pending['legible'] = dict(seq=sample['seq'], mode=frame.mode, vitals=bool(frame.vitals),
-                severe=any(v.critical for v in frame.vitals), episode=state.get('episode', 0),
-                before_play=not state.get('episode_has_play'))
+                severe=any(v.critical for v in frame.vitals))
 
     def _decision_counts(self, decision):
         counts = Counter()
@@ -452,7 +429,7 @@ class LiveTimeline:
             prefix = 'setup_' if first is None or legible['seq'] < first[0] else ''
             counts[prefix + 'decisions'] += 1
             counts[prefix + 'out'] += mode != 'in_play'
-            counts[prefix + 'ui'] += mode == 'ui'
+            counts[prefix + 'ui'] += mode in self.binding.play_screen_modes
             counts[prefix + 'needs'] += mode == 'in_play' and legible['vitals']
             counts[prefix + 'severe'] += mode == 'in_play' and legible['severe']
         else:
@@ -462,56 +439,47 @@ class LiveTimeline:
     def _commit_decision(self, decision):
         self.counts.update(self._decision_counts(decision))
         state = self.state
-        streak, closed = self._streak(state.get('stall'), decision.get('legible'))
-        if closed:
-            self._stall(closed, ongoing=False)
-            self._count_stall(closed, self.counts)
-            self.closed_stalls.add(closed['start'])
-        state['stall'] = streak
+        length = state.get('out_of_play_run', 0)
+        legible = decision.get('legible')
+        if legible and legible['mode'] != 'in_play':
+            state['out_of_play_run'] = length + 1
+        elif length:
+            self.rows.sample('out_of_play_run', length)
+            state['out_of_play_run'] = 0
 
-    def _streak(self, streak, decision):
-        if decision is None:
-            return streak, None
-        if decision['mode'] in ('in_play', 'dead'):
-            return None, streak
-        seq, mode = decision['seq'], decision['mode']
-        before = decision['before_play']
-        if streak is None:
-            return dict(start=seq, end=seq, length=1, modes={mode: 1},
-                        before_play=before, episode=decision['episode']), None
-        modes = Counter(streak['modes'])
-        modes[mode] += 1
-        return dict(streak, end=seq, length=streak['length'] + 1, modes=dict(modes),
-                    before_play=before, episode=decision['episode']), None
-
-    def _is_setup(self, streak):
-        return (streak['before_play'] and streak['episode'] == self.state.get('episode', 0)
-                and self.state.get('episode_has_play', False))
-
-    def _count_stall(self, streak, counts):
-        if streak is not None and not self._is_setup(streak):
-            length = streak['length']
-            counts['stall_max'] = max(counts['stall_max'], length)
-            counts['stalls'] += length >= STALL_DECISIONS
-
-    def _stall(self, streak, *, ongoing):
-        if streak['length'] >= STALL_DECISIONS:
-            self._event(streak['start'], 'stall', dict(decisions=streak['length'], modes=streak['modes'],
-                setup=self._is_setup(streak), ongoing=ongoing), end=streak['end'], source='derived',
-                key=f'stall:{streak["start"]}')
-
-    def _preview_stall(self):
+    def _frame_progress(self, step):
+        """Use hashes from completed inputs, independent of game readers and frame retention."""
         state = self.state
-        decision = state.get('decision', {}).get('legible')
-        streak, closed = self._streak(state.get('stall'), decision)
-        previous = state.get('preview_stall')
-        active = streak or closed
-        preview = active['start'] if active and active['length'] >= STALL_DECISIONS else None
-        if previous is not None and previous != preview and previous not in self.closed_stalls:
-            self.rows.event(f'stall:{previous}', None)
-        if active is not None:
-            self._stall(active, ongoing=closed is None)
-        state['preview_stall'] = preview
+        no_effect = state.get('no_effect') if step.frame_changed is False else None
+        if step.frame_changed is False:
+            no_effect = self._progress_run('no_effect', no_effect, step.seq, step.seq, NO_EFFECT_DECISIONS)
+        state['no_effect'] = no_effect
+
+        window = state.setdefault('loop_window', [])
+        if step.frame_sha256 is None:
+            window.clear()
+        else:
+            window.append([step.seq, step.frame_sha256])
+            del window[:-LOOP_WINDOW_DECISIONS]
+        # A single recurring hash is already represented by no_effect.
+        if len(window) == LOOP_WINDOW_DECISIONS and len({sha for _, sha in window}) == 2:
+            state['loop'] = self._progress_run('loop', state.get('loop'), window[0][0], step.seq,
+                                              LOOP_WINDOW_DECISIONS)
+        else:
+            state['loop'] = None
+
+    def _progress_run(self, kind, run, start, end, threshold):
+        if run is None:
+            run = dict(start=start, length=1 if kind == 'no_effect' else threshold)
+        else:
+            run['length'] += 1
+        length = run['length']
+        self.counts[f'{kind}_max'] = max(self.counts[f'{kind}_max'], length)
+        if length >= threshold:
+            self.counts[f'{kind}_count'] += length == threshold
+            self._event(run['start'], kind, dict(decisions=length), end=end, source='derived',
+                        key=f'{kind}:{run["start"]}')
+        return run
 
     def _input(self, step, actions, change):
         counts, state = self.counts, self.state
@@ -529,7 +497,7 @@ class LiveTimeline:
                     dict(key=key, inputs=repeat['length'], max_change=repeat['change']),
                     end=step.seq, source='derived', key=f'repeat:{repeat["start"]}')
         state['repeat'] = repeat
-        if step.frame_changed and size >= 3 and counts['unresolved_handoffs']:
+        if step.frame_changed and size >= HANDOFF_RESUME_ACTIONS and counts['unresolved_handoffs']:
             self._resume_handoffs(step.decision)
 
     def _handoff(self, event, rank):
@@ -577,7 +545,7 @@ class LiveTimeline:
             self._pending_rungs(clock, sample, frame)
 
     def _advance_rungs(self, frontier, reached, sample, frame):
-        for name in self.binding.advance_rungs(frontier, sample['seq'], frame):
+        for name in sorted(self.binding.advance_rungs(frontier, frame)):
             reached.setdefault(name, sample.copy())
 
     def _pending_rungs(self, pending, sample, frame):
@@ -595,8 +563,7 @@ class LiveTimeline:
         survival = state.get('survival')
         death = state.get('last_death')
         died = death is not None and (survival is None or death >= survival['seq'])
-        events = [EventRow(0, 0, 'custody_stop', 'harness', None, {})] if stopped else ()
-        reason = censor_reason(died, events, host.end_facts(), end)
+        reason = censor_reason(died, stopped, host.end_facts(), end)
         hours = None
         if survival:
             start = survival['start']['game_time']
@@ -611,21 +578,18 @@ class LiveTimeline:
                                 'no_in_play_clock' if clock_count else 'no_clock_reading')
         lost, provider = int(reason in LOST_REASONS), int(reason == 'infrastructure')
         missing = None if reason is not None else 'end_not_recorded'
-        rows = [survival_row, _row('run.infrastructure_loss', lost, lost, 1, missing),
-                _row('run.provider_loss', provider, provider, 1, missing)]
+        rows = [survival_row, _row('run.lost', lost, lost, 1, missing),
+                _row('run.infrastructure_loss', provider, provider, 1, missing)]
         counts = self.counts.copy()
         if pending := state.get('decision'):
             counts.update(self._decision_counts(pending))
-        streak, closed = self._streak(state.get('stall'), (state.get('decision') or {}).get('legible'))
-        self._count_stall(streak or closed, counts)
-
         first = state.get('first_in_play')
         pace, samples = self.rows.quantile('pace' if first else 'setup_pace', .5, median=True)
         rows.append(_row('pace.routine_seconds_per_decision', pace if samples >= INSUFFICIENT else None,
                          samples, samples, 'insufficient' if samples < INSUFFICIENT else None))
         rows.append(_row('pace.long_activities', dict(count=counts['long'], total_game_seconds=counts['long_seconds']),
                          counts['long'], None))
-        rows.extend(host.metrics(counts['inputs'], hours, external))
+        rows.extend(host.metrics(counts['completed_decisions'], hours, survival))
         if first is None:
             for key in ('decisions', 'out', 'ui', 'needs', 'severe'):
                 counts[key] += counts['setup_' + key]
@@ -635,8 +599,20 @@ class LiveTimeline:
         for name, count in (('out_of_play', counts['out']), ('ui', counts['ui']), ('interruption', counts['out'] - counts['ui'])):
             rows.append(_row(f'mode.{name}_share', dict(value=count / play if play else None, excluded=abstained,
                  setup_decisions=setup), count, play, mode_missing))
-        rows.extend((_row('stall.longest', counts['stall_max'], None, play),
-                     _row('stall.count', counts['stalls'], counts['stalls'], play)))
+        for kind in ('no_effect', 'loop'):
+            count = counts[f'{kind}_count']
+            rows.extend((_row(f'{kind}.longest', counts[f'{kind}_max'], None, None),
+                         _row(f'{kind}.count', count, count, counts['completed_decisions'])))
+        active = state.get('out_of_play_run', 0)
+        if (pending := state.get('decision', {}).get('legible')) and pending['mode'] != 'in_play':
+            active += 1
+        if active:
+            self.rows.sample('out_of_play_run', active)
+        for key, fraction in (('p50', .5), ('p95', .95), ('max', 1)):
+            value, size = self.rows.quantile('out_of_play_run', fraction)
+            rows.append(_row('mode.out_of_play_run', value, size, None, None if size else 'no_runs', key=key))
+        if active:
+            self.rows.sample('out_of_play_run', active, -1)
         inputs, actions, comparable = counts['inputs'], counts['actions'], counts['comparable']
         rows.extend((_row('input.actions_per_call', actions / inputs if inputs else None, actions, inputs,
                           None if inputs else 'no_input_operations'),

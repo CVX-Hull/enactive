@@ -48,12 +48,6 @@ export const mmss = seconds => `+${Math.floor(seconds / 60)}:${String(Math.floor
 export const shortId = id => (typeof id === 'string' && id.length > 12 ? `${id.slice(0, 8)}…` : id);
 export const runName = run => (run ? shortId(run.run) : '—');
 export const clockTime = ms => new Date(ms).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
-/** Game time is whole seconds from the game's epoch; the day counts from 1. */
-export function gameClock(seconds) {
-  if (seconds === null || seconds === undefined) return '—';
-  const day = Math.floor(seconds / 86400) + 1, rest = seconds % 86400;
-  return `day ${day}, ${String(Math.floor(rest / 3600)).padStart(2, '0')}:${String(Math.floor(rest % 3600 / 60)).padStart(2, '0')}`;
-}
 /** One input as a person reads it: `key:ENTER` is ENTER, typed text is quoted, anything else keeps its kind. */
 export function keyText(key) {
   if (key.startsWith('key:')) return key.slice(4);

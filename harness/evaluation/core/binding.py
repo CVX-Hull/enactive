@@ -8,12 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Mapping, Protocol, Sequence
+from typing import Literal, Mapping, Protocol
 
-#: `ui` is a game screen the player works in (the game is loaded and the screen is part of play, not an
-#: interruption of it); `prompt` is a dialog or other window that interrupts play.
-MODES = ('in_play', 'ui', 'menu', 'prompt', 'loading', 'dead', 'unknown')
-THREAT_BUCKETS = ('none', 'low', 'high', 'lethal')
 SOURCES = ('harness', 'reader', 'derived', 'player_claim', 'human')
 
 
@@ -63,13 +59,6 @@ class FrameReading:
     death: bool
     readings: tuple[Reading, ...]
 
-    def __post_init__(self) -> None:
-        if self.mode not in MODES:
-            raise ValueError(f'unknown mode {self.mode!r}')
-        if self.threat is not None and self.threat not in THREAT_BUCKETS:
-            raise ValueError(f'unknown threat bucket {self.threat!r}')
-
-
 @dataclass(frozen=True)
 class Rung:
     """One milestone. `human` rungs are reported as not assessed until confirmed."""
@@ -87,6 +76,9 @@ class Binding(Protocol):
     game_time_unit: str
     long_activity_seconds: int
     max_clock_jump_seconds: int
+    game_day_seconds: int
+    play_screen_modes: frozenset[str]
+    death_detail_reader: str | None
     map_region: tuple[int, int, int, int] | None
     movement_keys: frozenset[str]
     ladder: tuple[Rung, ...]
@@ -95,11 +87,7 @@ class Binding(Protocol):
         """Read one original PNG. Must not raise for an unreadable screen: abstain instead."""
         ...
 
-    def rung_reached(self, rung: Rung, history: Sequence[FrameReading]) -> int | None:
-        """Index into `history` where `rung` is first reached, or None (always None for human rungs)."""
-        ...
-
-    def advance_rungs(self, state: dict, seq: int, frame: FrameReading) -> set[str]:
+    def advance_rungs(self, state: dict, frame: FrameReading) -> set[str]:
         """Advance the JSON-serializable state of this episode and return newly reached reader rungs."""
         ...
 

@@ -218,7 +218,7 @@ before a failure (`watch.png`, `curator.png` and `diagnostics.png`),
 exiting nonzero unless the feed canvas drew pixels with clean opaque compositing, the active session and run-picker selection matched,
 all required spectator endpoints answered HTTP 200 on current schemas with `intermediate_commits_without_bytes == 0`,
 rendered working-state, and story intents (`source == "host_trace"`) agreed with the API, the browser saw no unexpected failure or blocked mutation,
-and (with `--sibling-session`) the closed sibling run's curator endpoint answered HTTP 200 on the current `spectator-view/17` schema.
+and (with `--sibling-session`) the closed sibling run's curator endpoint answered HTTP 200 on the current `spectator-view/18` schema.
 It is outside readiness, Pause, spend and [ADR 008](../decisions/008-evaluation-and-spectator.md)'s
 mid-run isolation: its result never gates admission or stops play.
 

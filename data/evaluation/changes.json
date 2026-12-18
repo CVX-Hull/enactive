@@ -6,12 +6,12 @@
     "baseline": ["ceil05", "ceil06", "ceil07", "ceil08", "ceil09"],
     "commits": [],
     "hypothesis": "Pointing the player at the in-game help and keybinding list shortens keybinding and menu hunts.",
-    "target_failure": "stall",
-    "target_metric": {"name": "stall.longest", "direction": "lower", "min_effect": 5},
+    "target_failure": "no_effect",
+    "target_metric": {"name": "no_effect.longest", "direction": "lower", "min_effect": 5},
     "uptake_metric": {"name": "memory.records", "key": "procedure", "definition": "Procedure records written to the memory store, which is where the player kept keybinding procedures"},
     "guards": [{"name": "survival.game_hours", "key": ""}, {"name": "host.dollars_per_decision", "key": ""}],
     "verdict": "wrong_way",
-    "notes": "Lost runs are excluded. The aid's own action, reading the in-game help, is out of play, so the target metric is confounded by the change itself. The mode reader has since passed re-validation, so the stall counts are no longer provisional. Next: measure hunts by screen identity, not by mode."
+    "notes": "Lost runs are excluded. The current target uses frame identity. It requires observations scored under the current evaluation contract."
   },
   {
     "id": "zoom-aid",
@@ -35,7 +35,7 @@
     "commits": ["1f9c907", "5d084ca", "c313346"],
     "hypothesis": "Retrying a message-less 429, a balance-citing 429 and a stream that fails before its first event stops runs ending on provider errors.",
     "target_failure": "infrastructure_loss",
-    "target_metric": {"name": "run.provider_loss", "direction": "lower", "min_effect": 0.1},
+    "target_metric": {"name": "run.infrastructure_loss", "direction": "lower", "min_effect": 0.1},
     "uptake_metric": {"name": "host.retry_share", "key": "", "definition": "Share of requests that were retries, aborts or non-tool stops"},
     "guards": [{"name": "survival.game_hours", "key": ""}],
     "verdict": "moved",

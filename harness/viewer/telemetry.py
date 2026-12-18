@@ -52,7 +52,7 @@ MAX_POINTS = 2000
 MAX_CUTS = 1000
 UNKNOWN_ENDPOINT = 'unknown'
 #: `context-cut` outcomes as the host writes them, and as the view names them.
-CUT_OUTCOMES = {'cut': 'applied', 'held-back': 'held_back', 'applied': 'applied'}
+CUT_OUTCOMES = {'cut': 'applied', 'held-back': 'held_back'}
 CUT_RESULTS = ('target', 'best_effort', 'rescue')
 CUT_DETAIL_FIELDS = ('cut_result', 'cumulative_removed_turns', 'briefing_tokens', 'source_ids_count', 'uncovered_turns')
 TAIL_NOTICE_KINDS = ('context-capacity', 'orderly_stop', 'premise-degraded', 'parked-recheck', 'resume-degraded',
@@ -141,7 +141,6 @@ class HostProjection:
     spend_reserves: list[Mark] = field(default_factory=list)
     tail_notice_events: int = 0
     tail_notice_kinds: Counter = field(default_factory=Counter)
-    updates: list[Mark] = field(default_factory=list)
     briefings: list[Mark] = field(default_factory=list)
     deliveries: list[Mark] = field(default_factory=list)
     coverage_milestones: list[Mark] = field(default_factory=list)
@@ -157,8 +156,6 @@ class HostProjection:
     unmatched: dict[str, int] = field(default_factory=dict)    # actor ID -> responses that no start accounts for
     untraced: tuple[str, ...] = ()    # actor directories without a trace
     latest_version: str | None = None
-    prices_recorded: bool = False     # some response carries a provider cost field; an older trace has none
-    endpoints_recorded: bool = False  # likewise for the answering endpoint's label
     #: The plan's commit index, built once per projection (`working_state.commit_index`); a snapshot page reads it.
     commit_index: Any = None
 
@@ -204,7 +201,6 @@ def cut_fields(f: dict) -> dict:
 
 
 #: The rows of an update's text that state a difference; from an empty store the host writes `index` in their place.
-DIFFERENCE = ('added', 'updated', 'removed')
 DELTA_BUCKETS = ('corrections', 'state_changes', 'flag_changes', 'added_facts', 'claim_updates', 'article_changes')
 SERVICE_TIERS = ('default', 'priority', 'flex')
 
@@ -288,11 +284,8 @@ def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requ
     changes = delta.get('changes_since') if isinstance(delta.get('changes_since'), dict) else delta
     overflow = changes.get('overflow')
     omitted = count(overflow.get('omitted_count')) if isinstance(overflow, dict) else None
-    modern = omitted is not None or changes.get('empty') is True or any(isinstance(changes.get(key), list) for key in DELTA_BUCKETS)
-    buckets = DELTA_BUCKETS if modern else DIFFERENCE
-    parsed = modern or any(isinstance(changes.get(key), list) for key in buckets)
-    delta_counts = {key: len(changes[key]) if isinstance(changes.get(key), list) else 0 for key in buckets} if parsed else None
-    out = update_fields(f, delta) if f.get('kind') == 'update' else {}
+    parsed = omitted is not None or changes.get('empty') is True or any(isinstance(changes.get(key), list) for key in DELTA_BUCKETS)
+    delta_counts = {key: len(changes[key]) if isinstance(changes.get(key), list) else 0 for key in DELTA_BUCKETS} if parsed else None
     receiving = identifier(f.get('receiving_player_request_id'))
     request_id = receiving or identifier(f.get('request_id'))
     logical_receiving = (logical_requests or {}).get(receiving, receiving) if receiving is not None else None
@@ -328,7 +321,7 @@ def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requ
     printed = briefing_printed_counts(f)
     if printed is not None:
         leads, index = printed['leads'], printed['index']
-    words = [f"{n} {key.replace('_', ' ')}" for key, n in (delta_counts or {}).items() if n] if modern else []
+    words = [f"{n} {key.replace('_', ' ')}" for key, n in (delta_counts or {}).items() if n]
     if omitted:
         words.append(f'{omitted} omitted')
     if f.get('kind') == 'briefing' and kind in ('opening_briefing', 'post_cut_briefing'):
@@ -344,46 +337,14 @@ def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requ
                 'empty_suppressed': 'No substantive changes', 'refused': 'Delivery refused',
                 'undelivered': 'Delivery did not reach the player', 'update': 'Knowledge update'}
     coverage = f.get('coverage') if isinstance(f.get('coverage'), dict) else {}
-    return dict(out, kind=f['kind'], delivery_kind=kind, outcome=outcome, reason=reason, request_id=request_id,
+    return dict(kind=f['kind'], delivery_kind=kind, outcome=outcome, reason=reason, request_id=request_id,
         receiving_player_request_id=identifier(f.get('receiving_player_request_id')),
         knowledge_version=identifier(f.get('version'), LABEL_LIMIT), previous_version=identifier(f.get('previous_version'), LABEL_LIMIT),
-        covered_step=count(coverage.get('last_step')), delta_counts=delta_counts, delta_preview=_preview(changes, buckets),
+        covered_step=count(coverage.get('last_step')), delta_counts=delta_counts, delta_preview=_preview(changes, DELTA_BUCKETS),
         leads_count=leads, index_count=index, printed_counts=printed,
         overflow_omitted_count=omitted if omitted is not None else 0 if parsed else None,
-        summary=' · '.join(words) if words else out.get('summary') or fallback[kind])
+        summary=' · '.join(words) if words else fallback[kind])
 
-
-
-def update_fields(f: dict, stated: dict) -> dict:
-    """One newer version during play. The counts are those of the text the player received; a refused update, or one
-    whose text does not parse, has unknown (null) counts, never zero."""
-    counts: dict[str, int | None] = dict.fromkeys(DIFFERENCE)
-    added_articles = added_facts = None
-    from_empty = False
-    if stated:
-        from_empty = isinstance(stated.get('index'), list) and not any(isinstance(stated.get(k), list) for k in DIFFERENCE)
-        rows = dict(added=stated['index'], updated=[], removed=[]) if from_empty else stated
-        counts = {key: len(rows[key]) if isinstance(rows.get(key), list) else None for key in DIFFERENCE}
-        if not from_empty and counts['added'] is not None and isinstance(f.get('article_ids'), list):
-            articles = {v for v in f['article_ids'] if isinstance(v, str)}
-            added_articles = sum(isinstance(r, dict) and isinstance(r.get('id'), str) and r['id'] in articles for r in rows['added'])
-            added_facts = counts['added'] - added_articles
-    if from_empty:
-        words = [f"first version · {counts['added']} {'entry' if counts['added'] == 1 else 'entries'}"]
-    elif added_articles is not None:
-        words = [f"+{n} {noun}{'' if n == 1 else 's'}" for n, noun in ((added_articles, 'article'), (added_facts, 'fact')) if n]
-    else:
-        words = [f"+{counts['added']} added"] if counts['added'] else []
-    words += [f'{sign}{counts[key]} {key}' for key, sign in (('updated', '~'), ('removed', '−')) if counts[key]]
-    if not words and counts['added'] is not None:
-        words = ['no entries changed']
-    coverage = f.get('coverage') if isinstance(f.get('coverage'), dict) else {}
-    return dict(knowledge_version=identifier(f.get('version')), previous_version=identifier(f.get('previous_version')),
-        outcome=identifier(f.get('outcome')), reason=identifier(f.get('reason')),
-        request_id=identifier(f.get('receiving_player_request_id')), added_count=counts['added'],
-        updated_count=counts['updated'], removed_count=counts['removed'], added_articles=added_articles,
-        added_facts=added_facts, covered_step=count(coverage.get('last_step')),
-        summary=' · '.join(words) if words else None)
 
 
 COMMIT_CAUSES = ('update_plan', 'cut', 'handoff', 'finish')
@@ -673,7 +634,7 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                    if e.type == 'request-start' if (request := identifier(e.fields.get('request_id'))) is not None
                    and request not in background}
         out.logical_requests.update({(actor, request): target for request, target in logical.items()})
-        applied = {logical.get(request, request) for e in events if e.type == 'context-cut' and e.fields.get('outcome') in ('cut', 'applied')
+        applied = {logical.get(request, request) for e in events if e.type == 'context-cut' and e.fields.get('outcome') == 'cut'
                    if (request := identifier(e.fields.get('request_id'))) is not None}
         tiers = {request: e.fields['applied_service_tier'] for e in events if e.type == 'response-service-tier'
                  and e.fields.get('applied_service_tier') in SERVICE_TIERS
@@ -692,8 +653,6 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
             if event.type == 'request-start':
                 started[identifier(f.get('request_id'))] += 1
             elif event.type == 'response-complete':
-                out.prices_recorded |= 'reported_cost_usd' in f
-                out.endpoints_recorded |= 'reported_provider' in f
                 response = _response(actor, event, tiers.get(identifier(f.get('request_id'))), attempt_purpose(f))
                 answered[None if response is None else response.request_id] += 1
                 if response is not None:
@@ -731,9 +690,7 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                                            undelivered=event.type == 'knowledge-undelivered', logical_requests=logical)
                 mark = Mark(actor, index, event.line, event.wall, delivery)
                 out.deliveries.append(mark)
-                if f['kind'] == 'update' and event.type == 'knowledge-delivery':
-                    out.updates.append(mark)
-                elif f['kind'] == 'briefing' and delivered:
+                if f['kind'] == 'briefing' and delivered:
                     out.briefings.append(mark)
                 if delivered:
                     out.latest_version = delivery['knowledge_version'] or out.latest_version
@@ -935,15 +892,13 @@ class Steps:
 # Summary and telemetry ------------------------------------------------------------------------------
 
 def endpoints(host: HostProjection) -> dict[str, int]:
-    if not host.endpoints_recorded:
-        return {}
     counts = Counter(r.reported_provider or UNKNOWN_ENDPOINT for r in host.responses)
     return dict(counts.most_common(ENDPOINT_LIMIT))
 
 
 def latest_provider(host: HostProjection) -> str | None:
     """The endpoint that answered last, by the responses' own times."""
-    if not host.responses or not host.endpoints_recorded:
+    if not host.responses:
         return None
     last = max(enumerate(host.responses),
         key=lambda item: (-math.inf if item[1].wall is None else item[1].wall, item[0]))[1]
@@ -962,8 +917,7 @@ def spend(host: HostProjection) -> dict:
                 and all(actor in host.settled for actor in host.actors))
     return dict(reported_cost_usd=usd_text(usd_sum(reported)) if reported else None,
         spent_usd=usd_text(usd_sum(settled)) if settled else None,
-        player_requests=starts['player'], unpriced_requests=gaps,
-        spend_complete=complete if host.prices_recorded else None)
+        player_requests=starts['player'], unpriced_requests=gaps, spend_complete=complete)
 
 
 def token_summary(host: HostProjection) -> dict:
@@ -1027,7 +981,6 @@ def summary(host: HostProjection | None) -> dict | None:
         spend_reserve_reached=dict(count=len(host.spend_reserves),
             latest=None if reserve is None else dict(actor=reserve.actor, wall_time=reserve.wall, **reserve.fields)),
         tail_notices=tail_notice_summary(host),
-        knowledge_updates=dict(count=sum(u.fields['outcome'] == 'delivered' for u in host.updates), latest_version=host.latest_version),
         coverage_waits=wait_summary(host.coverage_waits), knowledge_deliveries=delivery_summary(host),
         service_tiers=service_tiers(host), token_summary=token_summary(host))
 

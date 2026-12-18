@@ -22,7 +22,7 @@ from tools import spend_authorization
 EXACT = Context(prec=4000, traps=[Inexact, InvalidOperation, DivisionByZero, Overflow])
 ROOT = Path(__file__).resolve().parents[1]
 LEDGER = ROOT / 'data' / 'evaluation' / 'runs.jsonl'
-SCHEMA = 'dev-run/4'
+SCHEMA = 'dev-run/5'
 
 
 class LedgerError(ValueError):
@@ -158,7 +158,7 @@ def package_row(package: Path, *, study: int, label: str) -> dict:
     else:
         basis = 'unaccounted'
     elapsed = round((_timestamp(receipt['ended_at']) - _timestamp(receipt['started_at'])).total_seconds()) if receipt else None
-    return dict(schema=SCHEMA, study=study, run=name, label=label, arm=None, start=None,
+    return dict(schema=SCHEMA, study=study, run=name, label=label,
         lineage=labels.get('lineage'), session=manifest['session'], source_commit=manifest['source_commit'],
         ended=ended.strftime('%Y-%m-%dT%H:%M:%SZ'),
         outcome=terminal['outcome'],

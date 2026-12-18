@@ -72,3 +72,39 @@ def read_pair(ledger: Path = LEDGER, snapshots: tuple[Path, ...] = (SNAPSHOT,)) 
     if {r['session'] for r in runs} != {key[0] for key in keys}:
         raise EvaluationError('historical ledger and metrics snapshot cover different sessions')
     return runs, metrics
+
+
+TABLE_COLUMNS = ('Run', 'Arm', 'Start', 'End', 'Game h', 'Decisions', 'Setup', 'Routine pace', 'Long activities',
+                 'Out of play', 'Longest stall', '$ / decision', 'Large rewrites')
+#: Shown after 'Out of play' only when a selected row carries the split (core version 3 and later), so a table of
+#: earlier rows keeps its columns.
+SPLIT_COLUMNS = ('UI', 'Interruptions')
+
+
+
+def render_table(rows: list[dict]) -> str:
+    """The Markdown table of headline metrics, one row per run-metrics/1 row."""
+    split = any('mode.ui_share' in row['metrics'] for row in rows)
+    columns = (*TABLE_COLUMNS[:10], *SPLIT_COLUMNS, *TABLE_COLUMNS[10:]) if split else TABLE_COLUMNS
+    lines = []
+    for row in rows:
+        value = row['metrics'].get
+        inner = lambda item: item.get('value') if isinstance(item, dict) else item
+        survival = value('survival.game_hours') or {}
+        setup = (value('mode.out_of_play_share') or {}).get('setup_decisions') if isinstance(value('mode.out_of_play_share'), dict) else None
+        long = value('pace.long_activities') or {}
+        share = lambda item: '—' if item is None else f'{round(item * 100)}%'
+        number = lambda item, digits: '—' if item is None else f'{item:.{digits}f}'
+        splits = tuple(share(inner(value(name))) for name in ('mode.ui_share', 'mode.interruption_share')) if split else ()
+        lines.append((row['run'], row['arm'], row['start'],
+            survival.get('censor_reason', '—'), number(survival.get('hours'), 2), str(row['decisions']),
+            '—' if setup is None else str(setup), number(value('pace.routine_seconds_per_decision'), 1),
+            f"{long.get('count', 0)} · {(long.get('total_game_seconds') or 0) / 3600:.2f} h",
+            share(inner(value('mode.out_of_play_share'))), *splits,
+            '—' if value('stall.longest') is None else str(value('stall.longest')),
+            number(inner(value('host.dollars_per_decision')), 4), share(value('host.large_rewrite_share'))))
+    order = {'pilot': 0, 'pre-loop': 1, 'ceiling': 2, 'zoom-aid': 3, 'game-help-aid': 4, 'reflection-aid': 5}
+    lines.sort(key=lambda line: (order.get(line[1], 9), str(line[0])))
+    header = f'| {" | ".join(columns)} |\n| {" | ".join("---" if k < 4 else "---:" for k in range(len(columns)))} |'
+    cell = lambda item: '—' if item is None or item == '' else str(item).replace('\\', '\\\\').replace('|', r'\|').replace('\r', ' ').replace('\n', ' ')
+    return '\n'.join([header, *(f'| {" | ".join(cell(item) for item in line)} |' for line in lines)])

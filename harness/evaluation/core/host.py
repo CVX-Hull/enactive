@@ -393,7 +393,7 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]], *,
             elif kind == 'knowledge-undelivered':
                 facts.knowledge_delivery_events += 1
                 facts.knowledge_delivery_outcomes['undelivered'] += 1
-            elif kind == 'context-cut' and fields.get('outcome') in ('cut', 'applied'):
+            elif kind == 'context-cut' and fields.get('outcome') == 'cut':
                 if isinstance(fields.get('request_id'), str):
                     cut_requests.add(fields['request_id'])
                 facts.applied_cuts += 1

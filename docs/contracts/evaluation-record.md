@@ -92,7 +92,7 @@ name (`sources.run_name`), so the runs of two bundles never share the name `run`
 - It also re-reads every earlier row whose `final_json` was still null, because the
   store settles an operation after inserting it.
 
-## `evaluation-record/1`
+## `evaluation-record/2`
 
 One SQLite file per run and version pair:
 `.runtime/evaluations/<session>/<core_version>-<binding_id>-<binding_version>.sqlite3`.
@@ -112,7 +112,7 @@ Its `metadata.state` is `live` or `final`.
   `continuity` events and the four `lineage.*` metrics (continuity, elapsed time, the day
   check and knowledge carry) into every admission's store. Stitching again after re-scoring an
   admission restores them.
-- **Current versions.** Core 5 (`CORE_VERSION = 5`) and CDDA binding 3. Binding 3
+- **Current versions.** Core 6 (`CORE_VERSION = 6`) and CDDA binding 3. Binding 3
   includes `severe_needs` and reads game screens the player works in as `ui`
   (mode reader version 2). The existing `core=2` and `core=3` rows in
   `data/evaluation/run-metrics.jsonl` remain the inputs for dated tables that select
@@ -120,7 +120,7 @@ Its `metadata.state` is `live` or `final`.
 
 | Table | Columns | Meaning |
 | --- | --- | --- |
-| `metadata` | `key`, `value` | `schema` (`evaluation-record/1`), `state`, `core_version`, `binding_id`, `binding_version`, `run`, `session`, `labels` (from the manifest), `last_seq`, `first_in_play_seq`, input paths with SHA-256 digests (final only), `created_wall` |
+| `metadata` | `key`, `value` | `schema` (`evaluation-record/2`), `state`, `core_version`, `binding_id`, `binding_version`, `run`, `session`, `labels` (from the manifest), `last_seq`, `first_in_play_seq`, input paths with SHA-256 digests (final only), `created_wall` |
 | `steps` | `seq`, `operation_id`, `actor`, `kind`, `wall`, `decision`, `tokens`, `dollars`, `game_time`, `mode`, `source_id`, `frame_sha256`, `frame_changed` | One row per computer operation. Three clocks: wall seconds; agent counters (decision index, cumulative tokens and dollars); nullable game time in the binding's unit. |
 | `readings` | `seq`, `reader`, `reader_version`, `value`, `confidence`, `abstain` | One row per reader per step. `abstain` holds a reason, and `value` is then null. Abstention is never counted as zero. |
 | `events` | `id`, `seq_start`, `seq_end`, `kind`, `source`, `confidence`, `payload` | Interval or point events (the kinds are listed below) |
@@ -150,13 +150,11 @@ Records written by the isolated historical reader (`harness/historical/`) may al
 Derived from readings:
 - `mode_change`;
 - `long_activity`: consecutive clock readings advancing at least the binding threshold;
-- `stall`: a streak of 15 or more decisions without an `in_play` mode. Each decision is
-  read at its last step with a legible mode; a decision with none (an abstention) is
-  skipped, neither extending nor breaking the streak. `in_play` and `dead` close a streak;
-  every other mode extends it, `ui` included, so a player stuck in a game screen still
-  stalls. A streak that ends before its episode's first `in_play` frame is setup: it is
-  still an event, with `setup: true`, but `stall.longest` and `stall.count` count only
-  streaks after setup;
+- `no_effect`: three or more consecutive completed decisions whose returned frame
+  SHA-256 matches the previous capture. Missing comparisons break the run.
+- `loop`: a window of eight completed decisions with exactly two returned frame
+  hashes. Adjacent qualifying windows make one event. Missing hashes clear the
+  window. Constant frames are measured by `no_effect`.
 - `ineffective_repeat`: the same binding-declared movement input on three or more
   consecutive decisions, with under 1% pixel change in the binding's map region. It is
   an ambiguous low-change signal, not a stall and not proof that play was ineffective:
@@ -277,7 +275,7 @@ for `programs.outcomes`.
 
 A **decision** is one completed `computer_input` operation; operations before the first
 one (decision 0, such as the opening observe) belong to no decision, so a run without
-input has no mode decisions, abstentions or stalls. Rates are shown with their
+input has no mode or frame-progress decisions. Rates are shown with their
 counts. The pace median built from fewer than five qualifying intervals reports
 `missing: insufficient` (the one name for this rule). Every other rate and median carries
 its `count` and `denominator`, and the viewer shows an insufficient sample as such.
@@ -287,29 +285,32 @@ its `count` and `denominator`, and the viewer shows an insufficient sample as su
 | `survival.game_hours` | Last accepted game time minus game time at `first_in_play_seq`, in hours, with `died` (death event) or `censored` (alive at stop) | — | No accepted reading: null |
 | `pace.routine_seconds_per_decision` | Median, over consecutive accepted clock pairs with at least one decision between them and a gap below the long-activity threshold, of (game-time change ÷ decisions between) | pairs | Fewer than five pairs: missing |
 | `pace.long_activities` | Count and total game seconds of `long_activity` events | — | — |
-| `pace.dollars_per_game_hour` | Run dollars ÷ survival game hours | game hours | Zero hours: null |
+| `pace.dollars_per_game_hour` | Configured-rate spend on requests started from the first in-play clock through the last accepted clock of the survival episode, inclusive, ÷ hours in that span | game hours | Zero hours or no priced requests in span: null |
 | `mode.out_of_play_share` | Decisions whose mode is not `in_play` ÷ decisions with a non-abstained mode | mode readings | Abstentions excluded and counted |
 | `mode.ui_share` | Decisions whose mode is `ui` ÷ the same denominator | mode readings | As `mode.out_of_play_share` |
 | `mode.interruption_share` | Decisions whose mode is neither `in_play` nor `ui` (`prompt`, `menu`, `loading`, `dead`) ÷ the same denominator; with `mode.ui_share` it sums to `mode.out_of_play_share` | mode readings | As `mode.out_of_play_share` |
-| `stall.longest` / `stall.count` | Longest streak after setup of decisions without `in_play`, `ui` included (`dead` closes a streak; abstentions neither extend nor break one); number of `stall` events after setup (`setup: false`) | decisions | — |
+| `no_effect.longest` / `no_effect.count` | Longest unchanged run, including runs shorter than three, and number of runs of at least three | No denominator for longest. Completed decisions for count | No qualifying decisions: 0 |
+| `loop.longest` / `loop.count` | Longest stretch covered by adjacent qualifying eight-decision windows and number of those stretches | No denominator for longest. Completed decisions for count | No qualifying windows: 0 |
+| `mode.out_of_play_run` | Nearest-rank p50, p95 and maximum length of runs of legible decisions outside `in_play`, including setup. An illegible decision breaks the run | — | `no_runs` |
+| `host.stall_notices` | Host `tail-notice` events containing `stall-detected` | — | — |
 | `input.actions_per_call` | Key, text and click actions in input operations (`wait` actions excluded) ÷ input operations | input operations | — |
 | `input.unseen_action_share` | 1 − input operations with a capture ÷ actions in input operations | input actions | — |
 | `input.frame_unchanged_rate` | Input operations whose capture SHA-256 equals the previous capture's ÷ input operations with a capture | captured inputs | — |
 | `custody.uncertain_receipts` | Partial or unknown receipts ÷ receipts; a run end or custody stop never counts here | receipts | No receipts: null (`no_receipts`) |
 | `custody.stopped` | Boolean: whether the run has a `custody_stop` event | — | — |
 | `tools.calls` | Calls per tool, with refusals and error results per tool | calls | — |
-| `knowledge.reads` | Recorded `player_knowledge_read` and `player_knowledge_query` read events | — | No host trace: `no_host_trace` |
-| `knowledge.deliveries` | Recorded deliveries plus empty suppressions, with keyed rows for recorded outcomes | Delivery events | No host trace: `no_host` |
-| `context.uncovered_cuts` | Applied cuts with positive recorded `uncovered_turns` | Applied cuts recording `uncovered_turns` | `no_host`, `no_cuts` or `unrecorded_uncovered_turns` |
-| `source.ancestor_reads` | `player-source-read/3` results whose recorded `origin.scope` is `ancestor-session` | `player_source` calls | `no_host` or `no_source_reads` |
+| `knowledge.reads` | Recorded `player_knowledge_read` and `player_knowledge_query` read events | — | No recorded host requests: `no_host_requests` |
+| `knowledge.deliveries` | Recorded deliveries plus empty suppressions, with keyed rows for recorded outcomes | Delivery events | No recorded host requests: `no_host_requests` |
+| `context.uncovered_cuts` | Applied cuts with positive recorded `uncovered_turns` | Applied cuts recording `uncovered_turns` | `no_host_requests`, `no_cuts` or `unrecorded_uncovered_turns` |
+| `source.ancestor_reads` | `player-source-read/3` results whose recorded `origin.scope` is `ancestor-session` | `player_source` calls | `no_host_requests` or `no_source_reads` |
 | `handoff.decisions_to_resume` | Decisions after a handoff until the first input operation with three or more actions and a changed capture | handoffs | — |
-| `handoff.carry_ratio` | Handoff context file bytes ÷ the predecessor's last request text bytes | handoffs | — |
-| `host.dollars_per_decision` | Configured-rate dollars ÷ decisions | decisions | Requests without usage: counted and excluded |
+| `handoff.carry_ratio` | Successor's first context token estimate ÷ predecessor's last context token estimate | handoffs | — |
+| `host.dollars_per_decision` | Configured-rate dollars ÷ completed input operations | completed decisions | Requests without usage: counted and excluded |
 | `host.cache_write_share` | Cache-write dollars ÷ dollars | dollars | — |
 | `host.large_rewrite_share` | Dollars of requests writing more than 30,000 cache tokens ÷ dollars | dollars | — |
 | `host.large_rewrite_share_by_cause` | Same share and request count, keyed by `cut`, `eviction`, or `unknown` | dollars | — |
-| `host.latency` | Nearest-rank p50 and p95 of response time and of first-chunk time | requests | — |
-| `host.retry_share` | Retries, aborts and non-tool stops ÷ requests | requests | — |
+| `host.latency` | Nearest-rank p50 and p95 from the first logical request start to its successful response, or its first fetch to the successful attempt’s first chunk | logical requests | — |
+| `host.retry_share` | Logical requests with a retry, abort or non-tool stop ÷ logical requests. The reason counts may overlap | logical requests | — |
 | `needs.severe_share` | In-play decisions with any `critical` vital ÷ in-play decisions with vital readings | readings | Abstentions excluded and counted |
 | `ladder.reached` | Highest rung reached and decisions to each rung | — | `human` rungs: not assessed |
 | `reader.coverage` | Non-abstained readings ÷ frames, per reader | frames | — |
@@ -369,7 +370,7 @@ median, the mean of the middle pair for an even count. The viewer's explore coho
 IQR and bootstrap intervals are not percentiles of this kind: they use numpy's defaults.
 `host-summary` and `control-summary` `p50` values use the lower middle value on an even count.
 
-## Further record contents (`evaluation-record/1`)
+## Further record contents (`evaluation-record/2`)
 
 | Table | Columns | Meaning |
 | --- | --- | --- |
@@ -478,15 +479,18 @@ final native EOF into an earlier provider failure.
 - **Metadata key.** `metadata.last_seq` names the last operation read.
 - **Store replacement.** A `live` store is replaced by any later `final` pass. A `final`
   store needs an explicit replace and is never replaced or continued by a `live` pass.
-  An incremental pass (`after_seq`) continues only a `live` record.
+  An incremental pass (`after_seq`) continues only a `live` record. Current final
+  and live passes use the same incremental scoring fold. Final evaluation drains
+  pending clock reconciliation before publishing the record. The isolated archive
+  reader owns historical interpretation and table rendering.
 - **`tool_calls` table.** It also stores `operation_id`, linking a call to the step it produced.
 - **Long-form metric keys:**
   - `reader.coverage` per reader;
   - `host.latency` with keys `response.p50`, `response.p95`, `first_chunk.p50` and `first_chunk.p95`;
   - `tools.calls` per tool, plus `player_source+zoom`;
   - `handoff.*` as one summary row plus one row per handoff.
-- **Run-loss metrics.** `run.infrastructure_loss` covers `infrastructure` or `custody`
-  loss; `run.provider_loss` covers every run classified as `infrastructure`.
+- **Run-loss metrics.** `run.lost` covers `infrastructure` or `custody` loss.
+  `run.infrastructure_loss` counts infrastructure loss only.
 - **Censor reasons.** The first matching reason applies, in this order:
   1. `died`;
   2. `owner_pause` (the watch terminal record's `reason` is `operator_pause`, with
@@ -506,7 +510,7 @@ final native EOF into an earlier provider failure.
     changes, and the next reading confirms it.
   - Survival uses the last episode that has an in-play clock reading.
   - A death counts if it falls in or after that episode.
-- **Derived events.** `stall`, `ineffective_repeat`, `long_activity`, `episode` and
+- **Derived events.** `no_effect`, `loop`, `ineffective_repeat`, `long_activity`, `episode` and
   `continuity` have source `derived`.
 - **Spend allowance** (`run_facts.spend_allowance_usd`) is the manifest's declared
   dollar limit, `spend_limit_usd`. For an archived run that declares a reservation,

@@ -1,4 +1,4 @@
-"""Evaluation core (ADR008, evaluation-record/1) on synthetic runs and a pure fake binding.
+"""Evaluation core (ADR008, evaluation-record/2) on synthetic runs and a pure fake binding.
 
 The runs are built with the real SessionStore and Memory schemas but contain no game
 screenshots: a frame is a tiny generated PNG whose first pixels encode what the fake
@@ -22,7 +22,6 @@ import pytest
 from harness.computer.store import SessionStore
 from harness.finish_up import request_finish_up
 from harness.evaluation.core.binding import FrameReading, Reading, Rung, Vital
-from harness.evaluation.core.derive import guard_clock
 from harness.evaluation.core.lineage import stitch
 from harness.evaluation.core.pipeline import evaluate
 from harness.evaluation.core.records import (CORE_VERSION, STORAGE_VERSION, EvaluationError, RecordWriter, open_readonly, read_events, read_metadata,
@@ -89,6 +88,9 @@ class FakeBinding:
     game_time_unit = 'seconds'
     long_activity_seconds = 900
     max_clock_jump_seconds = 7200
+    game_day_seconds = 86400
+    play_screen_modes = frozenset({'ui'})
+    death_detail_reader = 'death_cause'
     map_region = (0, 8, 16, 16)
     movement_keys = frozenset({'h', 'j', 'k', 'l'})
     ladder = (Rung('play', 'In play', 'reader'), Rung('armed', 'Armed', 'human'), Rung('ate', 'Ate', 'reader'))
@@ -126,7 +128,7 @@ class FakeBinding:
                 return index
         return None
 
-    def advance_rungs(self, state, seq, frame):
+    def advance_rungs(self, state, frame):
         return {rung.id for rung in self.ladder if self.rung_reached(rung, [frame]) == 0}
 
 
@@ -357,7 +359,7 @@ def run_and_evaluate(tmp_path: Path, build=main_scenario, **options) -> Path:
 def test_record_follows_the_contract_tables(tmp_path):
     path = run_and_evaluate(tmp_path)
     assert path == record_path(tmp_path / 'evaluations', SESSION, 'fake', 3)
-    assert CORE_VERSION == 5
+    assert CORE_VERSION == 6
     assert path.name == f'{CORE_VERSION}-fake-3.sqlite3'
     connection = open_readonly(path)
     tables = {r[0]: [c[1] for c in connection.execute(f'PRAGMA table_info({r[0]})')]
@@ -368,7 +370,7 @@ def test_record_follows_the_contract_tables(tmp_path):
     assert tables['host_traces'] == ['directory', 'actor', 'offset', 'line', 'count', 'closed']
     assert tables['host_events'] == ['actor', 'offset', 'line', 'type', 'wall', 'monotonic_ms', 'fields']
     assert tables['host_purposes'] == ['directory', 'request_id', 'purpose']
-    assert connection.execute('PRAGMA user_version').fetchone()[0] == STORAGE_VERSION == 4
+    assert connection.execute('PRAGMA user_version').fetchone()[0] == STORAGE_VERSION == 5
     assert tables['readings'] == ['seq', 'reader', 'reader_version', 'value', 'confidence', 'abstain']
     assert tables['events'] == ['id', 'seq_start', 'seq_end', 'kind', 'source', 'confidence', 'payload']
     assert tables['metrics'] == ['name', 'key', 'version', 'value', 'count', 'denominator', 'missing']
@@ -382,7 +384,7 @@ def test_record_follows_the_contract_tables(tmp_path):
     assert meta['state'] == 'final' and meta['labels'] == dict(
         arm=None, start=None, scenario=None, lineage=None, world=None)
     assert (meta['schema'], meta['core_version'], meta['binding_id'], meta['binding_version'], meta['session']) == (
-        'evaluation-record/1', CORE_VERSION, 'fake', 3, SESSION)
+        'evaluation-record/2', CORE_VERSION, 'fake', 3, SESSION)
     assert meta['last_seq'] == 14 and meta['first_in_play_seq'] == 3 and meta['created_wall'] == 1.0
     assert set(meta['inputs']) == {'manifest.json', 'session.sqlite3', 'actors/actor-1/host.jsonl'}
     steps = read_steps(connection)
@@ -766,21 +768,6 @@ def test_a_live_episode_confirmation_across_pages_retains_the_candidate_rungs(tm
 # ---------------------------------------------------------------------------------------------
 # The plausibility guard.
 
-def test_guard_rejects_backward_steps_and_unconfirmed_jumps():
-    # a backward step is abstained and does not move the accepted clock
-    assert guard_clock([100, 160, 90, 220], 100) == [(100, None), (160, None), (None, 'backward_step'), (220, None)]
-    assert guard_clock([100, 160, 150, 170], 100)[2] == (None, 'backward_step')
-    # a spike of +1000 that the next reading does not confirm is abstained
-    assert guard_clock([100, 1100, 130], 500) == [(100, None), (None, 'implausible_jump'), (130, None)]
-    # the same jump confirmed by the next reading is accepted
-    assert guard_clock([100, 1100, 1130], 500) == [(100, None), (1100, None), (1130, None)]
-    # confirmation must itself be plausible and not backward
-    assert guard_clock([100, 1100, 1700], 500)[1] == (None, 'implausible_jump')
-    # the newest reading of a live run stays unconfirmed
-    assert guard_clock([100, 1100], 500)[1] == (None, 'implausible_jump')
-    assert guard_clock([None, 100, None, 130], 500) == [(None, 'unreadable'), (100, None), (None, 'unreadable'), (130, None)]
-
-
 def test_implausible_jump_is_marked_in_the_record(tmp_path):
     def build(directory):
         run = Run(directory)
@@ -852,27 +839,31 @@ def test_ineffective_repeat_needs_three_same_inputs_with_an_unchanged_map(tmp_pa
     assert events_of(run_and_evaluate(tmp_path / 'other', build), 'ineffective_repeat') == []
 
 
-def test_stall_is_an_out_of_play_streak_of_fifteen_decisions(tmp_path):
-    def build(directory):
-        run = Run(directory)
-        a = run.actor()
-        run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
-        for index in range(16):
-            run.step(a, 'input', [key('ESC')], F('menu', fill=index))
-        run.step(a, 'input', [key('j')], F('in_play', 3660, fill=99))
-        for index in range(14):  # one short
-            run.step(a, 'input', [key('ESC')], F('prompt', fill=index))
-        run.step(a, 'input', [key('j')], F('in_play', 3720, fill=98))
-        run.finish()
-        return directory
-    path = run_and_evaluate(tmp_path, build)
-    stalls = events_of(path, 'stall')
-    assert len(stalls) == 1
-    assert stalls[0]['payload'] == dict(decisions=16, modes=dict(menu=16), setup=False, ongoing=False)
-    assert (stalls[0]['seq_start'], stalls[0]['seq_end']) == (2, 17)
+def test_frame_progress_and_mode_runs_use_distinct_evidence(tmp_path):
+    run = Run(tmp_path / 'run')
+    actor = run.actor()
+    packet = [key('ESC')]
+    run.step(actor, 'observe', [], F('menu', fill=20))
+    for _ in range(3):
+        run.step(actor, 'input', packet, F('menu', fill=20))
+    for index in range(8):
+        run.step(actor, 'input', packet, F('in_play', 3600 + index % 2, fill=30 + index % 2))
+    for index in range(16):
+        run.step(actor, 'input', packet, F('ui', 3610 + index, fill=index))
+    run.host[actor].append(run.event(actor, 'tail-notice', kinds=['stall-detected']))
+    run.finish()
+    path = evaluate(run.directory, FakeBinding(), tmp_path / 'evals')
+    # The first qualifying loop window can overlap the transition out of setup.
     metrics = metrics_of(path)
-    assert metrics['stall.longest'].value == 16 and metrics['stall.count'].value == 1
-    assert metrics['stall.count'].denominator == 33
+    assert metrics['no_effect.longest'].value == 3
+    assert metrics['no_effect.count'].value == 1
+    assert metrics['no_effect.count'].denominator == 27
+    assert metrics['loop.longest'].value == 8 and metrics['loop.count'].value == 1
+    assert metrics['host.stall_notices'].value == 1
+    assert metrics['mode.out_of_play_run', 'p50'].value == 3
+    assert metrics['mode.out_of_play_run', 'p95'].value == metrics['mode.out_of_play_run', 'max'].value == 16
+    assert [event['payload'] for event in events_of(path, 'no_effect')] == [dict(decisions=3)]
+    assert [event['payload'] for event in events_of(path, 'loop')] == [dict(decisions=8)]
 
 
 def test_custody_stop_handoff_and_host_events(tmp_path):
@@ -1003,13 +994,13 @@ def test_knowledge_metrics_missing_without_a_host_trace(tmp_path):
         run.finish()
         return directory
     metrics = metrics_of(run_and_evaluate(tmp_path, build))
-    assert metrics['knowledge.reads'].value is None and metrics['knowledge.reads'].missing == 'no_host_trace'
+    assert metrics['knowledge.reads'].value is None and metrics['knowledge.reads'].missing == 'no_host_requests'
     for name, denominator in [('knowledge.deliveries', None), ('context.uncovered_cuts', 0),
                              ('source.ancestor_reads', None)]:
         row = metrics[name]
-        assert (row.value, row.count, row.denominator, row.missing) == (None, 0, denominator, 'no_host')
-    assert metrics['host.dollars_per_decision'].missing == 'no_host_trace'
-    assert metrics['pace.dollars_per_game_hour'].missing == 'no_host_trace'
+        assert (row.value, row.count, row.denominator, row.missing) == (None, 0, denominator, 'no_host_requests')
+    assert metrics['host.dollars_per_decision'].missing == 'no_host_requests'
+    assert metrics['pace.dollars_per_game_hour'].missing == 'no_host_requests'
     assert metrics['host.retry_share'].value['value'] is None
 
 
@@ -1098,7 +1089,7 @@ def test_every_metric_row_is_present_with_count_and_denominator(tmp_path):
     metrics = metrics_of(run_and_evaluate(tmp_path))
     expected = {'survival.game_hours', 'pace.routine_seconds_per_decision', 'pace.long_activities',
         'pace.dollars_per_game_hour', 'mode.out_of_play_share', 'mode.ui_share', 'mode.interruption_share',
-        'stall.longest', 'stall.count',
+        'no_effect.longest', 'no_effect.count',
         'input.actions_per_call', 'input.unseen_action_share', 'input.frame_unchanged_rate',
         'custody.uncertain_receipts', 'custody.stopped', 'knowledge.reads', 'knowledge.deliveries',
         'context.uncovered_cuts', 'source.ancestor_reads',
@@ -1116,7 +1107,7 @@ def test_every_metric_row_is_present_with_count_and_denominator(tmp_path):
     assert keyed['reader.coverage'] >= {'core.frame', 'clock', 'mode', 'core.game_time', 'core.map_change'}
     assert keyed['host.latency'] == {'response.p50', 'response.p95', 'first_chunk.p50', 'first_chunk.p95'}
     assert {'computer_input', 'player_source+zoom'} <= keyed['tools.calls']
-    assert all(row.version == 1 for row in metrics.values())
+    assert all(row.version in (1, 2) for row in metrics.values())
 
 
 def test_survival_pace_and_cost_metrics(tmp_path):
@@ -1129,7 +1120,7 @@ def test_survival_pace_and_cost_metrics(tmp_path):
     assert metrics['pace.long_activities'].value == dict(count=1, total_game_seconds=1900)
     hours = 2540 / 3600
     dollars = metrics['pace.dollars_per_game_hour']
-    assert dollars.value == pytest.approx(0.14 / hours) and dollars.denominator == pytest.approx(hours)
+    assert dollars.value == pytest.approx(0.11 / hours) and dollars.denominator == pytest.approx(hours)
     per = metrics['host.dollars_per_decision']
     assert per.value['value'] == pytest.approx(0.14 / 13) and per.denominator == 13 and per.value['excluded'] == 0
     cache = metrics['host.cache_write_share']
@@ -1236,7 +1227,7 @@ def test_mode_input_and_needs_metrics(tmp_path):
     assert (mode.count, mode.denominator, mode.missing) == (1, 12, None)
     # The one out-of-play decision is the death screen: an interruption, not a game screen.
     assert (metrics['mode.ui_share'].count, metrics['mode.interruption_share'].count) == (0, 1)
-    assert metrics['stall.longest'].value == 0 and metrics['stall.count'].value == 0
+    assert metrics['no_effect.longest'].value == 0 and metrics['no_effect.count'].value == 0
     apc = metrics['input.actions_per_call']
     assert apc.value == pytest.approx(15 / 13) and (apc.count, apc.denominator) == (15, 13)
     unseen = metrics['input.unseen_action_share']
@@ -1258,7 +1249,7 @@ def test_abstentions_and_missing_captures_are_excluded_and_counted(tmp_path):
         run.step(a, 'input', [key('j')], F('unknown', fill=2))             # no legible mode: abstains
         run.step(a, 'input', [key('j')], F('in_play', 3660, fill=3))
         run.step(a, 'input', [key('j')], F('in_play', 3720, fill=3), usage={})  # same fill but time differs: still changed
-        run.step(a, 'input', [key('j')], None, receipt='partial')  # no capture
+        run.step(a, 'input', [key('j')], None, status='partial', receipt='partial')  # no capture
         run.step(a, 'input', [key('j')], F('in_play', 3720, fill=3))
         run.step(a, 'input', [key('j')], F('in_play', 3720, fill=3))       # byte-identical capture: unchanged
         run.finish()
@@ -1272,6 +1263,7 @@ def test_abstentions_and_missing_captures_are_excluded_and_counted(tmp_path):
     # the capture after the missing one is compared with the last real capture; two are byte-identical
     assert (rate.count, rate.denominator) == (2, 5) and rate.value['value'] == pytest.approx(0.4)
     per = metrics['host.dollars_per_decision']
+    assert per.denominator == 6  # the partial input never completed
     assert per.missing == 'missing_usage_excluded' and per.value['excluded'] == 1
     coverage = metrics['reader.coverage', 'core.frame']
     assert coverage.denominator == 6 and coverage.count == 6  # six captures; the unknown frame is still a legible frame
@@ -1319,9 +1311,9 @@ def test_survival_is_missing_without_a_clock_or_an_in_play_reading(tmp_path):
         return directory
     failed_metrics = metrics_of(run_and_evaluate(tmp_path / 'f', failed_before_clock))
     assert failed_metrics['survival.game_hours'].missing == 'no_clock_reading'
+    assert failed_metrics['run.lost'].value == 1
     assert failed_metrics['run.infrastructure_loss'].value == 1
-    assert failed_metrics['run.provider_loss'].value == 1
-    assert failed_metrics['run.infrastructure_loss'].missing is None
+    assert failed_metrics['run.lost'].missing is None
 
     def spend_before_clock(directory):
         run = Run(directory)
@@ -1331,9 +1323,9 @@ def test_survival_is_missing_without_a_clock_or_an_in_play_reading(tmp_path):
         return directory
     spend_metrics = metrics_of(run_and_evaluate(tmp_path / 's', spend_before_clock))
     assert spend_metrics['survival.game_hours'].missing == 'no_clock_reading'
+    assert spend_metrics['run.lost'].value == 0
     assert spend_metrics['run.infrastructure_loss'].value == 0
-    assert spend_metrics['run.provider_loss'].value == 0
-    assert spend_metrics['run.infrastructure_loss'].missing is None
+    assert spend_metrics['run.lost'].missing is None
 
     def censored(directory):
         run = Run(directory)
@@ -1354,14 +1346,14 @@ def test_retries_aborts_and_non_tool_stops_share_one_denominator(tmp_path):
         failing = run.request(a, usage={}, stop='error')                               # request-2 fails
         run.host[a].append(run.event(a, 'provider-retry', stage='started', request_id='request-3', previous_request_id=failing))
         run.step(a, 'input', [key('j')], F('in_play', 3660, fill=2))                  # request-3 is the retry
+        next(e for e in run.host[a] if e['type'] == 'request-start' and e['request_id'] == 'request-3')['logical_request_id'] = failing
         key_four = run.request(a, stop='stop')                                          # a non-tool stop
         run.host[a].append(run.event(a, 'abort', reason='cancelled', request_id=key_four))
         run.finish()
         return directory
     retry = metrics_of(run_and_evaluate(tmp_path, build))['host.retry_share']
-    assert retry.denominator == 4 and retry.count == 3
-    # a request is counted once even if it is both aborted and a non-tool stop: 2 failed, 3 retried, 4 aborted
-    assert retry.value == dict(value=0.75, retries=1, aborts=1, non_tool_stops=2)
+    assert retry.denominator == 3 and retry.count == 2
+    assert retry.value == dict(value=pytest.approx(2/3), retries=1, aborts=1, non_tool_stops=1)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1728,7 +1720,7 @@ def test_evaluate_run_and_compare_commands(tmp_path, capsys):
     before = sorted((p.name, p.read_bytes()) for p in root.rglob('*.sqlite3'))
     assert main(['evaluate-table', str(root), str(other_record)]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
-    assert lines[0].startswith('| Run | Arm |') and len(lines) == 4
+    assert lines[0].startswith('| Run | End |') and len(lines) == 4
     assert all(line.count('|') == lines[0].count('|') for line in lines)
     assert sorted((p.name, p.read_bytes()) for p in root.rglob('*.sqlite3')) == before  # the stores are unchanged
 
@@ -1985,8 +1977,8 @@ def test_censor_reasons(tmp_path, name, options, reason):
     value = survival_of(path)
     assert value['censor_reason'] == reason
     assert value['outcome'] == ('died' if reason == 'died' else 'censored')
-    assert metrics_of(path)['run.infrastructure_loss'].value == int(reason in ('infrastructure', 'custody'))
-    assert metrics_of(path)['run.provider_loss'].value == int(reason == 'infrastructure')
+    assert metrics_of(path)['run.lost'].value == int(reason in ('infrastructure', 'custody'))
+    assert metrics_of(path)['run.infrastructure_loss'].value == int(reason == 'infrastructure')
 
 
 @pytest.mark.parametrize('scenario,expected_stop,expected_censor', [
@@ -2040,7 +2032,7 @@ def test_an_unknown_delivery_never_settles_and_the_supervisor_terminal_classifie
     assert [event['payload']['operation_id'] for event in stops] == ([quit_op] if scenario == 'mid_run_partial' else [])
     assert survival_of(path)['censor_reason'] == expected_censor
     metrics = metrics_of(path)
-    assert metrics['run.infrastructure_loss'].value == int(expected_censor in ('custody', 'infrastructure'))
+    assert metrics['run.lost'].value == int(expected_censor in ('custody', 'infrastructure'))
     assert metrics['custody.stopped'].value is (expected_stop and scenario != 'operator_pause')
     uncertain = metrics['custody.uncertain_receipts']
     assert (uncertain.count, uncertain.denominator) == (int(scenario == 'mid_run_partial'), len(inputs.operations))
@@ -2936,8 +2928,7 @@ def test_out_of_play_splits_into_game_ui_and_interruptions(tmp_path):
     assert ui.value == dict(value=pytest.approx(3 / 6), excluded=0, setup_decisions=0)
     assert interruption.value == dict(value=pytest.approx(1 / 6), excluded=0, setup_decisions=0)
     assert out.value['value'] == pytest.approx(ui.value['value'] + interruption.value['value'])
-    # A stall streak counts every out-of-play decision, game screens included.
-    assert metrics['stall.longest'].value == 4
+    assert metrics['mode.out_of_play_run', 'max'].value == 4
 
 
 # ---------------------------------------------------------------------------------------------
@@ -3185,7 +3176,7 @@ def test_a_run_without_input_has_no_decisions(tmp_path):
         row = metrics[name]
         assert row.value == dict(value=None, excluded=0, setup_decisions=0)
         assert (row.count, row.denominator, row.missing) == (0, 0, 'no_mode_readings')
-    assert metrics['stall.longest'].value == 0 and metrics['stall.count'].value == 0
+    assert metrics['no_effect.longest'].value == 0 and metrics['no_effect.count'].value == 0
 
 
 def test_a_symlinked_run_directory_keeps_its_supplied_name(tmp_path, capsys, monkeypatch):
@@ -3524,3 +3515,42 @@ def test_indexed_board_archive_rejects_a_mixed_receipt_or_driver_and_unlisted_se
     path.write_text(json.dumps(dict(manifest,session='f'*32)))
     with pytest.raises(EvaluationError,match='not listed'):
         read_historical_manifest(tmp_path)
+
+
+def test_final_evaluation_matches_paged_live_fold(tmp_path):
+    run = Run(tmp_path / 'run')
+    actor = run.actor()
+    ongoing = tmp_path / 'live'
+    for index in range(19):
+        run.step(actor, 'input', [key('ESC')], F('menu', identity=1, fill=index))
+    run.step(actor, 'input', [key('j')], F('in_play', 180_000, identity=1, fill=22))
+    run.step(actor, 'input', [key('j')], F('menu', 10_000, identity=2, fill=23))
+    run.finish(close=False)
+    live = evaluate(run.directory, FakeBinding(), ongoing, state='live')
+    last = run.count
+
+    run.step(actor, 'input', [key('j')], F('in_play', 10_060, identity=2, fill=25))
+    marker = run.event(actor, 'knowledge-delivery', outcome='refused', reason='context-capacity')
+    marker['kind'] = 'update'
+    run.host[actor].append(marker)
+    marker = run.event(actor, 'knowledge-delivery', outcome='recorded-outcome')
+    marker['kind'] = 'update'
+    run.host[actor].append(marker)
+    for _ in range(4):
+        run.step(actor, 'input', [key('j')], F('in_play', 10_060, identity=2, fill=25))
+    run.finish(close=False)
+    evaluate(run.directory, FakeBinding(), ongoing, after_seq=last, state='live')
+    final = evaluate(run.directory, FakeBinding(), tmp_path / 'final')
+    live_rows, final_rows = dump(live), dump(final)
+    event_identity = lambda data: sorted(
+        (event['seq_start'], event['seq_end'], event['kind'], event['source'], event['confidence'],
+         json.dumps(event['payload'], sort_keys=True)) for event in data['events'])
+    assert event_identity(live_rows) == event_identity(final_rows)
+    for name in ('steps', 'readings', 'metrics', 'run_facts', 'requests', 'tool_calls'):
+        assert live_rows[name] == final_rows[name], name
+    rows = metrics_of(final)
+    assert rows['knowledge.deliveries', 'recorded-outcome'].value == 1
+    assert rows['no_effect.longest'].value == 4
+    assert rows['mode.out_of_play_run', 'max'].value == 19
+    assert rows['survival.game_hours'].value['episode'] == 1
+    run.store.close()

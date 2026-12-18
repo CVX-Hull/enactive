@@ -600,7 +600,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         if curator_runner is not None and file_sha256(curator_runner) != file_sha256(config_path):
             raise ValueError('Selected curator runner differs from the frozen configuration')
         config = read_config(config_path, runtime)
-        state = Repository(config['knowledge_root'], 'cdda').state
+        state = Repository(config['knowledge_root'], config['binding_id']).state
         if not any(value.startswith('live=') for value in curator_drafts):
             curator_drafts = (*curator_drafts, f'live={state}')
         if not any(value.startswith('live=') for value in curator_results):
@@ -726,6 +726,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         viewer = launch('viewer', [sys.executable, '-m', 'harness.viewer', '--run', str(directory),
             '--root', str(runtime / 'evaluations'), '--port', str(port), '--host', '127.0.0.1',
             *(['--runs', str(runs)] if runs is not None else []),
+            *(['--binding', config['binding_id']] if config is not None else []),
             *[arg for value in curator_results for arg in ('--curator-results', value)],
             *[arg for value in curator_sessions for arg in ('--curator-sessions', value)],
             *[arg for value in curator_drafts for arg in ('--curator-drafts', value)],

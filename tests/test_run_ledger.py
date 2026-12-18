@@ -1,4 +1,4 @@
-"""The tracked development-run ledger (dev-run/4), the run-metrics/2 snapshot and the generated run tables.
+"""The tracked development-run ledger (dev-run/5), the run-metrics/3 snapshot and the generated run tables.
 
 The 192 sealed `dev-run/3` rows and their `run-metrics/1` snapshot are read only through `harness.historical`."""
 from __future__ import annotations
@@ -50,7 +50,7 @@ def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, outcome: s
 
 
 def row(**changes) -> dict:
-    base = dict(schema='dev-run/4', study=999, run='lh9a1', label='lh9a1', arm=None, start=None,
+    base = dict(schema='dev-run/5', study=999, run='lh9a1', label='lh9a1',
         lineage='L9', session=SESSION, source_commit=COMMIT, ended='2026-11-07T08:06:59Z',
         outcome='orderly_stop', attempts=10, unreported_attempts=0, spend_complete=True,
         wall_seconds=100, spend_usd='1', provider_usd='1', accounting_basis='receipt')
@@ -97,7 +97,7 @@ def test_ordinary_continuous_play_appends_receipt_spend_without_experiment_label
     directory = package(tmp_path / 'packages', name='2026-12-05_run', session=session)
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
     assert read_ledger(ledger) == [
-        existing, row(run='2026-12-05_run', label='2026-12-05_run', session=session, arm=None, start=None),
+        existing, row(run='2026-12-05_run', label='2026-12-05_run', session=session),
     ]
 
 
@@ -105,7 +105,7 @@ def test_a_bound_early_exit_receipt_without_spend_records_terminal_only_accounti
     ledger = write(tmp_path / 'runs.jsonl')
     directory = package(tmp_path / 'packages', outcome='failed_pre_actor', spend=None)
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
-    assert read_ledger(ledger) == [row(arm=None, start=None, outcome='failed_pre_actor', accounting_basis='terminal-only',
+    assert read_ledger(ledger) == [row(outcome='failed_pre_actor', accounting_basis='terminal-only',
                                       attempts=None, unreported_attempts=None, spend_complete=None,
                                       spend_usd=None, provider_usd=None)]
 
@@ -115,7 +115,7 @@ def test_post_actor_receipt_without_spend_is_unaccounted_and_withholds_admission
     directory = package(tmp_path / 'packages', outcome='failed_post_actor', spend=None)
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
     recorded = read_ledger(ledger)
-    assert recorded == [row(arm=None, start=None, outcome='failed_post_actor', accounting_basis='unaccounted',
+    assert recorded == [row(outcome='failed_post_actor', accounting_basis='unaccounted',
                             attempts=None, unreported_attempts=None, spend_complete=None,
                             spend_usd=None, provider_usd=None)]
     summary = totals(recorded, 999, Decimal('30'))
@@ -143,7 +143,7 @@ def test_incomplete_receipt_preserves_lower_bound_and_withholds_admission(tmp_pa
     directory = package(tmp_path / 'packages', spend=spend)
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
     recorded = read_ledger(ledger)
-    assert recorded == [row(arm=None, start=None, attempts=spend['observed_attempts'],
+    assert recorded == [row(attempts=spend['observed_attempts'],
                             unreported_attempts=spend['unreported_attempts'], spend_complete=spend['complete'],
                             spend_usd=None, provider_usd=spend['reported_usd'], accounting_basis='receipt')]
     summary = totals(recorded, 999, Decimal('10'))
@@ -219,7 +219,7 @@ def test_record_defaults_the_label_and_refuses_earlier_package_versions(tmp_path
             outcome=term_outcome, pause_requested=(term_outcome == 'paused'))))
         derived = run_ledger.package_row(pkg_dir, study=999, label=f'{term_outcome}_pkg')
         assert derived['outcome'] == term_outcome and derived['spend_usd'] == '0.1'
-    for name, file, schema, message in (('lh9a2', 'manifest.json', 'campaign-run/16', 'campaign-run/16 is read only'),
+    for name, file, schema, message in (('lh9a2', 'manifest.json', 'campaign-run/16', 'unsupported manifest version'),
                                         ('lh9a3', 'receipt.json', 'campaign-receipt/8', 'receipt_sha256')):
         other = package(tmp_path / name, name=name, session='f0' * 16)
         (other / file).write_text(json.dumps(json.loads((other / file).read_text()) | dict(schema=schema)))
@@ -243,18 +243,16 @@ def test_record_defaults_the_label_and_refuses_earlier_package_versions(tmp_path
     (dict(attempts=-1), 'attempts'),
     (dict(accounting_basis='historical'), 'accounting_basis'),
     (dict(label=None), 'label'),
-    (dict(start='S0'), 'S0'),
-    (dict(start='S01'), 'S01'),
-    (dict(start='S100'), 'S100'),
 ])
 def test_unversioned_inconsistent_or_invalid_rows_are_rejected(tmp_path, bad, message):
     with pytest.raises(LedgerError, match=message):
         read_ledger(write(tmp_path / 'runs.jsonl', row(**bad)))
 
 
-def test_start_labels_run_from_s1_to_s99(tmp_path):
-    rows = [row(start='S3', run='lh9a3', session='a' * 32), row(start='S99', run='lh9a4', session='b' * 32)]
-    assert [r['start'] for r in read_ledger(write(tmp_path / 'runs.jsonl', *rows))] == ['S3', 'S99']
+@pytest.mark.parametrize('field', ['arm', 'start'])
+def test_retired_experiment_fields_are_refused(tmp_path, field):
+    with pytest.raises(LedgerError, match=field):
+        read_ledger(write(tmp_path / 'runs.jsonl', row(**{field: None})))
 
 
 def test_a_repeated_run_is_rejected(tmp_path):
@@ -421,24 +419,20 @@ def test_current_evaluation_records_ordinary_labels_into_metrics_snapshots(tmp_p
         ('survival.game_hours', '', 1, json.dumps(dict(censor_reason='player_stop', hours=1.5)), None, None, None),
     )
     writer.connection.close()
-    existing = dict(schema='run-metrics/2', session='c' * 32, run='2026-12-04_run',
-                    core_version=2, binding_id='cdda', binding_version=2, arm='', start='', decisions=0, metrics={})
+    existing = dict(schema='run-metrics/3', session='c' * 32, run='2026-12-04_run',
+                    core_version=2, binding_id='cdda', binding_version=2, decisions=0, metrics={})
     snapshot = write(tmp_path / 'run-metrics.jsonl', existing)
     assert evaluate_main(['evaluate-table', str(record_path), '--snapshot', str(snapshot)]) == 0
     retained, added = read_snapshot(snapshot)
     assert retained == existing
-    assert (added['session'], added['arm'], added['start']) == (SESSION, expected_arm, '')
-    # Backslashes and pipes stay verbatim in snapshots and render distinctly without splitting Markdown cells.
-    rendered_pipe = table([dict(added, arm='A|B', start='S4')])
-    rendered_escaped = table([dict(added, arm=r'A\|B', start='S4')])
-    assert '| 2026-12-05_run | A\\|B | S4 |' in rendered_pipe
-    assert '| 2026-12-05_run | A\\\\\\|B | S4 |' in rendered_escaped
+    assert added['session'] == SESSION and not {'arm', 'start'} & added.keys()
+    assert '| 2026-12-05_run | player_stop |' in table([added])
 
 
 def test_current_evaluation_and_ledger_reject_a_retired_experiment_overlay(tmp_path):
     from harness.evaluation.core.facts import run_facts
     from harness.evaluation.core.records import EvaluationError
-    overlay = dict(schema='experiment-overlay/2', plan_id='p1', arm='long-horizon', start='S4')
+    overlay = dict(schema='experiment-overlay/2', plan_id='p1')
     with pytest.raises(EvaluationError, match='retired'):
         run_facts(dict(schema='campaign-run/20', labels={}, experiment_overlay=overlay), {}, ())
     directory = package(tmp_path / 'packages', experiment_overlay=overlay)
@@ -510,12 +504,11 @@ def test_the_historical_pair_is_read_only_through_the_historical_check(capsys):
     capsys.readouterr()
 
 
-@pytest.mark.parametrize('arm, start', [('long-horizon', 'S1'), (None, None)], ids=['experiment', 'ordinary'])
-def test_generated_blocks_are_written_checked_and_select_by_study_and_lineage(tmp_path, capsys, arm, start):
-    snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/2', session=SESSION, run='lh9a1',
-        core_version=2, binding_id='cdda', binding_version=2, arm=arm or '', start=start or '', decisions=5,
+def test_generated_blocks_are_written_checked_and_select_by_study_and_lineage(tmp_path, capsys):
+    snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/3', session=SESSION, run='lh9a1',
+        core_version=2, binding_id='cdda', binding_version=2, decisions=5,
         metrics={'survival.game_hours': dict(censor_reason='player_stop', hours=1.5)}))
-    ledger = write(tmp_path / 'runs.jsonl', row(arm=arm, start=start))
+    ledger = write(tmp_path / 'runs.jsonl', row())
     document = tmp_path / 'doc.md'
     document.write_text('Intro\n\n<!-- evaluate-table study=999 lineage=L9 core=2 binding=cdda:2 -->\nstale\n'
                         '<!-- /evaluate-table -->\n\nHand rows stay.\n')
@@ -526,7 +519,7 @@ def test_generated_blocks_are_written_checked_and_select_by_study_and_lineage(tm
     expected = table(read_snapshot(snapshot))
     assert document.read_text() == (f'Intro\n\n<!-- evaluate-table study=999 lineage=L9 core=2 binding=cdda:2 -->\n'
                                      f'{expected}\n<!-- /evaluate-table -->\n\nHand rows stay.\n')
-    assert f'| lh9a1 | {arm or "—"} | {start or "—"} | player_stop | 1.50 | 5 |' in expected
+    assert '| lh9a1 | player_stop | 1.50 | 5 |' in expected
     assert evaluate_main([*common, '--check', str(document)]) == 0
     document.write_text(document.read_text().replace('core=2', 'core=3'))
     assert evaluate_main([*common, '--check', str(document)]) == 1
@@ -547,8 +540,8 @@ def test_generated_blocks_are_written_checked_and_select_by_study_and_lineage(tm
     '<!-- evaluate-table study=999 core=2 binding=cdda:2 --> \nstale\n<!-- /evaluate-table -->\n',  # trailing space
 ])
 def test_malformed_markers_fail_before_anything_is_written(tmp_path, capsys, broken):
-    snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/2', session=SESSION, run='lh9a1',
-        core_version=2, binding_id='cdda', binding_version=2, arm='long-horizon', start='S1', decisions=5, metrics={}))
+    snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/3', session=SESSION, run='lh9a1',
+        core_version=2, binding_id='cdda', binding_version=2, decisions=5, metrics={}))
     ledger = write(tmp_path / 'runs.jsonl', row())
     document = tmp_path / 'doc.md'
     document.write_text(broken)
@@ -565,8 +558,8 @@ def test_malformed_markers_fail_before_anything_is_written(tmp_path, capsys, bro
 
 
 def test_a_snapshot_row_violating_its_schema_is_rejected(tmp_path, capsys):
-    good = dict(schema='run-metrics/2', session=SESSION, run='lh9a1', core_version=2, binding_id='cdda',
-                binding_version=2, arm='long-horizon', start='S1', decisions=5, metrics={})
+    good = dict(schema='run-metrics/3', session=SESSION, run='lh9a1', core_version=2, binding_id='cdda',
+                binding_version=2, decisions=5, metrics={})
     for bad in (good | dict(extra=1), good | dict(metrics={'unknown.metric': 1}), {k: v for k, v in good.items() if k != 'run'}):
         assert evaluate_main(['evaluate-table', str(write(tmp_path / 'run-metrics.jsonl', bad))]) == 1
         assert 'run-metrics.jsonl:1:' in capsys.readouterr().err
@@ -575,7 +568,7 @@ def test_a_snapshot_row_violating_its_schema_is_rejected(tmp_path, capsys):
 def test_a_snapshot_row_of_another_version_is_rejected(tmp_path, capsys):
     snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/1', metrics={}))
     assert evaluate_main(['evaluate-table', str(snapshot)]) == 1
-    assert 'not a run-metrics/2 row' in capsys.readouterr().err
+    assert 'not a run-metrics/3 row' in capsys.readouterr().err
 
 
 def test_sealed_bundle_run_directories_take_their_bundle_name(tmp_path, capsys):
@@ -594,16 +587,15 @@ def test_sealed_bundle_run_directories_take_their_bundle_name(tmp_path, capsys):
 
 
 def test_the_table_adds_split_columns_only_for_rows_that_carry_them():
-    base = dict(schema='run-metrics/2', session=SESSION, run='lh9a1', binding_id='cdda', arm='long-horizon', start='S1',
+    base = dict(schema='run-metrics/3', session=SESSION, run='lh9a1', binding_id='cdda',
                 decisions=5)
     share = lambda value: dict(value=value, excluded=0, setup_decisions=1)  # noqa: E731
     old = table([base | dict(core_version=2, binding_version=2, metrics={'mode.out_of_play_share': share(0.75)})])
-    assert old.splitlines()[0] == ('| Run | Arm | Start | End | Game h | Decisions | Setup | Routine pace | Long activities | '
-                                   'Out of play | Longest stall | $ / decision | Large rewrites |')
+    assert '| Out of play | UI | Interruptions |' in old.splitlines()[0]
     split = table([base | dict(core_version=3, binding_version=3, metrics={'mode.out_of_play_share': share(0.75),
         'mode.ui_share': share(0.5), 'mode.interruption_share': share(0.25)})])
     header, _, line = split.splitlines()
-    assert '| Out of play | UI | Interruptions | Longest stall |' in header
+    assert '| Out of play | UI | Interruptions | Longest unchanged run |' in header
     assert '| 75% | 50% | 25% | — |' in line and header.count('|') == line.count('|')
 
 

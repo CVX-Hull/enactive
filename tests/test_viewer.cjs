@@ -297,6 +297,12 @@ test('All runs groups the same lineage name by world and Compare and Explore req
   await page.click('#strat');
   assert.equal((await split).status(), 200);
   await S.until(page, () => [...document.querySelectorAll('[data-section="compare"] tbody tr')].some(r => r.cells[0].textContent === 'north'));
+
+  await go('#runs/archive', '#archive-nav');
+  const archive = await text('#archive-nav');
+  assert.doesNotMatch(archive, /Forgetting episodes|Containers/);
+  const retired = (await fetch(`${fx.origin}/api/view/archive/episodes`)).status;
+  assert.equal(retired, 404);
 });
 
 test('hostile run, tool, finding and knowledge bytes are rendered as inert text', async () => {

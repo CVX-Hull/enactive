@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Mapping
 
 import numpy as np
 from PIL import Image
 
-from harness.evaluation.cdda import readers as rd
+from harness.evaluation.cdda import clock, presentation, readers as rd
 from harness.evaluation.cdda.atlas import Atlas
-from harness.evaluation.cdda.ladder import LADDER, advance_rungs, rung_reached
-from harness.evaluation.core.binding import FrameReading, Reading, Rung, Vital
+from harness.evaluation.cdda.ladder import LADDER, advance_rungs
+from harness.evaluation.core.binding import FrameReading, Reading, Vital
 
 # #382's "severe" needs for the lineage day check, as (reader, field of its value) -> labels.
 # The weariness reader's `label` is the worse of Weariness and Rest, so rest is read from its own
@@ -36,6 +36,12 @@ class CddaBinding:
     binding_version = 3
     game_time_unit = 'seconds'
     long_activity_seconds = 900
+    game_day_seconds = clock.DAY_SECONDS
+    play_screen_modes = frozenset({'ui'})
+    death_detail_reader = 'death_cause'
+    format_clock = staticmethod(clock.format_clock)
+    parse_clock_label = staticmethod(clock.parse_clock_label)
+    spectator = presentation
     # Sleeping or waiting through a night is the longest single legitimate step (about 12 h).
     max_clock_jump_seconds = 12 * 3600
     map_region = rd.MAP_REGION
@@ -96,10 +102,7 @@ class CddaBinding:
         game_time = clock[0] if clock[2] is None else None
         return FrameReading(mode, game_time, identity, tuple(vitals), threat, count, dead, tuple(readings))
 
-    def rung_reached(self, rung: Rung, history: Sequence[FrameReading]) -> int | None:
-        return rung_reached(rung, history)
-
-    def advance_rungs(self, state: dict, seq: int, frame: FrameReading) -> set[str]:
+    def advance_rungs(self, state: dict, frame: FrameReading) -> set[str]:
         return advance_rungs(state, frame)
 
     def severe_needs(self, values: Mapping[str, object]) -> list[str] | None:

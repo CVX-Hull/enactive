@@ -141,7 +141,7 @@ function ContextPill({s, live}) {
 /** The knowledge version the player holds now, and how far the curator's coverage lags play, when its runner says. */
 function HeadPill({s, run, live}) {
   const host = s.host_telemetry;
-  const version = host ? (host.knowledge_deliveries && host.knowledge_deliveries.latest_version) || host.knowledge_updates.latest_version : null;
+  const version = host ? host.knowledge_deliveries.latest_version : null;
   const curator = useView(version && run ? runPath(run, 'curator') : null, live ? 10000 : 0);
   if (!version) return null;
   const status = curator.data && curator.data.runner && curator.data.runner.status;

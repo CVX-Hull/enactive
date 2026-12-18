@@ -467,7 +467,7 @@ A development run is recorded once its terminal and receipt exist, with
 `.venv/bin/python -m tools.run_ledger record PACKAGE --study ISSUE --label LABEL`,
 where `LABEL` is the
 run's short name in its study's dated record (default: the package name). That command appends one
-[`dev-run/4`](../contracts/run-ledger.md#tracked-run-ledger-and-metrics-snapshot) row to
+[`dev-run/5`](../contracts/run-ledger.md#tracked-run-ledger-and-metrics-snapshot) row to
 `data/evaluation/runs.jsonl`, the one numeric record of the run: the study's record cites
 that row or a generated table and keeps no hand-typed copy of attempts, spend or duration.
 The figures come from the receipt; none is typed in. A package without a verified terminal

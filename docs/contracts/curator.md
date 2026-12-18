@@ -606,6 +606,10 @@ most 16,384 bytes (with each loss row showing at most 8 missing terms inline).
 
 ### Live runner configuration
 
+The frozen runner configuration optionally selects a registered game through
+`binding_id`. Its default is the registry's selected game. The curator and
+supervised viewer use that ID as the knowledge namespace and evaluation binding.
+
 Supervision and Resume validate `curator-runner-config/5`.
 An attached live runner uses the frozen curator reservation for its admission cap.
 The Python runner registers each window or hygiene proxy before dispatch and
@@ -1001,4 +1005,4 @@ A change to a format here migrates its readers and writers in the same change
 | `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/20`, `lineage-head/4` checkpoint fields and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/7` validation, `player-knowledge/5` reads and compact query hits, flat `part_of` article hubs, stale-premise grouping, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
-| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps (`spectator-view/17`) and delivered snapshots |
+| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps (`spectator-view/18`) and delivered snapshots |

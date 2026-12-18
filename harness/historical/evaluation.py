@@ -18,8 +18,9 @@ from harness.evaluation.core.host import (
     CREATING_TOOLS as CURRENT_CREATING_TOOLS, HostFacts, ToolCall, host_facts, returned_hits,
     returned_records as knowledge_records, typed_text,
 )
-from harness.evaluation.core.metrics import _row
-from harness.evaluation.core.pipeline import _evaluate_inputs
+from .archived_metrics import _row
+from .archived_score import evaluate_archived_inputs
+from .archived_timeline import ArchivedEventRow
 from harness.evaluation.core.records import EvaluationError, EventRow, MetricRow, loads
 from harness.evaluation.core.sources import (
     MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES,
@@ -284,16 +285,22 @@ def iter_historical_host(path: Path, actor_hint: str, entry: ArchiveSession | No
         raise EvaluationError(f'{path}: requested session differs from archive entry')
     versions = entry.combination.versions
     telemetry = versions['host_telemetry']
+    def validate(event, purposes, commit, where):
+        if telemetry >= 14 and event['type'] in ('request-start', 'response-complete'):
+            allowed = ('player', 'reflection') if telemetry == 14 else ('player',)
+            sources._validate_attempt(event, purposes, commit, where, allowed)
+        if telemetry >= 13:
+            sources._validate_knowledge(event, entry.combination.inputs, where)
+
     events = _iter_host(path, actor_hint, partial_tail=partial_tail, session=entry.session,
-                        expected=(versions['host'], telemetry),
-                        inputs=entry.combination.inputs if telemetry >= 13 else None,
-                        purpose_contract='explicit_reflection' if telemetry == 14
-                        else 'player_only' if telemetry > 14 else 'legacy_implicit')
+                        expected=(versions['host'], telemetry), validate=validate)
     return (_interpret_host(event, telemetry) for event in events)
 
 
 def _interpret_host(event: HostEvent, telemetry: int) -> HostEvent:
     fields = event.fields
+    if event.type == 'context-cut' and fields.get('outcome') == 'applied':
+        return replace_event(event, fields=dict(fields, outcome='cut'))
     if event.type in ('request-start', 'response-complete') and telemetry <= 13:
         key = fields.get('request_id')
         purpose = 'recall' if fields.get('request_role') == 'recall' or (
@@ -382,7 +389,15 @@ def read_historical_carry(run_dir: Path) -> dict[str, frozenset[str]]:
     return carry
 
 
-def _ending(receipt: dict, watch: dict, driver: dict) -> EndFacts:
+@dataclass(frozen=True)
+class ArchivedEndFacts(EndFacts):
+    settled: tuple[dict, ...] = ()
+    finishes: tuple[str | None, ...] = ()
+    host_finish_failed: bool = False
+    final_settled: dict | None = None
+
+
+def _ending(receipt: dict, watch: dict, driver: dict) -> ArchivedEndFacts:
     actors = [a for a in driver.get('actors') or () if isinstance(a, dict)]
     ending = driver.get('ending_request') if isinstance(driver.get('ending_request'), dict) else {}
     reason = watch.get('pause_reason')
@@ -398,12 +413,12 @@ def _ending(receipt: dict, watch: dict, driver: dict) -> EndFacts:
         or ('outcome' in driver and driver['outcome'] != receipt.get('outcome'))
         or host_cleanup.get('returncode', 0) != 0 or bool(host_cleanup.get('signals'))
         or host_cleanup.get('process_absent') is False or host_cleanup.get('group_absent') is False)
-    return EndFacts(receipt.get('outcome') if isinstance(receipt.get('outcome'), str) else None,
+    return ArchivedEndFacts(receipt.get('outcome') if isinstance(receipt.get('outcome'), str) else None,
         ending.get('trigger') if isinstance(ending.get('trigger'), str) else None,
-        tuple(a['settled'] for a in actors if isinstance(a.get('settled'), dict)),
-        tuple((a.get('player_finish') or {}).get('disposition') for a in actors),
-        watch.get('reason') == 'operator_pause',
-        reason if isinstance(reason, str) else None,
+        paused=watch.get('reason') == 'operator_pause',
+        pause_reason=reason if isinstance(reason, str) else None,
+        settled=tuple(a['settled'] for a in actors if isinstance(a.get('settled'), dict)),
+        finishes=tuple((a.get('player_finish') or {}).get('disposition') for a in actors),
         normal_native_exit_zero=normal_exit, host_finish_failed=host_failed,
         final_settled=final_actor.get('settled') if isinstance(final_actor.get('settled'), dict) else None)
 
@@ -441,7 +456,7 @@ def _bound_ending(run_dir: Path, manifest: dict, entry: ArchiveSession) -> EndFa
     if (not isinstance(driver, dict) or driver.get('schema') != versions['driver']
             or versions['driver'] != BOUND_DRIVER_SCHEMA or driver.get('session') != manifest['session']):
         raise EvaluationError(f'{driver_path}: expected {versions["driver"]!r} for session {manifest["session"]!r}')
-    return sources._live_ending(run_dir, manifest, terminal, receipt)
+    return ArchivedEndFacts(**vars(sources._live_ending(run_dir, manifest, terminal, receipt)))
 
 
 def read_historical_end_facts(run_dir, manifest, *, entry=None, archived_actors=None):
@@ -553,7 +568,7 @@ def _retired_tool_events(facts: HostFacts, resolve: Callable[[float | None], int
         seq = resolve(call.wall)
         value = call.result if isinstance(call.result, dict) else {}
         if call.tool == 'player_memory_append' and isinstance(value.get('id'), str):
-            events.append(EventRow(seq, seq, 'memory_write', 'player_claim', None, dict(actor=call.actor,
+            events.append(ArchivedEventRow(seq, seq, 'memory_write', 'player_claim', None, dict(actor=call.actor,
                 record_id=value['id'], record_kind=value.get('kind'), supports=len(value.get('supports') or ()),
                 sources=len(value.get('sources') or ()), call=call.index)))
         elif call.tool in RETIRED_MEMORY_READ_TOOLS:
@@ -561,7 +576,7 @@ def _retired_tool_events(facts: HostFacts, resolve: Callable[[float | None], int
                 record_ids=record_ids(call), call=call.index)))
         elif call.tool == 'player_program_save' and isinstance(value.get('id'), str):
             saved_by[value['id']] = call.actor
-            events.append(EventRow(seq, seq, 'program_save', 'player_claim', None, dict(actor=call.actor,
+            events.append(ArchivedEventRow(seq, seq, 'program_save', 'player_claim', None, dict(actor=call.actor,
                 program_id=value['id'], parent_id=value.get('parent_id'), call=call.index)))
     for call in facts.calls:
         if call.tool != 'player_program_run' or not call.finished or call.error or call.refused:
@@ -572,7 +587,7 @@ def _retired_tool_events(facts: HostFacts, resolve: Callable[[float | None], int
         author = saved_by.get(program_id)
         if author is None and isinstance(memory, HistoricalMemoryFacts) and program_id in (memory.programs or {}):
             author = memory.programs[program_id].get('actor_id')
-        events.append(EventRow(seq, seq, 'program_run', 'harness', None, dict(actor=call.actor, program_id=program_id,
+        events.append(ArchivedEventRow(seq, seq, 'program_run', 'harness', None, dict(actor=call.actor, program_id=program_id,
             status=value.get('status'), run_id=value.get('run_id'), author=author,
             reused=None if author is None else author != call.actor, call=call.index)))
     return events
@@ -694,8 +709,8 @@ def evaluate_historical(run_dir, binding, root, memory_store=None, replace=False
             extra_event_deriver=partial(_retired_tool_events, memory=inputs.memory),
             extend_metrics=partial(_extend_metrics, inputs=inputs),
             extend_facts=partial(_extend_facts, manifest=inputs.manifest, labels=labels, inputs=inputs))
-    return _evaluate_inputs(inputs, binding, root, memory_store, replace, None, arm=arm or (labels or {}).get('arm'),
-        external=external, created_wall=created_wall, state='final',
+    return evaluate_archived_inputs(inputs, binding, root, memory_store, replace, arm=arm or (labels or {}).get('arm'),
+        external=external, created_wall=created_wall,
         opening_knowledge=_opening_knowledge(run_dir, inputs.manifest, entry), **interpretation)
 
 

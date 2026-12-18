@@ -187,7 +187,7 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         if source:
             # The page around the first step that recorded this frame: a link to a frame opens Watch at its step.
             after = max(0, views.seq_of_source(connection, source) - limit // 2 - 1)
-        return reply(views.steps(connection, after, limit, before))
+        return reply(views.steps(connection, after, limit, before, binding_id=info.meta.get('binding_id')))
 
     def frame_amendments(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)
@@ -242,16 +242,6 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         return reply(cross.explore(catalog, q.get('arm') or None, q.get('start') or None, q.get('outcome') or None,
             q.get('metric') or None, live_session()))
 
-    def frame_containers(request: Request) -> Response:
-        after, limit = paging(request)
-        return reply(frame_view.containers(sources, after, limit))
-
-    def frame_container(request: Request) -> Response:
-        return reply(frame_view.container(sources, request.path_params['container_id']))
-
-    def frame_episodes(request: Request) -> Response:
-        return reply(frame_view.episodes(catalog, sources))
-
     def source_labels(request: Request, configured) -> Response:
         after, limit = paging(request)
         return reply(dict(items=[dict(label=label) for label, _ in configured[after:after + limit]],
@@ -295,9 +285,6 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         Route(f'{prefix}/curator-sources/session', plain(curator_session), methods=['GET']),
         Route(f'{prefix}/curator-sources/result-sources', plain(curator_sources), methods=['GET']),
         Route(f'{prefix}/curator-sources/results', plain(curator_results), methods=['GET']),
-        Route(f'{prefix}/archive/containers', plain(frame_containers), methods=['GET']),
-        Route(f'{prefix}/archive/containers/{{container_id:path}}', plain(frame_container), methods=['GET']),
-        Route(f'{prefix}/archive/episodes', plain(frame_episodes), methods=['GET']),
         Route(f'{prefix}/runs', plain(runs), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/summary', with_run(summary), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/steps', with_run(steps), methods=['GET']),

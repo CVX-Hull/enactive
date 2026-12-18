@@ -1,6 +1,6 @@
 // What the viewer reads off the game and says about pausing: Pause conditions, game readings and finding text.
 // Shared by Watch and Diagnostics. The only place on the page that names the game's own vitals.
-import {html, Panel, Pv, ReadChip, fmtMoney, gameClock, label, pct, trim} from './ui.js';
+import {html, Panel, Pv, ReadChip, fmtMoney, label, pct, trim} from './ui.js';
 
 const CONDITION_TEXT = {
   feed_alive: v => (v === null ? 'no operation recorded yet' : `${trim(v)} s since the last operation`),
@@ -27,45 +27,8 @@ export function PauseConditions({summary}) {
     <p class="note">Game danger is never on this list: survival is the player's job, and pausing at a dangerous moment would bias survival data.</p><//>`;
 }
 
-const VITALS = ['thirst', 'hunger', 'weariness', 'pain'];
-const vitalText = v => (v.critical ? 'critical' : v.label || `level ${pct(v.level)}`);
-
-/** Readings in display order: mode, clock, vitals, limbs, threat, identity, death. Each keeps its own confidence and validation. */
-export function readingRows(state) {
-  const readings = state.readings || {};
-  const rows = [];
-  const add = (name, key, text) => {
-    const r = readings[key];
-    if (!r) return;
-    rows.push(r.abstain ? {name, abstain: label(r.abstain)} : {name, text: text(r.value, r), reading: r});
-  };
-  add('Mode', 'mode', v => label(v));
-  add('Game clock', 'game_time', v => gameClock(v));
-  for (const key of VITALS) add(label(key).replace(/^./, c => c.toUpperCase()), `vital.${key}`, vitalText);
-  const limbs = Object.entries(readings).filter(([k]) => k.startsWith('vital.limb.'));
-  if (limbs.length) {
-    const usable = limbs.filter(([, r]) => !r.abstain);
-    const critical = usable.filter(([, r]) => r.value && r.value.critical).length;
-    rows.push(usable.length ? {name: 'Limbs', text: critical ? `${critical} critical` : 'none critical', reading: usable[0][1]} : {name: 'Limbs', abstain: 'not read'});
-  }
-  add('Creatures listed', 'threat', v => `${v.count} (${v.bucket})`);
-  add('Identity', 'identity', v => v);
-  add('Death screen', 'death', v => (v ? 'yes' : 'no'));
-  return rows;
-}
-
-/** The vitals that were read and have something to say, for the line under the game screen. */
-export function vitalBadges(state) {
-  const readings = (state && state.readings) || {};
-  const badges = [];
-  for (const key of VITALS) {
-    const r = readings[`vital.${key}`];
-    if (r && !r.abstain && r.value && (r.value.critical || r.value.label)) badges.push({name: label(key), text: vitalText(r.value), critical: !!r.value.critical, reading: r});
-  }
-  const critical = Object.entries(readings).filter(([k, r]) => k.startsWith('vital.limb.') && !r.abstain && r.value && r.value.critical);
-  if (critical.length) badges.push({name: 'limbs', text: `${critical.length} critical`, critical: true, reading: critical[0][1]});
-  return badges;
-}
+export const readingRows = state => state?.reading_rows || [];
+export const vitalBadges = state => state?.vital_badges || [];
 
 export function GameState({summary, span = 's5'}) {
   const state = summary.game_state;
@@ -81,7 +44,8 @@ export function GameState({summary, span = 's5'}) {
 export function findingText(f) {
   const p = f.payload || {};
   switch (f.kind) {
-    case 'stall': return `Out of play ${p.decisions} decisions${p.setup ? ' (setup)' : ''}${p.ongoing ? ', ongoing' : ''}`;
+    case 'no_effect': return `Unchanged frames for ${p.decisions} decisions`;
+    case 'loop': return `Recurring frames across ${p.decisions} decisions`;
     case 'long_activity': return `Long activity: ${(p.seconds / 3600).toFixed(2)} game h in ${p.decisions} decisions`;
     case 'ineffective_repeat': return `Repeated movement with low map change: ${p.key} × ${p.inputs}`;
     case 'handoff': return 'Handoff to the next actor';

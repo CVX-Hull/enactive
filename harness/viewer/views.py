@@ -1,4 +1,4 @@
-"""Payload builders for the per-run `spectator-view/9` routes. Pure reads over one evaluation store.
+"""Payload builders for the per-run `spectator-view/18` routes. Pure reads over one evaluation store.
 
 Each builder takes the catalog, the run's `RunInfo` and an open read-only connection and returns a plain
 JSON-able dict (the app adds the schema field and bounds the size). Values keep their provenance:
@@ -18,6 +18,7 @@ import stat
 import threading
 
 from harness.evaluation.core import context as ctx
+from harness.evaluation.registry import BINDINGS, binding_type
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EMPTY_EXTENT, EvaluationError, loads
 from harness.evaluation.core.sources import RECEIPT_SCHEMA, read_host, read_manifest, read_player_store
@@ -28,15 +29,15 @@ from .telemetry import read as read_telemetry
 from . import pause
 
 SOURCE_ID = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
-FINDING_KINDS = ('stall', 'long_activity', 'ineffective_repeat', 'handoff', 'death', 'episode', 'run_end', 'custody_stop',
+FINDING_KINDS = ('no_effect', 'loop', 'long_activity', 'ineffective_repeat', 'handoff', 'death', 'episode', 'run_end', 'custody_stop',
     'tool_refused', 'context_eviction')
-PROVENANCE = {'survival': 'derived', 'pace': 'derived', 'stall': 'derived', 'lineage': 'derived', 'handoff': 'derived',
+PROVENANCE = {'survival': 'derived', 'pace': 'derived', 'no_effect': 'derived', 'loop': 'derived', 'lineage': 'derived', 'handoff': 'derived',
     'run': 'derived', 'mode': 'read', 'needs': 'read', 'ladder': 'read', 'reader': 'read'}
 DERIVED_NAMES = ('knowledge.reads', 'knowledge.deliveries',
     'context.uncovered_cuts', 'source.ancestor_reads')
-HEADLINE = ('survival.game_hours', 'stall.longest', 'stall.count', 'mode.out_of_play_share', 'mode.ui_share',
+HEADLINE = ('survival.game_hours', 'no_effect.longest', 'no_effect.count', 'loop.longest', 'loop.count', 'host.stall_notices', 'mode.out_of_play_share', 'mode.ui_share',
     'mode.interruption_share', 'pace.routine_seconds_per_decision', 'host.dollars_per_decision', 'host.large_rewrite_share',
-    'run.infrastructure_loss')
+    'run.lost', 'run.infrastructure_loss')
 
 
 def provenance(name: str) -> str:
@@ -63,27 +64,24 @@ def scalar(value: object) -> float | None:
 # read no frame reader (host, tool, custody, memory and handoff facts) are `null`. The split of out-of-play
 # decisions into game screens and interruptions depends on `mode_ui`, the mode reader's ui-versus-prompt boundary,
 # which is validated apart from the in-play boundary.
-NEEDS_READERS = ('hunger', 'thirst', 'weariness', 'pain')
 METRIC_READERS = {'survival.game_hours': ('clock', 'mode', 'death'), 'pace.routine_seconds_per_decision': ('clock', 'mode'),
     'pace.long_activities': ('clock',), 'pace.dollars_per_game_hour': ('clock', 'mode'), 'mode.out_of_play_share': ('mode',),
-    'mode.ui_share': ('mode', 'mode_ui'), 'mode.interruption_share': ('mode', 'mode_ui'),
-    'stall.longest': ('mode',), 'stall.count': ('mode',), 'needs.severe_share': ('mode', *NEEDS_READERS),
-    'ladder.reached': ('clock', 'mode', *NEEDS_READERS), 'lineage.continuity': ('clock', 'identity'),
-    'run.infrastructure_loss': ('death',), 'run.provider_loss': ('death',)}
+    'mode.out_of_play_run': ('mode',), 'lineage.continuity': ('clock', 'identity'),
+    'run.lost': ('death',), 'run.infrastructure_loss': ('death',)}
 
 
-def validated(name: str, validation: dict | None) -> bool | None:
+def validated(name: str, validation: dict | None, presentation=None) -> bool | None:
     """`true` when every reader the metric depends on passed held-out validation, `false` when any did not (or none
     is recorded), `null` when the metric depends on no reader."""
-    readers = METRIC_READERS.get(name)
+    readers = (presentation.METRIC_READERS.get(name) if presentation else None) or METRIC_READERS.get(name)
     if readers is None:
         return None
     return all((validation or {}).get(reader, {}).get('pass') is True for reader in readers)
 
 
-def metric_json(row, validation: dict | None = None) -> dict:
+def metric_json(row, validation: dict | None = None, presentation=None) -> dict:
     return dict(name=row.name, key=row.key, value=row.value, count=row.count, denominator=row.denominator,
-        missing=row.missing, source=provenance(row.name), validated=validated(row.name, validation))
+        missing=row.missing, source=provenance(row.name), validated=validated(row.name, validation, presentation))
 
 
 def outcome(info: RunInfo) -> dict:
@@ -162,25 +160,11 @@ def page(rows: list, limit: int, key) -> dict:
 
 # Summary --------------------------------------------------------------------------------------------
 
-def validation_key(reader: str) -> str:
-    if reader == 'game_time':
-        return 'clock'
-    return reader.split('.', 1)[1] if reader.startswith('vital.') and not reader.startswith('vital.limb') else reader
+def binding_for(binding_id):
+    return binding_type(binding_id) if binding_id in BINDINGS else None
 
 
-def reading_validation_key(reader: str, version: object, value: object, validation: dict) -> str:
-    """The validation entry for one reading. A `ui` or `prompt` mode reading from a mode reader newer than the
-    version the `mode` entry validated is checked against `mode_ui`, the ui-versus-prompt boundary, which is
-    validated apart; earlier readings keep the `mode` entry's held-out result."""
-    key = validation_key(reader)
-    if key == 'mode' and value in ('ui', 'prompt'):
-        checked = (validation.get('mode') or {}).get('version')
-        if isinstance(version, int) and (not isinstance(checked, int) or version > checked):
-            return 'mode_ui'
-    return key
-
-
-def game_state(connection: sqlite3.Connection, validation: dict) -> dict | None:
+def game_state(connection: sqlite3.Connection, validation: dict, presentation=None) -> dict | None:
     row = connection.execute("SELECT seq, decision, wall, source_id, frame_sha256 FROM steps WHERE source_id IS NOT NULL "
         "ORDER BY seq DESC LIMIT 1").fetchone()
     if row is None:
@@ -192,19 +176,21 @@ def game_state(connection: sqlite3.Connection, validation: dict) -> dict | None:
         if reader.startswith('core.'):
             continue
         decoded = loads(value)
-        check = validation.get(reading_validation_key(reader, version, decoded, validation))
+        key = presentation.validation_key(reader, version, decoded, validation) if presentation else reader
+        check = validation.get(key)
         readings[reader] = dict(value=decoded, confidence=confidence, abstain=abstain, version=version,
             validation=None if check is None else {'pass': check.get('pass'), 'accuracy': check.get('accuracy'),
                 'n': check.get('n'), 'floor': check.get('floor')})
     frame = connection.execute("SELECT value FROM readings WHERE seq=? AND reader='core.frame'", (seq,)).fetchone()
     summary = loads(frame[0]) if frame and frame[0] else {}
-    return dict(provenance='read', seq=seq, decision=decision, wall=wall, source_id=source_id, frame_sha256=sha,
+    rows, badges = presentation.present_readings(readings) if presentation else ([], [])
+    return dict(provenance='read', reading_rows=rows, vital_badges=badges, seq=seq, decision=decision, wall=wall, source_id=source_id, frame_sha256=sha,
         mode=summary.get('mode'), game_time=summary.get('game_time'), identity=summary.get('identity'),
         vitals=summary.get('vitals'), threat=summary.get('threat'), threat_count=summary.get('threat_count'), readings=readings)
 
 
 # Image evictions happen every few requests; they are listed on the requests route, and never crowd
-# rarer findings (handoffs, memory writes, stalls) out of the summary window.
+# rarer findings (handoffs, memory writes, and repeated frames) out of the summary window.
 ROUTINE_FINDINGS = ('context_eviction',)
 
 
@@ -219,12 +205,12 @@ def findings(connection: sqlite3.Connection, limit: int = 100) -> list[dict]:
         for i, a, b, k, src, c, p, d, w in rows]
 
 
-def reader_coverage(info: RunInfo, validation: dict) -> list[dict]:
+def reader_coverage(info: RunInfo, validation: dict, presentation=None) -> list[dict]:
     rows = []
     for (name, key), row in sorted(info.metrics.items()):
         if name != 'reader.coverage':
             continue
-        check = validation.get(validation_key(key))
+        check = validation.get(presentation.validation_key(key) if presentation else key)
         rows.append(dict(reader=key, coverage=row.value, count=row.count, denominator=row.denominator, missing=row.missing,
             validation=check))
     return rows
@@ -233,6 +219,8 @@ def reader_coverage(info: RunInfo, validation: dict) -> list[dict]:
 def summary(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, live: bool, evaluator: dict | None,
             now: float | None = None) -> dict:
     validation = catalog.validation()
+    binding = binding_for(info.meta.get('binding_id'))
+    presentation = binding.spectator if binding else None
     ladder = info.metric('ladder.reached')
     started = connection.execute('SELECT MIN(wall) FROM steps').fetchone()[0]
     routine = connection.execute(f"SELECT COUNT(*) FROM events WHERE kind IN ({','.join('?' * len(ROUTINE_FINDINGS))})",
@@ -245,9 +233,9 @@ def summary(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, liv
         settled_through=info.meta.get('settled_through'), finish_up=info.meta.get('finish_up'),
         custodian_receipt=custodian_receipt(info),
         pause=pause.conditions(connection, info.facts, time.time() if now is None else now) if live else None,
-        game_state=game_state(connection, validation), findings=findings(connection), ladder=ladder,
-        metrics=[metric_json(row, validation) for _, row in sorted(info.metrics.items())],
-        reader_coverage=reader_coverage(info, validation))
+        game_state=game_state(connection, validation, presentation), findings=findings(connection), ladder=ladder,
+        metrics=[metric_json(row, validation, presentation) for _, row in sorted(info.metrics.items())],
+        reader_coverage=reader_coverage(info, validation, presentation))
 
 
 # Steps, frames --------------------------------------------------------------------------------------
@@ -256,9 +244,10 @@ STEP_COLUMNS = ("s.seq, s.decision, s.wall, s.kind, s.mode, s.game_time, s.sourc
                 "s.frame_state, r.value FROM steps s LEFT JOIN readings r ON r.seq=s.seq AND r.reader='core.input'")
 
 
-def _step(row) -> dict:
+def _step(row, binding) -> dict:
     seq, decision, wall, kind, mode, game_time, source_id, changed, dollars, state, keys = row
-    return dict(seq=seq, decision=decision, wall=wall, kind=kind, mode=mode, game_time=game_time, source_id=source_id,
+    return dict(seq=seq, decision=decision, wall=wall, kind=kind, mode=mode, game_time=game_time,
+        game_time_label=binding.format_clock(game_time) if binding else str(game_time) if game_time is not None else None, source_id=source_id,
         frame_changed=None if changed is None else bool(changed), dollars=dollars,
         frame_availability=None if source_id is None else state, keys=loads(keys) or [])
 
@@ -283,22 +272,23 @@ def _extent(connection: sqlite3.Connection) -> dict:
     return EMPTY_EXTENT if row is None else loads(row[0])
 
 
-def steps(connection: sqlite3.Connection, after: int, limit: int, before: int | None = None) -> dict:
+def steps(connection: sqlite3.Connection, after: int, limit: int, before: int | None = None, *, binding_id=None) -> dict:
     """One page of steps by sequence: after `after` (ascending), or the `limit` steps just before `before`. Each step
     states its frame's availability (`retained`, `evicted` or `missing`; null without a frame). The page carries the
     record's extent (`first_seq`, `last_seq`, `total`), the `previous` cursor of the page before it (a `before` value),
     and `amended_through`, from which `frame_amendments` reports later evictions of steps already read. The rows, the
     extent and `amended_through` are read from one snapshot of the record, so no eviction between them is missed."""
+    binding = binding_for(binding_id)
     with read_snapshot(connection):
         extent = _extent(connection)
         first, last = extent['first_seq'], extent['last_seq']
         if before is None:
             rows = connection.execute(f'SELECT {STEP_COLUMNS} WHERE s.seq > ? ORDER BY s.seq LIMIT ?', (after, limit + 1)).fetchall()
-            result = page([_step(row) for row in rows], limit, lambda item: item['seq'])
+            result = page([_step(row, binding) for row in rows], limit, lambda item: item['seq'])
         else:
             rows = connection.execute(f'SELECT {STEP_COLUMNS} WHERE s.seq < ? ORDER BY s.seq DESC LIMIT ?',
                                       (before, limit)).fetchall()[::-1]
-            items = [_step(row) for row in rows]
+            items = [_step(row, binding) for row in rows]
             result = dict(items=items, next=items[-1]['seq'] if items and items[-1]['seq'] != last else None, limit=limit)
         items = result['items']
         return dict(result, first_seq=first, last_seq=last, total=extent['total'],

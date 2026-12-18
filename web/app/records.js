@@ -1,15 +1,12 @@
 // Recorded sources: what one request selected and received and the player's public reports (Memory's Usage & Claims),
-// handoffs, and the archive behind All runs: forgetting episodes, the container inventory, and
-// the operator's configured curator sources for the whole lineage.
+// handoffs, and the operator's configured curator sources for the whole lineage.
 // Read-only: every value comes from the viewer's routes; anchors open Watch or the original frame.
 import {html, useState, useEffect, Panel, Pv, Waiting, Table, Insufficient, Callout, Disclosure, SubNav, bytes, fmtMoney, pct, shortId, trim, label, plural, clockTime} from './ui.js';
-import {CONTAINER_MANIFEST, CURATOR_RUNNER_STATUS} from './contracts.js';
+import {CURATOR_RUNNER_STATUS} from './contracts.js';
 import {store, set, framePath, runPath, selectRun, sessionOf, setCursorSeq, stepOfSource, useStore, useView, API} from './data.js';
 import {sourceReadText, toolLabel, workingStateLabel, commitCauseText, planCountsText, hasWorkingState} from './continuity.js';
 
 const CURATOR_SOURCES = [['curator-drafts', 'Curator drafts'], ['results', 'Gate results'], ['sessions', 'Curator sessions']];
-const ARCHIVE_SOURCES = [['episodes', 'Forgetting episodes'], ['containers', 'Containers']];
-
 /* A slower poll for files the operator configures; the same outage marking and timeouts as every viewer read. */
 export const useFrame = (path, every = 15000, refresh = 0) => useView(path, every, API, refresh);
 
@@ -20,10 +17,11 @@ export function Archive({section}) {
   const sessions = useFrame('curator-sources/session-sources?limit=1', 0);
   const configured = {'curator-drafts': drafts.data, results: results.data, sessions: sessions.data};
   const operator = CURATOR_SOURCES.filter(([id]) => configured[id]?.total > 0);
-  const tabs = [...ARCHIVE_SOURCES, ...operator];
-  const current = tabs.some(([id]) => id === section) ? section : 'episodes';
-  const body = {episodes: Episodes, containers: Containers, 'curator-drafts': CuratorDrafts, results: Curator, sessions: CuratorSession}[current];
-  return html`<div class="s12"><${SubNav} id="archive-nav" tabs=${tabs} base="runs/archive" current=${current} label="Archive and operator sources" /></div>
+  const tabs = operator;
+  if (!tabs.length) return html`<${Insufficient}>No operator curator sources configured.<//>`;
+  const current = tabs.some(([id]) => id === section) ? section : tabs[0][0];
+  const body = {'curator-drafts': CuratorDrafts, results: Curator, sessions: CuratorSession}[current];
+  return html`<div class="s12"><${SubNav} id="archive-nav" tabs=${tabs} base="runs/archive" current=${current} label="Operator curator sources" /></div>
     ${operator.length ? html`<p class="note s12 curator-records">Operator curator sources cover the whole lineage, not one run.</p>` : null}<${body} />`;
 }
 
@@ -522,29 +520,6 @@ export function openAnchor(anchor, setBusy, setFailed) {
   pending = {timer, cancel: finish};
 }
 
-function Anchor({name, anchor, busy, setBusy, failed, setFailed}) {
-  if (!anchor) return html`<div class="anchor"><b>${name}</b><span class="note">not recorded for this episode</span></div>`;
-  const where = `${anchor.run || 'Unknown run'} · ${anchor.actor}`;
-  return html`<div class="anchor" data-anchor=${name.toLowerCase()}><b>${name}</b><span class="mono wrapany">${where}</span>
-    ${anchor.available ? html`<span class="acts">
-        <button type="button" class="btn" disabled=${busy !== null} onClick=${() => openAnchor(anchor, setBusy, setFailed)}>${busy === anchor.source_id ? 'Opening…' : 'Open in Watch'}</button>
-        <a href=${framePath(anchor.run, anchor.source_id)} target="_blank" rel="noopener">Original frame</a>
-        <span class="note mono wrapany">${anchor.source_id}</span>
-        ${failed === anchor.source_id ? html`<span class="state watch">the run's steps did not load in time; try again or open the original frame</span>` : null}</span>`
-      : html`<span class="acts"><span class="state watch">frame unavailable</span><span class="note">${REASONS[anchor.reason] || label(anchor.reason || 'unknown')}</span></span>`}
-    ${anchor.text ? html`<span class="note">${anchor.text}</span>` : null}</div>`;
-}
-
-function Episode({episode}) {
-  const [busy, setBusy] = useState(null);
-  const [failed, setFailed] = useState(null);
-  return html`<${Panel} title=${episode.title} note=${`fact ${episode.fact}`} span="s6">
-    <dl class="kv"><dt>Lost at</dt><dd>${episode.lost_at}</dd>
-      <dt>Failing probe boundary</dt><dd>${episode.probe.boundary}</dd>
-      <dt>Annotation layer</dt><dd>${episode.probe.annotation} <${Pv} source="human" /></dd></dl>
-    <div class="anchors">${ANCHORS.map(([key, name]) => html`<${Anchor} name=${name} anchor=${episode[key]} busy=${busy} setBusy=${setBusy} failed=${failed} setFailed=${setFailed} />`)}</div><//>`;
-}
-
 function Omissions({value}) {
   const found = [];
   function visit(node, path = []) {
@@ -724,40 +699,4 @@ export function RecordedKnowledge() {
           <${SourceAnchors} anchors=${h.anchors} /><${Omissions} value=${h} /></div>`;
       }) : html`<p>No public hints recorded.</p>`}<${Omissions} value=${{hints_omitted:data.hints_omitted}} />
       <h3>Player finish claims (unverified)</h3>${data.finishes.length ? data.finishes.map(f => html`<div><p class="wrapany">${f.disposition || 'unavailable'} · ${f.report || 'unavailable'} · cites: ${f.cites.join(', ') || 'none recorded'}</p>${f.working_state_sha256 ? html`<p class="mono wrapany">Working-state SHA-256 ${f.working_state_sha256}</p>` : null}<${SourceAnchors} anchors=${f.anchors} /><${Omissions} value=${f} /></div>`) : html`<p>No finish claim recorded.</p>`}<${Omissions} value=${{finishes_omitted:data.finishes_omitted}} /><h3>Evaluator outcome</h3><p class="wrapany"><${RecordedOutcome} value=${data.outcome} /></p>` : null}<//>`;
-}
-
-function Episodes() {
-  const {data, error} = useFrame('archive/episodes');
-  return html`${!data ? html`<${Panel} title="Forgetting episodes" span="s12"><${Waiting} store=${store} what="the forgetting episodes" error=${error} /><//>` :
-      !data.lineages.length ? html`<${Panel} title="Forgetting episodes" span="s12"><${Insufficient}>No episodes are tracked.<//><//>` :
-      data.lineages.map(lineage => html`<${Panel} title=${`Lineage ${lineage.lineage}`} note=${`study ${lineage.study}`} span="s12"><p class="note">${lineage.note}</p><//>${lineage.episodes.map(episode => html`<${Episode} episode=${episode} />`)}`)}`;
-}
-
-/* ---------------------------------------------------------------- containers */
-const detailPath = id => `archive/containers/${id.split('/').map(encodeURIComponent).join('/')}`;
-
-function ContainerDetail({id}) {
-  const {data, error} = useFrame(detailPath(id), 0);
-  if (!data) return html`<${Panel} title=${id} span="s12"><${Waiting} store=${store} what="the manifest" error=${error} /><//>`;
-  const c = data.container;
-  return html`<${Panel} title=${c.id} note=${`${c.kind} · ${c.lifecycle.state}`} span="s12" className="detail">
-    <dl class="kv wide"><dt>Owner role</dt><dd>${c.owner_role}</dd><dt>Retention</dt><dd>${c.retention.policy}${c.retention.note ? ` · ${c.retention.note}` : ''}</dd>
-      <dt>Evidence study</dt><dd>${c.provenance.evidence_study || '—'}</dd><dt>Path</dt><dd class="mono wrapany">${c.provenance.path || '—'}</dd>
-      <dt>Session</dt><dd class="mono wrapany">${c.inputs.session_id || '—'}</dd>
-      <dt>Source commit</dt><dd class="mono">${String(c.pinned.source_commit || '').slice(0, 12) || '—'}</dd></dl>
-    <details><summary>Whole manifest (${CONTAINER_MANIFEST})</summary><pre>${JSON.stringify(c, null, 1)}</pre></details><//>`;
-}
-
-function Containers() {
-  const {data, error} = useFrame('archive/containers?limit=500');
-  const [pick, setPick] = useState(null);
-  if (!data) return html`<${Panel} title="Containers" span="s12"><${Waiting} store=${store} what="the container inventory" error=${error} /><//>`;
-  const kinds = Object.entries(data.kinds || {}).map(([k, n]) => `${n} ${k}`).join(' · ');
-  const shown = data.next === null ? `${data.total} listed` : `first ${data.items.length} of ${data.total} listed`;
-  return html`<${Panel} title="Containers" note=${`${shown}${kinds ? ` · ${kinds}` : ''}`} span="s12">
-      <${Table} columns=${[{title: 'Container', render: c => c.id}, {title: 'Kind', key: 'kind'}, {title: 'Owner role', key: 'owner_role'}, {title: 'State', key: 'lifecycle_state'},
-        {title: 'Retention', key: 'retention_policy'}, {title: 'Evidence study', render: c => c.evidence_study || '—'}]}
-        rows=${data.items} onPick=${(i, row) => setPick(row.id)} selected=${data.items.findIndex(c => c.id === pick)} empty="No containers are indexed." />
-      <p class="note">Sealed sessions are described by sidecar manifests beside their evidence; the evidence is never rewritten. Age is not shown: a sealed manifest records no creation time.</p><//>
-    ${pick ? html`<${ContainerDetail} id=${pick} key=${pick} />` : null}`;
 }

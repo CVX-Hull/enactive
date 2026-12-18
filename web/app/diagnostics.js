@@ -78,14 +78,14 @@ function ContextCard({s}) {
   if (!host) return html`<${Card} id="kpi-context" title="Context and cuts" big="—" sub="no host trace for this run" />`;
   const t = host.token_summary, cuts = host.context_cuts, waits = host.coverage_waits, d = host.knowledge_deliveries;
   const rescue = (cuts.by_result || {}).rescue || 0;
-  const head = d ? d.latest_version : host.knowledge_updates.latest_version;
+  const head = d.latest_version;
   return html`<${Card} id="kpi-context" title="Context and cuts" big=${`${kilo(t.p50_prompt_tokens)} tok`} sub=${`p50 prompt · max ${kilo(t.max_prompt_tokens)} · latest ${kilo(t.latest_prompt_tokens)}`} chips=${html`<${Pv} source="recorded" detail="host trace" />`}>
     <dl class="kv"><dt>Cache hit share</dt><dd>${pct(t.cache_hit_share, 1)}</dd>
       <dt>Applied cuts</dt><dd id="ctx-cuts">${cuts.applied} · ${cuts.applied - (cuts.uncovered_cuts || 0)} covered · ${cuts.uncovered_cuts || 0} uncovered${rescue ? ` · ${rescue} rescue` : ''}</dd>
       ${cuts.held_back ? html`<dt>Held back</dt><dd>${count(cuts.held_back)}</dd>` : null}
       <dt>Coverage waits</dt><dd id="ctx-waits">${waits ? `${count(waits.count)}${waits.count ? ` · longest ${secs(waits.longest_seconds)} · peak ${kilo(waits.peak_tokens)} tok` : ''}${waits.active_count ? ` · ${waits.active_count} holding now` : ''}` : '—'}</dd>
       ${host.tail_notices?.count > 0 ? html`<dt>Tail notices</dt><dd id="ctx-tail-notices">${count(host.tail_notices.count)}${noticeKinds(host.tail_notices) ? ` · ${noticeKinds(host.tail_notices)}` : ''}</dd>` : null}
-      <dt>Knowledge deliveries</dt><dd id="ctx-deliveries">${d ? count(d.total) : count(host.knowledge_updates.count)}${head ? html` · <a href=${memoryHref(head)}>head ${head}</a>` : null}</dd></dl><//>`;
+      <dt>Knowledge deliveries</dt><dd id="ctx-deliveries">${count(d.total)}${head ? html` · <a href=${memoryHref(head)}>head ${head}</a>` : null}</dd></dl><//>`;
 }
 
 function tierText(counts) {
@@ -212,7 +212,7 @@ function ReaderCoverage({s}) {
       {title: 'Status', render: r => (r.validation ? html`<span class="state ${r.validation.pass === true ? 'clear' : 'watch'}">${r.validation.pass === true ? 'passes' : r.validation.pass === false ? 'below floor' : 'unmeasured'}</span>` : html`<span class="note">not validated</span>`)}]} rows=${s.reader_coverage || []} empty="No reader coverage recorded." /><//>`;
 }
 
-const GROUPS = {survival: 'Survival', custody: 'Custody', pace: 'Pace and game time', stall: 'Stalls', mode: 'Mode', host: 'Host and spend', input: 'Input',
+const GROUPS = {survival: 'Survival', custody: 'Custody', pace: 'Pace and game time', no_effect: 'Unchanged frames', loop: 'Frame loops', mode: 'Mode', host: 'Host and spend', input: 'Input',
   knowledge: 'Knowledge', context: 'Context', working_state: 'Working state', source: 'Source reads', handoff: 'Handoffs',
   tools: 'Tool calls', needs: 'Needs', lineage: 'Lineage', run: 'Run losses'};
 /** One metric's value as words. A recorded object is read for its value, never shown as JSON. */

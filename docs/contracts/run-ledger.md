@@ -15,16 +15,15 @@ Development-run quantities live as data in git, and pages render them or cite th
 
 | File | Format | Written by |
 | --- | --- | --- |
-| `runs.jsonl` | One [`dev-run/4`](../../schemas/dev-run.schema.json) row per admission with run identity, nullable experiment labels, outcome, wall seconds and receipt accounting when available | `tools/run_ledger.py record`, from the `campaign-run/20` manifest, verified terminal and any bound `campaign-receipt/11` |
-| `run-metrics.jsonl` | One [`run-metrics/2`](../../schemas/run-metrics.schema.json) row per session and evaluator core and binding version: the headline metric values, copied verbatim from the evaluation record | `tools/evaluate.py evaluate-table RECORDS --snapshot data/evaluation/run-metrics.jsonl` |
+| `runs.jsonl` | One [`dev-run/5`](../../schemas/dev-run.schema.json) row per admission with run identity, outcome, wall seconds and receipt accounting when available | `tools/run_ledger.py record`, from the `campaign-run/20` manifest, verified terminal and any bound `campaign-receipt/11` |
+| `run-metrics.jsonl` | One [`run-metrics/3`](../../schemas/run-metrics.schema.json) row per session and evaluator core and binding version: the headline metric values, copied verbatim from the evaluation record | `tools/evaluate.py evaluate-table RECORDS --snapshot data/evaluation/run-metrics.jsonl` |
 
 - **Origin.** The run name is the package directory's name (a bounded identifier matching
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$` in both `tools/campaign_package.py` and the ledger
   schema, with the payload name `run` additionally reserved by `tools/campaign_package.py`),
   or the bundle's name (also capped at 80 characters in `tools/evidence.py`) for a sealed
   `<bundle>/run`. The study's short label
-  defaults to the run name. `arm` and `start` are always `null`: experiment overlays are retired,
-  and a manifest whose `experiment_overlay` is not `null` is refused. See
+  defaults to the run name. See
   [evaluation records](evaluation-record.md#inputs).
 - **Accounting.** Every bound `campaign-receipt/11` must include a `spend` key carrying either
   a closed spend object (`{reported_usd, observed_attempts, unreported_attempts, complete}`)
@@ -44,7 +43,7 @@ Development-run quantities live as data in git, and pages render them or cite th
   rows, are kept untouched in `data/evaluation/runs-historical-v3.jsonl` and
   `data/evaluation/run-metrics-historical-v1.jsonl`, read only through
   `tools/evaluate.py --historical` and `harness/historical/`. The live files start fresh.
-- **Rejection.** A row without `schema: dev-run/4`, a schema violation (a label is required),
+- **Rejection.** A row without `schema: dev-run/5`, a schema violation (a label is required),
   a repeated study and run, a repeated session, or an
   inconsistent spend split is an error naming the line. `record` refuses a package whose
   study and run, or whose session under any run name, is already recorded, before it
@@ -55,9 +54,7 @@ Development-run quantities live as data in git, and pages render them or cite th
   lineage), joined to the ledger on session, at those versions. Markers are whole lines and
   blocks do not nest; mismatched or malformed markers are an error before anything is
   written. `evaluate-table … --write` regenerates the blocks, and the fast checks run
-  `--check`, which fails on a stale block. A table whose rows carry `mode.ui_share`
-  (core 3) adds `UI` and `Interruptions` columns after `Out of play`; a table of earlier
-  rows keeps its columns.
+  `--check`, which fails on a stale block. Current tables include `UI` and `Interruptions` after `Out of play`. The archive reader renders the frozen tables.
 - **One numeric record.** The ledger is the one numeric record of a run. A dated record
   presents numbers through generated tables or by citing the ledger, and keeps no second
   hand-typed copy of attempts, spend or duration. `run_ledger check`, part of the fast
