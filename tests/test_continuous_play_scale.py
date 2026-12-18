@@ -798,9 +798,13 @@ def test_scale_restart_drains_both_cursors(tmp_path, monkeypatch):
     actor_dir = trace.parent
     (actor_dir / 'working-state.json').write_text('{}')
     (actor_dir / 'opening.txt').write_text('Actor opening: scale fixture.')
+    (actor_dir / 'source-availability.json').write_text(json.dumps(dict(
+        schema='player-source-availability/1', session=run.session, indexed=[], available=[])))
     files = {name: hashlib.sha256((actor_dir / name).read_bytes()).hexdigest()
-             for name in ('context.txt', 'prompt.txt', 'opening.txt', 'working-state.json')}
-    (actor_dir / 'frozen.json').write_text(json.dumps(dict(schema=snapshot.FROZEN_SCHEMA, actor_id=actor, files=files)))
+             for name in ('context.txt', 'prompt.txt', 'opening.txt', 'working-state.json',
+                          'source-availability.json')}
+    (actor_dir / 'frozen.json').write_text(json.dumps(dict(
+        schema=snapshot.FROZEN_SCHEMA, session=run.session, actor_id=actor, files=files)))
     staged = []
 
     def session_call(read, window, label, **route):
