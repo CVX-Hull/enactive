@@ -40,9 +40,10 @@ Explorers/reviewers never send game inputs.
 - Follow S-MIGRATION: one current contract; migrate every caller and persisted format
   together, remove old paths, and reject unsupported versions. Versioning exists only
   for read-only historical-data inspection, isolated from live paths; no other legacy
-  paths or non-git versioning. Judge every design and change on technical suitability,
-  elegance and actual requirements—never legacy continuity or change size unless the
-  owner explicitly asks for them (`S-MIGRATION`, `P-CHANGE`).
+  paths or non-git versioning. Judge every design, metric, definition and change on
+  technical suitability, elegance and actual requirements—never legacy continuity,
+  direct historical comparability or change size unless the owner explicitly asks for
+  them (`S-MIGRATION`, `P-CHANGE`).
 - Live spectator parity on current schemas is a mandatory core invariant that ADR 008's
   mid-run fail-isolation never weakens. A change to an upstream producer contract checks
   `harness/viewer/` and `web/app/` alongside its own row in

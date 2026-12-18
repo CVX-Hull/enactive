@@ -152,11 +152,14 @@ checks, recovery layers and abstraction frameworks need a concrete benefit; more
 defensive code is not inherently more reliable or maintainable.
 Maintain one current contract per boundary. Migrate the whole system together;
 do not carry backward-compatibility paths or mixed-version operation.
-Judge every design, schema, tooling and process choice purely on technical
-suitability, elegance and the actual requirements. Legacy continuity and size of
-change (diff size, schema bumps, archive churn) are never requirements unless the
-owner explicitly asks for them
-([owner decision](decisions/owner-decisions.md#zero-legacy-drag-historical-only-versioning-2026-12-04),
+Judge every design, schema, metric, definition, tooling and process choice purely on
+technical suitability, elegance and the actual requirements. Legacy continuity, direct
+historical comparability and size of change (diff size, schema bumps, archive churn) are
+never requirements unless the owner explicitly asks for them; sealed history only needs
+to remain readable via isolated read-only inspection, and fresh play data can always be
+generated when needed
+([4 December decision](decisions/owner-decisions.md#zero-legacy-drag-historical-only-versioning-2026-12-04),
+[17 December decision](decisions/owner-decisions.md#post-1424-architecture-and-no-historical-comparability-constraint-2026-12-17),
 [S-MIGRATION](standards/migration.md)).
 
 Reduce uncertainty through meaningful working slices and real development play
