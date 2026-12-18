@@ -38,7 +38,7 @@ from harness.historical import schedule as historical_schedule
 from harness.historical import iter_historical_host, run_archive_entry  # noqa: E402
 from harness.watch_terminal import list_actor_dirs  # noqa: E402
 from tools.memory_screen_checks import (  # noqa: E402
-    check_schedule, coverage_wait_diagnosis, read_lineage, schedule_coverage, turn_starts,
+    coverage_wait_diagnosis, read_lineage, replay_schedule,
 )
 from tools.replay_helpers import IMAGE_CHARS, chars, tokens  # noqa: E402
 from tools.player_host.image_wire import lossless_webp  # noqa: E402
@@ -459,7 +459,6 @@ class ActorTrace:
     route: dict
     manifests: dict
     completions: dict
-    legacy_accounting: bool = False
     coverage: list[int] | None = None  # covered turns at each foreground request, from a recorded schedule
 
     @property
@@ -474,16 +473,20 @@ def calibrate_billing(actors):
     text_rates, image_appends, break_reads = [], [], []
     append_samples = append_matches = 0
     for actor in actors:
-        previous_count, previous_usage = None, None
+        previous_parts, previous_usage, previous_billed_id = None, None, None
         for request_id, manifest in actor.manifests.items():
             completion = actor.completions.get(request_id)
             response = completion.fields if completion else {}
             usage = response['usage'] if response.get('usage_available') else None
-            prefix = manifest['reused_prefix_parts']
-            if usage is not None and previous_count is not None:
-                if prefix < previous_count:
+            if usage is None:
+                continue
+            parts = manifest['parts']
+            if previous_parts is not None:
+                prefix = (manifest['reused_prefix_parts'] if manifest.get('base_request_id') == previous_billed_id
+                          else common_prefix(previous_parts, parts))
+                if prefix < len(previous_parts):
                     break_reads.append(usage['cacheRead'])
-                elif previous_usage is not None:
+                else:
                     append_samples += 1
                     append_matches += usage['cacheRead'] == previous_usage['cacheRead'] + previous_usage['cacheWrite']
                     added_tokens = prompt_size(usage) - prompt_size(previous_usage)
@@ -492,7 +495,7 @@ def calibrate_billing(actors):
                         text_rates.append(Decimal(text_bytes) / added_tokens)
                     elif added_tokens > 0 and images == 1:
                         image_appends.append((added_tokens, text_bytes))
-            previous_count, previous_usage = manifest['part_count'], usage
+            previous_parts, previous_usage, previous_billed_id = parts, usage, request_id
 
     text_rate = round(median(text_rates), 6) if text_rates else HOST_CHARS_PER_TOKEN
     image_rates = [tokens - text_bytes / text_rate for tokens, text_bytes in image_appends
@@ -503,21 +506,16 @@ def calibrate_billing(actors):
                               break_reads.count(floor), append_samples, append_matches)
 
 
-def response_accounting(events, starts, settled, sealed):
-    """Use counted charges and reconcile each response's cumulative settlement. A current trace's counted charge is
-    its `reported_cost_usd` (canonical USD, `null` when the provider reported none); a sealed one also records the
-    `counted_cost_usd` it must match."""
+def response_accounting(events, starts, settled):
+    """Reconcile the reported charge of each physical response with the cumulative spend."""
     spend = Counter()
-    observed = Counter()
     running = Decimal(0)
     for event in events:
         if event.type != 'response-complete':
             continue
         row = event.fields
         start = starts[row['request_id']]
-        counted_text = row['counted_cost_usd'] if sealed else row['reported_cost_usd']
-        if counted_text != row['reported_cost_usd']:
-            raise ValueError(f'line {event.line}: counted and reported response costs differ')
+        counted_text = row['reported_cost_usd']
         counted = Decimal(counted_text) if counted_text is not None else Decimal(0)
         running += counted
         if running != Decimal(row['spent_usd']):
@@ -525,12 +523,9 @@ def response_accounting(events, starts, settled, sealed):
         purpose = start.purpose or attempt_purpose(start.fields)
         spend[purpose] += counted
         spend['responses_without_reported_cost'] += row['reported_cost_usd'] is None
-        if sealed:
-            from harness.historical.replay import account_background
-            account_background(observed, purpose, row, counted, LARGE_WRITE)
     if running != Decimal(settled['spent_usd']):
         raise ValueError('response spend does not reconcile with settlement')
-    return spend, observed
+    return spend
 
 
 def transition_cost(usage, rates, warm):
@@ -568,7 +563,7 @@ def read_actor(path, route, archive):
     expected = {key for key, event in starts.items() if (event.purpose or attempt_purpose(event.fields)) == 'player'}
     if not expected or expected != manifests.keys():
         raise ValueError('foreground request starts and exact manifests differ')
-    return ActorTrace(events, route, manifests, indexed(events, 'response-complete'), legacy_accounting=telemetry in (13, 14))
+    return ActorTrace(events, route, manifests, indexed(events, 'response-complete'))
 
 
 def scheduled_cut(route, context, cut, briefing_tokens, turn, covered):
@@ -618,7 +613,8 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
     notices = indexed(events, 'tail-notice')
     refusals = indexed(events, 'broker-refusal')
     telemetry = events[0].fields['telemetry_version']
-    spend, observed_totals = response_accounting(events, starts, events[-1].fields, actor.legacy_accounting)
+    spend = response_accounting(events, starts, events[-1].fields)
+    observed_totals = Counter()
 
     observed_encodings = {}
     for manifest in manifests.values():
@@ -633,10 +629,7 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
     rows = []
     previous, previous_sent, previous_omitted = [], set(), set()
     previous_id, previous_logical = None, None
-    archive_replay = None
-    if actor.legacy_accounting:
-        from harness.historical.replay import BackgroundReplay
-        archive_replay = BackgroundReplay()
+    omission_increase = False
     plan_updates = 0
     deliveries = defaultdict(list)
     for event in events:
@@ -657,8 +650,6 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
                 content[(row['tool_call_id'], refs)].append(items)
         elif event.type == 'working-state-commit' and row.get('cause') == 'update_plan':
             plan_updates += 1
-        if archive_replay is not None:
-            archive_replay.observe(event)
         if event.type != 'context-manifest' or request_id not in manifests:
             continue
 
@@ -705,7 +696,9 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         else:
             observed_totals['missing_foreground_usage'] += 1
         observed_size = projection_size(observed)
-        omission_increase = not cut_applied and len(omitted) > len(previous_omitted)
+        identical_retry = retry and observed == previous
+        if not identical_retry:
+            omission_increase = not cut_applied and len(omitted) > len(previous_omitted)
         if omission_increase and usage is not None:
             observed_totals['omission_group_requests'] += 1
             observed_totals['omission_group_cache_write_tokens'] += usage['cacheWrite']
@@ -739,10 +732,10 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         introduced_omissions = omitted - previous_omitted
         updates = [r['version'] for r in deliveries[request_id] if r['kind'] == 'update']
         event_class = 'append-or-retry'
-        if introduced_omissions:
+        if identical_retry:
+            event_class = rows[-1]['event']
+        elif introduced_omissions:
             event_class = 'image-eviction'
-            if archive_replay is not None:
-                event_class += archive_replay.eviction_label
             if plan_updates:
                 event_class += '+plan-update'
             if cut_applied:
@@ -765,27 +758,25 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
                       retained_images=len(sent), omitted_images=len(omitted),
                       sent_image_delta=len(sent) - len(previous_sent),
                       plan_updates=plan_updates,
-                      **(archive_replay.details() if archive_replay is not None else {}),
                       knowledge_updates=updates,
                       cut=dict(outcome=cut['outcome'], triggers=cut['triggers'],
                                **{k: cut[k] for k in ('cut_result', 'uncovered_turns', 'images_before',
                                                     'images_after', 'tokens_before', 'tokens_after') if k in cut})
                       if cut and not retry else None,
                       reported_cost_usd=response.get('reported_cost_usd'),
-                      counted_cost_usd=response.get('counted_cost_usd', response.get('reported_cost_usd')),
+                      counted_cost_usd=response.get('reported_cost_usd'),
                       spent_usd=response.get('spent_usd'), **({} if scheduled is None else dict(scheduled=scheduled)))
         if usage is not None:
             detail.update(transition_cost(usage, rates, warm.get(reference_key)))
         rows.append(detail)
-        observed_totals[event_class] += 1
+        if not identical_retry:
+            observed_totals[event_class] += 1
         observed_totals['applied_cuts'] += cut_applied
         observed_totals['covered_cuts'] += cut_applied and cut.get('uncovered_turns') == 0
         observed_totals['cuts_triggered_by_image_peak_only'] += cut_applied and cut['triggers'] == ['image_peak']
-        if introduced_omissions:
+        if event_class.startswith('image-eviction'):
             observed_totals['eviction_responses'] += bool(response)
-            if archive_replay is not None:
-                archive_replay.record_eviction(observed_totals)
-            observed_totals['eviction_held_cut'] += bool(cut and cut['outcome'] == 'held-back')
+            observed_totals['eviction_held_cut'] += not identical_retry and bool(cut and cut['outcome'] == 'held-back')
             observed_totals['evicted_images'] += len(evicted)
             if response.get('reported_cost_usd') is not None:
                 observed_totals['eviction_reported_usd'] += Decimal(response['reported_cost_usd'])
@@ -802,21 +793,54 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
                     if response.get('reported_cost_usd') is not None:
                         observed_totals['large_eviction_reported_usd'] += Decimal(response['reported_cost_usd'])
         if (usage is not None and usage['cacheRead'] > 0 and previous and reuse == len(previous)
-                and not retry and not introduced_omissions and not updates
-                and (archive_replay is None or not archive_replay.eviction_label)):
+                and not retry and not introduced_omissions and not updates):
             warm[reference_key] = (request_id, usage)
 
         previous, previous_id, previous_logical = observed, request_id, logical
         previous_sent, previous_omitted = sent, omitted
         plan_updates = 0
-        if archive_replay is not None:
-            archive_replay.next_request()
 
     return dict(telemetry_version=telemetry, observed=observed_totals,
                 spend=spend, policies={p.name: p.totals for p in policies}, requests=rows,
                 limits=dict(image_peak=route['max_context_images'], image_block=route['context_image_block'],
                             context_cut=route['context_cut'],
                             hard_limit=route['model']['contextWindow'] - route['model']['maxTokens']))
+
+
+def _account_historical_replay(actor, result):
+    """Add the retired reflection stream and validate the archived charge field."""
+    from harness.historical.replay import BackgroundReplay, account_background
+
+    requests = {row['request_id']: row for row in result['requests']}
+    starts = indexed(actor.events, 'request-start')
+    observed = result['observed']
+    prior_rewrites = {}
+    background = BackgroundReplay()
+    for event in actor.events:
+        background.observe(event)
+        row = event.fields
+        if event.type == 'response-complete':
+            charged = row['counted_cost_usd']
+            if charged != row['reported_cost_usd']:
+                raise ValueError(f'line {event.line}: counted and reported response costs differ')
+            start = starts[row['request_id']]
+            purpose = start.purpose or attempt_purpose(start.fields)
+            account_background(observed, purpose, row, Decimal(charged or '0'), LARGE_WRITE)
+        if event.type != 'context-manifest' or row['request_id'] not in requests:
+            continue
+        detail = requests[row['request_id']]
+        detail.update(background.details())
+        if detail['newly_omitted_images']:
+            background.record_eviction(observed)
+            if background.eviction_label:
+                old = detail['event']
+                detail['event'] = 'image-eviction' + background.eviction_label + old.removeprefix('image-eviction')
+                observed[old] -= 1
+                observed[detail['event']] += 1
+                prior_rewrites[detail['logical_request_id']] = detail['event']
+        elif detail['retry'] and detail['first_change'] is None:
+            detail['event'] = prior_rewrites.get(detail['logical_request_id'], detail['event'])
+        background.next_request()
 
 
 def totals_for(actors):
@@ -837,17 +861,25 @@ def totals_for(actors):
                     target[key] += value
     result = {}
     total_spend = sum(amount for kind, amount in spend.items() if kind != 'responses_without_reported_cost')
-    percent_key, total_key = 'percent_reported_spend_saved', 'reported_spend_usd'
-    if any(actor['telemetry_version'] in (13, 14) for actor in actors):
-        from harness.historical.replay import ARCHIVE_SPEND_KEYS
-        percent_key, total_key = ARCHIVE_SPEND_KEYS
     for name, row in policies.items():
         result[name] = dict(row, mean_retained_images=round(Decimal(row['retained_image_sum']) / row['requests'], 3),
-                            **{percent_key: round(100 * row['usd_saved'] / total_spend, 5)
-                               if total_spend else None})
-    spend[total_key] = total_spend
+                            percent_reported_spend_saved=round(100 * row['usd_saved'] / total_spend, 5)
+                            if total_spend else None)
+    spend['reported_spend_usd'] = total_spend
     return dict(foreground_attempts=sum(len(a['requests']) for a in actors),
                 actors=len(actors), spend=spend, observed=observed, policies=result)
+
+
+def _historical_totals_for(actors):
+    from harness.historical.replay import ARCHIVE_SPEND_KEYS
+
+    result = totals_for(actors)
+    if any(actor['telemetry_version'] in (13, 14) for actor in actors):
+        percent_key, total_key = ARCHIVE_SPEND_KEYS
+        result['spend'][total_key] = result['spend'].pop('reported_spend_usd')
+        for row in result['policies'].values():
+            row[percent_key] = row.pop('percent_reported_spend_saved')
+    return result
 
 
 def actor_names(run, archived):
@@ -879,8 +911,7 @@ def read_run_traces(run, schedule=None):
     if schedule is not None:
         lineage, _ = read_lineage([run])
         placed = lineage[0]
-        changes = check_schedule(schedule, placed.directories, archived=placed.legacy_schedule)
-        by_actor, left_out = schedule_coverage(placed, changes, turn_starts(placed))
+        changes, by_actor, left_out = replay_schedule(placed, schedule)
         for actor_id, limits in by_actor.items():
             actors[run / 'actors' / placed.directories[placed.facts.actors.index(actor_id)]].coverage = limits
         replayed = dict(read=len(changes), applied=len(changes) - left_out, left_out=left_out)
@@ -991,7 +1022,7 @@ def held_cut_intervals(requests, polls, versions, *, runner_complete=True, actor
             settled_through=[min(settled), max(settled)] if settled else None,
             covered_prefix_end=valid_prefixes[-1]['end'] if valid_prefixes else None,
             published_versions=published,
-            eviction_rewrites=len(rewrites),
+            eviction_rewrites=len({row.get('logical_request_id', row['request_id']) for row in rewrites}),
             eviction_rewrite_cache_write_tokens=sum(row.get('cache_write_tokens', 0) for row in rewrites)))
     return result
 
@@ -1186,6 +1217,7 @@ def read_runs(paths, details, schedule=None, *, coordinated=False, wire_encoding
     kinds = {run_archive_entry(path) is not None for path in paths}
     if len(kinds) > 1:
         raise ValueError('current and sealed historical runs are never replayed together; select one kind')
+    summarize = _historical_totals_for if kinds == {True} else totals_for
     traces = []
     replayed = {}
     for path in paths:
@@ -1199,15 +1231,17 @@ def read_runs(paths, details, schedule=None, *, coordinated=False, wire_encoding
 
     runs, all_actors = [], []
     for path, actors in traces:
+        archive = run_archive_entry(path)
         breakdown = {}
         for directory, actor in actors.items():
             calibration = calibrations[actor.billing_group]
             try:
                 result = analyze_actor(actor, calibration, coordinated=coordinated, wire_encodings=wire_encodings)
+                if archive is not None and result['telemetry_version'] in (13, 14):
+                    _account_historical_replay(actor, result)
             except (EvaluationError, KeyError, OSError, TypeError, ValueError) as error:
                 raise ValueError(f'{directory}: {error}') from error
             result['billing_calibration'] = asdict(calibration)
-            archive = run_archive_entry(path)
             if archive is None or historical_schedule.uses_flat_runner_records(archive):
                 polls, polls_complete = read_runner_rows(path, 'polls.jsonl', archive=archive)
                 versions, versions_complete = read_runner_rows(path, 'versions.jsonl', archive=archive)
@@ -1219,7 +1253,7 @@ def read_runs(paths, details, schedule=None, *, coordinated=False, wire_encoding
             breakdown[directory.name] = result
         run_actors = list(breakdown.values())
         all_actors.extend(run_actors)
-        output = dict(run=run_name(path), **totals_for(run_actors))
+        output = dict(run=run_name(path), **summarize(run_actors))
         if replayed[path] is not None:
             output['schedule'] = replayed[path]
         output['actor_breakdown'] = {
@@ -1227,7 +1261,7 @@ def read_runs(paths, details, schedule=None, *, coordinated=False, wire_encoding
             for key, actor in breakdown.items()
         }
         runs.append(output)
-    return dict(total=totals_for(all_actors), runs=runs,
+    return dict(total=summarize(all_actors), runs=runs,
                 billing_calibrations=[asdict(calibration) for calibration in calibrations.values()])
 
 

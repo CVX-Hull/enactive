@@ -1,11 +1,11 @@
-"""Single-pool rolling spend authorization (`spend-authorization/3`, SQLite WAL).
+"""Single-pool rolling spend authorization (`spend-authorization/4`, SQLite WAL).
 
 One envelope (`limit_usd`, `finish_reserve_usd`, `expires_at`) is shared by the foreground player,
 live curator/hygiene and Sleep with no per-admission slices and no background sub-caps.
 Every upstream request takes a transient *hold* first; the spend broker (`tools/spend_broker.py`)
 settles it best-effort. A hold that never settles (broker crash, dropped stream) is recovered
-diagnostically and never wedges or revokes the envelope. All wire USD is canonical decimal text
-(`harness.money`); arithmetic is exact `Decimal`.
+diagnostically. Dispatched holds retain unresolved exposure; unsent holds release their ceiling.
+Wire USD uses exact canonical decimal text (`harness.money`).
 """
 from __future__ import annotations
 
@@ -26,13 +26,19 @@ from urllib.parse import quote
 from harness.jsonio import canonical, strict_loads
 from harness.money import format_usd, parse_usd
 
-SCHEMA = 'spend-authorization/3'
-USER_VERSION = 3
+SCHEMA = 'spend-authorization/4'
+USER_VERSION = 4
 LANES = frozenset(('player', 'curator', 'sleep'))
 PLAYER_SIDE_LANES = ('player',)
 MAX_PLAYER_SIDE_CONCURRENT_HOLDS = 3
 LIVE_STATES = ('held', 'dispatched')
-SETTLED_STATES = ('settled', 'missing_usage')
+SETTLED_STATES = ('settled', 'missing_usage', 'capacity_deferred')
+_TOTAL_COLUMNS = {
+    'tracked_spend': 'tracked_units',
+    'active_holds': 'active_units',
+    'unresolved_exposure': 'exposure_units',
+    'finish_spent_or_held': 'finish_units',
+}
 
 BREAKER_WINDOW_SECONDS = 300.0
 BREAKER_FAILURES = 3
@@ -47,7 +53,10 @@ CREATE TABLE envelopes (
     id TEXT PRIMARY KEY, schema TEXT NOT NULL, lineage_key TEXT NOT NULL,
     limit_usd TEXT NOT NULL, finish_reserve_usd TEXT NOT NULL, expires_at TEXT NOT NULL,
     expires_wall REAL NOT NULL, policy_sha256 TEXT NOT NULL, created_wall REAL NOT NULL,
-    revoked INTEGER NOT NULL DEFAULT 0
+    revoked INTEGER NOT NULL DEFAULT 0,
+    unit_places INTEGER NOT NULL DEFAULT 9,
+    tracked_units BLOB NOT NULL DEFAULT 0, active_units BLOB NOT NULL DEFAULT 0,
+    exposure_units BLOB NOT NULL DEFAULT 0, finish_units BLOB NOT NULL DEFAULT 0
 );
 CREATE TABLE holds (
     hold_id TEXT PRIMARY KEY, envelope_id TEXT NOT NULL REFERENCES envelopes(id),
@@ -55,12 +64,15 @@ CREATE TABLE holds (
     lane TEXT NOT NULL CHECK (lane IN ('player', 'curator', 'sleep')),
     actor_id TEXT, request_id TEXT, broker_instance_id TEXT NOT NULL, hold_usd TEXT NOT NULL,
     finish_up INTEGER NOT NULL DEFAULT 0,
-    state TEXT NOT NULL CHECK (state IN ('held', 'dispatched', 'settled', 'released', 'missing_usage')),
+    state TEXT NOT NULL CHECK (state IN ('held', 'dispatched', 'settled', 'released', 'missing_usage', 'capacity_deferred')),
     settled_usd TEXT NOT NULL DEFAULT '0', expires_wall REAL NOT NULL, created_wall REAL NOT NULL,
     updated_wall REAL NOT NULL, diagnostic_json TEXT
 );
 CREATE INDEX holds_envelope_state ON holds (envelope_id, state);
-CREATE INDEX holds_broker_state ON holds (broker_instance_id, state);
+CREATE INDEX holds_live_expiry ON holds (broker_instance_id, expires_wall)
+    WHERE state IN ('held', 'dispatched');
+CREATE INDEX holds_live_session ON holds (envelope_id, session, lane)
+    WHERE state IN ('held', 'dispatched');
 CREATE TABLE rate_breakers (
     route_key TEXT PRIMARY KEY, failure_walls_json TEXT NOT NULL,
     open_until_wall REAL NOT NULL DEFAULT 0, consecutive_opens INTEGER NOT NULL DEFAULT 0,
@@ -74,6 +86,29 @@ def _usd_context(*amounts: Decimal) -> Context:
     highest = max(amount.adjusted() for amount in amounts)
     lowest = min(amount.as_tuple().exponent for amount in amounts)
     return Context(prec=highest - lowest + 2, Emin=MIN_EMIN, Emax=MAX_EMAX)
+
+
+def unresolved_exposure(state: str, held: Decimal, settled: Decimal) -> Decimal:
+    if state != 'missing_usage' or settled >= held:
+        return Decimal(0)
+    return _usd_context(held, settled).subtract(held, settled)
+
+
+def _read_units(value: int | bytes) -> int:
+    return int.from_bytes(value, 'big') if isinstance(value, bytes) else value
+
+
+def _store_units(units: int) -> int | bytes:
+    # SQLite INTEGER is signed 64-bit. Use the same integer in binary when the
+    # precision or magnitude exceeds that range.
+    if units < 2**63:
+        return units
+    return units.to_bytes((units.bit_length() + 7) // 8, 'big')
+
+
+def _as_units(amount: Decimal, places: int) -> int:
+    numerator, denominator = amount.as_integer_ratio()
+    return numerator * 10**places // denominator
 
 
 def identifier(value, *, what: str = 'identifier') -> str:
@@ -106,6 +141,7 @@ class BreakerDecision:
     retry_after_seconds: int | None = None
     code: str | None = None
     message: str | None = None
+    probe: bool = False
 
     def __bool__(self) -> bool:
         return self.admitted
@@ -162,7 +198,8 @@ class Ledger:
             db.execute('BEGIN IMMEDIATE')
             for statement in filter(None, (part.strip() for part in _DDL.split(';\n'))):
                 db.execute(statement)
-            db.execute('INSERT INTO envelopes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
+            db.execute('INSERT INTO envelopes (id, schema, lineage_key, limit_usd, finish_reserve_usd, expires_at,'
+                       ' expires_wall, policy_sha256, created_wall) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
                        (envelope_id, SCHEMA, lineage_key, format_usd(limit), format_usd(reserve), expires_at,
                         expires_wall, policy_sha256, created))
             db.execute(f'PRAGMA user_version = {USER_VERSION}')
@@ -188,6 +225,7 @@ class Ledger:
                 raise ValueError(f'Unsupported spend ledger version; expected {SCHEMA}')
             db.execute('BEGIN IMMEDIATE')
             with db:
+                self._envelope(db)
                 yield db
 
     @contextmanager
@@ -218,12 +256,12 @@ class Ledger:
     @property
     def envelope_id(self) -> str:
         if self._envelope_id is None:
-            with self._transaction() as db:
+            with self._read_connection() as db:
                 self._envelope_id = self._envelope(db)['id']
         return self._envelope_id
 
     def expires_wall(self) -> float:
-        with self._transaction() as db:
+        with self._read_connection() as db:
             return self._envelope(db)['expires_wall']
 
     def _envelope(self, db, envelope_id: str | None = None) -> dict:
@@ -234,31 +272,36 @@ class Ledger:
         return dict(row)
 
     @staticmethod
-    def _totals(db, envelope: dict) -> dict:
-        tracked = active = finish = Decimal(0)
-        for row in db.execute('SELECT hold_usd, settled_usd, finish_up, state FROM holds WHERE envelope_id = ?',
-                              (envelope['id'],)):
-            if row['state'] in SETTLED_STATES:
-                amount = parse_usd(row['settled_usd'])
-                tracked = _usd_context(tracked, amount).add(tracked, amount)
-            elif row['state'] in LIVE_STATES:
-                amount = parse_usd(row['hold_usd'])
-                active = _usd_context(active, amount).add(active, amount)
-            else:
-                continue
-            if row['finish_up']:
-                finish = _usd_context(finish, amount).add(finish, amount)
-        return dict(tracked_spend=tracked, active_holds=active, finish_spent_or_held=finish)
+    def _totals(envelope: dict) -> dict[str, Decimal]:
+        places = envelope['unit_places']
+        return {name: Decimal((0, Decimal(_read_units(envelope[column])).as_tuple().digits, -places))
+                for name, column in _TOTAL_COLUMNS.items()}
 
-    def status(self, *, now: float | None = None, timeout: float | None = None) -> dict:
+    @staticmethod
+    def _update_totals(db, envelope, *, tracked=Decimal(0), active=Decimal(0),
+                       exposure=Decimal(0), finish=Decimal(0)):
+        # Start with nano-USD and increase the common scale only for finer amounts.
+        prior_places = envelope['unit_places']
+        deltas = (tracked, active, exposure, finish)
+        places = max(prior_places, *(-delta.as_tuple().exponent for delta in deltas if delta), 0)
+        multiplier = 10 ** (places - prior_places)
+        units = [_store_units(_read_units(envelope[column]) * multiplier + _as_units(delta, places))
+                 for column, delta in zip(_TOTAL_COLUMNS.values(), deltas)]
+        db.execute('UPDATE envelopes SET unit_places = ?, tracked_units = ?, active_units = ?,'
+                   ' exposure_units = ?, finish_units = ? WHERE id = ?', (places, *units, envelope['id']))
+
+    def status(self, *, include_holds: bool = False, now: float | None = None, timeout: float | None = None) -> dict:
         now = time.time() if now is None else now
-        with self._transaction(timeout=timeout) as db:
+        with self._read_connection(timeout=timeout) as db:
             envelope = self._envelope(db)
-            totals = self._totals(db, envelope)
-            holds = [dict(row) for row in db.execute('SELECT * FROM holds WHERE envelope_id = ? ORDER BY created_wall, hold_id',
-                                                     (envelope['id'],))]
+            totals = self._totals(envelope)
+            if include_holds:
+                envelope['holds'] = [dict(row) for row in db.execute(
+                    'SELECT * FROM holds WHERE envelope_id = ? ORDER BY created_wall, hold_id', (envelope['id'],))]
+        for column in ('unit_places', *_TOTAL_COLUMNS.values()):
+            del envelope[column]
         return dict(envelope, revoked=bool(envelope['revoked']), expired=now >= envelope['expires_wall'],
-                    **{name: format_usd(value) for name, value in totals.items()}, holds=holds)
+                    **{name: format_usd(value) for name, value in totals.items()})
 
     # -- holds --------------------------------------------------------------------------
     def place_hold(self, envelope_id: str, session: str, lane: str, hold_usd: str, broker_instance_id: str,
@@ -286,6 +329,7 @@ class Ledger:
                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'held', '0', ?, ?, ?)",
                        (hold_id, envelope_id, session, lane, actor_id, request_id, broker_instance_id,
                         format_usd(amount), int(finish_up), float(expires_wall), now, now))
+            self._update_totals(db, envelope, active=amount, finish=amount if finish_up else Decimal(0))
             return HoldDecision(True, hold_id)
 
     def _refusal(self, db, envelope, session, lane, amount, finish_up, now) -> tuple[str, str] | None:
@@ -294,15 +338,17 @@ class Ledger:
         if finish_up and lane != 'player':
             return 'finish-up-foreground-only', 'Only the foreground player may draw the finish-up reserve'
         if lane in PLAYER_SIDE_LANES:
-            count = db.execute("SELECT COUNT(*) FROM holds WHERE envelope_id = ? AND session = ? AND lane = 'player'"
-                               " AND state IN ('held', 'dispatched')", (envelope['id'], session)).fetchone()[0]
+            count = db.execute("SELECT COUNT(*) FROM (SELECT 1 FROM holds WHERE envelope_id = ? AND session = ? AND lane = 'player'"
+                               " AND state IN ('held', 'dispatched') LIMIT ?)",
+                               (envelope['id'], session, MAX_PLAYER_SIDE_CONCURRENT_HOLDS)).fetchone()[0]
             if count >= MAX_PLAYER_SIDE_CONCURRENT_HOLDS:
                 return 'concurrency-limit', 'Too many concurrent player-side holds'
-        totals = self._totals(db, envelope)
+        totals = self._totals(envelope)
         limit, reserve = parse_usd(envelope['limit_usd']), parse_usd(envelope['finish_reserve_usd'])
         tracked, active, finishing = totals['tracked_spend'], totals['active_holds'], totals['finish_spent_or_held']
-        with localcontext(_usd_context(tracked, active, amount, reserve, finishing)):
-            committed = tracked + active + amount
+        exposure = totals['unresolved_exposure']
+        with localcontext(_usd_context(tracked, active, amount, reserve, finishing, exposure)):
+            committed = tracked + active + exposure + amount
             if finish_up:
                 if finishing + amount > reserve or committed > limit:
                     return 'finish-reserve-exhausted', 'The finish-up reserve cannot cover this request'
@@ -329,7 +375,7 @@ class Ledger:
             return 'envelope-expired', 'The spend envelope has expired'
         return None
 
-    def mark_dispatched(self, hold_id: str, *, now: float | None = None) -> float:
+    def mark_dispatched(self, hold_id: str, *, now: float | None = None, diagnostic: dict | None = None) -> float:
         """Authorize dispatch and return the envelope deadline for the first upstream write."""
         with self._transaction() as db:
             row = self._hold(db, hold_id)
@@ -339,18 +385,25 @@ class Ledger:
             now = time.time() if now is None else now
             refused = self._dispatch_refusal(envelope, now)
             if refused:
-                self._set_terminal(db, hold_id, 'released', Decimal(0), dict(release=refused[0]), now)
+                self._set_terminal(db, row, 'released', Decimal(0), dict(diagnostic or {}, release=refused[0]), now)
             else:
                 db.execute("UPDATE holds SET state = 'dispatched', updated_wall = ? WHERE hold_id = ?", (now, hold_id))
         if refused:
             raise DispatchRefused(*refused)
         return envelope['expires_wall']
 
-    def _set_terminal(self, db, hold_id, state, settled, diagnostic, now):
+    def _set_terminal(self, db, row, state, settled, diagnostic, now):
+        settled = parse_usd(format_usd(settled))
+        held = parse_usd(row['hold_usd'])
+        exposure = unresolved_exposure(state, held, settled)
+        committed = held if exposure else settled
+        finish_delta = _usd_context(committed, held).subtract(committed, held) if row['finish_up'] else Decimal(0)
+        self._update_totals(db, self._envelope(db, row['envelope_id']), tracked=settled,
+                            active=held.copy_negate(), exposure=exposure, finish=finish_delta)
         db.execute('UPDATE holds SET state = ?, settled_usd = ?, updated_wall = ?, diagnostic_json = ? WHERE hold_id = ?',
                    (state, format_usd(settled), now, canonical(diagnostic, sort_keys=True) if diagnostic else None,
-                    hold_id))
-        return dict(self._hold(db, hold_id))
+                    row['hold_id']))
+        return dict(self._hold(db, row['hold_id']))
 
     def _finish(self, hold_id, state, settled, diagnostic, now, *, unsent=False) -> dict:
         with self._transaction() as db:
@@ -359,15 +412,23 @@ class Ledger:
                 return dict(row)
             if state == 'released' and row['state'] == 'dispatched' and not unsent:
                 raise ValueError('A dispatched hold cannot be released as a pre-dispatch abort')
-            return self._set_terminal(db, hold_id, state, settled, diagnostic, now)
+            if state == 'capacity_deferred' and row['state'] != 'dispatched':
+                raise ValueError('A capacity deferral requires a dispatched hold')
+            return self._set_terminal(db, row, state, settled, diagnostic, now)
 
-    def release_pre_dispatch(self, hold_id: str, *, reason: str = 'pre-dispatch-abort', now: float | None = None) -> dict:
+    def release_pre_dispatch(self, hold_id: str, *, reason: str = 'pre-dispatch-abort', diagnostic: dict | None = None,
+                             now: float | None = None) -> dict:
         now = time.time() if now is None else now
-        return self._finish(hold_id, 'released', Decimal(0), dict(release=reason), now)
+        return self._finish(hold_id, 'released', Decimal(0), dict(diagnostic or {}, release=reason), now)
 
-    def release_unsent(self, hold_id: str, *, reason: str) -> dict:
+    def release_unsent(self, hold_id: str, *, reason: str, diagnostic: dict | None = None) -> dict:
         """The dispatch owner verified it did not write any request bytes after marking the hold."""
-        return self._finish(hold_id, 'released', Decimal(0), dict(release=reason), time.time(), unsent=True)
+        return self._finish(hold_id, 'released', Decimal(0), dict(diagnostic or {}, release=reason),
+                            time.time(), unsent=True)
+
+    def defer_capacity(self, hold_id: str, *, diagnostic: dict, now: float | None = None) -> dict:
+        now = time.time() if now is None else now
+        return self._finish(hold_id, 'capacity_deferred', Decimal(0), diagnostic, now)
 
     def settle_hold(self, hold_id: str, actual_usd: Decimal | None = None, *, estimated_usd: Decimal | None = None,
                     diagnostic: dict | None = None, now: float | None = None) -> dict:
@@ -379,28 +440,43 @@ class Ledger:
                                 dict(diagnostic or {}, missing_usage='estimated-from-tokens'), now)
         return self._finish(hold_id, 'missing_usage', Decimal(0), dict(diagnostic or {}, missing_usage='no-usage'), now)
 
+    def _recover_hold(self, db, row, now):
+        diagnostic = dict(recovery='orphaned-broker-hold', previous_state=row['state'],
+                          broker_instance_id=row['broker_instance_id'])
+        state = 'missing_usage' if row['state'] == 'dispatched' else 'released'
+        return self._set_terminal(db, row, state, Decimal(0), diagnostic, now)
+
+    def expire_broker_holds(self, envelope_id: str, broker_instance_id: str, *, now: float | None = None,
+                            active_hold_ids: frozenset[str] = frozenset()) -> list[dict]:
+        now = time.time() if now is None else now
+        where = (" WHERE broker_instance_id = ? AND expires_wall <= ?"
+                 " AND envelope_id = ? AND state IN ('held', 'dispatched')")
+        args = (broker_instance_id, now, envelope_id)
+        with self._read_connection() as db:
+            if db.execute('SELECT 1 FROM holds' + where + ' LIMIT 1', args).fetchone() is None:
+                return []
+        with self._transaction() as db:
+            rows = db.execute('SELECT * FROM holds' + where, args).fetchall()
+            return [self._recover_hold(db, row, now) for row in rows if row['hold_id'] not in active_hold_ids]
+
     def recover_orphaned_holds(self, envelope_id: str, *, active_broker_instance_id: str | None = None,
                                dead_broker_instance_ids=(), now: float | None = None) -> list[dict]:
         now = time.time() if now is None else now
         dead = set(dead_broker_instance_ids)
-        recovered = []
+
+        def orphaned(owner, expiry):
+            return (expiry <= now or owner in dead
+                    or (active_broker_instance_id is not None and owner != active_broker_instance_id))
+
         with self._transaction() as db:
             self._envelope(db, envelope_id)
-            for row in db.execute("SELECT * FROM holds WHERE envelope_id = ? AND state IN ('held', 'dispatched')",
-                                  (envelope_id,)).fetchall():
-                foreign = active_broker_instance_id is not None and row['broker_instance_id'] != active_broker_instance_id
-                if not (foreign or row['broker_instance_id'] in dead or row['expires_wall'] <= now):
-                    continue
-                diagnostic = dict(recovery='orphaned-broker-hold', previous_state=row['state'],
-                                  broker_instance_id=row['broker_instance_id'])
-                db.execute("UPDATE holds SET state = 'missing_usage', settled_usd = '0', updated_wall = ?, diagnostic_json = ?"
-                           ' WHERE hold_id = ?', (now, canonical(diagnostic, sort_keys=True), row['hold_id']))
-                recovered.append(dict(self._hold(db, row['hold_id'])))
+            rows = db.execute("SELECT * FROM holds WHERE envelope_id = ? AND state IN ('held', 'dispatched')",
+                              (envelope_id,)).fetchall()
+            recovered = [self._recover_hold(db, row, now) for row in rows
+                         if orphaned(row['broker_instance_id'], row['expires_wall'])]
             for state in db.execute('SELECT route_key, probe_attempt_id, probe_broker_instance_id, probe_expires_wall'
                                     ' FROM rate_breakers WHERE probe_attempt_id IS NOT NULL').fetchall():
-                owner = state['probe_broker_instance_id']
-                foreign = active_broker_instance_id is not None and owner != active_broker_instance_id
-                if foreign or owner in dead or state['probe_expires_wall'] <= now:
+                if orphaned(state['probe_broker_instance_id'], state['probe_expires_wall']):
                     self._clear_probe(db, state['route_key'], state['probe_attempt_id'])
         return recovered
 
@@ -443,7 +519,8 @@ class Ledger:
 
     def rate_breaker_status(self, route_key: str, now: float | None = None) -> dict:
         now = time.time() if now is None else now
-        with self._transaction() as db:
+        with self._read_connection() as db:
+            self._envelope(db)
             return self._breaker_status(self._breaker_row(db, route_key, now), now)
 
     def session_live_holds(self, session: str, *, lanes: tuple[str, ...] | None = None, timeout: float = 5.0) -> list[dict]:
@@ -481,7 +558,7 @@ class Ledger:
             state.update(probe_attempt_id=attempt_id, probe_expires_wall=expires_wall,
                          probe_broker_instance_id=broker_instance_id)
             self._store_breaker(db, state)
-            return BreakerDecision(True)
+            return BreakerDecision(True, probe=True)
 
     @staticmethod
     def _clear_probe(db, route_key, attempt_id):
@@ -500,8 +577,9 @@ class Ledger:
             # A timed-out probe can record failure if its slot has not been reclaimed.
             probing = state['probe_attempt_id'] == attempt_id
             if success:
-                if probing:
-                    state.update(failures=[], open_until_wall=0.0, consecutive_opens=0)
+                if not probing:
+                    return self._breaker_status(state, now)
+                state.update(failures=[], open_until_wall=0.0, consecutive_opens=0)
             else:
                 state['failures'].append(now)
                 if probing or (not state['consecutive_opens'] and len(state['failures']) >= BREAKER_FAILURES):
@@ -518,6 +596,8 @@ def main(argv=None):
     for command in ('create', 'status', 'revoke', 'recover'):
         sub = commands.add_parser(command)
         sub.add_argument('authorization_id')
+        if command == 'status':
+            sub.add_argument('--include-holds', action='store_true')
         if command == 'create':
             sub.add_argument('--lineage-key', required=True)
             sub.add_argument('--limit-usd', required=True)
@@ -538,7 +618,7 @@ def main(argv=None):
                 ledger.revoke()
             elif args.command == 'recover':
                 ledger.recover_orphaned_holds(ledger.envelope_id, dead_broker_instance_ids=args.dead_broker_instance)
-        print(json.dumps(ledger.status(), sort_keys=True))
+        print(json.dumps(ledger.status(include_holds=getattr(args, 'include_holds', False)), sort_keys=True))
     except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, ArithmeticError) as exc:
         parser.exit(1, f'spend_authorization: {exc}\n')
     return 0

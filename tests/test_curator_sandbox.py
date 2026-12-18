@@ -182,7 +182,7 @@ def test_the_broker_authenticates_to_upstream_and_records_no_key(tmp_path):
         sent = upstream.requests[0]['headers']
         assert sent['x-api-key'] == 'real-provider-key'
         assert token not in json.dumps(sent)
-        snapshot = broker.ledger.status()
+        snapshot = broker.ledger.status(include_holds=True)
         assert 'real-provider-key' not in json.dumps(snapshot) and token not in json.dumps(snapshot)
         (row,) = snapshot['holds']
         assert (row['state'], row['settled_usd']) == ('missing_usage', '0.006')
@@ -416,7 +416,7 @@ def test_an_estimate_above_the_hold_is_accounted_for(tmp_path):
     expensive = dict(usage=dict(input_tokens=300_000, output_tokens=10))
     with running_broker(tmp_path, reply=expensive) as (broker, port, token, _):
         assert post(port, '/v1/messages', request(), token)[0] == 200
-        (row,) = broker.ledger.status()['holds']
+        (row,) = broker.ledger.status(include_holds=True)['holds']
         diagnostic = json.loads(row['diagnostic_json'])
         assert diagnostic['above_hold'] and diagnostic['missing_usage'] == 'estimated-from-tokens'
 
@@ -424,7 +424,7 @@ def test_an_estimate_above_the_hold_is_accounted_for(tmp_path):
 def test_unexpected_encoding_is_diagnosed_without_guessing_usage(tmp_path):
     with running_broker(tmp_path, gzip=True) as (broker, port, token, _):
         assert post(port, '/v1/messages', request(), token)[0] == 502
-        (row,) = broker.ledger.status()['holds']
+        (row,) = broker.ledger.status(include_holds=True)['holds']
         assert (row['state'], row['settled_usd']) == ('missing_usage', '0')
 
 
@@ -442,7 +442,7 @@ def test_streamed_usage_supplies_a_token_estimate(tmp_path):
     with running_broker(tmp_path, stream=True) as (broker, port, token, _):
         status, body = post(port, '/v1/messages', request(), token)
         assert status == 200 and b'message_delta' in body
-        (row,) = broker.ledger.status()['holds']
+        (row,) = broker.ledger.status(include_holds=True)['holds']
         assert (row['state'], row['settled_usd']) == ('missing_usage', '0.006')
 
 
@@ -604,7 +604,7 @@ for path in (capability.path, '/cap/' + '0' * 64):
             out.seek(0)
             statuses = out.read().decode().split()
         assert result.returncode == 0 and statuses == ['200', '401'] and len(upstream.requests) == 1
-        assert [(row['lane'], row['state']) for row in ledger.status()['holds']] == [('curator', 'missing_usage')]
+        assert [(row['lane'], row['state']) for row in ledger.status(include_holds=True)['holds']] == [('curator', 'missing_usage')]
     finally:
         broker.shutdown()
         upstream.close()

@@ -38,7 +38,7 @@ Development-run quantities live as data in git, and pages render them or cite th
   `accounting_basis` is `terminal-only` only for pre-actor endings (`failed_pre_actor`,
   `cancelled_starting`) with no driver receipt, and `unaccounted` whenever an actor may have
   incurred charges (which also withholds admission in strict `totals`). Rolling multi-lane spend
-  accounting lives in `spend-authorization/3` and `tools/spend_broker.py`.
+  accounting lives in `spend-authorization/4` and `tools/spend_broker.py`.
   See the [campaign procedure](../operations/campaign-run.md#start-and-close).
 - **Historical rows.** The `192` rows recorded as `dev-run/3`, and their `run-metrics/1`
   rows, are kept untouched in `data/evaluation/runs-historical-v3.jsonl` and
@@ -72,7 +72,7 @@ Development-run quantities live as data in git, and pages render them or cite th
 ## Conservative continuation
 
 `totals --study ISSUE --envelope USD --spend-ledger PATH` reads one
-`spend-authorization/3` envelope and its holds from a read-only SQLite snapshot.
+`spend-authorization/4` envelope and its holds from a read-only SQLite snapshot.
 The envelope limit must match `--envelope`, and the envelope supplies the finish
 reserve. Pass `--finish-reserve USD` to verify it against an independently
 specified reserve, `--min-finish-reserve USD` to require
@@ -85,10 +85,17 @@ have a player hold for its session in that envelope.
 For each session, count exact settled amounts across all lanes, using the
 receipt provider subtotal as a lower bound on the player lane, then add unresolved exposure.
 Each `missing_usage` hold contributes `max(0, hold_usd - settled_usd)` to
-`conservative_exposure_usd`. Sum the session amounts for conservative tracked
+`conservative_exposure_usd`, the same outstanding amount that live admission
+reserves. A recovered dispatched orphan therefore retains its full hold ceiling.
+An unsent release or a verified pre-output Flex refusal (`capacity_deferred`)
+contributes zero spend and zero exposure. An error stream with provider-reported
+cost retains the largest usable reported charge.
+
+Sum the session amounts for conservative tracked
 spend. Subtract it, twice the largest conservative session amount and the remaining
 finish reserve from the envelope to get `conservative_headroom_usd`. Remaining
-reserve is the configured reserve minus settled finish-up amounts, floored at zero.
+reserve is the configured reserve minus settled finish-up spend and unresolved
+finish-up exposure, floored at zero.
 The check admits at zero or positive conservative headroom once all envelope,
 session, reserve-sufficiency and time-margin checks pass. Failed envelope,
 reserve, time or session checks return null conservative headroom and `admit: false`.
@@ -97,3 +104,7 @@ This check preserves the original receipt totals, including
 `accounting_complete: false`, `unreported_attempts` and null receipt headroom
 when receipt accounting is incomplete. Without `--spend-ledger`, the strict
 receipt rule governs admission.
+
+Use `harness.historical.spend.read_spend_ledger` to inspect a frozen
+`spend-authorization/3` SQLite snapshot. Continuation and live broker admission
+require `spend-authorization/4`.

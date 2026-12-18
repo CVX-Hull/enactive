@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Context, Decimal, DivisionByZero, Inexact, InvalidOperation, Overflow, localcontext
 import json
+import math
 from pathlib import Path
 import sqlite3
 import sys
@@ -122,13 +123,9 @@ def validate_accounting(row: dict) -> None:
 
 
 def _timestamp(value: object) -> datetime:
-    if isinstance(value, str):
-        date = datetime.fromisoformat(value)
-        if date.tzinfo is not None:
-            return date.astimezone(timezone.utc)
-    elif type(value) in (int, float):
+    if type(value) in (int, float) and math.isfinite(value):
         return datetime.fromtimestamp(value, timezone.utc)
-    raise LedgerError('terminal timestamp must carry a UTC offset')
+    raise LedgerError('terminal timestamp must be numeric epoch seconds')
 
 
 def package_row(package: Path, *, study: int, label: str) -> dict:
@@ -218,7 +215,7 @@ def _conservative_totals(path: Path, rows: list[dict], envelope: Decimal, foreca
         exposure = defaultdict(Decimal)
         finish_by_session = defaultdict(Decimal)
         player_sessions = set()
-        finish_spent = Decimal(0)
+        finish_spent_or_exposed = Decimal(0)
         active = False
         for hold in db.execute('SELECT session, lane, state, hold_usd, settled_usd, finish_up '
                                'FROM holds WHERE envelope_id = ?', (authorization['id'],)):
@@ -233,11 +230,12 @@ def _conservative_totals(path: Path, rows: list[dict], envelope: Decimal, foreca
             settled[session] += amount
             if lane == 'player':
                 player_settled[session] += amount
+            unresolved = spend_authorization.unresolved_exposure(
+                state, parse_usd(hold['hold_usd'], error=LedgerError), amount)
+            exposure[session] += unresolved
             if hold['finish_up']:
-                finish_spent += amount
+                finish_spent_or_exposed += amount + unresolved
                 finish_by_session[session] += amount
-            if state == 'missing_usage':
-                exposure[session] += max(Decimal(0), parse_usd(hold['hold_usd'], error=LedgerError) - amount)
         # Count every lane and session in the authorization. Keep receipt spend as a floor.
         for row in rows:
             if row['provider_usd'] is not None:
@@ -245,7 +243,7 @@ def _conservative_totals(path: Path, rows: list[dict], envelope: Decimal, foreca
                 settled[session] += max(Decimal(0), Decimal(row['provider_usd']) - player_settled[session])
         conservative = [amount + exposure[session] for session, amount in settled.items()]
         total_exposure = sum(exposure.values(), Decimal(0))
-        remaining_reserve = max(Decimal(0), reserve - finish_spent)
+        remaining_reserve = max(Decimal(0), reserve - finish_spent_or_exposed)
         largest_prior_finish = max(finish_by_session.values(), default=Decimal(0))
         remaining_seconds = max(0.0, float(authorization['expires_wall']) - time.time())
         reserve_ok = (min_finish_reserve is None

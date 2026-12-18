@@ -452,7 +452,7 @@ def test_the_model_runs_through_the_broker_outside_every_lock_and_counts_tokens_
     summary = worker.consolidate(segment)
     assert (summary['disposition'], summary['reason']) == ('published', None)
     assert held == [False, False]  # neither the lineage nor the game lock was held during the model call
-    holds = broker.stand_in_ledger.status()['holds']
+    holds = broker.stand_in_ledger.status(include_holds=True)['holds']
     assert [row['request_id'].startswith(segment.segment_id) for row in holds] == [True]
     assert holds[0]['lane'] == 'sleep' and holds[0]['state'] == 'settled'
     assert summary['tokens']['sleep_tokens'] == 40 and summary['tokens']['sleep_attempts'] == 1

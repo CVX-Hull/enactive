@@ -270,7 +270,9 @@ the frozen adapter's `validate` mode accepting the route and MCP template; port 
 and the [storage and recovery bounds](#storage-and-recovery-bounds). A resumed package must also freeze
 its expected save manifest. When the lineage configuration names a curator, the package freezes
 `curator-runner-config.json` among its initial files, and `curator.drain_seconds` is above 0 and
-at most 1800. The selected directory must have no prior started marker,
+at most 1800. The multi-day Flex defaults are `drain_seconds: 420` in the frozen lineage
+configuration and `after_deferrals: 2` when the runner configuration explicitly enables
+Standard-tier escalation. The selected directory must have no prior started marker,
 session DB, native-process receipt, actors or contexts. An existing selected player
 store must be current; it never restores computer custody. The maintained
 validator is authoritative and rejects changed bytes/unsupported fields before
@@ -468,7 +470,7 @@ recorded run in the study has incomplete receipt accounting (`spend_complete: fa
 `totals` withholds admission (`headroom_usd: null`, `admit: false`). Passing
 `--spend-ledger PATH` (with optional `--finish-reserve`, `--min-finish-reserve`, and
 `--min-remaining-seconds`) preserves `accounting_complete: false` while computing bounded
-conservative headroom against the read-only `spend-authorization/3` ledger
+conservative headroom against the read-only `spend-authorization/4` ledger
 ([conservative continuation](../contracts/run-ledger.md#conservative-continuation)).
 This tracked study record is separate from the runtime spend authority.
 
@@ -579,7 +581,7 @@ explicit `--curator-runner` file is optional and must match the frozen
 
 ### Spend authorization
 
-Create the SQLite WAL envelope (`spend-authorization/3`) before freezing a package that names it. The
+Create the SQLite WAL envelope (`spend-authorization/4`) before freezing a package that names it. The
 envelope lives under `.runtime/spend-authorizations/AUTHORIZATION/ledger.sqlite3`:
 
 ```sh
@@ -591,13 +593,12 @@ One rolling envelope (`limit_usd`, `finish_reserve_usd`, `expires_at`) serves th
 player, live curator and hygiene, and Sleep with no per-admission slices and no
 background sub-caps. The supervisor resolves the provider credential from the environment or
 the mapped keychain item and hands it only to its own loopback broker (`tools/spend_broker.py`),
-which injects it on each upstream request; hosts receive only scoped capability URLs. Every upstream request takes a transient hold first and settles best-effort (exact provider
-cost when reported, otherwise a `missing_usage` settlement using a token-based estimate when
-usable token counts are available or `$0` when neither cost nor usage is available). A hold that never settles is recovered
-diagnostically and never wedges or revokes the envelope. Ordinary requests leave the finish-up
-reserve intact, and only the finishing foreground may draw it. Wire dollars are canonical decimal
-text and arithmetic is exact. `status`, `revoke` and `recover` inspect, stop and reconcile an
-envelope.
+which injects it on each upstream request. Hosts receive scoped capability URLs. Each request
+takes a hold from the envelope. The broker checks the sum of tracked spend, active holds,
+unresolved exposure and the remaining protected finish-up reserve before admitting a new hold.
+Only the finishing foreground may draw the reserve. The envelope stores running integer totals
+in nano-USD or finer units when an amount requires more precision. Wire dollars use canonical
+decimal text.
 
 Construct the unstarted `campaign-run/19` package with explicit world and lineage labels. The
 package's `authorization` reference pins the envelope ID and its `policy_sha256`; the supervisor
@@ -605,20 +606,29 @@ refuses a launch whose envelope is revoked, expired or bound to another lineage 
 digest. The envelope's `expires_at` is also a finish-up trigger: within `finish_up.grace_seconds` of
 it the supervisor requests an orderly stop.
 
-Inspect exposure with `python -m tools.spend_authorization [--runtime-root DIR] status AUTHORIZATION`;
-`--runtime-root` goes before the subcommand. A crashed broker or dropped stream leaves a
-hold that never settled; `recover AUTHORIZATION` frees holds of dead brokers and expired
-holds diagnostically, without revoking the envelope, and `revoke AUTHORIZATION` stops every
-dispatch (Emergency Pause revokes through the broker). Settlement is best-effort per request,
-so a request without usable usage is a diagnosed `missing_usage` row and never blocks the
-envelope. On non-Pause closeout, the supervisor closes new background (`curator`/`sleep`) broker
-admission (`402 broker-closing`) and waits up to 20 s for already-dispatched background holds to
-settle before terminating the curator runner, avoiding synthetic `missing_usage` holds without
-delaying Emergency Pause. Each hold is a bounded exact decimal, and the sum of settled spend, active holds and
-the finish-up reserve is checked against the limit for every new hold.
-This addresses [R-OVERSPEND](../risks.md#operating-risks) with one durable spend
-transaction per reservation or close-out, plus conservative pending exposure
-when the close-out cannot be verified.
+Inspect exposure with `python -m tools.spend_authorization [--runtime-root DIR] status AUTHORIZATION`.
+Append `--include-holds` to include per-request rows from the same read-only WAL snapshot.
+A busy or locked terminal write is retried while the broker runs. The broker periodically
+recovers its expired holds and recovers previous brokers' orphans at startup.
+Recovery releases unsent holds and preserves the full ceiling of dispatched orphans as
+`missing_usage` exposure. `revoke AUTHORIZATION` stops dispatch. Emergency Pause revokes
+through the broker.
+
+A completed, verified Flex capacity refusal before model output or billable usage
+settles as `capacity_deferred` with zero cost and zero exposure. This applies to an
+HTTP 429 capacity reply or to an HTTP 200 SSE reply whose first semantic frame is a
+capacity 429 error. Interrupted or ambiguous replies retain conservative exposure
+when usage is missing. See [conservative continuation](../contracts/run-ledger.md#conservative-continuation).
+
+The rolling failure breaker is keyed by `route:lane:tier`. An open Flex breaker leaves
+the Standard tier available under its own breaker. After cooldown, one half-open probe
+owns the slot. A capacity deferral releases it without resetting the failure count and
+leaves the breaker half-open. A successful probe closes the breaker, and a failed probe
+reopens it with backoff.
+
+On non-Pause closeout the supervisor closes new background (`curator`/`sleep`) broker
+admission (`402 broker-closing`) and waits up to 20 s for already-dispatched background
+holds to settle before terminating the curator runner.
 
 #### Provider-reported cost
 
@@ -626,5 +636,7 @@ For OpenRouter, the adapter reads `cost` and
 `cost_details.upstream_inference_cost` from each usage record. With
 `is_byok: true`, both amounts are required and the adapter adds them. Otherwise,
 it uses the larger available amount. The largest usable charge across the
-response counts, including a charge received before a cutoff.
+response counts, including charges received on error streams such as HTTP 502 or before
+a cutoff. Without reported cost, usable token counts provide the tracked estimate, and
+any uncovered part of the hold stays reserved as `missing_usage` exposure.
 [Billing adapter](../../tools/curator_host/providers.py)

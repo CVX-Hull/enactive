@@ -1,4 +1,4 @@
-"""`spend-authorization/3`: one rolling pool, protected finish-up reserve, hold recovery, persisted breaker."""
+"""`spend-authorization/4`: one rolling pool, protected finish-up reserve, hold recovery, persisted breaker."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -36,14 +36,14 @@ def totals(ledger):
     return {name: status[name] for name in ('tracked_spend', 'active_holds', 'finish_spent_or_held')}
 
 
-def test_create_writes_schema_three_wal_and_canonical_money(tmp_path):
+def test_create_writes_schema_four_wal_and_canonical_money(tmp_path):
     ledger = make(tmp_path, '10', '2.5')
     status = ledger.status()
-    assert status['schema'] == 'spend-authorization/3'
+    assert status['schema'] == 'spend-authorization/4'
     assert (status['limit_usd'], status['finish_reserve_usd']) == ('10', '2.5')
     assert totals(ledger) == dict(tracked_spend='0', active_holds='0', finish_spent_or_held='0')
     with sqlite3.connect(ledger.path) as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 3
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 4
         assert db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
         assert {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} >= {
             'envelopes', 'holds', 'rate_breakers'}
@@ -158,7 +158,7 @@ def test_expiry_and_revocation_release_a_preexisting_hold_at_dispatch(tmp_path, 
     with pytest.raises(spend.DispatchRefused) as refused:
         ledger.mark_dispatched(held.hold_id, now=now)
     assert refused.value.code == code
-    (row,) = ledger.status()['holds']
+    (row,) = ledger.status(include_holds=True)['holds']
     assert (row['state'], row['settled_usd']) == ('released', '0')
     assert json.loads(row['diagnostic_json'])['release'] == code
 
@@ -176,7 +176,8 @@ def test_settlement_is_exact_estimated_or_missing_and_never_wedges(tmp_path):
     ledger.release_pre_dispatch(released.hold_id)
     status = ledger.status()
     assert status['tracked_spend'] == '1.75' and status['active_holds'] == '0' and not status['revoked']
-    assert hold(ledger, 'curator', '8.25').admitted  # the envelope keeps serving after missing usage
+    assert status['unresolved_exposure'] == '3.5'
+    assert hold(ledger, 'curator', '4.75').admitted
     with pytest.raises(ValueError):
         ledger.mark_dispatched(exact.hold_id)
     assert ledger.settle_hold(exact.hold_id, Decimal('9'))['settled_usd'] == '1.25'  # terminal rows never change
@@ -233,12 +234,13 @@ def test_recovery_frees_holds_from_dead_brokers_and_expired_holds(tmp_path):
     recovered = ledger.recover_orphaned_holds(ledger.envelope_id, active_broker_instance_id=BROKER)
     assert {row['hold_id'] for row in recovered} == {dead.hold_id, stale.hold_id}
     for row in recovered:
-        assert (row['state'], row['settled_usd']) == ('missing_usage', '0')
+        state = 'missing_usage' if row['hold_id'] == dead.hold_id else 'released'
+        assert (row['state'], row['settled_usd']) == (state, '0')
         assert json.loads(row['diagnostic_json'])['recovery'] == 'orphaned-broker-hold'
-    status = ledger.status()
-    assert status['active_holds'] == '3'
+    status = ledger.status(include_holds=True)
+    assert (status['active_holds'], status['unresolved_exposure']) == ('3', '4')
     assert {row['hold_id']: row['state'] for row in status['holds']}[live.hold_id] == 'held'
-    assert hold(ledger, 'curator', '7').admitted
+    assert hold(ledger, 'curator', '3').admitted
     again = ledger.recover_orphaned_holds(ledger.envelope_id, dead_broker_instance_ids=[BROKER])
     assert live.hold_id in {row['hold_id'] for row in again}
 
@@ -261,7 +263,7 @@ def admit(ledger, key, wall, attempt='probe', *, broker=BROKER):
 
 def test_the_breaker_opens_after_three_failures_even_with_interleaved_successes(tmp_path):
     ledger = make(tmp_path)
-    key, start = 'openrouter:curator', 1_000.0
+    key, start = 'openrouter:curator:default', 1_000.0
     assert ledger.rate_breaker_status(key, start) == dict(state='closed', failures=0, open_until_wall=None)
     record(ledger, key, start)
     record(ledger, key, start + 50, success=True)
@@ -283,7 +285,7 @@ def test_failures_outside_the_window_do_not_open_the_breaker(tmp_path):
 
 
 def test_half_open_admits_one_probe_and_backoff_doubles_to_a_five_minute_cap(tmp_path):
-    ledger, key, now = make(tmp_path), 'openrouter:curator', 1_000.0
+    ledger, key, now = make(tmp_path), 'openrouter:curator:default', 1_000.0
     for n in (1, 2, 3):
         record(ledger, key, now, attempt=f'failure-{n}')
     assert not admit(ledger, key, now + 59)
@@ -305,7 +307,7 @@ def test_half_open_admits_one_probe_and_backoff_doubles_to_a_five_minute_cap(tmp
 
 
 def test_only_the_probe_owner_can_complete_a_slot_until_its_deadline_or_recovery(tmp_path):
-    ledger, key = make(tmp_path), 'router:curator'
+    ledger, key = make(tmp_path), 'router:curator:default'
     for wall in (1_000, 1_001, 1_002):
         record(ledger, key, wall)
     assert admit(ledger, key, 1_062, 'first')
@@ -321,7 +323,7 @@ def test_only_the_probe_owner_can_complete_a_slot_until_its_deadline_or_recovery
 
 
 def test_a_probe_that_hits_its_deadline_reopens_the_breaker_if_it_still_owns_the_slot(tmp_path):
-    ledger, key = make(tmp_path), 'router:curator'
+    ledger, key = make(tmp_path), 'router:curator:default'
     for wall in (1_000, 1_001, 1_002):
         record(ledger, key, wall)
     assert admit(ledger, key, 1_062)
@@ -332,9 +334,9 @@ def test_a_probe_that_hits_its_deadline_reopens_the_breaker_if_it_still_owns_the
 def test_breaker_state_survives_reopening_the_ledger(tmp_path):
     ledger = make(tmp_path)
     for wall in (4_998, 4_999, 5_000):
-        record(ledger, 'route:curator', wall)
+        record(ledger, 'route:curator:default', wall)
     reopened = Ledger(ledger.path)
-    assert reopened.rate_breaker_status('route:curator', 5_001.0)['state'] == 'open'
+    assert reopened.rate_breaker_status('route:curator:default', 5_001.0)['state'] == 'open'
 
 
 def test_cli_creates_reports_revokes_and_recovers(tmp_path, capsys):
@@ -342,7 +344,10 @@ def test_cli_creates_reports_revokes_and_recovers(tmp_path, capsys):
     assert spend.main([*base, 'create', 'auth-1', '--lineage-key', LINEAGE, '--limit-usd', '3',
                        '--finish-reserve-usd', '1', '--expires-at', expiry()]) == 0
     created = json.loads(capsys.readouterr().out)
-    assert created['schema'] == 'spend-authorization/3' and created['limit_usd'] == '3'
+    assert created['schema'] == 'spend-authorization/4' and created['limit_usd'] == '3'
+    assert 'holds' not in created
+    assert spend.main([*base, 'status', 'auth-1', '--include-holds']) == 0
+    assert json.loads(capsys.readouterr().out)['holds'] == []
     assert spend.main([*base, 'revoke', 'auth-1']) == 0
     assert json.loads(capsys.readouterr().out)['revoked'] is True
     assert spend.main([*base, 'recover', 'auth-1']) == 0
@@ -363,9 +368,9 @@ def test_live_ledger_rejects_previous_format(tmp_path, stale):
     ledger = make(tmp_path)
     with sqlite3.connect(ledger.path) as db:
         if stale == 'sqlite-version':
-            db.execute('PRAGMA user_version = 2')
+            db.execute('PRAGMA user_version = 3')
         else:
-            db.execute("UPDATE envelopes SET schema = 'spend-authorization/2'")
+            db.execute("UPDATE envelopes SET schema = 'spend-authorization/3'")
     with pytest.raises(ValueError):
         ledger.status()
 
@@ -380,7 +385,7 @@ def test_retired_reflection_lane_is_rejected_by_api_and_database(tmp_path):
 
 
 def test_rate_breaker_admit_reports_transactional_retry_after_and_session_live_holds(tmp_path):
-    ledger, key = make(tmp_path), 'router:player'
+    ledger, key = make(tmp_path), 'router:player:default'
     for wall in (1_000.0, 1_001.0, 1_002.0):
         record(ledger, key, wall)
     denied = ledger.rate_breaker_admit(key, 'a-1', 1_100.0, 'broker-1', now=1_010.2)
@@ -417,7 +422,81 @@ def test_session_live_holds_reads_under_concurrent_sqlite_writer_lock(tmp_path):
     assert not missing.exists()
     # Revoked envelope with open breaker atomically refuses with envelope-revoked.
     for wall in (1_000.0, 1_001.0, 1_002.0):
-        record(ledger, 'router:player', wall)
+        record(ledger, 'router:player:default', wall)
     ledger.revoke()
-    decision = ledger.rate_breaker_admit('router:player', 'a-rev', 1_100.0, 'broker-1', now=1_010.0)
+    decision = ledger.rate_breaker_admit('router:player:default', 'a-rev', 1_100.0, 'broker-1', now=1_010.0)
     assert not decision and decision.code == 'envelope-revoked' and decision.retry_after_seconds is None
+
+
+def test_envelope_counters_reconcile_with_exact_hold_rows_across_terminal_dispositions(tmp_path):
+    ledger = make(tmp_path)
+    priced, deferred, released, orphan = [hold(ledger, usd='0.123456789', finish_up=True, session=f's{n}').hold_id
+                                           for n in range(4)]
+    for hold_id in (priced, deferred, orphan):
+        ledger.mark_dispatched(hold_id)
+    ledger.settle_hold(priced, Decimal('0.01234567891'))
+    ledger.defer_capacity(deferred, diagnostic={'status': 429})
+    ledger.release_pre_dispatch(released)
+    ledger.recover_orphaned_holds(ledger.envelope_id, dead_broker_instance_ids=[BROKER])
+    ledger.settle_hold(priced, Decimal('8'))  # retries cannot alter terminal accounting
+
+    status = ledger.status(include_holds=True)
+    tracked = sum(Decimal(row['settled_usd']) for row in status['holds'])
+    exposure = sum(max(Decimal(0), Decimal(row['hold_usd']) - Decimal(row['settled_usd']))
+                   for row in status['holds'] if row['state'] == 'missing_usage')
+    assert Decimal(status['tracked_spend']) == tracked == Decimal('0.01234567891')
+    assert Decimal(status['unresolved_exposure']) == exposure == Decimal('0.123456789')
+    assert Decimal(status['finish_spent_or_held']) == tracked + exposure
+    assert status['active_holds'] == '0'
+    with sqlite3.connect(ledger.path) as db:
+        places, tracked_units, active_units, exposure_units, finish_units = db.execute(
+            'SELECT unit_places, tracked_units, active_units, exposure_units, finish_units FROM envelopes').fetchone()
+    assert (places, tracked_units, active_units, exposure_units, finish_units) == (
+        11, 1234567891, 0, 12345678900, 13580246791)
+
+
+def test_status_and_breaker_reads_use_read_only_snapshots(tmp_path):
+    ledger = make(tmp_path)
+    decision = hold(ledger)
+    other = Ledger(ledger.path)
+    with ledger._transaction() as writer:
+        writer.execute("UPDATE envelopes SET active_units = 0")
+        assert other.envelope_id == ledger.envelope_id
+        assert other.expires_wall() == ledger.expires_wall()
+        assert other.rate_breaker_status('router:player:default')['state'] == 'closed'
+        status = other.status(timeout=0.2)
+        assert status['active_holds'] == '1' and 'holds' not in status
+        assert [row['hold_id'] for row in other.status(include_holds=True, timeout=0.2)['holds']] == [decision.hold_id]
+        writer.execute("UPDATE envelopes SET active_units = ?", (1_000_000_000,))
+    with ledger._read_connection() as reader, pytest.raises(sqlite3.OperationalError, match='readonly'):
+        reader.execute('UPDATE envelopes SET revoked = 1')
+
+
+def test_v3_reader_can_inspect_a_ledger_that_live_admission_rejects(tmp_path):
+    from harness.historical.spend import read_spend_ledger
+
+    path = tmp_path / 'archived.sqlite3'
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            PRAGMA journal_mode = WAL;
+            PRAGMA user_version = 3;
+            CREATE TABLE envelopes (id TEXT, schema TEXT);
+            INSERT INTO envelopes VALUES ('historic', 'spend-authorization/3');
+            CREATE TABLE holds (envelope_id TEXT, hold_id TEXT, created_wall REAL, state TEXT, hold_usd TEXT);
+            INSERT INTO holds VALUES ('historic', 'archived-hold', 1, 'missing_usage', '0.123456789');
+            CREATE TABLE rate_breakers (route_key TEXT);
+            INSERT INTO rate_breakers VALUES ('router:curator');
+        """)
+    original = path.read_bytes()
+    historical = read_spend_ledger(path)
+    assert historical['envelope']['id'] == 'historic'
+    assert historical['holds'][0]['hold_usd'] == '0.123456789'
+    assert historical['rate_breakers'] == [{'route_key': 'router:curator'}]
+    live = Ledger(path)
+    with pytest.raises(ValueError, match='expected spend-authorization/4'):
+        live.rate_breaker_admit('router:curator:flex', 'attempt-1', time.time() + 60, BROKER)
+    with pytest.raises(ValueError, match='expected spend-authorization/4'):
+        live.place_hold('historic', SESSION, 'player', '1', BROKER, time.time() + 60)
+    assert path.read_bytes() == original
+    with pytest.raises(ValueError, match='historical spend-authorization/3'):
+        read_spend_ledger(make(tmp_path).path)

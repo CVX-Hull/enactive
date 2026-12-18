@@ -1566,3 +1566,7 @@ def test_drain_stops_when_escalation_expires_before_default_backoff_and_flex_is_
     # Default won't be eligible at +60 (escalation expired at +40), and Flex is blocked until +100 > +80 -> stop drain!
     assert not runner.poll()
     assert runner.reason == 'provider-backoff' and status(world)['drain']['state'] == 'provider-limited'
+
+
+def test_multi_day_flex_escalation_defaults_to_two_deferrals():
+    assert FlexEscalation().after_deferrals == 2

@@ -171,7 +171,7 @@ class Settings:
 class FlexEscalation:
     """Explicit permission to use the real-time tier for a bounded cooldown."""
 
-    after_deferrals: int = 3
+    after_deferrals: int = 2
     cooldown_windows: int = 2
     cooldown_seconds: int = 600
 

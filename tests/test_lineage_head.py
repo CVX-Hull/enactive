@@ -377,3 +377,13 @@ def test_current_lineage_refuses_old_versions_and_reflection_settings(lineage_ru
     head, _ = lineage.read()
     with pytest.raises(ValueError, match='lineage-head/3'):
         heads.validate_head(dict(head, schema='lineage-head/2'))
+
+
+def test_curator_drain_default_is_frozen_at_420_seconds(tmp_path):
+    lineage = heads.Lineage(tmp_path, 'fixture')
+    settings = config(lineage.key) | {'curator': {'config_sha256': 'a' * 64}}
+    digest = lineage.write_config(settings)
+    frozen = lineage.read_config()
+    assert frozen['curator']['drain_seconds'] == 420
+    assert 'drain_seconds' not in settings['curator']
+    assert lineage.write_config(settings) == lineage.write_config(frozen) == digest

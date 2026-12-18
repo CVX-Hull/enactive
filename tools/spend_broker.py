@@ -1,4 +1,4 @@
-"""Supervisor-owned loopback spend broker (`spend-authorization/3`).
+"""Supervisor-owned loopback spend broker (`spend-authorization/4`).
 
 One local HTTP server shared by the foreground player, live curator/hygiene and Sleep.
 It holds the upstream provider credential and pins the upstream origin and routing; hosts receive only
@@ -21,6 +21,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from decimal import Decimal, DecimalException
 import errno
+from functools import partial
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,13 +33,14 @@ import re
 import secrets
 import select
 import socket
+import sqlite3
 import ssl
 import threading
 import time
 from urllib.parse import urlsplit
 
 from harness.curator.proxy import (FORWARD_HEADERS, MAX_RESPONSE, READ_TIMEOUT, Price, Provider,
-                                   ResponseTooLarge, body_token_bound, refusal, sse_event_kind,
+                                   ResponseTooLarge, body_token_bound, refusal, response_events, sse_event_kind,
                                    token_usage, usage_events)
 from harness.finish_up import CAUSE_SPEND_RESERVE, read_finish_up_request, request_finish_up
 from harness.money import format_usd
@@ -51,6 +53,7 @@ REFUSAL_DRAIN_SECONDS = 0.25
 HAPPY_EYEBALLS_DELAY = 0.25
 MAX_INFLIGHT_RESOLVES = 4
 CONCURRENCY_RETRY_AFTER_SECONDS = 2
+MAINTENANCE_SECONDS = 0.5
 ACTOR_HEADER = 'X-Enactive-Actor-Id'
 REQUEST_HEADER = 'X-Enactive-Request-Id'
 STATUS_PATH = '/v1/enactive/status'
@@ -92,6 +95,31 @@ def _refusal_class(body: bytes) -> str:
             or isinstance(metadata.get('provider_name'), str) and metadata['provider_name'].strip()):
         return 'upstream-provider'
     return 'unknown'
+
+
+def _flex_capacity_error(event: dict, *, http_429: bool = False) -> bool:
+    error = event.get('error')
+    if not isinstance(error, dict) or any(event.get(key) for key in ('choices', 'output', 'content', 'message', 'response')):
+        return False
+    metadata = error.get('metadata')
+    if metadata is not None and not isinstance(metadata, dict):
+        return False
+    metadata = metadata or {}
+    code = error.get('code')
+    kinds = (error.get('type'), metadata.get('error_type'), metadata.get('provider_code'))
+    capacity = (None, 'rate_limit_exceeded', 'provider_overloaded', 'provider_unavailable')
+    return ((type(code) is int and code == 429 or http_429 and code is None)
+            and all(kind in capacity for kind in kinds))
+
+
+def _zero_usage(event: dict) -> bool:
+    def zero(value):
+        if isinstance(value, dict):
+            return all(zero(item) for item in value.values())
+        return type(value) in (int, Decimal) and value == 0
+
+    return all(container.get('usage') is None or isinstance(container['usage'], dict) and zero(container['usage'])
+               for container in (event, event.get('message'), event.get('response')) if isinstance(container, dict))
 
 
 def validate_broker_url(url: str) -> tuple[str, int, str]:
@@ -172,7 +200,7 @@ class _UpstreamHandle:
     wrap_guard: socket.socket | None = None
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Capability:
     token: str
     lane: str
@@ -180,6 +208,7 @@ class _Capability:
     route: str
     actor_id: str | None
     session_dir: Path | None
+    revoked: bool = False
 
 
 class _Cancelled(Exception):
@@ -211,6 +240,7 @@ class _Request:
 class _Attempt:
     id: str
     hold_id: str
+    probe: bool
     dispatched: bool = False
     request_started: bool = False
     sent_headers: bool = False
@@ -218,10 +248,16 @@ class _Attempt:
     received: bytearray = field(default_factory=bytearray)
     status: int | None = None
     provider_error: dict | None = None
+    capacity_deferred: bool = False
     failure_write: Future | None = None
     phase: str = 'admit'
     address_family: str | None = None
     dial_started: float | None = None
+
+
+    def transport_diagnostic(self):
+        elapsed = round((time.monotonic() - self.dial_started) * 1000) if self.dial_started is not None else None
+        return dict(phase=self.phase, family=self.address_family, elapsed_ms=elapsed)
 
 
 class _Io:
@@ -384,7 +420,7 @@ class SpendBroker:
             self._admitted.set()
         self._revoked = False
         self._background_closed = False
-        self._revoked_tokens: set[str] = set()
+        self._revoked_tokens: dict[str, _Capability] = {}
         self._revoke_lock = threading.Lock()
         self._background_gate = threading.Lock()
         self._active_upstreams: set[_UpstreamHandle] = set()
@@ -394,6 +430,11 @@ class SpendBroker:
         self._stopping = threading.Event()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        self._maintenance_thread: threading.Thread | None = None
+        self._hold_lock = threading.Lock()
+        self._active_holds: set[str] = set()
+        self._pending_cleanup: deque[tuple] = deque()
+        self._capability_expiry = 0.0
         # Deterministic fault-injection points; None in production.
         self._before_connect_lock_hook = None
         self._during_tls_handshake_hook = None
@@ -401,6 +442,7 @@ class SpendBroker:
 
     # -- lifecycle ------------------------------------------------------------------------
     def start(self) -> int:
+        self._capability_expiry = self.ledger.expires_wall()
         self.recovered = self.ledger.recover_orphaned_holds(self.ledger.envelope_id,
                                                             active_broker_instance_id=self.instance_id)
         for row in self.recovered:
@@ -415,6 +457,8 @@ class SpendBroker:
         self._server.daemon_threads = True
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
+        self._maintenance_thread = threading.Thread(target=self._maintain, name='spend-broker-maintenance', daemon=True)
+        self._maintenance_thread.start()
         return self._server.server_port
 
     @property
@@ -422,12 +466,50 @@ class SpendBroker:
         return self._server.server_port
 
     def shutdown(self) -> None:
-        self._stopping.set()
         self.revoke_all()
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
             self._thread.join(5)
+        self._stopping.set()
+        if self._maintenance_thread is not None:
+            self._maintenance_thread.join(MAINTENANCE_SECONDS)
+
+    def _maintain(self) -> None:
+        while True:
+            stopping = self._stopping.wait(MAINTENANCE_SECONDS)
+            for _ in range(len(self._pending_cleanup)):
+                operation, fields = self._pending_cleanup.popleft()
+                self._cleanup_write(operation, **fields)
+            if stopping:
+                return
+            self._prune_tokens()
+            with self._hold_lock:
+                now = time.time()
+                active = frozenset(self._active_holds)
+            try:
+                recovered = self.ledger.expire_broker_holds(self.ledger.envelope_id, self.instance_id,
+                                                            now=now, active_hold_ids=active)
+            except sqlite3.Error as exc:
+                self._event('ledger-write-failed', operation='expire-holds', error=type(exc).__name__)
+            else:
+                for row in recovered:
+                    self._event('hold-recovered', hold_id=row['hold_id'], broker_instance_id=self.instance_id)
+
+    def _cleanup_write(self, write, **fields) -> None:
+        try:
+            write()
+        except sqlite3.Error as exc:
+            self._pending_cleanup.append((write, fields))
+            self._event('ledger-write-failed', error=type(exc).__name__, **fields)
+
+    def _prune_tokens(self) -> None:
+        if time.time() >= self._capability_expiry:
+            with self._revoke_lock:
+                self._tokens.clear()
+                # Already-revoked jobs can still be unwinding. Until then they remain fenced
+                # by their capability record, independently of the lookup tables.
+                self._revoked_tokens.clear()
 
     # -- capabilities and revocation ---------------------------------------------------------
     def issue_token(self, lane: str, session: str, *, actor_id: str | None = None, session_dir: Path | None = None,
@@ -441,8 +523,10 @@ class SpendBroker:
         if route not in self.routes:
             raise ValueError('Unknown broker route')
         token = secrets.token_hex(32)
-        self._tokens[token] = _Capability(token, lane, session, route, actor_id,
-                                          None if session_dir is None else Path(session_dir))
+        with self._revoke_lock:
+            if time.time() < self._capability_expiry:
+                self._tokens[token] = _Capability(token, lane, session, route, actor_id,
+                                                  None if session_dir is None else Path(session_dir))
         return dict(token=token, base_url=f'http://{self.host}:{self.port}/cap/{token}', lane=lane, session=session)
 
     def _cancel(self, handle: _UpstreamHandle) -> None:
@@ -467,7 +551,10 @@ class SpendBroker:
 
     def revoke_token(self, token: str) -> None:
         with self._revoke_lock:
-            self._revoked_tokens.add(token)
+            capability = self._tokens.pop(token, None)
+            if capability is not None:
+                capability.revoked = True
+                self._revoked_tokens[token] = capability
             for handle in self._active_upstreams:
                 if handle.token == token:
                     self._cancel(handle)
@@ -498,8 +585,12 @@ class SpendBroker:
         """Allow capability requests to proceed once pre-admission readiness has committed."""
         self._admitted.set()
 
-    def _is_revoked(self, token: str) -> bool:
-        return self._revoked or token in self._revoked_tokens
+    def _capability(self, token: str) -> _Capability | None:
+        with self._revoke_lock:
+            return self._tokens.get(token) or self._revoked_tokens.get(token)
+
+    def _is_revoked(self, capability: _Capability) -> bool:
+        return self._revoked or capability.revoked
 
     def _background_refused(self, capability: _Capability) -> bool:
         return capability.lane != 'player' and self._background_closed
@@ -512,10 +603,10 @@ class SpendBroker:
         start = time.monotonic()
         refuse = handler.refuse
         match = re.fullmatch(r'/cap/([0-9a-f]{64})(/.*)', handler.path.split('?', 1)[0])
-        capability = self._tokens.get(match.group(1)) if match else None
+        capability = self._capability(match.group(1)) if match else None
         if capability is None:
             return refuse(401, 'unknown-capability', 'Unknown broker capability')
-        if self._is_revoked(capability.token):
+        if self._is_revoked(capability):
             return refuse(402, 'broker-revoked', 'This broker capability is revoked')
         if not self._admitted.is_set():
             return refuse(403, 'admission-pending', 'Broker dispatch is closed until admission is released')
@@ -543,12 +634,12 @@ class SpendBroker:
         while len(body) < length:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return refuse(504, 'upstream-stall', 'Request deadline expired')
+                return refuse(408, 'client-timeout', 'Client request body did not arrive before its deadline')
             handler.connection.settimeout(min(READ_TIMEOUT, remaining))
             try:
                 chunk = handler.rfile.read1(length - len(body))
             except TimeoutError:
-                return refuse(504, 'upstream-stall', 'Request deadline expired')
+                return refuse(408, 'client-timeout', 'Client request body did not arrive before its deadline')
             if not chunk:
                 break
             body.extend(chunk)
@@ -587,19 +678,26 @@ class SpendBroker:
         headers[name] = value
         if provider.affinity_header:
             headers[provider.affinity_header] = session_affinity(capability.session, capability.lane)
+        tier = request.get('service_tier', 'default')
+        if tier not in ('default', 'flex', 'priority'):
+            return refuse(400, 'request-not-allowed', 'Unsupported service tier')
         job = _Request(capability, route, path, body, request, model, format_usd(price.reservation(tokens, limit)),
-                       actor_id, request_id, headers, f'{route.name}:{capability.lane}', deadline)
+                       actor_id, request_id, headers, f'{route.name}:{capability.lane}:{tier}', deadline)
         try:
             self._attempt(handler, job)
         except _ClientGone:
             handler.close_connection = True
         except _Cancelled:
             self._refuse(handler, job, 402, 'broker-revoked', 'The broker is revoked')
+        except sqlite3.Error as exc:
+            self._event('ledger-write-failed', operation='admit', request_id=job.request_id, error=type(exc).__name__)
+            self._refuse(handler, job, 503, 'ledger-unavailable', 'Spend ledger is temporarily unavailable',
+                         retry_after=CONCURRENCY_RETRY_AFTER_SECONDS)
         except TimeoutError:
             handler.refuse(504, 'upstream-stall', 'Request deadline expired', dispatched=job.upstream_dispatched)
 
     def _check_pending(self, handler, job):
-        if self._is_revoked(job.capability.token):
+        if self._is_revoked(job.capability):
             raise _Cancelled
         if _peer_closed(handler.connection):
             raise _ClientGone
@@ -622,6 +720,7 @@ class SpendBroker:
             self._refuse(handler, job, 503, admitted.code, admitted.message,
                          retry_after=admitted.retry_after_seconds)
             return
+        attempt = None
         try:
             finish_up = False
             if capability.lane == 'player' and capability.session_dir is not None:
@@ -647,9 +746,21 @@ class SpendBroker:
                         self._event('finish-up-request-failed', error=type(exc).__name__, session=capability.session)
                 self._refuse(handler, job, 402, decision.code, decision.message)
                 return
-            self._dispatch(handler, job, _Attempt(attempt_id, decision.hold_id))
+            attempt = _Attempt(attempt_id, decision.hold_id, admitted.probe)
+            with self._hold_lock:
+                self._active_holds.add(decision.hold_id)
+            try:
+                self._dispatch(handler, job, attempt)
+            finally:
+                with self._hold_lock:
+                    self._active_holds.discard(decision.hold_id)
         finally:
-            ledger.rate_breaker_finish(job.route_key, attempt_id)
+            if admitted.probe and attempt is None:
+                self._release_probe(job, attempt_id)
+
+    def _release_probe(self, job, attempt_id):
+        self._cleanup_write(partial(self.ledger.rate_breaker_finish, job.route_key, attempt_id),
+                            operation='release-probe', request_id=job.request_id)
 
     def _refuse(self, handler, job, status, code, message, *, retry_after: int | None = None):
         self._event('broker-refusal', code=code, lane=job.capability.lane, session=job.capability.session,
@@ -746,7 +857,7 @@ class SpendBroker:
 
     def _start_candidate(self, job, info, deadline) -> tuple[_UpstreamHandle, bool]:
         with self._revoke_lock:
-            if self._is_revoked(job.capability.token):
+            if self._is_revoked(job.capability):
                 raise _Cancelled
             if self._background_refused(job.capability):
                 raise DispatchRefused('broker-closing', 'Background admission is closed for shutdown')
@@ -889,18 +1000,18 @@ class SpendBroker:
             attempt.phase = 'send'
             if job.capability.lane != 'player':
                 with self._background_gate:
-                    if self._is_revoked(job.capability.token):
+                    if self._is_revoked(job.capability):
                         raise _Cancelled
                     if self._background_closed:
                         raise DispatchRefused('broker-closing', 'Background admission is closed for shutdown')
-                    expires_wall = self.ledger.mark_dispatched(attempt.hold_id)
                     attempt.dispatched = True
+                    expires_wall = self.ledger.mark_dispatched(attempt.hold_id, diagnostic=attempt.transport_diagnostic())
             else:
                 with self._revoke_lock:
-                    if self._is_revoked(job.capability.token):
+                    if self._is_revoked(job.capability):
                         raise _Cancelled
-                expires_wall = self.ledger.mark_dispatched(attempt.hold_id)
                 attempt.dispatched = True
+                expires_wall = self.ledger.mark_dispatched(attempt.hold_id, diagnostic=attempt.transport_diagnostic())
             io_.deadline = min(time.monotonic() + route.connect_timeout + 5, job.deadline)
 
             io_.send_all(payload, expires_wall, attempt)
@@ -911,7 +1022,7 @@ class SpendBroker:
                 attempt.status = response.status
                 attempt.phase = 'stream'
                 sse_200 = response.status == 200 and response.headers.get_content_type() == 'text/event-stream'
-                forward, truncated = self._stream(handler, job, attempt, response, io_)
+                forward, truncated, capacity_candidate = self._stream(handler, job, attempt, response, io_)
         except (OSError, ValueError):
             if handle.cancelled:
                 raise _Cancelled from None
@@ -922,9 +1033,14 @@ class SpendBroker:
             if attempt.failure_write is not None:
                 attempt.failure_write.result()
         if truncated is None:
-            # Upstream completed definitively; record breaker success before any late client-close check.
-            self._record_outcome(job, attempt, True)
-            if self._is_revoked(job.capability.token):
+            # A complete pre-output Flex refusal is neutral. Ambiguous or charged 429s remain failures.
+            attempt.capacity_deferred = capacity_candidate
+            if not attempt.capacity_deferred:
+                if attempt.status == 429 or attempt.provider_error is not None:
+                    self._record_outcome(job, attempt, False)
+                else:
+                    self._record_outcome(job, attempt, True)
+            if self._is_revoked(job.capability):
                 raise _Cancelled
             try:
                 forward()
@@ -939,52 +1055,71 @@ class SpendBroker:
         raise truncated
 
     def _dispatch(self, handler, job: _Request, attempt: _Attempt) -> None:
+        diagnostic = {}
+        release = 'pre-dispatch-abort'
+        refused = None
+        complete = False
         try:
             self._exchange(handler, job, attempt)
+            complete = True
         except DispatchRefused as exc:
-            self._finish_attempt(job, attempt, dict(aborted=exc.code), release=exc.code)
-            self._refuse(handler, job, 402, exc.code, str(exc))
+            release = exc.code
+            diagnostic = dict(aborted=exc.code)
+            refused = (402, exc.code, str(exc))
         except (_Cancelled, _ClientGone) as exc:
             reason = 'revoked' if isinstance(exc, _Cancelled) else 'client-disconnect'
-            release = {'revoked': 'revoked-before-dispatch',
-                       'client-disconnect': 'client-closed-before-dispatch'}[reason]
-            self._finish_attempt(job, attempt, dict(aborted=reason), release=release)
+            release = 'revoked-before-dispatch' if reason == 'revoked' else 'client-closed-before-dispatch'
+            diagnostic = dict(aborted=reason)
             self._event('upstream-aborted', reason=reason, dispatched=attempt.request_started, request_id=job.request_id)
-            if reason == 'revoked' and not attempt.sent_headers:
-                self._refuse(handler, job, 402, 'broker-revoked', 'The broker is revoked')
+            if not attempt.capacity_deferred and (attempt.status == 429 or attempt.provider_error is not None):
+                self._record_outcome(job, attempt, False)
+            if reason == 'revoked':
+                refused = (402, 'broker-revoked', 'The broker is revoked')
         except TimeoutError:
-            elapsed_ms = round((time.monotonic() - attempt.dial_started) * 1000) if attempt.dial_started is not None else None
-            self._finish_attempt(job, attempt, dict(stall='deadline', phase=attempt.phase, family=attempt.address_family),
-                                 release='deadline-before-dispatch')
+            release = 'deadline-before-dispatch'
+            transport = attempt.transport_diagnostic()
+            diagnostic = dict(stall='deadline', **transport)
             self._record_outcome(job, attempt, False)
-            self._event('upstream-stall', hold_id=attempt.hold_id, request_id=job.request_id,
-                        phase=attempt.phase, family=attempt.address_family, elapsed_ms=elapsed_ms)
-            if not attempt.sent_headers:
-                handler.refuse(504, 'upstream-stall', 'Upstream produced no output before its deadline',
-                               dispatched=job.upstream_dispatched)
+            self._event('upstream-stall', hold_id=attempt.hold_id, request_id=job.request_id, **transport)
+            refused = (504, 'upstream-stall', 'Upstream produced no output before its deadline')
+        except sqlite3.Error as exc:
+            release = 'ledger-unavailable'
+            diagnostic = dict(accounting_error=type(exc).__name__)
+            self._event('ledger-write-failed', operation='dispatch', hold_id=attempt.hold_id,
+                        request_id=job.request_id, error=type(exc).__name__)
+            refused = (503, 'ledger-unavailable', 'Spend ledger is temporarily unavailable')
         except (OSError, http.client.HTTPException, ValueError, IndexError) as exc:
-            elapsed_ms = round((time.monotonic() - attempt.dial_started) * 1000) if attempt.dial_started is not None else None
-            self._finish_attempt(job, attempt, dict(transport=type(exc).__name__, phase=attempt.phase, family=attempt.address_family),
-                                 release='connect-failed')
+            release = 'connect-failed'
+            transport = attempt.transport_diagnostic()
+            diagnostic = dict(transport=type(exc).__name__, **transport)
             self._record_outcome(job, attempt, False)
             self._event('upstream-failed', hold_id=attempt.hold_id, request_id=job.request_id,
-                        error=type(exc).__name__, phase=attempt.phase, family=attempt.address_family, elapsed_ms=elapsed_ms)
-            if not attempt.sent_headers:
-                handler.refuse(502, 'upstream-failed', type(exc).__name__, dispatched=job.upstream_dispatched)
-        else:
-            self._settle(job, attempt)
-            self._record_outcome(job, attempt, True)
-            if not self._is_revoked(job.capability.token):
-                try:
-                    handler.end_chunks()
-                except OSError:
-                    pass
-        handler.close_connection = True
+                        error=type(exc).__name__, **transport)
+            refused = (502, 'upstream-failed', type(exc).__name__)
+        finally:
+            job.upstream_dispatched |= attempt.request_started
+            handler.close_connection = True
+            try:
+                self._finish_attempt(job, attempt, diagnostic, release=release)
+            finally:
+                if attempt.probe:
+                    self._release_probe(job, attempt.id)
+        if refused is not None and not attempt.sent_headers:
+            self._refuse(handler, job, *refused)
+        elif complete and not self._is_revoked(job.capability):
+            try:
+                handler.end_chunks()
+            except OSError:
+                pass
 
     def _record_outcome(self, job, attempt, success):
-        if not attempt.recorded:
-            self.ledger.rate_breaker_record(job.route_key, attempt.id, success)
+        if not attempt.recorded and (not success or attempt.probe):
             attempt.recorded = True
+            try:
+                self.ledger.rate_breaker_record(job.route_key, attempt.id, success)
+            except sqlite3.Error as exc:
+                self._event('ledger-write-failed', operation='record-breaker', error=type(exc).__name__,
+                            request_id=job.request_id, hold_id=attempt.hold_id)
 
     def _record_failure_while_streaming(self, job, attempt):
         # Keep reading upstream and watching for client EOF while the ledger's writer is busy.
@@ -1005,20 +1140,21 @@ class SpendBroker:
             self._settle(job, attempt, diagnostic)
         else:
             release_hold = self.ledger.release_unsent if attempt.dispatched else self.ledger.release_pre_dispatch
-            row = release_hold(attempt.hold_id, reason=release)
-            job.upstream_dispatched |= (row['state'], row['settled_usd']) != ('released', '0')
+            self._cleanup_write(partial(release_hold, attempt.hold_id, reason=release,
+                                        diagnostic=attempt.transport_diagnostic() | diagnostic),
+                                operation='release-hold', hold_id=attempt.hold_id, request_id=job.request_id)
 
     def _tls(self, handle: _UpstreamHandle, route: ProviderRoute, io_: _Io) -> None:
         context = route.ssl_context or ssl.create_default_context()
         with self._revoke_lock:
-            if self._is_revoked(handle.token) or handle.cancelled:
+            if handle.cancelled:
                 raise _Cancelled
             raw = handle.sock
             handle.wrap_guard = raw.dup()
         try:
             wrapped = context.wrap_socket(raw, server_hostname=route.host, do_handshake_on_connect=False)
             with self._revoke_lock:
-                if self._is_revoked(handle.token) or handle.cancelled:
+                if handle.cancelled:
                     wrapped.close()
                     raw.close()
                     raise _Cancelled
@@ -1051,6 +1187,9 @@ class SpendBroker:
         frame = bytearray()
         last = time.monotonic()
         semantic_output = False
+        flex = job.request.get('service_tier') == 'flex'
+        capacity_error = False
+        ambiguous = False
         trailing_cr = False
         truncated = None
 
@@ -1072,7 +1211,7 @@ class SpendBroker:
             io_.on_poll = forward
 
         # This also counts gateway 520–524 like 502–504; the caller owns HTTP retries.
-        if response.status == 429 or response.status >= 500:
+        if response.status >= 500 or response.status == 429 and not flex:
             record_failure()
         while True:
             if response.isclosed() or (not response.chunked and response.length == 0):
@@ -1108,11 +1247,24 @@ class SpendBroker:
                         frame.extend(item + b'\n')
                     elif frame:
                         kind = sse_event_kind(frame)
+                        if kind == 'progress':
+                            ambiguous = True
+                        if flex and not ambiguous:
+                            event = next(response_events(frame, strict=True), None)
+                            data_lines = [line[5:].strip() for line in frame.splitlines() if line.startswith(b'data:')]
+                            if event is None:
+                                ambiguous |= bool(data_lines) and data_lines != [b'[DONE]']
+                            else:
+                                ambiguous |= not _zero_usage(event)
+                            if kind == 'error':
+                                capacity_error = (not semantic_output and not progress and not ambiguous
+                                                  and event is not None and _flex_capacity_error(event))
                         progress |= kind is not None
-                        if kind == 'error' and response.status == 200 and attempt.failure_write is None:
+                        if kind == 'error' and response.status == 200 and attempt.provider_error is None:
                             attempt.provider_error = (route.provider.response_error(bytes(frame))
                                                       or {'kind': 'provider-error-event'})
-                            record_failure()
+                            if ambiguous or not capacity_error:
+                                record_failure()
                         frame.clear()
             if progress:
                 semantic_output = True
@@ -1120,12 +1272,18 @@ class SpendBroker:
             pending += chunk
             if response.isclosed() or (not response.chunked and response.length == 0):
                 break
-            if semantic_output or attempt.failure_write is not None:
+            if semantic_output or response.status == 429 or attempt.failure_write is not None:
                 forward()
         if (truncated is None and sse and response.status == 200 and not semantic_output
                 and not any(usage_events(attempt.received))):
             raise TimeoutError
-        return forward, truncated
+        capacity_candidate = flex and response.status == 200 and capacity_error and not ambiguous and not (frame or partial)
+        if flex and response.status == 429 and not sse:
+            body = attempt.received.strip()
+            event = next(response_events(body, strict=True), None)
+            capacity_candidate = (not body or event is not None and body.startswith(b'{')
+                                  and _flex_capacity_error(event, http_429=True) and _zero_usage(event))
+        return forward, truncated, capacity_candidate
 
     @staticmethod
     def _limit_client_write(handler, job):
@@ -1147,12 +1305,16 @@ class SpendBroker:
         job.upstream_dispatched |= attempt.request_started
         route = job.route
         diagnostic = dict(diagnostic or {}, request_id=job.request_id, actor_id=job.actor_id, status=attempt.status)
+        if attempt.provider_error is not None:
+            diagnostic['response_error'] = attempt.provider_error
+        fields = dict(operation='settle-hold', hold_id=attempt.hold_id, request_id=job.request_id)
+        if attempt.capacity_deferred:
+            self._cleanup_write(partial(self.ledger.defer_capacity, attempt.hold_id, diagnostic=diagnostic), **fields)
+            return
         if attempt.status == 403:
             refusal_class = _refusal_class(attempt.received)
             diagnostic['refusal_class'] = refusal_class
             self._event('upstream-refusal', request_id=job.request_id, status=403, refusal_class=refusal_class)
-        if attempt.provider_error is not None:
-            diagnostic['response_error'] = attempt.provider_error
         records = list(usage_events(attempt.received))
         cost = None
         if route.provider.usage_cost is not None:
@@ -1165,11 +1327,15 @@ class SpendBroker:
                     diagnostic['accounting_error'] = type(exc).__name__
         estimate = None
         if cost is None:
-            estimate = route.provider.estimate(route.prices[job.model], token_usage(records))
+            try:
+                estimate = route.provider.estimate(route.prices[job.model], token_usage(records))
+            except (ValueError, DecimalException) as exc:
+                diagnostic['accounting_error'] = type(exc).__name__
         amount = cost if cost is not None else estimate
         if amount is not None and amount > Decimal(job.hold_usd):
             diagnostic['above_hold'] = True
-        self.ledger.settle_hold(attempt.hold_id, cost, estimated_usd=estimate, diagnostic=diagnostic)
+        self._cleanup_write(partial(self.ledger.settle_hold, attempt.hold_id, cost, estimated_usd=estimate,
+                                    diagnostic=diagnostic), **fields)
 
 
 def _peer_closed(connection: socket.socket) -> bool:
@@ -1254,11 +1420,11 @@ class _Handler(BaseHTTPRequestHandler):
         if match is None:
             return self.refuse(404, 'route-not-allowed', 'Route not allowed')
         token = match.group(1)
-        if token not in self.broker._tokens:
+        capability = self.broker._capability(token)
+        if capability is None:
             return self.refuse(401, 'unknown-capability', 'Unknown broker capability')
-        if self.broker._is_revoked(token):
+        if self.broker._is_revoked(capability):
             return self.refuse(402, 'broker-revoked', 'This broker capability is revoked')
-        capability = self.broker._tokens[token]
         route = self.broker.routes[capability.route]
         self.close_connection = True
         self.send_response(204)
