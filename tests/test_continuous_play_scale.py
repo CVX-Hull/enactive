@@ -546,6 +546,7 @@ def run_node_with_dependencies(tmp_path: Path, script: str) -> dict:
     work = tmp_path / 'node'
     shutil.copytree(campaign_resume.ROOT / 'tools' / 'player_host', work / 'tools' / 'player_host',
                     ignore=shutil.ignore_patterns('test', 'node_modules'))
+    shutil.copytree(campaign_resume.ROOT / 'tools' / 'host_shared', work / 'tools' / 'host_shared')
     shutil.copytree(campaign_resume.ROOT / 'schemas', work / 'schemas')
     (work / 'tools' / 'player_host' / 'node_modules').symlink_to(packages)
     done = subprocess.run(['node', '--input-type=module', '-e', script], cwd=work, capture_output=True, text=True,
@@ -850,8 +851,9 @@ def test_scale_restart_drains_both_cursors_and_projects_the_brokered_sleep_summa
     reader = LiveReader(run.directory, runner_dir, settings)
     actor_dir = trace.parent
     (actor_dir / 'working-state.json').write_text('{}')
+    (actor_dir / 'opening.txt').write_text('Actor opening: scale fixture.')
     files = {name: hashlib.sha256((actor_dir / name).read_bytes()).hexdigest()
-             for name in ('context.txt', 'prompt.txt', 'working-state.json')}
+             for name in ('context.txt', 'prompt.txt', 'opening.txt', 'working-state.json')}
     (actor_dir / 'frozen.json').write_text(json.dumps(dict(schema=snapshot.FROZEN_SCHEMA, actor_id=actor, files=files)))
     staged = []
 

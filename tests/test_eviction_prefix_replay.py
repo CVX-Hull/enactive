@@ -52,7 +52,7 @@ def parts_for(letters, omitted='', cut=False):
 
 
 def fixture_route(sealed=False):
-    return dict(schema='player-host/14' if sealed else 'player-host/19', max_context_images=3, context_image_block=2,
+    return dict(schema='player-host/14' if sealed else 'player-host/20', max_context_images=3, context_image_block=2,
                 context_cut=dict(high_mark=6000, low_mark=2000, min_free=1),
                 model=dict(contextWindow=10000, maxTokens=1000,
                            cost=dict(input=1, cacheRead=0.05, cacheWrite=1.25, output=5)))
@@ -95,7 +95,7 @@ def write_run(run, *, sealed=False, number=1, start=BASE, wire=False, failed_evi
         emit('response-complete', request_id=request_id, purpose=purpose, usage_available=True, usage=tokens,
              reported_cost_usd=str(cost), spent_usd=str(spent), **({'counted_cost_usd': str(cost)} if sealed else {}))
 
-    emit('host-start', telemetry_version=14 if sealed else 19, actor_id=actor, session=SESSION, **{key: route[key] for key in (
+    emit('host-start', telemetry_version=14 if sealed else 20, actor_id=actor, session=SESSION, **{key: route[key] for key in (
         'schema', 'max_context_images', 'context_image_block', 'context_cut')})
     for number, (letters, omitted) in enumerate([
         ('a', ''), ('ab', ''), ('abc', ''), ('abcd', 'ab'), ('abcde', 'ab'), ('abcdef', 'abcd'),
@@ -544,7 +544,7 @@ def test_a_current_and_a_sealed_run_are_never_replayed_together_or_with_the_othe
     with pytest.raises(ValueError, match='host-start and route disagree on schema'):
         read_runs([sealed], False)
     (current / 'route.json').write_text(json.dumps(fixture_route(sealed=True)))
-    with pytest.raises(ValueError, match='expected player-host/19|unsupported host trace version|disagree'):
+    with pytest.raises(ValueError, match='expected player-host/20|unsupported host trace version|disagree'):
         read_runs([current], False)
     # the command takes the schedule from a file and reports a refusal as an error
     (current / 'route.json').write_text(json.dumps(fixture_route()))
@@ -685,6 +685,13 @@ def test_held_cut_intervals_join_polls_published_versions_and_eviction_rewrites(
     assert open_hold['published_versions'] == []
 
 
+#: The frozen opening notice and a cut's recorded continuity record of a synthetic `player-host/20` actor.
+OPENING = 'Actor opening: replay fixture.'
+CONTINUITY = dict(grants_authority=False, same_session=True, actor_id='actor-1', cut=1, reload_or_resume=False,
+                  handoff=False, curator_covered_through=None, retained_op_seq=None, situation_revision=0,
+                  situation_written_after_op_seq=None, plan_revision=2)
+
+
 def test_private_briefing_verification_never_assumes_equality():
     from tools.eviction_prefix_replay import verify_private_briefings
     found = dict(bytes=10, sha256='a' * 64, briefing_chars=4)
@@ -712,13 +719,14 @@ def test_private_briefing_reconstruction_matches_the_producers_and_keeps_text_pr
     (actor / 'knowledge').mkdir(parents=True)
     (run / 'working-state-commits').mkdir()
     (actor / 'prompt.txt').write_text('Play carefully.')
+    (actor / 'opening.txt').write_text(OPENING)
     (actor / 'delivered-knowledge.json').write_text(json.dumps(knowledge))
     (actor / 'knowledge' / 'v1.json').write_text(json.dumps(knowledge))
     (actor / 'working-state.json').write_bytes(serialize_working_state(state) + b'\n')
     (run / 'working-state-commits' / 'v2.json').write_text(json.dumps(dict(ordinal=2, cause='cut', state=state)))
     events = [dict(type='request-start', request_id='request-1'),
               dict(type='context-cut', request_id='request-9', outcome='cut', knowledge_version='v1',
-                   working_state_revision=2)]
+                   working_state_revision=2, continuity=CONTINUITY)]
     (actor / 'host.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
     found = reconstruct_private_briefings(actor)
     assert set(found) == {'request-1', 'request-9'}
@@ -730,7 +738,7 @@ def test_private_briefing_reconstruction_matches_the_producers_and_keeps_text_pr
               "console.log(JSON.stringify(openingBriefing(k, {workingState:w, evidence:boardEvidence(k)}).text));")
     text = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script, str(actor / 'delivered-knowledge.json'),
                                                str(actor / 'working-state.json')], cwd=root, text=True))
-    message = 'Play carefully.\n\n' + text
+    message = f'Play carefully.\n\n{OPENING}\n\n' + text
     assert found['request-1'] == dict(bytes=len(message.encode()), sha256=sha256(message.encode()).hexdigest(),
                                       briefing_chars=len(text))
     assert 'text' not in found['request-1']
@@ -740,6 +748,42 @@ def test_private_briefing_reconstruction_matches_the_producers_and_keeps_text_pr
                                               sha256=found['request-1']['sha256'])])
     assert {k: v['matches'] for k, v in verify_private_briefings(found, manifests).items()} == {
         'request-1': True, 'request-9': None}
+
+
+def test_private_briefings_of_a_live_host_run_match_its_provider_bound_manifests(tmp_path):
+    """R1 #1445: the replay assembles `player-host/20` first user messages as the live host does (the opening notice
+    on the opening, the recorded continuity block on a cut) and both digests match the provider-bound manifests."""
+    from pathlib import Path
+    import shutil
+    import subprocess
+    from harness.evaluation.core.context import replay_manifests
+    from harness.evaluation.core.sources import iter_host
+    from tools.eviction_prefix_replay import reconstruct_private_briefings, verify_private_briefings
+    root = Path(__file__).resolve().parents[1]
+    if shutil.which('node') is None or not (root / 'tools' / 'player_host' / 'node_modules').is_dir():
+        pytest.skip('node and the installed player-host packages are unavailable')
+    subprocess.run(['node', 'tools/player_host/test/sealed-cut-run.mjs', str(tmp_path)], cwd=root, check=True,
+                   capture_output=True, timeout=120)
+    actor = tmp_path / 'run' / 'actors' / 'actor-3'
+    host = actor / 'host.jsonl'
+    manifests = replay_manifests(tuple(iter_host(host, actor.name)))
+    events = [json.loads(line) for line in host.read_text().splitlines()]
+    [cut] = [event for event in events if event.get('type') == 'context-cut' and event['outcome'] == 'cut']
+    found = reconstruct_private_briefings(actor)
+    assert set(found) == {'request-1', cut['request_id']}
+    assert {request: row['matches'] for request, row in verify_private_briefings(found, manifests).items()} == {
+        'request-1': True, cut['request_id']: True}
+    # The opening digest binds the frozen opening notice: changing it breaks only the opening match.
+    (actor / 'opening.txt').write_text('A different opening notice.')
+    changed = verify_private_briefings(reconstruct_private_briefings(actor), manifests)
+    assert (changed['request-1']['matches'], changed[cut['request_id']]['matches']) == (False, True)
+    # A cut whose event lacks the recorded continuity record is unverified, never guessed equal or unequal.
+    del cut['continuity']
+    host.write_text(''.join(json.dumps(cut if event.get('type') == 'context-cut' and event['outcome'] == 'cut'
+                                       else event) + '\n' for event in events))
+    stripped = reconstruct_private_briefings(actor)
+    assert stripped[cut['request_id']]['unverified'] == 'cut-continuity-unrecorded'
+    assert verify_private_briefings(stripped, manifests)[cut['request_id']]['matches'] is None
 
 
 def _private_actor(tmp_path, *, pins=(), events=None, state=None, with_snapshot_file=True, session='s01'):
@@ -757,6 +801,7 @@ def _private_actor(tmp_path, *, pins=(), events=None, state=None, with_snapshot_
     (actor / 'knowledge').mkdir(parents=True)
     (run / 'working-state-commits').mkdir()
     (actor / 'prompt.txt').write_text('Play carefully.')
+    (actor / 'opening.txt').write_text(OPENING)
     (actor / 'delivered-knowledge.json').write_text(json.dumps(knowledge))
     if with_snapshot_file:
         (actor / 'knowledge' / 'v1.json').write_text(json.dumps(knowledge))
@@ -782,7 +827,7 @@ def test_private_briefing_cut_to_the_opening_snapshot_works_from_a_relative_path
     from tools.eviction_prefix_replay import reconstruct_private_briefings
     events = [dict(type='host-start', session='s01'), dict(type='request-start', request_id='request-1'),
               dict(type='context-cut', request_id='request-9', outcome='cut', knowledge_version=None,
-                   working_state_revision=2)]
+                   working_state_revision=2, continuity=CONTINUITY)]
     run, actor, _ = _private_actor(tmp_path, events=events, with_snapshot_file=False)
     monkeypatch.chdir(tmp_path)
     found = reconstruct_private_briefings(Path('run/actors/actor-1'))
@@ -819,7 +864,7 @@ def test_private_briefing_errors_never_carry_artifact_text(tmp_path):
     sentinel = 'SECRET-SENTINEL-4471'
     events = [dict(type='host-start', session='s01'), dict(type='request-start', request_id='request-1'),
               dict(type='context-cut', request_id='request-9', outcome='cut', knowledge_version=None,
-                   working_state_revision=2)]
+                   working_state_revision=2, continuity=CONTINUITY)]
     run, actor, _ = _private_actor(tmp_path, events=events)
     (run / 'working-state-commits' / 'v2.json').write_text('{"state": "' + sentinel + '" ')
     with pytest.raises(ValueError) as error:

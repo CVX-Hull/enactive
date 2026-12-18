@@ -255,9 +255,10 @@ See [spend authorization](campaign-run.md#spend-authorization).
 (read from `otool -L`), `/opt/homebrew/opt` (links only), the directory holding the frozen
 configuration, and the Python base prefix for the workbench. From the host package the roots are
 only `host.mjs`, `run.mjs`, `workspace-tools.mjs`, `prompt.md`, `package.json`, `node_modules` and
-`launch.py` (`HOST_READABLE` in `tools/curator_host/runtime.py`), each as its own root, plus two
-single-file roots for shared contract constants: `web/app/contracts.js` and `web/package.json`
-(which Node reads to select ES module format; nothing else under `web/` is readable). The runner,
+`launch.py` (`HOST_READABLE` in `tools/curator_host/runtime.py`), each as its own root, plus the
+neutral `tools/host_shared/` root (`SHARED_DIR`) holding the generated contract constants
+(`contracts.mjs`) and the shared Retry-After reading (`retry-after.mjs`); nothing under `web/`
+is readable. The runner,
 report, providers and any `__pycache__` beside them are not readable by the curator; `launch.py`
 is the only Python file the sandbox's own argv runs. Two facts about running node under the
 profile:

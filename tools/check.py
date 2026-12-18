@@ -539,6 +539,7 @@ def _structural(*, evidence_full: bool, no_cache: bool) -> str:
     modules = sorted((ROOT / "web").rglob("*.js"))
     for host in (ROOT / "tools" / "player_host", ROOT / "tools" / "curator_host"):
         modules.extend(sorted((*host.glob("*.mjs"), *host.glob("test/*.mjs"))))
+    modules.extend(sorted((ROOT / "tools" / "host_shared").glob("*.mjs")))
     run([node, "--experimental-vm-modules", "--disable-warning=ExperimentalWarning", "--input-type=commonjs",
          "-e", _MODULE_SYNTAX, "--", *(str(path.relative_to(ROOT)) for path in modules)])
     errors = check_documents(ROOT)

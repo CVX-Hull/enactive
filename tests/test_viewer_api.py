@@ -12,12 +12,14 @@ import json
 import hashlib
 from pathlib import Path
 import sqlite3
+import subprocess
 import time
 
 import pytest
 from starlette.testclient import TestClient as StarletteTestClient
 
-from harness.contracts import CAMPAIGN_RECEIPT, CAMPAIGN_RUN, PLAYER_HOST_INPUTS, PLAYER_WORKING_STATE, SPECTATOR_VIEW
+from harness.contracts import (CAMPAIGN_RECEIPT, CAMPAIGN_RUN, PLAYER_HOST_INPUTS, PLAYER_WORKING_STATE, SOURCE_RECALL_NOTE,
+                               SPECTATOR_VIEW)
 from harness.evaluation.core.pipeline import evaluate
 from harness.evaluation.core.records import CORE_VERSION, EvaluationError, open_readonly, read_metadata
 from harness.evaluation.core.sources import MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, RECEIPT_SCHEMA
@@ -1429,7 +1431,7 @@ def curator_files(directory: Path) -> Path:
     delivered.mkdir()
     for number in (2, 10, 1):
         (delivered / f'v{number}.json').write_text(json.dumps(mission_version(number)))
-    (delivered / 'covered-prefix.json').write_text(json.dumps(dict(schema='curator-covered-prefix/1')))
+    (delivered / 'covered-prefix.json').write_text(json.dumps(dict(schema='curator-covered-prefix/2')))
     (delivered / 'v03.json').write_text('{}')
     bind_opening_delivery(directory, delivered_document(None, coverage=None))
     return root
@@ -3100,11 +3102,15 @@ def test_v4_cross_admission_citations_and_source_read_share_cached_verification(
     trace = actor_dir / 'host.jsonl'
     lines = [json.loads(line) for line in trace.read_text().splitlines()]
     request = 'request-1'
+    # Production shape: the MCP server returns a source read whole as its only text part, with the recall label.
+    read = dict(schema='player-source-read/3', status='available', source_id=cited,
+                source=dict(schema='computer-source/1', source_id=cited),
+                origin=dict(session=OTHER_SESSION, actor='actor-1', op_seq=1, scope='ancestor-session'),
+                recall=SOURCE_RECALL_NOTE, clickable=False, read_wall=1.5)
     rows = [dict(type='tool-start', request_id=request, tool_call_id='source-read', tool='player_source',
                  arguments=dict(source_id=cited)),
             dict(type='tool-result', request_id=request, tool_call_id='source-read', tool='player_source',
-                 result=dict(structuredContent=dict(schema='player-source-read/2', status='available', source_id=cited,
-                     origin=dict(admission='s01', actor='actor-1', step=1), clickable=False)))]
+                 result=dict(isError=False, content=[dict(type='text', text=json.dumps(read))]))]
     insert_at = next(i for i, line in enumerate(lines) if line['type'] == 'response-complete') + 1
     lines[insert_at:insert_at] = rows
     trace.write_text(''.join(json.dumps(dict(row, monotonic_ms=i + 1, wall_time=iso(BASE + i))) + '\n'
@@ -3124,12 +3130,32 @@ def test_v4_cross_admission_citations_and_source_read_share_cached_verification(
         [fact] = client.get(f'{url}/delivered-knowledge').json()['facts']['items']
         assert fact['frame_anchor'] == expected and fact['citation_anchors'] == [expected]
         [call] = client.get(f'{url}/knowledge', params=dict(actor=actor)).json()['calls']
-        assert call['player_alias'] == 's01' and call['origin'] == 'ancestor' and call['non_clickable'] is True
+        # player-source-read/3 shows the player the real source ID, so an ancestor read carries no alias.
+        assert call['player_alias'] is None and call['origin'] == 'ancestor' and call['non_clickable'] is True
         assert call['source_id'] == cited and call['anchors'] == [expected]
+        # Recall provenance: the capturing actor and operation, never the reader.
+        assert (call['captured_by'], call['captured_op_seq'], call['recalled']) == ('actor-1', 1, True)
     assert len(counted) == 1
     feed = client.get(f'{url}/feed').json()['items']
-    assert next(row['source_read'] for row in feed if row.get('tool') == 'player_source') == {
-        'source_id': cited, 'origin': 'ancestor', 'player_alias': 's01', 'non_clickable': True}
+    projected = next(row['source_read'] for row in feed if row.get('tool') == 'player_source')
+    assert projected == {'source_id': cited, 'origin': 'ancestor', 'player_alias': None, 'available': True,
+                         'non_clickable': True, 'captured_by': 'actor-1', 'captured_op_seq': 1, 'recalled': True}
+    # R2 Minor 1: unavailable /3 source read reports available=False and origin=None (never inferred from alias).
+    from types import SimpleNamespace
+    from harness.viewer.knowledge import source_read
+    unavailable = source_read(SimpleNamespace(
+        tool='player_source',
+        arguments=dict(source_id='s01'),
+        result=dict(schema='player-source-read/3', status='unavailable', source_id='s01',
+                    origin=dict(session=None, actor=None, op_seq=None, scope=None), recall=SOURCE_RECALL_NOTE),
+    ))
+    assert unavailable['available'] is False and unavailable['origin'] is None and unavailable['player_alias'] == 's01'
+    # The browser renders that provenance instead of an unrecorded alias (C-SPECTATOR parity).
+    rendered = subprocess.run(['node', '--input-type=module', '-e',
+        "const {sourceReadText} = await import('./web/app/continuity.js');"
+        "process.stdout.write(sourceReadText(JSON.parse(process.argv[1])))", json.dumps(projected)],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, check=True).stdout
+    assert rendered == 'recalled frame captured by actor-1 at op 1 (an earlier session)'
     png = tmp_path / 'runs' / 'other' / 'sources' / f'{cited}.png'
     png.write_bytes(b'replacement')
     [fact] = client.get(f'{url}/delivered-knowledge').json()['facts']['items']
@@ -3410,7 +3436,8 @@ def test_v4_primary_review_regressions_retry_join_settled_wait_and_foreign_statu
     a2 = run.actor()
     run.step(a2, 'input', [key('k')], F('in_play', 3660, fill=2))
     run.call(a2, 'player_source', dict(source_id=f'{"d"*32}-1'),
-             dict(schema='player-source-read/2', clickable=True, origin=dict(admission='current', actor=a2, step=1)))
+             dict(schema='player-source-read/3', clickable=True,
+                  origin=dict(session='d' * 32, actor=a2, op_seq=1, scope='current-session')))
     run.finish()
     root = tmp_path / 'evals'
     evaluate(run_dir, FakeBinding(), root)

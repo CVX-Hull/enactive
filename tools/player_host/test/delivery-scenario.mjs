@@ -84,7 +84,7 @@ export async function deliveryScenario(directory, overrides = {}) {
       updateReadTimeoutMs:overrides.updateReadTimeoutMs,
       session:'a'.repeat(32),actorId,pendingControlId:overrides.pendingControlId ?? null,control,
       context:overrides.context ?? 'Frozen stand-in guide',operationalNotes:overrides.operationalNotes,
-      prompt:overrides.prompt ?? 'Inspect the receiver stand-in.',model:model.id,effort:'off',mcpConfig:{command:process.env.ENACTIVE_TEST_PYTHON,
+      opening:'Actor opening: offline fixture.', prompt:overrides.prompt ?? 'Inspect the receiver stand-in.',model:model.id,effort:'off',mcpConfig:{command:process.env.ENACTIVE_TEST_PYTHON,
         args:[fileURLToPath(new URL('./delivery-mcp.py',import.meta.url)),path,'--stdio','--workspace',workspace,
           ...(overrides.unknownInput ? ['--unknown-input'] : [])],
         cwd:fileURLToPath(new URL('../../../',import.meta.url)),enabled:true,required:true,

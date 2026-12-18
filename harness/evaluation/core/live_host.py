@@ -286,7 +286,7 @@ class LiveHost:
         if call.tool == 'player_source' and isinstance(call.result, dict):
             origin = call.result.get('origin')
             if (call.result.get('schema') == PLAYER_SOURCE_READ and isinstance(origin, dict)
-                    and isinstance(origin.get('admission'), str) and origin['admission'] not in ('', 'current')):
+                    and origin.get('scope') == 'ancestor-session'):
                 self.counts['ancestors'] += 1
         for row in HostFacts((), calls=[call]).tool_rows():
             self.db.execute('INSERT OR REPLACE INTO tool_calls(request_id,tool_call_id,actor,decision,tool,status,latency_ms,'

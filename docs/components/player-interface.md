@@ -35,7 +35,8 @@ The player journal (`harness/player/journal.py`) retains public calls,
 fallible hints and referenced source images. It is not a player-authored knowledge
 store. The curator writes knowledge through its gate; the player receives deterministic
 briefings, substantive post-cut and mid-segment deltas, on-demand read/query tools,
-same-lineage ancestor frame reads (`player-source-read/2`) and explicit historical
+current-session and same-lineage ancestor frame recalls (`player-source-read/3`, attributed to the
+capturing actor and operation sequence) and explicit historical
 reads of eligible original records. Historical results grant no source or input authority. A hint can inform later
 curation but cannot publish a fact or grant input authority. Source references show
 availability, not attention. [Player ports](../contracts/player-ports.md#player-knowledge-and-executable-proposals)

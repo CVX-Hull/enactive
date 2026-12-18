@@ -31,12 +31,12 @@ async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraAr
   }); server.listen(0,'127.0.0.1'); await once(server,'listening');
   t.after(()=>{server.closeAllConnections();server.close();});
   const model={id:'fixture',name:'fixture',api:'openai-completions',provider:'fixture',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,input:['text','image'],reasoning:false,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:100};
-  const route={schema:'player-host/19',endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:`http://127.0.0.1:${server.address().port}/cap/${'a'.repeat(64)}`,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
+  const route={schema:'player-host/20',endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:`http://127.0.0.1:${server.address().port}/cap/${'a'.repeat(64)}`,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
   const mcp={command:resolve(python),args:[fixture,join(dir,'log'),join(dir,'pid')],cwd:dir,enabled:true,required:true,enabled_tools:enabledTools,startup_timeout_sec:3,tool_timeout_sec:1};
-  const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json'),context:join(dir,'context.txt'),knowledge:join(dir,'delivered-knowledge.json'),prompt:join(dir,'prompt.txt'),final:join(dir,'final.txt'), boardIn:join(dir,'working-state.json'), boardOut:join(dir,'working-state-final.json')};
-  await Promise.all([writeFile(paths.route,JSON.stringify(route)),writeFile(paths.mcp,JSON.stringify(mcp)),writeFile(paths.context,'Frozen player guide'),writeFile(paths.prompt,'Offline mission'),writeFile(paths.final,'reserved'),writeFile(paths.boardIn,serializeWorkingState(emptyWorkingState())),writeFile(paths.knowledge,JSON.stringify(emptyKnowledge()))]);
+  const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json'),context:join(dir,'context.txt'),knowledge:join(dir,'delivered-knowledge.json'),prompt:join(dir,'prompt.txt'),opening:join(dir,'opening.txt'),final:join(dir,'final.txt'), boardIn:join(dir,'working-state.json'), boardOut:join(dir,'working-state-final.json')};
+  await Promise.all([writeFile(paths.route,JSON.stringify(route)),writeFile(paths.mcp,JSON.stringify(mcp)),writeFile(paths.context,'Frozen player guide'),writeFile(paths.prompt,'Offline mission'),writeFile(paths.opening,'Actor opening: offline fixture.'),writeFile(paths.final,'reserved'),writeFile(paths.boardIn,serializeWorkingState(emptyWorkingState())),writeFile(paths.knowledge,JSON.stringify(emptyKnowledge()))]);
   await setup(paths, dir);
-  const child=spawn(process.execPath,[runner,'run','--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--session','2'.repeat(32),'--actor-id','actor-3','--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--working-state',paths.boardIn,'--working-state-out',paths.boardOut,'--model','fixture','--effort','off','-o',paths.final,...await extraArgs(dir)],{cwd:dir,env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
+  const child=spawn(process.execPath,[runner,'run','--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--opening',paths.opening,'--session','2'.repeat(32),'--actor-id','actor-3','--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--working-state',paths.boardIn,'--working-state-out',paths.boardOut,'--model','fixture','--effort','off','-o',paths.final,...await extraArgs(dir)],{cwd:dir,env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
   t.after(()=>{if(child.exitCode===null) child.kill('SIGKILL');});
   let stdout='',stderr='';child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
   child.stdin.on('error',()=>{});
@@ -123,7 +123,7 @@ async function validateFiles(t, mutate = ()=>{}) {
   const dir=await mkdtemp(join(tmpdir(),'pi-host-validate-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const model={id:'fixture',name:'fixture',api:'openai-completions',provider:'fixture',baseUrl:'http://127.0.0.1:1/v1',input:['text','image'],reasoning:false,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:100};
-  const route={schema:'player-host/19',endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:brokerUrl,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
+  const route={schema:'player-host/20',endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:brokerUrl,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
   const mcp={command:resolve(python),args:[fixture],cwd:dir,enabled:true,required:true,enabled_tools:['observe'],startup_timeout_sec:3,tool_timeout_sec:1};
   mutate(route,mcp);
   const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json')};
@@ -300,7 +300,7 @@ async function cliWithUpdatePlan(t, obstruct = () => {}) {
     if (++requests === 1) {
       await serveReply(res, reply(null, [['update_plan', {
         intent:'Record the current plan', situation:privateSituation,
-        items:[{id:'p1', text:privatePlan.items[0].text, status:'active'}],
+        items:[{id:'p1', text:privatePlan.items[0].text, status:'active', abandon_when:null}],
       }]]));
     } else {
       const refusal = brokerRefusal('envelope-exhausted');
@@ -317,7 +317,7 @@ test('CLI persists an update before emitting the update_plan result', async t =>
   const run = await cliWithUpdatePlan(t);
   assert.equal((await run.finished)[0], 1);
   const state = {...privatePlan, revision:1, situation:privateSituation,
-    items:[{...privatePlan.items[0], status:'active', abandon_when:null, parked_at_cut:null,
+    items:[{...privatePlan.items[0], status:'active', ready_when:null, abandon_when:null, parked_at_cut:null,
       progress:{decisions:0, rewrites:1, cuts:0}}]};
   const {events, commit} = await assertCommitFile(run, 'update_plan', state);
   assert.equal(events.at(-1).reason, 'envelope-exhausted');
@@ -512,7 +512,7 @@ test('CLI refuses finish and preserves attempted spend when Board persistence fa
 
 const privateGuidance = 'Private Notes sentinel for the loopback model';
 const noteArgs = dir => ['--inputs-manifest', join(dir,'frozen.json'), '--operational-notes', join(dir,'operational-notes.json')];
-const noteManifest = data => JSON.stringify({schema:'player-host-inputs/8', session:'2'.repeat(32),
+const noteManifest = data => JSON.stringify({schema:'player-host-inputs/9', session:'2'.repeat(32),
   actor_id:'actor-3', knowledge_updates:null, files:{},
   operational_notes_sha256:createHash('sha256').update(data).digest('hex')});
 

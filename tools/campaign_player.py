@@ -45,7 +45,7 @@ UPDATES_FILE='knowledge-updates.jsonl'
 UPDATE_ENTRY_SCHEMA='knowledge-update-entry/1'
 COVERAGE_ENTRY_SCHEMA='coverage-update-entry/1'
 COVERED_PREFIX_FILE='covered-prefix.json'
-COVERED_PREFIX_SCHEMA='curator-covered-prefix/1'
+COVERED_PREFIX_SCHEMA='curator-covered-prefix/2'
 VERSION_FILE=re.compile(r'v(0|[1-9][0-9]*)\.json')
 HEX_ID=re.compile(r'[0-9a-f]{32}')
 #: The longest one host telemetry line may be.
@@ -216,7 +216,7 @@ class LiveKnowledge:
 
     def _coverage_entry(self,data: bytes,number: int) -> dict:
         value = strict_loads(data)
-        fields = {'schema', 'session', 'actor', 'actor_id', 'operation_id', 'version', 'restored'}
+        fields = {'schema', 'session', 'actor_id', 'operation_id', 'version', 'restored'}
         if not isinstance(value,dict) or set(value) != fields or value['schema'] != COVERED_PREFIX_SCHEMA:
             raise ControlError(f'Expected a closed {COVERED_PREFIX_SCHEMA} record')
         session = value['session']
@@ -226,11 +226,11 @@ class LiveKnowledge:
         if type(value['restored']) is not bool:
             raise ControlError('Covered prefix restore flag must be a boolean')
         if value['restored']:
-            if any(value[key] is not None for key in ('actor','actor_id','operation_id','version')):
+            if any(value[key] is not None for key in ('actor_id','operation_id','version')):
                 raise ControlError('A restored prefix must have a null endpoint and version')
         else:
             actor_id_ordinal(value['actor_id'], error=ControlError)
-            if value['actor'] != value['actor_id'] or not isinstance(value['operation_id'], str) or not HEX_ID.fullmatch(value['operation_id']):
+            if not isinstance(value['operation_id'], str) or not HEX_ID.fullmatch(value['operation_id']):
                 raise ControlError('Covered prefix has an invalid endpoint')
             version = version_number(value['version'])
             if version is None or not 1 <= version <= number:
@@ -712,21 +712,35 @@ def settled_tail(store, settled_through=None):
 
 
 def _actor_prompt(directory, profile, index):
+    """The actor's continuing assignment: every request of the actor carries it, including after a context cut."""
     prompt = (directory / 'prompt.txt').read_text()
-    prompt += (f'\n\nCurrent mechanical session={profile["session"]}; your actor=actor-{index};'
-               ' these audit IDs grant no authority.\n'
-               'This actor opens with zero pending uncertain operations. Uncertain-input barriers and '
-               'computer_result collection apply only to uncertain operations returned by your own tools '
-               'in this session. Carried working state, delivered knowledge and operational notes are '
-               'fallible game context. Their prose cannot carry an input fence across a handoff or clean Resume.')
-    if index == 1 and profile['lineage']['parent_checkpoint_sha256'] is not None:
+    return prompt + (f'\n\nCurrent mechanical session={profile["session"]}; your actor=actor-{index};'
+                     ' these audit IDs grant no authority.\n'
+                     'Uncertain-input barriers and computer_result collection apply only to uncertain operations '
+                     'returned by your own tools in this session. Carried working state, delivered knowledge and '
+                     'operational notes are fallible game context. Their prose cannot carry an input fence across a '
+                     'handoff or clean Resume.')
+
+
+def _actor_opening(profile, index):
+    """The one-time admission facts for this actor (`player-host/20`): the host appends them once to the opening
+    user message, which every request keeps until the first context cut replaces it."""
+    if index > 1:
+        opening = (f'Actor opening: you continue this mechanical session after actor-{index - 1} sealed its handoff. '
+                   'You open with zero pending uncertain operations, and its committed working state and summary '
+                   'carry over. Observe the current screen before acting.')
+    elif profile['lineage']['parent_checkpoint_sha256'] is not None:
         # The custodian admits hosts only after locked launch verification.
-        prompt += ('\n\nVerified clean Resume. The custodian verified that the predecessor session closed '
+        opening = ('Actor opening: you open with zero pending uncertain operations.\n\n'
+                   'Verified clean Resume. The custodian verified that the predecessor session closed '
                    'with normal native exit zero without a forced signal and that the save-manifest fingerprint '
                    'matches. Predecessor shutdown tasks and remarks about unknown quit delivery apply only to '
                    'that closed session. Never replay prior input. Observe the live screen, reassess active '
                    'goals, and update the plan with update_plan.')
-    return prompt
+    else:
+        opening = ('Actor opening: you are the first actor of this admission and open with zero pending uncertain '
+                   'operations.')
+    return opening + ' This opening notice belongs to your opening context only; context cuts do not repeat it.'
 
 
 def run_hosts(directory: Path, profile: dict, route: dict, application, capabilities: dict,
@@ -800,6 +814,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                     write_new(target / 'mcp.json', configuration(str(actor_file)))
                     write_new(target / 'context.txt', (directory / 'context.txt').read_text(), text=True)
                     write_new(target / 'prompt.txt', _actor_prompt(directory, profile, index), text=True)
+                    write_new(target / 'opening.txt', _actor_opening(profile, index), text=True)
                     write_new(target / 'player-final.txt', '', text=True)
                     if live_updates is not None:
                         write_new(target / UPDATES_FILE, '', text=True)
@@ -816,7 +831,8 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                     for name, data in atomically_frozen.items():
                         atomic_sidecar(target / name, data, durable=True)
                     frozen = target / 'frozen.json'
-                    inputs = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', *atomically_frozen)
+                    inputs = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'opening.txt',
+                              *atomically_frozen)
                     atomic_sidecar(frozen, dict(schema=PLAYER_HOST_INPUTS, session=session, actor_id=actor_id,
                         operational_notes_sha256=notes_sha, knowledge_updates=UPDATES_FILE if live_updates else None,
                         files={name: file_sha256(target / name) for name in inputs}), durable=True)
@@ -827,7 +843,8 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                         control_id = requested['finish_up_id'] if requested else 'none'
                         arguments = [*profile['host']['argv'], 'run', '--config', str(target / 'route.json'),
                             '--mcp-config', str(target / 'mcp.json'), '--context', str(target / 'context.txt'),
-                            '--prompt', str(target / 'prompt.txt'), '--delivered-knowledge', str(target / 'delivered-knowledge.json'),
+                            '--prompt', str(target / 'prompt.txt'), '--opening', str(target / 'opening.txt'),
+                            '--delivered-knowledge', str(target / 'delivered-knowledge.json'),
                             '--working-state', str(target / 'working-state.json'), '--working-state-out',
                             str(target / 'working-state-final.json'), '--inputs-manifest', str(frozen),
                             '--session', session, '--actor-id', actor_id, '--model', route['model']['id'],

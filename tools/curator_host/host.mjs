@@ -5,6 +5,7 @@ import { Agent } from '@earendil-works/pi-agent-core';
 import { Type, AssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { stream } from '@earendil-works/pi-ai/api/openai-completions';
 import { retryProviderRequest } from '@earendil-works/pi-ai/utils/provider-retry';
+import { retryAfterMs } from '../host_shared/retry-after.mjs';
 import { READ_MAX_BYTES, ToolError, hasResolutionEntries, listDir, readFile, runWorkbench, submissionDigests, validateSubmission, viewFrame, writeFile } from './workspace-tools.mjs';
 
 export const SCHEMA = 'curator-host/3';
@@ -50,16 +51,7 @@ function closed(value, allowed) {
   requireThat(object(value) && Object.keys(value).every(key => allowed.includes(key)));
 }
 
-function parseRetryAfterMs(response) {
-  const after = response.headers.get('retry-after')?.trim();
-  if (!after) return null;
-  const seconds = /^\d+(?:\.\d+)?$/.test(after) ? Number(after) : NaN;
-  if (Number.isFinite(seconds)) return seconds * 1000;
-  const date = Date.parse(after);
-  // Date.parse alone accepts incomplete dates such as "Wed, 1".
-  if (Number.isFinite(date) && new Date(date).toUTCString() === after) return date - Date.now();
-  return null;
-}
+const parseRetryAfterMs = response => retryAfterMs(response.headers.get('retry-after'));
 
 function retryHeaders(response, maxRetryDelayMs) {
   if (RETRY_STATUSES.includes(response.status)) return new Headers({ 'retry-after': '1' });

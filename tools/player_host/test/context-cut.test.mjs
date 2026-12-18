@@ -12,13 +12,13 @@ import { PassThrough } from 'node:stream';
 import { crc32, deflateSync } from 'node:zlib';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { plan, item as legacyItem } from './plan-fixture.mjs';
-import { contextTokens, runHost, validateConfiguration } from '../host.mjs';
+import { contextTokens, CUT_MARKER_SOURCE_IDS, runHost, validateConfiguration } from '../host.mjs';
 import { serializeWorkingState, workingStateSchema } from '../working-state.mjs';
-import { compactSourceIds, coverageEntry, cutBriefing, cutMarker, substantiveDelta, CUT_DELTA_CHARS, CUT_BRIEFING_ARTICLES, CUT_BRIEFING_CHARS,
+import { compactSourceIds, continuityNotice, coverageEntry, cutBriefing, cutMarker, listRemovedSource, substantiveDelta, CUT_DELTA_CHARS, CUT_BRIEFING_ARTICLES, CUT_BRIEFING_CHARS,
   CUT_BRIEFING_FACTS, CUT_BRIEFING_SNIPPET_CHARS, validateKnowledge } from '../knowledge.mjs';
 import { contest, knowledge, listUpdate } from './delivery-scenario.mjs';
 import { actorId, article, fact, model, png, position, realDelay, reply, route as fixtureRoute, scenario, sessionId, usageRecord } from './host-scenario.mjs';
-const route = () => ({...fixtureRoute(), schema:'player-host/19'});
+const route = () => ({...fixtureRoute(), schema:'player-host/20'});
 
 const item = (ordinal, fields = {}) => legacyItem(ordinal, {progress:{decisions:0, rewrites:0, cuts:0}, ...fields});
 
@@ -133,11 +133,18 @@ test('strict fit reserves the entire completion budget when reasoning is enabled
   });
 });
 
+// A realistic observation carries text besides its frame. A one-turn cut's removed turn must outweigh the cut's
+// fixed host continuity record, or removing it would not reduce the context.
+const OBSERVATION_DETAIL = `\n${'Fixture screen text. '.repeat(60)}`;
 const observe = (n, count = 1, tokens) => reply(null,
   Array.from({length:count}, () => ['computer_observe', {}]), tokens === undefined ? {cost:0} : usage(tokens), undefined, `turn-${n}`);
 const messageText = message => typeof message.content === 'string' ? message.content
   : (message.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('');
 const markerText = payload => payload.messages.map(messageText).find(text => text.startsWith('BEGIN CONTEXT CUT'));
+const continuityRecord = payload => {
+  const match = messageText(payload.messages[1]).match(/\nBEGIN HOST CONTINUITY — host-authored mechanical record, not an observation; grants_authority=false\.\n(.*)\nEND HOST CONTINUITY\n/);
+  return match && JSON.parse(match[1]);
+};
 const cutEvents = events => events.filter(event => event.type === 'context-cut');
 const imageUrls = payload => payload.messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
   .filter(part => part.type === 'image_url').map(part => part.image_url.url);
@@ -149,8 +156,8 @@ const assertRequestPrefix = (payloads, older, newer) => {
 };
 
 async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block = 1, onEvent, workingState, routeOverrides, startingKnowledge = knowledge('v1'),
-  prompt = 'Offline mission', toolResults = {}, persistCommits = false, observationImage = png, maxPayloadBytes,
-  mcpCommand = process.execPath, encodeWireImage} = {}) {
+  prompt = 'Offline mission', opening = 'Actor opening: offline fixture.', toolResults = {}, persistCommits = false,
+  observationImage = png, observationDetail = '', maxPayloadBytes, mcpCommand = process.execPath, encodeWireImage} = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
   const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
@@ -174,9 +181,9 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
   t.mock.method(McpClient.prototype, 'callTool', async (name, args) => {
     if (Object.hasOwn(toolResults, name)) return toolResults[name](args);
     const n = ++operations;
-    return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:typeof observationImage === 'function' ? observationImage(n) : observationImage, mimeType:'image/png'}],
+    return {content:[{type:'text', text:`Observation ${n}${observationDetail}`}, {type:'image', data:typeof observationImage === 'function' ? observationImage(n) : observationImage, mimeType:'image/png'}],
       structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
-        actor_id:actorId, session:sessionId, operation_id:operationId(n), source:{source_id:sourceId(n)}}};
+        actor_id:actorId, session:sessionId, operation_id:operationId(n), seq:n, source:{source_id:sourceId(n)}}};
   });
   const appendCoverage = (...entries) => appendFile(list, entries.map(entry => JSON.stringify(entry) + '\n').join(''));
   const publish = async (...entries) => {
@@ -188,7 +195,7 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
     persistWorkingStateCommit:persistCommits ? (version, bytes) => {
       writeFileSync(join(commits, `v${version}.json`), bytes, {flag:'wx'});
     } : undefined,
-    session:sessionId, actorId, pendingControlId:null, control, context:'Frozen player guide', prompt, model:model.id, effort:'off', mcpConfig:{command:mcpCommand, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control, context:'Frozen player guide', prompt, opening, model:model.id, effort:'off', mcpConfig:{command:mcpCommand, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe', ...Object.keys(toolResults)], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       const payload = JSON.parse(init.body);
@@ -442,7 +449,7 @@ test('a high-mark cut delivers a bounded briefing, clears stale usage and warnin
     return observe(n, 1, [3, 4].includes(n) ? 95_000 : n === 5 ? 12_345 : 16);
   }, {contextCut:tokenCut, maxImages:12});
   const start = events.find(event => event.type === 'host-start');
-  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/19', 19, tokenCut]);
+  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/20', 20, tokenCut]);
   assert.ok(start.unsupported_features.includes('compaction'));
   const [held, cut] = cutEvents(events);
   assert.equal(cutEvents(events).length, 2);
@@ -500,7 +507,7 @@ test('image peak holds an only partly covered batch, then cuts it whole and accu
     if (n === 3) await publish(publication(2));
     if (n === 4) await publish(publication(3));
     return n === 5 ? reply() : observe(n, n === 1 ? 2 : 1);
-  });
+  }, {observationDetail:OBSERVATION_DETAIL});
   const [held, first, second] = cutEvents(events);
   assert.deepEqual([held.request_id, held.reason, held.available_turns, held.covered_through_operation_id],
     ['request-3', 'uncovered', 0, operationId(1)]);
@@ -712,10 +719,123 @@ test('restore permanently disables additional cuts even if later coverage arrive
     if (n === 3) await publish(restoration, publication(2));
     if (n === 4) await publish(publication(3));
     return n === 5 ? reply() : observe(n, 1, 2500);
-  }, {maxImages:1});
+  }, {maxImages:1, observationDetail:OBSERVATION_DETAIL});
   assert.deepEqual(cutEvents(events).map(event => [event.request_id, event.outcome, event.reason, event.covered_through_operation_id]),
     [['request-3', 'cut', undefined, operationId(1)]]);
   assert.equal(markerText(payloads[4]), markerText(payloads[2]));
+});
+
+// R3 q709 regression: a routine cut re-sent the opening's verified-Resume notice, and the player took the
+// cut for a fresh reload. A cut repeats only the continuing assignment and adds a host continuity record.
+test('R3 q709: a cut re-sends the mission with a continuity record and never the opening Resume notice', async t => {
+  const opening = 'Verified clean Resume: the host reloaded the saved world. This opening notice belongs to your opening context only; context cuts do not repeat it.';
+  const {events, payloads} = await play(t, async (n, {publish}) => {
+    if (n === 2) await publish(publication(1));
+    return n === 4 ? reply() : observe(n, 1, 2500);
+  }, {maxImages:1, observationDetail:OBSERVATION_DETAIL, opening});
+  // Image pressure persists after the cut, but coverage still ends at the operation already cut, so the
+  // next request holds back: one cut, then no further removal.
+  assert.deepEqual(cutEvents(events).map(event => [event.request_id, event.outcome, event.reason]),
+    [['request-3', 'cut', undefined], ['request-4', 'held-back', 'uncovered']]);
+  assert.ok(messageText(payloads[0].messages[1]).startsWith(`Offline mission\n\n${opening}\n\nBEGIN FALLIBLE KNOWLEDGE`));
+  assert.equal(continuityRecord(payloads[0]), null);
+  assert.equal(continuityRecord(payloads[1]), null);
+  // R1 #1445 opening lifetime: request 2 re-sends the opening message byte for byte, so the opening segment
+  // shares one cached prefix; only the first cut (request 3) drops the notice and adds continuity.
+  assertRequestPrefix(payloads, 1, 2);
+  assert.equal(JSON.stringify(payloads[1].messages[1]), JSON.stringify(payloads[0].messages[1]));
+  assert.ok(messageText(payloads[1].messages[1]).includes(opening));
+  assert.notEqual(continuityRecord(payloads[2]), null);
+  const cutPrompt = messageText(payloads[2].messages[1]);
+  assert.ok(cutPrompt.startsWith('Offline mission\n\nBEGIN HOST CONTINUITY'), cutPrompt);
+  assert.match(cutPrompt, /END HOST CONTINUITY\n[^\n]*\n\nBEGIN FALLIBLE KNOWLEDGE/);
+  for (const payload of payloads.slice(2)) {
+    assert.ok(!JSON.stringify(payload.messages).includes('Verified clean Resume'));
+    assert.ok(!JSON.stringify(payload.messages).includes('opening notice belongs to your opening context'));
+  }
+  const record = continuityRecord(payloads[2]);
+  // The cut event records the exact continuity the cut delivered, so an offline replay rebuilds this message.
+  const [applied] = cutEvents(events);
+  assert.deepEqual(applied.continuity, record);
+  assert.ok(cutPrompt.startsWith(`Offline mission\n\n${continuityNotice(applied.continuity)}\n\n`));
+  assert.deepEqual({...record, situation_revision:undefined, plan_revision:undefined}, {grants_authority:false, same_session:true,
+    actor_id:actorId, cut:1, reload_or_resume:false, handoff:false,
+    curator_covered_through:{operation_id:operationId(1), op_seq:1}, retained_op_seq:[2, 2],
+    situation_revision:undefined, situation_written_after_op_seq:null, plan_revision:undefined});
+  assert.ok(Number.isSafeInteger(record.plan_revision) && record.plan_revision > record.situation_revision);
+  // The held-back request keeps the cut's prompt and marker; only the image projection moves.
+  assert.deepEqual(payloads[3].messages.slice(0, 3), payloads[2].messages.slice(0, 3));
+});
+
+// R1 #1445 situation cursor: `situation_written_after_op_seq` names the newest operation the player had seen when
+// it authored the plan, never one a tool of the same response returned afterwards.
+const planCall = ['update_plan', {intent:'Record the situation', situation:'Fixture situation', items:[]}];
+test('a plan written beside an observation stamps the operation seen before that response', async t => {
+  const {events, payloads} = await play(t, async (n, {publish}) => {
+    if (n === 2) {
+      await publish(publication(1));
+      return reply(null, [['computer_observe', {}], planCall], usage(2500), undefined, 'turn-2');
+    }
+    return n === 3 ? reply() : observe(n, 1, 2500);
+  }, {maxImages:1, observationDetail:OBSERVATION_DETAIL});
+  assert.deepEqual(cutEvents(events).map(event => [event.request_id, event.outcome]), [['request-3', 'cut']]);
+  const commit = events.find(event => event.type === 'working-state-commit' && event.cause === 'update_plan');
+  const record = continuityRecord(payloads[2]);
+  assert.equal(record.situation_revision, commit.ordinal);
+  // The observation in the same response returned seq 2 before update_plan ran; the plan was authored after seq 1.
+  assert.equal(record.situation_written_after_op_seq, 1);
+  assert.deepEqual(record.retained_op_seq, [2, 2]);
+});
+
+test('a computer_result collected in full text advances the cursor for a later plan', async t => {
+  const collected = {schema:'player-computer-operation/2', kind:'input', status:'completed', actor_id:actorId,
+    session:sessionId, operation_id:operationId(50), seq:50};
+  const {events, payloads} = await play(t, async (n, {publish}) => {
+    if (n === 2) {
+      await publish(publication(1));
+      return reply(null, [['computer_result', {operation_id:operationId(50)}]], usage(2500), undefined, 'turn-2');
+    }
+    if (n === 3) return reply(null, [planCall], usage(2500), undefined, 'turn-3');
+    return n === 5 ? reply() : observe(n, 1, 2500);
+  }, {maxImages:1, observationDetail:OBSERVATION_DETAIL,
+    // The MCP server returns a collection's full record as its only text and no structured content.
+    toolResults:{computer_result:() => ({content:[{type:'text', text:JSON.stringify(collected)}]})}});
+  const [cut] = cutEvents(events).filter(event => event.outcome === 'cut');
+  assert.equal(cut.request_id, 'request-5');
+  const record = continuityRecord(payloads[4]);
+  assert.equal(record.situation_revision,
+    events.find(event => event.type === 'working-state-commit' && event.cause === 'update_plan').ordinal);
+  assert.equal(record.situation_written_after_op_seq, 50);
+});
+
+test('the cut marker lists at most the newest bounded source IDs and counts older ones', () => {
+  const ids = Array.from({length:CUT_MARKER_SOURCE_IDS}, (_, n) => `${sessionId}-${n + 9}`);
+  const text = cutMarker({removedTurns:70, uncoveredTurns:0, coveredThroughOperationId:operationId(70),
+    knowledgeVersion:'v1', sourceIds:ids, omittedSourceIds:8, recentIntents:[], changesSince:null});
+  const data = JSON.parse(text.split('\n')[1]);
+  assert.equal(data.older_source_ids_unlisted, 8);
+  assert.deepEqual(data.source_ids, [`9..${CUT_MARKER_SOURCE_IDS + 8}`]);
+  assert.match(text, /older_source_ids_unlisted counts distinct earlier removed frames not listed; player_source can read one by its source_id while that frame is still retained\.$/);
+  const bounded = JSON.parse(cutMarker({removedTurns:1, uncoveredTurns:0, coveredThroughOperationId:operationId(1),
+    knowledgeVersion:'v1', sourceIds:ids.slice(0, 1), omittedSourceIds:0, recentIntents:[], changesSince:null}).split('\n')[1]);
+  assert.ok(!Object.hasOwn(bounded, 'older_source_ids_unlisted'));
+});
+
+// R1 #1445 M1: the unlisted count is distinct IDs currently outside the list, not a count of evictions.
+test('a removed source ID that re-enters the marker list stops counting as unlisted', () => {
+  const listed = new Set(), unlisted = new Set();
+  for (const n of [1, 2, 3, 4]) listRemovedSource(listed, unlisted, sourceId(n), 3);
+  assert.deepEqual([[...listed], [...unlisted]], [[2, 3, 4].map(sourceId), [sourceId(1)]]);
+  // Frame 1 is recalled and trimmed again: it re-enters the list and pushes frame 2 out.
+  listRemovedSource(listed, unlisted, sourceId(1), 3);
+  assert.deepEqual([[...listed], [...unlisted]], [[3, 4, 1].map(sourceId), [sourceId(2)]]);
+  // Repeated churn of the same IDs never inflates the count: 2 re-enters and pushes 3 out, then 1 and 2 reorder.
+  for (const n of [2, 1, 2, 1]) listRemovedSource(listed, unlisted, sourceId(n), 3);
+  assert.deepEqual([[...listed], [...unlisted]], [[4, 2, 1].map(sourceId), [sourceId(3)]]);
+  // The marker reports exactly that distinct count.
+  const data = JSON.parse(cutMarker({removedTurns:6, uncoveredTurns:0, coveredThroughOperationId:operationId(6),
+    knowledgeVersion:'v1', sourceIds:[...listed], omittedSourceIds:unlisted.size, recentIntents:[], changesSince:null}).split('\n')[1]);
+  assert.equal(data.older_source_ids_unlisted, 1);
 });
 
 test('a clipped update can join a cut and use the verified coverage for the adopted version', async t => {
@@ -852,7 +972,7 @@ test('an accepted orderly stop fences new cuts and remains visible after an earl
     if (n === 3) await publish(publication(2));
     return n === 4 ? reply(null, [['player_finish', {disposition:'external_stop_complete', report:'Stopped',
       source_ids:[], control_id:command.id}]]) : observe(n, 1, 2500);
-  }, {maxImages:1, onEvent:(event, control) => {
+  }, {maxImages:1, observationDetail:OBSERVATION_DETAIL, onEvent:(event, control) => {
     if (event.type === 'tool-result' && event.request_id === 'request-3') control.write(JSON.stringify(command) + '\n');
   }});
   assert.equal(result.reason, 'external_stop_complete');
@@ -898,7 +1018,7 @@ test('an unknown player-transport/2 operation in a batch prevents cutting that b
   });
   const events = [], payloads = [];
   const result = await runHost({configuration, knowledge:knowledge('v1'), knowledgeUpdates:list,
-    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', opening:'Actor opening: offline fixture.', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       const payload = JSON.parse(init.body);
@@ -952,12 +1072,12 @@ test('handoff succeeds after a cut with a fresh situation summary', async t => {
     const n = ++operations;
     return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:png, mimeType:'image/png'}],
       structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
-        actor_id:actorId, session:sessionId, operation_id:operationId(n), source:{source_id:sourceId(n)}}};
+        actor_id:actorId, session:sessionId, operation_id:operationId(n), seq:n, source:{source_id:sourceId(n)}}};
   });
   const events = [];
   let reqs = 0;
   const result = await runHost({configuration, knowledge:knowledge('v1'), knowledgeUpdates:list,
-    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', opening:'Actor opening: offline fixture.', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe', 'player_handoff'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       const payload = JSON.parse(init.body);
@@ -1043,6 +1163,11 @@ test('tiered uncovered-cut fallback holds between high_mark and uncovered ceilin
   const healedBanner = markerText(payloads[6]).split('\n');
   assert.ok(healedBanner[0].includes('older curator-covered turns omitted'));
   assert.equal(JSON.parse(healedBanner[1]).uncovered_turns, 0);
+  // The uncovered cut names no curator coverage; the healed cut names the covered operation's session order.
+  const [uncovered, healed] = [continuityRecord(payloads[4]), continuityRecord(payloads[6])];
+  assert.deepEqual([uncovered.curator_covered_through, uncovered.retained_op_seq, uncovered.reload_or_resume, uncovered.same_session],
+    [null, [3, 4], false, true]);
+  assert.deepEqual([healed.curator_covered_through, healed.cut], [{operation_id:operationId(5), op_seq:5}, uncovered.cut + 1]);
 });
 
 test('hard-fit rescue drops uncovered turns when zero coverage exists instead of stopping on context-capacity', async t => {
@@ -1180,7 +1305,7 @@ test('unknown player-transport/2 op fences BOTH covered and uncovered cuts even 
   const events = [];
   let reqs = 0;
   const result = await runHost({configuration, knowledge:knowledge('v1'), knowledgeUpdates:list,
-    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', opening:'Actor opening: offline fixture.', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       reqs++;
@@ -1213,12 +1338,12 @@ test('repeated uncovered cuts track partial then full catch-up including read-on
     const n = ++ops;
     return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:png, mimeType:'image/png'}],
       structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
-        actor_id:actorId, session:sessionId, operation_id:operationId(n), source:{source_id:sourceId(n)}}};
+        actor_id:actorId, session:sessionId, operation_id:operationId(n), seq:n, source:{source_id:sourceId(n)}}};
   });
   const events = [];
   let reqs = 0;
   const result = await runHost({configuration, knowledge:knowledge('v1'), knowledgeUpdates:list,
-    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', opening:'Actor opening: offline fixture.', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe', 'player_knowledge_read'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       reqs++;
@@ -1252,7 +1377,8 @@ test('uncovered best-effort takes the largest fitting reducing prefix with earli
   t.after(() => rm(dir, {recursive:true, force:true}));
   const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
-  const configuration = {...route(), context_cut:{high_mark:2_740, low_mark:1, min_free:1}, max_context_images:3, context_image_block:3};
+  // Observations carry screen text, so removing two image-omitted turns outweighs the cut's continuity record.
+  const configuration = {...route(), context_cut:{high_mark:4_000, low_mark:1, min_free:1}, max_context_images:3, context_image_block:3};
   let calls = 0;
   t.mock.method(McpClient.prototype, 'connect', async () => {});
   t.mock.method(McpClient.prototype, 'close', async () => {});
@@ -1263,14 +1389,14 @@ test('uncovered best-effort takes the largest fitting reducing prefix with earli
     if (calls === 5) {
       return {content:[{type:'text', text:JSON.stringify({schema:'player-transport/2', status:'unknown', reason:'timeout'})}]};
     }
-    return {content:[{type:'text', text:`Observation ${calls}`}, {type:'image', data:png, mimeType:'image/png'}],
+    return {content:[{type:'text', text:`Observation ${calls}${OBSERVATION_DETAIL}`}, {type:'image', data:png, mimeType:'image/png'}],
       structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(calls), source:{source_id:sourceId(calls)}}};
   });
   const events = [];
   let reqs = 0;
   const result = await runHost({configuration, knowledge:knowledge('v1'), knowledgeUpdates:list,
-    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', opening:'Actor opening: offline fixture.', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       reqs++;

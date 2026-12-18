@@ -530,7 +530,8 @@ submission that carries `coverage` is refused.
 A stamp describes one window. The [component](../components/curator.md#publication-and-coverage)
 defines the covered prefix that joins them. During a live run, the curator runner writes
 that unbroken covered prefix (and `restored: true` when a restore replaces the tip) to
-`covered-prefix.json` (`curator-covered-prefix/1`), and the campaign driver converts each
+`covered-prefix.json` (`curator-covered-prefix/2`, exactly `schema`, `session`, `actor_id`,
+`operation_id`, `version` and `restored`), and the campaign driver converts each
 verified prefix or restore invalidation into a `coverage-update-entry/1` record on the
 player host's `--knowledge-updates` list, where `restored: true` withholds further
 coverage-gated cuts for the run ([player-host coverage updates](player-host.md#a-newer-version-during-play)).

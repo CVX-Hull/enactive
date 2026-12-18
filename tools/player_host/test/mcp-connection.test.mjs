@@ -44,7 +44,7 @@ test('real production MCP discovery forwards all exact current actor-only tool s
   assert.ok(chosen.includes('player_hint'));
   assert.ok(chosen.every(name=>!name.startsWith('player_memory_')&&!name.startsWith('player_program_')));
   const result=await runHost({knowledge:emptyKnowledge(),session:'2'.repeat(32),actorId:'actor-1',pendingControlId:null,control:new PassThrough(),configuration:route(),mcpConfig:productionMcp(workspace,chosen),
-    context:'Frozen current player guide',prompt:'Do not call tools.',model:model.id,effort:'off',
+    context:'Frozen current player guide',opening:'Actor opening: offline fixture.', prompt:'Do not call tools.',model:model.id,effort:'off',
     fetch:async(_url,init)=>{bodies.push(init.body);payloads.push(JSON.parse(init.body));return reply();},onEvent:e=>events.push(e)});
   assert.equal(result.ok,true);
   assertRequestMetadata(events,bodies);
@@ -103,7 +103,7 @@ test('production MCP preserves actual source JSON and PNG through Pi while event
   const workspace=await fixtureWorkspace(t);
   const payloads=[],bodies=[],events=[];
   const result=await runHost({knowledge:emptyKnowledge(),session:'2'.repeat(32),actorId:'actor-1',pendingControlId:null,control:new PassThrough(),configuration:route(),mcpConfig:productionMcp(workspace,['computer_observe','player_source']),
-    context:'Offline current pixel fixture',prompt:'Read actual source pixels.',model:model.id,
+    context:'Offline current pixel fixture',opening:'Actor opening: offline fixture.', prompt:'Read actual source pixels.',model:model.id,
     effort:'off',fetch:async(_url,init)=>{
       bodies.push(init.body);payloads.push(JSON.parse(init.body));
       if(payloads.length===1)return reply(null,[['computer_observe',{}]]);
@@ -145,7 +145,7 @@ test('production MCP sealed handoff settles after earlier ordinary tool without 
   const workspace=await fixtureWorkspace(t);
   const payloads=[],bodies=[],events=[];
   const result=await runHost({knowledge:emptyKnowledge(),session:'a'.repeat(32),actorId:'actor-1',pendingControlId:null,control:new PassThrough(),configuration:route(),mcpConfig:productionMcp(workspace,['computer_observe','player_handoff']),
-    context:'Offline current actor handoff fixture',prompt:'Retain unfinished context and hand off.',
+    context:'Offline current actor handoff fixture',opening:'Actor opening: offline fixture.', prompt:'Retain unfinished context and hand off.',
     model:model.id,effort:'off',fetch:async(_url,init)=>{
       bodies.push(init.body);payloads.push(JSON.parse(init.body));
       return reply(null,[['computer_observe',{}],['player_handoff',{summary:'synthetic unfinished work'}],['computer_observe',{}]]);
@@ -171,7 +171,7 @@ test('production MCP foreign actor handoff cannot settle or dispatch later input
   const events=[];
   const result=await runHost({knowledge:emptyKnowledge(),session:'a'.repeat(32),actorId:'actor-2',pendingControlId:null,control:new PassThrough(),configuration:route(),
     mcpConfig:productionMcp(workspace,['computer_observe','player_handoff']),context:'Offline foreign actor fixture',
-    prompt:'Retain unfinished context.',model:model.id,effort:'off',fetch:async()=>reply(null,[['player_handoff',{summary:'Foreign actor'}],['computer_observe',{}]]),onEvent:event=>events.push(event)});
+    opening:'Actor opening: offline fixture.', prompt:'Retain unfinished context.',model:model.id,effort:'off',fetch:async()=>reply(null,[['player_handoff',{summary:'Foreign actor'}],['computer_observe',{}]]),onEvent:event=>events.push(event)});
   assert.equal(result.ok,false);assert.equal(result.reason,'invalid-handoff-receipt');assert.equal(result.requests,1);
   assert.deepEqual(events.filter(event=>event.type==='tool-start').map(event=>event.tool),['player_handoff']);
   assert.equal(events.filter(event=>event.type==='handoff').length,0);
@@ -186,7 +186,7 @@ test('fixture workspace is removed after a terminated MCP child',async t=>{
     let childPid;
     const result=await runHost({knowledge:emptyKnowledge(),
       session:'2'.repeat(32),actorId:'actor-1',pendingControlId:null,control:new PassThrough(),
-      configuration:route(),mcpConfig:productionMcp(workspace,['computer_observe']),context:'Fixture',prompt:'Observe.',
+      configuration:route(),mcpConfig:productionMcp(workspace,['computer_observe']),context:'Fixture',opening:'Actor opening: offline fixture.', prompt:'Observe.',
       model:model.id,effort:'off',fetch:async()=>reply(null,[['computer_observe',{}]]),
       onEvent:event=>{if(event.type==='mcp-connected') {childPid=event.child_pid;process.kill(childPid,'SIGKILL');}}});
     assert.equal(result.ok,false);

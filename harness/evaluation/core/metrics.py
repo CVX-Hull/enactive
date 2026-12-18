@@ -126,8 +126,7 @@ def _knowledge_context_metrics(facts: HostFacts) -> list[MetricRow]:
     ancestor_reads = sum(1 for call in source_calls if isinstance(call.result, dict)
         and call.result.get('schema') == PLAYER_SOURCE_READ
         and isinstance(call.result.get('origin'), dict)
-        and isinstance(call.result['origin'].get('admission'), str)
-        and call.result['origin']['admission'] not in ('', 'current'))
+        and call.result['origin'].get('scope') == 'ancestor-session')
     rows.append(_row('source.ancestor_reads', ancestor_reads if facts.present else None, ancestor_reads,
         len(source_calls) or None, no_host or ('no_source_reads' if not source_calls else None)))
     return rows

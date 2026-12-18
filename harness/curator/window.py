@@ -27,7 +27,7 @@ from pathlib import Path
 import re
 import shutil
 
-from harness.contracts import valid_hint_about, valid_hint_kind
+from harness.contracts import PLAYER_HINT, valid_hint_about, valid_hint_kind
 from harness.trace.manifest import read as read_manifest, require_current
 from harness.trace.projection import excluded_evidence
 from harness.watch_terminal import actor_id_ordinal
@@ -212,9 +212,11 @@ def _answered_hints(out: Path, manifest: dict):
                 if not isinstance(call, dict) or call.get('tool') != 'player_hint':
                     continue
                 outcome = call.get('outcome')
-                if (not isinstance(outcome, dict) or outcome.get('error')
+                # Only the direct current hint projection names a hint; a transport envelope or operation ID never does.
+                if (not isinstance(outcome, dict) or outcome.get('schema') != PLAYER_HINT
+                        or type(outcome.get('id')) is not str or not outcome['id']
+                        or outcome.get('error')
                         or outcome.get('refused') or outcome.get('unfinished')
-                        or outcome.get('schema') == 'player-transport/1'
                         or outcome.get('status') not in (None, 'completed')):
                     continue
                 arguments = call.get('arguments')
@@ -227,8 +229,6 @@ def window_hints(out: Path, manifest: dict) -> list[dict]:
     hints = {}
     for outcome, arguments in _answered_hints(out, manifest):
         hint_id = outcome.get('id')
-        if hint_id is None and outcome.get('status') == 'completed':
-            hint_id = outcome.get('operation_id')
         text, intent = arguments.get('text'), arguments.get('intent')
         about, kind = arguments.get('about', []), arguments.get('kind')
         source_ids, cites = arguments.get('source_ids', []), arguments.get('cites', [])

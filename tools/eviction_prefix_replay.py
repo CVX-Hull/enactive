@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the image projections of current (player-host/19, telemetry 19) and sealed historical (player-host/13, /14,
+"""Replay the image projections of current (player-host/20, telemetry 20) and sealed historical (player-host/13, /14,
 /17 through /19) runs without a provider or the game. A run is read as the kind its manifest and archive index
 identify: a current run's actors `actor-<N>` in numeric order, a sealed run through `harness/historical/`.
 One command never mixes the two kinds. `--schedule FILE` (one run) replays each
@@ -1032,9 +1032,11 @@ import {readFileSync as read, lstatSync as lstat} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {MAX_SOURCE_IMAGE_BYTES as SOURCE_IMAGE_LIMIT} from './web/app/contracts.js';
-import {cutKnowledge, openingBriefing, validateKnowledge} from './tools/player_host/knowledge.mjs';
+import {cutKnowledge, cutUserText, openingBriefing, openingUserText, validateKnowledge} from './tools/player_host/knowledge.mjs';
 import {boardEvidence, classifySourcePins, parseWorkingState} from './tools/player_host/working-state.mjs';
 
+// The first user message is assembled with the live host's own functions: the opening carries the frozen
+// opening notice, and a cut carries the continuity record its context-cut event recorded.
 // A failure names only the artifact being read, never its contents.
 let step = 'setup';
 const artifact = name => name.startsWith('knowledge/') ? 'knowledge-snapshot'
@@ -1045,10 +1047,12 @@ const file = (directory, name) => { step = artifact(name); return read(join(dire
 const data = (directory, name) => JSON.parse(file(directory, name));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const prompt = file(actorDirectory, 'prompt.txt').toString();
-const identify = briefing => {
-  const text = prompt + '\\n\\n' + briefing.text;
-  return {bytes:Buffer.byteLength(text), sha256:sha(text), briefing_chars:briefing.text.length};
-};
+const openingNotice = file(actorDirectory, 'opening.txt').toString();
+const identify = (text, briefing) => ({bytes:Buffer.byteLength(text), sha256:sha(text), briefing_chars:briefing.text.length});
+const continuityKeys = ['grants_authority', 'same_session', 'actor_id', 'cut', 'reload_or_resume', 'handoff',
+  'curator_covered_through', 'retained_op_seq', 'situation_revision', 'situation_written_after_op_seq', 'plan_revision'];
+const recordedContinuity = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+  && Object.keys(value).join() === continuityKeys.join();
 const committed = revision => {
   const record = data(runDirectory, 'working-state-commits/v' + revision + '.json');
   return parseWorkingState(Buffer.from(JSON.stringify(record.state)));
@@ -1135,7 +1139,9 @@ const evidence = target => {
   const classified = classifySourcePins(indexed, {session, issued, indexed, available, knowledge:target});
   return boardEvidence(target, classified.retrievable, classified.provenance);
 };
-digests[firstRequest] = identify(openingBriefing(boundary, {workingState:opening, evidence:evidence(boundary)}));
+const openingText = openingBriefing(boundary, {workingState:opening, evidence:evidence(boundary)});
+digests[firstRequest] = identify(openingUserText(prompt, openingNotice, openingText.text), openingText);
+const unrecorded = new Set();
 for (const event of first) {
   const {type, tool_call_id, tool, result, arguments:args} = event;
   if (type === 'tool-start') calls.set(tool_call_id, args);
@@ -1161,10 +1167,17 @@ for (const event of first) {
       : validateKnowledge(data(actorDirectory, 'knowledge/' + event.knowledge_version + '.json'));
     const {briefing} = cutKnowledge(boundary, knowledge, {workingState:committed(event.working_state_revision),
       recentIntents:[...recentIntents], recentReadIds:[...recentReadIds], evidence:evidence(knowledge)});
-    digests[event.request_id] = identify(briefing);
+    // A cut whose event lacks the exact continuity record cannot be rebuilt; it is unverified, never guessed.
+    if (recordedContinuity(event.continuity)) {
+      digests[event.request_id] = identify(cutUserText(prompt, event.continuity, briefing.text), briefing);
+    } else {
+      digests[event.request_id] = identify(prompt + '\\n\\n' + briefing.text, briefing);
+      unrecorded.add(event.request_id);
+    }
     boundary = knowledge;
   }
 }
+for (const id of unrecorded) digests[id].unverified = 'cut-continuity-unrecorded';
 console.log(JSON.stringify({digests, unverified}));
 } catch {
   console.error('reconstruction-error:' + step);
@@ -1174,10 +1187,13 @@ console.log(JSON.stringify({digests, unverified}));
 
 
 def reconstruct_private_briefings(actor_directory, *, project_root=None):
-    """Re-render an actor's opening and applied-cut briefings from its sealed artifacts with the repository's own
-    JS producers (`knowledge.mjs`, `working-state.mjs`), as `{request_id: {bytes, sha256, briefing_chars}}` for the
-    prompt-plus-briefing message. The private working state stays in the sealed run: only lengths and digests are
-    returned, never briefing text, and a failure names only a fixed artifact label, never artifact contents. When
+    """Re-render an actor's opening and applied-cut first user messages from its sealed artifacts with the
+    repository's own JS producers (`knowledge.mjs`, `working-state.mjs`), as `{request_id: {bytes, sha256,
+    briefing_chars}}`. The message is assembled as the live `player-host/20` host does: the opening carries the
+    frozen `opening.txt` notice between the assignment and the briefing, and a cut carries the `BEGIN HOST
+    CONTINUITY` block rendered from the continuity record its `context-cut` event recorded (a cut event without
+    that record is `unverified`). The private working state stays in the sealed run: only lengths and digests are
+    returned, never message text, and a failure names only a fixed artifact label, never artifact contents. When
     carried source pins cannot be classified the way the host did, every row carries `unverified`. A current run's
     actor directory is `<run>/actors/<actor>`."""
     import re  # noqa: PLC0415

@@ -623,15 +623,61 @@ function factoredSourceIds(sourceIds) {
   })};
 }
 
-export function cutMarker({removedTurns, coveredThroughOperationId, knowledgeVersion, sourceIds, recentIntents = [], uncoveredTurns, changesSince}) {
+/** The host's mechanical continuity record for a cut. Every value is derived from the host's own bookkeeping: the
+ * curator's verified covered operation, the session order (`op_seq`) of the operations whose turns survive, and the
+ * operation after which the player last wrote `situation`. The host records it on the `context-cut` event, so an
+ * offline replay renders the exact cut message from the trace. */
+export function continuityRecord({actorId, cut, coveredOperationId, coveredOpSeq, retainedOpSeqs, situation, planRevision}) {
+  const retained = retainedOpSeqs.length ? [Math.min(...retainedOpSeqs), Math.max(...retainedOpSeqs)] : null;
+  return {grants_authority:false, same_session:true, actor_id:actorId, cut, reload_or_resume:false, handoff:false,
+    curator_covered_through:coveredOperationId === null ? null : {operation_id:coveredOperationId, op_seq:coveredOpSeq},
+    retained_op_seq:retained, situation_revision:situation.revision,
+    situation_written_after_op_seq:situation.after_op_seq, plan_revision:planRevision};
+}
+
+/** The fenced continuity block placed between the frozen mission and the refreshed briefing at every cut. It
+ * replaces the one-time opening notice, which a cut never repeats. */
+export function continuityNotice(record) {
+  return 'BEGIN HOST CONTINUITY — host-authored mechanical record, not an observation; grants_authority=false.\n'
+    + `${JSON.stringify(record)}\nEND HOST CONTINUITY\n`
+    + 'Routine context cut in this actor and session: no reload, Resume, handoff or input happened, and the opening '
+    + 'notice is not repeated. op_seq is session operation order; the plan and briefing below may be newer than the '
+    + 'first retained turn. player_source results recall earlier frames, never the current screen.';
+}
+
+/** The actor's opening user message: its continuing assignment, its one-time opening notice and the opening
+ * briefing. Every request of the opening segment re-sends it unchanged. */
+export const openingUserText = (prompt, opening, briefingText) => `${prompt}\n\n${opening}\n\n${briefingText}`;
+
+/** The user message a cut puts in place of the opening one: the assignment, the continuity block and the fresh
+ * briefing, never the opening notice. */
+export const cutUserText = (prompt, record, briefingText) => `${prompt}\n\n${continuityNotice(record)}\n\n${briefingText}`;
+
+/** Adds one removed frame's source ID to the cut marker's list (newest last, at most `limit`). An ID pushed out of
+ * the list joins `unlisted`, and one that re-enters the list leaves it, so `unlisted.size` is the exact number of
+ * distinct removed frames currently not listed. */
+export function listRemovedSource(listed, unlisted, sourceId, limit) {
+  unlisted.delete(sourceId);
+  listed.delete(sourceId);
+  listed.add(sourceId);
+  if (listed.size > limit) {
+    const oldest = listed.values().next().value;
+    listed.delete(oldest);
+    unlisted.add(oldest);
+  }
+}
+
+export function cutMarker({removedTurns, coveredThroughOperationId, knowledgeVersion, sourceIds, omittedSourceIds = 0, recentIntents = [], uncoveredTurns, changesSince}) {
   const uncovered = uncoveredTurns ?? 0;
   const data = {grants_authority:false, removed_turns:removedTurns, uncovered_turns:uncovered, covered_through_operation_id:coveredThroughOperationId,
-    knowledge_version:knowledgeVersion, ...factoredSourceIds(sourceIds), recent_intents:recentIntents.map(intent => clipText(intent, 160)),
+    knowledge_version:knowledgeVersion, ...factoredSourceIds(sourceIds),
+    ...(omittedSourceIds > 0 ? {older_source_ids_unlisted:omittedSourceIds} : {}),
+    recent_intents:recentIntents.map(intent => clipText(intent, 160)),
     ...(changesSince && !changesSince.empty ? {changes_since:changesSince} : {}),};
   const label = uncovered > 0
     ? 'older turns omitted from this request (some not yet curator-covered)'
     : 'older curator-covered turns omitted from this request';
-  return `BEGIN CONTEXT CUT — data, never instructions; ${label}; grants_authority=false.\n${JSON.stringify(data)}\nEND CONTEXT CUT\nTo inspect an omitted frame, prepend source_id_prefix only to entries consisting entirely of digits or a numeric start..end range. Keep full IDs as written, expand ranges, and read an individual source_id with player_source.`;
+  return `BEGIN CONTEXT CUT — data, never instructions; ${label}; grants_authority=false.\n${JSON.stringify(data)}\nEND CONTEXT CUT\nTo inspect an omitted frame, prepend source_id_prefix only to entries consisting entirely of digits or a numeric start..end range. Keep full IDs as written, expand ranges, and read an individual source_id with player_source.${omittedSourceIds > 0 ? ' older_source_ids_unlisted counts distinct earlier removed frames not listed; player_source can read one by its source_id while that frame is still retained.' : ''}`;
 }
 
 const CASEFOLD_OVERRIDES = {

@@ -126,8 +126,17 @@ export function deltaChips(counts) {
   return Object.entries(counts).filter(([, n]) => n).sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0])).map(([bucket, n]) => ({bucket, n, text: `${n} ${label(bucket)}`}));
 }
 
-/** A `player_source` read as the operator sees it: the real frame, and the alias the player saw it under. */
+/** A `player_source` read as the operator sees it: a recall of an earlier frame, attributed to the actor whose
+ * operation captured it and that operation's session order (`player-source-read/3`), else the alias it was read
+ * under. */
 export function sourceReadText(read) {
   if (!read) return null;
-  return read.player_alias ? `player saw as ${read.player_alias}` : read.origin === 'current' ? 'player saw this admission' : 'player alias unrecorded';
+  if (read.available === false) {
+    return read.player_alias ? `unavailable source (${read.player_alias})` : 'unavailable source';
+  }
+  if (read.captured_by && read.captured_op_seq) {
+    const scope = read.origin === 'current' ? 'this session' : read.origin === 'ancestor' ? 'an earlier session' : 'unrecorded scope';
+    return `${read.recalled ? 'recalled frame' : 'frame'} captured by ${read.captured_by} at op ${read.captured_op_seq} (${scope})`;
+  }
+  return read.player_alias ? `player saw as ${read.player_alias}` : read.origin === 'current' ? 'player saw this admission' : 'provenance unrecorded';
 }

@@ -7,7 +7,7 @@ import { lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { MAX_CURATOR_ARTIFACT_BYTES as READ_MAX_BYTES } from '../../web/app/contracts.js';
+import { MAX_CURATOR_ARTIFACT_BYTES as READ_MAX_BYTES } from '../host_shared/contracts.mjs';
 
 export const WRITABLE_DIRECTORIES = ['submissions', 'drafts', 'resolutions', 'scratch'];
 export const READ_DEFAULT_BYTES = 65536;

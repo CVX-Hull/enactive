@@ -24,14 +24,14 @@ and all request and tool projections. Current telemetry retires `player-agenda`.
 
 ## Telemetry
 
-Stdout is JSONL telemetry version 19. The driver rejects other versions for live
+Stdout is JSONL telemetry version 20. The driver rejects other versions for live
 accounting. Each line has `type`. The driver ignores event kinds it does not
 account for, and observers project only known kinds.
 
 | Event | Contract |
 | --- | --- |
-| `host-start` | Exactly once and first after admitted inputs, with `telemetry_version:19` and `schema:"player-host/19"`. It records `session_affinity_id` and the route's `context_cut`, including null when cuts are disabled. `provider_routing` records the configured routing policy with one or two tags in both `only` and `order`, or null on a direct route. `endpoint_costs` records the frozen rates per declared endpoint on a two-endpoint route and is null otherwise. |
-| `tail-notice` | One per request that actually placed a notice (`100%`, `50%`, `25%`, `12.5%` of the warning threshold; earlier notices stay in the history without a new event): `request_id`, `kinds` (`context-capacity`, `orderly_stop`, `premise-degraded`, `parked-recheck`, `resume-degraded`, `stall-detected`, `pre-cut-watermark`, `strategic-review`, `recurrence-cue`) and the context `tokens` estimate. Event notices deduplicate until their condition changes. The driver ignores this event. |
+| `host-start` | Exactly once and first after admitted inputs, with `telemetry_version:20` and `schema:"player-host/20"`. It records `session_affinity_id` and the route's `context_cut`, including null when cuts are disabled. `provider_routing` records the configured routing policy with one or two tags in both `only` and `order`, or null on a direct route. `endpoint_costs` records the frozen rates per declared endpoint on a two-endpoint route and is null otherwise. |
+| `tail-notice` | One per request that actually placed a notice (`100%`, `50%`, `25%`, `12.5%` of the warning threshold; earlier notices stay in the history without a new event): `request_id`, `kinds` (`context-capacity`, `orderly_stop`, `premise-degraded`, `parked-recheck`, `resume-degraded`, `stall-detected`, `pre-cut-watermark`, `strategic-review`, `recurrence-cue`), the context `tokens` estimate and `lines`, the exact host-authored notice text placed as `{kind, text}` rows in placement order (a `pre-cut-watermark` row includes any fenced `[id, ready_when, abandon_when]` plan tuples). Event notices deduplicate until their condition changes. The driver ignores this event. Because its lines can quote player-authored plan conditions, it is restricted audit evidence: the [trace projection](measurement-tools.md#trace-projection) never projects it, so it never reaches the curator. |
 | `broker-refusal` | One per upstream request the spend broker refuses: `code` (the broker's refusal code, such as `spend-reserve-reached`, `broker-revoked`, `rate-breaker-open`, `concurrency-limit` or `unpriced-model`), a bounded `message`, `request_id`, `actor_id`, `purpose` and the HTTP `status` (`402` for policy refusals, `503` with `Retry-After` for transient admission refusals `rate-breaker-open` and `concurrency-limit`, `502`/`504` for upstream transport failures). A revoked capability (`broker-revoked`) stops the host. Consumed by the live driver to issue `orderly_stop` when ordinary-work admission fails before the host's 2 s wait expires; verified pre-dispatch `5xx` transient refusals (`X-Enactive-Broker-Dispatched: 0`) may enter bounded local `broker-transient-wait` recovery in the same warm actor. |
 | `request-start` | Every observed HTTP start, including retries and failures, with one contiguous sequence `request-1` onward and `purpose:"player"`. Use the same purpose on completion. |
 | `knowledge-coverage` | Bounded milestone with `stage` (`staged`, `adopted`, `refused`, or `restored`), `actor_id`, nullable `version` and `operation_id`, and `milestone_wall` in Unix seconds. A refusal carries an enumerated `reason`. Adoption carries the actual `request_id` and `ops_uncovered_at_request_start`. |
@@ -63,7 +63,7 @@ events. See the [stream-start decision](../decisions/owner-decisions.md#player-s
 
 ### Working-state commit evidence
 
-In telemetry version 19, `working-state-commit.commit_sha256` is the SHA-256 of the
+In telemetry version 20, `working-state-commit.commit_sha256` is the SHA-256 of the
 exact bytes of `working-state-commits/v<ordinal>.json`, and `state_sha256` is the
 digest of the committed `player-working-state/5` state it holds. Each envelope names
 its `cause` and its parent commit digest. On a persistence failure, the host settles
@@ -106,8 +106,10 @@ eviction and any new tail notice until the next response reports usage.
   `uncovered_turns` (exact non-negative integer count of omitted turns not yet covered by
   `covered_through_operation_id`; `0` on covered cuts and healing toward `0` as coverage
   catches up),
-  `cumulative_removed_turns`, `tokens_after`, `briefing_tokens`, `images_after`
-  and `source_ids_count` for the cumulative distinct sources. The logical request
+  `cumulative_removed_turns`, `tokens_after`, `briefing_tokens`, `images_after`,
+  `source_ids_count` for the bounded count of removed `source_ids` listed on the cut marker, and `continuity`: the exact
+  mechanical JSON record of the [host continuity block](player-host.md#coverage-gated-context-cut)
+  the cut delivered, so an offline replay can rebuild the cut's first user message. The logical request
   carrying the cut gets a `knowledge-delivery` with `kind: "briefing"` and explicit
   `outcome` (`delivered` or `undelivered`), plus a `context-cut-overflow` event when
   its first HTTP attempt starts and `changes_since.overflow` is non-null.

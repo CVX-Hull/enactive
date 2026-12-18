@@ -86,8 +86,17 @@ def test_player_guide_states_pin_kind_effects_and_parked_item_review():
     assert "list stale ones you no longer intend to pursue in `closed`" in guide
     assert "verify an item's `ready_when` condition before making it `active` again" in guide
     assert "`ready_when` is an observable condition for pursuing an item. A parked item requires one." in guide
-    assert "When you keep an item's `id`, omit either condition to retain its value." in guide
+    # Status-sensitive commitment lifecycle (#1445): omitted conditions survive only an unchanged status.
+    assert "When you keep an item's `id` and `status`, omit either condition to retain its value." in guide
+    assert ("parking an item needs its `ready_when` in that update, activating it clears `ready_when` unless you "
+            "send one, and every switch between `active` and `parked` must send `abandon_when`, either restated or "
+            "`null`, even when it was already empty.") in guide
+    assert "never the continued absence of its `ready_when`" in guide
     assert "Use `null` to clear `abandon_when` or an active item's `ready_when`." in guide
+    # A routine cut is never a reload, and a recalled frame is never the current screen.
+    assert "your one-time opening notice is not repeated" in guide
+    assert "its result is a recalled earlier frame, never the current screen" in guide
+    assert "`[id, ready_when, abandon_when]`" in guide
     assert "cuts since parking (`parked_cuts`)" in guide
     assert ("When `strategic-review` flags an unchanged active item, reassess observed capability gains, obstacles and "
             "alternatives against its `abandon_when` and your `aim`." in guide)

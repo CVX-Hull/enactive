@@ -364,7 +364,7 @@ class Sessions:
 VERSION_FILE = re.compile(r'v(0|[1-9][0-9]*)\.json')
 SESSION_ID_RE = re.compile(r'[0-9a-f]{32}')
 COVERED_PREFIX_FILE = 'covered-prefix.json'
-COVERED_PREFIX_SCHEMA = 'curator-covered-prefix/1'
+COVERED_PREFIX_SCHEMA = 'curator-covered-prefix/2'
 
 
 def delivery_target(run: Path, *, session_id: str | None = None, root: Path = ROOT) -> tuple:
@@ -509,7 +509,7 @@ class Delivery:
         with runner.lock:
             prefix = runner.covered_prefix()
             if prefix['restore'] is not None:
-                return dict(schema=COVERED_PREFIX_SCHEMA, session=self.session, actor=None, actor_id=None,
+                return dict(schema=COVERED_PREFIX_SCHEMA, session=self.session, actor_id=None,
                             operation_id=None, version=None, restored=True)
             end = prefix['end']
             if end is None or not SESSION_ID_RE.fullmatch(end['operation']) or not runner.confirmed_numbers:
@@ -518,7 +518,7 @@ class Delivery:
         actor_id_ordinal(end['actor_id'])
         if number > self.last:
             return None
-        return dict(schema=COVERED_PREFIX_SCHEMA, session=self.session, actor=end['actor_id'], actor_id=end['actor_id'],
+        return dict(schema=COVERED_PREFIX_SCHEMA, session=self.session, actor_id=end['actor_id'],
                     operation_id=end['operation'], version=f'v{number}', restored=False)
 
 

@@ -1,4 +1,4 @@
-"""Current contract identifiers shared by producers and the spectator."""
+"""Current contract identifiers shared by producers, both hosts and the spectator."""
 
 import argparse
 import json
@@ -21,12 +21,17 @@ COMPUTER_RECEIPT = 'computer-receipt/2'
 CAMPAIGN_RUN = 'campaign-run/19'
 PLAYER_DRIVER = 'player-driver/11'
 CAMPAIGN_RECEIPT = 'campaign-receipt/11'
-PLAYER_HOST = 'player-host/19'
-PLAYER_HOST_TELEMETRY = 19
-PLAYER_HOST_INPUTS = 'player-host-inputs/8'
+PLAYER_HOST = 'player-host/20'
+PLAYER_HOST_TELEMETRY = 20
+PLAYER_HOST_INPUTS = 'player-host-inputs/9'
 DELIVERED_KNOWLEDGE = 'delivered-knowledge/7'
 PLAYER_KNOWLEDGE = 'player-knowledge/5'
-PLAYER_SOURCE_READ = 'player-source-read/2'
+PLAYER_SOURCE_READ = 'player-source-read/3'
+#: Where a `player-source-read/3` frame came from: the current mechanical session or a same-lineage ancestor.
+SOURCE_ORIGIN_SCOPES = ('current-session', 'ancestor-session')
+#: The fixed recall label on every available `player-source-read/3` result (LLM-visible).
+SOURCE_RECALL_NOTE = ('Recalled frame captured at origin.op_seq by origin.actor; '
+                      'not a new observation of the current screen.')
 PLAYER_JOURNAL = 'player-journal/3'
 PLAYER_WORKING_STATE = 'player-working-state/5'
 PLAYER_HINT = 'player-hint/2'
@@ -168,45 +173,57 @@ CONTRACTS: dict[str, str] = dict(
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+#: The browser's copy: the spectator serves only `web/app/`, so it keeps its own generated module.
 GENERATED_PATH = Path('web/app/contracts.js')
+#: The neutral copy the player and curator hosts import, outside the spectator application (ADR 008).
+SHARED_PATH = Path('tools/host_shared/contracts.mjs')
+GENERATED_PATHS = (SHARED_PATH, GENERATED_PATH)
 HEADER = '// Generated from harness/contracts.py — run: python -m harness.contracts --write'
 
 
 def render_js() -> bytes:
     mapping = json.dumps(CONTRACTS, indent=2)
     exports = '\n'.join(f'export const {name} = CONTRACTS.{name};' for name in CONTRACTS)
-    fields = dict(MAX_SOURCE_IMAGE_BYTES=MAX_SOURCE_IMAGE_BYTES,
+    fields = dict(PLAYER_HOST_TELEMETRY=PLAYER_HOST_TELEMETRY, MAX_SOURCE_IMAGE_BYTES=MAX_SOURCE_IMAGE_BYTES,
                   MAX_CURATOR_ARTIFACT_BYTES=MAX_CURATOR_ARTIFACT_BYTES)
     shared = '\n'.join(f'export const {name} = {json.dumps(value)};' for name, value in fields.items())
     return f'{HEADER}\nexport const CONTRACTS = Object.freeze({mapping});\n\n{exports}\n\n{shared}\n'.encode('utf-8')
 
 
-def check_generated(root: Path = ROOT) -> str | None:
-    expected = render_js()
-    path = root / GENERATED_PATH
+def _check_one(root: Path, relative: Path, expected: bytes) -> str | None:
+    path = root / relative
     remedy = 'Run: python -m harness.contracts --write'
     try:
         actual = path.read_bytes()
     except FileNotFoundError:
-        return f'{GENERATED_PATH} is missing. {remedy}'
+        return f'{relative} is missing. {remedy}'
     if actual == expected:
         return None
     actual_lines = actual.decode('utf-8', errors='replace').splitlines(keepends=True)
     expected_lines = expected.decode('utf-8').splitlines(keepends=True)
     for number, (old, new) in enumerate(zip(actual_lines, expected_lines), start=1):
         if old != new:
-            return f'{GENERATED_PATH}:{number} differs from harness/contracts.py. {remedy}\n- {old!r}\n+ {new!r}'
-    return f'{GENERATED_PATH} has {len(actual_lines)} lines, expected {len(expected_lines)}. {remedy}'
+            return f'{relative}:{number} differs from harness/contracts.py. {remedy}\n- {old!r}\n+ {new!r}'
+    return f'{relative} has {len(actual_lines)} lines, expected {len(expected_lines)}. {remedy}'
+
+
+def check_generated(root: Path = ROOT) -> str | None:
+    """Both generated modules must hold exactly the current rendering."""
+    expected = render_js()
+    errors = [error for relative in GENERATED_PATHS if (error := _check_one(root, relative, expected))]
+    return '\n'.join(errors) or None
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--write', action='store_true', help='regenerate the JavaScript module')
-    mode.add_argument('--check', action='store_true', help='check that the generated module is current')
+    mode.add_argument('--write', action='store_true', help='regenerate the JavaScript modules')
+    mode.add_argument('--check', action='store_true', help='check that the generated modules are current')
     args = parser.parse_args()
     if args.write:
-        (ROOT / GENERATED_PATH).write_bytes(render_js())
+        for relative in GENERATED_PATHS:
+            (ROOT / relative).parent.mkdir(parents=True, exist_ok=True)
+            (ROOT / relative).write_bytes(render_js())
     elif error := check_generated():
         print(error, file=sys.stderr)
         return 1

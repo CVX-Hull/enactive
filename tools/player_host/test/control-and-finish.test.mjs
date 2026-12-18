@@ -25,7 +25,7 @@ test('declared inherited control gates startup until its bound command arrives',
   const control=new PassThrough();
   const running=runHost({knowledge:emptyKnowledge(),session:stopCommand.session,actorId:stopCommand.actor_id,pendingControlId:stopCommand.id,control,
     configuration:route(),mcpConfig:{command:resolve(python),args:[fixture],cwd:tmpdir(),enabled:true,required:true,enabled_tools:['observe'],startup_timeout_sec:2,tool_timeout_sec:2},
-    context:'Frozen player guide',prompt:'Ongoing task',model:model.id,effort:'off',fetch:async()=>{fetches++;return reply(null,[['player_finish',{disposition:'external_stop_complete',report:'Stopped',source_ids:[],control_id:stopCommand.id}]]);}});
+    context:'Frozen player guide',opening:'Actor opening: offline fixture.', prompt:'Ongoing task',model:model.id,effort:'off',fetch:async()=>{fetches++;return reply(null,[['player_finish',{disposition:'external_stop_complete',report:'Stopped',source_ids:[],control_id:stopCommand.id}]]);}});
   await realDelay(30);
   assert.deepEqual([connections,fetches,dispatches],[0,0,0],'parent scheduling delay cannot permit successor work');
   control.write(JSON.stringify(stopCommand)+'\n');
@@ -40,7 +40,7 @@ for(const ending of ['eof','wrong-id']) test(`pending startup control ${ending} 
   const control=new PassThrough();
   const running=runHost({knowledge:emptyKnowledge(),session:stopCommand.session,actorId:stopCommand.actor_id,pendingControlId:stopCommand.id,control,
     configuration:route(),mcpConfig:{command:resolve(python),args:[fixture],cwd:tmpdir(),enabled:true,required:true,enabled_tools:['observe'],startup_timeout_sec:2,tool_timeout_sec:2},
-    context:'Frozen guide',prompt:'Ongoing task',model:model.id,effort:'off',fetch:async()=>{fetches++;throw Error('No fetch');}});
+    context:'Frozen guide',opening:'Actor opening: offline fixture.', prompt:'Ongoing task',model:model.id,effort:'off',fetch:async()=>{fetches++;throw Error('No fetch');}});
   if(ending==='eof')control.end();else control.write(JSON.stringify({...stopCommand,id:'f'.repeat(32)})+'\n');
   const result=await running;
   assert.equal(result.ok,false);assert.deepEqual([connections,fetches],[0,0]);
@@ -217,16 +217,17 @@ async function production(t,sequence,{configuration=route(),onEvent,onStart,pend
     if(name==='computer_input')return inputResult;
     if(name==='computer_observe'&&observations){
       const n=++observed;
-      return {content:[{type:'text',text:`Observation ${n}`},{type:'image',data:png,mimeType:'image/png'}],
+      // Screen text makes each removed turn outweigh a cut's fixed continuity record and marker.
+      return {content:[{type:'text',text:`Observation ${n}\n${'Fixture screen text. '.repeat(60)}`},{type:'image',data:png,mimeType:'image/png'}],
         structuredContent:{schema:'player-computer-operation/2',kind:'observe',status:'completed',actor_id:stopCommand.actor_id,
-          session:stopCommand.session,operation_id:n.toString(16).padStart(32,'0'),source:{source_id:`${stopCommand.session}-${n}`}}};
+          session:stopCommand.session,operation_id:n.toString(16).padStart(32,'0'),seq:n,source:{source_id:`${stopCommand.session}-${n}`}}};
     }
     return {content:[{type:'text',text:`${name} ok`}]};
   });
   const control=new PassThrough(),events=[],payloads=[];let index=0;
   onStart?.(control,events,payloads);
   const result=await runHost({knowledge:knowledgeUpdates?knowledge('v1'):emptyKnowledge(),knowledgeUpdates,session:stopCommand.session,actorId:stopCommand.actor_id,pendingControlId,control,
-    configuration,workingState,context:await readFile(resolve(repoRoot,'docs/player-guide.md'),'utf8'),prompt:'Offline mission',model:model.id,effort:'off',
+    configuration,workingState,context:await readFile(resolve(repoRoot,'docs/player-guide.md'),'utf8'),opening:'Actor opening: offline fixture.', prompt:'Offline mission',model:model.id,effort:'off',
     mcpConfig:{command:resolve(python),args:[],cwd:tmpdir(),enabled:true,required:true,enabled_tools:defs.map(def=>def.name),startup_timeout_sec:2,tool_timeout_sec:2},
     fetch:async(_url,init)=>{payloads.push(JSON.parse(init.body));await beforeFetch?.(payloads.length);return sequence[index++];},
     onEvent:event=>{events.push(event);onEvent?.(event,control,payloads);}});
@@ -335,13 +336,13 @@ test('stop (d): a demonstrably due context cut is fenced while the stop is visib
     const sequence=[observe(),observe(),observe(),observe(),finishStop()];
     const configuration={...route(),context_cut:{high_mark:90_000,low_mark:80_000,min_free:1},max_context_images:1};
     return production(t,sequence,{configuration,observations:true,knowledgeUpdates:list,beforeFetch:n=>n===2||n===3?publish(n-1):undefined,
-      // Baseline triggers its first due cut on request-4 (once removed turns outweigh the cut marker); send the stop at the preceding tool result.
-      onEvent:(event,control)=>{if(stop&&event.type==='tool-result'&&event.request_id==='request-3')send(control);}});
+      // Baseline triggers its first due cut on request-3 (once removed turns outweigh the cut's continuity record and marker); send the stop at the preceding tool result.
+      onEvent:(event,control)=>{if(stop&&event.type==='tool-result'&&event.request_id==='request-2')send(control);}});
   };
   const baseline=await run(false);
   const cuts=value=>value.events.filter(event=>event.type==='context-cut'&&event.outcome==='cut');
   assert.ok(cuts(baseline).length>=1,'cut is due without the stop '+JSON.stringify(baseline.events.filter(event=>/cut|knowledge/.test(event.type))));
-  assert.equal(cuts(baseline)[0].request_id,'request-4');
+  assert.equal(cuts(baseline)[0].request_id,'request-3');
   const stopped=await run(true);
   assert.equal(cuts(stopped).length,0);
   assert.ok(stopped.payloads.at(-1).messages.some(message=>JSON.stringify(message).includes('Automation control: orderly stop requested')));

@@ -10,6 +10,7 @@ from typing import Any
 import uuid
 
 from .computer.protocol import ControlError, canonical, closed
+from .contracts import SOURCE_RECALL_NOTE
 from .computer.runtime import ComputerRuntime
 from .player.contracts import PlayerError, common_arguments, hint_about, hint_kind, references
 from .player.journal import Journal
@@ -82,11 +83,13 @@ class Application:
             return 'uncertain' if self.journal.hint_exists(identity, actor_id) else 'none'
 
     def read_player_source(self, identity: str, actor_id: str | None = None) -> tuple[dict[str, Any], bytes | None]:
-        """Resolve `identity` under uniform frozen-eligibility + live-disclosure rules (`player-source-read/2`).
+        """Resolve `identity` under uniform frozen-eligibility + live-disclosure rules (`player-source-read/3`).
 
         Current-session frames stay clickable (`issue_source` called); ancestor/historical frames never
         call `issue_source` (`clickable: false`) and return structured `status: "unavailable"` on failure
-        without tripping live `runtime.stop`.
+        without tripping live `runtime.stop`. Every available frame names the actor and operation that captured
+        it (`origin`, never the reader) and carries the fixed recall label, so a recalled frame never reads as a
+        new observation.
         """
         now = time.time()
         with self.serial:
@@ -105,6 +108,10 @@ class Application:
                 if len(png) > IMAGE_LIMIT:
                     return dict(schema=SOURCE_READ_SCHEMA, status='unavailable', source_id=identity,
                                 reason='image-limit', read_wall=now), None
+                captured = self._capture_origin(identity)
+                if captured is None:
+                    return dict(schema=SOURCE_READ_SCHEMA, status='unavailable', source_id=identity,
+                                reason='integrity-failed', read_wall=now), None
                 value.pop('state')
                 self._disclosed_sources.add(identity)
                 envelope: dict[str, Any] = dict(
@@ -112,7 +119,9 @@ class Application:
                     status='available',
                     source_id=identity,
                     source=value,
-                    origin=dict(session=self.runtime.session, actor=actor_id, op_seq=None),
+                    origin=dict(session=self.runtime.session, actor=captured[0], op_seq=captured[1],
+                                scope='current-session'),
+                    recall=SOURCE_RECALL_NOTE,
                     clickable=True,
                     read_wall=now,
                 )
@@ -138,7 +147,8 @@ class Application:
                     status='available',
                     source_id=identity,
                     source=value,
-                    origin=origin,
+                    origin=dict(origin, scope='ancestor-session'),
+                    recall=SOURCE_RECALL_NOTE,
                     clickable=False,
                     read_wall=now,
                 )
@@ -149,6 +159,16 @@ class Application:
 
             return dict(schema=SOURCE_READ_SCHEMA, status='unavailable', source_id=identity,
                         reason='unknown-or-out-of-scope', read_wall=now), None
+
+    def _capture_origin(self, identity: str) -> tuple[str, int] | None:
+        """The actor and session operation sequence that captured a current-session frame, from the store's own
+        operation join (the same join the lineage source index records for ancestors)."""
+        store = self.runtime.store
+        with store.lock:
+            row = store.connection.execute(
+                'SELECT operations.actor, sources.op_seq FROM sources JOIN operations ON operations.seq = sources.op_seq '
+                'WHERE sources.id = ?', (identity,)).fetchone()
+        return (row[0], row[1]) if row is not None and isinstance(row[0], str) and type(row[1]) is int else None
 
     def _journal_source(self, identity: str) -> tuple[str, dict | None, bytes | None]:
         envelope, png = self.read_player_source(identity)

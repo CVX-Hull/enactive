@@ -44,7 +44,7 @@ class Campaign:
 
     def event(self, actor, **event):
         if actor not in self.traces:
-            self.traces[actor] = [dict(type='host-start', schema='player-host/19', telemetry_version=19,
+            self.traces[actor] = [dict(type='host-start', schema='player-host/20', telemetry_version=20,
                                        session=self.session, actor_id=actor)]
         self.traces[actor].append(event)
 
@@ -600,7 +600,7 @@ def _freeze_actor(campaign, actor, state, *, board_tip=None):
         (actor_dir / 'board-tip.json').write_bytes(bt_raw)
         files['board-tip.json'] = _sha(bt_raw)
     write(actor_dir / 'frozen.json', dict(
-        schema='player-host-inputs/8', session=campaign.session, actor_id=actor, files=files))
+        schema='player-host-inputs/9', session=campaign.session, actor_id=actor, files=files))
     return _sha(ws_raw)
 
 
@@ -911,7 +911,7 @@ def test_aborted_actor_verification_fails_closed_on_missing_or_tampered_evidence
     elif tamper == 'successor-duplicate-host-start':
         host2 = run / 'actors/actor-2/host.jsonl'
         rows2 = [json.loads(line) for line in host2.read_text().splitlines()]
-        rows2.insert(1, dict(type='host-start', schema='player-host/19', telemetry_version=19,
+        rows2.insert(1, dict(type='host-start', schema='player-host/20', telemetry_version=20,
                              session=campaign.session, actor_id='actor-99'))
         host2.write_text(''.join(json.dumps(r) + '\n' for r in rows2))
     elif tamper == 'stray-root-v4-commit':
@@ -1000,7 +1000,7 @@ def test_malformed_frozen_files_and_symlink_actor_dir_exit_cleanly(tmp_path):
     campaign = Campaign(tmp_path / 'bad-frozen')
     campaign.turn('actor-1', 'request-1')
     path = campaign.seal()
-    write(path / 'actors/actor-1/frozen.json', dict(schema='player-host-inputs/8', session=campaign.session,
+    write(path / 'actors/actor-1/frozen.json', dict(schema='player-host-inputs/9', session=campaign.session,
                                                     actor_id='actor-1', files=None))
     with pytest.raises(ValueError, match='frozen files must be a mapping'):
         endurance_eval.evaluate([path])

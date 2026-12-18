@@ -174,7 +174,7 @@ test('Benchmark and Authentic Campaign prompts preserve system prefix, cut conti
     const dir = await mkdtemp(join(tmpdir(),'player-profile-surfaces-'));
     try {
       const {result,events,payloads} = await deliveryScenario(dir,{
-        context:guide, prompt:profile, workingState:stale,
+        context:guide, opening:'Actor opening: offline fixture.', prompt:profile, workingState:stale,
         enabledTools:['computer_observe','computer_input','computer_result','player_handoff'],
         configuration:{context_cut:{low_mark:5_000,high_mark:12_000,min_free:1},max_context_images:20},
         playerFetch:async (turn,_init,_payload,control) => {

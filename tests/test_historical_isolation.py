@@ -125,7 +125,7 @@ def test_historical_entry_points_require_the_indexed_manifest(tmp_path):
     from tests.test_trace_projection import make_long_session
 
     sessions = historical.archive_sessions()
-    assert len(sessions) == 190
+    assert len(sessions) == 196
     for session_id, run_id, telemetry in (
         ('d0895e9bf0bd45ac8bde22ce7978a84c', 'post-continuity-1339-691b9020-s01', 18),
         ('e706d0f1fc3e4f7381a330053344b5fd', 'post-continuity-1339-9264cf7f-s01', 18),
@@ -138,6 +138,8 @@ def test_historical_entry_points_require_the_indexed_manifest(tmp_path):
         assert entry.combination.versions == dict(
             driver='player-driver/11', host=f'player-host/{telemetry}', host_telemetry=telemetry,
             manifest='campaign-run/19', receipt='campaign-receipt/11', run_ending='campaign-watch-terminal/5',
+            # The player-host/19 combinations also name their plan version to tell the two apart.
+            **(dict(working_state='player-working-state/4') if telemetry == 19 else {}),
         )
     assert historical.archived_manifests() == {
         name: entry.combination.versions['manifest'] for name, entry in sessions.items()

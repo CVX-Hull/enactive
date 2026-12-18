@@ -7,7 +7,7 @@ status: active
 # Pi player host
 
 This private package is the Pi-based adapter that implements the host-neutral
-[player-host contract](../../docs/contracts/player-host.md) (`player-host/19`);
+[player-host contract](../../docs/contracts/player-host.md) (`player-host/20`);
 the campaign driver selects it only through the package's frozen `host.argv`.
 The [player interface component](../../docs/components/player-interface.md) describes
 the adapter's place in the run.
@@ -20,7 +20,7 @@ is independent of whether a particular model passes gameplay qualification.
 
 ## Invocation and settlement
 
-See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--working-state`, `--working-state-out` and `-o`. Optional flags are `--knowledge-updates`, `--inputs-manifest`, `--operational-notes` and `--parent-board-tip`).
+See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--opening`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--working-state`, `--working-state-out` and `-o`. Optional flags are `--knowledge-updates`, `--inputs-manifest`, `--operational-notes` and `--parent-board-tip`).
 
 The runner requires regular files of at most 1 MiB for the route, MCP table,
 context and prompt. The delivered knowledge file has no text-size cap. Stdin
@@ -39,7 +39,7 @@ No fake-provider CLI is exposed.
 
 ## Frozen route and serving tier
 
-The closed route requires `schema: "player-host/19"`, `model`, `broker_url`,
+The closed route requires `schema: "player-host/20"`, `model`, `broker_url`,
 `request_timeout_seconds`, `service_tier`, `max_context_images`,
 `context_image_block`, `context_reserve_tokens`, `endpoint_costs`
 and `context_cut`. The block is an integer in `[1, max_context_images]`. The
@@ -560,12 +560,12 @@ Cut projection retains earlier update notices unless their assertions are
 represented in the new briefing or marker. Delivery telemetry records
 `delivered` after a successful priced response (with typed `printed` briefing IDs on `kind: "briefing"`), `undelivered` on a terminal
 delivery failure, `refused` for rejected input, and `empty-suppressed` for
-version adoption with no player-facing changes. Host telemetry version is 19.
+version adoption with no player-facing changes. Host telemetry version is 20.
 
 ## Private Operational Notes
 
 The driver can pass `--operational-notes` with `--inputs-manifest`. The
-`player-host-inputs/8` manifest carries `session`, `actor_id`,
+`player-host-inputs/9` manifest carries `session`, `actor_id`,
 `operational_notes_sha256`, the driver's `files` hash map, and
 `knowledge_updates` (filename or null). The host checks the schema and
 actor/session binding plus the SHA-256 of the exact Notes bytes before parsing.
@@ -587,9 +587,10 @@ when a goal, premise or readiness condition changes. `aim` (`<= 320` UTF-8 bytes
 the overarching objective across cuts and lifecycle boundaries (omitting `aim` preserves it; `null` clears it).
 The plan allows up to six items,
 at most one `active`, an observable `ready_when` on every parked item (optional on the
-active one), optional `abandon_when` on either status and host-owned per-item `progress: {decisions, rewrites, cuts}`, and up to six earned `refs` per item. A kept ID that omits `ready_when`
-retains its prior value, and an explicit `null` clears it on the active item. The same retention applies to
-`abandon_when`, which can be cleared on either status. Both conditions are bounded to 160 UTF-8 bytes. The host
+active one), optional `abandon_when` on either status and host-owned per-item `progress: {decisions, rewrites, cuts}`, and up to six earned `refs` per item. A kept ID that keeps its status and omits a
+condition retains its prior value; an explicit `null` clears `ready_when` on the active item and `abandon_when`
+on either status. A status switch is stricter: parking needs `ready_when`, activating clears an omitted
+`ready_when`, and every `active`/`parked` switch must send `abandon_when` (text or `null`). Both conditions are bounded to 160 UTF-8 bytes. The host
 assigns IDs, writes each parked item's `parked_at_cut` anchor (kept while the item stays
 parked), tracks per-item `progress` (flushed at commits and surfaced with live accrued delta in notices), shows the derived `parked_cuts` in the plan view, preserves the stamp of an unchanged
 ref, keeps the newest six removed rows as `recent_closed`, and returns the

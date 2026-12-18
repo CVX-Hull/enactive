@@ -251,6 +251,16 @@ def test_the_readable_host_files_hold_no_python_but_the_launcher():
     files = [f for root in inside for f in ([root] if root.is_file() else root.rglob('*'))]
     assert [f for f in files if f.suffix == '.py'] == [host/'launch.py']
     assert not [f for f in files if '__pycache__' in f.parts]
+    # The neutral shared root holds only the generated contract constants and the Retry-After reading.
+    assert sorted(f.name for f in runtime.SHARED_DIR.iterdir()) == ['contracts.mjs', 'retry-after.mjs']
+
+
+def test_the_curator_host_imports_contracts_from_the_neutral_module_and_not_the_spectator():
+    for name in ('host.mjs', 'run.mjs', 'workspace-tools.mjs'):
+        source = (runtime.HOST_DIR/name).read_text()
+        assert 'web/app' not in source, name
+    assert "from '../host_shared/contracts.mjs'" in (runtime.HOST_DIR/'run.mjs').read_text()
+    assert "from '../host_shared/retry-after.mjs'" in (runtime.HOST_DIR/'host.mjs').read_text()
 
 
 @native

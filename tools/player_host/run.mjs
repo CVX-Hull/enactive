@@ -3,7 +3,7 @@ import { link, lstat, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/pro
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
-import { MAX_SOURCE_IMAGE_BYTES } from '../../web/app/contracts.js';
+import { MAX_SOURCE_IMAGE_BYTES } from '../host_shared/contracts.mjs';
 import { parseBoardTip, parseWorkingState, persistWorkingStateCommit, readBoardTip, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
 import { parseDeliveredKnowledgeJson } from './knowledge.mjs';
 import { readOperationalNotes } from './operational-notes.mjs';
@@ -11,7 +11,7 @@ import { INPUT_LIMIT_BYTES, HOST_TELEMETRY, HostError, runHost, validateConfigur
 
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 
-// player-host/19 modes: `run` hosts one actor, `validate` checks route and MCP
+// player-host/20 modes: `run` hosts one actor, `validate` checks route and MCP
 // table offline. Each required flag occurs exactly once and each optional flag at
 // most once; values are non-empty. The flag set is closed.
 function parseFlags(argv, required, optional = new Set()) {
@@ -146,12 +146,13 @@ process.on('SIGTERM', cancel);
 try {
   if (mode !== 'run') throw new HostError('invalid-arguments');
   const args = parseFlags(process.argv.slice(3), new Set(['--config', '--mcp-config', '--context', '--prompt',
-    '--session', '--actor-id', '--pending-control-id', '--delivered-knowledge', '--model', '--effort',
+    '--opening', '--session', '--actor-id', '--pending-control-id', '--delivered-knowledge', '--model', '--effort',
     '--working-state', '--working-state-out', '-o']),
     new Set(['--knowledge-updates', '--inputs-manifest', '--operational-notes', '--parent-board-tip']));
-  const [route, mcp, context, prompt, knowledge, stateBytes, operationalNotes] = await Promise.all([
+  const [route, mcp, context, prompt, opening, knowledge, stateBytes, operationalNotes] = await Promise.all([
     readBounded(args['--config'], controller.signal), readBounded(args['--mcp-config'], controller.signal),
     readBounded(args['--context'], controller.signal), readBounded(args['--prompt'], controller.signal),
+    readBounded(args['--opening'], controller.signal),
     readFile(args['--delivered-knowledge'], {encoding:'utf8', signal:controller.signal}),
     readBounded(args['--working-state'], controller.signal, WORKING_STATE_MAX_BYTES + 1, true),
     readOperationalNotes(args, path => readBounded(path, controller.signal, INPUT_LIMIT_BYTES, true)),
@@ -175,7 +176,7 @@ try {
     throw new HostError('invalid-board-tip');
   }
   let settlement;
-  const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt,
+  const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt, opening,
     operationalNotes, workingState, workingStateSources, boardTip,
     persistWorkingStateCommit:(ordinal, bytes) => persistWorkingStateCommit(commitDir, ordinal, bytes),
     stageWorkingState:state => stageWorkingState(args['--working-state-out'], state),

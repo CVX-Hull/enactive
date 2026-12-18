@@ -5,11 +5,12 @@ from itertools import islice
 import json
 import re
 
-from harness.contracts import HINT_KINDS, PLAYER_JOURNAL, PLAYER_SOURCE_READ
+from harness.contracts import HINT_KINDS, PLAYER_JOURNAL, PLAYER_SOURCE_READ, SOURCE_RECALL_NOTE
 from harness.evaluation.core import context
 from harness.evaluation.core.host import host_facts, record_ids, returned_hits
 from harness.evaluation.core.records import EvaluationError, loads
 from harness.evaluation.core.sources import CURRENT_INPUTS, MANIFEST_SCHEMA, background_requests, read_manifest, read_operations
+from harness.watch_terminal import MAX_SAFE_INT
 from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError
 from .curator import read_rooted
 from .curator_ops import editorial
@@ -21,6 +22,8 @@ from . import frame, views
 #: that is no alias (a raw admission or world label) is withheld, and a citation that is no frame is omitted.
 ALIAS = re.compile(r's(?:0[1-9]|[1-9][0-9]+)')
 SOURCE = re.compile(r'[0-9a-f]{32}-[1-9][0-9]*')
+#: The capturing actor a `player-source-read/3` origin names.
+ACTOR = re.compile(r'actor-[1-9][0-9]{0,15}')
 STATE_KEY = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 CLOCK_CONTROL = re.compile(r'[\x00-\x1f\x7f\ud800-\udfff]')
 HISTORY_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}(?:@v(?:0|[1-9][0-9]{0,15}))?')
@@ -241,22 +244,31 @@ def source_anchor(catalog, runs, source_id, *, location=False):
 
 
 def source_read(call):
-    """The operator's projection of the player-facing source read result."""
+    """The operator's projection of the player-facing source read result, with its recall provenance: the actor
+    whose operation captured the frame, that operation's session order and scope, and whether the result carried
+    the fixed recall label."""
     value = call.result
     if call.tool != 'player_source' or not isinstance(value, dict) or value.get('schema') != PLAYER_SOURCE_READ:
         return None
-    origin = value.get('origin')
-    admission = origin.get('admission') if isinstance(origin, dict) else origin
+    origin = value.get('origin') if isinstance(value.get('origin'), dict) else {}
+    scope = origin.get('scope')
+    actor, op_seq = origin.get('actor'), origin.get('op_seq')
     source = value.get('source') if isinstance(value.get('source'), dict) else {}
     candidates = (value.get('source_id'), source.get('source_id'), call.arguments.get('source_id'))
-    aliases = (admission, value.get('player_alias'), value.get('alias'), call.arguments.get('player_alias'),
+    aliases = (value.get('player_alias'), value.get('alias'), call.arguments.get('player_alias'),
                call.arguments.get('alias'), *candidates)
     alias = next((s for s in aliases if isinstance(s, str) and ALIAS.fullmatch(s)), None)
     real = next((s for s in candidates if isinstance(s, str) and SOURCE.fullmatch(s)), None)
     clickable = value.get('clickable')
+    status = value.get('status')
+    available = True if status == 'available' else False if status == 'unavailable' else None
     return dict(source_id=real, player_alias=alias,
+                available=available,
                 non_clickable=not clickable if type(clickable) is bool else None,
-                origin='current' if admission == 'current' else 'ancestor' if admission == 'ancestor' or alias else None)
+                origin='current' if scope == 'current-session' else 'ancestor' if scope == 'ancestor-session' else None,
+                captured_by=actor if isinstance(actor, str) and ACTOR.fullmatch(actor) else None,
+                captured_op_seq=op_seq if type(op_seq) is int and 0 < op_seq <= MAX_SAFE_INT else None,
+                recalled=value.get('recall') == SOURCE_RECALL_NOTE)
 
 
 def anchors(catalog, runs, values):
