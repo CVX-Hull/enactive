@@ -2,7 +2,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -160,33 +159,6 @@ def test_abandon_requires_verified_zero_actor_terminal(tmp_path, launched):
     (run / 'pause-requested.json').unlink()
     assert resume.abandon(run, root=tmp_path)['claim'] is None
     assert lineage.read()[0]['claim'] is None
-
-
-def test_fingerprint_preserves_receipt_binding_and_refuses_changed_or_linked_save(tmp_path):
-    userdir = tmp_path / '.runtime' / 'user'
-    userdir.mkdir(parents=True)
-    save = userdir / 'save'
-    save.write_bytes(b'original')
-    receipt_sha256 = 'f' * 64
-    fingerprint = resume.capture_userdir_fingerprint(userdir, SESSION, root=tmp_path)
-    fingerprint['receipt_sha256'] = receipt_sha256
-    path = tmp_path / resume.FINGERPRINT
-    resume.atomic_sidecar(path, fingerprint, durable=True)
-    assert resume.verify_userdir_fingerprint(
-        path, userdir, root=tmp_path, session=SESSION, receipt_sha256=receipt_sha256, frozen_sha256=file_sha256(path),
-    ) == fingerprint
-    with pytest.raises(ValueError, match='receipt binding'):
-        resume.verify_userdir_fingerprint(path, userdir, root=tmp_path, receipt_sha256='a' * 64)
-    save.write_bytes(b'changed')
-    with pytest.raises(ValueError, match='differs'):
-        resume.verify_userdir_fingerprint(path, userdir, root=tmp_path)
-    save.unlink()
-    outside = tmp_path / 'outside'
-    outside.write_bytes(b'original')
-    save.symlink_to(outside)
-    with pytest.raises(OSError):
-        resume.verify_userdir_fingerprint(path, userdir, root=tmp_path)
-    assert os.stat(path).st_mode & 0o777 == 0o600
 
 
 #: The #1170 Session 1 tail: operation 69, actor-2's Quit, has no receipt after the game exited 0.

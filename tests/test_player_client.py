@@ -1,5 +1,9 @@
 """The per-actor HTTP adapter's uncertainty fence and handoff sealing, with the service replies stubbed."""
+from http.client import BadStatusLine, IncompleteRead
+import io
 import json
+from types import SimpleNamespace
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 import pytest
@@ -10,7 +14,8 @@ SESSION, ACTOR, HANDOFF = 'a' * 32, 'actor-1', 'c' * 32
 
 
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr('harness.player_client.uuid.uuid4', lambda: SimpleNamespace(hex=HANDOFF))
     config = tmp_path / 'actor.json'
     config.write_text(json.dumps(dict(schema='player-adapter/2', base_url='http://127.0.0.1:9', session=SESSION,
                                       actor_id=ACTOR, token='t' * 32)))
@@ -19,7 +24,8 @@ def client(tmp_path):
 
 def operation(status, handoff=None):
     return dict(schema='computer-operation/2', operation_id=HANDOFF, session=SESSION, actor_id=ACTOR, kind='handoff',
-                status=status, handoff=handoff)
+                status=status, handoff=handoff, created_wall=1., seq=1, settled_through=0,
+                receipts=[], source=None, storage={}, reason='fixture')
 
 
 def sealed():
@@ -112,3 +118,59 @@ def test_stop_requests_join_shares_one_monotonic_deadline():
     elapsed = time.monotonic() - started
     block.set()
     assert elapsed < 0.35, f'expected shared ~0.15s deadline, took {elapsed:.3f}s'
+
+
+@pytest.mark.parametrize('fault', [
+    BadStatusLine('broken HTTP'),
+    IncompleteRead(b'partial'),
+    b'{',
+    b'{"invalid_utf8":"\xff"}',
+    b'{"overflow":1e400}',
+    b'[' * 2048,
+    dict(submission='none', extra=True),
+    dict(submission='no'),
+    dict(submission=[]),
+    dict(operation_id='0' * 32),
+    dict(reason=42),
+    dict(submission='uncertain'),
+    dict(schema='player-response/1', value={'schema': 'computer-operation/2'}),
+], ids=['bad-status-line', 'incomplete-http', 'bad-json', 'bad-utf8', 'overflow',
+        'deep-json', 'extra-field', 'unknown-submission', 'non-string-submission',
+        'wrong-operation', 'non-text-reason', 'uncertain-submission', 'malformed-operation'])
+def test_effectful_http_failures_reach_mcp_with_the_original_id(client, monkeypatch, fault):
+    posted = []
+
+    def urlopen(request, **_):
+        body = json.loads(request.data)
+        posted.append((request.full_url.rsplit('/', 1)[-1], body))
+        if request.full_url.endswith('/actor-stop'):
+            raise BadStatusLine('stop confirmation unavailable')
+        if isinstance(fault, Exception):
+            raise fault
+        if isinstance(fault, dict):
+            if fault.get('schema') == 'player-response/1':
+                return io.BytesIO(json.dumps(fault).encode())
+            envelope = dict(schema='player-error/1', submission='none', reason='refusal',
+                            error='ControlError', operation_id=body['operation_id']) | fault
+            raise HTTPError(request.full_url, 400, 'refusal', {}, io.BytesIO(json.dumps(envelope).encode()))
+        return io.BytesIO(fault)
+
+    monkeypatch.setattr('harness.player_client.urlopen', urlopen)
+    from tests.test_player_view import mcp_call
+    result = mcp_call(client, 'computer_input', {'actions': []})
+    value = json.loads(result.content[0].text)
+    assert not result.is_error
+    assert value['schema'] == 'player-transport/2'
+    assert value['operation_id'] == posted[0][1]['operation_id'] == HANDOFF
+    assert value['collect_with'] == 'computer_result' and value['input_replayed'] is False
+    assert [path for path, _ in posted] == ['tool', 'actor-stop']
+    assert client.stop_requested
+
+
+def test_bound_closed_no_submission_error_does_not_stop(client, monkeypatch):
+    envelope = dict(schema='player-error/1', submission='none', reason='refusal',
+                    error='ControlError', operation_id=HANDOFF)
+    post, stops = replies(envelope)
+    monkeypatch.setattr(client, '_post', post)
+    assert client.call('computer_input', {}) == (envelope, None, True)
+    assert not stops

@@ -24,16 +24,18 @@ import os
 from pathlib import Path
 import shutil
 import stat
+from tempfile import TemporaryDirectory
 import time
 import uuid
 
 from harness.contracts import CONTAINER_MANIFEST, MAX_CURATOR_ARTIFACT_BYTES
+from harness.finish_up import sync_directory
 from harness.jsonio import canonical, strict_loads
 from harness.trace.projection import excluded_evidence, project, verified_world
 from harness.trace.sidecar import validate
 
 from . import check, hint_resolutions, hygiene, sandbox, temporal, type_usage
-from .containers import Drafts, UnsafeTree, read_tree, write_tree
+from .containers import Drafts, UnsafeTree, read_tree, write_generation, write_tree
 from .gate import _history, gate, journal as gate_journal
 from .window import (FULL, STAGED_SLICE, Window, coverage as window_coverage, restrict, positions, grooming_context,
                      hint_sources, opening_frames, window_hints)
@@ -364,6 +366,42 @@ def _stage_workbench(workspace: Path) -> None:
         shutil.copyfile(check._SCHEMA_DIR / name, schemas / name)
     name = "hint-resolution.schema.json"
     shutil.copyfile(hint_resolutions.SCHEMAS / name, schemas / name)
+
+
+def _commit_editorial(state: Path, rows: list[dict], queue: dict) -> None:
+    """Publish the resolution history and its derived queue at one commit point.
+
+    The session lock serializes generations. The public file paths resolve into
+    the same generation, including after a failure before or after the swap.
+    """
+    generation = state / '.editorial'
+    ledger, queue_name = hint_resolutions.LEDGER, hint_resolutions.QUEUE
+    hint_resolutions.validate_queue(queue)
+    history = (state / ledger).read_bytes() if (state / ledger).exists() else b''
+    # latest_resolutions ignores one crash-torn trailing line. Drop it before
+    # appending, so the next generation contains only complete ledger records.
+    if history and not history.endswith(b'\n'):
+        history = history[:history.rfind(b'\n') + 1]
+    if not generation.exists():
+        # Install the existing state before redirecting either reader. A
+        # restart during this transition still sees the same ledger and queue.
+        initial_queue = hint_resolutions.read_queue(state)
+        write_generation({ledger: history, queue_name: (canonical(initial_queue) + '\n').encode()},
+                         generation, state)
+    with TemporaryDirectory(dir=state) as tmp:
+        for name in (ledger, queue_name):
+            relative = Path(generation.name) / name
+            path = state / name
+            if path.is_symlink() and path.readlink() == relative:
+                continue
+            link = Path(tmp) / name
+            link.symlink_to(relative)
+            os.replace(link, path)
+        sync_directory(state)
+
+    additions = ''.join(canonical(row) + '\n' for row in rows).encode()
+    write_generation({ledger: history + additions, queue_name: (canonical(queue) + '\n').encode()},
+                     generation, state)
 
 
 def run_session(repo: Repository, trace_sessions: list[Path], config: SessionConfig, *, window: Window = FULL,
@@ -717,10 +755,8 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                 current_queue, session_id, session_kind, player_hints,
                 worlds or {}, prior, rows, facts, set(window_frames),
                 active_world=active_world, age=not prefix_closeout)
-            hint_resolutions.validate_queue(queue)
-            hint_resolutions.append(repo.state, rows)
+            _commit_editorial(repo.state, rows, queue)
             editorial_rows = rows
-            hint_resolutions.write_queue(repo.state, queue)
             delayed = summary
         except (OSError, ValueError, RecursionError) as exc:
             errors.append(f'close-out: editorial state: {_error(exc)}')

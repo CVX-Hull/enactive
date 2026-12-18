@@ -580,13 +580,17 @@ def _handoff_context(application,actor,event) -> dict:
     return context
 
 
-def _send_control(child,target,session,actor_id,request):
+def _send_control(child, target, session, actor_id, request, deadline):
     command=dict(schema='player-control/1',id=request['finish_up_id'],session=session,actor_id=actor_id,type='orderly_stop')
     # Retain intent before publication. Failure/unknown write is not a new request.
     write_new(target/'control.json',command)
     data=(canonical(command)+'\n').encode('utf-8')
     if len(data)>4096:raise ControlError('Bounded player control command exceeded')
-    child.stdin.write(data);child.stdin.flush()
+    if time.monotonic() >= deadline:
+        return False
+    child.stdin.write(data)
+    child.stdin.flush()
+    return True
 
 
 def finish_interruption(channel, *, accepted_finish: bool=True, native_exit_zero: Callable[[], bool] | None=None):
@@ -817,24 +821,27 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                         operational_notes_sha256=notes_sha, knowledge_updates=UPDATES_FILE if live_updates else None,
                         files={name: file_sha256(target / name) for name in inputs}), durable=True)
 
-                    poll_finish()
-                    control_id = requested['finish_up_id'] if requested else 'none'
-                    arguments = [*profile['host']['argv'], 'run', '--config', str(target / 'route.json'),
-                        '--mcp-config', str(target / 'mcp.json'), '--context', str(target / 'context.txt'),
-                        '--prompt', str(target / 'prompt.txt'), '--delivered-knowledge', str(target / 'delivered-knowledge.json'),
-                        '--working-state', str(target / 'working-state.json'), '--working-state-out',
-                        str(target / 'working-state-final.json'), '--inputs-manifest', str(frozen),
-                        '--session', session, '--actor-id', actor_id, '--model', route['model']['id'],
-                        '--pending-control-id', control_id, '--effort', profile['effort'], '-o', str(target / 'player-final.txt'),
-                        *(['--parent-board-tip', str(target / 'board-tip.json')] if 'board-tip.json' in atomically_frozen else []),
-                        *(['--operational-notes', str(target / 'operational-notes.json')] if notes is not None else []),
-                        *(['--knowledge-updates', str(target / UPDATES_FILE)] if live_updates is not None else [])]
                     env = dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), LANG='en_US.UTF-8')
                     with (target / 'host.jsonl').open('x') as output, (target / 'host-stderr.log').open('x') as errors:
+                        poll_finish()
+                        control_id = requested['finish_up_id'] if requested else 'none'
+                        arguments = [*profile['host']['argv'], 'run', '--config', str(target / 'route.json'),
+                            '--mcp-config', str(target / 'mcp.json'), '--context', str(target / 'context.txt'),
+                            '--prompt', str(target / 'prompt.txt'), '--delivered-knowledge', str(target / 'delivered-knowledge.json'),
+                            '--working-state', str(target / 'working-state.json'), '--working-state-out',
+                            str(target / 'working-state-final.json'), '--inputs-manifest', str(frozen),
+                            '--session', session, '--actor-id', actor_id, '--model', route['model']['id'],
+                            '--pending-control-id', control_id, '--effort', profile['effort'], '-o', str(target / 'player-final.txt'),
+                            *(['--parent-board-tip', str(target / 'board-tip.json')] if 'board-tip.json' in atomically_frozen else []),
+                            *(['--operational-notes', str(target / 'operational-notes.json')] if notes is not None else []),
+                            *(['--knowledge-updates', str(target / UPDATES_FILE)] if live_updates is not None else [])]
                         if stopped.is_set() or not runtime.lease_healthy():
                             raise ControlError('Custody stopped before host launch')
+                        if finish_deadline is not None and time.monotonic() >= finish_deadline:
+                            runtime.stop('Finish-up grace expired')
+                            break
                         child = subprocess.Popen(arguments, cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=output,
-                                                 stderr=errors, start_new_session=True)
+                                                 stderr=errors, start_new_session=True, bufsize=0)
                         write_new(target / 'host-process.json', dict(pid=child.pid, pgid=child.pid, argv=arguments))
                         events = HostEvents(target / 'host.jsonl', delivery=delivery)
                         control_sent = False
@@ -849,12 +856,15 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                             if stopped.is_set():
                                 outcome = 'interrupted'
                                 break
-                            if poll_finish() and not control_sent:
-                                _send_control(child, target, session, actor_id, requested)
-                                control_sent = True
-                            if finish_deadline is not None and now >= finish_deadline:
+                            poll_finish()
+                            if finish_deadline is not None and time.monotonic() >= finish_deadline:
                                 runtime.stop('Finish-up grace expired')
                                 break
+                            if requested and not control_sent:
+                                control_sent = _send_control(child, target, session, actor_id, requested, finish_deadline)
+                                if not control_sent:
+                                    runtime.stop('Finish-up grace expired')
+                                    break
                             if runtime.process.poll() is not None or runtime.channel.stopped.is_set():
                                 if final_report_deadline is None:
                                     request_timeout = float(route['request_timeout_seconds'])
@@ -913,7 +923,8 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                             raise ControlError('Missing verified player finish signal')
                         if disposition == 'external_stop_complete':
                             if (not poll_finish() or event.get('control_id') != requested['finish_up_id']
-                                    or end['control_id'] != requested['finish_up_id']):
+                                    or end['control_id'] != requested['finish_up_id']
+                                    or end.get('accepted_control_id') != requested['finish_up_id']):
                                 raise ControlError('Player finish differs from the finish-up request')
                         elif event.get('control_id') is not None or end.get('control_id') is not None:
                             raise ControlError('Player finish names unrelated control')
@@ -924,7 +935,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                         if interruption is not None or stopped.is_set():
                             outcome = 'interrupted'
                             break
-                        outcome = 'orderly_stop' if requested else 'completed'
+                        outcome = 'orderly_stop' if disposition == 'external_stop_complete' else 'completed'
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     runtime.stop('Actor orchestration failed')
                     record['orchestration_error'] = f'{type(exc).__name__}: {str(exc)[:500]}'

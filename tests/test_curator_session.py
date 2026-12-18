@@ -726,3 +726,91 @@ def test_delayed_outcome_bounds_and_admission_only_aging(tmp_path):
                                       {}, {}, [], {}, set())
     assert counts['open_count'] == 32 and len(queue['history']) == 64
     assert queue['history'][0]['hint_id'] == 'q-54'
+
+
+@pytest.mark.parametrize('failure', ['before-swap', 'after-swap'])
+def test_draft_renewal_keeps_a_complete_generation_on_either_side_of_swap(tmp_path, monkeypatch, failure):
+    from harness.curator import containers
+
+    state, source = tmp_path / 'state', tmp_path / 'source'
+    (source / 'plan').mkdir(parents=True)
+    content = source / 'plan' / 'notes.txt'
+    content.write_text('old')
+    drafts = containers.Drafts(state)
+    drafts.collect(source, 'first', {})
+    before = drafts.checkout(tmp_path / 'workspace')
+    content.write_text('new')
+    publish = containers.publish_generation
+
+    def fail(staged, current):
+        manifest = json.loads((staged / 'manifest.json').read_text())
+        assert (staged / 'notes.txt').read_text() == 'new'
+        assert manifest['lifecycle']['last_touched_session'] == 'second'
+        assert (current / 'notes.txt').read_text() == 'old'
+        sync = containers.sync_directory
+
+        def fail_sync(path):
+            if failure == 'before-swap' and path == staged:
+                raise OSError('injected draft fsync failure before swap')
+            if failure == 'after-swap' and path == current.parent:
+                assert (current / 'notes.txt').read_text() == 'new'
+                assert (staged / 'notes.txt').read_text() == 'old'
+                raise OSError('injected draft fsync failure after swap')
+            sync(path)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(containers, 'sync_directory', fail_sync)
+            publish(staged, current)
+
+    monkeypatch.setattr(containers, 'publish_generation', fail)
+    with pytest.raises(OSError, match='injected draft'):
+        drafts.collect(source, 'second', before)
+    recovered = containers.Drafts(state)
+    expected = ('old', 'first') if failure == 'before-swap' else ('new', 'second')
+    assert (recovered.root / 'plan' / 'notes.txt').read_text() == expected[0]
+    assert recovered.list()[0]['lifecycle']['last_touched_session'] == expected[1]
+
+
+@pytest.mark.parametrize('failure', ['before-swap', 'after-swap'])
+def test_editorial_queue_and_history_recover_from_the_same_commit(tmp_path, monkeypatch, failure):
+    from harness.contracts import HINT_RESOLUTION
+    from harness.curator import containers, hint_resolutions
+    from harness.curator.session import _commit_editorial
+
+    hint = dict(hint_id='pending-question', kind='question', text='Is it still there?', source_ids=[], about=[])
+    row = dict(schema=HINT_RESOLUTION, session_id='first', recorded_wall=1., hint_id=hint['hint_id'],
+               about=[], outcome='open', publication_version=None, fact_ids=[], excerpt=hint['text'],
+               source_ids=[], world='pond')
+    queue, _ = hint_resolutions.advance(hint_resolutions.read_queue(tmp_path), 'first', 'admission',
+                                        [hint], {hint['hint_id']: 'pond'}, {}, [], {}, set(), active_world='pond')
+    # Start with the existing on-disk format, including an incomplete append.
+    hint_resolutions.append(tmp_path, [row])
+    with (tmp_path / hint_resolutions.LEDGER).open('ab') as stream:
+        stream.write(b'{"torn":')
+    hint_resolutions.write_queue(tmp_path, queue)
+    dismissed = {key: value for key, value in row.items() if key not in ('excerpt', 'source_ids', 'world')}
+    dismissed.update(session_id='second', recorded_wall=2., outcome='unsupported')
+    updated, _ = hint_resolutions.advance(queue, 'second', 'admission', [], {}, {hint['hint_id']: row},
+                                          [dismissed], {}, set(), active_world='pond')
+    publish = containers.publish_generation
+
+    def fail(staged, current):
+        if not current.exists():  # Initial generation preserves both existing files.
+            return publish(staged, current)
+        assert hint_resolutions.latest_resolutions(staged)[hint['hint_id']] == dismissed
+        assert hint_resolutions.read_queue(staged) == updated
+        if failure == 'after-swap':
+            publish(staged, current)
+        raise OSError('injected editorial publication failure')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(containers, 'publish_generation', fail)
+        with pytest.raises(OSError, match='injected editorial'):
+            _commit_editorial(tmp_path, [dismissed], updated)
+    assert hint_resolutions.latest_resolutions(tmp_path)[hint['hint_id']] == (
+        row if failure == 'before-swap' else dismissed)
+    assert hint_resolutions.read_queue(tmp_path) == (queue if failure == 'before-swap' else updated)
+    if failure == 'before-swap':
+        _commit_editorial(tmp_path, [dismissed], updated)
+        assert hint_resolutions.latest_resolutions(tmp_path)[hint['hint_id']] == dismissed
+        assert hint_resolutions.read_queue(tmp_path) == updated

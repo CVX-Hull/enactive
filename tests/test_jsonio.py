@@ -24,7 +24,8 @@ def test_canonical_refuses_non_finite_numbers():
 
 
 @pytest.mark.parametrize('text, reason', [('{"a": 1, "a": 2}', 'duplicate key'), ('{"x": {"a": 1, "a": 1}}', 'duplicate key'),
-                                          ('{"a": NaN}', 'non-finite'), ('[Infinity]', 'non-finite'), ('[-Infinity]', 'non-finite')])
+                                          ('{"a": NaN}', 'non-finite'), ('[Infinity]', 'non-finite'), ('[-Infinity]', 'non-finite'),
+                                          ('[1e400]', 'non-finite'), ('[-1e400]', 'non-finite')])
 def test_strict_loads_raises_the_callers_error(text, reason):
     with pytest.raises(Rejected, match=reason):
         strict_loads(text, Rejected)

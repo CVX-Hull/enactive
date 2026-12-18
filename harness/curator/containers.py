@@ -11,6 +11,7 @@ ABANDON_AFTER more, then archived. A write renews it to `open`. A submission acc
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -18,8 +19,11 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
+from tempfile import TemporaryDirectory, mkdtemp
 
 from harness.contracts import CONTAINER_MANIFEST
+from harness.finish_up import sync_directory
 
 STALE_AFTER = 3
 ABANDON_AFTER = 3
@@ -135,6 +139,47 @@ def _digest(directory: Path) -> str:
     return digest(read_tree(directory, limit=MAX_DRAFT_BYTES))
 
 
+def publish_generation(staged: Path, current: Path) -> None:
+    """Flush a complete tree, then publish it with one atomic directory operation.
+
+    After an exchange, the old generation stays at the staging path until both
+    directory entries are durable. A failed sync leaves it available to recovery.
+    """
+    def fail(exc: OSError) -> None:
+        raise exc
+
+    for directory, _, names in os.walk(staged, topdown=False, onerror=fail):
+        for name in names:
+            with (Path(directory) / name).open('rb') as stream:
+                os.fsync(stream.fileno())
+        sync_directory(Path(directory))
+    sync_directory(staged.parent)
+    if current.exists():
+        # POSIX rename alone cannot replace a populated directory.
+        libc = ctypes.CDLL(None, use_errno=True)
+        source, destination = os.fsencode(staged), os.fsencode(current)
+        if sys.platform == 'darwin':
+            result = libc.renamex_np(source, destination, ctypes.c_uint(0x2))  # RENAME_SWAP
+        else:
+            result = libc.renameat2(-100, source, -100, destination, ctypes.c_uint(0x2))  # AT_FDCWD, RENAME_EXCHANGE
+        if result != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), current)
+    else:
+        os.rename(staged, current)
+    sync_directory(current.parent)
+    if staged.parent != current.parent:
+        sync_directory(staged.parent)
+    if staged.exists():
+        shutil.rmtree(staged)
+
+
+def write_generation(files: dict[str, bytes], current: Path, staging: Path) -> None:
+    staged = Path(mkdtemp(dir=staging, prefix='.generation-'))
+    write_tree(files, staged)
+    publish_generation(staged, current)
+
+
 class Drafts:
     def __init__(self, state: Path):
         self.root = state/'drafts'
@@ -142,15 +187,33 @@ class Drafts:
         self.staging = state/'drafts-staging'
         for directory in (self.root, self.archive, self.staging):
             directory.mkdir(parents=True, exist_ok=True)
+        sync_directory(state)
 
     def _manifest(self, draft_id: str) -> dict:
         return json.loads((self.root/draft_id/'manifest.json').read_text())
 
-    def _write(self, draft_id: str, manifest: dict) -> None:
+    @staticmethod
+    def _manifest_bytes(manifest: dict) -> bytes:
         from harness.trace.sidecar import validate
 
         validate(manifest)
-        (self.root/draft_id/'manifest.json').write_text(json.dumps(manifest, indent=1, sort_keys=True))
+        return json.dumps(manifest, indent=1, sort_keys=True).encode()
+
+    def _write(self, draft_id: str, manifest: dict) -> None:
+        target = self.root / draft_id
+        with TemporaryDirectory(dir=self.staging) as tmp:
+            staged = Path(tmp) / 'manifest.json'
+            with staged.open('xb') as stream:
+                stream.write(self._manifest_bytes(manifest))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(staged, target / 'manifest.json')
+            sync_directory(target)
+
+    def _archive(self, draft_id: str) -> None:
+        (self.root / draft_id).rename(self.archive / draft_id)
+        sync_directory(self.archive)
+        sync_directory(self.root)
 
     def list(self, states=('open', 'stale')) -> list[dict]:
         out = []
@@ -208,18 +271,14 @@ class Drafts:
                     continue
                 if digest(files) == before.get(draft_id):
                     continue
-                staged = self.staging/draft_id
-                if staged.exists():
-                    shutil.rmtree(staged)
-                write_tree(files, staged)
-                self._renew(draft_id, staged, session_id, report)
+                self._renew(draft_id, files, session_id, report)
         finally:
             os.close(parent)
         if age:
             self._age(report)
         return report
 
-    def _renew(self, draft_id: str, staged: Path, session_id: str, report: dict) -> None:
+    def _renew(self, draft_id: str, files: dict[str, bytes], session_id: str, report: dict) -> None:
         """Replace a draft's files with the staged copy and mark it open (created or renewed)."""
         existing = (self.root/draft_id/'manifest.json').is_file()
         manifest = self._manifest(draft_id) if existing else dict(
@@ -227,12 +286,10 @@ class Drafts:
             inputs=dict(created_by_session=session_id), pinned={}, budgets=dict(max_bytes=MAX_DRAFT_BYTES),
             lifecycle={}, provenance=dict(sessions=[]), retention=dict(
                 policy=f'stale after {STALE_AFTER} untouched sessions, abandoned after {ABANDON_AFTER} more'))
-        if existing:
-            shutil.rmtree(self.root/draft_id)
-        staged.rename(self.root/draft_id)
         manifest['lifecycle'] = dict(state='open', untouched_sessions=0, last_touched_session=session_id)
         manifest['provenance']['sessions'].append(session_id)
-        self._write(draft_id, manifest)
+        write_generation(files | {'manifest.json': self._manifest_bytes(manifest)},
+                         self.root / draft_id, self.staging)
         report['renewed' if existing else 'created'].append(draft_id)
 
     def _age(self, report: dict) -> None:
@@ -253,7 +310,7 @@ class Drafts:
                 report['aged'].append(draft_id)
             self._write(draft_id, manifest)
             if life['state'] == 'abandoned':
-                shutil.move(str(self.root/draft_id), str(self.archive/draft_id))
+                self._archive(draft_id)
 
     def promote(self, draft_ids, session_id: str) -> list[str]:
         promoted = []
@@ -264,6 +321,6 @@ class Drafts:
             manifest = self._manifest(draft_id)
             manifest['lifecycle'] = dict(manifest['lifecycle'], state='promoted', promoted_by_session=session_id)
             self._write(draft_id, manifest)
-            shutil.move(str(self.root/draft_id), str(self.archive/draft_id))
+            self._archive(draft_id)
             promoted.append(draft_id)
         return promoted

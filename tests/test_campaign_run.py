@@ -1,16 +1,18 @@
 """Frozen package and custodian checks with a synthetic target and no paid routes."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import signal
+import socket
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 
-from harness.computer.channel import NATIVE_EOF_REASON
-from harness.computer.protocol import DEFAULT_STORAGE_POLICY, OPERATION_SCHEMA, ControlError
+from harness.computer.channel import NATIVE_EOF_REASON, NativeChannel
+from harness.computer.protocol import DEFAULT_STORAGE_POLICY, OPERATION_SCHEMA, ControlError, NoDispatch
 from harness.computer.store import SessionStore
 from harness.jsonio import canonical, file_sha256
 from harness.player.knowledge import empty
@@ -260,7 +262,7 @@ def quit_eof(store, *, kind='input', delivered=(False,), reason=NATIVE_EOF_REASO
 
 
 def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024', origin=NATIVE_EOF_REASON,
-              returncode=0, pause=False):
+              returncode=0, pause=False, supervisor_exit=None):
     """Run the custodian over a synthetic target whose real store `operations` populates."""
     curator = dict(schema='curator-runner-config/5', arm='terra',
                    knowledge_root=str(tmp_path / '.runtime/knowledge/stand-in'))
@@ -278,6 +280,8 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
     monkeypatch.setattr(packages, 'ROOT', tmp_path)
     monkeypatch.setattr(campaign_run, 'preflight', lambda _, root: (profile, route, target))
 
+    custody_closed = Mock()
+
     class Target:
         receipt = None
         channel = SimpleNamespace(stopped=Mock(is_set=lambda: True), stop=lambda _reason: None,
@@ -289,12 +293,17 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
             atomic_sidecar(directory / 'started.json', dict(schema='computer-start/2', session=SESSION))
 
         def start(self):
+            if supervisor_exit == 'spawn':
+                # Ownership ends after native spawn, before the process marker exists.
+                assert not (directory / 'native-process.json').exists()
+                os.close(write_fd)
             return self.channel
 
         def wait_target(self):
             pass
 
         def close(self, before_unlock):
+            custody_closed()
             self.receipt = dict(native_absence_verified=True, normal_native_exit_zero=returncode == 0,
                                 native=dict(returncode=returncode, signals=[]))
             before_unlock(self.receipt)
@@ -318,6 +327,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
             return self.store.seal_and_close()
 
     def hosts(*_, diagnostics, **_options):
+        assert supervisor_exit is None, 'Actor 1 started after loss of supervisor'
         diagnostics.update(deciding_hosts_quiescent=True, spend=dict(reported_usd='0', complete=True))
         if pause:
             signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
@@ -339,10 +349,31 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
         monkeypatch.setattr(campaign_run, key, value)
     release = directory / 'private' / 'admission-release.json'
     release.parent.mkdir(parents=True, exist_ok=True)
-    release.write_text(json.dumps(dict(session=SESSION, token='release-token')))
-    receipt = campaign_run.run_campaign(directory, capabilities=CAPS, fence_token='fence',
-                                        supervisor_pause_url='http://127.0.0.1:12345/api/pause',
-                                        admission_release_file=release, admission_release_token='release-token')
+    read_fd, write_fd = os.pipe()
+    if supervisor_exit == 'admission':
+        original = campaign_run.read_json
+
+        def lose_supervisor(path, maximum):
+            if path == release:
+                os.close(write_fd)
+                monkeypatch.setattr(campaign_run, 'read_json', original)
+            return original(path, maximum)
+
+        monkeypatch.setattr(campaign_run, 'read_json', lose_supervisor)
+    else:
+        release.write_text(json.dumps(dict(session=SESSION, token='release-token')))
+    try:
+        receipt = campaign_run.run_campaign(directory, capabilities=CAPS, fence_token='fence',
+                                            supervisor_pause_url='http://127.0.0.1:12345/api/pause',
+                                            admission_release_file=release, admission_release_token='release-token',
+                                            supervisor_fd=read_fd)
+    finally:
+        os.close(read_fd)
+        if supervisor_exit is None:
+            os.close(write_fd)
+    custody_closed.assert_called_once()
+    if supervisor_exit is not None:
+        return directory, receipt, None
     assert {k: serve.call_args.kwargs[k] for k in ('fence_token', 'supervisor_pause_url')} == dict(
         fence_token='fence', supervisor_pause_url='http://127.0.0.1:12345/api/pause')
     assert receipt == json.loads((directory / 'receipt.json').read_bytes())
@@ -457,3 +488,34 @@ def test_settled_closeout_refuses_a_tampered_terminal_input_record(tmp_path, mon
                     dict(receipt, custody=dict(receipt['custody'], normal_native_exit_zero=False)),
                     dict(receipt, store_seal=dict(receipt['store_seal'], settled_through=1))):
         assert not settled_closeout(driver, changed)
+
+
+@pytest.mark.parametrize('stage', ['spawn', 'admission'])
+def test_supervisor_eof_closes_custody_without_admission(tmp_path, monkeypatch, stage):
+    directory, receipt, driver = custodian(tmp_path, monkeypatch, supervisor_exit=stage)
+    assert receipt['outcome'] == 'interrupted'
+    assert receipt['custody']['native_absence_verified']
+    assert receipt['driver_ref'] is None and driver is None
+    assert not (directory / 'actors').exists()
+
+
+def test_signal_while_stop_lock_is_held_fences_before_waiter_can_latch():
+    local, peer = socket.socketpair()
+    channel = NativeChannel(local, SESSION, 44)
+    cancellation = campaign_run._Cancellation(SimpleNamespace(channel=channel), None)
+    cancellation.start()
+    channel.cancel_reason = cancellation.reason
+    try:
+        with channel._stop_origin_lock:
+            signal.raise_signal(signal.SIGTERM)
+            assert cancellation.is_set()
+            with pytest.raises(NoDispatch, match='Stop preceded native publication'):
+                channel._write(b'input', float('inf'))
+        assert channel.stopped.wait(1)
+        assert channel.stop_origin()['reason'] == 'Operator signal cancellation'
+        channel._latch_stop('later closeout')
+        assert channel.stop_origin()['reason'] == 'Operator signal cancellation'
+    finally:
+        cancellation.close()
+        channel.close()
+        peer.close()

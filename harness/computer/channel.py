@@ -40,6 +40,7 @@ class NativeChannel:
         self.connection.setblocking(False)
         self.session, self.pid = session, pid
         self.stopped = threading.Event()
+        self.cancel_reason = lambda: None
         self.closed = threading.Event()
         self._write_closed = threading.Event()
         self._condition = threading.Condition()
@@ -85,7 +86,7 @@ class NativeChannel:
             while offset < len(data):
                 if self._write_closed.is_set():
                     raise NoDispatch('Native write half already closed')
-                if not offset and not pause and self.stopped.is_set():
+                if not offset and not pause and (self.stopped.is_set() or self.cancel_reason() is not None):
                     raise NoDispatch('Stop preceded native publication')
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -120,6 +121,8 @@ class NativeChannel:
         """
         with self._stop_origin_lock:
             if self._stop_started_monotonic is None:
+                if (cancel_reason := self.cancel_reason()) is not None:
+                    reason, cause = cancel_reason, 'other'
                 self._stop_started_monotonic = time.monotonic()
                 self.stop_started_wall = time.time()
                 self.stop_reason = reason[:600]
@@ -199,7 +202,8 @@ class NativeChannel:
         pending = None
         try:
             with self._send_lock:
-                if self.stopped.is_set() or self.closed.is_set() or self._write_closed.is_set():
+                if (self.stopped.is_set() or self.cancel_reason() is not None
+                        or self.closed.is_set() or self._write_closed.is_set()):
                     raise NoDispatch('Native input fenced; original collection only')
                 with self._id_lock:
                     if identity <= self._last_published_id or not 0 < int(identity, 16) <= self._id_counter:

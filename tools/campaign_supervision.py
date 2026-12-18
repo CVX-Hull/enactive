@@ -618,7 +618,8 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
     token = secrets.token_hex(32)
     sleep_capability = directory / 'private' / 'sleep-broker-url'
     sleep_published = False
-    interrupted = threading.Event()
+    interrupted = False
+    ownership_write = None
     stopped_broker = None
     broker_shutdown_lock = threading.Lock()
     teardown_started = threading.Event()
@@ -652,14 +653,16 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
     arbiter = PauseArbiter(directory, profile['session'], teardown)
 
     def interrupt(_signum, _frame):
-        interrupted.set()
+        nonlocal interrupted
+        interrupted = True
 
     previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
     env = dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), LANG='en_US.UTF-8')
 
-    def launch(name, argv, extra=None):
+    def launch(name, argv, extra=None, *, pass_fds=()):
         with (directory / f'{name}-stdout.txt').open('xb') as output, (directory / f'{name}-stderr.txt').open('xb') as errors:
-            return popen(argv, cwd=ROOT, env=env | (extra or {}), stdout=output, stderr=errors, start_new_session=True)
+            return popen(argv, cwd=ROOT, env=env | (extra or {}), stdout=output, stderr=errors,
+                         start_new_session=True, pass_fds=pass_fds)
 
     receipt = None
     reason = None
@@ -677,14 +680,14 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
     def ready(description, probe, owned):
         """Wait for one readiness probe under the shared pre-admission deadline; False if Pause won."""
         while True:
-            if interrupted.is_set():
+            if interrupted:
                 arbiter.request(UNSPECIFIED)
             if arbiter.paused.is_set() or teardown_started.is_set():
                 return False
             check_owned(description, owned)
             remaining = max(0.05, min(readiness_poll_seconds + 1, deadline - clock.monotonic()))
             if probe(remaining):
-                if interrupted.is_set():
+                if interrupted:
                     arbiter.request(UNSPECIFIED)
                 if arbiter.paused.is_set() or teardown_started.is_set():
                     return False
@@ -735,11 +738,18 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             *(['--curator-runner-status', str(directory / RUNNER_DIRECTORY / 'status.json')] if config else [])])
         released = ready('viewer', viewer_ready, [('Viewer', viewer)])
         if released:
-            child = launch('custodian', [sys.executable, '-m', 'tools.campaign_run', '--run', str(directory)],
-                dict(ENACTIVE_CAMPAIGN_CAPABILITIES=json.dumps({'player': caps['player']}),
-                     ENACTIVE_PAUSE_URL=url + '/api/pause', ENACTIVE_FENCE_TOKEN=token,
-                     ENACTIVE_ADMISSION_RELEASE_FILE=str(admission_file),
-                     ENACTIVE_ADMISSION_RELEASE_TOKEN=admission_token))
+            # The writer stays with this supervisor alone. EOF cancels custody
+            # even if this process dies in Popen before admission or native readiness.
+            ownership_read, ownership_write = os.pipe()
+            try:
+                child = launch('custodian', [sys.executable, '-m', 'tools.campaign_run', '--run', str(directory)],
+                    dict(ENACTIVE_CAMPAIGN_CAPABILITIES=json.dumps({'player': caps['player']}),
+                         ENACTIVE_PAUSE_URL=url + '/api/pause', ENACTIVE_FENCE_TOKEN=token,
+                         ENACTIVE_ADMISSION_RELEASE_FILE=str(admission_file),
+                         ENACTIVE_ADMISSION_RELEASE_TOKEN=admission_token,
+                         ENACTIVE_SUPERVISOR_FD=str(ownership_read)), pass_fds=(ownership_read,))
+            finally:
+                os.close(ownership_read)
             released = ready('custodian status', custodian_ready, [('Custodian', child), ('Viewer', viewer)])
         if released and config is not None:
             runner_started = clock.time()
@@ -793,7 +803,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
 
             try:
                 if released:
-                    admitted = arbiter.admit(commit_admission, cancelled=interrupted.is_set,
+                    admitted = arbiter.admit(commit_admission, cancelled=lambda: interrupted,
                                              check_ready=lambda: check_owned('admission release', owned_all))
                 if admitted:
                     sync_directory(admission_file.parent)
@@ -810,7 +820,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             _terminate(child)
         finish_triggered = False
         while child is not None and child.poll() is None and not teardown_started.wait(.1):
-            if interrupted.is_set():
+            if interrupted:
                 arbiter.request(UNSPECIFIED)
                 break
             if not finish_triggered and (not broker._thread.is_alive() or
@@ -831,7 +841,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                 deadline = clock.monotonic() + min(bound, remaining)
                 while (runner.poll() is None and clock.monotonic() < deadline
                        and not teardown_started.wait(.1)):
-                    if interrupted.is_set():
+                    if interrupted:
                         arbiter.request(UNSPECIFIED)
                         break
     except Exception as exc:
@@ -852,16 +862,16 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             _reap_orphaned_native(directory, profile['session'], receipt)
         except (OSError, ValueError) as exc:
             reason = reason or f'Native cleanup failed: {str(exc)[:240]}'
-        if broker is not None and not teardown_started.is_set() and not arbiter.won() and not interrupted.is_set():
+        if broker is not None and not teardown_started.is_set() and not arbiter.won() and not interrupted:
             import sqlite3
             try:
                 quiesce_deadline = clock.monotonic() + background_quiesce_seconds
                 closed = broker.close_background_admission(
                     deadline=quiesce_deadline,
-                    cancelled=lambda: teardown_started.is_set() or arbiter.won() or interrupted.is_set(),
+                    cancelled=lambda: teardown_started.is_set() or arbiter.won() or interrupted,
                 )
                 while (closed and not teardown_started.is_set() and not arbiter.won()
-                       and not interrupted.is_set() and clock.monotonic() < quiesce_deadline):
+                       and not interrupted and clock.monotonic() < quiesce_deadline):
                     remaining = quiesce_deadline - clock.monotonic()
                     if remaining <= 0:
                         break
@@ -876,7 +886,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                     if not live:
                         break
                     teardown_started.wait(min(0.05, max(0.0, quiesce_deadline - clock.monotonic())))
-                if interrupted.is_set() and not arbiter.won():
+                if interrupted and not arbiter.won():
                     arbiter.request(UNSPECIFIED)
             except Exception as exc:
                 print(f'campaign_supervision: background quiescence ended early: {type(exc).__name__}: {exc}',
@@ -908,7 +918,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         except (OSError, ValueError) as exc:
             receipt = None
             reason = reason or f'Receipt read failed: {str(exc)[:240]}'
-        if interrupted.is_set() and not arbiter.won():
+        if interrupted and not arbiter.won():
             arbiter.request(UNSPECIFIED)
         if not arbiter.won():
             planned = reason is None and _planned(receipt, child, directory)
@@ -923,11 +933,11 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             outcome = receipt['outcome'] if planned else (
                 'failed_post_actor' if list_actor_dirs(directory) else 'failed_pre_actor')
             terminal = _terminal(directory, profile, digest, receipt, outcome, reason, clock)
-            if interrupted.is_set() and not arbiter.won():
+            if interrupted and not arbiter.won():
                 arbiter.request(UNSPECIFIED)
             if not arbiter.won():
                 try:
-                    committed = arbiter.publish_clean(terminal, cancelled=interrupted.is_set)
+                    committed = arbiter.publish_clean(terminal, cancelled=lambda: interrupted)
                 except OSError:
                     if arbiter.state == State.CLEAN_COMMITTED:
                         raise  # the reader must sync the directory before advancement
@@ -957,6 +967,8 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                 lineage.record_paused_terminal(directory, reason=arbiter.reason)
         finally:
             cleanup_errors = []
+            if ownership_write is not None:
+                os.close(ownership_write)
             if gateway is not None:
                 try:
                     if gateway_thread is not None:

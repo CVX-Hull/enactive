@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import sys
 import threading
@@ -116,12 +117,70 @@ def _terminal_input(directory, driver, settled_through):
     return verify_terminal_input_in_store(directory, driver, settled_through)
 
 
-def _await_admission(path: Path, session: str, token: str, stopped: threading.Event) -> None:
+class _Cancellation:
+    """Latch process cancellation without waiting on a channel lock in a signal handler."""
+
+    def __init__(self, owner, supervisor_fd: int | None):
+        self.owner = owner
+        self.supervisor_fd = supervisor_fd
+        self.stopped = threading.Event()
+        self._causes: dict[str, str] = {}
+
+    def reason(self) -> str | None:
+        # A readable ownership pipe (only EOF is sent) fences even if the waiter
+        # has not run yet. The same latch arbitrates EOF and operator signals.
+        if self.supervisor_fd is not None and select.select([self.supervisor_fd], [], [], 0)[0]:
+            self._causes.setdefault('stop', 'Campaign supervisor exited')
+        return self._causes.get('stop')
+
+    def is_set(self) -> bool:
+        return self.stopped.is_set() or self.reason() is not None
+
+    def wait(self, timeout: float) -> bool:
+        return self.is_set() or self.stopped.wait(timeout)
+
+    def set(self) -> None:
+        self.stopped.set()
+
+    def _signal(self, _signum, _frame) -> None:
+        self._causes.setdefault('stop', 'Operator signal cancellation')
+        # A full pipe already has a wakeup queued. No channel or Event lock is taken.
+        try:
+            os.write(self._write, b's')
+        except BlockingIOError:
+            pass
+
+    def _watch(self) -> None:
+        watched = [self._read]
+        if self.supervisor_fd is not None:
+            watched.append(self.supervisor_fd)
+        select.select(watched, [], [])
+        if (reason := self.reason()) is not None:
+            self.stopped.set()
+            if (channel := self.owner.channel) is not None:
+                channel.stop(reason)
+
+    def start(self) -> None:
+        self._read, self._write = os.pipe()
+        os.set_blocking(self._write, False)
+        self._previous = {sig: signal.signal(sig, self._signal) for sig in (signal.SIGINT, signal.SIGTERM)}
+        self._waiter = threading.Thread(target=self._watch, name='custodian-cancellation', daemon=True)
+        self._waiter.start()
+
+    def close(self) -> None:
+        for sig, handler in self._previous.items():
+            signal.signal(sig, handler)
+        os.close(self._write)
+        self._waiter.join()
+        os.close(self._read)
+
+
+def _await_admission(path: Path, session: str, token: str, stopped: _Cancellation) -> None:
     """Hold Actor 1 until the supervisor releases admission; Pause or a signal can win first."""
     expected = dict(session=session, token=token)
     while not stopped.is_set():
         try:
-            if read_json(path, 4096) == expected:
+            if read_json(path, 4096) == expected and not stopped.is_set():
                 return
         except (OSError, ValueError):
             pass  # not yet published, or a symlink, oversize or malformed file that never releases
@@ -131,7 +190,7 @@ def _await_admission(path: Path, session: str, token: str, stopped: threading.Ev
 
 def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None = None,
                  supervisor_pause_url: str | None = None, admission_release_file: Path | None = None,
-                 admission_release_token: str | None = None, root: Path | None = None) -> dict:
+                 admission_release_token: str | None = None, supervisor_fd: int | None = None, root: Path | None = None) -> dict:
     directory = directory.resolve(strict=True)
     effective_root = ROOT if root is None else root.resolve(strict=True)
     manifest_sha = file_sha256(directory / 'manifest.json')
@@ -142,8 +201,9 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
             or (fence_token is None) != (supervisor_pause_url is None)):
         raise ValueError('Campaign lacks the selected broker or Pause capabilities')
     if ((admission_release_file is None) != (admission_release_token is None)
-            or (admission_release_file is None) != (supervisor_pause_url is None)):
-        raise ValueError('Supervised campaign requires admission release file and token; standalone takes neither')
+            or (admission_release_file is None) != (supervisor_pause_url is None)
+            or (admission_release_file is None) != (supervisor_fd is None)):
+        raise ValueError('Supervised campaign requires admission release credentials and a supervisor ownership pipe')
     for capability in capabilities.values():
         validate_broker_url(capability)
     if file_sha256(directory / 'manifest.json') != manifest_sha:
@@ -152,7 +212,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
     owner = OwnedTarget(directory, session, target, Path(profile['library']['path']),
                         Path(profile['shared_lock']), storage=profile['storage'])
     runtime = memory = server = server_thread = None
-    stopped = threading.Event()
+    stopped = _Cancellation(owner, supervisor_fd)
     reserved = False
     save_ref = driver_ref = store_seal = driver = None
     custody = dict(native_absence_verified=False, normal_native_exit_zero=False,
@@ -160,11 +220,6 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
     diagnostics = {}
     started = time.time()
     outcome = 'incomplete'
-
-    def cancel(_signum, _frame):
-        stopped.set()
-        if owner.channel is not None:
-            owner.channel.stop('Operator signal cancellation')
 
     def attempt(name, operation):
         try:
@@ -191,8 +246,10 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
             custody['save_evidence_error'] = cleanup['before_unlock_error']
         return normal and not stopped.is_set()
 
-    previous = {sig: signal.signal(sig, cancel) for sig in (signal.SIGINT, signal.SIGTERM)}
+    stopped.start()
     try:
+        if stopped.is_set():
+            raise ValueError('Cancelled before custody reservation')
         owner.reserve()
         reserved = True
         _require_launch(directory, profile, manifest_sha, lineage, supervised=supervisor_pause_url is not None)
@@ -205,9 +262,12 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
         if stopped.is_set():
             raise ValueError('Cancelled before native launch')
         (Path(profile['shared_lock']).parent.parent / 'logs').mkdir(parents=True, exist_ok=True)
+        # The waiter may see EOF before start() has installed a channel or written
+        # the process marker. This thread still owns the exact child and closes it.
         channel = owner.start()
+        channel.cancel_reason = stopped.reason
         if stopped.is_set():
-            channel.stop('Cancelled during native launch')
+            channel.stop(stopped.reason() or 'Cancelled during native launch')
             raise ValueError('Cancelled during native launch')
         runtime = ComputerRuntime(directory, session, channel, owner.process, storage=profile['storage'])
         owner.wait_target()
@@ -287,8 +347,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
             if reserved:
                 atomic_sidecar(directory / 'receipt.json', receipt, durable=True)
         finally:
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
+            stopped.close()
     return receipt
 
 
@@ -297,10 +356,19 @@ def main(argv=None, *, root: Path | None = None) -> int:
     parser.add_argument('--run', type=Path, required=True)
     args = parser.parse_args(argv)
     release = os.environ.get('ENACTIVE_ADMISSION_RELEASE_FILE')
-    receipt = run_campaign(args.run, capabilities=json.loads(os.environ['ENACTIVE_CAMPAIGN_CAPABILITIES']),
-        fence_token=os.environ.get('ENACTIVE_FENCE_TOKEN'), supervisor_pause_url=os.environ.get('ENACTIVE_PAUSE_URL'),
-        admission_release_file=Path(release) if release else None,
-        admission_release_token=os.environ.get('ENACTIVE_ADMISSION_RELEASE_TOKEN') or None, root=root)
+    inherited = os.environ.get('ENACTIVE_SUPERVISOR_FD')
+    supervisor_fd = int(inherited) if inherited is not None else None
+    if supervisor_fd is not None:
+        os.set_inheritable(supervisor_fd, False)
+    try:
+        receipt = run_campaign(args.run, capabilities=json.loads(os.environ['ENACTIVE_CAMPAIGN_CAPABILITIES']),
+            fence_token=os.environ.get('ENACTIVE_FENCE_TOKEN'), supervisor_pause_url=os.environ.get('ENACTIVE_PAUSE_URL'),
+            admission_release_file=Path(release) if release else None,
+            admission_release_token=os.environ.get('ENACTIVE_ADMISSION_RELEASE_TOKEN') or None,
+            supervisor_fd=supervisor_fd, root=root)
+    finally:
+        if supervisor_fd is not None:
+            os.close(supervisor_fd)
     print(json.dumps(receipt))
     return 0 if receipt['outcome'] in ADVANCE_ELIGIBLE_OUTCOMES else 1
 
