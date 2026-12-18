@@ -26,7 +26,8 @@ def _service_error(value, operation_id):
     closed(value, {'schema', 'error', 'reason', 'operation_id', 'submission'})
     if (not isinstance(value['error'], str) or not value['error']
             or not isinstance(value['reason'], str) or len(value['reason']) > 600
-            or value['operation_id'] != operation_id
+            or (value['operation_id'] != operation_id
+                and not (value['operation_id'] is None and value['submission'] == 'none'))
             or value['submission'] not in ('none', 'uncertain')):
         raise ControlError('Invalid player service error')
     if value['submission'] == 'uncertain':
@@ -110,6 +111,9 @@ class PlayerClient:
             self.sealed=True
 
     def call(self, name: str, args: dict) -> tuple[dict,bytes|None,bool]:
+        if name in EFFECT_TOOLS and self.stop_requested:
+            return dict(schema='player-error/1', error='ControlError', operation_id=None, submission='none',
+                        reason='Actor stop requested; only original operations may be collected'), None, True
         identity=uuid.uuid4().hex
         kind='handoff' if name == 'player_handoff' else name
         try:

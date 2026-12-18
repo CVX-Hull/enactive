@@ -29,6 +29,7 @@ STALE_AFTER = 3
 ABANDON_AFTER = 3
 DRAFT_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 MAX_DRAFT_BYTES = 4 << 20
+GENERATION_PREFIX = '.generation-'
 
 
 class UnsafeTree(ValueError):
@@ -143,7 +144,8 @@ def publish_generation(staged: Path, current: Path) -> None:
     """Flush a complete tree, then publish it with one atomic directory operation.
 
     After an exchange, the old generation stays at the staging path until both
-    directory entries are durable. A failed sync leaves it available to recovery.
+    directory entries are durable. A failed write or sync can leave debris at
+    the staging path. Readers use only the current path.
     """
     def fail(exc: OSError) -> None:
         raise exc
@@ -174,8 +176,16 @@ def publish_generation(staged: Path, current: Path) -> None:
         shutil.rmtree(staged)
 
 
+def discard_staging(staging: Path, *temporary_prefixes: str) -> None:
+    """Remove abandoned staging trees while the repository session lock is held."""
+    for path in staging.iterdir():
+        if (path.name.startswith((GENERATION_PREFIX, *temporary_prefixes))
+                and path.is_dir() and not path.is_symlink()):
+            shutil.rmtree(path)
+
+
 def write_generation(files: dict[str, bytes], current: Path, staging: Path) -> None:
-    staged = Path(mkdtemp(dir=staging, prefix='.generation-'))
+    staged = Path(mkdtemp(dir=staging, prefix=GENERATION_PREFIX))
     write_tree(files, staged)
     publish_generation(staged, current)
 
@@ -187,6 +197,7 @@ class Drafts:
         self.staging = state/'drafts-staging'
         for directory in (self.root, self.archive, self.staging):
             directory.mkdir(parents=True, exist_ok=True)
+        discard_staging(self.staging, 'tmp')
         sync_directory(state)
 
     def _manifest(self, draft_id: str) -> dict:

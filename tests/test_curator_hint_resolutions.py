@@ -13,7 +13,7 @@ from harness.curator.containers import Drafts, UnsafeTree
 from harness.curator.check import FACT, SUBMISSION
 from harness.curator.gate import COVERAGE, gate
 from harness.curator.knowledge import Repository
-from harness.curator.session import FLEX_DEFERRED_EXIT_CODE, _close_out
+from harness.curator.session import FLEX_DEFERRED_EXIT_CODE, _close_out, _commit_editorial
 from harness.curator.window import window_hints
 from harness.trace.manifest import SCHEMA as TRACE_MANIFEST_SCHEMA
 
@@ -40,7 +40,7 @@ def _publish_fact(repo: Repository, tmp_path: Path, fact_id: str, frame: str) ->
     return verdict['version']
 
 
-def test_blank_question_never_persists_invalid_queue_and_write_queue_validates(tmp_path):
+def test_blank_question_never_persists_invalid_queue_and_editorial_commit_validates(tmp_path):
     blank = dict(hint_id='h-blank', text='   \n\t\x00  ', kind='question', source_ids=[], about=[])
     real = dict(hint_id='h-real', text='Did the trap trigger?\n', kind='question', source_ids=[], about=['trap-state'])
     queue, summary = hint_resolutions.advance(
@@ -49,12 +49,12 @@ def test_blank_question_never_persists_invalid_queue_and_write_queue_validates(t
     assert summary['seeded_in_session'] == 1
     assert [row['hint_id'] for row in queue['open']] == ['h-real']
     assert queue['open'][0]['question_text'] == 'Did the trap trigger?'
-    hint_resolutions.write_queue(tmp_path, queue)
+    _commit_editorial(tmp_path, [], queue)
     assert hint_resolutions.read_queue(tmp_path) == queue
 
     invalid = dict(queue, open=[dict(queue['open'][0], question_text='')])
     with pytest.raises(ValueError, match='Invalid delayed outcome queue'):
-        hint_resolutions.write_queue(tmp_path, invalid)
+        _commit_editorial(tmp_path, [], invalid)
     assert hint_resolutions.read_queue(tmp_path) == queue
 
 
@@ -84,7 +84,7 @@ def test_aborted_admission_does_not_mutate_editorial_ledger_or_age_queue(tmp_pat
         hint_resolutions.read_queue(repo.state), 'prior-session', 'admission',
         [dict(hint_id='q-old', text='Did food spoil?', kind='question', source_ids=[], about=[])],
         {'q-old': 'w1'}, {}, [], {}, set())
-    hint_resolutions.write_queue(repo.state, seeded)
+    _commit_editorial(repo.state, [], seeded)
 
     record_dir = tmp_path / 'record'
     record_dir.mkdir()
@@ -210,7 +210,7 @@ def test_prefix_closeout_does_not_age_delayed_questions(tmp_path):
         hint_resolutions.read_queue(repo.state), 'prior-session', 'admission',
         [dict(hint_id='q-old', text='Did rain stop?', kind='question', source_ids=[], about=[])],
         {'q-old': 'w1'}, {}, [], {}, set(), active_world='w1')
-    hint_resolutions.write_queue(repo.state, seeded)
+    _commit_editorial(repo.state, [], seeded)
 
     for index in range(10):
         record_dir = tmp_path / f'record-{index}'
@@ -276,13 +276,16 @@ def test_open_question_remains_resolvable_after_prior_incorporation_and_preserve
     assert resolved_queue['open'] == []
     assert resolved_queue['history'][0]['status'] == 'resolved'
 
-    # m1: torn trailing line without newline is ignored cleanly on read.
-    hint_resolutions.append(repo.state, rows2)
-    with (repo.state / hint_resolutions.LEDGER).open('ab') as stream:
-        stream.write(b'{"truncated": true')
-    loaded = hint_resolutions.latest_resolutions(repo.state)
-    assert loaded['q-1']['outcome'] == 'incorporated'
+    _commit_editorial(repo.state, rows2, resolved_queue)
+    assert hint_resolutions.latest_resolutions(repo.state)['q-1']['outcome'] == 'incorporated'
 
+
+def test_editorial_reader_refuses_incomplete_ledger_rows(tmp_path):
+    _commit_editorial(tmp_path, [], hint_resolutions.read_queue(tmp_path))
+    ledger = tmp_path / hint_resolutions.EDITORIAL / hint_resolutions.LEDGER
+    ledger.write_bytes(b'{"truncated": true')
+    with pytest.raises(ValueError, match='Invalid hint resolution ledger row'):
+        hint_resolutions.latest_resolutions(tmp_path)
 
 
 # R-REGRESSION and R-PRIVATE-DATA: the ledger must preserve scoped, bounded quoted data.
@@ -298,7 +301,7 @@ def test_pending_excerpt_and_world_are_preserved_and_other_world_is_ineligible(t
     row = opened[0]
     assert row['excerpt'].startswith('Read ') and len(row['excerpt'].encode()) == 255
     assert row['source_ids'] == [frame] and row['world'] == 'world-a'
-    hint_resolutions.append(repo.state, opened)
+    _commit_editorial(repo.state, opened, queue)
     prior = hint_resolutions.latest_resolutions(repo.state)
     proposal = dict(hint_id='pending', about=['cellar'], outcome='deferred', publication_version=None, fact_ids=[])
     for world in ('world-b', None):
@@ -310,7 +313,7 @@ def test_pending_excerpt_and_world_are_preserved_and_other_world_is_ineligible(t
         worlds={}, active_world='world-a', session_kind='hygiene', queue=queue)
     assert rows[0]['outcome'] == 'deferred'
     assert all(rows[0][field] == row[field] for field in ('excerpt', 'world', 'source_ids'))
-    hint_resolutions.append(repo.state, [dict(row, schema='hint-resolution/1')])
+    _commit_editorial(repo.state, [dict(row, schema='hint-resolution/1')], queue)
     with pytest.raises(ValueError, match='Invalid hint resolution ledger row'):
         hint_resolutions.latest_resolutions(repo.state)
 

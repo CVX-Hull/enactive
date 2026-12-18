@@ -133,10 +133,11 @@ def test_stop_requests_join_shares_one_monotonic_deadline():
     dict(operation_id='0' * 32),
     dict(reason=42),
     dict(submission='uncertain'),
+    dict(operation_id=None, submission='uncertain'),
     dict(schema='player-response/1', value={'schema': 'computer-operation/2'}),
 ], ids=['bad-status-line', 'incomplete-http', 'bad-json', 'bad-utf8', 'overflow',
         'deep-json', 'extra-field', 'unknown-submission', 'non-string-submission',
-        'wrong-operation', 'non-text-reason', 'uncertain-submission', 'malformed-operation'])
+        'wrong-operation', 'non-text-reason', 'uncertain-submission', 'uncertain-unbound', 'malformed-operation'])
 def test_effectful_http_failures_reach_mcp_with_the_original_id(client, monkeypatch, fault):
     posted = []
 
@@ -167,10 +168,32 @@ def test_effectful_http_failures_reach_mcp_with_the_original_id(client, monkeypa
     assert client.stop_requested
 
 
-def test_bound_closed_no_submission_error_does_not_stop(client, monkeypatch):
-    envelope = dict(schema='player-error/1', submission='none', reason='refusal',
-                    error='ControlError', operation_id=HANDOFF)
+@pytest.mark.parametrize('operation_id', [HANDOFF, None])
+def test_definite_no_submission_error_does_not_stop(client, monkeypatch, operation_id):
+    envelope = dict(schema='player-error/1', submission='none', reason='JSON body must be within 1 MiB',
+                    error='ControlError', operation_id=operation_id)
     post, stops = replies(envelope)
     monkeypatch.setattr(client, '_post', post)
     assert client.call('computer_input', {}) == (envelope, None, True)
-    assert not stops
+    assert not stops and not client.stop_requested
+
+
+def test_failed_stop_fences_later_effects_but_keeps_original_collection(client, monkeypatch):
+    posted = []
+
+    def post(path, value, **_):
+        posted.append((path, value.get('tool')))
+        if value.get('tool') == 'computer_result':
+            assert value['arguments']['operation_id'] == HANDOFF
+            return dict(schema='player-response/1', value=sealed())
+        raise BadStatusLine('lost response')
+
+    monkeypatch.setattr(client, '_post', post)
+    first, _, error = client.call('player_handoff', {})
+    assert first['status'] == 'unknown' and not error and client.stop_requested
+    for name in ('computer_input', 'computer_observe', 'player_handoff'):
+        refused, _, error = client.call(name, {})
+        assert error and refused['submission'] == 'none'
+    assert client.call('computer_result', {'operation_id': first['operation_id']})[0] == sealed()
+    assert client.sealed
+    assert posted == [('/api/tool', 'player_handoff'), ('/api/actor-stop', None), ('/api/tool', 'computer_result')]

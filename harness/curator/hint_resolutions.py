@@ -21,6 +21,7 @@ from .containers import UnsafeTree, read_tree
 if TYPE_CHECKING:
     from .knowledge import Repository
 
+EDITORIAL = '.editorial'
 LEDGER = 'hint-resolutions.jsonl'
 QUEUE = 'delayed-outcomes.json'
 PROPOSALS = 'hint-resolutions.json'
@@ -63,27 +64,24 @@ def _proposal_refusal(index: int, error: object) -> Refusal:
     return Refusal('invalid hint resolution proposal', ''.join(parts), keyword)
 
 
+def read_history(state: Path) -> bytes:
+    generation = state / EDITORIAL
+    return (generation / LEDGER).read_bytes() if generation.exists() else b''
+
+
 def latest_resolutions(state: Path) -> dict[str, dict]:
-    """Latest editorial outcome by hint ID, ordered by append position."""
+    """Latest editorial outcome by hint ID, ordered by ledger position."""
     rows = {}
-    try:
-        with (state / LEDGER).open('rb') as stream:
-            validator = _validator('hint-resolution', 'row')
-            lines = stream.readlines()
-            for index, line in enumerate(lines):
-                if not line.endswith(b'\n'):
-                    if index == len(lines) - 1:
-                        # Ignore a single trailing unterminated partial line from a crash mid-append.
-                        break
-                    raise ValueError('Invalid hint resolution ledger row')
-                row = strict_loads(line)
-                if (not validator.is_valid(row)
-                        or (row['outcome'] in PENDING and row['excerpt'] != hint_excerpt(row['excerpt']))):
-                    raise ValueError('Invalid hint resolution ledger row')
-                rows.pop(row['hint_id'], None)
-                rows[row['hint_id']] = row
-    except FileNotFoundError:
-        pass
+    validator = _validator('hint-resolution', 'row')
+    for line in read_history(state).splitlines(keepends=True):
+        if not line.endswith(b'\n'):
+            raise ValueError('Invalid hint resolution ledger row')
+        row = strict_loads(line)
+        if (not validator.is_valid(row)
+                or (row['outcome'] in PENDING and row['excerpt'] != hint_excerpt(row['excerpt']))):
+            raise ValueError('Invalid hint resolution ledger row')
+        rows.pop(row['hint_id'], None)
+        rows[row['hint_id']] = row
     return rows
 
 
@@ -97,17 +95,11 @@ def validate_queue(queue: dict) -> dict:
 
 
 def read_queue(state: Path) -> dict:
-    try:
-        queue = strict_loads((state / QUEUE).read_bytes())
-    except FileNotFoundError:
+    generation = state / EDITORIAL
+    if not generation.exists():
         return dict(schema=DELAYED_OUTCOME_QUEUE, max_open=MAX_OPEN, max_history=MAX_HISTORY,
                     max_age_windows=MAX_AGE_WINDOWS, open=[], history=[])
-    return validate_queue(queue)
-
-
-def write_queue(state: Path, queue: dict) -> None:
-    validate_queue(queue)
-    atomic_write(state / QUEUE, canonical(queue) + '\n')
+    return validate_queue(strict_loads((generation / QUEUE).read_bytes()))
 
 
 def atomic_write(path: Path, text: str) -> None:
@@ -263,14 +255,6 @@ def resolve(repo: 'Repository', session_id: str, hints: tuple[dict, ...], propos
 
 def _pending_fields(row: dict) -> dict:
     return {key: row[key] for key in ('excerpt', 'source_ids', 'world')}
-
-
-def append(state: Path, rows: list[dict]) -> None:
-    if rows:
-        with (state / LEDGER).open('a', encoding='utf-8') as stream:
-            stream.write(''.join(canonical(row) + '\n' for row in rows))
-            stream.flush()
-            os.fsync(stream.fileno())
 
 
 def _question(hint: dict, world: str | None, session_id: str) -> dict | None:

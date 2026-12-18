@@ -765,7 +765,11 @@ def test_draft_renewal_keeps_a_complete_generation_on_either_side_of_swap(tmp_pa
     monkeypatch.setattr(containers, 'publish_generation', fail)
     with pytest.raises(OSError, match='injected draft'):
         drafts.collect(source, 'second', before)
+    assert list(drafts.staging.glob('.generation-*'))
+    (drafts.staging / 'tmp-crashed-manifest').mkdir()
+    (drafts.staging / 'tmp-crashed-manifest' / 'manifest.json').write_text('incomplete')
     recovered = containers.Drafts(state)
+    assert list(recovered.staging.iterdir()) == []
     expected = ('old', 'first') if failure == 'before-swap' else ('new', 'second')
     assert (recovered.root / 'plan' / 'notes.txt').read_text() == expected[0]
     assert recovered.list()[0]['lifecycle']['last_touched_session'] == expected[1]
@@ -783,34 +787,33 @@ def test_editorial_queue_and_history_recover_from_the_same_commit(tmp_path, monk
                source_ids=[], world='pond')
     queue, _ = hint_resolutions.advance(hint_resolutions.read_queue(tmp_path), 'first', 'admission',
                                         [hint], {hint['hint_id']: 'pond'}, {}, [], {}, set(), active_world='pond')
-    # Start with the existing on-disk format, including an incomplete append.
-    hint_resolutions.append(tmp_path, [row])
-    with (tmp_path / hint_resolutions.LEDGER).open('ab') as stream:
-        stream.write(b'{"torn":')
-    hint_resolutions.write_queue(tmp_path, queue)
+    _commit_editorial(tmp_path, [row], queue)
     dismissed = {key: value for key, value in row.items() if key not in ('excerpt', 'source_ids', 'world')}
     dismissed.update(session_id='second', recorded_wall=2., outcome='unsupported')
     updated, _ = hint_resolutions.advance(queue, 'second', 'admission', [], {}, {hint['hint_id']: row},
                                           [dismissed], {}, set(), active_world='pond')
-    publish = containers.publish_generation
+    sync = containers.sync_directory
 
-    def fail(staged, current):
-        if not current.exists():  # Initial generation preserves both existing files.
-            return publish(staged, current)
-        assert hint_resolutions.latest_resolutions(staged)[hint['hint_id']] == dismissed
-        assert hint_resolutions.read_queue(staged) == updated
-        if failure == 'after-swap':
-            publish(staged, current)
-        raise OSError('injected editorial publication failure')
+    def fail(path):
+        if failure == 'before-swap' and path.name.startswith('.generation-'):
+            assert (path / hint_resolutions.LEDGER).read_text().endswith('\n')
+            assert json.loads((path / hint_resolutions.QUEUE).read_bytes()) == updated
+            raise OSError('injected editorial publication failure')
+        if failure == 'after-swap' and path == tmp_path and hint_resolutions.read_queue(tmp_path) == updated:
+            assert hint_resolutions.latest_resolutions(tmp_path)[hint['hint_id']] == dismissed
+            raise OSError('injected editorial publication failure')
+        sync(path)
 
     with monkeypatch.context() as fault:
-        fault.setattr(containers, 'publish_generation', fail)
+        fault.setattr(containers, 'sync_directory', fail)
         with pytest.raises(OSError, match='injected editorial'):
             _commit_editorial(tmp_path, [dismissed], updated)
     assert hint_resolutions.latest_resolutions(tmp_path)[hint['hint_id']] == (
         row if failure == 'before-swap' else dismissed)
     assert hint_resolutions.read_queue(tmp_path) == (queue if failure == 'before-swap' else updated)
-    if failure == 'before-swap':
-        _commit_editorial(tmp_path, [dismissed], updated)
-        assert hint_resolutions.latest_resolutions(tmp_path)[hint['hint_id']] == dismissed
-        assert hint_resolutions.read_queue(tmp_path) == updated
+    assert list(tmp_path.glob('.generation-*'))
+    _commit_editorial(tmp_path, [dismissed] if failure == 'before-swap' else [], updated)
+    assert hint_resolutions.latest_resolutions(tmp_path)[hint['hint_id']] == dismissed
+    assert hint_resolutions.read_queue(tmp_path) == updated
+    assert not list(tmp_path.glob('.generation-*'))
+    assert {path.name for path in tmp_path.iterdir()} == {hint_resolutions.EDITORIAL}

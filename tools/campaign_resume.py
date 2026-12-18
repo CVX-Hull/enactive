@@ -11,7 +11,6 @@ import socket
 import sqlite3
 import stat
 import tempfile
-import time
 
 from harness.contracts import CAMPAIGN_RUN as MANIFEST_SCHEMA
 from harness.contracts import PLAYER_WORKING_STATE

@@ -31,7 +31,7 @@ spending or new admission. General unattended operation remains unqualified.
 ```mermaid
 flowchart TB
   accTitle: Supervised processes, input custody and spend of one campaign run
-  accDescr: The guardian runs the gateway and the loopback spend broker as threads of its own process, watches for broker failure and envelope expiry, and launches each child in its own process group. Before Actor 1 is admitted and before the broker opens dispatch or publishes the Sleep capability, the guardian enforces a bounded pre-admission readiness handshake: viewer /api/view/runs through the gateway, custodian ready.json plus /api/status through the gateway, and any configured curator runner's first fresh store poll. Failure or timeout before release ends as failed_pre_actor at $0; Pause can win at any point. Once the guardian commits the private admission-release file atomically against Pause, ADR 008 mid-run isolation applies: loss of the custodian or native game ends the run (while a verified pre-dispatch player-host abort can recover with a successor actor inside the same lease under the package's rolling recovery breakers), whereas viewer, keep-awake helper, and curator runner exits never stop play. The custodian runs the driver and owns the game and the single input writer. It starts the player host, which owns its MCP child. Only the spend broker holds provider keys. The guardian issues scoped capability URLs, never a raw key, for the player lane through the custodian, for the curator runner, and for Sleep. Every model request goes through the broker, which holds and settles it against the one shared rolling spend-authorization/3 envelope. No process starts or settles a per-lane slice. Pause revokes every capability.
+  accDescr: The guardian runs the gateway and the loopback spend broker as threads of its own process, watches for broker failure and envelope expiry, and launches each child in its own process group. Before Actor 1 is admitted and before the broker opens dispatch or publishes the Sleep capability, the guardian enforces a bounded pre-admission readiness handshake: viewer /api/view/runs through the gateway, custodian ready.json plus /api/status through the gateway, and any configured curator runner's first fresh store poll. Failure or timeout before release ends as failed_pre_actor at $0; Pause can win at any point. Once the guardian commits the private admission-release file atomically against Pause, ADR 008 mid-run isolation applies: loss of the custodian or native game ends the run (while a verified pre-dispatch player-host abort can recover with a successor actor inside the same lease under the package's rolling recovery breakers), whereas viewer, keep-awake helper, and curator runner exits never stop play. The custodian runs the driver and owns the game and the single input writer. EOF on the guardian's ownership pipe cancels custody. It starts the player host, which owns its MCP child. Only the spend broker holds provider keys. The guardian issues scoped capability URLs, never a raw key, for the player lane through the custodian, for the curator runner, and for Sleep. Every model request goes through the broker, which holds and settles it against the one shared rolling spend-authorization/3 envelope. No process starts or settles a per-lane slice. Pause revokes every capability.
   U["Operator"] -->|"Pause with a reason"| W
   U -->|"Signal"| G
   subgraph GP["Guardian process, campaign_supervision.py"]
@@ -53,6 +53,7 @@ flowchart TB
   end
   G -->|"Starts, revokes every<br/>capability on Pause"| B
   G -->|"Launches and closes,<br/>passes the player capability"| C
+  G -->|"Ownership pipe<br/>EOF cancels custody"| C
   G -->|"Launches and closes"| K
   G -->|"Launches and closes"| V
   G -->|"Launches when lineage config names a curator,<br/>passes the curator capability"| L
@@ -75,6 +76,12 @@ arrows are launches, calls or signals as labelled. The dashed arrow is the MCP a
 call back into the custodian. “Own group” is a process group of its own. The frames
 separate the guardian's own process, the processes whose unexpected loss ends the run,
 and those whose exit does not. Only the custodian sends automated game input.
+
+The supervisor keeps the ownership pipe's write end until it reaps the custodian.
+The custodian inherits the read end and cancels custody on EOF, fencing input and
+closing its owned processes if the supervisor exits first. The native launch gate
+waits for the custodian to durably publish `native-process.json` before it executes
+the game in the recorded process group.
 
 Only the supervisor-owned [spend broker](../../tools/spend_broker.py) holds provider
 keys. The guardian resolves them from the environment or the mapped keychain items and
