@@ -24,7 +24,7 @@ The evaluator reads one run directory read-only:
 - `actors/actor-N/frozen.json` (`player-host-inputs/8`) and matching frozen
   `delivered-knowledge/7`;
 - available `player-working-state/5` input and lifecycle output for verified continuity evidence;
-- frozen references to `lineage-head/3` and `spend-authorization/3` in current
+- frozen references to `lineage-head/3` and `spend-authorization/4` in current
   packages, drivers and receipts when attached. These are recorded references in
   the run directory. Evaluation has no access to the mutable head or spend ledger;
 - the handoff contexts under `contexts/*.json` (`player-handoff-context/2`),

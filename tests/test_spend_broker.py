@@ -1602,6 +1602,38 @@ def test_terminal_sqlite_failure_retries_without_a_permanent_concurrency_lockout
     assert post(broker, capability)[0] == 200
 
 
+def test_shutdown_retries_a_terminal_write_queued_after_maintenance_stops(stack, monkeypatch):
+    ledger, broker, _ = stack(Upstream(cost=Decimal('0.001')))
+    original = ledger.settle_hold
+    settling = threading.Event()
+    writes = 0
+
+    def settle(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            settling.set()
+            assert broker._stopping.wait(3)
+            broker._maintenance_thread.join(3)
+            assert not broker._maintenance_thread.is_alive()
+        if writes <= 2:
+            raise sqlite3.OperationalError('synthetic SQLITE_BUSY')
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ledger, 'settle_hold', settle)
+    capability = broker.issue_token('player', SESSION)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        request = pool.submit(post, broker, capability)
+        assert settling.wait(3)
+        broker.shutdown()
+        assert writes == 3
+        assert ledger.status()['active_holds'] == '0'
+        with pytest.raises(http.client.IncompleteRead):
+            request.result(timeout=3)
+    row, = holds(ledger)
+    assert (row['state'], row['settled_usd']) == ('settled', '0.001')
+
+
 def test_periodic_sweep_reclaims_only_this_brokers_expired_holds(stack):
     ledger, broker, _ = stack(Upstream(), limit='10')
     expired = time.time() - 1
@@ -1715,6 +1747,13 @@ def test_maintenance_prunes_expired_tokens_and_keeps_revoked_capabilities_fenced
     broker._capability_expiry = time.time() - 1
     wait_for(lambda: not broker._tokens and not broker._revoked_tokens)
     assert broker._is_revoked(revoked_capability)
+
+
+def test_issue_token_refuses_an_expired_envelope(stack):
+    _, broker, _ = stack(Upstream())
+    broker._capability_expiry = time.time() - 1
+    with pytest.raises(ValueError, match='spend envelope has expired'):
+        broker.issue_token('player', SESSION)
 
 
 def test_released_hold_preserves_transport_diagnostics(stack, monkeypatch):

@@ -54,6 +54,7 @@ HAPPY_EYEBALLS_DELAY = 0.25
 MAX_INFLIGHT_RESOLVES = 4
 CONCURRENCY_RETRY_AFTER_SECONDS = 2
 MAINTENANCE_SECONDS = 0.5
+SHUTDOWN_CLEANUP_SECONDS = 2.0
 ACTOR_HEADER = 'X-Enactive-Actor-Id'
 REQUEST_HEADER = 'X-Enactive-Request-Id'
 STATUS_PATH = '/v1/enactive/status'
@@ -433,7 +434,9 @@ class SpendBroker:
         self._maintenance_thread: threading.Thread | None = None
         self._hold_lock = threading.Lock()
         self._active_holds: set[str] = set()
+        self._active_attempts = 0
         self._pending_cleanup: deque[tuple] = deque()
+        self._cleanup_retry_lock = threading.Lock()
         self._capability_expiry = 0.0
         # Deterministic fault-injection points; None in production.
         self._before_connect_lock_hook = None
@@ -474,27 +477,50 @@ class SpendBroker:
         self._stopping.set()
         if self._maintenance_thread is not None:
             self._maintenance_thread.join(MAINTENANCE_SECONDS)
+        # Revocation fences new attempts, but finishing handlers can still queue writes.
+        deadline = time.monotonic() + SHUTDOWN_CLEANUP_SECONDS
+        while time.monotonic() < deadline:
+            retried = self._retry_pending_cleanup(deadline=deadline)
+            with self._revoke_lock:
+                if retried and not self._active_attempts and not self._pending_cleanup:
+                    return
+            time.sleep(min(MAINTENANCE_SECONDS, max(0.0, deadline - time.monotonic())))
+        self._event('shutdown-cleanup-incomplete')
 
     def _maintain(self) -> None:
-        while True:
-            stopping = self._stopping.wait(MAINTENANCE_SECONDS)
-            for _ in range(len(self._pending_cleanup)):
-                operation, fields = self._pending_cleanup.popleft()
-                self._cleanup_write(operation, **fields)
-            if stopping:
-                return
-            self._prune_tokens()
-            with self._hold_lock:
-                now = time.time()
-                active = frozenset(self._active_holds)
+        while not self._stopping.wait(MAINTENANCE_SECONDS):
             try:
-                recovered = self.ledger.expire_broker_holds(self.ledger.envelope_id, self.instance_id,
-                                                            now=now, active_hold_ids=active)
-            except sqlite3.Error as exc:
-                self._event('ledger-write-failed', operation='expire-holds', error=type(exc).__name__)
-            else:
+                self._retry_pending_cleanup()
+                self._prune_tokens()
+                with self._hold_lock:
+                    now = time.time()
+                    active = frozenset(self._active_holds)
+                try:
+                    recovered = self.ledger.expire_broker_holds(self.ledger.envelope_id, self.instance_id,
+                                                                now=now, active_hold_ids=active)
+                except sqlite3.Error as exc:
+                    self._event('ledger-write-failed', operation='expire-holds', error=type(exc).__name__)
+                    continue
                 for row in recovered:
                     self._event('hold-recovered', hold_id=row['hold_id'], broker_instance_id=self.instance_id)
+            except Exception as exc:
+                self._event('maintenance-failed', error=type(exc).__name__)
+
+    def _retry_pending_cleanup(self, *, deadline: float | None = None) -> bool:
+        if not self._cleanup_retry_lock.acquire(blocking=False):
+            return False
+        try:
+            for _ in range(len(self._pending_cleanup)):
+                if deadline is not None and time.monotonic() >= deadline:
+                    return False
+                write, fields = self._pending_cleanup.popleft()
+                try:
+                    self._cleanup_write(write, **fields)
+                except Exception as exc:
+                    self._event('ledger-write-failed', error=type(exc).__name__, **fields)
+            return True
+        finally:
+            self._cleanup_retry_lock.release()
 
     def _cleanup_write(self, write, **fields) -> None:
         try:
@@ -524,9 +550,10 @@ class SpendBroker:
             raise ValueError('Unknown broker route')
         token = secrets.token_hex(32)
         with self._revoke_lock:
-            if time.time() < self._capability_expiry:
-                self._tokens[token] = _Capability(token, lane, session, route, actor_id,
-                                                  None if session_dir is None else Path(session_dir))
+            if time.time() >= self._capability_expiry:
+                raise ValueError('The spend envelope has expired')
+            self._tokens[token] = _Capability(token, lane, session, route, actor_id,
+                                              None if session_dir is None else Path(session_dir))
         return dict(token=token, base_url=f'http://{self.host}:{self.port}/cap/{token}', lane=lane, session=session)
 
     def _cancel(self, handle: _UpstreamHandle) -> None:
@@ -684,7 +711,15 @@ class SpendBroker:
         job = _Request(capability, route, path, body, request, model, format_usd(price.reservation(tokens, limit)),
                        actor_id, request_id, headers, f'{route.name}:{capability.lane}:{tier}', deadline)
         try:
-            self._attempt(handler, job)
+            with self._revoke_lock:
+                if self._is_revoked(capability):
+                    raise _Cancelled
+                self._active_attempts += 1
+            try:
+                self._attempt(handler, job)
+            finally:
+                with self._revoke_lock:
+                    self._active_attempts -= 1
         except _ClientGone:
             handler.close_connection = True
         except _Cancelled:
@@ -740,7 +775,7 @@ class SpendBroker:
                     try:
                         now = time.time()
                         request_finish_up(capability.session_dir, capability.session, CAUSE_SPEND_RESERVE, now,
-                                          max(ledger.expires_wall(), now),
+                                          max(self._capability_expiry, now),
                                           reason='Foreground spend reached protected finish-up reserve')
                     except (OSError, ValueError) as exc:
                         self._event('finish-up-request-failed', error=type(exc).__name__, session=capability.session)
@@ -1058,6 +1093,7 @@ class SpendBroker:
         diagnostic = {}
         release = 'pre-dispatch-abort'
         refused = None
+        retry_after = None
         complete = False
         try:
             self._exchange(handler, job, attempt)
@@ -1088,6 +1124,7 @@ class SpendBroker:
             self._event('ledger-write-failed', operation='dispatch', hold_id=attempt.hold_id,
                         request_id=job.request_id, error=type(exc).__name__)
             refused = (503, 'ledger-unavailable', 'Spend ledger is temporarily unavailable')
+            retry_after = CONCURRENCY_RETRY_AFTER_SECONDS
         except (OSError, http.client.HTTPException, ValueError, IndexError) as exc:
             release = 'connect-failed'
             transport = attempt.transport_diagnostic()
@@ -1105,7 +1142,7 @@ class SpendBroker:
                 if attempt.probe:
                     self._release_probe(job, attempt.id)
         if refused is not None and not attempt.sent_headers:
-            self._refuse(handler, job, *refused)
+            self._refuse(handler, job, *refused, retry_after=retry_after)
         elif complete and not self._is_revoked(job.capability):
             try:
                 handler.end_chunks()
