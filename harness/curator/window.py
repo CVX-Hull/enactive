@@ -212,7 +212,10 @@ def _answered_hints(out: Path, manifest: dict):
                 if not isinstance(call, dict) or call.get('tool') != 'player_hint':
                     continue
                 outcome = call.get('outcome')
-                if (not isinstance(outcome, dict) or outcome.get('error')
+                # Only the direct current hint projection names a hint; a transport envelope or operation ID never does.
+                if (not isinstance(outcome, dict) or outcome.get('schema') != PLAYER_HINT
+                        or type(outcome.get('id')) is not str or not outcome['id']
+                        or outcome.get('error')
                         or outcome.get('refused') or outcome.get('unfinished')
                         or outcome.get('status') not in (None, 'completed')):
                     continue
@@ -225,9 +228,6 @@ def window_hints(out: Path, manifest: dict) -> list[dict]:
     """Public reports eligible for editorial resolution in this trace window."""
     hints = {}
     for outcome, arguments in _answered_hints(out, manifest):
-        # Only the direct current hint projection names a hint; a transport envelope or operation ID never does.
-        if outcome.get('schema') != PLAYER_HINT:
-            continue
         hint_id = outcome.get('id')
         text, intent = arguments.get('text'), arguments.get('intent')
         about, kind = arguments.get('about', []), arguments.get('kind')

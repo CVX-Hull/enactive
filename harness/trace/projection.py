@@ -54,8 +54,8 @@ import sqlite3
 from typing import Literal
 import uuid
 
-from harness.contracts import (CAMPAIGN_RUN as LIVE_PACKAGE_SCHEMA, PLAYER_HOST, PLAYER_HOST_TELEMETRY, PLAYER_KNOWLEDGE,
-                               PLAYER_SOURCE_READ, valid_world_label)
+from harness.contracts import (CAMPAIGN_RUN as LIVE_PACKAGE_SCHEMA, PLAYER_HOST, PLAYER_HOST_INPUTS, PLAYER_HOST_TELEMETRY,
+                               PLAYER_KNOWLEDGE, PLAYER_SOURCE_READ, valid_world_label)
 from harness.jsonio import strict_loads
 from harness.watch_terminal import is_hex64, list_actor_dirs, validate_watch_start
 
@@ -595,7 +595,13 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, priv
             directory = session/'actors'/source_name
             if not (directory/'frozen.json').is_file():
                 raise ProjectionError(f'{directory}: no frozen inputs, so the actor cannot be identified')
-            actor_id = _json(directory/'frozen.json').get('actor_id')
+            frozen = _json(directory/'frozen.json')
+            if host == LIVE_HOST:
+                if (not isinstance(frozen, dict) or frozen.get('schema') != PLAYER_HOST_INPUTS
+                        or not isinstance(frozen.get('files'), dict)
+                        or not is_hex64(frozen['files'].get('opening.txt'))):
+                    raise ProjectionError(f'{directory}/frozen.json: expected current {PLAYER_HOST_INPUTS} with opening.txt binding')
+            actor_id = frozen.get('actor_id')
             steps = per_actor.get(actor_id, [])
             target = out/session.name/projected_name
             target.mkdir(parents=True)

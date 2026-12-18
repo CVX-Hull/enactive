@@ -2153,7 +2153,7 @@ export async function runHost(options) {
             throw new HostError(fatal);
           }
         }
-        if (!by && !isHandoff && result.isError !== true && !['refused', 'rejected'].includes(record?.status)) {
+        if (!by && !isHandoff && result.isError !== true && !['refused', 'rejected'].includes((seenRecord ?? record)?.status)) {
           recordIntent(toolCallId, args.intent);
           recordKnowledgeRead(name, result);
         }

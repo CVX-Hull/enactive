@@ -560,7 +560,7 @@ Cut projection retains earlier update notices unless their assertions are
 represented in the new briefing or marker. Delivery telemetry records
 `delivered` after a successful priced response (with typed `printed` briefing IDs on `kind: "briefing"`), `undelivered` on a terminal
 delivery failure, `refused` for rejected input, and `empty-suppressed` for
-version adoption with no player-facing changes. Host telemetry version is 19.
+version adoption with no player-facing changes. Host telemetry version is 20.
 
 ## Private Operational Notes
 

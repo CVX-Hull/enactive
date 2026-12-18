@@ -107,7 +107,7 @@ eviction and any new tail notice until the next response reports usage.
   `covered_through_operation_id`; `0` on covered cuts and healing toward `0` as coverage
   catches up),
   `cumulative_removed_turns`, `tokens_after`, `briefing_tokens`, `images_after`,
-  `source_ids_count` for the cumulative distinct sources, and `continuity`: the exact
+  `source_ids_count` for the bounded count of removed `source_ids` listed on the cut marker, and `continuity`: the exact
   mechanical JSON record of the [host continuity block](player-host.md#coverage-gated-context-cut)
   the cut delivered, so an offline replay can rebuild the cut's first user message. The logical request
   carrying the cut gets a `knowledge-delivery` with `kind: "briefing"` and explicit

@@ -95,9 +95,9 @@ Knowledge moves beside play in four steps, each optional for a run:
    driver's latest adopted version. Otherwise every actor keeps the package's frozen
    version.
 3. **Cut.** The `player-host/20` route can enable `context_cut`. The host then replaces
-   older turns with a fresh deterministic briefing (zero background LLM recall) and a cut
-   marker carrying `recent_intents`, removed `source_ids`, a bounded substantive
-   `changes_since` delta, `uncovered_turns` and the committed plan,
+   older turns with a fresh deterministic briefing (zero background LLM recall, carrying
+   the committed plan) and a cut marker carrying `recent_intents`, bounded removed
+   `source_ids`, a bounded substantive `changes_since` delta, and `uncovered_turns`,
    preferring turns that the curator's confirmed
    [unbroken coverage](contracts/player-host.md#coverage-gated-context-cut) has reached.
    Under sustained curator lag above the secondary pressure ceiling or on hard-capacity

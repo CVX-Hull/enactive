@@ -489,8 +489,7 @@ class _HostDecoder:
                 if isinstance(schema, str) and schema.startswith('player-knowledge/') and schema != inputs[2]:
                     raise EvaluationError(f'{path}:{number}: expected knowledge result schema {inputs[2]}')
         # Older source-read versions belong only to historical inspection, which decodes its own archived traces.
-        if (expected == (HOST_SCHEMA, HOST_TELEMETRY) and event['type'] == 'tool-result'
-                and event.get('tool') == 'player_source'):
+        if expected == (HOST_SCHEMA, HOST_TELEMETRY) and event['type'] == 'tool-result':
             for value in tool_result_values(event.get('result')):
                 schema = value.get('schema') if isinstance(value, dict) else None
                 if isinstance(schema, str) and schema.startswith('player-source-read/') and schema != PLAYER_SOURCE_READ:

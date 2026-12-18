@@ -119,7 +119,8 @@ def make_session(root: Path, name='s1', *, session_id=SESSION_ID) -> Path:
     db.close()
     (actor_dir/'actor.json').write_text(json.dumps(dict(token=TOKEN, base_url=BASE_URL, actor_id='actor-1')))
     (actor_dir/'route.json').write_text(json.dumps(dict(provider=dict(api_key=ROUTE_KEY, base_url=BASE_URL))))
-    (actor_dir/'frozen.json').write_text(json.dumps(dict(actor_id='actor-1')))
+    (actor_dir/'frozen.json').write_text(json.dumps(dict(
+        schema='player-host-inputs/9', actor_id='actor-1', files={'opening.txt': '0' * 64})))
     (actor_dir/'host-process.json').write_text(json.dumps(dict(pid=1, argv=['host', TOKEN])))
     (actor_dir/'prompt.txt').write_text('Play the game.')
     events = [
@@ -154,7 +155,8 @@ def make_long_session(root: Path, name: str = 's1', steps: int = 12, actors: tup
         actor_dir = session/'actors'/directory
         actor_dir.mkdir(parents=True)
         db.execute('INSERT INTO actors VALUES(?,?,?,?)', (directory, int(directory.split('-')[1]), 't', 'quiescent'))
-        (actor_dir/'frozen.json').write_text(json.dumps(dict(actor_id=directory)))
+        (actor_dir/'frozen.json').write_text(json.dumps(dict(
+            schema='player-host-inputs/9', actor_id=directory, files={'opening.txt': '0' * 64})))
         (actor_dir/'prompt.txt').write_text(f'Play the game as {directory}.')
         (actor_dir/'player-final.txt').write_text(f'Actor {directory} report: everything, including the end.')
         events = [dict(type='host-start', schema='player-host/20', telemetry_version=20)]
@@ -175,7 +177,8 @@ def make_long_session(root: Path, name: str = 's1', steps: int = 12, actors: tup
                 events += [dict(type='tool-start', tool_call_id=f'm{seq}', tool='player_hint', arguments=dict(
                                text=f'hint at step {step}', source_ids=[], intent='remember', cites=[])),
                            dict(type='tool-result', tool_call_id=f'm{seq}', tool='player_hint', wall_time='t',
-                                result=dict(isError=False, content=[dict(type='text', text=json.dumps(dict(records=[])))]))]
+                                result=dict(isError=False, content=[dict(type='text', text=json.dumps(dict(
+                                    schema='player-hint/2', id=f'h-{seq}', records=[])))]))]
             events += [dict(type='tool-start', tool_call_id=f'c{seq}', tool='computer_input',
                             arguments=dict(actions=[dict(type='key', key='RIGHT', modifiers=[])])),
                        dict(type='tool-result', tool_call_id=f'c{seq}', tool='computer_input', wall_time='t',
@@ -790,12 +793,32 @@ def test_live_trace_readers_reject_a_retired_source_read_version(tmp_path, schem
         return
     with pytest.raises(EvaluationError, match='expected source read schema player-source-read/3'):
         list(iter_host(decoded, 'actor-1'))
+    # R2 I3: missing redundant tool label on tool-result still fails live decoding.
+    unlabelled = dict(_source_read(schema))
+    unlabelled.pop('tool', None)
+    decoded_unlabelled = tmp_path/'decoded-unlabelled.jsonl'
+    decoded_unlabelled.write_text('\n'.join(json.dumps(event) for event in (
+        dict(type='host-start', schema='player-host/20', telemetry_version=20, actor_id='actor-1'),
+        start, unlabelled)) + '\n')
+    with pytest.raises(EvaluationError, match='expected source read schema player-source-read/3'):
+        list(iter_host(decoded_unlabelled, 'actor-1'))
     decoded.unlink()
     with pytest.raises(ProjectionError, match="unsupported source read 'player-source-read/2'"):
         project([session], tmp_path/'trace')
     assert no_output(tmp_path)
     # Historical inspection decodes its own archived traces; the projection rule applies only to current ones.
     assert tool_result(_source_read(schema)['result'], 'player_source', current=False)['schema'] == schema
+
+
+def test_current_projection_rejects_retired_v8_frozen_inputs_manifest(tmp_path):
+    """R2 I6: live trace projection rejects player-host-inputs/8 frozen.json lacking opening.txt binding."""
+    session = make_session(tmp_path)
+    record_package(session, labels=dict(world=None, lineage=None))
+    (session/'actors'/'actor-1'/'frozen.json').write_text(json.dumps(dict(
+        schema='player-host-inputs/8', actor_id='actor-1', files={'prompt.txt': '0' * 64})))
+    with pytest.raises(ProjectionError, match='expected current player-host-inputs/9 with opening.txt binding'):
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
 
 
 @pytest.mark.parametrize('schema,telemetry', [('player-host/20', 3), ('player-host/19', 19), ('player-host/18', 18), ('player-host/17', 17), ('player-host/15', 15), ('player-host/14', 14)])
@@ -1036,7 +1059,8 @@ def test_a_real_sealed_computer_session_2_store_projects_in_canonical_order(tmp_
     directory = run.directory
     actor = directory/'actors'/'actor-1'
     actor.mkdir(parents=True)
-    (actor/'frozen.json').write_text(json.dumps(dict(actor_id='actor-1')))
+    (actor/'frozen.json').write_text(json.dumps(dict(
+        schema='player-host-inputs/9', actor_id='actor-1', files={'opening.txt': '0' * 64})))
     (actor/'prompt.txt').write_text('Play.')
     manifest = project([directory], tmp_path/'trace')
     steps = steps_of(tmp_path/'trace', 'run', 'actor-1')

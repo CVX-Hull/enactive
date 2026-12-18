@@ -260,9 +260,12 @@ def source_read(call):
     alias = next((s for s in aliases if isinstance(s, str) and ALIAS.fullmatch(s)), None)
     real = next((s for s in candidates if isinstance(s, str) and SOURCE.fullmatch(s)), None)
     clickable = value.get('clickable')
+    status = value.get('status')
+    available = True if status == 'available' else False if status == 'unavailable' else None
     return dict(source_id=real, player_alias=alias,
+                available=available,
                 non_clickable=not clickable if type(clickable) is bool else None,
-                origin='current' if scope == 'current-session' else 'ancestor' if scope == 'ancestor-session' or alias else None,
+                origin='current' if scope == 'current-session' else 'ancestor' if scope == 'ancestor-session' else None,
                 captured_by=actor if isinstance(actor, str) and ACTOR.fullmatch(actor) else None,
                 captured_op_seq=op_seq if type(op_seq) is int and 0 < op_seq <= MAX_SAFE_INT else None,
                 recalled=value.get('recall') == SOURCE_RECALL_NOTE)

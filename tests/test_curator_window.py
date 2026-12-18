@@ -193,7 +193,7 @@ def test_hint_cited_frames_enter_the_opening_batch_without_displacing_the_earlie
 def test_hint_sources_take_each_answered_calls_first_frame_before_any_second(tmp_path):
     frames = _positions(*range(1, 10))
 
-    def call(*numbers, tool='player_hint', outcome=dict(error=False)):
+    def call(*numbers, tool='player_hint', outcome=dict(error=False, schema=PLAYER_HINT, id='h-1')):
         return dict(tool=tool, outcome=outcome, arguments=dict(source_ids=[f'{"a" * 32}-{n}' for n in numbers]))
 
     directory = tmp_path/'s'/'actor-1'
@@ -209,9 +209,9 @@ def test_hint_sources_take_each_answered_calls_first_frame_before_any_second(tmp
         call(1, outcome=dict(schema='player-transport/2', status='unknown')),
         call(1, outcome=dict(schema='player-transport/1', status='unknown')),
         call(99, 2, 5),
-        dict(tool='player_hint', outcome=dict(error=False), arguments={}),
-        dict(tool='player_hint', outcome=dict(error=False), arguments=dict(source_ids=[['nested'], 42, None])),
-        dict(tool='player_hint', outcome=dict(error=False), arguments=dict(source_ids=123)),
+        dict(tool='player_hint', outcome=dict(error=False, schema=PLAYER_HINT, id='h-empty'), arguments={}),
+        dict(tool='player_hint', outcome=dict(error=False, schema=PLAYER_HINT, id='h-bad-ids'), arguments=dict(source_ids=[['nested'], 42, None])),
+        dict(tool='player_hint', outcome=dict(error=False, schema=PLAYER_HINT, id='h-int-ids'), arguments=dict(source_ids=123)),
         'not-a-dict',
     ]
     (directory/'tools.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
@@ -255,7 +255,8 @@ def test_projected_session_window_opens_on_its_hinted_frames(tmp_path):
         dict(type='tool-start', wall_time=last_wall, request_id='r-hint-8', tool_call_id='call-hint-8',
              tool='player_hint', arguments=dict(text='hint at step 8', source_ids=[frame_id(8)])),
         dict(type='tool-result', wall_time=last_wall, request_id='r-hint-8', tool_call_id='call-hint-8',
-             tool='player_hint', result=dict(ok=True)),
+             tool='player_hint', result=dict(isError=False, content=[dict(type='text', text=json.dumps(dict(
+                 schema='player-hint/2', id='h-8')))])),
     ])
     host_path.write_text(''.join(json.dumps(ev) + '\n' for ev in events))
     out = tmp_path/'trace'
@@ -526,3 +527,21 @@ def test_a_staged_slice_leaves_out_only_citations_known_to_precede_it(tmp_path, 
         recorded[absent] = position
     with pytest.raises(WindowError, match='missing from trace'):
         grooming_context(out, manifest, {absent}, recorded)
+
+
+def test_synthetic_transport_outcome_is_ignored_by_both_window_hints_and_hint_sources(tmp_path):
+    """R2 I4: only direct player-hint/2 outcomes supply hints or hint_sources."""
+    from harness.curator.window import hint_sources, window_hints
+
+    out = tmp_path / 'trace'
+    actor = out / 's1' / 'actor-1'
+    actor.mkdir(parents=True)
+    frame = 'a' * 32 + '-1'
+    (actor / 'tools.jsonl').write_text(json.dumps(dict(
+        tool='player_hint',
+        arguments=dict(text='synthetic', source_ids=[frame], about=[], kind='lesson'),
+        outcome=dict(schema='player-transport/1', status='completed', operation_id='op-1'),
+    )) + '\n', encoding='utf-8')
+    manifest = dict(sessions=[dict(directory='s1', actors=[dict(directory='actor-1')])])
+    assert window_hints(out, manifest) == []
+    assert hint_sources(out, manifest, {frame: dict(frame=frame)}) == []

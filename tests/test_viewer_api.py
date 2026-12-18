@@ -3138,8 +3138,18 @@ def test_v4_cross_admission_citations_and_source_read_share_cached_verification(
     assert len(counted) == 1
     feed = client.get(f'{url}/feed').json()['items']
     projected = next(row['source_read'] for row in feed if row.get('tool') == 'player_source')
-    assert projected == {'source_id': cited, 'origin': 'ancestor', 'player_alias': None, 'non_clickable': True,
-                         'captured_by': 'actor-1', 'captured_op_seq': 1, 'recalled': True}
+    assert projected == {'source_id': cited, 'origin': 'ancestor', 'player_alias': None, 'available': True,
+                         'non_clickable': True, 'captured_by': 'actor-1', 'captured_op_seq': 1, 'recalled': True}
+    # R2 Minor 1: unavailable /3 source read reports available=False and origin=None (never inferred from alias).
+    from types import SimpleNamespace
+    from harness.viewer.knowledge import source_read
+    unavailable = source_read(SimpleNamespace(
+        tool='player_source',
+        arguments=dict(source_id='s01'),
+        result=dict(schema='player-source-read/3', status='unavailable', source_id='s01',
+                    origin=dict(session=None, actor=None, op_seq=None, scope=None), recall=SOURCE_RECALL_NOTE),
+    ))
+    assert unavailable['available'] is False and unavailable['origin'] is None and unavailable['player_alias'] == 's01'
     # The browser renders that provenance instead of an unrecorded alias (C-SPECTATOR parity).
     rendered = subprocess.run(['node', '--input-type=module', '-e',
         "const {sourceReadText} = await import('./web/app/continuity.js');"

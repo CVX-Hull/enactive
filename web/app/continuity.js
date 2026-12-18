@@ -131,9 +131,12 @@ export function deltaChips(counts) {
  * under. */
 export function sourceReadText(read) {
   if (!read) return null;
+  if (read.available === false) {
+    return read.player_alias ? `unavailable source (${read.player_alias})` : 'unavailable source';
+  }
   if (read.captured_by && read.captured_op_seq) {
     const scope = read.origin === 'current' ? 'this session' : read.origin === 'ancestor' ? 'an earlier session' : 'unrecorded scope';
     return `${read.recalled ? 'recalled frame' : 'frame'} captured by ${read.captured_by} at op ${read.captured_op_seq} (${scope})`;
   }
-  return read.player_alias ? `player saw as ${read.player_alias}` : read.origin === 'current' ? 'player saw this admission' : 'player alias unrecorded';
+  return read.player_alias ? `player saw as ${read.player_alias}` : read.origin === 'current' ? 'player saw this admission' : 'provenance unrecorded';
 }
