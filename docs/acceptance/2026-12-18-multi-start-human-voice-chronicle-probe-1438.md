@@ -3,7 +3,7 @@ owner: lead
 status: historical
 kind: study
 date: '2026-12-18'
-scope: '$0.00 zero-PNG Stage A offline multi-start human-voice Chronicle v2 probe (#1438) over both sealed #1424 Stage 2 lineages (Morgan Hale Reference, Rowan Hale Diverse): strict Clock-4 delivery slicing, reported-speech separation, Documentary human-voice synthesis with hidden provenance, Stage 1 programmatic ID/quote/plumbing/spoiler checks, Stage 3 paired two-family claim-level semantic entailment benchmark across all 6 #1424 traps and all 6 untouched renditions, and anonymized blind-review packet (Pending Owner Blind Adjudication)'
+scope: '$0.00 zero-PNG Stage A offline multi-start human-voice Chronicle v2 probe (#1438) over both #1424 Stage 2 starts (Pending Owner Blind Adjudication)'
 ---
 
 # Multi-start human-voice Chronicle probe, Stage A (`#1438`)
@@ -180,9 +180,9 @@ None of these breaks an ID, a quote or a clock boundary, so the Stage 1 programm
 
 ## Stage 4 — Anonymized blind-review packet & Stage B handover gate
 
-**Packet.** [`docs/acceptance/2026-12-18-chronicle-probe-blind-review-packet-1438.md`](2026-12-18-chronicle-probe-blind-review-packet-1438.md) presents all six renditions under their mineral codenames using a two-step unprompted-first scoring procedure: Step 1 collects Clarity, Trust, unprompted Suspicious-passage flags, and Blinded Preference immediately after reading each start, before expanding the collapsed neutral Step 2 checklist (`Q1–Q6`, `F1–F4`, with `F3` phrased neutrally without cueing any specific defect). To prevent label and citation-prefix spoilers while preserving every underlying narrative claim and semantic defect verbatim, the presentation copy normalizes two self-referential source-scope opening sentences into neutral wording, strips technical epilogue parentheticals from headings, omits per-drawer entry counts from `<summary>` headers, and maps all `377` typed provenance references to uniform opaque tags (`[ev-1]`, `[ev-2]`, …) paired with vetted authority-neutral source excerpts. An optional offline scoring copy with the identical two-step flow and one-click JSON export is staged at `.runtime/evaluations/chronicle-probe-1438/blind-validator.html` (`97,079` bytes).
+**Packet.** [`docs/acceptance/2026-12-18-chronicle-probe-blind-review-packet-1438.md`](2026-12-18-chronicle-probe-blind-review-packet-1438.md) presents all six renditions under their mineral codenames using a two-step unprompted-first scoring procedure: Step 1 collects Clarity, Trust, unprompted Suspicious-passage flags, and Blinded Preference immediately after reading each start, before expanding the collapsed neutral Step 2 checklist (`Q1–Q6`, `F1–F4`, with `F3` phrased neutrally without cueing any specific defect). To prevent label and citation-prefix spoilers while preserving every underlying narrative claim and semantic defect verbatim, the presentation copy omits two self-referential source-scope opening sentences, strips technical epilogue parentheticals from headings, omits per-drawer entry counts from `<summary>` headers, and maps all `377` typed provenance references to uniform opaque tags (`[ev-1]`, `[ev-2]`, …) paired with vetted authority-neutral source excerpts. An optional offline scoring copy with the identical two-step flow and one-click JSON export is staged at `.runtime/evaluations/chronicle-probe-1438/blind-validator.html` (`96,769` bytes).
 
-**Programmatic packet check.** Across the entire presentation body, the builder asserts `0` typed-ID prefixes (`fact:`, `ws:`, `op:`, `src:`, `hint:`, `final:`, `host:`, `article:`), `0` condition labels (`Arm A/B/C`, `arm_`, `Curator-Only`, `Working State`, `Operational Timeline`, `Baseline`, `condition key`, `"operational record only"`), and `0` internal plumbing tokens (`v<n>`, `p<n>`, `W<n>`, `KV<n>`, `seq`, `player-host/`, `context-cut`, `clock-3`) across **`377` evidence entries**. As the packet states, a reader can still infer structural differences from what each account knows.
+**Programmatic packet check.** Across the entire presentation body — including all collapsed `<details>` evidence drawers — the builder asserts `0` typed-ID prefixes (`fact:`, `ws:`, `op:`, `src:`, `hint:`, `final:`, `host:`, `article:`), `0` condition labels (`Arm A/B/C`, `arm_`, `Curator-Only`, `Working State`, `Operational Timeline`, `Baseline`, `condition key`, `"operational record only"`), and `0` internal plumbing tokens (`v<n>`, `p<n>`, `W<n>`, `KV<n>`, `seq`, `player-host/`, `context-cut`, `clock-3`) across **`377` evidence entries**. As the packet states, a reader can still infer structural differences from what each account knows.
 
 **Artifact integrity manifest (`S-EVIDENCE`, SHA-256 pinned in `.runtime/evaluations/chronicle-probe-1438/stage-a-hashes.json`):**
 
@@ -190,12 +190,12 @@ None of these breaks an ID, a quote or a clock boundary, so the Stage 1 programm
 | --- | ---: | --- |
 | `corpus_summary.json` | `14,510` | `24a3adae0137d8fe` |
 | `traps_benchmark.json` · `traps_blind_eval.json` · `traps_gold_key.json` | `43,202` · `82,960` · `2,780` | `a0bb19a4613ccd49` · `81a304e835170dd1` · `0d74036aa04cbac8` |
-| `stage3_summary.json` | `68,485` | `b8df084c5b7ebb74` |
-| `verify_chronicle.py` · `build_blind_packet.py` | `9,100` · `28,781` | `0288caf992b43a6e` · `996c5a7c43d15ba8` |
+| `stage3_summary.json` · `stage-a-metrics.json` | `68,485` · `2,910` | `b8df084c5b7ebb74` · `5cd6c574023cacda` |
+| `verify_chronicle.py` · `build_blind_packet.py` | `9,100` · `29,250` | `0288caf992b43a6e` · `ef69f22065baba0f` |
 | `sealed-key.json` *(contents undisclosed until Stage B)* | `436` | `8161616acd7a3fd7` |
 | `renditions/ref_arm_{chronological,curator_only,curator_ws}.md` *(untouched)* | `7,844` · `19,610` · `21,101` | `d041af258cde20fa` · `b110333c938069e8` · `758168c4b3193061` |
 | `renditions/div_arm_{chronological,curator_only,curator_ws}.md` *(untouched)* | `7,786` · `20,255` · `20,328` | `d762e7b0d2ad3de7` · `9943659246296062` · `cf98a2d9c5397e74` |
-| `blind-validator.html` | `97,079` | `832145c97b30d09f` |
+| `blind-validator.html` | `96,769` | `0fdd82e2ecf84872` |
 
 **Stage B, once the owner finishes blind scoring:**
 

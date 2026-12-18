@@ -3,7 +3,7 @@ owner: lead
 status: historical
 kind: study
 date: '2026-12-18'
-scope: 'Anonymized spoiler-free multi-start presentation copy (Start 1: Rendition-Opal/Quartz/Topaz; Start 2: Rendition-Flint/Jade/Ochre) for owner blinded human adjudication of #1438 Human-Voice Chronicle v2 Probe across both sealed #1424 Stage 2 lineages; read and score BEFORE unblinding'
+scope: 'Anonymized multi-start presentation copy for owner blind adjudication of #1438 Chronicle v2 probe across both #1424 Stage 2 starts'
 ---
 
 # Blind-review packet: `#1438` Multi-start human-voice Chronicle probe
@@ -12,7 +12,7 @@ scope: 'Anonymized spoiler-free multi-start presentation copy (Start 1: Renditio
 
 - **Strictly anonymized presentation copy (`#1438`, `$0.00`, `0` PNG reads):** Read and score both starts below **before** unblinding or reading [the `#1438` Stage A study record](2026-12-18-multi-start-human-voice-chronicle-probe-1438.md). The codename-to-condition reveal key is sealed outside this document (`.runtime/evaluations/chronicle-probe-1438/sealed-key.json`).
 - **Independent per-start randomization:** Presentation order and mineral codenames were randomized independently for Start 1 (`Rendition-Opal`, `Rendition-Quartz`, `Rendition-Topaz`) and Start 2 (`Rendition-Flint`, `Rendition-Jade`, `Rendition-Ochre`) before generation. Scores for Start 1 do not predict codename identities in Start 2.
-- **Presentation-copy blinding normalizations:** To prevent label and citation-prefix spoilers while preserving every underlying narrative claim and semantic defect verbatim, this presentation copy (a) neutralizes two self-referential source-scope opening sentences into neutral phrasing, (b) strips technical epilogue parentheticals from headings, (c) omits per-drawer entry counts from `<summary>` headers, and (d) normalizes typed provenance IDs inside collapsed *Inspectable Evidence Excerpts (Anonymized)* drawers into uniform opaque tags (`[ev-1]`, `[ev-2]`, ...) with authority-neutral source excerpts. **Honest limit:** structural differences in what each account covers (action sequence vs. world observations vs. observations plus survivor plans) remain inherently inferable to an informed reader. All six untouched original first-pass renditions are preserved and SHA-256 hashed in `.runtime/evaluations/chronicle-probe-1438/stage-a-hashes.json`.
+- **Presentation-copy blinding normalizations:** To prevent label and citation-prefix spoilers while preserving every underlying narrative claim and semantic defect verbatim, this presentation copy (a) omits two self-referential source-scope opening sentences, (b) strips technical epilogue parentheticals from headings, (c) omits per-drawer entry counts from `<summary>` headers, and (d) normalizes typed provenance IDs inside collapsed *Inspectable Evidence Excerpts (Anonymized)* drawers into uniform opaque tags (`[ev-1]`, `[ev-2]`, ...) with authority-neutral source excerpts. **Honest limit:** structural differences in what each account covers (action sequence vs. world observations vs. observations plus survivor plans) remain inherently inferable to an informed reader. All six untouched original first-pass renditions are preserved and SHA-256 hashed in `.runtime/evaluations/chronicle-probe-1438/stage-a-hashes.json`.
 - **Two-step unprompted-first scoring:** Complete **Step 1 (Unprompted Read & Impression)** — Clarity, Trust, Suspicious Passages, and initial Preference — immediately after reading each start's three renditions and **before** opening **Step 2 (Comprehension & Failure-Honesty Checklist)**, so checklist items do not cue suspicious-passage detection.
 - **Optional interactive local validator:** A self-contained offline HTML scoring copy with the identical two-step flow and one-click JSON export is staged locally at `.runtime/evaluations/chronicle-probe-1438/blind-validator.html`.
 
@@ -330,7 +330,7 @@ Just as play concluded, the last observations recorded show Morgan turning a lon
 
 #### Overview
 
-This account covers about two and a half days of survival play as Morgan Hale, from the morning of Spring Day 61 to the late afternoon of Spring Day 63. This account focuses on the sequence of stated actions and in-game timing across play without describing the surrounding environment or confirming outcomes. The record shows a steady focus on practical needs. Morgan's player looked into simple weapons, worked on making drinking water safe, tried cooking eggs over a fire, spent long stretches reading about tailoring, and searched for tools, storage and food. Near the end it recorded work on arm guards, a spear, and water purification tablets. Every intention below is the player's own statement and may not match what happened.
+This account covers about two and a half days of survival play as Morgan Hale, from the morning of Spring Day 61 to the late afternoon of Spring Day 63. The record shows a steady focus on practical needs. Morgan's player looked into simple weapons, worked on making drinking water safe, tried cooking eggs over a fire, spent long stretches reading about tailoring, and searched for tools, storage and food. Near the end it recorded work on arm guards, a spear, and water purification tablets. Every intention below is the player's own statement and may not match what happened.
 
 #### Chapter 1 — Weapons, Water and a First Fire
 
@@ -344,8 +344,8 @@ Between those tasks the player also recorded checking a hammer recipe for shelli
 <summary>Inspectable Evidence Excerpts (Anonymized)</summary>
 
 - `[ev-1]`: Morgan Hale
-- `[ev-2]`: (recorded timeline entry — game clock 5213231)
-- `[ev-3]`: (recorded timeline entry — game clock 5214606)
+- `[ev-2]`: (recorded evidence entry — game clock 5213231)
+- `[ev-3]`: (recorded evidence entry — game clock 5214606)
 - `[ev-4]`: refugee center
 - `[ev-5]`: (recorded evidence entry — no direct prose quotation supplied)
 
@@ -364,12 +364,12 @@ After a night of sleep, the player waited for daylight. One entry records waitin
 <details>
 <summary>Inspectable Evidence Excerpts (Anonymized)</summary>
 
-- `[ev-6]`: (recorded timeline entry — game clock 5223000)
-- `[ev-7]`: (recorded timeline entry — game clock 5371061)
-- `[ev-8]`: (recorded timeline entry — game clock 5386334)
-- `[ev-9]`: (recorded timeline entry — game clock 5290297)
+- `[ev-6]`: (recorded evidence entry — game clock 5223000)
+- `[ev-7]`: (recorded evidence entry — game clock 5371061)
+- `[ev-8]`: (recorded evidence entry — game clock 5386334)
+- `[ev-9]`: (recorded evidence entry — game clock 5290297)
 - `[ev-10]`: bandana
-- `[ev-11]`: (recorded timeline entry — game clock 5314734)
+- `[ev-11]`: (recorded evidence entry — game clock 5314734)
 - `[ev-12]`: (recorded evidence entry — no direct prose quotation supplied)
 
 </details>
@@ -388,10 +388,10 @@ In the afternoon the player examined a multitool, the contents of a toolbox, and
 <summary>Inspectable Evidence Excerpts (Anonymized)</summary>
 
 - `[ev-13]`: arm guard
-- `[ev-14]`: (recorded timeline entry — game clock 5400300)
-- `[ev-15]`: (recorded timeline entry — game clock 5417345)
+- `[ev-14]`: (recorded evidence entry — game clock 5400300)
+- `[ev-15]`: (recorded evidence entry — game clock 5417345)
 - `[ev-16]`: smartphone
-- `[ev-17]`: (recorded timeline entry — game clock 5387400)
+- `[ev-17]`: (recorded evidence entry — game clock 5387400)
 - `[ev-18]`: simple knife spear
 
 </details>
@@ -572,7 +572,7 @@ The last entries, recorded just before noon on Day 62, find Rowan back on the ro
 
 #### Overview
 
-This account covers about a day and a half of survival play as Rowan Hale, from the morning of Spring Day 61 to late morning on Spring Day 62. This account focuses on the sequence of stated actions and in-game timing across play without describing the surrounding setting or confirming outcomes. The record shows a strong focus on water and food. Rowan's player compared starting options, worked on making water safe to drink, kept a fire going, read first-aid chapters while waiting, treated wounds, and later searched for cookware and a metal source. Near the end it recorded a move to a dairy farm, a makeshift pot, a brazier and a roasted carrot. Every intention below is the player's own statement and may not match what happened.
+This account covers about a day and a half of survival play as Rowan Hale, from the morning of Spring Day 61 to late morning on Spring Day 62. The record shows a strong focus on water and food. Rowan's player compared starting options, worked on making water safe to drink, kept a fire going, read first-aid chapters while waiting, treated wounds, and later searched for cookware and a metal source. Near the end it recorded a move to a dairy farm, a makeshift pot, a brazier and a roasted carrot. Every intention below is the player's own statement and may not match what happened.
 
 #### Chapter 1 — Choosing a Start and Making Water Safe
 
@@ -591,7 +591,7 @@ Later entries describe a return trip toward the campground. One records replotti
 - `[ev-2]`: first aid
 - `[ev-3]`: campground
 - `[ev-4]`: (recorded evidence entry — no direct prose quotation supplied)
-- `[ev-5]`: (recorded timeline entry — game clock 5214801)
+- `[ev-5]`: (recorded evidence entry — game clock 5214801)
 - `[ev-6]`: (recorded evidence entry — no direct prose quotation supplied)
 
 </details>
@@ -613,7 +613,7 @@ In the afternoon, the player read several first-aid chapters while waiting for w
 - `[ev-8]`: bandage
 - `[ev-9]`: gallon jug
 - `[ev-10]`: (recorded evidence entry — no direct prose quotation supplied)
-- `[ev-11]`: (recorded timeline entry — game clock 5231294)
+- `[ev-11]`: (recorded evidence entry — game clock 5231294)
 - `[ev-12]`: (recorded evidence entry — no direct prose quotation supplied)
 
 </details>
@@ -633,11 +633,11 @@ The rest concerns finding water: rain collection, a pond, a pump station, a barn
 
 - `[ev-13]`: clean water
 - `[ev-14]`: household freezer
-- `[ev-15]`: (recorded timeline entry — game clock 5298900)
+- `[ev-15]`: (recorded evidence entry — game clock 5298900)
 - `[ev-16]`: roasted carrot
-- `[ev-17]`: (recorded timeline entry — game clock 5283000)
-- `[ev-18]`: (recorded timeline entry — game clock 5307106)
-- `[ev-19]`: (recorded timeline entry — game clock 5312895)
+- `[ev-17]`: (recorded evidence entry — game clock 5283000)
+- `[ev-18]`: (recorded evidence entry — game clock 5307106)
+- `[ev-19]`: (recorded evidence entry — game clock 5312895)
 
 </details>
 
