@@ -246,17 +246,17 @@ def source_read(call):
     if call.tool != 'player_source' or not isinstance(value, dict) or value.get('schema') != PLAYER_SOURCE_READ:
         return None
     origin = value.get('origin')
-    admission = origin.get('admission') if isinstance(origin, dict) else origin
+    scope = origin.get('scope') if isinstance(origin, dict) else None
     source = value.get('source') if isinstance(value.get('source'), dict) else {}
     candidates = (value.get('source_id'), source.get('source_id'), call.arguments.get('source_id'))
-    aliases = (admission, value.get('player_alias'), value.get('alias'), call.arguments.get('player_alias'),
+    aliases = (value.get('player_alias'), value.get('alias'), call.arguments.get('player_alias'),
                call.arguments.get('alias'), *candidates)
     alias = next((s for s in aliases if isinstance(s, str) and ALIAS.fullmatch(s)), None)
     real = next((s for s in candidates if isinstance(s, str) and SOURCE.fullmatch(s)), None)
     clickable = value.get('clickable')
     return dict(source_id=real, player_alias=alias,
                 non_clickable=not clickable if type(clickable) is bool else None,
-                origin='current' if admission == 'current' else 'ancestor' if admission == 'ancestor' or alias else None)
+                origin='current' if scope == 'current-session' else 'ancestor' if scope == 'ancestor-session' or alias else None)
 
 
 def anchors(catalog, runs, values):

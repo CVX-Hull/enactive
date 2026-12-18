@@ -29,7 +29,8 @@ BOUND_TERMINAL_SCHEMA = 'campaign-watch-terminal/5'
 ARCHIVE_INDEX = Path(__file__).resolve().parents[2] / 'data' / 'evaluation' / 'archive-sessions.json'
 ARCHIVE_INDEX_SCHEMA = 'archive-sessions/1'
 #: What `versions` names in an index entry: the manifest, the receipt, the receipt's driver record, the host traces
-#: with their telemetry version, and the run-ending record (`watch-terminal.json`).
+#: with their telemetry version, and the run-ending record (`watch-terminal.json`). Combinations that share all of
+#: these (the `player-host/19` sessions) also name their plan version as `working_state`.
 ARCHIVE_VERSION_KEYS = ('manifest', 'receipt', 'driver', 'host', 'host_telemetry', 'run_ending')
 
 
@@ -167,10 +168,20 @@ ARCHIVE_COMBINATIONS = (
     # Sealed post-continuity Attempt 3 shares the current outer records and carries a frozen /4 plan.
     ArchiveCombination(
         dict(manifest=ATTEMPT_FOUR_MANIFEST_SCHEMA, receipt='campaign-receipt/11', driver='player-driver/11',
-             host='player-host/19', host_telemetry=19, run_ending=BOUND_TERMINAL_SCHEMA),
+             host='player-host/19', host_telemetry=19, run_ending=BOUND_TERMINAL_SCHEMA,
+             working_state='player-working-state/4'),
         {},
         inputs=('player-host-inputs/8', 'delivered-knowledge/7', 'player-knowledge/5'),
         working_state='player-working-state/4'),
+    # Sealed `player-host/19` sessions on the current outer records and current /5 plan (the #1424 Stage 2
+    # campaigns), read only here after the `player-host/20` message-lifetime cutover (#1445).
+    ArchiveCombination(
+        dict(manifest=ATTEMPT_FOUR_MANIFEST_SCHEMA, receipt='campaign-receipt/11', driver='player-driver/11',
+             host='player-host/19', host_telemetry=19, run_ending=BOUND_TERMINAL_SCHEMA,
+             working_state='player-working-state/5'),
+        {},
+        inputs=('player-host-inputs/8', 'delivered-knowledge/7', 'player-knowledge/5'),
+        working_state='player-working-state/5'),
 )
 #: The manifest versions `read_manifest` names when it refuses one: the archived ones, then the current one.
 MANIFEST_SCHEMAS = tuple(dict.fromkeys(c.versions['manifest'] for c in ARCHIVE_COMBINATIONS))

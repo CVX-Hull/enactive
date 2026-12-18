@@ -7,7 +7,7 @@ status: active
 # Pi player host
 
 This private package is the Pi-based adapter that implements the host-neutral
-[player-host contract](../../docs/contracts/player-host.md) (`player-host/19`);
+[player-host contract](../../docs/contracts/player-host.md) (`player-host/20`);
 the campaign driver selects it only through the package's frozen `host.argv`.
 The [player interface component](../../docs/components/player-interface.md) describes
 the adapter's place in the run.
@@ -20,7 +20,7 @@ is independent of whether a particular model passes gameplay qualification.
 
 ## Invocation and settlement
 
-See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--working-state`, `--working-state-out` and `-o`. Optional flags are `--knowledge-updates`, `--inputs-manifest`, `--operational-notes` and `--parent-board-tip`).
+See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--opening`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--working-state`, `--working-state-out` and `-o`. Optional flags are `--knowledge-updates`, `--inputs-manifest`, `--operational-notes` and `--parent-board-tip`).
 
 The runner requires regular files of at most 1 MiB for the route, MCP table,
 context and prompt. The delivered knowledge file has no text-size cap. Stdin
@@ -39,7 +39,7 @@ No fake-provider CLI is exposed.
 
 ## Frozen route and serving tier
 
-The closed route requires `schema: "player-host/19"`, `model`, `broker_url`,
+The closed route requires `schema: "player-host/20"`, `model`, `broker_url`,
 `request_timeout_seconds`, `service_tier`, `max_context_images`,
 `context_image_block`, `context_reserve_tokens`, `endpoint_costs`
 and `context_cut`. The block is an integer in `[1, max_context_images]`. The

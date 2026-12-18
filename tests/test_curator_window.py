@@ -204,6 +204,9 @@ def test_hint_sources_take_each_answered_calls_first_frame_before_any_second(tmp
         call(3, outcome=dict(refused=True, reason='blocked')),
         call(4, outcome=dict(unfinished=True)),
         call(9, outcome=None),
+        # A transport whose delivery is unknown is never an answered report, whatever its version.
+        call(1, outcome=dict(schema='player-transport/2', status='unknown')),
+        call(1, outcome=dict(schema='player-transport/1', status='unknown')),
         call(99, 2, 5),
         dict(tool='player_hint', outcome=dict(error=False), arguments={}),
         dict(tool='player_hint', outcome=dict(error=False), arguments=dict(source_ids=[['nested'], 42, None])),

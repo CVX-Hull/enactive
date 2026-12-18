@@ -41,7 +41,7 @@ def package(root, *, world='fixture-world', lineage='fixture-lineage', context=N
     hashes = export(directory, empty() if knowledge is None else knowledge,
                     world=world, lineage=lineage, context=context)
     values = {
-        'route.json': dict(schema='player-host/19', endpoint_costs=None, service_tier='default',
+        'route.json': dict(schema='player-host/20', endpoint_costs=None, service_tier='default',
             broker_url=CAPS['player'], context_reserve_tokens=200, context_cut=None, request_timeout_seconds=120,
             model=dict(id='fixture', provider='openrouter', baseUrl='https://openrouter.ai/api/v1',
                        contextWindow=1000, maxTokens=100, cost=dict(input=.45, cacheRead=.45, cacheWrite=.45, output=1.8))),

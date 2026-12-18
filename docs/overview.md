@@ -94,7 +94,7 @@ Knowledge moves beside play in four steps, each optional for a run:
    (refusing an oversized one for context capacity), while a successor starts from the
    driver's latest adopted version. Otherwise every actor keeps the package's frozen
    version.
-3. **Cut.** The `player-host/19` route can enable `context_cut`. The host then replaces
+3. **Cut.** The `player-host/20` route can enable `context_cut`. The host then replaces
    older turns with a fresh deterministic briefing (zero background LLM recall) and a cut
    marker carrying `recent_intents`, removed `source_ids`, a bounded substantive
    `changes_since` delta, `uncovered_turns` and the committed plan,
@@ -135,7 +135,7 @@ Each row names the records that own its numbers and limits; earlier attempts and
 contract versions are in the [acceptance index](acceptance/index.md). “Live-verified” means it was observed in real play. “Offline or stand-in” means tests, replays or a
 synthetic run. “No confirmed effect” means a study looked for a benefit and did not
 confirm one. “Unqualified” means the evidence does not establish the outcome, or the
-question is parked. The current live contracts are `campaign-run/19`, `player-host/19`,
+question is parked. The current live contracts are `campaign-run/19`, `player-host/20`,
 `player-working-state/5`, `curator-knowledge/7`, `curator-fact/8`, `delivered-knowledge/7`
 and `spectator-view/16`.
 

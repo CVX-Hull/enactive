@@ -15,11 +15,11 @@ export const CONTRACTS = Object.freeze({
   "CAMPAIGN_RUN": "campaign-run/19",
   "PLAYER_DRIVER": "player-driver/11",
   "CAMPAIGN_RECEIPT": "campaign-receipt/11",
-  "PLAYER_HOST": "player-host/19",
+  "PLAYER_HOST": "player-host/20",
   "PLAYER_HOST_INPUTS": "player-host-inputs/8",
   "DELIVERED_KNOWLEDGE": "delivered-knowledge/7",
   "PLAYER_KNOWLEDGE": "player-knowledge/5",
-  "PLAYER_SOURCE_READ": "player-source-read/2",
+  "PLAYER_SOURCE_READ": "player-source-read/3",
   "PLAYER_JOURNAL": "player-journal/3",
   "PLAYER_WORKING_STATE": "player-working-state/5",
   "PLAYER_HINT": "player-hint/2",
@@ -85,5 +85,6 @@ export const SEALED_PROBE_EPISODES = CONTRACTS.SEALED_PROBE_EPISODES;
 export const SEALED_PROBE_SOURCE = CONTRACTS.SEALED_PROBE_SOURCE;
 export const LIVE_PROBE_EPISODES = CONTRACTS.LIVE_PROBE_EPISODES;
 
+export const PLAYER_HOST_TELEMETRY = 20;
 export const MAX_SOURCE_IMAGE_BYTES = 16777216;
 export const MAX_CURATOR_ARTIFACT_BYTES = 262144;

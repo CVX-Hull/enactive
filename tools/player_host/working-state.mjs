@@ -385,6 +385,30 @@ export function validateUpdatePlanArguments(args) {
   return args;
 }
 
+/** Status-sensitive condition carry-over for one `update_plan` row
+ * ([17 December 2026 decision](../../docs/decisions/owner-decisions.md#post-1424-architecture-and-no-historical-comparability-constraint-2026-12-17)).
+ * An omitted condition is kept only while the row keeps its status. Entering `parked` needs an explicit nonblank
+ * `ready_when`; leaving `parked` clears `ready_when` unless one is supplied; and an `active <-> parked` change
+ * of a row that carries an `abandon_when` must restate it or clear it with null. New rows default both to null. */
+export function transitionConditions(prior, item) {
+  const supplied = key => has(item, key);
+  const parked = item.status === 'parked';
+  let ready_when, abandon_when;
+  if (!prior || prior.status === item.status) {
+    ready_when = supplied('ready_when') ? item.ready_when : prior?.ready_when ?? null;
+    abandon_when = supplied('abandon_when') ? item.abandon_when : prior?.abandon_when ?? null;
+  } else {
+    if (parked && !supplied('ready_when')) fail('invalid-working-state', 'missing-ready-when');
+    ready_when = supplied('ready_when') ? item.ready_when : null;
+    if (prior.abandon_when !== null && !supplied('abandon_when')) fail('invalid-working-state', 'missing-abandon-when');
+    abandon_when = supplied('abandon_when') ? item.abandon_when : null;
+  }
+  if (parked && (typeof ready_when !== 'string' || !nonblank(ready_when))) {
+    fail('invalid-working-state', 'missing-ready-when');
+  }
+  return {ready_when, abandon_when};
+}
+
 const activeDecisions = (item, accrued) => item.progress.decisions + (item.status === 'active' ? accrued : 0);
 const rewritesItem = (prior, item) => item.text !== prior.text || item.status !== prior.status
   || item.ready_when !== prior.ready_when || item.abandon_when !== prior.abandon_when;
@@ -404,12 +428,8 @@ export function applyUpdatePlan(current, args, evidence, accruedActiveDecisions 
   let next_id = current.next_id;
   const items = args.items.map(item => {
     const prior = item.id !== undefined ? priorById.get(item.id) : undefined;
-    const ready_when = has(item, 'ready_when') ? item.ready_when : prior?.ready_when ?? null;
-    const abandon_when = has(item, 'abandon_when') ? item.abandon_when : prior?.abandon_when ?? null;
+    const {ready_when, abandon_when} = transitionConditions(prior, item);
     const parked = item.status === 'parked';
-    if (parked && (typeof ready_when !== 'string' || !nonblank(ready_when))) {
-      fail('invalid-working-state', 'missing-ready-when');
-    }
     const parked_at_cut = parked ? prior?.parked_at_cut ?? current.cut_count : null;
     const id = item.id ?? `p${next_id++}`;
     const priorRefs = new Map((prior?.refs ?? []).map(ref => [refKey(ref), ref]));

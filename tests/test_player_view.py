@@ -15,6 +15,7 @@ import pytest
 
 from harness.application import Application
 from harness.computer.protocol import ControlError
+from harness.contracts import PLAYER_SOURCE_READ, SOURCE_RECALL_NOTE
 from harness.player.contracts import PlayerError, canonical
 from harness.player.journal import Journal
 from harness.player_mcp import StopRequests, make_server, run
@@ -290,6 +291,29 @@ def test_computer_result_returns_the_full_record_and_every_other_result_is_uncha
     assert json.loads(result.content[0].text) == dict(schema='player-computer-result/2', status='sealed')
     assert result.structured_content['handoff'] == handoff['handoff']
 
+
+def test_a_recalled_current_session_frame_names_its_capturing_actor_and_operation_never_the_reader(service):
+    """`player-source-read/3` (#1445): a successor reading its predecessor's frame sees who captured it and when."""
+    app, runtime, channel, actor = service
+    first = call(app, actor, 'computer_observe', {})
+    call(app, actor, 'computer_observe', {})
+    handoff = call(app, actor, 'player_handoff', {'summary': 'unfinished'})
+    runtime.confirm_quiescent(actor['actor_id'], handoff['operation_id'], host_quiescent=True)
+    successor = runtime.add_actor()
+    read = call(app, successor, 'player_source', {'source_id': first['source']['source_id']})
+    assert read['schema'] == PLAYER_SOURCE_READ and read['status'] == 'available'
+    assert read['origin'] == dict(session=runtime.session, actor=actor['actor_id'], op_seq=first['seq'],
+                                  scope='current-session')
+    assert read['origin']['actor'] != successor['actor_id']
+    assert read['recall'] == SOURCE_RECALL_NOTE and read['clickable'] is True
+    assert actor_result(read)['origin'] == read['origin']
+    # The projection refuses a reader-less, sequence-less or mislabelled origin and a missing recall label.
+    for bad in (dict(read, origin=dict(read['origin'], actor=None)), dict(read, origin=dict(read['origin'], op_seq=None)),
+                dict(read, origin=dict(read['origin'], scope='ancestor-session')),
+                dict(read, origin={k: v for k, v in read['origin'].items() if k != 'scope'}),
+                {k: v for k, v in read.items() if k != 'recall'}, dict(read, recall='A new observation.')):
+        with pytest.raises(UnsupportedResult):
+            actor_result(bad)
 
 
 def test_an_old_result_version_is_not_a_current_operation_record(service):

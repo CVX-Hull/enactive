@@ -322,7 +322,7 @@ IDs against the store and the manifest bytes against the SHA-256 in the
 `campaign-watch-start/5` record (which carries no labels of its own), and supplies `world` and
 `lineage` from the manifest's closed `labels`, `parent_checkpoint_sha256` from top-level
 `lineage`, and run-wide axes from top-level `context`. A retired manifest or a host trace whose header differs from
-`player-host/19` with telemetry version 19 raises `ProjectionError`. The live
+`player-host/20` with telemetry version 20 raises `ProjectionError`. The live
 projector accepts only the current journal as an optional store and projects it
 to `journal.json`.
 
@@ -346,6 +346,9 @@ diagnostics are null on success.
 
 A step whose frame the store evicted or lost carries `frame: null` and a `frame_state` of `evicted` or `missing`; its `frame_source` still names the source. Only the public actor files are copied (`prompt.txt` as `received.txt`, `context.txt` as `guide.txt`, `player-final.txt` as `final.txt`). Private Operational Notes text is redacted from player-written prose and fails the guard if it appears in the received prompt, the guide or any other projected plain-text file, and a hit on any custody or route value or key-like string publishes nothing.
 
+The projection never copies the actor's private plan audit telemetry: `update_plan` calls,
+`working-state-commit` events and `tail-notice` events, whose exact host-authored `lines` can quote
+player-authored plan conditions, stay in the restricted host trace and never reach the curator.
 Explicit history calls use the [closed telemetry redaction](player-host-telemetry.md#telemetry)
 in the curator journal as well. Live curator staging uses current `campaign-run/19`
 evidence only and is strictly isolated from `harness/historical/` and
@@ -406,7 +409,7 @@ only over a run of its own kind and a mixed pair is refused.
 
 `python -m tools.eviction_prefix_replay RUN... [--details] [--schedule FILE] [--coordinated] [--private-briefings]`
 replays the image projection and eviction policies over the recorded requests of current
-(`player-host/19`, telemetry 19, an optional `campaign-run/19` manifest, actors in numeric
+(`player-host/20`, telemetry 20, an optional `campaign-run/19` manifest, actors in numeric
 `actor-<N>` order) or indexed historical (`player-host/13`, `/14`, `/17` through `/19`) runs, never mixed in one
 command. When a `broker-refusal` with status `402` and code `spend-reserve-reached` is
 followed by an exact-prefix append carrying a `tail-notice` with `orderly_stop`, the reader

@@ -65,6 +65,8 @@ from .stores import STAGED_SCHEMA, STAGED_USER_VERSION, STORE_SCHEMA, STORE_USER
 LIVE_HOST = (PLAYER_HOST, PLAYER_HOST_TELEMETRY)
 HISTORY_MODES = ('history_id', 'history_key', 'history_topic')
 PRIVATE_TOOLS = ('update_plan',)
+#: Restricted plan audit telemetry: commits and the exact host-authored tail notices (with any fenced plan data).
+#: Neither reaches the curator.
 PRIVATE_EVENTS = ('working-state-commit', 'tail-notice')
 
 PACKAGE_LABELS = ('world', 'lineage')

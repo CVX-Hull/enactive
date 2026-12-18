@@ -44,7 +44,7 @@ class Campaign:
 
     def event(self, actor, **event):
         if actor not in self.traces:
-            self.traces[actor] = [dict(type='host-start', schema='player-host/19', telemetry_version=19,
+            self.traces[actor] = [dict(type='host-start', schema='player-host/20', telemetry_version=20,
                                        session=self.session, actor_id=actor)]
         self.traces[actor].append(event)
 
@@ -911,7 +911,7 @@ def test_aborted_actor_verification_fails_closed_on_missing_or_tampered_evidence
     elif tamper == 'successor-duplicate-host-start':
         host2 = run / 'actors/actor-2/host.jsonl'
         rows2 = [json.loads(line) for line in host2.read_text().splitlines()]
-        rows2.insert(1, dict(type='host-start', schema='player-host/19', telemetry_version=19,
+        rows2.insert(1, dict(type='host-start', schema='player-host/20', telemetry_version=20,
                              session=campaign.session, actor_id='actor-99'))
         host2.write_text(''.join(json.dumps(r) + '\n' for r in rows2))
     elif tamper == 'stray-root-v4-commit':

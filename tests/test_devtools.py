@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from harness.contracts import GENERATED_PATH, render_js
+from harness.contracts import GENERATED_PATHS, render_js
 from tools import check, ci, documents
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,9 +24,10 @@ class DevToolTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         shutil.copyfile(ROOT / "pyproject.toml", self.root / "pyproject.toml")
-        generated = self.root / GENERATED_PATH
-        generated.parent.mkdir(parents=True)
-        generated.write_bytes(render_js())
+        for relative in GENERATED_PATHS:
+            generated = self.root / relative
+            generated.parent.mkdir(parents=True, exist_ok=True)
+            generated.write_bytes(render_js())
         (self.root / "tests").mkdir()
         for suite in ci.BROWSER_SUITES:
             (self.root / "tests" / f"{suite}.cjs").touch()

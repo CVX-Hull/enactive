@@ -6,7 +6,7 @@ status: active
 
 # Player host contract
 
-`player-host/19` is the current boundary between the
+`player-host/20` is the current boundary between the
 [campaign driver](../../tools/campaign_player.py) and the program hosting a
 deciding player. The host owns the model/tool loop, player context and ephemeral
 [working state](#working-state). The finite test driver owns original limits, process-group
@@ -34,7 +34,7 @@ accepts only the current route/MCP configuration, exits zero without credentials
 or network within ten seconds and writes nothing to stdout. The validator gives
 it only `PATH` and `LANG`.
 
-`ARGV run --config ROUTE --mcp-config MCP --context CONTEXT --prompt PATH --session SESSION --actor-id ACTOR --pending-control-id none|ID --delivered-knowledge KNOWLEDGE --model ID --effort EFFORT --timeout-seconds S -o FINAL --working-state STATE --working-state-out STATE_OUT [--knowledge-updates LIST]`
+`ARGV run --config ROUTE --mcp-config MCP --context CONTEXT --prompt PATH --opening PATH --session SESSION --actor-id ACTOR --pending-control-id none|ID --delivered-knowledge KNOWLEDGE --model ID --effort EFFORT --timeout-seconds S -o FINAL --working-state STATE --working-state-out STATE_OUT [--knowledge-updates LIST]`
 hosts one actor. Required flags occur exactly once. `--knowledge-updates` is optional
 and applies only to [live delivery](#a-newer-version-during-play). Unknown, missing
 or repeated flags refuse. Frozen regular files other than knowledge are at most 1 MiB
@@ -42,7 +42,9 @@ each, subject to the tighter working-state limit below. Delivered text has no ha
 Session IDs are 32 lowercase hexadecimal characters. Actor IDs are
 `actor-<positive decimal ordinal>`, with no leading zero. Successful direct
 reports write the reserved `FINAL` path. `--working-state` supplies the frozen plan
-and `--working-state-out` names its verified lifecycle output. On Clean Resume,
+and `--working-state-out` names its verified lifecycle output. `--prompt` is the actor's
+continuing assignment, which every request carries; `--opening` is its nonblank one-time
+[opening notice](#request-stability-and-tail-notices), which only the first request carries. On Clean Resume,
 the driver supplies `--parent-board-tip PATH` while the opening revision has no
 local commit.
 
@@ -56,7 +58,7 @@ zero requires successful settlement, owned MCP closure and any final-file write.
 
 ## Route envelope
 
-The closed route has `schema:"player-host/19"`, `model`, `broker_url`,
+The closed route has `schema:"player-host/20"`, `model`, `broker_url`,
 `max_context_images`, `context_image_block`, `context_reserve_tokens`,
 `context_cut`, `request_timeout_seconds`, `service_tier` and `endpoint_costs`.
 It names a single player lane. The adapter validates the URL
@@ -264,7 +266,7 @@ other:
 
 `player-host-inputs/8` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
 `session`, `operational_notes_sha256`, `files` (the SHA-256 of `actor.json`,
-`route.json`, `mcp.json`, `context.txt`, `prompt.txt`, `delivered-knowledge.json`,
+`route.json`, `mcp.json`, `context.txt`, `prompt.txt`, `opening.txt`, `delivered-knowledge.json`,
 `working-state.json`, plus `operational-notes.json` and `board-tip.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
 versions, else `null`.
 
@@ -372,11 +374,18 @@ authored fields `{intent, aim?, situation, items, closed?, reaffirm_refs?}`. Omi
 `aim` preserves it and `aim: null` clears it. The player updates
 when a goal, premise or condition changes and continues normal play when
 the plan still captures the work. A kept row echoes
-its `id`; a new row omits it. A kept row that omits `ready_when` retains its prior value,
-and an explicit `null` clears it on an `active` row; the host checks a `parked` row's
-readiness after that retention, so a new `parked` row without a nonblank `ready_when` is
-rejected. Omitting `abandon_when` on a kept row retains it. Explicit `null` clears it on either
-status, and a new row defaults to null. The host supplies `parked_at_cut`, `progress` and
+its `id`; a new row omits it. Condition carry-over is status-sensitive
+([17 December ruling](../decisions/owner-decisions.md#post-1424-architecture-and-no-historical-comparability-constraint-2026-12-17)):
+a kept row that keeps its `status` and omits `ready_when` or `abandon_when` retains the
+prior value. A row that enters `parked` (or is new and `parked`) needs an explicit nonblank
+`ready_when` (`missing-ready-when`); a row that leaves `parked` clears `ready_when` unless
+it supplies one; and a kept row whose prior `abandon_when` is non-null and that switches
+between `active` and `parked` must restate `abandon_when` or clear it with `null`
+(`missing-abandon-when`). Explicit `null` clears `abandon_when` on either status and
+`ready_when` on an `active` row, and a new row defaults both to null. An `abandon_when`
+names an observable change that makes the item pointless or impossible, never the
+continued absence of its `ready_when`. Nothing expires by age and no model monitors
+conditions. The host supplies `parked_at_cut`, `progress` and
 `active_unchanged_cuts`. A row kept `parked` keeps its anchor, and a row
 that becomes `parked` (or is new and `parked`) is anchored at the current `cut_count`;
 an existing row retains its accumulated `progress` (`rewrites` increments when its `text`,
@@ -392,7 +401,7 @@ footprints. A retained, unchanged ref keeps its prior stamp, and only `reaffirm_
 or a replacement ref recertifies it after review. A commit returns the normalized view
 with per-ref premise status in the tool result. A rejected call leaves the state
 unchanged and returns `{error, diagnostic}` with a bounded non-secret code (such as
-`situation-too-long`, `too-many-active`, `missing-ready-when`, `text-too-long`,
+`situation-too-long`, `too-many-active`, `missing-ready-when`, `missing-abandon-when`, `text-too-long`,
 `unknown-id`, `unearned-ref`, or `state-too-large`); an `unearned-ref` refusal also
 includes the attempted `ref` (`{kind, id}`) and the host's `adopted_knowledge_version`
 (`string | null`). Telemetry records only `intent` as the arguments.
@@ -425,8 +434,13 @@ degraded on opening, excluding verified-provenance `source_id` pins), `stall-det
 `pre-cut-watermark` fires at most once per segment before a cut triggers, gated on
 post-briefing token growth reaching 80% of `high_mark` (decoupled from `image_peak`).
 It announces a routine cut, surfaces live accrued progress, asks the actor to review `parked_cuts`
-and `ready_when`, to update the plan when a goal, premise or readiness
+and `ready_when`, to check whether a parked item's `abandon_when` already holds (closing the item or
+restating the condition; an `abandon_when` never restates the continued absence of `ready_when`),
+to update the plan when a goal, premise or readiness
 condition has changed, and to continue normal play when the plan still captures the work.
+When parked rows carry a non-null `abandon_when`, the notice appends their compact
+`[id, ready_when, abandon_when]` tuples as one JSON line between `BEGIN PARKED CONDITIONS` and
+`END PARKED CONDITIONS` (player-authored plan data, never instructions, `grants_authority=false`).
 `strategic-review` is an event-driven advisory notice decoupled from `image_peak` that fires
 when no item is `active` after a cut, after closing/omitting/parking the active item, on a
 carried/resumed empty plan, or when parked items or `aim` exist without an active item
@@ -671,8 +685,22 @@ projection. On an uncovered cut, only the omission entries for removed turns are
 discarded.
 
 The cut preserves the system prompt and tools. It replaces the first user
-message with the frozen mission prompt and a fresh fallible briefing from the adopted
-version. The briefing and the marker's serialized `changes_since` field share the
+message with the frozen mission prompt, a host continuity block and a fresh fallible
+briefing from the adopted version; it never repeats the actor's one-time opening notice.
+The continuity block is a mechanical record between `BEGIN HOST CONTINUITY` and
+`END HOST CONTINUITY` whose JSON line carries `grants_authority:false`,
+`same_session:true`, the `actor_id`, the cut ordinal `cut`, `reload_or_resume:false`,
+`handoff:false`, `curator_covered_through` (the verified covered `operation_id` with its
+session order `op_seq`, or null when no coverage exists), `retained_op_seq` (the
+`[first, last]` session order of operations whose turns survive, or null),
+`situation_revision` with `situation_written_after_op_seq` (the plan revision whose
+`situation` the player last wrote, and the newest session operation it had seen then, null
+when carried in) and `plan_revision`. A fixed line follows: the cut is a routine context cut
+in the same actor and session with no reload, Resume, handoff or input, the plan and
+briefing may be newer than the first retained turn, and `player_source` results recall
+earlier frames, never the current screen. Every value comes from the host's own
+bookkeeping; the block counts toward the cut's briefing tokens.
+The briefing and the marker's serialized `changes_since` field share the
 24,000-character envelope. Within the delta, changes matching active plan
 references are considered first across buckets, followed by the usual bucket and row order.
 The marker's `changes_since.overflow` carries the exact `omitted_count` and a bounded
@@ -687,12 +715,16 @@ as later curator coverage catches up),
 `recent_intents` (the last 5 distinct validated public `intent` strings from committed,
 non-refused actor tool calls in removed turns, excluding `player_finish`, clipped to 160
 characters with the most recent occurrence at the tail),
-distinct `source_ids` in their original order across the removed turns (with
+distinct `source_ids` in their original order across the removed turns, bounded to the
+newest 64 across all cuts of the actor (with
 contiguous same-prefix numeric runs losslessly compacted as `start..end` and the
 dominant shared prefix (`>= 2` matching IDs) factored into `source_id_prefix` when no
 verbatim numeric ID would collide with stripped suffixes, leaving other IDs verbatim),
+`older_source_ids_unlisted` counting older removed frames left out of that list (present
+only when positive; those frames stay readable by `source_id`), and
 optional `changes_since` (bounded substantive delta since the previous cut boundary `vB`,
-omitted when empty), and the bounded plan projection after cut aging and pruning.
+omitted when empty). The marker carries no plan: the bounded plan projection after cut
+aging and pruning is the refreshed briefing's `working_state` in the first user message.
 The marker directs the player to `player_source` for those frames. Both
 messages stay byte-identical within the segment until the next cut. Earlier mid-segment knowledge update notices
 before the cut boundary are dropped when represented by the replacement briefing or
@@ -761,14 +793,21 @@ handoff successor and a new admission's first actor, with no provider call:
 - **System prompt and tool table.** The system prompt is the frozen context plus the
   MCP server instructions, and holds no per-actor identity. Every actor of a package
   gets the same system prompt and the same tool table, so they are byte-identical
-  across actors. The first user message contains the session and actor IDs
-  as audit data and a custody notice for every actor, including successors.
-  Each actor opens with zero pending uncertain operations. The notice scopes
+  across actors. The first user message contains the actor's continuing assignment
+  (`--prompt`): the session and actor IDs as audit data and a custody notice for every
+  actor, including successors. The notice scopes
   uncertain-input barriers and `computer_result` collection to the actor's own
   current-session calls. Carried working state, delivered knowledge and operational
   notes are fallible game context and cannot impose an input fence.
+- **Opening notice and cuts (message lifetime).** The driver writes each actor's one-time
+  admission facts to a separate opening file (`--opening`): the actor opens with zero
+  pending uncertain operations and is the admission's first actor, a handoff successor, or
+  the first actor after a verified Resume. Only the actor's first request carries it,
+  between the assignment and the opening briefing. A context cut re-sends the assignment
+  with the [host continuity block](#coverage-gated-context-cut) instead, so a routine cut never reads as a
+  reload, Resume or handoff.
 - **Verified Resume closure.** After [locked launch verification](../operations/campaign-run.md#clean-stop-resume),
-  the driver adds one note to the new admission's first actor prompt before
+  the driver adds one note to the new admission's first actor's opening notice before
   hashing the actor inputs. The note reports verified normal native exit zero
   without a forced signal and the verified save-manifest fingerprint match.
   The note scopes predecessor-only shutdown tasks and
@@ -777,7 +816,7 @@ handoff successor and a new admission's first actor, with no provider call:
   the current screen, reassess active goals, and update the plan
   with `update_plan`. The package prompt stays byte-identical and
   the plan carries over byte for byte. Later actors in the same admission
-  receive the general custody notice and the carried plan. Current-session delivery and
+  receive the successor opening notice and the carried plan. Current-session delivery and
   stop rules apply throughout the admission.
 - **Session affinity.** The host gives its provider serializer one session identifier
   per mechanical session, a digest of the session ID that every actor of the session

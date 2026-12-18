@@ -82,7 +82,7 @@ async function mockDelivery(t, value, fetch) {
       actor_id:'actor-3', session:'2'.repeat(32)}}));
   const events = [], payloads = [];
   const result = await runHost({configuration, knowledge:value, session:'2'.repeat(32),
-    actorId:'actor-3', pendingControlId:null, control:new PassThrough(), context:'Fixture guide', prompt:'Fixture objective',
+    actorId:'actor-3', pendingControlId:null, control:new PassThrough(), context:'Fixture guide', opening:'Actor opening: offline fixture.', prompt:'Fixture objective',
     model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:tmpdir(), enabled:true, required:true, enabled_tools:['computer_input'],
       startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:(_url, init) => {

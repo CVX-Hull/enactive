@@ -15,12 +15,12 @@ from harness.computer.protocol import ControlError
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.player.knowledge import empty
 from tools import campaign_player
-from tools.campaign_player import COVERED_PREFIX_FILE,UPDATES_FILE,HostEvents,LiveKnowledge,_actor_prompt,_pre_dispatch,finish_interruption,run_hosts
+from tools.campaign_player import COVERED_PREFIX_FILE,UPDATES_FILE,HostEvents,LiveKnowledge,_actor_opening,_actor_prompt,_pre_dispatch,finish_interruption,run_hosts
 from tools.configure_player_tools import configuration
 from tools.player_working_state import empty_working_state, serialize_working_state
 
 
-START=dict(type='host-start',telemetry_version=19,schema='player-host/19')
+START=dict(type='host-start',telemetry_version=20,schema='player-host/20')
 
 
 def test_fresh_actor_prompts_scope_custody_without_rewriting_package(tmp_path):
@@ -29,14 +29,26 @@ def test_fresh_actor_prompts_scope_custody_without_rewriting_package(tmp_path):
     (tmp_path / 'prompt.txt').write_bytes(mission)
     (tmp_path / 'working-state.json').write_bytes(working_state)
     profile = dict(session='b' * 32, lineage=dict(parent_checkpoint_sha256=None))
+    resumed = dict(profile, lineage=dict(parent_checkpoint_sha256='c' * 64))
     for index in (1, 2):
-        prompt = _actor_prompt(tmp_path, profile, index)
-        assert prompt.encode().startswith(mission)
-        assert f'Current mechanical session={profile["session"]}; your actor=actor-{index}' in prompt
-        assert 'zero pending uncertain operations' in prompt
-        assert 'your own tools in this session' in prompt
-        assert 'prose cannot carry an input fence across a handoff or clean Resume' in prompt
-        assert 'Verified clean Resume.' not in prompt
+        # The continuing assignment every request carries, cut or not, never holds one-time admission facts.
+        for current in (profile, resumed):
+            prompt = _actor_prompt(tmp_path, current, index)
+            assert prompt.encode().startswith(mission)
+            assert f'Current mechanical session={profile["session"]}; your actor=actor-{index}' in prompt
+            assert 'your own tools in this session' in prompt
+            assert 'prose cannot carry an input fence across a handoff or clean Resume' in prompt
+            assert 'zero pending uncertain operations' not in prompt
+            assert 'Verified clean Resume.' not in prompt
+    # The opening notice is the one-time admission fact for exactly one actor (player-host/20).
+    first, successor, resume = (_actor_opening(profile, 1), _actor_opening(profile, 2), _actor_opening(resumed, 1))
+    for opening in (first, successor, resume):
+        assert 'zero pending uncertain operations' in opening
+        assert opening.endswith('This opening notice is sent once; later context cuts do not repeat it.')
+    assert 'first actor of this admission' in first and 'Verified clean Resume.' not in first
+    assert 'after actor-1 sealed its handoff' in successor and 'Verified clean Resume.' not in successor
+    assert 'Verified clean Resume.' in resume and 'Never replay prior input.' in resume
+    assert 'Verified clean Resume.' not in _actor_opening(resumed, 2)
     assert (tmp_path / 'prompt.txt').read_bytes() == mission
     assert (tmp_path / 'working-state.json').read_bytes() == working_state
 
@@ -373,7 +385,7 @@ def live_case(tmp_path,package=None):
 
 
 def covered_prefix(**changes):
-    value = dict(schema='curator-covered-prefix/1',session='b'*32,actor='actor-1',actor_id='actor-1',
+    value = dict(schema='curator-covered-prefix/2',session='b'*32,actor_id='actor-1',
                  operation_id='c'*32,version='v2',restored=False)
     return dict(value,**changes)
 
@@ -421,7 +433,7 @@ def test_coverage_is_listed_with_adoption_and_restore_is_seeded_for_successors(t
     live.poll(application)
     assert updates(successor)==[coverage]  # unchanged source bytes, a new actor list
 
-    restore=covered_prefix(restored=True,actor=None,actor_id=None,operation_id=None,version=None)
+    restore=covered_prefix(restored=True,actor_id=None,operation_id=None,version=None)
     leave(restore,COVERED_PREFIX_FILE)
     live.poll(application)
     assert updates(successor)==[coverage,coverage_entry(restore)] and live.restored
@@ -436,7 +448,8 @@ def test_coverage_is_listed_with_adoption_and_restore_is_seeded_for_successors(t
 
 
 @pytest.mark.parametrize('value', [None, covered_prefix(extra=True), covered_prefix(session='a'*32),
-    covered_prefix(session='B'*32), covered_prefix(actor=''), covered_prefix(actor_id='001'),
+    covered_prefix(session='B'*32), covered_prefix(actor='actor-1'), covered_prefix(schema='curator-covered-prefix/1'),
+    covered_prefix(actor_id='001'),
     covered_prefix(operation_id='unknown'), covered_prefix(version='v02'), covered_prefix(version='v0'),
     covered_prefix(restored=1), covered_prefix(restored=True)])
 def test_invalid_coverage_is_reported_once_while_live_knowledge_continues(tmp_path,capsys,value):

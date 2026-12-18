@@ -19,7 +19,7 @@ rule still decide acceptance. No evaluation value reaches the player.
 The evaluator reads one run directory read-only:
 - `session.sqlite3` (`computer-session/2`);
 - `sources/*.png`;
-- each `actors/actor-N/host.jsonl` (`player-host/19`, telemetry 19), including its per-request context
+- each `actors/actor-N/host.jsonl` (`player-host/20`, telemetry 20), including its per-request context
   manifest;
 - `actors/actor-N/frozen.json` (`player-host-inputs/8`) and matching frozen
   `delivered-knowledge/7`;
@@ -69,13 +69,13 @@ name (`sources.run_name`), so the runs of two bundles never share the name `run`
   unsupported version is rejected there too.
 - `harness/computer/protocol.py` keeps its own decoder, because the import contracts
   forbid the computer importing evaluation.
-- `sources.iter_host` is the one offline parser of `host.jsonl` (`player-host/19`, telemetry 19), used by
+- `sources.iter_host` is the one offline parser of `host.jsonl` (`player-host/20`, telemetry 20), used by
   the evaluator, the viewer and `host-summary`. The supervisor's live incremental reader in
   `tools/campaign_player.py` stays separate because evaluation never gates the control path
   ([ADR008](../decisions/008-evaluation-and-spectator.md)). `iter_host` is bounded to 64 MiB
   per line and two million lines per trace, skips blank lines, and rejects a trace that is
   empty (or only blank lines), whose first event is not a `host-start`, or whose
-  `host-start` is not `player-host/19` telemetry 19. For an [archived run](#implementation-rules),
+  `host-start` is not `player-host/20` telemetry 20. For an [archived run](#implementation-rules),
   the parser also accepts the exact host version and session in its manifest's archive
   entry. An unterminated final line that does not parse is an error for `host-summary`.
   The evaluator and viewer ignore it because a trace may still be appending. A malformed
@@ -301,7 +301,7 @@ its `count` and `denominator`, and the viewer shows an insufficient sample as su
 | `knowledge.reads` | Recorded `player_knowledge_read` and `player_knowledge_query` read events | — | No host trace: `no_host_trace` |
 | `knowledge.deliveries` | Recorded deliveries plus empty suppressions, with keyed rows for recorded outcomes | Delivery events | No host trace: `no_host` |
 | `context.uncovered_cuts` | Applied cuts with positive recorded `uncovered_turns` | Applied cuts recording `uncovered_turns` | `no_host`, `no_cuts` or `unrecorded_uncovered_turns` |
-| `source.ancestor_reads` | `player-source-read/2` results whose recorded `origin.admission` names an ancestor admission (not `current`) | `player_source` calls | `no_host` or `no_source_reads` |
+| `source.ancestor_reads` | `player-source-read/3` results whose recorded `origin.scope` is `ancestor-session` | `player_source` calls | `no_host` or `no_source_reads` |
 | `handoff.decisions_to_resume` | Decisions after a handoff until the first input operation with three or more actions and a changed capture | handoffs | — |
 | `handoff.carry_ratio` | Handoff context file bytes ÷ the predecessor's last request text bytes | handoffs | — |
 | `host.dollars_per_decision` | Configured-rate dollars ÷ decisions | decisions | Requests without usage: counted and excluded |
@@ -454,6 +454,10 @@ final native EOF into an earlier provider failure.
   Attempt 3 (`c1fc460a`) uses `player-host/19` and telemetry 19 with `campaign-run/19`,
   `campaign-receipt/11`, `player-driver/11`, `campaign-watch-terminal/5`,
   `player-host-inputs/8`, `delivered-knowledge/7` and `player-knowledge/5`.
+  The six indexed `#1424` Stage 2 sessions (`authentic-campaign-{ref,div}-1424-r1-984932c4-s01`
+  to `s03`) share those outer records and `player-host/19` (telemetry 19) but carry
+  `player-working-state/5`; because the two `player-host/19` combinations differ only in the
+  plan, both index entries also name `working_state`.
   Mixed tuples are refused and absent fields remain
   unavailable. All historical archive decoding and reads of
   `data/evaluation/archive-sessions.json` are isolated behind the explicit read-only

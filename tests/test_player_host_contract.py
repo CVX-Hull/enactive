@@ -1,4 +1,4 @@
-"""Adapter-agnostic conformance for `player-host/19` (docs/contracts/player-host.md).
+"""Adapter-agnostic conformance for `player-host/20` (docs/contracts/player-host.md).
 
 Each listed adapter is driven only through the contract surface: argv modes,
 files, environment, stdin, stdout JSONL, stderr and exit status. A scripted
@@ -78,7 +78,7 @@ def adapter(request) -> Adapter:
 RESPONSE_COST_USD = 0.004
 
 
-def route(adapter: Adapter, base_url: str, *, schema="player-host/19") -> dict:
+def route(adapter: Adapter, base_url: str, *, schema="player-host/20") -> dict:
     """The contract envelope around the adapter-owned model."""
     return dict(schema=schema, service_tier="default", broker_url=base_url.removesuffix("/v1") + "/cap/" + BROKER_TOKEN,
                 max_context_images=4, context_image_block=1, context_reserve_tokens=512, context_cut=None,
@@ -188,7 +188,7 @@ class Hosted:
 
     def __init__(self, adapter, directory: Path, provider: Provider, *, enabled_tools=("observe",), effort="off"):
         self.adapter, self.directory, self.provider, self.effort = adapter, directory, provider, effort
-        self.paths = {name: directory / name for name in ("route.json", "delivered-knowledge.json", "mcp.json", "context.txt", "prompt.txt", "final.txt",
+        self.paths = {name: directory / name for name in ("route.json", "delivered-knowledge.json", "mcp.json", "context.txt", "prompt.txt", "opening.txt", "final.txt",
                                                           "host.jsonl", "host-stderr.log", "mcp-log", "mcp-pid",
                                                           "working-state.json", "working-state-final.json")}
         self.route = route(adapter, provider.base_url)
@@ -198,6 +198,7 @@ class Hosted:
         self.paths["working-state.json"].write_bytes(serialize_working_state(empty_working_state()))
         self.paths["context.txt"].write_text("Frozen player guide")
         self.paths["prompt.txt"].write_text("Offline mission")
+        self.paths["opening.txt"].write_text("Actor opening: offline fixture.")
         self.paths["final.txt"].write_text("reserved")
         self.process: subprocess.Popen | None = None
 
@@ -209,6 +210,7 @@ class Hosted:
     def flags(self) -> list[str]:
         return ["--config", str(self.paths["route.json"]), "--mcp-config", str(self.paths["mcp.json"]),
                 "--context", str(self.paths["context.txt"]), "--prompt", str(self.paths["prompt.txt"]),
+                "--opening", str(self.paths["opening.txt"]),
                 "--session", "2" * 32, "--actor-id", ACTOR_ID, "--pending-control-id", "none", "--delivered-knowledge", str(self.paths["delivered-knowledge.json"]), "--model", "fixture", "--effort", self.effort,
                 "-o", str(self.paths["final.txt"]),
                 "--working-state", str(self.paths["working-state.json"]),
@@ -383,7 +385,7 @@ def test_completed_run_reports_final_text_and_accountable_telemetry(adapter, hos
     events = hosted.events()
     kinds = [event["type"] for event in events]
     assert kinds[0] == "host-start" and kinds.count("host-start") == 1
-    assert events[0]["schema"] == "player-host/19" and events[0]["telemetry_version"] == 19
+    assert events[0]["schema"] == "player-host/20" and events[0]["telemetry_version"] == 20
     assert kinds[-1] == "settled" and kinds.count("settled") == 1
     attempt, = hosted.attempts()
     assert attempt["reported_cost_usd"] == attempt["spent_usd"] == "0.004"

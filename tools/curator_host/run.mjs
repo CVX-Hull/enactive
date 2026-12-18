@@ -10,7 +10,7 @@
 // and 1 for every other failure.
 import { lstat, open } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { MAX_CURATOR_ARTIFACT_BYTES } from '../../web/app/contracts.js';
+import { MAX_CURATOR_ARTIFACT_BYTES } from '../host_shared/contracts.mjs';
 import { CONFIG_LIMIT_BYTES, FLEX_DEFERRED_EXIT_CODE, HostError, PROVIDER_ERROR_EXIT_CODE, instructionsFor, runCurator } from './host.mjs';
 
 async function readBounded(path, limit, reason) {

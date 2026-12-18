@@ -214,8 +214,8 @@ and the world only from a manifest whose bytes have the SHA-256 that the supervi
 `campaign-watch-start/5` launch record names for the same session, the checks the
 [trace projection](../../harness/trace/projection.py) makes before it reads labels.
 After the corresponding `vN.json` is on disk, the runner atomically publishes
-`curator-runner/delivered/covered-prefix.json` (`curator-covered-prefix/1`). It
-names the session, actor directory and ID, final operation ID and version of the
+`curator-runner/delivered/covered-prefix.json` (`curator-covered-prefix/2`). It
+names the session, the `actor_id`, final operation ID and version of the
 [unbroken covered prefix](#publication-and-coverage). A gap holds the prefix in
 place while later versions can still reach the actor. A restore publishes
 `restored: true` with null actor, operation and version fields, invalidating the

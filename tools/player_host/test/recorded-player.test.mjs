@@ -25,7 +25,7 @@ const model = {id:'recorded-offline-model',name:'Offline fixture',api:'openai-co
   baseUrl:'https://fixture.invalid/v1',reasoning:false,input:['text','image'],
   cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:1000000,maxTokens:1024,
   compat:{supportsDeveloperRole:false,supportsStore:false,supportsUsageInStreaming:true}};
-const configuration = () => ({schema:'player-host/19',endpoint_costs:null,context_cut:null,service_tier:'default',model:structuredClone(model),
+const configuration = () => ({schema:'player-host/20',endpoint_costs:null,context_cut:null,service_tier:'default',model:structuredClone(model),
   broker_url:brokerUrl,max_context_images:30,context_image_block:1,
   context_reserve_tokens:4096,request_timeout_seconds:2});
 const finish = ['player_finish',{summary:'',intent:'Report the recorded assessment',disposition:'task_complete',report:'Recorded assessment reply',source_ids:[],control_id:null}];
@@ -83,7 +83,7 @@ async function scenario(t, sequence, {count=3, damage}={}) {
       command:resolve(python),args:[fixture,'--packet',packetPath,'--log',log,'--pid',pid],cwd:dir,
       enabled:true,required:true,enabled_tools:Object.keys(expected),startup_timeout_sec:5,tool_timeout_sec:2,
       default_tools_approval_mode:'never',tools:{}},
-    context:'Frozen offline player guide',prompt:'Inspect the retained recorded views through tools, then propose a control choice.',
+    context:'Frozen offline player guide',opening:'Actor opening: offline fixture.', prompt:'Inspect the retained recorded views through tools, then propose a control choice.',
     model:model.id,effort:'off',fetch:async(_url,init)=>{
       bodies.push(init.body);payloads.push(JSON.parse(init.body));
       assert.ok(sequence.length>=payloads.length,'no unplanned provider attempt');

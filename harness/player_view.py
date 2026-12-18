@@ -8,7 +8,8 @@ from __future__ import annotations
 import copy
 
 from .computer.protocol import OPERATION_SCHEMA as COMPUTER_OPERATION_SCHEMA, receipt, source
-from .contracts import COMPUTER_RECEIPT, PLAYER_HINT, PLAYER_HINT_FIELDS, PLAYER_SERVICE_RESULT, PLAYER_SOURCE_READ
+from .contracts import (COMPUTER_RECEIPT, PLAYER_HINT, PLAYER_HINT_FIELDS, PLAYER_SERVICE_RESULT, PLAYER_SOURCE_READ,
+                        SOURCE_ORIGIN_SCOPES, SOURCE_RECALL_NOTE)
 from .watch_terminal import MAX_SAFE_INT, actor_id_ordinal, is_hex32
 from .player.contracts import OPERATION_SCHEMA, PlayerError, common_arguments, hint_about, hint_kind, operation_source, references
 from .player.knowledge import (
@@ -257,18 +258,22 @@ def _project(value):
     if schema == PLAYER_SOURCE_READ:
         status = value.get('status')
         if status == 'available':
-            result = _fields(value, {'schema', 'status', 'source_id', 'source', 'origin', 'clickable', 'read_wall'}, {'clock_label'})
+            result = _fields(value, {'schema', 'status', 'source_id', 'source', 'origin', 'recall', 'clickable', 'read_wall'},
+                             {'clock_label'})
             source(result['source'])
             origin = result['origin']
             if (not isinstance(result['source_id'], str) or result['source_id'] != result['source']['source_id']
                     or type(result['clickable']) is not bool or type(result['read_wall']) not in (int, float)
-                    or not isinstance(origin, dict) or set(origin) != {'session', 'actor', 'op_seq'}
+                    or result['recall'] != SOURCE_RECALL_NOTE
+                    or not isinstance(origin, dict) or set(origin) != {'session', 'actor', 'op_seq', 'scope'}
+                    or origin['scope'] not in SOURCE_ORIGIN_SCOPES
+                    or result['clickable'] != (origin['scope'] == 'current-session')
                     or not is_hex32(origin['session']) or origin['session'] != result['source']['session']):
                 raise UnsupportedResult('Unsupported player source read result')
-            if origin['actor'] is not None or not result['clickable']:
-                actor_id_ordinal(origin['actor'], error=UnsupportedResult)
+            # The origin is the capturing actor and operation, never the reader, in either scope.
+            actor_id_ordinal(origin['actor'], error=UnsupportedResult)
             seq = origin['op_seq']
-            if (seq is not None or not result['clickable']) and (type(seq) is not int or not 1 <= seq <= MAX_SAFE_INT):
+            if type(seq) is not int or not 1 <= seq <= MAX_SAFE_INT:
                 raise UnsupportedResult('Unsupported player source read operation sequence')
             if 'clock_label' in result:
                 if not _clock_label(result['clock_label']):

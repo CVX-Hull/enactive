@@ -2489,7 +2489,86 @@
         "host_telemetry": 19,
         "manifest": "campaign-run/19",
         "receipt": "campaign-receipt/11",
-        "run_ending": "campaign-watch-terminal/5"
+        "run_ending": "campaign-watch-terminal/5",
+        "working_state": "player-working-state/4"
+      }
+    },
+    "c9937a7d0719435da06fe1c6a4527e4d": {
+      "run": "authentic-campaign-ref-1424-r1-984932c4-s01",
+      "study": "authentic-campaign-ref-1424-r1-984932c4-s01",
+      "versions": {
+        "driver": "player-driver/11",
+        "host": "player-host/19",
+        "host_telemetry": 19,
+        "manifest": "campaign-run/19",
+        "receipt": "campaign-receipt/11",
+        "run_ending": "campaign-watch-terminal/5",
+        "working_state": "player-working-state/5"
+      }
+    },
+    "640510bd27ea400188c3e737ffc48a92": {
+      "run": "authentic-campaign-ref-1424-r1-984932c4-s02",
+      "study": "authentic-campaign-ref-1424-r1-984932c4-s02",
+      "versions": {
+        "driver": "player-driver/11",
+        "host": "player-host/19",
+        "host_telemetry": 19,
+        "manifest": "campaign-run/19",
+        "receipt": "campaign-receipt/11",
+        "run_ending": "campaign-watch-terminal/5",
+        "working_state": "player-working-state/5"
+      }
+    },
+    "9ab63ac88af04807abd379fad80e2b34": {
+      "run": "authentic-campaign-ref-1424-r1-984932c4-s03",
+      "study": "authentic-campaign-ref-1424-r1-984932c4-s03",
+      "versions": {
+        "driver": "player-driver/11",
+        "host": "player-host/19",
+        "host_telemetry": 19,
+        "manifest": "campaign-run/19",
+        "receipt": "campaign-receipt/11",
+        "run_ending": "campaign-watch-terminal/5",
+        "working_state": "player-working-state/5"
+      }
+    },
+    "a075b04c87744c7995b60c40251a8e29": {
+      "run": "authentic-campaign-div-1424-r1-984932c4-s01",
+      "study": "authentic-campaign-div-1424-r1-984932c4-s01",
+      "versions": {
+        "driver": "player-driver/11",
+        "host": "player-host/19",
+        "host_telemetry": 19,
+        "manifest": "campaign-run/19",
+        "receipt": "campaign-receipt/11",
+        "run_ending": "campaign-watch-terminal/5",
+        "working_state": "player-working-state/5"
+      }
+    },
+    "9ece9b62633c41a1961d395527fbf5e5": {
+      "run": "authentic-campaign-div-1424-r1-984932c4-s02",
+      "study": "authentic-campaign-div-1424-r1-984932c4-s02",
+      "versions": {
+        "driver": "player-driver/11",
+        "host": "player-host/19",
+        "host_telemetry": 19,
+        "manifest": "campaign-run/19",
+        "receipt": "campaign-receipt/11",
+        "run_ending": "campaign-watch-terminal/5",
+        "working_state": "player-working-state/5"
+      }
+    },
+    "0d7805ee74a748178e261d6199d3a7ad": {
+      "run": "authentic-campaign-div-1424-r1-984932c4-s03",
+      "study": "authentic-campaign-div-1424-r1-984932c4-s03",
+      "versions": {
+        "driver": "player-driver/11",
+        "host": "player-host/19",
+        "host_telemetry": 19,
+        "manifest": "campaign-run/19",
+        "receipt": "campaign-receipt/11",
+        "run_ending": "campaign-watch-terminal/5",
+        "working_state": "player-working-state/5"
       }
     }
   }

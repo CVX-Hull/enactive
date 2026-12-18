@@ -180,7 +180,7 @@ class _Writer:
         self.actor = dict(id=identity, directory=directory)
         self.write(directory/'actor.json', dict(schema='player-adapter/2', base_url='http://127.0.0.1:54321',
                                                 session=self.session, actor_id=identity, token=token))
-        self.write(directory/'route.json', dict(schema='player-host/19', model=dict(id='synthetic')))
+        self.write(directory/'route.json', dict(schema='player-host/20', model=dict(id='synthetic')))
         self.write(directory/'mcp.json', dict(servers=dict(player=dict(command='synthetic'))))
         self.write(directory/'context.txt', 'Play the game.')
         self.write(directory/'prompt.txt', f'You are actor {identity}.')
@@ -199,7 +199,7 @@ class _Writer:
         self.write(directory/'frozen.json', dict(schema='player-host-inputs/8', actor_id=self.actor['id'],
             session=self.session, knowledge_updates=None,
             files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names}))
-        self.log(dict(type='host-start', schema='player-host/19', telemetry_version=19, session=self.session, actor_id=self.actor['id']))
+        self.log(dict(type='host-start', schema='player-host/20', telemetry_version=20, session=self.session, actor_id=self.actor['id']))
         return {}
 
     def frame(self, op_seq: int) -> tuple[dict, bytes]:

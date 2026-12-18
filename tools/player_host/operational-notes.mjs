@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { MAX_CURATOR_ARTIFACT_BYTES } from '../../web/app/contracts.js';
+import { MAX_CURATOR_ARTIFACT_BYTES, PLAYER_HOST_INPUTS } from '../host_shared/contracts.mjs';
 import { HostError } from './host.mjs';
 
 
@@ -47,7 +47,7 @@ export async function readOperationalNotes(args, read) {
   try {
     const manifest = decode(await read(manifestPath));
     expected = manifest.operational_notes_sha256;
-    if (manifest.schema !== 'player-host-inputs/8' || manifest.session !== args['--session']
+    if (manifest.schema !== PLAYER_HOST_INPUTS || manifest.session !== args['--session']
         || manifest.actor_id !== args['--actor-id']
         || (path ? !hex(expected, 64) : expected !== null)) throw new Error();
   } catch { throw new HostError('invalid-inputs-manifest'); }

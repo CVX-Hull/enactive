@@ -54,6 +54,8 @@ HOST_DIR = ROOT/'tools'/'curator_host'
 # dependencies, its prompt, and `launch.py`, the one Python file the sandbox's argv runs. The runner,
 # report and providers beside them stay unreadable to the curator.
 HOST_READABLE = ('host.mjs', 'run.mjs', 'workspace-tools.mjs', 'prompt.md', 'package.json', 'launch.py', 'node_modules')
+#: The neutral modules both hosts import: the generated contract constants and the Retry-After reading.
+SHARED_DIR = ROOT/'tools'/'host_shared'
 DEFAULT_PRICES = ROOT/'data'/'curator'/'openrouter-prices-2026-11-08.json'
 GAME = 'cdda'
 SERVICE_TIERS = ('default', 'flex')
@@ -207,9 +209,7 @@ def host_tools(extra: tuple[Path, ...] = ()) -> dict:
                           '--ignore-scripts --no-audit --no-fund --prefix tools/curator_host')
     node, node_roots = node_tool_roots()
     python = Path(os.path.realpath(sys.executable))
-    # Node checks the enclosing package metadata for the shared .js module's format.
-    roots = (*node_roots, *((HOST_DIR/name).resolve() for name in HOST_READABLE),
-             (ROOT/'web/app/contracts.js').resolve(), (ROOT/'web/package.json').resolve(),
+    roots = (*node_roots, *((HOST_DIR/name).resolve() for name in HOST_READABLE), SHARED_DIR.resolve(),
              Path(sys.base_prefix).resolve(), *extra)
     for root in roots:
         refuse_broad_root(root)

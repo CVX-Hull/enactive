@@ -214,7 +214,6 @@ def _answered_hints(out: Path, manifest: dict):
                 outcome = call.get('outcome')
                 if (not isinstance(outcome, dict) or outcome.get('error')
                         or outcome.get('refused') or outcome.get('unfinished')
-                        or outcome.get('schema') == 'player-transport/1'
                         or outcome.get('status') not in (None, 'completed')):
                     continue
                 arguments = call.get('arguments')

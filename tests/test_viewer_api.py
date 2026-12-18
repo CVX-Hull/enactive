@@ -1429,7 +1429,7 @@ def curator_files(directory: Path) -> Path:
     delivered.mkdir()
     for number in (2, 10, 1):
         (delivered / f'v{number}.json').write_text(json.dumps(mission_version(number)))
-    (delivered / 'covered-prefix.json').write_text(json.dumps(dict(schema='curator-covered-prefix/1')))
+    (delivered / 'covered-prefix.json').write_text(json.dumps(dict(schema='curator-covered-prefix/2')))
     (delivered / 'v03.json').write_text('{}')
     bind_opening_delivery(directory, delivered_document(None, coverage=None))
     return root
@@ -3103,8 +3103,9 @@ def test_v4_cross_admission_citations_and_source_read_share_cached_verification(
     rows = [dict(type='tool-start', request_id=request, tool_call_id='source-read', tool='player_source',
                  arguments=dict(source_id=cited)),
             dict(type='tool-result', request_id=request, tool_call_id='source-read', tool='player_source',
-                 result=dict(structuredContent=dict(schema='player-source-read/2', status='available', source_id=cited,
-                     origin=dict(admission='s01', actor='actor-1', step=1), clickable=False)))]
+                 result=dict(structuredContent=dict(schema='player-source-read/3', status='available', source_id=cited,
+                     origin=dict(session=OTHER_SESSION, actor='actor-1', op_seq=1, scope='ancestor-session'),
+                     clickable=False)))]
     insert_at = next(i for i, line in enumerate(lines) if line['type'] == 'response-complete') + 1
     lines[insert_at:insert_at] = rows
     trace.write_text(''.join(json.dumps(dict(row, monotonic_ms=i + 1, wall_time=iso(BASE + i))) + '\n'
@@ -3124,12 +3125,13 @@ def test_v4_cross_admission_citations_and_source_read_share_cached_verification(
         [fact] = client.get(f'{url}/delivered-knowledge').json()['facts']['items']
         assert fact['frame_anchor'] == expected and fact['citation_anchors'] == [expected]
         [call] = client.get(f'{url}/knowledge', params=dict(actor=actor)).json()['calls']
-        assert call['player_alias'] == 's01' and call['origin'] == 'ancestor' and call['non_clickable'] is True
+        # player-source-read/3 shows the player the real source ID, so an ancestor read carries no alias.
+        assert call['player_alias'] is None and call['origin'] == 'ancestor' and call['non_clickable'] is True
         assert call['source_id'] == cited and call['anchors'] == [expected]
     assert len(counted) == 1
     feed = client.get(f'{url}/feed').json()['items']
     assert next(row['source_read'] for row in feed if row.get('tool') == 'player_source') == {
-        'source_id': cited, 'origin': 'ancestor', 'player_alias': 's01', 'non_clickable': True}
+        'source_id': cited, 'origin': 'ancestor', 'player_alias': None, 'non_clickable': True}
     png = tmp_path / 'runs' / 'other' / 'sources' / f'{cited}.png'
     png.write_bytes(b'replacement')
     [fact] = client.get(f'{url}/delivered-knowledge').json()['facts']['items']
@@ -3410,7 +3412,8 @@ def test_v4_primary_review_regressions_retry_join_settled_wait_and_foreign_statu
     a2 = run.actor()
     run.step(a2, 'input', [key('k')], F('in_play', 3660, fill=2))
     run.call(a2, 'player_source', dict(source_id=f'{"d"*32}-1'),
-             dict(schema='player-source-read/2', clickable=True, origin=dict(admission='current', actor=a2, step=1)))
+             dict(schema='player-source-read/3', clickable=True,
+                  origin=dict(session='d' * 32, actor=a2, op_seq=1, scope='current-session')))
     run.finish()
     root = tmp_path / 'evals'
     evaluate(run_dir, FakeBinding(), root)

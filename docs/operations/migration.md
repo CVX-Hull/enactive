@@ -29,12 +29,12 @@ lineage. Preserve the previous stores as sealed evidence. Build new exports thro
 
 | Surface | Live versions |
 | --- | --- |
-| Admission and host | `campaign-run/19`, `player-host/19` with telemetry 19, `player-host-inputs/8` |
+| Admission and host | `campaign-run/19`, `player-host/20` with telemetry 20, `player-host-inputs/8` |
 | Lineage, spend and finish-up | `lineage-head/3`, `lineage-config/2`, `operational-notes-head/1`, `spend-authorization/4` (rolling envelope held by the supervisor-owned `tools/spend_broker.py`), `finish-up-request/1` |
 | Working state and Resume | `player-working-state/5` |
 | Curator store and submissions | `curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `operational-notes/2`, `sleep-consolidation/2` |
 | Curator host and runner | `curator-window-store/1`, `curator-host/3`, `curator-runner-config/5`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/4`, `curator-runner-examined/3` |
-| Delivery and reads | `delivered-knowledge/7`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/2`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
+| Delivery and reads | `delivered-knowledge/7`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/3`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
 | Editorial state | `player-hint/2`, `hint-resolution/2`, `curator-hint-resolutions/1`, `delayed-outcome-queue/1` |
 | Computer boundary | `computer-session/2`, `computer-request/4`, `computer-operation/2`, `computer-start/2`, `computer-ready/2`, `computer-status/3`, `player-journal/3` |
 | Closure and spectator | `campaign-receipt/11`, `player-driver/11`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/16`, `trace-projection/4` |

@@ -20,7 +20,7 @@ const openRouterModel = { id: 'vendor/fixture', name: 'OpenRouter fixture', api:
   contextWindow: 100000, maxTokens: 1024,
   compat: { supportsDeveloperRole: false, supportsStore: false, supportsUsageInStreaming: true,
     openRouterRouting: { only: ['fixture-backend'], order: ['fixture-backend'], allow_fallbacks: false, require_parameters: true } } };
-const route = (overrides = {}) => ({ schema:'player-host/19',endpoint_costs:null,context_cut:null, context_reserve_tokens: 4096, service_tier: 'default', model: structuredClone(openRouterModel),
+const route = (overrides = {}) => ({ schema:'player-host/20',endpoint_costs:null,context_cut:null, context_reserve_tokens: 4096, service_tier: 'default', model: structuredClone(openRouterModel),
   broker_url: 'http://127.0.0.1:12345/cap/' + 'a'.repeat(64), max_context_images: 4, context_image_block: 2, request_timeout_seconds: 5, ...overrides });
 
 function reply(content, calls = [], prefix = 'call', usage = { prompt_tokens: 11, completion_tokens: 5, total_tokens: 16, cost: 0.000038 }) {
@@ -39,7 +39,7 @@ const rateLimit = () => new Response(JSON.stringify({ error: { type: 'rate_limit
 
 /** One host run against the offline MCP fixture; every fetch is captured with its headers. */
 async function host(t, replies, { session = '2'.repeat(32), actorId = 'actor-3', configuration = route(), context = 'Frozen player guide',
-  prompt = 'Offline mission', enabledTools = tools } = {}) {
+  prompt = 'Offline mission', opening = 'Actor opening: offline fixture.', enabledTools = tools } = {}) {
   assert.ok(python, 'Set ENACTIVE_TEST_PYTHON to a Python with the official mcp package');
   const dir = await mkdtemp(join(tmpdir(), 'pi-serialization-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -52,7 +52,7 @@ async function host(t, replies, { session = '2'.repeat(32), actorId = 'actor-3',
   };
   const mcpConfig = { command: resolve(python), args: [fixture, join(dir, 'calls.jsonl'), join(dir, 'pid')], cwd: dir, enabled: true, required: true,
     enabled_tools: enabledTools, startup_timeout_sec: 5, tool_timeout_sec: 2, default_tools_approval_mode: 'never', tools: {} };
-  const result = await runHost({knowledge:emptyKnowledge(),session, actorId, pendingControlId: null, control: new PassThrough(), configuration, mcpConfig, context, prompt,
+  const result = await runHost({knowledge:emptyKnowledge(),session, actorId, pendingControlId: null, control: new PassThrough(), configuration, mcpConfig, context, prompt, opening,
     model: configuration.model.id, effort: 'off', fetch, onEvent: event => events.push(event) });
   return { result, captured, events, payloads: captured.map(item => item.payload) };
 }
