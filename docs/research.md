@@ -151,7 +151,7 @@ change, observe again before acting on old coordinates. The
 [computer-control contract](contracts/computer-control.md) governs uncertain input.
 Perturbation tests and campaign results support claims within their tested conditions.
 The [18 December 2026 milestone re-check](acceptance/2026-12-18-post-1424-milestone-frontier-recheck-1456.md#32-bitter-lesson-triage-of-the-remaining-bespoke-layers)
-classifies each remaining bespoke layer as keep, watch and ablate, or simplify on a
+reassesses selected bespoke layers as keep, watch and ablate, or simplify on a
 named trigger.
 
 ### Embodied-control sources
