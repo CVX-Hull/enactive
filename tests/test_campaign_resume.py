@@ -536,6 +536,21 @@ def test_clean_closeout_accepts_the_matching_sealed_store(tmp_path, launched):
     assert driver['operation_tail'] == dict(QUIT_TAIL, op_seq=69)
 
 
+@pytest.mark.parametrize('mutate', [
+    lambda r: dict(r, custody=None),
+    lambda r: dict(r, pause=True),
+    lambda r: dict(r, driver_ref=dict(r['driver_ref'], actor_count=True)),
+    lambda r: dict(r, driver_ref=dict(r['driver_ref'], extra='bad')),
+])
+def test_clean_closeout_refuses_invalid_custody_pause_or_driver_ref(tmp_path, launched, mutate):
+    """R2 #1342 I4: ordinary clean closeout enforces custody, pause=False, and closed integer driver_ref."""
+    _, run = launched
+    sealed_with_driver(run, settled_through=69, tail=dict(QUIT_TAIL, op_seq=69))
+    receipt = mutate(read(run / 'receipt.json'))
+    with pytest.raises(ValueError, match='driver record|settled|tail'):
+        resume.read_closeout_driver(run, receipt, expected_outcome='orderly_stop', verify_save=True)
+
+
 def test_resume_refuses_a_driver_tampered_after_advancement(tmp_path, launched):
     lineage, run = launched
     sealed_with_driver(run, settled_through=68, tail=QUIT_TAIL, terminal_input=quit_eof_record())

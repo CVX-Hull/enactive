@@ -34,7 +34,7 @@ accepts only the current route/MCP configuration, exits zero without credentials
 or network within ten seconds and writes nothing to stdout. The validator gives
 it only `PATH` and `LANG`.
 
-`ARGV run --config ROUTE --mcp-config MCP --context CONTEXT --prompt PATH --opening PATH --session SESSION --actor-id ACTOR --pending-control-id none|ID --delivered-knowledge KNOWLEDGE --model ID --effort EFFORT --timeout-seconds S -o FINAL --working-state STATE --working-state-out STATE_OUT [--knowledge-updates LIST]`
+`ARGV run --config ROUTE --mcp-config MCP --context CONTEXT --prompt PATH --opening PATH --session SESSION --actor-id ACTOR --pending-control-id none|ID --delivered-knowledge KNOWLEDGE --model ID --effort EFFORT --working-state STATE --working-state-out STATE_OUT --source-availability PATH --source-availability-sha256 HEX64 -o FINAL [--knowledge-updates LIST] [--parent-board-tip PATH]`
 hosts one actor. Required flags occur exactly once. `--knowledge-updates` is optional
 and applies only to [live delivery](#a-newer-version-during-play). Unknown, missing
 or repeated flags refuse. Frozen regular files other than knowledge are at most 1 MiB
@@ -52,7 +52,7 @@ local commit.
 
 The driver starts a new session with project cwd, stdout JSONL, bounded stderr
 and a minimal process environment. The frozen route carries the host's loopback
-capability URL. `S` is the original host allowance. SIGINT/SIGTERM and hard
+capability URL and per-request `request_timeout_seconds`. SIGINT/SIGTERM and hard
 deadlines stop independently of a model
 reply. The driver's stdin pipe remains open for control until settlement. Exit
 zero requires successful settlement, owned MCP closure and any final-file write.
@@ -265,7 +265,7 @@ other:
   The empty delivery and withholding arms have empty history and `archive.records`.
 
 
-`player-host-inputs/10` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
+`player-host-inputs/10` (`actors/actor-<N>/frozen.json`) has `schema`, `actor_id`,
 `session`, `files` (the SHA-256 of `actor.json`,
 `route.json`, `mcp.json`, `context.txt`, `prompt.txt`, `opening.txt`, `delivered-knowledge.json`,
 `working-state.json` and `source-availability.json`, plus `board-tip.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer

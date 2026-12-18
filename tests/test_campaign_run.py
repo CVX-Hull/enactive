@@ -28,7 +28,7 @@ from tools.campaign_player import run_hosts, settled_tail
 from tools.campaign_resume import atomic_sidecar, checkpoint_board, read_closeout_driver, settled_closeout
 from tools.configure_player_tools import configuration
 from tools.knowledge_export import export
-from tools.lineage_head import Lineage, hold_supervisor_live, lineage_key
+from tools.lineage_head import SUPERVISOR_LAUNCH_SCHEMA, Lineage, hold_supervisor_live, lineage_key
 from tools.player_working_state import empty_working_state, serialize_working_state
 
 SESSION = 'a' * 32
@@ -305,7 +305,8 @@ RELEASE_TOKEN = '7' * 64
 
 
 def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024', origin=NATIVE_EOF_REASON,
-              returncode=0, pause=False, supervisor_exit=None, supervisor_owned=True, release=None):
+              returncode=0, pause=False, supervisor_exit=None, supervisor_owned=True, release=None,
+              bound_token=None):
     """Run the custodian over a synthetic target whose real store `operations` populates."""
     curator = dict(schema='curator-runner-config/5', arm='terra',
                    knowledge_root=str(tmp_path / '.runtime/knowledge/stand-in'))
@@ -404,7 +405,14 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
     else:
         # The supervisor's admission release: its token line on the bound ownership pipe.
         os.write(write_fd, (RELEASE_TOKEN + '\n').encode() if release is None else release)
-    lock = hold_supervisor_live(directory) if supervisor_owned else contextlib.nullcontext()
+    manifest_data = json.loads((directory / 'manifest.json').read_bytes())
+    binding = dict(
+        schema=SUPERVISOR_LAUNCH_SCHEMA, session=manifest_data['session'],
+        claim_id=manifest_data['lineage']['claim_id'],
+        manifest_sha256=file_sha256(directory / 'manifest.json'),
+        admission_token_sha256=hashlib.sha256((bound_token or RELEASE_TOKEN).encode()).hexdigest(),
+    )
+    lock = hold_supervisor_live(directory, binding=binding) if supervisor_owned else contextlib.nullcontext()
     try:
         with lock:
             receipt = campaign_run.run_campaign(directory, capabilities=CAPS, fence_token='fence',
@@ -415,7 +423,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
         if supervisor_exit is None:
             os.close(write_fd)
     custody_closed.assert_called_once()
-    if supervisor_exit is not None or not supervisor_owned or release is not None:
+    if supervisor_exit is not None or not supervisor_owned or release is not None or bound_token is not None:
         return directory, receipt, None
     assert {k: serve.call_args.kwargs[k] for k in ('fence_token', 'supervisor_pause_url')} == dict(
         fence_token='fence', supervisor_pause_url='http://127.0.0.1:12345/api/pause')
@@ -629,3 +637,11 @@ def test_signal_while_stop_lock_is_held_fences_before_waiter_can_latch():
         cancellation.close()
         channel.close()
         peer.close()
+
+
+def test_custodian_refuses_independent_pipe_when_supervisor_lock_binds_different_token(tmp_path, monkeypatch):
+    """R2 #1342 I1: a caller-supplied pipe + token is refused if the locked supervisor bound a different credential."""
+    directory, receipt, _ = custodian(tmp_path, monkeypatch, bound_token='b' * 64)
+    assert receipt['outcome'] == 'incomplete' and receipt['driver_ref'] is None
+    assert 'No supervisor holds the launch transaction' in receipt['custody']['error']
+    assert not (directory / 'ready.json').exists()

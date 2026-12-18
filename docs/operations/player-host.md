@@ -27,7 +27,8 @@ attestation. New live calls remain bounded by the shared rolling
 `spend-authorization/4` envelope and the package's storage and recovery policy.
 
 The package freezes `route.json` (`player-host/20`), `delivered-knowledge.json`, `source-index.json`,
-`working-state.json`, `mcp-template.json`, `context.txt`, `prompt.txt` and `target.json`. The route declares explicit model
+`working-state.json`, `mcp-template.json`, `context.txt` and `prompt.txt`, with the bound target
+descriptor carried in `manifest.json` (`campaign-run/20`). The route declares explicit model
 text/image capabilities, context/output capacities, effort mapping, costs, request
 timeout, loopback `broker_url`,
 `service_tier`, `endpoint_costs`, image peak (`max_context_images`), eviction block (`context_image_block`) and

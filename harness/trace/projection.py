@@ -58,7 +58,10 @@ from harness.watch_terminal import is_hex64, list_actor_dirs, validate_watch_sta
 
 from . import journal_reader
 from .manifest import ProjectionError, SCHEMA
-from .stores import STAGED_SCHEMA, STAGED_USER_VERSION, STORE_SCHEMA, STORE_USER_VERSION, SealedStoreError, sealed
+from .stores import (
+    STAGED_SCHEMA, STAGED_USER_VERSION, STORE_SCHEMA, STORE_USER_VERSION,
+    SealedStoreError, durable_progress, sealed,
+)
 
 LIVE_HOST = (PLAYER_HOST, PLAYER_HOST_TELEMETRY)
 HISTORY_MODES = ('history_id', 'history_key', 'history_topic')
@@ -191,8 +194,9 @@ def source_availability_error(data: bytes, session: str) -> str | None:
     except (ValueError, RecursionError):
         return 'unreadable JSON'
     def ids(items):
-        return (type(items) is list and len(items) <= 4096 and len(set(items)) == len(items)
-                and all(type(item) is str and 0 < len(item) <= 256 for item in items))
+        return (type(items) is list and len(items) <= 4096
+                and all(type(item) is str and 0 < len(item) <= 256 for item in items)
+                and len(set(items)) == len(items))
     if (type(value) is not dict or set(value) != {'schema', 'session', 'indexed', 'available'}
             or value['schema'] != SOURCE_AVAILABILITY or value['session'] != session
             or not ids(value['indexed']) or not ids(value['available'])
@@ -342,9 +346,12 @@ def _secrets(session: Path) -> set[bytes]:
             if path.is_symlink() or not path.is_file():
                 raise ProjectionError(f'{path}: secret-guard input is not a regular file')
             try:
-                stack = [(None, json.loads(path.read_text()))]
-            except (OSError, ValueError) as exc:
+                parsed = strict_loads(path.read_bytes())
+            except (OSError, ValueError, RecursionError) as exc:
                 raise ProjectionError(f'{path}: secret-guard input is unreadable or malformed') from exc
+            if type(parsed) is not dict:
+                raise ProjectionError(f'{path}: secret-guard input must be a JSON object')
+            stack = [(None, parsed)]
             while stack:
                 key, item = stack.pop()
                 if isinstance(item, dict):
@@ -388,11 +395,18 @@ def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[
                                       f'expected {STORE_SCHEMA}')
             sources = {sid: dict(json.loads(meta), state=state)
                        for sid, meta, state in db.execute('SELECT id, metadata, state FROM sources')}
+            is_live_store = (version, schema) == (STORE_USER_VERSION, STORE_SCHEMA)
             rows = db.execute(
                 'SELECT o.seq, o.id, o.actor, o.kind, o.created_wall, o.input_json, o.final_json, '
                 'COALESCE(c.source, n.source) FROM operations o '
                 'LEFT JOIN native_intents n ON n.operation = o.id LEFT JOIN collections c ON c.native_id = n.id '
                 'ORDER BY o.seq, n.id').fetchall()
+            intents_by_seq: dict[int, list[tuple[str, int | None, dict | None]]] = {}
+            if is_live_store:
+                for op_seq, req_kind, action_index, receipt in db.execute(
+                        'SELECT op_seq, request_kind, action_index, receipt FROM native_intents ORDER BY rowid'):
+                    intents_by_seq.setdefault(op_seq, []).append(
+                        (req_kind, action_index, json.loads(receipt) if receipt is not None else None))
     except (SealedStoreError, sqlite3.Error, ValueError) as exc:
         raise ProjectionError(f'{session}: unreadable session store: {exc}') from exc
     by_operation: dict[str, dict] = {}
@@ -404,8 +418,16 @@ def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[
             try:
                 actions = json.loads(payload)
                 record = json.loads(final) if final else {}
-                status = record.get('status') if final else None
-                delivery = _delivery(record.get('delivery')) if kind == 'input' and final else None
+                if final:
+                    status = record.get('status')
+                    delivery = _delivery(record.get('delivery')) if kind == 'input' else None
+                elif is_live_store and kind == 'input':
+                    status = 'pending'
+                    raw_delivery, _ = durable_progress(kind, actions, intents_by_seq.get(seq, []))
+                    delivery = _delivery(raw_delivery)
+                else:
+                    status = None
+                    delivery = None
             except (ValueError, AttributeError) as exc:
                 raise ProjectionError(f'{session}: unreadable operation {op_id}') from exc
             step = by_operation[op_id] = dict(

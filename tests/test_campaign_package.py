@@ -133,9 +133,15 @@ def test_direct_target_launch_must_name_the_attested_executable_and_userdir(tmp_
     assert campaign_package.verify_target(dict(direct, argv=[executable], cwd=target['userdir']),
                                           initial, root=root)
     (root / 'other-user').mkdir()
-    for argv in ([executable], [executable, '--userdir', str(root / 'other-user')]):
-        with pytest.raises(ControlError, match='attested userdir'):
-            campaign_package.verify_target(dict(direct, argv=argv), initial, root=root)
+    for argv in ([executable], [executable, '--userdir', str(root / 'other-user')],
+                 [executable, f'--userdir={root / "other-user"}'],
+                 [executable, '--userdir'],
+                 [executable, '--userdir', target['userdir'], '--userdir', str(root / 'other-user')],
+                 [executable, '--savedir', str(root / 'other-user')]):
+        with pytest.raises(ControlError, match='attested userdir|dangling|conflicting'):
+            campaign_package.verify_target(
+                dict(direct, argv=argv, cwd=target['userdir'] if argv != [executable] else str(root)),
+                initial, root=root)
 
 
 def test_preflight_and_launch_reverification_refuse_unbound_target(tmp_path):
@@ -151,11 +157,11 @@ def test_preflight_and_launch_reverification_refuse_unbound_target(tmp_path):
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
     manifest_sha = file_sha256(directory / 'manifest.json')
     with pytest.raises(ControlError, match='prepared wrapper'):
-        campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path)
+        campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, 'a' * 64)
     # The launch consumes only the frozen descriptor: a substituted one is refused before any check passes.
     substituted = dict(profile['target'], userdir=str(tmp_path))
     with pytest.raises(ValueError, match='launch target changed'):
-        campaign_run._require_launch(directory, profile, substituted, manifest_sha, lineage, tmp_path)
+        campaign_run._require_launch(directory, profile, substituted, manifest_sha, lineage, tmp_path, 'a' * 64)
 
 
 def test_freeze_manifest_and_read_manifest_reject_a_retired_experiment_overlay(tmp_path):

@@ -78,19 +78,30 @@ def closed_session(root: Path, name: str, session: str) -> tuple[Path, list[str]
     record_package(directory, session_id=session)
     actor = directory/'actors'/'actor-1'
     actor.mkdir(parents=True)
-    inputs = {'context.txt': 'Guide.', 'prompt.txt': 'Play.', 'opening.txt': 'Begin.',
-              'delivered-knowledge.json': json.dumps(dict(schema='delivered-knowledge/7', units=[])),
-              'working-state.json': json.dumps(dict(schema='player-working-state/5', items=[])),
-              'source-availability.json': json.dumps(dict(schema='player-source-availability/1', session=session,
-                                                          indexed=[], available=[]))}
+    inputs = {
+        'actor.json': json.dumps(dict(schema='player-adapter/2', session=session, actor_id='actor-1')),
+        'route.json': json.dumps(dict(schema='player-host/20', model='test/model')),
+        'mcp.json': json.dumps(dict(mcpServers={})),
+        'context.txt': 'Guide.', 'prompt.txt': 'Play.', 'opening.txt': 'Begin.',
+        'delivered-knowledge.json': json.dumps(dict(schema='delivered-knowledge/7', units=[])),
+        'working-state.json': json.dumps(dict(schema='player-working-state/5', items=[])),
+        'source-availability.json': json.dumps(dict(schema='player-source-availability/1', session=session,
+                                                    indexed=[], available=[])),
+    }
     for filename, text in inputs.items():
         (actor/filename).write_text(text)
     _put(actor/'frozen.json', dict(schema='player-host-inputs/10', session=session, actor_id='actor-1',
                                    knowledge_updates=None, files={n: _sha(actor/n) for n in inputs}))
-    (actor/'host.jsonl').write_text(json.dumps(dict(
-        type='host-start', schema='player-host/20', telemetry_version=20, session=session, actor_id='actor-1')) + '\n')
+    (actor/'host.jsonl').write_text(
+        json.dumps(dict(type='host-start', schema='player-host/20', telemetry_version=20,
+                        session=session, actor_id='actor-1')) + '\n'
+        + json.dumps(dict(type='settled', ok=True, reason='external_stop_complete', requests=1,
+                          player_requests=1, spent_usd='0.000000')) + '\n'
+    )
     (actor/'player-final.txt').write_text('')
-    _put(actor/'driver-receipt.json', dict(index=1, actor_id='actor-1'))
+    _put(actor/'driver-receipt.json', dict(
+        index=1, actor_id='actor-1', cleanup=dict(process_absent=True, group_absent=True),
+        observed_attempts=1, unreported_attempts=0, spend_complete=True, reported_usd='0.000000'))
     last = dict(actor_id='actor-1', ref='actors/actor-1/driver-receipt.json', sha256=_sha(actor/'driver-receipt.json'))
     (directory/'actors.jsonl').write_text(json.dumps(last) + '\n')
     _put(directory/'driver.json', dict(
@@ -139,8 +150,8 @@ def test_package_seals_q4_receipts_that_verify_and_cover_every_input(tmp_path):
     assert sorted(path.name for path in receipts.iterdir()) == [
         'frame-pair-reconciliation.json', 'sessions-verify-full.txt', 'trace-projection-4-summary.json']
     assert (receipts/'sessions-verify-full.txt').read_text() == (
-        'Evidence: session-one: 20 files verified (every hash)\n'
-        'Evidence: session-two: 20 files verified (every hash)\n')
+        'Evidence: session-one: 23 files verified (every hash)\n'
+        'Evidence: session-two: 23 files verified (every hash)\n')
     pairs = json.loads((receipts/'frame-pair-reconciliation.json').read_bytes())
     assert pairs['schema'] == campaign_evidence.FRAME_PAIR_SCHEMA
     assert [row['session_bundle'] for row in pairs['sessions']] == ['session-one', 'session-two']
@@ -222,7 +233,11 @@ def _store_seal_differs(run, _frames):
 
 
 def _malformed_secret_guard(run, _frames):
-    (run/'actors/actor-1/route.json').write_text('{"broker_url": "http://127.0.0.1:1/cap/')
+    route = run/'actors/actor-1/route.json'
+    route.write_text('{"broker_url": "http://127.0.0.1:1/cap/')
+    frozen = json.loads((run/'actors/actor-1/frozen.json').read_bytes())
+    frozen['files']['route.json'] = _sha(route)
+    _put(run/'actors/actor-1/frozen.json', frozen)
 
 
 def _foreign_source_id(run, _frames):
@@ -328,3 +343,59 @@ def test_receipts_that_fail_trial_verification_are_never_published(tmp_path, mon
     monkeypatch.setattr(campaign_evidence.evidence, 'verify', verify)
     _refused_without_publication(tmp_path, ['session-one'], 'do not verify before publication')
     assert not (where(tmp_path)['manifests']/'campaign-q4.sha256').exists()
+
+
+def test_a_linked_study_root_is_refused_before_full_verification(tmp_path, monkeypatch):
+    """R2 #1342 I5: symlinked study root is rejected before evidence.verify hashes or traverses it."""
+    sealed_session(tmp_path, 'session-one', SESSION)
+    store = where(tmp_path)['store']
+    outside = tmp_path/'outside'
+    (store/'session-one').chmod(0o700)
+    (store/'session-one').rename(outside)
+    outside.chmod(0o500)
+    (store/'session-one').symlink_to(outside, target_is_directory=True)
+    called = []
+    monkeypatch.setattr(campaign_evidence.evidence, 'verify', lambda **kw: called.append(kw) or ([], []))
+    _refused_without_publication(tmp_path, ['session-one'], 'contained in the evidence store')
+    assert called == []
+
+
+@pytest.mark.parametrize('case,match', [
+    ('missing-actor-json', 'binding of every input'),
+    ('foreign-claim-id', 'claim_id'),
+    ('truncated-trace', 'terminal settled event'),
+    ('incomplete-actor-receipt', 'actor driver receipt'),
+])
+def test_q4_refuses_incomplete_actor_inputs_foreign_claim_truncated_trace_or_malformed_receipt(tmp_path, case, match):
+    """R2 #1342 B3: Q4 packaging rejects incomplete frozen inputs, foreign terminal claim, truncated trace, or stub receipt."""
+    def damage(run, _frames):
+        actor = run/'actors'/'actor-1'
+        if case == 'missing-actor-json':
+            frozen = json.loads((actor/'frozen.json').read_bytes())
+            frozen['files'].pop('actor.json')
+            (actor/'frozen.json').write_text(json.dumps(frozen))
+            (actor/'actor.json').unlink()
+        elif case == 'foreign-claim-id':
+            terminal = json.loads((run/'watch-terminal.json').read_bytes())
+            terminal['claim_id'] = 'f' * 32
+            (run/'watch-terminal.json').write_text(json.dumps(terminal))
+        elif case == 'truncated-trace':
+            lines = (actor/'host.jsonl').read_text().splitlines()
+            (actor/'host.jsonl').write_text(lines[0] + '\n')
+        else:
+            _put(actor/'driver-receipt.json', dict(index=1, actor_id='actor-1'))
+            last = dict(actor_id='actor-1', ref='actors/actor-1/driver-receipt.json',
+                        sha256=_sha(actor/'driver-receipt.json'))
+            (run/'actors.jsonl').write_text(json.dumps(last) + '\n')
+            driver = json.loads((run/'driver.json').read_bytes())
+            driver.update(last_actor=last, actor_index_sha256=_sha(run/'actors.jsonl'))
+            _put(run/'driver.json', driver)
+            receipt = json.loads((run/'receipt.json').read_bytes())
+            receipt['driver_ref']['sha256'] = _sha(run/'driver.json')
+            _put(run/'receipt.json', receipt)
+            terminal = json.loads((run/'watch-terminal.json').read_bytes())
+            terminal['receipt_sha256'] = _sha(run/'receipt.json')
+            _put(run/'watch-terminal.json', terminal)
+
+    sealed_session(tmp_path, 'session-one', SESSION, damage=damage)
+    _refused_without_publication(tmp_path, ['session-one'], match)

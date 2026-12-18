@@ -33,7 +33,7 @@ from tools.campaign_resume import (
     CLEAN_CUSTODY, _userdir_entries, atomic_sidecar, read_lineage_board_commit, target_userdir,
     settled_closeout, verify_terminal_input_in_store,
 )
-from tools.lineage_head import Lineage, supervisor_live
+from tools.lineage_head import Lineage, supervisor_live_binding
 from tools.source_index import board_source_pins, read_board
 from tools.spend_broker import validate_broker_url
 from tools.player_working_state import empty_working_state
@@ -69,15 +69,16 @@ def _save_evidence(directory, userdir):
     return dict(ref=SAVE_MANIFEST, sha256=digest.hexdigest(), file_count=count, manifest_bytes=total)
 
 
-def _require_launch(directory, profile, target, manifest_sha, lineage, root):
+def _require_launch(directory, profile, target, manifest_sha, lineage, root, admission_release_token: str):
     """Called under the game lock before starting native custody: the supervisor's launch claim, the
-    lineage parent and the bound prepared target (executable, adapter, wrapper, cwd, userdir and lock).
+    lineage parent, the bound supervisor transaction and the bound prepared target.
 
     `target` is the one descriptor the launch and save capture consume; it must be the frozen one."""
     if file_sha256(directory / 'manifest.json') != manifest_sha or target != profile['target']:
         raise ValueError('Manifest or launch target changed after preflight')
     verify_target(target, profile['initial_files'], root=root)
     binding = profile['lineage']
+    expected_token_sha = hashlib.sha256(admission_release_token.encode()).hexdigest()
     with lineage.locked():
         head, _ = lineage.read()
         claim = head['claim']
@@ -86,8 +87,12 @@ def _require_launch(directory, profile, target, manifest_sha, lineage, root):
         if claim is None or (claim['state'], claim['session'], claim['claim_id'], claim['manifest_sha256']) != (
                 'active', profile['session'], binding['claim_id'], manifest_sha):
             raise ValueError('Custodian lacks an active launch claim')
-        # The claim belongs to a live supervisor: the one holding this run's lifetime lock.
-        if not supervisor_live(directory):
+        # The claim belongs to a live supervisor whose lifetime lock cryptographically binds
+        # this session, claim, manifest and admission credential.
+        bound = supervisor_live_binding(directory)
+        if bound is None or (bound['session'], bound['claim_id'], bound['manifest_sha256'],
+                             bound['admission_token_sha256']) != (
+                profile['session'], binding['claim_id'], manifest_sha, expected_token_sha):
             raise ValueError('No supervisor holds the launch transaction for this claim')
         if (head['checkpoint_sha256'], head['config_sha256']) != (
                 binding['parent_checkpoint_sha256'], binding['config_sha256']):
@@ -283,7 +288,8 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
             raise ValueError('Cancelled before custody reservation')
         owner.reserve()
         reserved = True
-        _require_launch(directory, profile, target, manifest_sha, lineage, effective_root)
+        _require_launch(directory, profile, target, manifest_sha, lineage, effective_root,
+                        admission_release_token)
         board_bytes, board = read_board(directory / 'working-state.json')
         if hashlib.sha256(board_bytes).hexdigest() != profile['files']['working-state.json']:
             raise ValueError('Frozen working state digest differs')

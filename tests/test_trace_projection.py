@@ -1015,3 +1015,43 @@ def test_a_real_sealed_computer_session_store_projects_in_canonical_order(tmp_pa
     assert [(s['seq'], s['operation_id'], s['frame_state']) for s in steps] == [
         (1, 'op-1', 'present'), (2, 'op-2', 'present'), (3, 'op-3', 'present')]
     assert manifest['schema'] == 'trace-projection/4'
+
+
+def test_unfinished_operation_projects_durable_delivered_prefix(tmp_path):
+    """R2 #1342 I2: unfinished current-store input retains its durable delivered prefix in projection."""
+    from tests.test_trace_stores import Run
+
+    run = Run(tmp_path)
+    run.actor('actor-1')
+    actions = [dict(type='key', key='RIGHT', modifiers=[]), dict(type='key', key='LEFT', modifiers=[])]
+    run.store.begin(dict(operation_id='op-crash', actor_id='actor-1', kind='input', created_wall=10.0),
+                    actions, deadline=1e12)
+    run.store.native_intent('op-crash', '1' * 32, 'input', 0)
+    run.store.native_result('1' * 32, dict(id='1' * 32, session=run.session, disposition='delivered'), None)
+    run.store.native_intent('op-crash', '2' * 32, 'input', 1)
+    run.store.seal_and_close()
+    actor = run.directory/'actors'/'actor-1'
+    actor.mkdir(parents=True)
+    write_frozen(actor, 'actor-1', run.session)
+    (actor/'prompt.txt').write_text('Play.')
+    project([run.directory], tmp_path/'trace')
+    step, = steps_of(tmp_path/'trace', 'run', 'actor-1')
+    assert step['status'] == 'pending'
+    assert step['delivery'] == dict(actions=2, delivered=1, remaining='unresolved')
+
+
+def test_source_availability_error_handles_unhashable_items_without_type_error():
+    """R2 #1342 I3-minor: unhashable availability entries return a validation error instead of TypeError."""
+    from harness.trace.projection import source_availability_error
+
+    bad = json.dumps(dict(schema='player-source-availability/1', session=SESSION_ID,
+                          indexed=[{}], available=[])).encode()
+    assert source_availability_error(bad, SESSION_ID) is not None
+
+
+def test_secret_guard_refuses_duplicate_keys_in_credential_files(tmp_path):
+    """R2 #1342 I5: duplicate keys in secret-guard inputs fail closed via strict_loads."""
+    session = make_long_session(tmp_path, steps=1, actors=('actor-1',))
+    (session/'actors'/'actor-1'/'actor.json').write_text('{"token":"secret-value-123456","token":null}')
+    with pytest.raises(ProjectionError, match='unreadable or malformed'):
+        project([session], tmp_path/'trace')

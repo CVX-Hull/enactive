@@ -142,14 +142,40 @@ def exclusive_lock(path: Path, *, create=False, wait=False, timeout=0.0):
                 if wait or time.monotonic() >= deadline:
                     raise ValueError(f'{path}: an active process holds the lock') from exc
                 time.sleep(0.05)
-        yield
+        yield lock
+
+
+SUPERVISOR_LAUNCH_SCHEMA = 'supervisor-launch/1'
+_SUPERVISOR_LAUNCH_FIELDS = frozenset(('schema', 'session', 'claim_id', 'manifest_sha256', 'admission_token_sha256'))
+
+
+def _validate_supervisor_launch(value: object) -> dict:
+    _closed(value, _SUPERVISOR_LAUNCH_FIELDS)
+    if (value['schema'] != SUPERVISOR_LAUNCH_SCHEMA or not is_hex32(value['session'])
+            or not is_hex32(value['claim_id']) or not is_hex64(value['manifest_sha256'])
+            or not is_hex64(value['admission_token_sha256'])):
+        raise ValueError('Invalid supervisor launch transaction binding')
+    return value
 
 
 @contextmanager
-def hold_supervisor_live(run_dir: Path):
-    """Held by one supervisor for its whole lifetime; recovery refuses while it is held."""
-    with exclusive_lock(Path(run_dir) / SUPERVISOR_LIVE_LOCK, create=True):
-        yield
+def hold_supervisor_live(run_dir: Path, binding: dict | None = None):
+    """Held by one supervisor for its whole lifetime; recovery refuses while it is held.
+
+    Yields a binder that records the supervisor-owned launch transaction inside the locked file,
+    cryptographically binding the active lock holder to its admission release credential."""
+    with exclusive_lock(Path(run_dir) / SUPERVISOR_LIVE_LOCK, create=True) as lock:
+        def bind(payload: dict) -> None:
+            data = (canonical(_validate_supervisor_launch(payload), sort_keys=True) + '\n').encode('utf-8')
+            lock.seek(0)
+            lock.truncate()
+            lock.write(data)
+            lock.flush()
+            os.fsync(lock.fileno())
+
+        if binding is not None:
+            bind(binding)
+        yield bind
 
 
 def supervisor_live(run_dir: Path) -> bool:
@@ -164,6 +190,20 @@ def supervisor_live(run_dir: Path) -> bool:
         if 'holds the lock' in str(exc):
             return True
         raise
+
+
+def supervisor_live_binding(run_dir: Path) -> dict | None:
+    """Return the validated launch-transaction binding only while a live supervisor holds the lock."""
+    path = Path(run_dir) / SUPERVISOR_LIVE_LOCK
+    if not supervisor_live(run_dir):
+        return None
+    try:
+        raw = boundary._read_bounded_regular(path, 4096)
+        if not raw:
+            return None
+        return _validate_supervisor_launch(strict_loads(raw))
+    except (OSError, ValueError, RecursionError):
+        return None
 
 
 def _mkdir(path: Path):

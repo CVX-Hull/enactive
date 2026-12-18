@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from harness.finish_up import CAUSE_DISK_PRESSURE, read_finish_up_request, request_finish_up, sync_directory
+from harness.trace.stores import CUSTODY_ENDED_REASON, _durable_observation, durable_progress
 
 from .protocol import (
     DEFAULT_STORAGE_POLICY, MAX_FRAME_BYTES, OPERATION_SCHEMA, SESSION_SCHEMA, ControlError,
@@ -27,64 +28,6 @@ STORE_READ_LOCK = 'store-read.lock'
 STORE_CLOSING_MARKER = 'store-closing.json'
 WAL_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024
 BUSY_TIMEOUT_MS = 250
-#: Why an operation the custodian never finalized has no settled delivery or observation.
-CUSTODY_ENDED_REASON = 'Custodian ended before the operation was finalized'
-
-
-def durable_progress(kind: str, actions: object, intents: list[tuple[str, int | None, dict | None]]
-                     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """The delivery and observation facts an operation's durable native rows establish by themselves.
-
-    `intents` are `(request_kind, action_index, receipt or None)`. Every native request is durable
-    before any byte is published, so an action with no intent was never attempted; an intent with no
-    receipt is unresolved. A wait counts as delivered only when a later request proves it elapsed.
-    Read-only: this never fabricates a receipt or changes the stored final record."""
-    if kind not in ('input', 'observe'):
-        return None, None
-    delivery = None
-    if kind == 'input':
-        actions = actions if isinstance(actions, list) else []
-        inputs = {index: receipt for request, index, receipt in intents if request == 'input'}
-        later = max([index for index in inputs] + ([len(actions)] if any(
-            request == 'observe' for request, _, _ in intents) else []), default=-1)
-        delivered, remaining, reason = 0, 'none', None
-        for index, action in enumerate(actions):
-            if isinstance(action, dict) and action.get('type') == 'wait':
-                if index < later:
-                    delivered += 1
-                    continue
-                remaining, reason = 'not_attempted', CUSTODY_ENDED_REASON
-                break
-            if index not in inputs:
-                remaining, reason = 'not_attempted', CUSTODY_ENDED_REASON
-                break
-            receipt = inputs[index]
-            if receipt is None:
-                remaining, reason = 'unresolved', CUSTODY_ENDED_REASON
-                break
-            if receipt.get('disposition') != 'delivered':
-                remaining = 'unresolved' if receipt.get('disposition') in ('partial', 'unknown') else 'refused'
-                reason = receipt.get('reason') if isinstance(receipt.get('reason'), str) else CUSTODY_ENDED_REASON
-                break
-            delivered += 1
-        delivery = dict(actions=len(actions), delivered=delivered, remaining=remaining, reason=reason)
-        if remaining != 'none':
-            return delivery, dict(status='skipped', reason='Delivery ended before observation')
-    return delivery, _durable_observation(intents)
-
-
-def _durable_observation(intents: list[tuple[str, int | None, dict | None]]) -> dict[str, Any]:
-    observed = [receipt for request, _, receipt in intents if request == 'observe']
-    if not observed:
-        return dict(status='skipped', reason=CUSTODY_ENDED_REASON)
-    receipt = observed[-1]
-    if receipt is None:
-        return dict(status='unresolved', reason=CUSTODY_ENDED_REASON)
-    if receipt.get('frame') is not None:
-        return dict(status='captured', reason=None)
-    reason = receipt.get('reason') if isinstance(receipt.get('reason'), str) else CUSTODY_ENDED_REASON
-    return dict(status='unresolved' if receipt.get('disposition') in ('partial', 'unknown') else 'refused',
-                reason=reason)
 
 
 class SessionStore:

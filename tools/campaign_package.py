@@ -141,10 +141,30 @@ def _bind_launch(target: dict, launched: Path, base: Path) -> None:
 
     Either `argv` is exactly the prepared wrapper whose bytes `harness.prepared_app` generates for
     this root (it executes the prepared executable with the prepared userdir), or `argv[0]` is the
-    attested executable itself and the launch names the userdir as an argument or working directory."""
+    attested executable itself with at most one unambiguous `--userdir` matching `userdir` (or no
+    `--userdir` flag at all when `cwd == userdir`). Conflicting, duplicate or dangling userdir
+    arguments are always refused."""
     argv, executable, userdir = target['argv'], target['executable']['path'], target['userdir']
     if argv[0] == executable:
-        if userdir not in (target['cwd'], *argv[1:]) and userdir + '/' not in argv[1:]:
+        userdir_flags: list[str] = []
+        index = 1
+        while index < len(argv):
+            arg = argv[index]
+            if arg == '--userdir':
+                if index + 1 >= len(argv):
+                    raise ControlError('Direct target launch has a dangling --userdir flag')
+                userdir_flags.append(argv[index + 1])
+                index += 2
+                continue
+            if arg.startswith('--userdir='):
+                userdir_flags.append(arg.split('=', 1)[1])
+            elif arg in ('-u', '--datadir', '--savedir') or arg.startswith(('--datadir=', '--savedir=')):
+                raise ControlError(f'Direct target launch contains conflicting directory flag {arg!r}')
+            index += 1
+        if userdir_flags:
+            if len(userdir_flags) != 1 or userdir_flags[0] not in (userdir, userdir + '/'):
+                raise ControlError('Direct target launch --userdir must unambiguously match the attested userdir')
+        elif target['cwd'] != userdir:
             raise ControlError('Direct target launch must name the attested userdir')
         return
     if (len(argv) != 1 or launched.read_bytes() != wrapper_source(base).encode()

@@ -182,6 +182,11 @@ def settled_closeout(driver: dict, receipt: dict) -> bool:
     settled = seal.get('settled_through')
     if type(settled) is not int or settled < 0 or type(driver.get('settled_through')) is not int or driver['settled_through'] != settled:
         return False
+    custody = receipt.get('custody')
+    if (type(custody) is not dict or set(custody) != set(CLEAN_CUSTODY)
+            or not all(custody.get(key) is True for key in CLEAN_CUSTODY)
+            or receipt.get('pause') is not False):
+        return False
     tail, terminal = driver.get('operation_tail'), driver.get('terminal_unacknowledged_input')
     if tail is not None and not valid_operation_tail(tail):
         return False
@@ -189,12 +194,11 @@ def settled_closeout(driver: dict, receipt: dict) -> bool:
         if tail is None:
             return settled == 0
         return tail['op_seq'] == settled
-    custody, last = receipt.get('custody'), driver.get('last_actor')
+    last = driver.get('last_actor')
     return (type(terminal) is dict and set(terminal) == TERMINAL_INPUT_FIELDS
             and type(terminal.get('op_seq')) is int
             and type(terminal.get('native_exit_zero')) is bool and terminal['native_exit_zero'] is True
-            and isinstance(custody, dict) and all(custody.get(key) is True for key in CLEAN_CUSTODY)
-            and receipt.get('pause') is False and receipt.get('save_evidence_ref') is not None
+            and receipt.get('save_evidence_ref') is not None
             and tail is not None and tail['op_seq'] == settled + 1
             and isinstance(last, dict) and tail['actor_id'] == last.get('actor_id')
             and terminal.get('request_kind') in ('input', 'observe')
@@ -242,8 +246,10 @@ def read_closeout_driver(directory: Path, receipt: dict, *, expected_outcome: st
     if verify_save:
         _verify_save_manifest(directory, receipt)
     driver_ref = receipt.get('driver_ref')
-    if not isinstance(driver_ref, dict) or driver_ref.get('ref') != DRIVER_FILE:
-        raise ValueError('Receipt does not bind the driver record')
+    if (type(driver_ref) is not dict or set(driver_ref) != {'ref', 'sha256', 'actor_count'}
+            or driver_ref['ref'] != DRIVER_FILE or not _hex(driver_ref['sha256'], 64)
+            or type(driver_ref['actor_count']) is not int or driver_ref['actor_count'] < 0):
+        raise ValueError('Receipt does not bind a valid closed driver record')
     path, index = directory / DRIVER_FILE, directory / ACTOR_INDEX
     if index.is_symlink() or not index.is_file():
         raise ValueError('Driver record and actor index must be regular files')

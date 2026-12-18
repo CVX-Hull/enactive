@@ -41,7 +41,7 @@ from harness.watch_terminal import (
 from tools.campaign_package import ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config
 from tools.campaign_resume import CLEAN_CUSTODY, atomic_sidecar, checkpoint_board, read_closeout_driver
 from tools.campaign_watch import UNSPECIFIED, gateway as watch_gateway
-from tools.lineage_head import Lineage, hold_supervisor_live
+from tools.lineage_head import SUPERVISOR_LAUNCH_SCHEMA, Lineage, hold_supervisor_live
 from tools.spend_authorization import LIVE_STATES, Ledger, _usd_context
 from tools.curator_host.providers import player_provider_spec
 from tools.spend_broker import ProviderRoute, SpendBroker
@@ -520,8 +520,8 @@ def _planned(receipt, child, directory):
 def run_supervised(directory: Path, **options) -> dict:
     """Supervise one campaign while holding the run's lifetime lock, so recovery cannot race it."""
     directory = directory.resolve(strict=True)
-    with hold_supervisor_live(directory):
-        return _supervise(directory, **options)
+    with hold_supervisor_live(directory) as bind_launch:
+        return _supervise(directory, bind_launch=bind_launch, **options)
 
 
 def _probe_json(port: int, path: str, timeout: float) -> dict | None:
@@ -584,7 +584,8 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                    root: Path | None = None, upstream_override: str | None = None,
                    readiness_timeout_seconds: float = READINESS_TIMEOUT_SECONDS,
                    readiness_poll_seconds: float = READINESS_POLL_SECONDS,
-                   background_quiesce_seconds: float = BACKGROUND_QUIESCE_SECONDS) -> dict:
+                   background_quiesce_seconds: float = BACKGROUND_QUIESCE_SECONDS,
+                   bind_launch=None) -> dict:
     directory = directory.resolve(strict=True)
     effective_root = ROOT if root is None else root.resolve(strict=True)
     runtime = effective_root / '.runtime'
@@ -731,6 +732,11 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             *(['--curator-runner-status', str(directory / RUNNER_DIRECTORY / 'status.json')] if config else [])])
         released = ready('viewer', viewer_ready, [('Viewer', viewer)])
         if released:
+            if bind_launch is not None:
+                bind_launch(dict(
+                    schema=SUPERVISOR_LAUNCH_SCHEMA, session=profile['session'],
+                    claim_id=profile['lineage']['claim_id'], manifest_sha256=digest,
+                    admission_token_sha256=hashlib.sha256(admission_token.encode()).hexdigest()))
             # The writer stays with this supervisor alone. EOF cancels custody
             # even if this process dies in Popen before admission or native readiness.
             ownership_read, ownership_write = os.pipe()
