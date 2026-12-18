@@ -1,8 +1,7 @@
 """Live runtime for the curator host: arms, frozen prices, host configuration, sandbox tool roots and `run_one`,
 one curator session through a supervisor-owned spend broker.
 
-The live runner, Sleep and lineage tools import this module. `tools/curator_host/shadow.py` is offline replay
-tooling over sealed traces and imports from here, never the reverse.
+The live runner, Sleep and lineage tools import this module.
 """
 from __future__ import annotations
 
@@ -58,7 +57,7 @@ HOST_READABLE = ('host.mjs', 'run.mjs', 'workspace-tools.mjs', 'prompt.md', 'pac
 DEFAULT_PRICES = ROOT/'data'/'curator'/'openrouter-prices-2026-11-08.json'
 GAME = 'cdda'
 SERVICE_TIERS = ('default', 'flex')
-# Defaults for the host's per-session limits (the live runner's `host` settings and the shadow parser share them).
+# Defaults for the host's per-session limits (the live runner's `host` settings).
 HOST_DEFAULTS = dict(effort=None, max_requests=120, max_output_tokens=16384, request_timeout_seconds=240,
                      wall_seconds=1800, max_context_images=16)
 
@@ -78,8 +77,8 @@ class Arm:
 
 # The arms are tracked configuration beside the frozen prices: each arm's OpenRouter model, display
 # name, provider pins, and effort.
-ARMS_SCHEMA = 'curator-shadow-arms/1'
-ARMS_FILE = ROOT/'data'/'curator'/'shadow-arms.json'
+ARMS_SCHEMA = 'curator-arms/1'
+ARMS_FILE = ROOT/'data'/'curator'/'arms.json'
 
 
 def load_arms(path: Path = ARMS_FILE) -> dict[str, Arm]:

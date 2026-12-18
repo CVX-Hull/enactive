@@ -31,11 +31,6 @@ def test_the_data_rule_needs_a_reader_and_a_defined_schema(tmp_path):
     assert documents.check_data(root) == []
 
 
-def test_the_cache_diagnosis_figures_match_their_schema():
-    path = ROOT / "data/curator/cache-diagnosis-489.json"
-    assert documents.schema_errors(ROOT, "curator-cache-diagnosis", json.loads(path.read_text()), str(path)) == []
-
-
 def test_a_control_names_a_risk_and_current_pages_name_only_registered_risks(tmp_path):
     front = "---\nowner: lead\nstatus: {}\n---\n\n"
     (tmp_path / "docs").mkdir()

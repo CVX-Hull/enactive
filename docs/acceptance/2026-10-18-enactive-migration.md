@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-18
 scope: Main-history sanitization, native Issue and Project preservation, canonical references and replacement publication
 ---

@@ -3,7 +3,7 @@ owner: lead
 date: 2026-10-20
 scope: Structured player source, synthetic runtime/SDK fixtures and project-only configuration; actual host/native/no-review acceptance remains unproved
 status: historical
-kind: change
+kind: review
 ---
 
 # Structured player tool source and configuration, 2026-10-20

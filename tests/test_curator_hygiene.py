@@ -3,7 +3,7 @@ import pytest
 
 from harness.curator import hygiene
 from harness.curator.hygiene import ARTICLE_CUTOFF_BYTES, hygiene_trigger, worklist, worklist_section
-from tests.test_curator_batch1_invariants import _fact as _submitted_fact, _repo, _submit
+from tests.test_curator_boundary_invariants import _fact as _submitted_fact, _repo, _submit
 from tests.test_curator_gate import current_contracts, position  # noqa: F401  (the autouse fixture applies the current contracts)
 
 

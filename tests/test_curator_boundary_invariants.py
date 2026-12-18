@@ -1,4 +1,4 @@
-"""Dedicated tests for Batch 1 (#1020, #1021, #1022/#1024, #1023) gate and hygiene invariants."""
+"""Curator gate and hygiene invariants (#1020, #1021, #1022/#1024, #1023)."""
 from __future__ import annotations
 
 import json

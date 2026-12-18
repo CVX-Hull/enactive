@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: measurement
 date: 2026-10-27
 scope: Bounded provider HTTP429 recovery and attempt accounting; no external inference or native game
 ---

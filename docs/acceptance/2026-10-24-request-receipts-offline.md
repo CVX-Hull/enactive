@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: measurement
 date: 2026-10-24
 scope: Synthetic/real-component source qualification and timing-capture cost; no real-game result
 ---

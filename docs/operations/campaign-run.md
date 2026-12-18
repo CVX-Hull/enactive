@@ -37,7 +37,7 @@ loopback port, the per-operation `operation_bounds`, the `recovery` rate breaker
 [`storage`](#storage-and-recovery-bounds) policy, the `finish_up` grace, the `lineage` binding
 (`key`, `config_sha256`, `parent_checkpoint_sha256`, `claim_id`), the `authorization` reference
 (`id`, `policy_sha256`) to the [spend envelope](#spend-authorization), the optional
-`experiment_overlay` and the operator-only [`labels`](#operator-labels) (`world` and `lineage`).
+`experiment_overlay` (always null) and the operator-only [`labels`](#operator-labels) (`world` and `lineage`).
 The immutable `lineage-config/2` that the lineage key selects holds the settings that outlive one
 package: whether [newer knowledge versions reach a running actor](#live-knowledge-updates)
 (`live_knowledge_updates`), the optional `curator` runner binding with its
@@ -71,7 +71,7 @@ profile for the campaign and freeze its bytes, with the campaign brief's game bi
 into `prompt.txt`. Both profiles run on the same `campaign-run/19` package and
 `player-working-state/5`; the
 [profile split](../workflows/campaign-admission.md) owns what each requires.
-Keep experiment plans and stop rules in operator files and the `experiment_overlay`.
+Keep experiment plans and stop rules in operator files.
 Every actor receives the same tool table. See the [host procedure](player-host.md)
 for handoff and succession. Keep engineering source and hidden game facts out of player context.
 
@@ -212,19 +212,11 @@ discovery accepts current packages only. Freeze all hashes in `files` and
 files reach the player.
 
 
-With `--withhold-seed S`, each unit is withheld independently with probability one
-half in ID order. For a withholding study, use `--study-draw FILE --start-index I`
-and the world named in the draw. The
-[study design](../contracts/withholding-study.md#the-withholding-studys-design-withholding-study-draw2)
-defines the blocked assignment. The sealed pilot's starts each took their own seed.
-[Pilot analysis](../contracts/withholding-study.md#the-withholding-pilots-analysis-withholding-pilot1)
-defines that measure. See the [unit rule](../contracts/measurement-tools.md#the-facts-to-judge-judged-facts1)
-for shared facts and article units.
+Every unit is delivered: `private/units.json` records the unit layout with `seed: null`.
 
 ### Live knowledge updates
 
-`live_knowledge_updates` is a required Boolean in the frozen `lineage-config/2`, and an
-`experiment_overlay` must repeat the same value. With `false`, every
+`live_knowledge_updates` is a required Boolean in the frozen `lineage-config/2`. With `false`, every
 actor plays the frozen version for the whole lineage session. With `true`, on each poll the
 driver adopts the highest newer version the
 [curator runner](../components/curator.md#delivery-to-a-running-actor) has confirmed and
@@ -246,10 +238,8 @@ after a restore.
 Set it only for a lineage whose configuration names a curator runner
 ([supervision](campaign-supervision.md#freeze-launch-and-inspect)); without the
 runner no newer version arrives and play keeps the frozen version. Preflight refuses
-`true` when `private/units.json` records a withholding seed or a study draw: a newer
-version is exported whole and would deliver what the draw withheld. The judged-facts
-builder refuses such a run for the same reason
-([facts to judge](../contracts/measurement-tools.md#the-facts-to-judge-judged-facts1)).
+a `private/units.json` that records a withholding seed or a study draw, and
+`experiment_overlay` must be null.
 
 <a id="spend-limit"></a>
 
@@ -301,7 +291,6 @@ spectator use these values to describe the run; the lineage key is the hash of t
 Strings are printable ASCII only (space through `~`), with no control or non-ASCII
 characters, and neither label is null. A missing field, extra field or out-of-bound value refuses the
 package before effects, like the rest of the manifest. Preflight accepts only `campaign-run/19`.
-Study arm, start code and scenario live in the optional [experiment overlay](#experiment-overlay).
 
 The required top-level `context` object (`{}` by default) declares 0 to 8 **run-wide
 invariant** axes (`[a-z][a-z0-9_]{0,31}`, never `game`, `world` or `lineage`; printable
@@ -313,21 +302,6 @@ Keep the label values out of the player's argv, prompt, context, route, target,
 MCP configuration and environment. The sole effect of the labels and `context` on a
 player-visible input is determining the
 [frozen knowledge selection](#freeze-delivered-knowledge).
-
-### Experiment overlay
-
-Freeze `experiment_overlay` as null for ordinary play. A study can bind
-`experiment-overlay/2` with `plan_id`, `arm`, `start`, `scenario`, `lineage_key`,
-`live_knowledge_updates`, `withholding` and `stop`. The lineage key and the knowledge-update
-value must match the manifest and the frozen `lineage-config/2`. An optional withholding
-value pins the SHA-256 of the draw in the private units record and rules out live
-knowledge updates; any package whose `private/units.json` holds a study draw
-(`knowledge-units/2` or `draw_sha256`) must bind `experiment_overlay` with `withholding`
-set to that draw's `draw_sha256`, and preflight refuses a study draw under a null overlay. The optional stop policy names a read-only evidence source and
-either all required scorecard checks or a bounded-observation e-value rule with a
-frozen null mean, bet and boundary. [The overlay module](../../tools/experiment_overlay.py)
-advances a session-bound evidence cursor and records the first triggered rule.
-Its only control output is the shared atomic `finish-up-request/1` (`request_finish_up`).
 
 <a id="ending-reserve-and-external-stop"></a>
 
@@ -344,7 +318,7 @@ wins durably; later requests find the existing one. Recorded causes are:
 | `spend-reserve-reached` | The broker, when an ordinary foreground request is refused by the protected reserve; the finishing foreground may then draw it |
 | `broker-crash` | The supervisor, when the broker thread has stopped |
 | `operator` | `python -m tools.campaign_resume request-finish-up --run RUN [--reason TEXT]` |
-| `experiment-policy` | The [experiment overlay](#experiment-overlay) when its stop rule triggers |
+| `experiment-policy` | Retired: its only requester, the experiment overlay, no longer exists |
 
 The driver delivers the request to the running actor as an `orderly_stop` control and gives it
 `finish_up.grace_seconds` from the request's `observed_at` (or until its earlier `hard_deadline`); at expiry the custodian fences input.

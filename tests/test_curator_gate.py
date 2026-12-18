@@ -531,7 +531,7 @@ def test_restore_keeps_tag_if_tag_command_reports_failure_after_creation(tmp_pat
 
 @pytest.mark.parametrize('operation', ['restore', 'submission'])
 def test_post_tag_lookup_failure_keeps_an_unresolved_result(tmp_path, monkeypatch, operation):
-    from tools.curator_host.shadow import verdict_summary
+    from tools.curator_host.runtime import verdict_summary
     repo = seeded(tmp_path)
     original = knowledge._git
     failed_reads = 0

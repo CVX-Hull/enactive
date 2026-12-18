@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: measurement
 date: 2026-10-25
 scope: Pinned Pi host request/MCP/process conformance; no inference, native game or cadence qualification
 ---

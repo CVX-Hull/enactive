@@ -211,6 +211,8 @@ def read_manifest(run_dir: Path) -> dict:
         raise EvaluationError(f'{path}: missing or invalid session')
     if not valid_context(value.get('context')):
         raise EvaluationError(f'{path}: missing or invalid context axes')
+    if value.get('experiment_overlay') is not None:
+        raise EvaluationError(f'{path}: experiment overlays are retired; experiment_overlay must be null')
     return value
 
 

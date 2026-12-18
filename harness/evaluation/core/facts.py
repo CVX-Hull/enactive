@@ -1,4 +1,5 @@
 """Run facts from the frozen package and the opening host event."""
+from .records import EvaluationError
 from .sources import HostEvent
 from typing import Mapping, Sequence
 
@@ -7,11 +8,8 @@ LABEL_KEYS = ('arm', 'start', 'scenario', 'lineage', 'world')
 
 def run_facts(manifest: dict, host: Mapping[str, Sequence[HostEvent]], actors: Sequence[str]) -> dict:
     labels = dict(manifest.get('labels') or {})
-    overlay = manifest.get('experiment_overlay')
-    if isinstance(overlay, dict):
-        for key in ('arm', 'start', 'scenario'):
-            if key in overlay:
-                labels[key] = overlay[key]
+    if manifest.get('experiment_overlay') is not None:
+        raise EvaluationError('experiment overlays are retired; experiment_overlay must be null')
     files = manifest.get('files') or {}
     start = host[actors[0]][0].fields if actors and host.get(actors[0]) else {}
     return dict(labels={key: labels.get(key) for key in LABEL_KEYS}, manifest_schema=manifest.get('schema'),

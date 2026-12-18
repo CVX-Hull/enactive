@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-31
 scope: Host-neutral player-host/1 contract, Pi adapter conformance, offline native driver preflight and Codex/Claude Code fresh-clone setup; no campaign or gameplay effect
 ---

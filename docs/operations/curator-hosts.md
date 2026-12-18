@@ -11,8 +11,6 @@ Host-specific facts for running a coding-agent curator inside the
 research pages stay host-neutral; this operator page names the hosts. The host versions checked
 are in the [dated record](../acceptance/2026-11-08-moved-measurements.md#curator-hosts-versions-footprint-and-body-limit).
 
-Run a shadow session with the [shadow-run procedure](curator-shadow-run.md).
-
 ## Claude Code (first host)
 
 **Configuration.**
@@ -72,16 +70,16 @@ model API. Before any spend, a provider for that API is added to
 [`tools/curator_host/providers.py`](../../tools/curator_host/providers.py) with its request
 allowlist checked against a dated source, and the same probe runs with a stand-in of its shape.
 
-## Pi curator host (the shadow-session host)
+## Pi curator host
 
 The [curator shadow study (#454)](../acceptance/2026-11-08-curator-shadow-454.md)
-records this project-controlled host's sessions under the
+records this project-controlled host's first sessions under the
 [shadow-run cap and model decision](../decisions/owner-decisions-archive.md#cap-and-host-for-curator-shadow-sessions).
 [`tools/curator_host`](../../tools/curator_host) is a private Node package
 on `@earendil-works/pi-agent-core` and `pi-ai` 1.4.0, the versions the actor's
 [`tools/player_host`](../../tools/player_host/README.md) uses. It has no MCP, no shell and no
-coding-agent application. [`tools/curator_host/shadow.py`](../../tools/curator_host/shadow.py) runs it over
-sealed traces.
+coding-agent application. The [live curator runner](../../tools/curator_host/live_runner.py) runs it
+during play.
 
 **Install** (project-local, nothing global):
 `npm --userconfig /dev/null --cache .cache/npm ci --ignore-scripts --no-audit --no-fund --prefix tools/curator_host`.
@@ -96,8 +94,7 @@ Node tests: `cd tools/curator_host && npm test`.
   [`grooming.md`](../../tools/curator_host/grooming.md) for `session_kind: "hygiene"`
   passes (retired `session_kind: "grooming"` is rejected). The
   [curator contract](../contracts/curator.md#admission-and-hygiene) owns session
-  inputs, responsibilities and publication rules. The shadow CLI runs admission sessions
-  and refuses retired `--groom`/`--groom-only` flags; live runs use the
+  inputs, responsibilities and publication rules. Live runs use the
   [live curator runner](campaign-run.md#live-knowledge-updates), and inter-session
   consolidation uses the Sleep runner below.
 - The frozen configuration is `curator-host/3`: model, effort, `service_tier` (`default` or `flex`),
@@ -341,14 +338,14 @@ mirrors read by the spectator.
 These bounds apply to every host. The supervisor in
 [`harness/curator/sandbox.py`](../../harness/curator/sandbox.py) checks them ten times a second
 and stops the session's whole process tree when one is passed. The reason is
-`lifecycle.stopped` in the session record and `sandbox.stopped` in a shadow summary.
+`lifecycle.stopped` in the session record and `sandbox.stopped` in a session summary.
 
 | Bound | Default | Stop reason |
 | --- | --- | --- |
 | Resident memory of the session's process tree | 2 GiB | `memory limit` |
 | Size of the session's own files: the workspace's `submissions/`, `drafts/`, `resolutions/` and `scratch/`, and its fresh home | 1 GiB | `disk limit` |
 | Processes in the tree | 64 | `process limit` |
-| Wall-clock time | 600 s for a session; the shadow runner passes `--wall-seconds` (default 1,800) | `wall-clock limit` |
+| Wall-clock time | 600 s for a session; the live runner reads the host's `wall_seconds` from its `--config` file | `wall-clock limit` |
 
 The kernel also limits each process to 1,800 CPU seconds, 64 MiB per file and 256 open files.
 
@@ -377,7 +374,7 @@ Each run claims one disjoint segment `{session, op_seq_range, attempt_range}`: o
 strictly below the store's `settled_through` (through it once the store is sealed), read
 in short bounded pages, and the foreground attempts before the host's attempt frontier.
 Boundary grooming (`tools/curator_host/groom.py`, `curator-boundary-grooming/2`),
-`shadow.py --groom`/`--groom-only`, live `session_kind: "grooming"` and the retired
+live `session_kind: "grooming"` and the retired
 admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live interleaved
 `hygiene` stays intact.
 

@@ -124,6 +124,8 @@ def read_lineage_config(profile: dict, *, root: Path | None = None, verify_paren
 
 
 def _bounds(profile: dict) -> None:
+    if profile.get('experiment_overlay') is not None:
+        raise ControlError('Experiment overlays are retired; experiment_overlay must be null')
     integer(profile['port'], 1024, 65535)
     recovery = profile['recovery']
     closed(recovery, RECOVERY_FIELDS)
@@ -192,7 +194,7 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
             raise ControlError('Frozen driver input differs')
     from harness.player.knowledge import Knowledge, SCHEMA
     from harness.player.source_index import SourceIndex, SourceIndexError
-    from tools.knowledge_export import selection_matches
+    from tools.knowledge_export import draw_record, selection_matches
     Knowledge(directory/'delivered-knowledge.json')
     try:
         SourceIndex.from_file(
@@ -224,28 +226,27 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
         raise ControlError(f'Unsupported private full knowledge; expected {SCHEMA}')
     if not selection_matches(full.get('selection'), profile):
         raise ControlError('Private knowledge selection differs from the package world, lineage, context or delivered SHA-256')
-    if config['live_knowledge_updates']:
-        # A newer version is exported whole, so it would deliver what a draw withheld.
-        try:
-            drawn = strict_loads(units_path.read_bytes(), ControlError)
-        except (ValueError, RecursionError) as exc:
-            raise ControlError('Invalid private unit record') from exc
-        if (not isinstance(drawn, dict) or drawn.get('schema') == 'knowledge-units/2'
-                or 'draw_sha256' in drawn or drawn.get('seed') is not None):
-            raise ControlError('live_knowledge_updates cannot be combined with withholding: private/units.json '
-                               'records a withholding seed or a study draw')
     if profile['experiment_overlay'] is not None:
-        from tools.experiment_overlay import validate_binding
-        validate_binding(profile['experiment_overlay'], profile, units_path, config)
-    else:
-        try:
-            drawn = strict_loads(units_path.read_bytes(), ControlError)
-        except (ValueError, RecursionError) as exc:
-            raise ControlError('Invalid private unit record') from exc
-        if not isinstance(drawn, dict):
-            raise ControlError('Invalid private unit record')
-        if drawn.get('schema') == 'knowledge-units/2' or 'draw_sha256' in drawn:
-            raise ControlError('Study draw requires an experiment_overlay binding')
+        raise ControlError('Experiment overlays are retired; experiment_overlay must be null')
+    try:
+        drawn = strict_loads(units_path.read_bytes(), ControlError)
+    except (ValueError, RecursionError) as exc:
+        raise ControlError('Invalid private unit record') from exc
+    if not isinstance(drawn, dict):
+        raise ControlError('Invalid private unit record')
+    def _exact_json(value: object) -> str:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+    if _exact_json(drawn) != _exact_json(draw_record(full)):
+        raise ControlError('private/units.json records withholding or a draw, which are retired; it must be exactly the unwithheld knowledge-units/1 layout of the frozen knowledge')
+    delivered_path = local_file(str(directory / 'delivered-knowledge.json'), root=base)
+    try:
+        delivered = strict_loads(delivered_path.read_bytes(), ControlError)
+    except (ValueError, RecursionError) as exc:
+        raise ControlError('Invalid delivered knowledge') from exc
+    expected_public = {key: value for key, value in full.items() if key != 'selection'}
+    if _exact_json(delivered) != _exact_json(expected_public):
+        raise ControlError('delivered-knowledge.json omits or alters units relative to private/knowledge-full.json; withholding is retired')
     for name in ('native','library'):
         closed(profile[name],{'path','sha256'})
         if file_sha256(local_file(profile[name]['path'], root=base))!=profile[name]['sha256']:

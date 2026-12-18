@@ -294,10 +294,10 @@ hard-coded fields in shared memory or computer-control code.
 
 ### Sources, copies, continuations and leakage
 
-The [reusable-start lifecycle](../development-runs.md#reusable-starts) preserves a
+The [reusable-start lifecycle](https://github.com/CVX-Hull/enactive/blob/db026f95/docs/development-runs.md#reusable-starts) preserves a
 sealed saved game's historical source payload and prepares a fresh current journal.
-`tools/starts.py` supports another
-sealed source through `--from STUDY`; it does not generate a new survivor or world.
+the retired `tools/starts.py` could prepare another
+sealed source; it did not generate a new survivor or world.
 Its [load evidence](../acceptance/2026-11-14-start-load-checks.md) concerns copies of one
 saved moment. The [withholding study](../acceptance/2026-11-14-withholding-study.md)
 used 60 valid runs from two saved moments of the same lineage, with a fixed v18 store.
@@ -543,8 +543,7 @@ player knowledge. Any later deployment needs one coordinated contract migration.
 
 Reuse seams verified against source: `harness/trace/` for sealed prefix projection;
 `harness/curator/session.py`, `window.py` and `tools/curator_host/` for isolation, bounded
-model sessions and receipts; `knowledge.py` for versioned publication concepts;
-`tools/memory_measure.py` for offline packet/judge patterns. Their existing fixed
+model sessions and receipts; `knowledge.py` for versioned publication concepts. Their existing fixed
 fact/article gate is **not** an arbitrary representation runner. Reuse machinery through
 its actual interfaces; document a missing seam before extending it. Do not duplicate
 the campaign custodian, secret proxy, evaluator database or Git source history.

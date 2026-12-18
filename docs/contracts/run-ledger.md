@@ -23,8 +23,8 @@ Development-run quantities live as data in git, and pages render them or cite th
   schema, with the payload name `run` additionally reserved by `tools/campaign_package.py`),
   or the bundle's name (also capped at 80 characters in `tools/evidence.py`) for a sealed
   `<bundle>/run`. The study's short label
-  defaults to the run name. `arm` and `start` come from the manifest's `experiment_overlay`
-  (`experiment-overlay/2`). Both are `null` for ordinary continuous-play runs. See
+  defaults to the run name. `arm` and `start` are always `null`: experiment overlays are retired,
+  and a manifest whose `experiment_overlay` is not `null` is refused. See
   [evaluation records](evaluation-record.md#inputs).
 - **Accounting.** Every bound `campaign-receipt/11` must include a `spend` key carrying either
   a closed spend object (`{reported_usd, observed_attempts, unreported_attempts, complete}`)

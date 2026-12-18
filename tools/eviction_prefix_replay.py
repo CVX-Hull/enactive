@@ -40,7 +40,7 @@ from harness.watch_terminal import list_actor_dirs  # noqa: E402
 from tools.memory_screen_checks import (  # noqa: E402
     check_schedule, coverage_wait_diagnosis, read_lineage, schedule_coverage, turn_starts,
 )
-from tools.player_host_replay_benchmark import IMAGE_CHARS, chars, tokens  # noqa: E402
+from tools.replay_helpers import IMAGE_CHARS, chars, tokens  # noqa: E402
 from tools.player_host.image_wire import lossless_webp  # noqa: E402
 
 MILLION = Decimal(1_000_000)

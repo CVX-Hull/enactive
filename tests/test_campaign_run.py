@@ -33,12 +33,12 @@ CAPS = {'player': 'http://127.0.0.1:12345/cap/' + '1' * 64}
 
 
 def package(root, *, world='fixture-world', lineage='fixture-lineage', context=None, knowledge=None,
-            live=False, seed=None, name='selected', curator=None, drain_seconds=30):
+            live=False, name='selected', curator=None, drain_seconds=30):
     directory = root / '.runtime/computer-sessions' / name
     directory.mkdir(parents=True)
     for artifact in ('native', 'library', 'options', 'interpreter', 'adapter'):
         (root / artifact).write_bytes(artifact.encode())
-    hashes = export(directory, empty() if knowledge is None else knowledge, seed,
+    hashes = export(directory, empty() if knowledge is None else knowledge,
                     world=world, lineage=lineage, context=context)
     values = {
         'route.json': dict(schema='player-host/19', endpoint_costs=None, service_tier='default',

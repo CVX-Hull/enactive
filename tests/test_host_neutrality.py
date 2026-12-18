@@ -20,7 +20,7 @@ import frontmatter
 from markdown_it import MarkdownIt
 import pytest
 
-from tools.documents import EARLIER_RECORD_KINDS, INDEXES, NEW_RECORD_KINDS, render_index
+from tools.documents import INDEXES, RECORD_KINDS, render_index
 
 ROOT = Path(__file__).resolve().parents[1]
 GIT = ("git", "-c", "core.ignorecase=false")
@@ -334,7 +334,7 @@ def page_violations(relative, source, match_paths=None):
     if metadata.get("status") not in ("active", "proposed"):
         return []
     if (relative.startswith("docs/acceptance/") and metadata.get("date")
-            and metadata.get("kind") in NEW_RECORD_KINDS + EARLIER_RECORD_KINDS):
+            and metadata.get("kind") in RECORD_KINDS):
         return []
 
     # Only rows reproduced by the generator get its limit. The documents check

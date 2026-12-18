@@ -71,7 +71,7 @@ open as `player-memory/2`.
 
 **Reader.** [`memory_reads`](../../harness/evaluation/core/host.py) lists each read
 with the records it returned and the reading actor's calls before and after it.
-[`tools/memory_reads.py`](../../tools/memory_reads.py) prints that listing with wall
+[`tools/memory_reads.py`](https://github.com/CVX-Hull/enactive/blob/db026f95/tools/memory_reads.py) prints that listing with wall
 time, the evaluator's game clock, each record's age and whether the actor already held
 it. Both count and list; neither judges use. The commands, from the main checkout:
 
@@ -389,7 +389,7 @@ not give the reason.
 
 The [probe baseline](2026-11-08-probe-baseline-449.md) annotated the seven-day
 lineage from its frames. The tracked annotations
-([`data/evaluation/probes/397`](../../data/evaluation/probes/397)) mark each fact
+([`data/evaluation/probes/397`](https://github.com/CVX-Hull/enactive/blob/db026f95/data/evaluation/probes/397)) mark each fact
 with the stored record that holds it, and each later re-observation of a fact known
 before a boundary. The first command joins them to the reads and the handoff contexts.
 

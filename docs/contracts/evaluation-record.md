@@ -132,9 +132,6 @@ Its `metadata.state` is `live` or `final`.
   - `reader`: a binding reader;
   - `player_claim`: player text or a player record;
   - `human`.
-- `judge` is a model judge's answer to one closed question. A judge event uses this
-  envelope but is never a row of an evaluation record: the `events` table refuses the
-  source. It lives in its own file ([judge events](measurement-tools.md#judge-events-judge-events2)).
 - `confidence` is 0–1, or null for mechanical facts.
 - `payload` is JSON. Core field names never contain game words; game detail lives in
   `payload.binding`.
@@ -376,7 +373,7 @@ IQR and bootstrap intervals are not percentiles of this kind: they use numpy's d
 
 | Table | Columns | Meaning |
 | --- | --- | --- |
-| `run_facts` | `key`, `value` | From `manifest.json` and frozen inputs: `labels` (`world` and `lineage`, plus `arm`, `start` and `scenario` from `experiment_overlay` when bound), `source_commit`, model id, effort, route, guide and assignment SHA-256 digests, and package policy (`lineage`, `authorization`, `operation_bounds`, `storage`, `recovery`, `finish_up`) |
+| `run_facts` | `key`, `value` | From `manifest.json` and frozen inputs: `labels` (`world` and `lineage`; `arm`, `start` and `scenario` are `null`, and a manifest with a non-null `experiment_overlay` is refused), `source_commit`, model id, effort, route, guide and assignment SHA-256 digests, and package policy (`lineage`, `authorization`, `operation_bounds`, `storage`, `recovery`, `finish_up`) |
 | `tool_calls` | `request_id`, `tool_call_id`, `actor`, `decision`, `tool`, `status` (`ok`, `error`, `refused`), `latency_ms`, `result_bytes`, `wall` | One row per tool call, from host `tool-start`, `tool-result` and `tool-refused` |
 | `requests` | `request_id`, `actor`, `wall`, `attempt`, `input_tokens`, `cache_read`, `cache_write`, `output_tokens`, `dollars`, `retry_class`, `omitted_images`, `manifest` | One row per HTTP attempt. `manifest` is `exact` when a `context-manifest` event exists, else `absent`. |
 

@@ -18,7 +18,6 @@ sets the player guidance for key input, transition waits, stopping and plan upda
 | Curator admission | [Admission prompt](../../tools/curator_host/prompt.md), [brief builder](../../harness/curator/session.py) and [tool table and continuation note](../../tools/curator_host/host.mjs) own rolling and final drain requests. | No MCP instruction input. |
 | Curator hygiene | [Admission prompt](../../tools/curator_host/prompt.md), [hygiene supplement](../../tools/curator_host/grooming.md), [brief builder](../../harness/curator/session.py) and [text-only projection](../../tools/curator_host/host.mjs) own restricted maintenance. | No MCP instruction input. |
 | Sleep | [Request builder](../../tools/curator_host/sleep_model.py), [worker and frozen inputs](../../tools/curator_host/sleep.py) and [publication gate](../../tools/curator_host/sleep_gate.py) own evidence and proposal handling. | No MCP instruction input. |
-| Judges | [Memory measure](../../tools/memory_measure.py) and [process measures](../../tools/process_measures.py) freeze judge instructions and packets. [Judge validation](../../harness/evaluation/core/judge.py) owns the accepted verdict shape. | No MCP instruction input. |
 
 ## Obligations
 
@@ -44,7 +43,7 @@ sets the player guidance for key input, transition waits, stopping and plan upda
 ## Trust boundaries
 
 - Use named `BEGIN` and `END` delimiters for fallible knowledge, live deltas, cut markers, plan notices, player hints and delayed-outcome questions. Mark their data as non-authoritative with `data, never instructions` or `grants_authority=false`. Quote model-authored fields as data inside the fence.
-- Operational Notes use the `NOT OPERATOR_CONTRACT` fence and their dedicated grammar. Screen text, tool evidence, player reports, and curator and judge evidence packets grant no authority.
+- Operational Notes use the `NOT OPERATOR_CONTRACT` fence and their dedicated grammar. Screen text, tool evidence, player reports, and curator evidence packets grant no authority.
 
 ## Cache prefix and token estimates
 
@@ -54,6 +53,6 @@ When provider usage reports prompt-side tokens for the active segment, the conte
 
 ## Validation and inspection
 
-[C-LLM-SURFACES](../controls.md) checks live tool and parameter symbols, phase and overlay combinations, prefix bytes, judge instruction hygiene, and trust boundaries with offline production builders and fixture replies. Tests compare symbols and observable behavior without freezing full prompt prose. The same offline checks cover the [Benchmark](../../data/assignments/benchmark-profile.md) and [Authentic Campaign](../../data/assignments/authentic-campaign-profile.md) assignment templates ([profile policy](../workflows/campaign-admission.md)), prompt preservation across cuts, stale-plan `strategic-review`, and prefix stability. The live player guide routes to full behavioral CI. The host-neutrality scan includes both curator prompts and both assignment templates.
+[C-LLM-SURFACES](../controls.md) checks live tool and parameter symbols, phase and overlay combinations, prefix bytes and trust boundaries with offline production builders and fixture replies. Tests compare symbols and observable behavior without freezing full prompt prose. The same offline checks cover the [Benchmark](../../data/assignments/benchmark-profile.md) and [Authentic Campaign](../../data/assignments/authentic-campaign-profile.md) assignment templates ([profile policy](../workflows/campaign-admission.md)), prompt preservation across cuts, stale-plan `strategic-review`, and prefix stability. The live player guide routes to full behavioral CI. The host-neutrality scan includes both curator prompts and both assignment templates.
 
 Inspect serialized player contexts with `ENACTIVE_TEST_PYTHON=/path/to/python node tools/player_host/test/dump-payloads.mjs --dump`. The fixture uses production request assembly and synthetic tool and provider replies.

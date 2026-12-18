@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: 2026-10-27
 scope: Original routine lineage through current advisory export, retrieval and synthetic current authoring; no gameplay-model assessment
 ---

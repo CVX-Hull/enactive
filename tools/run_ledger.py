@@ -144,9 +144,8 @@ def package_row(package: Path, *, study: int, label: str) -> dict:
         raise LedgerError(f'{name}: a verified terminal and its receipt are required')
     ended = _timestamp(terminal['ended_at'])
     labels = manifest.get('labels') or {}
-    overlay = manifest.get('experiment_overlay')
-    arm = overlay.get('arm') if isinstance(overlay, dict) else None
-    start = overlay.get('start') if isinstance(overlay, dict) else None
+    if manifest.get('experiment_overlay') is not None:
+        raise LedgerError(f'{name}: experiment overlays are retired; experiment_overlay must be null')
     if receipt is not None and 'spend' not in receipt:
         raise LedgerError(f'{name}: bound receipt is missing spend')
     spend = _validate_receipt_spend(name, receipt['spend'] if receipt is not None else None)
@@ -162,7 +161,7 @@ def package_row(package: Path, *, study: int, label: str) -> dict:
     else:
         basis = 'unaccounted'
     elapsed = round((_timestamp(receipt['ended_at']) - _timestamp(receipt['started_at'])).total_seconds()) if receipt else None
-    return dict(schema=SCHEMA, study=study, run=name, label=label, arm=arm, start=start,
+    return dict(schema=SCHEMA, study=study, run=name, label=label, arm=None, start=None,
         lineage=labels.get('lineage'), session=manifest['session'], source_commit=manifest['source_commit'],
         ended=ended.strftime('%Y-%m-%dT%H:%M:%SZ'),
         outcome=terminal['outcome'],

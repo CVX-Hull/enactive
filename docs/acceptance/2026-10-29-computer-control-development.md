@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: run
 date: 2026-10-29
 scope: Early failed organic attempt, current native fixtures and source integration; product acceptance pending
 ---

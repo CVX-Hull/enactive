@@ -1,4 +1,4 @@
-"""Freeze one published version and its independent per-unit withholding draw."""
+"""Freeze one published version and its unit layout as a campaign package's knowledge files."""
 from __future__ import annotations
 
 import argparse
@@ -9,11 +9,8 @@ import copy
 import hashlib
 import json
 from pathlib import Path
-import random
 import re
 import sys
-
-import numpy as np
 
 from harness.curator import check, temporal
 from harness.contracts import valid_world_label
@@ -23,8 +20,6 @@ from harness.player.knowledge import EMPTY_HISTORY, SCHEMA, _classified, _valid 
 from harness.trace.projection import valid_context
 
 PRIVATE_FILES = {'knowledge-full.json', 'units.json'}
-STUDY_DRAW_SCHEMA = 'withholding-study-draw/2'
-COMMIT_SHA = re.compile(r'[0-9a-f]{40}')
 FRAME_REFERENCE = re.compile(r'[0-9a-fA-F]{32}-[1-9][0-9]*(?![0-9])')
 SELECTION_FIELDS = {'world', 'lineage', 'context', 'session_aliases', 'excluded_unknown_axis', 'delivered_sha256'}
 
@@ -89,32 +84,17 @@ def units(knowledge: dict) -> dict:
 
 
 def delivered_fact_ids(record: dict) -> set[str]:
-    """Resolve the recorded draw, including shared facts, for export and the judges."""
+    """Resolve the recorded unit layout, including shared facts, for export."""
     articles = {u['article_id'] for u in record['units'] if not u['withheld'] and u['article_id'] is not None}
     return ({f for u in record['units'] if not u['withheld'] for f in u['fact_ids']}
             | {row['fact_id'] for row in record['shared'] if articles.intersection(row['article_ids'])})
 
 
-def draw(knowledge: dict, seed: int | None) -> tuple[dict, dict]:
-    record = _draw_record(knowledge, seed)
-    return filter_delivery(knowledge, record), record
-
-
-def _draw_record(knowledge: dict, seed: int | None) -> dict:
-    rng = random.Random(seed)
+def draw_record(knowledge: dict) -> dict:
+    """The package's unit layout with every unit delivered."""
     layout = units(knowledge)
-    drawn = [dict(u, withheld=seed is not None and rng.random() < .5) for u in layout['units']]
-    return dict(schema='knowledge-units/1', version=knowledge['version'], seed=seed, units=drawn, shared=layout['shared'])
-
-
-def filter_delivery(knowledge: dict, record: dict) -> dict:
-    _validate_delivery(knowledge)
-    withholds = (record['schema'] == 'knowledge-units/2' or record['seed'] is not None
-                 or any(unit['withheld'] for unit in record['units']))
-    delivered = _project(knowledge, record, withholds=withholds)
-    if withholds:
-        _validate_delivery(delivered)
-    return delivered
+    drawn = [dict(u, withheld=False) for u in layout['units']]
+    return dict(schema='knowledge-units/1', version=knowledge['version'], seed=None, units=drawn, shared=layout['shared'])
 
 
 def _subset(knowledge: dict, record: dict) -> dict:
@@ -127,96 +107,6 @@ def _subset(knowledge: dict, record: dict) -> dict:
     delivered['frame_clocks'] = {fid: label for fid, label in sorted(delivered.get('frame_clocks', {}).items())
                                  if fid in cited_frames}
     return delivered
-
-
-def blocked_assignment(rng: np.random.Generator, sizes: list[int], count: int,
-                       half_sizes: np.ndarray | None = None, draws: int = 1) -> tuple[np.ndarray, np.ndarray]:
-    """Independent permutations per unit/block; odd blocks first toss a fair half-size coin."""
-    result = np.zeros((draws, count, sum(sizes)), dtype=bool)
-    halves = np.zeros((draws, count, len(sizes)), dtype=int)
-    offset = 0
-    for b, size in enumerate(sizes):
-        k = (size // 2 + rng.integers(0, 2, (draws, count)) * (size % 2)
-             if half_sizes is None else np.broadcast_to(half_sizes[:, b], (draws, count)))
-        ranks = rng.random((draws, count, size)).argsort(axis=-1).argsort(axis=-1)
-        result[:, :, offset:offset + size] = ranks < k[:, :, None]
-        halves[:, :, b] = k
-        offset += size
-    return result, halves
-
-
-def study_draw(knowledge: dict, starts: int, blocks: list[str], seed: int,
-               placebo: list[str] = (), *, commit: str, world: str | None = None) -> dict:
-    layout = units(knowledge)
-    return layout_draw(knowledge['version'], layout, starts, blocks, seed, placebo, commit=commit, world=world)
-
-
-def layout_draw(version: str, layout: dict, starts: int, blocks: list[str], seed: int,
-                placebo: list[str], *, commit: str, world: str | None = None) -> dict:
-    if not isinstance(commit, str) or COMMIT_SHA.fullmatch(commit) is None:
-        raise ValueError('study draw commit must be a 40-hex commit SHA')
-    world_label(world)
-    parsed = []
-    for spec in blocks:
-        label, size = spec.rsplit(':', 1)
-        if not label or int(size) < 2 or label in [b['label'] for b in parsed]:
-            raise ValueError('blocks need unique labels and counts >= 2')
-        parsed.append(dict(label=label, count=int(size)))
-    if starts < 2 or sum(b['count'] for b in parsed) != starts:
-        raise ValueError('blocks must sum to starts, with starts >= 2')
-    identities = [u['id'] for u in layout['units']]
-    if len(set(placebo)) != len(placebo) or set(placebo) - set(identities):
-        raise ValueError('placebo IDs must be unique units of the layout')
-    assignment, halves = blocked_assignment(np.random.default_rng(seed), [b['count'] for b in parsed], len(identities))
-    ordered = []
-    for block in parsed:
-        offset = len(ordered)
-        ordered.extend(dict(index=i, block=block['label']) for i in range(offset, offset + block['count']))
-    rows = []
-    for u, identity in enumerate(identities):
-        for b, block in enumerate(parsed):
-            indices = [s['index'] for s in ordered if s['block'] == block['label']]
-            rows.append(dict(unit_id=identity, block=block['label'], half_size=int(halves[0, u, b]),
-                             withheld=[i for i in indices if assignment[0, u, i]]))
-    return dict(schema=STUDY_DRAW_SCHEMA, version=version, commit=commit, world=world, layout=layout, seed=seed,
-                blocks=parsed, starts=ordered, placebo=list(placebo), assignment=rows)
-
-
-def read_study_draw(path: Path) -> dict:
-    return _checked_study_draw(path.read_bytes())
-
-
-def _checked_study_draw(data: bytes) -> dict:
-    value = strict_loads(data)
-    if not isinstance(value, dict) or value.get('schema') != STUDY_DRAW_SCHEMA:
-        raise ValueError(f'expected {STUDY_DRAW_SCHEMA}')
-    expected = layout_draw(value['version'], value['layout'], len(value['starts']),
-                           [f"{b['label']}:{b['count']}" for b in value['blocks']], value['seed'], value['placebo'],
-                           commit=value['commit'], world=value['world'])
-    if expected != value:
-        raise ValueError('study draw differs from its seeded blocked assignment')
-    return value
-
-
-def study_record(knowledge: dict, path: Path, index: int, *, commit: str | None, world: str | None) -> dict:
-    data = path.read_bytes()
-    value = _checked_study_draw(data)
-    if (value['version'], value['commit'], value['world'], value['layout']) != (
-            knowledge['version'], commit, world, units(knowledge)):
-        raise ValueError('study draw version, commit, world or layout differs from knowledge')
-    if not 0 <= index < len(value['starts']):
-        raise ValueError('start index is outside the study draw')
-    block = value['starts'][index]['block']
-    rows = {r['unit_id']: r for r in value['assignment'] if r['block'] == block}
-    return dict(schema='knowledge-units/2', version=value['version'], seed=value['seed'],
-                draw_sha256=hashlib.sha256(data).hexdigest(), start_index=index, block=block,
-                units=[dict(u, withheld=index in rows[u['id']]['withheld'], placebo=u['id'] in value['placebo'])
-                       for u in value['layout']['units']], shared=value['layout']['shared'])
-
-
-def tag_commit(path: Path, version: str) -> str:
-    repo = Repository(path.parent, path.name)
-    return repo.tag_commit(version)
 
 
 def _reason(row: dict) -> str:
@@ -369,8 +259,8 @@ class _TargetView(temporal.BranchView):
         frame_clocks = {fid: label for fid, label in sorted(self.snapshot.frame_clocks.items()) if fid in cited_frames}
         return dict(frame_clocks=frame_clocks, articles=list(articles.values()), facts=list(facts.values())), excluded
 
-    def disclose_old_id(self, row: dict, live: set[str], withholds: bool) -> bool:
-        return (not withholds and row['id'] not in live and self.applicable(row) is True
+    def disclose_old_id(self, row: dict, live: set[str]) -> bool:
+        return (row['id'] not in live and self.applicable(row) is True
                 and ('world' not in row['scope'] or self.relation(row, self.lineage) in ('same', 'inherited')))
 
     def disclose_old_body(self, record: dict, allowed_facts: set[str], unsafe, size: int) -> bool:
@@ -389,7 +279,7 @@ class _TargetView(temporal.BranchView):
     def disclose_terminal_pointer(self, old: dict, terminal: dict, public: dict[str, dict],
                                   live: set[str]) -> bool:
         identity = check.owner(terminal)
-        return (self.disclose_old_id(old, live, False) and old['record'] == terminal['record']
+        return (self.disclose_old_id(old, live) and old['record'] == terminal['record']
                 and identity in public and public[identity].get('revision', identity) == terminal['id'])
 
     def _disposition(self, row: dict) -> str | None:
@@ -449,7 +339,7 @@ class _TargetView(temporal.BranchView):
 
         historical = {}
         for identity, row in sorted(rows.items()):
-            if not self.disclose_old_id(row, live, False) or not (disposition := self._disposition(row)):
+            if not self.disclose_old_id(row, live) or not (disposition := self._disposition(row)):
                 continue
             by, reason, premise = follow(identity)
             successors = sorted({check.owner(rows[i]) for i in by
@@ -727,10 +617,10 @@ def _public_record(row: dict, relation: str | None, facts: dict, snapshot: _Snap
     return value
 
 
-def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _TargetView | None = None) -> dict:
-    if target is None and not withholds and not any(unit['withheld'] for unit in draw_record['units']):
+def _project(eligible: dict, draw_record: dict, *, target: _TargetView | None) -> dict:
+    if target is None:
         return copy.deepcopy(eligible)
-    resolver = target.support() if target is not None else None
+    resolver = target.support()
     delivered = _subset(eligible, draw_record)
     records = delivered['articles'] + delivered['facts']
     public = {r['id']: r for r in records}
@@ -741,7 +631,7 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
         if 'state_key' in fact:
             delivered_by_key[fact['state_key']].append(fact['id'])
 
-    # Classify before withholding, then rebuild the public graph without its hidden peers.
+    # Classify the full graph, then rebuild the public graph from the delivered records.
     full_links = {(row['id'], lk['rel'], lk['target']) for row in eligible_rows for lk in row['links']
                   if lk['target'] in eligible_by_id and lk['target'] != row['id']}
     _, conflicts = _classified(eligible_rows, full_links)
@@ -760,33 +650,24 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
     contested = {identity for identity, peers in contradicted.items() if peers}
     contested.update(a['id'] for a in delivered['articles'] if check.cited_facts(a) & contested)
 
-    if resolver is not None:
-        original = {identity: row for identity, (row, _) in target.internal.items()}
-        stale_by_id, review, _ = temporal.review(resolver, original)
-        if not withholds:
-            delivered['history'], delivered['archive'] = target.public_history(delivered, public, resolver)
-    else:
-        stale_by_id = {row['id']: row['stale_citations'] for row in eligible_rows}
-        review = {row['id'] for row in eligible_rows if row['needs_review']}
-    if withholds:
-        delivered['history'] = _empty_history()
-        delivered['archive'] = {'records': []}
+    original = {identity: row for identity, (row, _) in target.internal.items()}
+    stale_by_id, review, _ = temporal.review(resolver, original)
+    delivered['history'], delivered['archive'] = target.public_history(delivered, public, resolver)
     history = delivered['history']
     named_history = set(history['replaced']) | set(history['ended']) | set(history['retracted'])
     history_by_key: dict[tuple[str | None, str], set[str]] = defaultdict(set)
-    if target is not None:
-        rows = target.snapshot.rows
-        for identity in named_history:
-            old = rows.get(identity, {})
-            if (key := old.get('state_key')) and not any(
-                successor in named_history and rows[successor].get('state_key') == key
-                for successor in old.get('superseded_by', ())
-            ):
-                history_by_key[(old.get('scope', {}).get('world'), key)].add(identity)
+    rows = target.snapshot.rows
+    for identity in named_history:
+        old = rows.get(identity, {})
+        if (key := old.get('state_key')) and not any(
+            successor in named_history and rows[successor].get('state_key') == key
+            for successor in old.get('superseded_by', ())
+        ):
+            history_by_key[(old.get('scope', {}).get('world'), key)].add(identity)
     review.update(full_contested - contested)
     _scrub_projection(delivered, eligible, target)
 
-    display = _TargetView._anchor_displays(delivered['facts'], delivered['archive'] if target is not None else None)
+    display = _TargetView._anchor_displays(delivered['facts'], delivered['archive'])
     for fact in delivered['facts']:
         if 'anchor' in fact:
             fact['anchor_display'] = display(fact['anchor'])
@@ -815,7 +696,7 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
         identity = row['id']
         stale_targets = stale_by_id.get(identity, ())
         stale_ids = named_history.intersection(stale_targets)
-        row_world = target.snapshot.rows.get(identity, {}).get('scope', {}).get('world') if target is not None else None
+        row_world = target.snapshot.rows.get(identity, {}).get('scope', {}).get('world')
         for target_id in stale_targets:
             stale_ids.update(history_by_key.get((row_world, target_id), ()))
         row.update(lifecycle_state='contested' if identity in contested else 'active',
@@ -832,7 +713,7 @@ def _citation_sources(document: dict) -> set[str]:
     return {source for row in document['facts'] for source in row['citation_source_ids']}
 
 
-def _scrub_projection(delivered: dict, eligible: dict, target: _TargetView | None) -> None:
+def _scrub_projection(delivered: dict, eligible: dict, target: _TargetView) -> None:
     """Keep indirect references through authored display fields inside disclosure."""
     def identities(document: dict) -> set[str]:
         history = document['history']
@@ -844,12 +725,11 @@ def _scrub_projection(delivered: dict, eligible: dict, target: _TargetView | Non
     known = identities(eligible)
     sources = _citation_sources(eligible)
     private_labels = set()
-    if target is not None:
-        known.update(target.snapshot.rows)
-        known.update(check.owner(row) for row in target.snapshot.rows.values())
-        sources.update(target.snapshot.provenance['frames'])
-        for session in target.snapshot.provenance['sessions'].values():
-            private_labels.update(value for value in (session['name'], session['world'], session['lineage']) if value)
+    known.update(target.snapshot.rows)
+    known.update(check.owner(row) for row in target.snapshot.rows.values())
+    sources.update(target.snapshot.provenance['frames'])
+    for session in target.snapshot.provenance['sessions'].values():
+        private_labels.update(value for value in (session['name'], session['world'], session['lineage']) if value)
     unsafe = _unsafe_strings((known - identities(delivered)) | private_labels | (sources - _citation_sources(delivered)))
     for row in delivered['articles'] + delivered['facts']:
         for field in ('title', 'lead', 'text'):
@@ -908,16 +788,14 @@ def published(repository: Path | Repository, version: str, *, world: str | None 
     world, lineage, context = target_labels(world, lineage, context)
     with _target(repository, version, world, lineage, context) as target:
         eligible, _ = target.knowledge()
-        delivered = _project(eligible, _draw_record(eligible, None), withholds=False, target=target)
+        delivered = _project(eligible, draw_record(eligible), target=target)
         _alias_sessions(delivered, target.snapshot)
     _validate_delivery(delivered)
     return delivered
 
 
-def export(package: Path, knowledge: dict | Path | Repository, seed: int | None = None, *,
-           study: Path | None = None, start_index: int | None = None, version: str | None = None,
-           world: str | None = None, lineage: str | None = None, context: dict | None = None,
-           commit: str | None = None) -> dict:
+def export(package: Path, knowledge: dict | Path | Repository, *, version: str | None = None,
+           world: str | None = None, lineage: str | None = None, context: dict | None = None) -> dict:
     """Freeze a tagged repository view or an already public knowledge file (including the empty file)."""
     world, lineage, context = target_labels(world, lineage, context)
     excluded = 0
@@ -931,23 +809,15 @@ def export(package: Path, knowledge: dict | Path | Repository, seed: int | None 
     with view as target:
         if target is not None:
             knowledge, excluded = target.knowledge()
-            commit = knowledge['commit']
 
-        if study is not None:
-            if seed is not None or start_index is None:
-                raise ValueError('study draw needs start index and excludes withhold seed')
-            record = study_record(knowledge, study, start_index, commit=commit, world=world)
-        else:
-            if start_index is not None:
-                raise ValueError('start index needs study draw')
-            record = _draw_record(knowledge, seed)
-
-        delivered = _project(knowledge, record, withholds=seed is not None or study is not None, target=target)
+        record = draw_record(knowledge)
+        delivered = _project(knowledge, record, target=target)
         full = knowledge
         aliases = {}
         if target is not None:
+            # The private file carries the same projection; copy it before the public aliasing rewrites it.
+            full = copy.deepcopy(delivered)
             aliases = _alias_sessions(delivered, target.snapshot)
-            full = _project(knowledge, _draw_record(knowledge, None), withholds=False, target=target)
             # The private map resolves both files. Private-only sessions get aliases after the public ones.
             aliases = _alias_sessions(full, target.snapshot, aliases)
     _validate_delivery(delivered)
@@ -994,38 +864,20 @@ def main(argv=None) -> None:
             parser.error(str(exc))
         return dict(world=world, lineage=lineage, context=context)
 
-    if argv and argv[0] == 'draw-study':
-        parser.add_argument('repository', type=Path)
-        parser.add_argument('--version', required=True)
-        parser.add_argument('--starts', type=int, required=True)
-        parser.add_argument('--blocks', nargs='+', required=True)
-        parser.add_argument('--seed', type=int, required=True)
-        parser.add_argument('--placebo', nargs='*', default=[])
-        parser.add_argument('--out', type=Path, required=True)
-        args = parser.parse_args(argv[1:])
-        value = study_draw(published(args.repository, args.version, **target(args)), args.starts, args.blocks,
-                           args.seed, args.placebo, commit=tag_commit(args.repository, args.version), world=args.world)
-        with args.out.open('x') as stream:
-            stream.write(json.dumps(value, sort_keys=True, indent=2) + '\n')
-        return
     parser.add_argument('repository', type=Path, nargs='?')
     parser.add_argument('--version')
     parser.add_argument('--package', type=Path, required=True)
-    parser.add_argument('--withhold-seed', type=int)
     parser.add_argument('--empty', action='store_true')
-    parser.add_argument('--study-draw', type=Path)
-    parser.add_argument('--start-index', type=int)
     args = parser.parse_args(argv)
     if args.empty:
-        if args.repository or args.version or args.withhold_seed is not None or args.study_draw or args.start_index is not None:
-            parser.error('--empty takes no repository, version or draw')
+        if args.repository or args.version:
+            parser.error('--empty takes no repository or version')
         value = empty()
     else:
         if args.repository is None or args.version is None:
             parser.error('Select repository and --version, or --empty')
         value = args.repository
-    print(json.dumps(export(args.package, value, args.withhold_seed, study=args.study_draw, start_index=args.start_index,
-                            version=args.version, **target(args)), sort_keys=True))
+    print(json.dumps(export(args.package, value, version=args.version, **target(args)), sort_keys=True))
 
 
 if __name__ == '__main__':

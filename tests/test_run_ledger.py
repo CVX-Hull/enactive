@@ -15,20 +15,18 @@ import pytest
 
 from tools import run_ledger, spend_authorization
 from tools.evaluate import has_blocks, main as evaluate_main, read_snapshot, table
-from tools.run_ledger import LedgerError, main, read_ledger, totals
+from tools.run_ledger import LedgerError, main, package_row, read_ledger, totals
 
 SESSION = 'a' * 32
 COMMIT = 'b' * 40
 CLAIM = 'e' * 32
 STARTED, ENDED = 1794038718.5, 1794038818.1
-EXPERIMENT_OVERLAY = dict(schema='experiment-overlay/2', plan_id='pilot', arm='long-horizon', start='S1',
-    scenario='Evacuee', lineage_key='k' * 8, live_knowledge_updates=False, withholding=None, stop=None)
 RECEIPT_SPEND = dict(reported_usd='1', observed_attempts=10, unreported_attempts=0, complete=True)
 
 
 def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, outcome: str = 'orderly_stop',
             session: str = SESSION, spend: dict | None = RECEIPT_SPEND,
-            experiment_overlay: dict | None = EXPERIMENT_OVERLAY) -> Path:
+            experiment_overlay: dict | None = None) -> Path:
     """A finished package: its manifest, the supervisor's terminal and the receipt it binds."""
     directory = root / name
     directory.mkdir(parents=True)
@@ -52,7 +50,7 @@ def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, outcome: s
 
 
 def row(**changes) -> dict:
-    base = dict(schema='dev-run/4', study=999, run='lh9a1', label='lh9a1', arm='long-horizon', start='S1',
+    base = dict(schema='dev-run/4', study=999, run='lh9a1', label='lh9a1', arm=None, start=None,
         lineage='L9', session=SESSION, source_commit=COMMIT, ended='2026-11-07T08:06:59Z',
         outcome='orderly_stop', attempts=10, unreported_attempts=0, spend_complete=True,
         wall_seconds=100, spend_usd='1', provider_usd='1', accounting_basis='receipt')
@@ -96,7 +94,7 @@ def test_ordinary_continuous_play_appends_receipt_spend_without_experiment_label
     existing = row()
     ledger = write(tmp_path / 'runs.jsonl', existing)
     session = 'c' * 32
-    directory = package(tmp_path / 'packages', name='2026-12-05_run', session=session, experiment_overlay=None)
+    directory = package(tmp_path / 'packages', name='2026-12-05_run', session=session)
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
     assert read_ledger(ledger) == [
         existing, row(run='2026-12-05_run', label='2026-12-05_run', session=session, arm=None, start=None),
@@ -105,7 +103,7 @@ def test_ordinary_continuous_play_appends_receipt_spend_without_experiment_label
 
 def test_a_bound_early_exit_receipt_without_spend_records_terminal_only_accounting(tmp_path):
     ledger = write(tmp_path / 'runs.jsonl')
-    directory = package(tmp_path / 'packages', outcome='failed_pre_actor', spend=None, experiment_overlay=None)
+    directory = package(tmp_path / 'packages', outcome='failed_pre_actor', spend=None)
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
     assert read_ledger(ledger) == [row(arm=None, start=None, outcome='failed_pre_actor', accounting_basis='terminal-only',
                                       attempts=None, unreported_attempts=None, spend_complete=None,
@@ -114,7 +112,7 @@ def test_a_bound_early_exit_receipt_without_spend_records_terminal_only_accounti
 
 def test_post_actor_receipt_without_spend_is_unaccounted_and_withholds_admission(tmp_path, capsys):
     ledger = write(tmp_path / 'runs.jsonl')
-    directory = package(tmp_path / 'packages', outcome='failed_post_actor', spend=None, experiment_overlay=None)
+    directory = package(tmp_path / 'packages', outcome='failed_post_actor', spend=None)
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
     recorded = read_ledger(ledger)
     assert recorded == [row(arm=None, start=None, outcome='failed_post_actor', accounting_basis='unaccounted',
@@ -124,7 +122,7 @@ def test_post_actor_receipt_without_spend_is_unaccounted_and_withholds_admission
     assert (summary['accounting_complete'], summary['incomplete_admissions'],
             summary['headroom_usd'], summary['admit']) == (False, 1, None, False)
     # A bound receipt missing the `spend` key altogether is refused.
-    missing = package(tmp_path / 'missing_spend', name='lh9ms', session='c1' * 16, experiment_overlay=None)
+    missing = package(tmp_path / 'missing_spend', name='lh9ms', session='c1' * 16)
     body = json.loads((missing / 'receipt.json').read_text())
     del body['spend']
     raw = json.dumps(body).encode()
@@ -142,7 +140,7 @@ def test_post_actor_receipt_without_spend_is_unaccounted_and_withholds_admission
 ], ids=['incomplete-trace', 'unreported-attempt'])
 def test_incomplete_receipt_preserves_lower_bound_and_withholds_admission(tmp_path, spend):
     ledger = write(tmp_path / 'runs.jsonl')
-    directory = package(tmp_path / 'packages', spend=spend, experiment_overlay=None)
+    directory = package(tmp_path / 'packages', spend=spend)
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
     recorded = read_ledger(ledger)
     assert recorded == [row(arm=None, start=None, attempts=spend['observed_attempts'],
@@ -403,19 +401,13 @@ def test_conservative_totals_enforces_finish_reserve_and_remaining_time_margins(
     assert short_time['admit'] is False and short_time['conservative_headroom_usd'] is None
 
 
-@pytest.mark.parametrize('overlay, extra_arm, expected_arm, expected_start', [
-    (None, None, '', ''),
-    (None, 'explicit-arm', 'explicit-arm', ''),
-    (dict(schema='experiment-overlay/2', plan_id='p1', arm='long-horizon', start='S4', scenario='Evacuee'),
-     None, 'long-horizon', 'S4'),
-], ids=['ordinary', 'ordinary-cli-arm', 'experiment-overlay'])
-def test_current_evaluation_records_project_overlay_labels_into_metrics_snapshots(
-    tmp_path, overlay, extra_arm, expected_arm, expected_start,
-):
+@pytest.mark.parametrize('extra_arm, expected_arm', [(None, ''), ('explicit-arm', 'explicit-arm')],
+                         ids=['ordinary', 'ordinary-cli-arm'])
+def test_current_evaluation_records_ordinary_labels_into_metrics_snapshots(tmp_path, extra_arm, expected_arm):
     from harness.evaluation.core.facts import run_facts
     from harness.evaluation.core.records import RecordWriter
     manifest = dict(schema='campaign-run/19', session=SESSION, source_commit=COMMIT,
-                    labels=dict(world='cdda-main', lineage='L9'), experiment_overlay=overlay,
+                    labels=dict(world='cdda-main', lineage='L9'), experiment_overlay=None,
                     files={}, lineage=dict(key='k' * 8, config_sha256='d' * 64, parent_checkpoint_sha256=None, claim_id=CLAIM))
     facts = run_facts(manifest, {}, ())
     record_path = tmp_path / 'records' / '2026-12-05_run' / 'cdda-v2.sqlite3'
@@ -435,13 +427,23 @@ def test_current_evaluation_records_project_overlay_labels_into_metrics_snapshot
     assert evaluate_main(['evaluate-table', str(record_path), '--snapshot', str(snapshot)]) == 0
     retained, added = read_snapshot(snapshot)
     assert retained == existing
-    assert (added['session'], added['arm'], added['start']) == (SESSION, expected_arm, expected_start)
+    assert (added['session'], added['arm'], added['start']) == (SESSION, expected_arm, '')
     # Backslashes and pipes stay verbatim in snapshots and render distinctly without splitting Markdown cells.
-    if expected_arm == 'long-horizon':
-        rendered_pipe = table([dict(added, arm='A|B')])
-        rendered_escaped = table([dict(added, arm=r'A\|B')])
-        assert '| 2026-12-05_run | A\\|B | S4 |' in rendered_pipe
-        assert '| 2026-12-05_run | A\\\\\\|B | S4 |' in rendered_escaped
+    rendered_pipe = table([dict(added, arm='A|B', start='S4')])
+    rendered_escaped = table([dict(added, arm=r'A\|B', start='S4')])
+    assert '| 2026-12-05_run | A\\|B | S4 |' in rendered_pipe
+    assert '| 2026-12-05_run | A\\\\\\|B | S4 |' in rendered_escaped
+
+
+def test_current_evaluation_and_ledger_reject_a_retired_experiment_overlay(tmp_path):
+    from harness.evaluation.core.facts import run_facts
+    from harness.evaluation.core.records import EvaluationError
+    overlay = dict(schema='experiment-overlay/2', plan_id='p1', arm='long-horizon', start='S4')
+    with pytest.raises(EvaluationError, match='retired'):
+        run_facts(dict(schema='campaign-run/19', labels={}, experiment_overlay=overlay), {}, ())
+    directory = package(tmp_path / 'packages', experiment_overlay=overlay)
+    with pytest.raises(LedgerError, match='retired'):
+        package_row(directory, study='s', label='x')
 
 
 def test_campaign_package_and_ledger_share_bounded_package_name_rule(tmp_path):

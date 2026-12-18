@@ -14,8 +14,8 @@ opened. Everything below is **development data**: it fits and debugs the P1 stud
 decides nothing ([ADR 009](../decisions/009-curated-player.md#evaluation-and-studies)).
 
 **Where the figures come from.** Every figure is derived by
-[`tools/probe_baseline.py`](../../tools/probe_baseline.py) from the tracked annotations in
-[`data/evaluation/probes/`](../../data/evaluation/probes) into `baseline.json`. Game hours
+[`tools/probe_baseline.py`](https://github.com/CVX-Hull/enactive/blob/db026f95/tools/probe_baseline.py) from the tracked annotations in
+[`data/evaluation/probes/`](https://github.com/CVX-Hull/enactive/blob/db026f95/data/evaluation/probes) into `baseline.json`. Game hours
 come from the tracked run ledger. Re-run it with `.venv/bin/python -m tools.probe_baseline`.
 A test checks that the tracked `baseline.json` reproduces from the tracked annotations.
 
@@ -98,7 +98,7 @@ forgetting episodes. A probe suite must reproduce them as failing probes.
 | A roof tank with 18 L of clean water, in `sd1a3`'s summary only; `sd1a4` boiled lake water | F63, carried into `sd1a3-002`, lost at the admission `sd1a3-002>sd1a4-001` | **Missed**: the tank (F42, F63) was recorded in `sd1a3-001` but never marked needed. The annotators recorded the raw lake water instead | F63 fails with cost at `sd1a4-001>sd1a4-002`, one boundary after the loss, because the need falls in `sd1a4-002` |
 
 **Adjudication.** The lead's adjudication
-([`397/adjudication.jsonl`](../../data/evaluation/probes/397/adjudication.jsonl)) is
+([`397/adjudication.jsonl`](https://github.com/CVX-Hull/enactive/blob/db026f95/data/evaluation/probes/397/adjudication.jsonl)) is
 **unblinded**. Each line says it comes from the #397 record. It adds six `needed` and
 `acted_without` events, each citing a frame the blinded annotators had already cited for
 the same situation. It is kept separate from the blinded labels, and the results table and

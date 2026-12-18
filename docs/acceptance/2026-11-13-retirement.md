@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-kind: change
+kind: review
 date: '2026-11-13'
 scope: 'Removal of the memory screen gates'' original run directories, second copies of the sealed memory-screen-gates-460-386 study, after #386 and #460 merged; with the backlog grooming of the same day'
 ---

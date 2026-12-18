@@ -166,7 +166,7 @@ On handoff the driver deducts **all** prior reported player and reflection spend
 
 ### Live curator and optional boundary grooming
 
-The `terra` arm selects `openai/gpt-6.1-terra` at medium effort and pins `openai/flex` with fallbacks disabled. Use 40/60 cadence and #1068's tuned hygiene. Hygiene draws from the live-curator cap. [Curator route decision](../decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027) · [Tracked arms](../../data/curator/shadow-arms.json) · [Runner configuration](../../tools/curator_host/live_runner.py)
+The `terra` arm selects `openai/gpt-6.1-terra` at medium effort and pins `openai/flex` with fallbacks disabled. Use 40/60 cadence and #1068's tuned hygiene. Hygiene draws from the live-curator cap. [Curator route decision](../decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027) · [Tracked arms](https://github.com/CVX-Hull/enactive/blob/db026f95/data/curator/shadow-arms.json) · [Runner configuration](../../tools/curator_host/live_runner.py)
 
 ```json
 {

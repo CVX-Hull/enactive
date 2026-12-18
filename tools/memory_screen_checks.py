@@ -24,7 +24,7 @@ writes that file from the run's `curator-runner/polls.jsonl` and final `status.j
 docs/contracts/measurement-tools.md, "Runner records and schedule replay".
 `--recorded-deliveries` estimates tokens from the delivered text in each actor's host trace.
 
-RUNS are as in `tools.memory_reads`, in lineage order. A lineage request number counts requests over those runs'
+RUNS are run directories as `tools.run_paths.run_dirs` takes them, in lineage order. A lineage request number counts requests over those runs'
 actors in order. The context design is docs/design/coverage-gated-context-cut.md.
 """
 from __future__ import annotations
@@ -47,7 +47,7 @@ from harness.evaluation.core.sources import read_carry, read_operations
 from harness.historical import CREATING_TOOLS, memory_reads, read_historical_carry, read_historical_host, run_archive_entry
 from harness.historical import schedule as historical_schedule
 from harness.watch_terminal import actor_id_ordinal
-from tools.memory_reads import actor_directories, game_clock, run_dirs
+from tools.run_paths import actor_directories, game_clock, run_dirs
 
 LAGS = (10, 20, 47, 94)
 DELIVERY_BYTES_PER_TOKEN = 4  # Simulation approximation: four UTF-8 bytes per text token.

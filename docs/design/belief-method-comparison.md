@@ -1,9 +1,8 @@
 ---
 owner: lead
-status: active
+status: historical
 date: '2026-11-28'
 scope: 'Approved $0 CDDA belief-method replay protocol, #1060/#998 revision-and-conflict census, and feasibility stop deferring paid replay under #666'
-review_trigger: 'A recurring curator failure survives provenance-hygiene, scope, and extraction fixes and an owner-named decision reopens #666 under C-STUDY and C-SPEND'
 ---
 
 # Belief methods that earn their cost in CDDA

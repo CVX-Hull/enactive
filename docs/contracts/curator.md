@@ -1086,14 +1086,10 @@ labels. An old ID, old body, old source and current terminal pointer each have t
 own eligibility check. Historical bodies require known surviving ancestry and fit a
 30,720-byte canonical UTF-8 record. Historical articles require all cited facts to
 qualify. Independently shared current frame references carry `clickable: false`.
-Withholding arms have empty public history and archives, including zero-withheld
-draws. Review flags can survive withholding a conflicting reading.
 [Delivered knowledge and player working-state agenda](player-host.md#delivered-knowledge-and-player-working-state-agenda) owns the
 delivered format and its preflight checks,
 [freezing delivered knowledge](../operations/campaign-run.md#freeze-delivered-knowledge)
-owns the procedure, and the
-[withholding study contract](withholding-study.md) owns study draws. How judges measure
-use is in [measurement tools](measurement-tools.md#adjudication-and-the-standing-use-measures).
+owns the procedure.
 
 ## Readers that change together
 
@@ -1107,7 +1103,7 @@ A change to a format here migrates its readers and writers in the same change
 | `harness/curator/window.py`, `harness/trace/projection.py` | Session labels, `context`, frame positions and coverage stamps, from `trace-projection/4` |
 | `harness/curator/runner.py`, `tools/curator_host/live_runner.py` | Version tags, `last_admission` stamp, `provider-error` outcomes and gate results |
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes, `provider-error` exit `75`, `broker-refusal` `retry_after`, continuation notes and failed `tool-call` diagnostics |
-| `tools/curator_host/runtime.py`, `shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, session summary `tool_failures` and `finish_diagnostics`, `operational-notes/2`, `sleep-consolidation/2` summaries and offline Wake error-token density |
+| `tools/curator_host/runtime.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, session summary `tool_failures` and `finish_diagnostics`, `operational-notes/2`, `sleep-consolidation/2` summaries and offline Wake error-token density |
 | `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/5` and `curator-fact/8` shapes to the curator (including interleaved `hygiene`) |
 | `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/19`, `lineage-head/3` `operational_notes` pins and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/7` validation, `player-knowledge/5` reads and compact query hits, flat `part_of` article hubs, stale-premise grouping, ranking and projections |
