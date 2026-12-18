@@ -452,9 +452,9 @@ class HostAnalysisTests(unittest.TestCase):
         path = actor / "host.jsonl"
         path.write_text(json.dumps(self.event("host-start", 0)) + "\n")
         session = "a" * 32
-        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/19", session=session, context={}, source_commit="abc")))
+        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/20", session=session, context={}, source_commit="abc")))
         driver_bytes = json.dumps(dict(
-            schema="player-driver/11", session=session, outcome="orderly_stop", actor_count=1, settled_through=1,
+            schema="player-driver/12", session=session, outcome="orderly_stop", actor_count=1, settled_through=1,
             operation_tail=None, terminal_unacknowledged_input=None)).encode()
         (self.root / "driver.json").write_bytes(driver_bytes)
         driver_sha = hashlib.sha256(driver_bytes).hexdigest()
@@ -470,10 +470,10 @@ class HostAnalysisTests(unittest.TestCase):
         self.assertTrue(row["receipt.json"]["normal_native_exit_zero"])
         self.assertEqual(row["receipt.json"]["spend"]["observed_attempts"], 1)
         self.assertEqual((row["receipt.json"]["spend"]["reported_usd"], row["receipt.json"]["spend"]["complete"]), ("0.004", True))
-        self.assertEqual(row["receipt.json"]["driver"]["schema"], "player-driver/11")
+        self.assertEqual(row["receipt.json"]["driver"]["schema"], "player-driver/12")
         # A driver with mismatched digest or wrong session/outcome/actor_count is rejected as invalid.
         tampered = json.dumps(dict(
-            schema="player-driver/11", session="b" * 32, outcome="orderly_stop", actor_count=1, settled_through=1,
+            schema="player-driver/12", session="b" * 32, outcome="orderly_stop", actor_count=1, settled_through=1,
             operation_tail=None, terminal_unacknowledged_input=None)).encode()
         (self.root / "driver.json").write_bytes(tampered)
         row = analyze_trace(path)["campaign_evidence"]
@@ -486,7 +486,7 @@ class HostAnalysisTests(unittest.TestCase):
         self.assertEqual(row["metadata_coverage"]["receipt.json"], "invalid")
         self.assertNotIn("driver", row["receipt.json"])
         bool_count = json.dumps(dict(
-            schema="player-driver/11", session=session, outcome="orderly_stop", actor_count=True, settled_through=1,
+            schema="player-driver/12", session=session, outcome="orderly_stop", actor_count=True, settled_through=1,
             operation_tail=None, terminal_unacknowledged_input=None)).encode()
         (self.root / "driver.json").write_bytes(bool_count)
         receipt_bool = dict(receipt, driver_ref=dict(ref="driver.json", sha256=hashlib.sha256(bool_count).hexdigest(), actor_count=1))

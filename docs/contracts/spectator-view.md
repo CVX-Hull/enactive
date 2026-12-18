@@ -81,10 +81,10 @@ weaken either: once play is live, a viewer failure shows **viewer unavailable**
 
 <a id="spectator-view-api-spectator-view12"></a>
 
-## Spectator view API (`spectator-view/16`)
+## Spectator view API (`spectator-view/17`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/16"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/17"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -97,7 +97,7 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | Route | Returns |
 | --- | --- |
 | `/api/view/runs` | One summary per known run: facts, state (`live` only for the run this viewer evaluates; `unfinished` for any other run whose store is still `live`, because its final pass never ran; otherwise `final`; `versions.state` and the summary's `state` stay the store's own `live` or `final`), outcome (hours, died, `censor_reason`), decisions, dollars, headline metrics, versions. Scans record stores read-only and caches the catalog. Skips stores with a non-current core. `skipped_non_current` counts sessions with older or otherwise non-current stores and no current Core 5 store. |
-| `/api/view/run/<run>/summary` | Facts, evaluator outcome, recorded `custodian_receipt`, Pause conditions (below), game state with provenance, findings, ladder, metrics with `source`, `count`, `denominator`, `missing`, and reader coverage with held-out validation status. [`evaluator_freshness`, `latest_step_seq`, working-state lifecycle, `host_telemetry`, `curator_spend` and `sleep_consolidation`](#host-telemetry-and-curator-spend) |
+| `/api/view/run/<run>/summary` | Facts, evaluator outcome, recorded `custodian_receipt`, Pause conditions (below), game state with provenance, findings, ladder, metrics with `source`, `count`, `denominator`, `missing`, and reader coverage with held-out validation status. [`evaluator_freshness`, `latest_step_seq`, working-state lifecycle, `host_telemetry`, and `curator_spend`](#host-telemetry-and-curator-spend) |
 | `/api/view/run/<run>/feed?after=&limit=` | The [story feed](#story-feed): steps, context cuts, coverage waits, knowledge deliveries, working-state events and findings in one order |
 | `/api/view/run/<run>/telemetry` | The [request series](#request-telemetry), context cuts, coverage waits, costly requests, recent plan commits, curator sessions, handoffs, service tiers and spend |
 | `/api/view/run/<run>/working-state` | [Verified working-state snapshots](#working-state-snapshots) in lifecycle order and differences between persisted revisions |
@@ -116,7 +116,7 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | `/api/view/improve/failures` | Failure modes from derived events and human labels: occurrences, runs, decisions and dollars inside, source |
 | `/api/view/compare?group=arm\|start&runs=` | Per group: n, deaths, censored, Kaplan–Meier with Greenwood bounds, median or `not_reached`, restricted mean to the stated horizon with a bootstrap interval, excluded runs, version facts |
 | `/api/view/explore?arm=&start=&outcome=&metric=` | Cohort rows; the metric's n, median, IQR and bootstrap interval for the median (n ≥ 5); the 12 decisions before each death |
-| `/api/view/run/<run>/curator` | [Runner status](#curator-runner-status), spend, compact sessions, Sleep consolidation summary and run-filtered gate verdicts and drafts |
+| `/api/view/run/<run>/curator` | [Runner status](#curator-runner-status), spend, compact sessions and run-filtered gate verdicts and drafts |
 | `/api/view/run/<run>/curator/session/<session_id>` | [Bounded session detail](#run-curator-sessions) from its session summary |
 | `/api/view/archive/containers?after=&limit=`, `/api/view/archive/containers/<container_id>` | The [container inventory](#archive) and one manifest |
 | `/api/view/archive/episodes` | The [tracked forgetting episodes](#archive) with anchors resolved against recorded runs |
@@ -318,38 +318,6 @@ A terminal Flex capacity deferral with no published or unknown verdict is exempt
 flex deferrals (or `null` when none are recorded), with `deferrals_complete` stating
 whether every session reported a count.
 
-`sleep_consolidation` is what one operator-configured
-[Sleep consolidation receipt](curator.md#sleep-consolidation-sleep-consolidation2) states.
-Sleep runs after a closed non-overlapping Wake range ends and writes outside its run
-packages, so the viewer reads only the file that `--sleep-consolidation FILE`
-(`FrameSources.sleep_consolidation`) names, and looks in no other directory. Retired
-`curator-boundary-grooming/2` receipts are rejected as `unsupported`. The receipt is
-shown only when the run's session ID equals `wake_segment.session`. `source_status`
-is `not_configured`, `available`, `other_run`, or why the file cannot be used
-(`missing`, `unreadable`, `too_large`, `empty`, `malformed` or `unsupported`). The
-object always has the same fields: `source_status`, `sleep_id`, `disposition`,
-`reason`, `wake_segment`, `notes`, `pinned_inputs_sha256`, `tokens`, `spend_usd`,
-`started_wall` and `ended_wall`; every field but `source_status` is null unless it is `available`.
-When `available`, `disposition` is `published`, `abstained`, `rejected` or `failed`,
-`reason` is a bounded identifier or null, and `wake_segment` is the closed segment
-`{segment_id, session, op_seq_range, attempt_range}` (inclusive ranges; the attempt
-range may be empty). `notes` is `{base_sha256, cursor_before, published_sha256}`, and
-`pinned_inputs_sha256` is a digest or null. `tokens` holds the Wake foreground count
-`wake_foreground_tokens` with its flag `wake_usage_complete`, the Sleep counts
-`sleep_tokens`, `sleep_attempts`, `sleep_retries` and `sleep_rejections` with their
-flag `sleep_usage_complete`, and the RSI Tax bound `rsi_tax_budget_tokens` and
-`rsi_tax_limit_ratio`, the observed `rsi_tax_ratio` (null or a finite non-negative
-number) and `rsi_tax_within_budget` (a boolean). `spend_usd` is the host-reported Sleep
-cost as a canonical non-negative decimal string, or null when unavailable; it is shown
-beside, never inside, the run's player + curator subtotal, because Sleep consolidates
-across segments on the shared envelope. A receipt that omits `spend_usd`, or carries a
-malformed one, is `unsupported`. `started_wall` and `ended_wall` are wall clocks, the end not
-before the start. A receipt refused before Sleep began (its launch claim was superseded
-or fenced) is `rejected` with a null `sleep_id`, null `tokens` and a null
-`notes.cursor_before`; every other receipt carries all three. A receipt that breaks
-any of these rules is `unsupported`. No filesystem path from the receipt is served,
-and ADR 008 read-only isolation and the 4 MiB response cap apply.
-
 ### Story feed
 
 The feed is one list, sorted and paginated by each item's integer `order`; `after` and
@@ -490,8 +458,7 @@ session. A new undecoded capture, scrubbing, holding, or leaving the live view
 brings the control frame back. Pause targets the live control session.
 
 The spend figures distinguish player (reported charges), live
-curator (host-reported session cost) and Sleep consolidation (its own host-reported `spend_usd` and observed RSI Tax, charged to
-the shared envelope and never added to the loop subtotal).
+curator (host-reported session cost).
 Diagnostics shows the player priced subtotal, unpriced count and cache share, and
 a costliest requests table. The loop figure identifies its components and marks
 partial accounting when records are missing or unsettled.
@@ -552,7 +519,7 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
 - `snapshot_status` is `verified`, `unavailable`, `hash_unavailable` or
   `hash_mismatch`. Entries are served only after the actor's version-matched
   `frozen.json` names this actor/session and its `delivered-knowledge.json` digest
-  matches. Current `campaign-run/19` uses `player-host-inputs/9` with
+  matches. Current `campaign-run/20` uses `player-host-inputs/10` with
   `delivered-knowledge/7`.
   Missing/mismatched bytes are never presented as the frozen contents.
   The snapshot is the version the actor started with, never one adopted during play.
@@ -774,8 +741,7 @@ suffix. The hint ledger view shows the latest outcome per hint. For `open` and
 
 The viewer stat-caches compact rows for the selected run's
 `curator-runner/sessions/<group>/<label>/summary.json` files. The curator response returns up to
-500 recent rows in `sessions`, with `sessions_omitted`, `spend` and `sleep_consolidation`
-(including `stale_records` when recorded). Compact rows give the stable `<group>:<label>` `key`, `summary_present`
+500 recent rows in `sessions`, with `sessions_omitted` and `spend`. Compact rows give the stable `<group>:<label>` `key`, `summary_present`
 (whether a readable, nonempty `summary.json` object is present),
 recorded session kind, coverage window, `cost_usd` and `settled` (as
 [`curator_spend`](#trace-and-spend-sources) defines them), `requested_service_tier`,
@@ -825,7 +791,7 @@ body and error message. Host paths are withheld.
 The Archive page shows the tracked container inventory and forgetting probes.
 The container and probe roots default to `data/containers` and
 `data/evaluation/probes`. Tests can override them with `create_app(frame_sources=)`.
-The viewer's run routes read current `campaign-run/19` sessions. Explicit offline
+The viewer's run routes read current `campaign-run/20` sessions. Explicit offline
 tools use [the historical readers](measurement-tools.md#trace-projection) to inspect
 indexed sealed runs.
 

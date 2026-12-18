@@ -41,7 +41,7 @@ from .archive import (
 )
 from .knowledge import valid_archive_delivery
 from . import journal as archived_journal
-from .store import read_operations
+from .store import paged_store, read_operations
 
 DRIVER_SCHEMA = 'player-driver/8'
 RECEIPT_SCHEMA = 'campaign-receipt/8'
@@ -262,14 +262,15 @@ def _sealed_operations(run_dir, *, after_seq=None, settled_only=True):
     cursor = after_seq or 0
     operations = []
     with sealed(run_dir / snapshot.STORE) as db:
+        store, operation_schema = paged_store(db, str(run_dir))
         while True:
-            page = snapshot._read_transaction(db, cursor, 0, snapshot.DEFAULT_OP_PAGE_LIMIT, 1)
-            if (page is None or page['version'] != snapshot.STORE_USER_VERSION
-                    or loads(page['metadata']['schema'], str(run_dir)) != snapshot.STORE_SCHEMA
+            page = snapshot._read_transaction(db, cursor, 0, snapshot.DEFAULT_OP_PAGE_LIMIT, 1, store)
+            if (page is None or page['version'] != store[0]
+                    or loads(page['metadata']['schema'], str(run_dir)) != store[1]
                     or page['state']['sealed'] != 1):
-                raise EvaluationError(f'{run_dir}: expected a sealed {snapshot.STORE_SCHEMA} store')
+                raise EvaluationError(f'{run_dir}: expected a sealed {store[1]} store')
             indexed = {row['id']: row for row in page['sources']}
-            operations.extend(sources._operation(run_dir, row, indexed) for row in page['operations'])
+            operations.extend(sources._operation(run_dir, row, indexed, operation_schema) for row in page['operations'])
             if not page['operations']:
                 return page['state']['session'], operations
             cursor = page['operations'][-1]['seq']

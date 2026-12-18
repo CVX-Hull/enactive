@@ -26,7 +26,7 @@ def make_store(tmp_path):
     stores = []
 
     def make(**policy):
-        storage = dict(floor_bytes=0, finish_bytes=0, recent_frame_seconds=10, pin_all_frames=False)
+        storage = dict(finish_bytes=0, recent_frame_seconds=10, pin_all_frames=False)
         store = SessionStore(tmp_path, SESSION, dict(storage, **policy))
         store.add_actor(ACTOR, 'actor-token-hash')
         stores.append(store)
@@ -58,15 +58,15 @@ def capture(store, operation, n, *, received=100):
     return store.put_source(metadata, PNG, ACTOR, operation['seq'])['source_id']
 
 
-def test_v2_schema_ordinals_and_sqlite_configuration(make_store):
+def test_v3_schema_ordinals_and_sqlite_configuration(make_store):
     store = make_store()
     db = store.connection
-    assert STORE_SCHEMA == 'computer-session/2'
+    assert STORE_SCHEMA == 'computer-session/3'
     assert dict(db.execute('SELECT key,value FROM metadata')) == {
-        'schema': '"computer-session/2"', 'session': '"' + SESSION + '"',
-        'storage': '{"floor_bytes":0,"finish_bytes":0,"recent_frame_seconds":10,"pin_all_frames":false}',
+        'schema': '"computer-session/3"', 'session': '"' + SESSION + '"',
+        'storage': '{"finish_bytes":0,"recent_frame_seconds":10,"pin_all_frames":false}',
     }
-    assert STORE_USER_VERSION == db.execute('PRAGMA user_version').fetchone()[0] == 2
+    assert STORE_USER_VERSION == db.execute('PRAGMA user_version').fetchone()[0] == 3
     assert db.execute("SELECT name FROM sqlite_master WHERE name IN ('resources', 'idx_sources_eviction')").fetchall() == []
     assert db.execute("SELECT name FROM sqlite_master WHERE name='idx_sources_state_op_seq'").fetchone() is not None
     for pragma, value in [('foreign_keys', 1), ('journal_mode', 'wal'), ('synchronous', 2),
@@ -88,7 +88,7 @@ def test_sparse_prefix_advances_on_durable_late_collection_without_new_operation
     store = make_store()
     first, second, third = [begin(store, n) for n in range(1, 4)]
     native = f'{2:032x}'
-    store.native_intent(second['operation_id'], native)
+    store.native_intent(second['operation_id'], native, 'observe', None)
     source_id = capture(store, second, 2)
     assert store.finish(dict(first, status='completed')) == 1
     assert store.finish(dict(second, status='completed')) == 1
@@ -117,7 +117,7 @@ def test_unknown_status_never_settles_even_when_original_delivery_later_arrives(
     store = make_store()
     operation = begin(store, 1)
     native = f'{1:032x}'
-    store.native_intent(operation['operation_id'], native)
+    store.native_intent(operation['operation_id'], native, 'observe', None)
     store.native_result(native, receipt(native, disposition='unknown'), None)
     assert store.native_records(operation['operation_id']) == [(native, None)]
     store.finish(dict(operation, status='unknown'))
@@ -162,7 +162,7 @@ def test_wal_truncate_is_nonblocking_under_reader_and_seal_waits_for_shared_lock
 
 
 def test_pin_and_eviction_begin_immediate_and_pin_cannot_cross_tombstone(make_store, monkeypatch):
-    store = make_store(floor_bytes=1, finish_bytes=1)
+    store = make_store(finish_bytes=1)
     op = begin(store, 1)
     identity = capture(store, op, 1)
     path = store.source_status(identity)['path']
@@ -196,7 +196,7 @@ def test_pin_and_eviction_begin_immediate_and_pin_cannot_cross_tombstone(make_st
 
 
 def test_eviction_waits_for_competing_pin_commit(make_store):
-    store = make_store(floor_bytes=1, finish_bytes=1)
+    store = make_store(finish_bytes=1)
     op = begin(store, 1)
     identity = capture(store, op, 1)
     store.finish(dict(op, status='completed'))
@@ -217,7 +217,7 @@ def test_eviction_waits_for_competing_pin_commit(make_store):
 
 
 def test_retention_uses_sequence_and_protects_recent_unsettled_and_all_active_pins(make_store):
-    store = make_store(floor_bytes=1, finish_bytes=2)
+    store = make_store(finish_bytes=2)
     first, second, pinned, recent, unresolved, after_gap = [begin(store, n) for n in range(1, 7)]
     replicas = [capture(store, op, n, received=created) for op, n, created in zip(
         (first, second, pinned, recent, unresolved, after_gap), range(1, 7), (105, 101, 100, 197, 100, 100), strict=True)]
@@ -227,7 +227,7 @@ def test_retention_uses_sequence_and_protects_recent_unsettled_and_all_active_pi
     assert store.settled_through() == 4
     store.release_pin('latest_view', ACTOR)
     store.acquire_pin('board', 'tip', board)
-    store.acquire_pin('sleep', 'expired', older_seq, expires_at=200)
+    store.acquire_pin('board', 'expired', older_seq, expires_at=200)
 
     def measured(_):
         path = store.directory / 'sources' / (older_seq + '.png')
@@ -247,7 +247,7 @@ def test_retention_uses_sequence_and_protects_recent_unsettled_and_all_active_pi
 
 
 def test_pressure_between_floor_and_finish_evicts_before_requesting_finish_up(make_store):
-    store = make_store(floor_bytes=1, finish_bytes=len(PNG) + 1000)
+    store = make_store(finish_bytes=len(PNG) + 1000)
     operation = begin(store, 1)
     identity = capture(store, operation, 1)
     store.finish(dict(operation, status='completed'))
@@ -264,7 +264,7 @@ def test_pressure_between_floor_and_finish_evicts_before_requesting_finish_up(ma
 
 
 def test_exhausted_eviction_requests_finish_up_once_and_reuses_it(make_store, monkeypatch):
-    store = make_store(floor_bytes=1, finish_bytes=100)
+    store = make_store(finish_bytes=100)
     first = store.evict_oldest_unpinned(200, free_bytes_fn=lambda _: 50)['finish_up_id']
     assert first == read_finish_up_request(store.directory, SESSION)['finish_up_id']
     monkeypatch.setattr(store_module, 'request_finish_up', lambda *_args, **_kwargs: pytest.fail('Finish-up requested twice'))
@@ -272,7 +272,7 @@ def test_exhausted_eviction_requests_finish_up_once_and_reuses_it(make_store, mo
 
 
 def test_study_flag_pins_pixels_permanently(make_store):
-    store = make_store(pin_all_frames=True, floor_bytes=1, finish_bytes=1)
+    store = make_store(pin_all_frames=True, finish_bytes=1)
     operation = begin(store, 1)
     identity = capture(store, operation, 1)
     store.finish(dict(operation, status='completed'))
@@ -284,7 +284,7 @@ def test_study_flag_pins_pixels_permanently(make_store):
 
 
 def test_retries_interrupted_unlink_without_another_change_or_pressure(make_store, monkeypatch):
-    store = make_store(floor_bytes=1, finish_bytes=1)
+    store = make_store(finish_bytes=1)
     operation = begin(store, 1)
     identity = capture(store, operation, 1)
     path = store.source_status(identity)['path']
@@ -308,7 +308,7 @@ def test_retries_interrupted_unlink_without_another_change_or_pressure(make_stor
 
 @pytest.mark.parametrize('eviction_won', [False, True])
 def test_enoent_rechecks_committed_state(make_store, monkeypatch, eviction_won):
-    store = make_store(floor_bytes=1, finish_bytes=1)
+    store = make_store(finish_bytes=1)
     operation = begin(store, 1)
     identity = capture(store, operation, 1)
     path = store.source_status(identity)['path']

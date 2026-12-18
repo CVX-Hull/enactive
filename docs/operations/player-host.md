@@ -65,7 +65,7 @@ canonical PNG bytes, SHA-256 digests, and click coordinates authoritative on dis
 
 The driver creates each actor's `player-adapter/2`, explicit MCP table, fixed
 context, ongoing-objective/knowledge prompt, starting `working-state.json`,
-optional `operational-notes.json`, the one-time `opening.txt`, and `player-host-inputs/9` hashes.
+`source-availability.json` (the custodian's `player-source-availability/1` projection of which frozen Board source pins are indexed and still retained), the one-time `opening.txt`, and `player-host-inputs/10` hashes.
 With [live knowledge updates](campaign-run.md#live-knowledge-updates) it also passes
 `--knowledge-updates`, and a successor starts from the latest version adopted in the
 run ([host contract](../contracts/player-host.md#a-newer-version-during-play)).
@@ -74,7 +74,7 @@ version is adopted. Once the driver sees a restore, it seeds each successor's
 list with the invalidation before the host starts.
 Spend envelopes, finish-up reserves and recovery breakers remain outside player context. Pi loads no coding-agent
 shell/file tools, personal settings, resource discovery or resumed history.
-Every actor starts fresh under the same `campaign-run/19` custody lease.
+Every actor starts fresh under the same `campaign-run/20` custody lease.
 The driver rewrites each actor's frozen `route.json` with the supervisor-issued loopback
 `broker_url`. There is no per-actor dollar limit,
 wall-clock deadline or actor-count ceiling: the supervisor-owned spend broker enforces the shared
@@ -195,8 +195,7 @@ The driver freezes the supervisor-issued `broker_url` in `ACTOR/route.json`. It 
 finish before using the output. See the
 [lifecycle transaction](../contracts/player-host.md#settlement-and-handoff).
 
-When operational notes are pinned for the lineage, the driver also passes
-`--operational-notes ACTOR/operational-notes.json`. In a run with
+The driver passes `--source-availability ACTOR/source-availability.json`. In a run with
 [live knowledge updates](campaign-run.md#live-knowledge-updates), it also passes
 `--knowledge-updates ACTOR/knowledge-updates.jsonl`.
 

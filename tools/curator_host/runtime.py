@@ -1,7 +1,7 @@
 """Live runtime for the curator host: arms, frozen prices, host configuration, sandbox tool roots and `run_one`,
 one curator session through a supervisor-owned spend broker.
 
-The live runner, Sleep and lineage tools import this module.
+The live runner and lineage tools import this module.
 """
 from __future__ import annotations
 

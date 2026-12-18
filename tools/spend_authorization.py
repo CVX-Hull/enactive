@@ -1,7 +1,7 @@
 """Single-pool rolling spend authorization (`spend-authorization/4`, SQLite WAL).
 
-One envelope (`limit_usd`, `finish_reserve_usd`, `expires_at`) is shared by the foreground player,
-live curator/hygiene and Sleep with no per-admission slices and no background sub-caps.
+One envelope (`limit_usd`, `finish_reserve_usd`, `expires_at`) is shared by the foreground player
+and live curator/hygiene with no per-admission slices and no background sub-caps.
 Every upstream request takes a transient *hold* first; the spend broker (`tools/spend_broker.py`)
 settles it best-effort. A hold that never settles (broker crash, dropped stream) is recovered
 diagnostically. Dispatched holds retain unresolved exposure; unsent holds release their ceiling.
@@ -28,7 +28,7 @@ from harness.money import format_usd, parse_usd
 
 SCHEMA = 'spend-authorization/4'
 USER_VERSION = 4
-LANES = frozenset(('player', 'curator', 'sleep'))
+LANES = frozenset(('player', 'curator'))
 PLAYER_SIDE_LANES = ('player',)
 MAX_PLAYER_SIDE_CONCURRENT_HOLDS = 3
 LIVE_STATES = ('held', 'dispatched')
@@ -61,7 +61,7 @@ CREATE TABLE envelopes (
 CREATE TABLE holds (
     hold_id TEXT PRIMARY KEY, envelope_id TEXT NOT NULL REFERENCES envelopes(id),
     session TEXT NOT NULL,
-    lane TEXT NOT NULL CHECK (lane IN ('player', 'curator', 'sleep')),
+    lane TEXT NOT NULL CHECK (lane IN ('player', 'curator')),
     actor_id TEXT, request_id TEXT, broker_instance_id TEXT NOT NULL, hold_usd TEXT NOT NULL,
     finish_up INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL CHECK (state IN ('held', 'dispatched', 'settled', 'released', 'missing_usage', 'capacity_deferred')),

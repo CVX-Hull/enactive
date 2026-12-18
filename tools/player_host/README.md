@@ -20,7 +20,7 @@ is independent of whether a particular model passes gameplay qualification.
 
 ## Invocation and settlement
 
-See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--opening`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--working-state`, `--working-state-out` and `-o`. Optional flags are `--knowledge-updates`, `--inputs-manifest`, `--operational-notes` and `--parent-board-tip`).
+See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--opening`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--working-state`, `--working-state-out`, `--source-availability` and `-o`. Optional flags are `--knowledge-updates` and `--parent-board-tip`).
 
 The runner requires regular files of at most 1 MiB for the route, MCP table,
 context and prompt. The delivered knowledge file has no text-size cap. Stdin
@@ -562,17 +562,14 @@ represented in the new briefing or marker. Delivery telemetry records
 delivery failure, `refused` for rejected input, and `empty-suppressed` for
 version adoption with no player-facing changes. Host telemetry version is 20.
 
-## Private Operational Notes
+## Source availability
 
-The driver can pass `--operational-notes` with `--inputs-manifest`. The
-`player-host-inputs/9` manifest carries `session`, `actor_id`,
-`operational_notes_sha256`, the driver's `files` hash map, and
-`knowledge_updates` (filename or null). The host checks the schema and
-actor/session binding plus the SHA-256 of the exact Notes bytes before parsing.
-Use null for the Notes digest if the manifest has no Notes file.
-`operational-notes/2` renders once per request as a dedicated, non-authoritative
-user message with observable conditions. It survives context cuts and stays
-out of `prompt.txt` and host telemetry.
+`--source-availability` names the custodian's frozen `player-source-availability/1`
+projection of the Board's source pins: exactly `schema`, `session`, `indexed`
+(pins the current store or frozen source index lists) and `available` (the
+indexed pins whose pixels still verify). The host refuses a projection for
+another session, with an unknown field, or with an available pin that is not
+indexed (`invalid-source-availability`); it never opens a store or index itself.
 
 ## Working state
 

@@ -83,22 +83,25 @@ def units(knowledge: dict) -> dict:
                 shared=[dict(fact_id=f, article_ids=sorted(owners)) for f, owners in sorted(cited.items()) if len(owners) > 1])
 
 
+#: The one knowledge-assignment record a package freezes: every unit of the frozen knowledge is delivered.
+UNITS_SCHEMA = 'knowledge-units/2'
+
+
 def delivered_fact_ids(record: dict) -> set[str]:
     """Resolve the recorded unit layout, including shared facts, for export."""
-    articles = {u['article_id'] for u in record['units'] if not u['withheld'] and u['article_id'] is not None}
-    return ({f for u in record['units'] if not u['withheld'] for f in u['fact_ids']}
+    articles = {u['article_id'] for u in record['units'] if u['article_id'] is not None}
+    return ({f for u in record['units'] for f in u['fact_ids']}
             | {row['fact_id'] for row in record['shared'] if articles.intersection(row['article_ids'])})
 
 
 def draw_record(knowledge: dict) -> dict:
-    """The package's unit layout with every unit delivered."""
+    """The package's `knowledge-units/2` unit layout; every unit is delivered."""
     layout = units(knowledge)
-    drawn = [dict(u, withheld=False) for u in layout['units']]
-    return dict(schema='knowledge-units/1', version=knowledge['version'], seed=None, units=drawn, shared=layout['shared'])
+    return dict(schema=UNITS_SCHEMA, version=knowledge['version'], units=layout['units'], shared=layout['shared'])
 
 
 def _subset(knowledge: dict, record: dict) -> dict:
-    article_ids = {u['article_id'] for u in record['units'] if not u['withheld'] and u['article_id'] is not None}
+    article_ids = {u['article_id'] for u in record['units'] if u['article_id'] is not None}
     fact_ids = delivered_fact_ids(record)
     delivered = copy.deepcopy(knowledge)
     delivered['articles'] = [a for a in delivered['articles'] if a['id'] in article_ids]

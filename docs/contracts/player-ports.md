@@ -53,7 +53,7 @@ original collection identity without experiment countdowns. Unknown mechanical
 versions fail with a bounded unsupported-result error, never raw pass-through.
 Player-authored text, code, interpretation and state are opaque; keys named
 `remaining` or `requests` inside them are not deleted. Canonical
-`computer-operation/2`, internal HTTP/client errors and operator accounting remain
+`computer-operation/3`, internal HTTP/client errors and operator accounting remain
 unchanged; the actor projection is not a database migration. An operation's
 `receipts` hold `computer-receipt/2`, `computer-local/1` or `computer-transport/2`
 values (see the [native channel table](computer-control.md#native-channel)).
@@ -66,7 +66,7 @@ is their authority. It maps the internal error and transport envelopes to
 `player-error/2` and `player-transport/2` for the model.
 
 **Source retrieval (`player_source`, `player-source-index/2`, `player-source-read/3`).**
-Each `campaign-run/19` package freezes a read-only `player-source-index/2` (`source-index.json`)
+Each `campaign-run/20` package freezes a read-only `player-source-index/2` (`source-index.json`)
 listing verified same-`(world, lineage)` ancestor session roots (`sealed-evidence` or
 verified `closed-session` checkpoints, never copying PNGs or opening live WAL stores).
 `player_source` resolves current-session frames directly and resolves ancestor frames only

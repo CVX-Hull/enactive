@@ -22,11 +22,6 @@ function Card({id, title, big, sub, chips, children}) {
     ${chips ? html`<div class="chips">${chips}</div>` : null}${children}</section>`;
 }
 
-/* Rolling Sleep consolidates closed Wake segments outside every run package and charges the shared spend envelope; its
- * `sleep-consolidation/2` summary states no amount, so Sleep is never a part of this run's figure. */
-const SLEEP = {not_configured: 'no summary attached', other_run: 'no summary attached', missing: 'summary missing', unreadable: 'summary unreadable',
-  too_large: 'summary unreadable', empty: 'summary unreadable', malformed: 'summary unreadable', unsupported: 'summary unsupported'};
-
 /** The parts of the loop's spend, each on the basis it was counted: what the provider reported for the player, and
  *  what the curator's proxy charged for ingestion windows and interleaved hygiene. A part that states no amount is
  *  never zero, and their sum is a partial one unless every part is there and closed. */
@@ -55,14 +50,11 @@ export function spendParts(s) {
 }
 
 function SpendCard({s}) {
-  const p = spendParts(s), curator = s.curator_spend, sleep = s.sleep_consolidation;
+  const p = spendParts(s), curator = s.curator_spend;
   const host = s.host_telemetry, reserve = host?.spend_reserve_reached;
   const limit = s.facts && typeof s.facts.spend_allowance_usd === 'number' ? s.facts.spend_allowance_usd : null;
   const reported = p.player.usd, curated = p.live.usd;
   const included = [reported !== null && p.playerName.toLowerCase(), curated !== null && 'curator'].filter(Boolean).join(' + ');
-  const slept = sleep && sleep.source_status === 'available'
-    ? `${sleep.disposition}${sleep.tokens ? ` · ${count(sleep.tokens.sleep_tokens)} tokens` : ''} · ${sleep.spend_usd == null ? 'spend unavailable' : `${usd2(sleep.spend_usd)} host-reported`}${sleep.tokens && sleep.tokens.rsi_tax_ratio != null ? ` · RSI tax ${pct(sleep.tokens.rsi_tax_ratio, 1)} ${sleep.tokens.rsi_tax_within_budget ? 'within' : 'over'} budget` : ''} · shared envelope, not in the subtotal`
-    : SLEEP[sleep ? sleep.source_status : 'not_configured'] || 'unavailable';
   const curatorPart = (part, name) => (!curator ? 'no session recorded' : part.usd === null ? (curated === null ? 'Unavailable' : `none · ${name}`) : usd2(part.usd));
   return html`<${Card} id="kpi-spend" title="Loop spend" big=${p.sum === null ? '—' : `$${p.sum.toFixed(2)}`} sub=${p.sum === null ? 'no provider-reported cost, so no combined figure' : included}
     chips=${html`${p.any && p.partial ? html`<span class="state watch" id="spend-partial" title="Not the whole loop: a part below is unavailable, not attached or not closed">partial</span>` : null}
@@ -78,7 +70,6 @@ function SpendCard({s}) {
       <dt>Curator ingestion <small>host-reported</small></dt><dd id="spend-ingestion">${curatorPart(p.ingestion, 'no window session')}</dd>
       <dt>Interleaved hygiene <small>host-reported</small></dt><dd id="spend-hygiene">${curatorPart(p.hygiene, 'no hygiene pass')}</dd>
       <dt>Curator total</dt><dd title=${curated === null ? '' : `$${curated}; the host-reported cost of completed curator requests`} data-exact=${curated}>${!curator ? 'no session recorded' : `${curated === null ? 'Unavailable' : usd2(curated)} · ${curator.sessions_settled}/${curator.sessions_total} settled`}</dd>
-      <dt>Sleep consolidation <small>host-reported · separate</small></dt><dd id="spend-sleep">${slept}</dd>
       <dt>Configured-rate estimate <small>not provider-reported</small></dt><dd>${fmtMoney(s.dollars)}</dd></dl><//>`;
 }
 

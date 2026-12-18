@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import copy
 
-from .computer.protocol import OPERATION_SCHEMA as COMPUTER_OPERATION_SCHEMA, receipt, source
+from .computer.protocol import (OPERATION_SCHEMA as COMPUTER_OPERATION_SCHEMA, receipt, source,
+                                validate_delivery, validate_observation)
 from .contracts import (COMPUTER_RECEIPT, PLAYER_HINT, PLAYER_HINT_FIELDS, PLAYER_SERVICE_RESULT, PLAYER_SOURCE_READ,
                         SOURCE_ORIGIN_SCOPES, SOURCE_RECALL_NOTE)
 from .watch_terminal import MAX_SAFE_INT, actor_id_ordinal, is_hex32
@@ -97,14 +98,20 @@ def _native(value):
     return result
 
 
-def _operation_reason(value):
+def _operation_reason(value, delivery, observation):
+    status = value['status']
+    if status == 'partial':
+        rest = 'refused' if delivery['remaining'] == 'refused' else 'not attempted'
+        return (f"Delivered {delivery['delivered']} of {delivery['actions']} basic actions; the rest were {rest} "
+                'and are never replayed. Observe before continuing.')
+    if status == 'completed' and observation is not None and observation['status'] != 'captured':
+        return 'Basic operations completed; application effect is not certified; no new observation was captured'
     return {
         'completed': 'Basic operations completed; application effect is not certified',
         'sealed': 'Actor sealed; successor requires actual host/MCP quiescence',
         'pending': 'Original operation pending; call computer_result with this operation_id; never replay input',
         'unknown': 'Delivery unknown; input is stopped and never replayed. Call computer_result with this operation_id for the original evidence.',
-        'partial': 'Delivery partial; input is stopped and never replayed. Call computer_result with this operation_id for the original evidence.',
-    }.get(value['status'], _diagnostic(value['reason']))
+    }.get(status, _diagnostic(value['reason']))
 
 
 #: What the model reads for `computer_observe`, `computer_input` and `player_handoff`.
@@ -113,13 +120,24 @@ RESULT_SCHEMA = 'player-computer-result/2'
 
 def _operation(value):
     result = _fields(value, {'schema', 'operation_id', 'session', 'actor_id', 'kind', 'status', 'created_wall',
-                             'seq', 'settled_through', 'receipts', 'source', 'storage', 'reason', 'handoff'},
+                             'seq', 'settled_through', 'receipts', 'source', 'storage', 'reason', 'handoff',
+                             'delivery', 'observation'},
                      {'image_unavailable', 'image_limit_bytes', 'image_note'})
     actor_id_ordinal(result['actor_id'], error=UnsupportedResult)
     result.pop('storage')
     result.pop('settled_through')
+    delivery, observation = result.pop('delivery'), result.pop('observation')
+    try:
+        if delivery is not None:
+            validate_delivery(delivery)
+        if observation is not None:
+            validate_observation(observation)
+    except ValueError as exc:
+        raise UnsupportedResult('Unsupported delivery or observation record') from exc
+    if result['status'] == 'partial' and delivery is None:
+        raise UnsupportedResult('A partial operation names its delivered prefix')
     result['schema'] = OPERATION_SCHEMA
-    result['reason'] = _operation_reason(result)
+    result['reason'] = _operation_reason(result, delivery, observation)
     result['receipts'] = [_native(item) for item in result['receipts']]
     if result['source'] is not None:
         operation_source(result['source'])

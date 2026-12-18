@@ -29,7 +29,7 @@ def read(path: Path) -> dict:
 @pytest.fixture
 def running(tmp_path):
     run = tmp_path / resume.SESSIONS / 'running'
-    put(run / 'manifest.json', dict(schema='campaign-run/19', session=SESSION))
+    put(run / 'manifest.json', dict(schema='campaign-run/20', session=SESSION))
     put(run / 'started.json', dict(schema=START_SCHEMA, session=SESSION))
     return run
 
@@ -93,7 +93,7 @@ def launched(tmp_path):
     config_sha256 = lineage.write_config(config(lineage.key))
     run = tmp_path / resume.SESSIONS / 'predecessor'
     put(run / 'manifest.json', dict(
-        schema='campaign-run/19', session=SESSION, lineage=dict(key=lineage.key, claim_id=CLAIM,
+        schema='campaign-run/20', session=SESSION, source_commit='f' * 40, lineage=dict(key=lineage.key, claim_id=CLAIM,
         config_sha256=config_sha256, parent_checkpoint_sha256=None),
     ))
     digest = file_sha256(run / 'manifest.json')
@@ -126,7 +126,7 @@ def test_resume_freezes_binding_only_after_verified_advance(tmp_path, launched):
     assert lineage.read()[0] == head
 
     successor = run.with_name('stale')
-    put(successor / 'manifest.json', dict(schema='campaign-run/19', session='a1' * 16,
+    put(successor / 'manifest.json', dict(schema='campaign-run/20', session='a1' * 16, source_commit='f' * 40,
                                          lineage=binding | {'parent_checkpoint_sha256': None}))
     with pytest.raises(ValueError, match='current lineage and checkpoint'):
         lineage.launch_start_two_phase(
@@ -165,7 +165,20 @@ def test_abandon_requires_verified_zero_actor_terminal(tmp_path, launched):
 QUIT_TAIL = dict(actor_id='actor-2', op_seq=69, operation='9' * 32)
 
 
-def _write_sealed_quit_store(run: Path, *, settled_through: int, tail: dict, duplicate_intent: bool = False) -> None:
+#: The tail's final `computer-operation/3` record when native EOF cut off its one unreceipted request:
+#: the single Quit key (delivery unresolved) or the post-input observation after full delivery.
+EOF_FINALS = dict(
+    input=dict(status='unknown', reason=NATIVE_EOF_REASON,
+               delivery=dict(actions=1, delivered=0, remaining='unresolved', reason=NATIVE_EOF_REASON),
+               observation=dict(status='skipped', reason='Delivery ended before observation')),
+    observe=dict(status='completed', reason=f'Basic operations completed; application effect is not certified; '
+                                            f'no observation: {NATIVE_EOF_REASON}',
+                 delivery=dict(actions=1, delivered=1, remaining='none', reason=None),
+                 observation=dict(status='unresolved', reason=NATIVE_EOF_REASON)))
+
+
+def _write_sealed_quit_store(run: Path, *, settled_through: int, tail: dict, duplicate_intent: bool = False,
+                             request_kind: str = 'input') -> None:
     import shutil
     from harness.computer.store import SessionStore
     for stale in ('session.sqlite3', 'session.sqlite3-wal', 'session.sqlite3-shm', 'store-read.lock', 'store-closing.json'):
@@ -183,14 +196,15 @@ def _write_sealed_quit_store(run: Path, *, settled_through: int, tail: dict, dup
                     (seq, f'{seq:032x}', tail['actor_id']))
             db.execute(
                 "INSERT INTO operations(seq,id,actor,kind,created_wall,deadline,input_json,final_json,status,settled) "
-                "VALUES(?,?,?,'input',2,12,'[]',?,'unknown',0)",
-                (tail['op_seq'], tail['operation'], tail['actor_id'],
-                 json.dumps(dict(status='unknown', reason=NATIVE_EOF_REASON))))
-            db.execute("INSERT INTO native_intents(id,operation,op_seq,receipt,source,timing) VALUES(?,?,?,NULL,NULL,'{}')",
-                       ('1' * 32, tail['operation'], tail['op_seq']))
+                "VALUES(?,?,?,'input',2,12,'[]',?,?,0)",
+                (tail['op_seq'], tail['operation'], tail['actor_id'], json.dumps(EOF_FINALS[request_kind]),
+                 EOF_FINALS[request_kind]['status']))
+            intent = ("INSERT INTO native_intents(id,operation,op_seq,request_kind,action_index,receipt,source,timing) "
+                      "VALUES(?,?,?,?,?,NULL,NULL,'{}')")
+            action_index = 0 if request_kind == 'input' else None
+            db.execute(intent, ('1' * 32, tail['operation'], tail['op_seq'], request_kind, action_index))
             if duplicate_intent:
-                db.execute("INSERT INTO native_intents(id,operation,op_seq,receipt,source,timing) VALUES(?,?,?,NULL,NULL,'{}')",
-                           ('2' * 32, tail['operation'], tail['op_seq']))
+                db.execute(intent, ('2' * 32, tail['operation'], tail['op_seq'], request_kind, action_index))
             db.execute('UPDATE session_state SET settled_through=?', (settled_through,))
         store.seal_and_close()
     finally:
@@ -198,7 +212,8 @@ def _write_sealed_quit_store(run: Path, *, settled_through: int, tail: dict, dup
 
 
 def sealed_with_driver(run, outcome='orderly_stop', *, settled_through=69, tail=None, terminal_input=None,
-                       driver_changes=None, receipt_changes=None, write_store: bool = True, duplicate_intent: bool = False):
+                       driver_changes=None, receipt_changes=None, write_store: bool = True, duplicate_intent: bool = False,
+                       request_kind: str = 'input'):
     manifest_sha256 = file_sha256(run / 'manifest.json')
     index = run / 'actors.jsonl'
     index.write_bytes(b'')
@@ -206,14 +221,16 @@ def sealed_with_driver(run, outcome='orderly_stop', *, settled_through=69, tail=
     save.write_bytes(b'')
     tail = dict(QUIT_TAIL, op_seq=settled_through) if tail is None else tail
     if terminal_input is not None and write_store:
-        _write_sealed_quit_store(run, settled_through=settled_through, tail=tail, duplicate_intent=duplicate_intent)
+        _write_sealed_quit_store(run, settled_through=settled_through, tail=tail, duplicate_intent=duplicate_intent,
+                                 request_kind=request_kind)
     put(run / 'driver.json', dict(dict(
         schema=DRIVER_SCHEMA, session=SESSION, outcome=outcome, finish_up=None, actor_count=2,
         last_actor=dict(actor_id='actor-2', ref='actors/actor-2/driver-receipt.json', sha256='d' * 64),
         actor_index_sha256=file_sha256(index), board_tip=None, operation_tail=tail, settled_through=settled_through,
         terminal_unacknowledged_input=terminal_input), **(driver_changes or {})))
     put(run / 'receipt.json', dict(dict(
-        schema=RECEIPT_SCHEMA, session=SESSION, manifest_sha256=manifest_sha256, outcome=outcome, pause=False,
+        schema=RECEIPT_SCHEMA, session=SESSION, manifest_sha256=manifest_sha256, started_at=1.0, ended_at=10.0,
+        outcome=outcome, pause=False, spend=None,
         custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
                      input_authority_revoked=True),
         driver_ref=dict(ref='driver.json', sha256=file_sha256(run / 'driver.json'), actor_count=2),
@@ -287,14 +304,18 @@ def test_advance_cli_refuses_ineligible_terminal_and_exposes_command(tmp_path, l
 
 
 def quit_eof_record(**changes):
-    return dict(QUIT_TAIL, kind='input', status='unknown', reason=NATIVE_EOF_REASON, native_exit_zero=True) | changes
+    return dict(QUIT_TAIL, request_kind='input', action_index=0, native_exit_zero=True) | changes
 
 
-@pytest.mark.parametrize('outcome', ['orderly_stop', 'completed'])
-def test_terminal_quit_input_lost_to_normal_exit_advances_and_resumes(tmp_path, launched, outcome):
+@pytest.mark.parametrize('outcome, request_kind', [('orderly_stop', 'input'), ('completed', 'input'),
+                                                   ('completed', 'observe')])
+def test_terminal_quit_input_lost_to_normal_exit_advances_and_resumes(tmp_path, launched, outcome, request_kind):
     lineage, run = launched
-    # Settled through 68 only: the unreceipted Quit (69) is recorded, never settled or replayed.
-    sealed_with_driver(run, outcome, settled_through=68, tail=QUIT_TAIL, terminal_input=quit_eof_record())
+    # Settled through 68 only: the unreceipted Quit (69) is recorded, never settled or replayed. Native EOF cut
+    # off either the Quit key itself or the observation after its full delivery; the store says which.
+    record = quit_eof_record() if request_kind == 'input' else quit_eof_record(request_kind='observe', action_index=None)
+    sealed_with_driver(run, outcome, settled_through=68, tail=QUIT_TAIL, terminal_input=record,
+                       request_kind=request_kind)
     assert resume.advance_deferred_cli(run, root=tmp_path)['action'] == 'advanced'
     head, _ = lineage.read()
     assert head['claim'] is None and head['checkpoint']['session'] == SESSION
@@ -332,8 +353,8 @@ def test_terminal_quit_input_lost_to_normal_exit_advances_and_resumes(tmp_path, 
 
 @pytest.mark.parametrize('driver_changes, receipt_changes', [
     (dict(terminal_unacknowledged_input=None), {}),
-    (dict(terminal_unacknowledged_input=quit_eof_record(reason='Operator Pause')), {}),
-    (dict(terminal_unacknowledged_input=quit_eof_record(kind='observe')), {}),
+    (dict(terminal_unacknowledged_input=quit_eof_record(action_index=1)), {}),
+    (dict(terminal_unacknowledged_input=quit_eof_record(request_kind='observe', action_index=None)), {}),
     (dict(terminal_unacknowledged_input=quit_eof_record(native_exit_zero=False)), {}),
     (dict(terminal_unacknowledged_input=quit_eof_record(native_exit_zero=1)), {}),
     (dict(terminal_unacknowledged_input=None, operation_tail=None), {}),
@@ -343,13 +364,13 @@ def test_terminal_quit_input_lost_to_normal_exit_advances_and_resumes(tmp_path, 
                            deciding_hosts_quiescent=True, input_authority_revoked=True))),
     ({}, dict(save_evidence_ref=None)),
     ({}, dict(pause=True)),
-], ids=['unrecorded-gap', 'non-eof-reason', 'non-input', 'abnormal-exit', 'bool-int-1', 'null-tail-nonzero-watermark',
+], ids=['unrecorded-gap', 'other-action-ordinal', 'other-request-kind', 'abnormal-exit', 'bool-int-1', 'null-tail-nonzero-watermark',
         'earlier-gap', 'other-actor', 'receipt-abnormal-exit', 'unbound-save', 'receipt-pause'])
 def test_advance_and_resume_refuse_an_invalid_terminal_input(tmp_path, launched, driver_changes, receipt_changes):
     lineage, run = launched
     sealed_with_driver(run, settled_through=68, tail=QUIT_TAIL, terminal_input=quit_eof_record(),
                        driver_changes=driver_changes, receipt_changes=receipt_changes)
-    with pytest.raises(ValueError, match='operation tail|save manifest'):
+    with pytest.raises(ValueError, match='operation tail|save manifest|Sealed store does not verify'):
         resume.advance_deferred_cli(run, root=tmp_path)
     assert lineage.read()[0]['claim']['state'] == 'active'
 
@@ -442,7 +463,7 @@ def test_recover_cli_clears_starting_claim_and_refuses_a_listening_port(tmp_path
     config_sha256 = lineage.write_config(config(lineage.key))
     run = tmp_path / resume.SESSIONS / 'starting'
     put(run / 'manifest.json', dict(
-        schema='campaign-run/19', session=SESSION, lineage=dict(
+        schema='campaign-run/20', session=SESSION, source_commit='f' * 40, lineage=dict(
             key=lineage.key, claim_id=CLAIM, config_sha256=config_sha256, parent_checkpoint_sha256=None)))
 
     def crash():

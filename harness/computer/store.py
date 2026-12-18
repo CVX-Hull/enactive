@@ -22,7 +22,7 @@ from .protocol import (
 )
 
 STORE_SCHEMA = SESSION_SCHEMA
-STORE_USER_VERSION = 2
+STORE_USER_VERSION = 3
 STORE_READ_LOCK = 'store-read.lock'
 STORE_CLOSING_MARKER = 'store-closing.json'
 WAL_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024
@@ -76,6 +76,8 @@ class SessionStore:
             CREATE INDEX idx_sources_state_op_seq ON sources(state,op_seq);
             CREATE TABLE native_intents(id TEXT PRIMARY KEY,operation TEXT NOT NULL REFERENCES operations(id),
                 op_seq INTEGER NOT NULL REFERENCES operations(seq),
+                request_kind TEXT NOT NULL CHECK(request_kind IN ('input','observe')),
+                action_index INTEGER CHECK((request_kind='input')=(action_index IS NOT NULL AND action_index>=0)),
                 receipt TEXT,source TEXT REFERENCES sources(id),timing TEXT NOT NULL);
             CREATE INDEX idx_native_intents_op_seq ON native_intents(op_seq);
             CREATE INDEX idx_native_intents_unreceipted ON native_intents(op_seq) WHERE receipt IS NULL;
@@ -228,7 +230,7 @@ class SessionStore:
     def _settle(self, seq: int) -> int:
         changed = self.connection.execute('''
             UPDATE operations SET settled=1 WHERE seq=? AND settled=0
-                AND status IN ('completed','refused','sealed') AND final_json IS NOT NULL
+                AND status IN ('completed','partial','refused','sealed') AND final_json IS NOT NULL
                 AND NOT EXISTS (SELECT 1 FROM native_intents WHERE op_seq=? AND receipt IS NULL)
         ''', (seq, seq)).rowcount
         if changed:
@@ -236,13 +238,18 @@ class SessionStore:
             return self.recompute_settled_through()
         return self.settled_through()
 
-    def native_intent(self, operation_id: str, native_id: str) -> None:
+    def native_intent(self, operation_id: str, native_id: str, request_kind: str, action_index: int | None) -> None:
+        """Record one native request, its kind and (for input) the action ordinal, before dispatch."""
         validate_native_id(native_id)
+        if request_kind not in ('input', 'observe') or (request_kind == 'input') != (
+                type(action_index) is int and action_index >= 0):
+            raise ControlError('Native intent needs its request kind and input action ordinal')
         with self.lock, self.connection:
             cursor = self.connection.execute('''
-                INSERT INTO native_intents(id,operation,op_seq,timing)
-                SELECT ?,id,seq,? FROM operations WHERE id=? AND status='pending'
-            ''', (native_id, canonical(dict(intent_wall=time.time(), intent_monotonic=time.monotonic())), operation_id))
+                INSERT INTO native_intents(id,operation,op_seq,request_kind,action_index,timing)
+                SELECT ?,id,seq,?,?,? FROM operations WHERE id=? AND status='pending'
+            ''', (native_id, request_kind, action_index,
+                  canonical(dict(intent_wall=time.time(), intent_monotonic=time.monotonic())), operation_id))
             if cursor.rowcount != 1:
                 raise ControlError('Native intent needs an original pending operation')
 
@@ -314,7 +321,8 @@ class SessionStore:
                       dict(schema=OPERATION_SCHEMA, operation_id=identity, session=self.session,
                            actor_id=actor_id, kind=kind, status='pending', created_wall=created_wall,
                            receipts=[], source=None, storage=self.storage.copy(),
-                           reason='Original intent retained; delivery not settled', handoff=None))
+                           reason='Original intent retained; delivery not settled', handoff=None,
+                           delivery=None, observation=None))
             result.update(seq=seq, settled_through=self.settled_through())
             original = self.connection.execute(
                 'SELECT receipt,source FROM native_intents WHERE op_seq=? AND receipt IS NOT NULL ORDER BY id', (seq,))

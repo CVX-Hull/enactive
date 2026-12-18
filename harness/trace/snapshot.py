@@ -1,6 +1,6 @@
 """Bounded-page, crash-consistent readers of a session store that is still being written (#837, #1191).
 
-The custodian writes `session.sqlite3` (`computer-session/2`) in write-ahead-log mode until the run
+The custodian writes `session.sqlite3` (`computer-session/3`) in write-ahead-log mode until the run
 closes. A reader never copies the store. Each poll is one short explicit `BEGIN ... COMMIT` read
 transaction on a read-only connection, bounded by a progress handler, that reads at most one page
 of each of two independent cursors and then closes the connection:
@@ -60,7 +60,7 @@ import uuid
 from harness.contracts import PLAYER_HOST_INPUTS as FROZEN_SCHEMA
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
-from .projection import NOTES_FILES, NOTES_GUARD, SECRET_FILES, _private_event, tool_result, history_mode, history_summary, notes_text
+from .projection import SECRET_FILES, _private_event, tool_result, history_mode, history_summary
 from .stores import (READ_HOLD_BOUND_SECONDS, STAGED_SCHEMA, STAGED_USER_VERSION, STORE_CLOSING_MARKER,
                      STORE_READ_LOCK, STORE_SCHEMA, STORE_USER_VERSION, sealed)
 
@@ -214,9 +214,11 @@ def _chunks(values: list, size: int):
 
 
 def _read_transaction(db: sqlite3.Connection, op_cursor: int, change_cursor: int, op_limit: int,
-                      change_limit: int) -> dict | None:
+                      change_limit: int, store: tuple[int, str] = (STORE_USER_VERSION, STORE_SCHEMA)) -> dict | None:
     """Everything one page needs, read inside the caller's one transaction; None while the store's
-    tables are still being created."""
+    tables are still being created. `store` names the one `(user_version, schema)` read: the current
+    contract, or an older one that `harness/historical/` registers for sealed archives (the columns
+    read here are common to both)."""
     present = {name for (name,) in _query(db, "SELECT name FROM sqlite_master WHERE type='table'")[1]}
     if 'metadata' not in present:
         return None
@@ -224,7 +226,7 @@ def _read_transaction(db: sqlite3.Connection, op_cursor: int, change_cursor: int
     metadata = {k: v for k, v in _query(db, 'SELECT key, value FROM metadata')[1]}
     if not {'schema', 'session'} <= metadata.keys():
         return None  # the custodian has not committed the session's identity yet
-    if version != STORE_USER_VERSION or metadata.get('schema') != json.dumps(STORE_SCHEMA):
+    if version != store[0] or metadata.get('schema') != json.dumps(store[1]):
         # Another contract: never query it for this one's columns; the caller names it and refuses.
         return dict(version=version, metadata=metadata, state=dict(settled_through=0, sealed=0), operations=[],
                     sources=[], actors=[], changes=[], changes_exhausted=True)
@@ -320,7 +322,7 @@ def read_page(run: Path, op_cursor: int = 0, change_cursor: int = 0, *,
               closed_store: bool = False) -> Page:
     """Read one page of each cursor from the live run directory `run`. Raises `ReadRefused` when the
     store does not admit a read, `BoundExceeded` when the read passes either bound, and `SnapshotError`
-    for any other failure, including a store that is not `computer-session/2`; nothing is kept then."""
+    for any other failure, including a store that is not `computer-session/3`; nothing is kept then."""
     run = Path(run)
     if min(op_page_limit, change_page_limit) < 1 or min(op_cursor, change_cursor) < 0:
         raise SnapshotError('page limits must be positive and cursors non-negative')
@@ -861,15 +863,6 @@ def stage_window(model: ReadModel, run: Path, parent: Path, actor_id: str, first
     ordinal = actor_id_ordinal(actor_id, error=SnapshotError)
     _, files = _frozen(run, actor_id)
     actor = run/'actors'/actor_id
-    private_notes = set()
-    frozen = _json(files['frozen.json'], str(actor/'frozen.json'))['files']
-    for name in NOTES_FILES:
-        path = actor/name
-        if name in frozen or path.exists() or path.is_symlink():
-            data = _file(path)
-            if hashlib.sha256(data).hexdigest() != frozen.get(name):
-                raise SnapshotError(f'{path}: not bound by the frozen manifest')
-            private_notes.update(notes_text(_json(data, str(path))))
     lines = _host(model, actor/'host.jsonl', actor_id, first, last)
     log = _cut_log(operations, lines)
     captured = {name: _file(run/name) for name in RUN_FILES if (run/name).exists()}
@@ -916,8 +909,6 @@ def stage_window(model: ReadModel, run: Path, parent: Path, actor_id: str, first
         for name, data in files.items():
             _write_new(partial/'actors'/actor_id/name, data)
         _write_new(partial/'actors'/actor_id/'host.jsonl', b''.join(log))
-        if private_notes:
-            _write_new(partial/'actors'/actor_id/NOTES_GUARD, json.dumps(sorted(private_notes)).encode())
         for name, data in captured.items():
             _write_new(partial/name, data)
         partial.rename(target)

@@ -12,6 +12,7 @@ import stat
 from typing import Sequence
 
 from harness.computer.protocol import SESSION_SCHEMA
+from harness.computer.store import STORE_USER_VERSION
 from harness.jsonio import canonical, file_sha256, strict_loads
 from harness.watch_terminal import (
     WATCH_START_FILE, WATCH_TERMINAL_FILE, actor_id_ordinal, is_hex32, read_watch_start,
@@ -86,7 +87,7 @@ def _verified_run_root(
 
 
 def closed_source_rows(run_dir: Path, session_id: str, *, seal=None, strict=False) -> list[tuple[str, dict]]:
-    """Read retained and evicted rows from a sealed computer-session/2 store."""
+    """Read retained and evicted rows from a sealed computer-session/3 store."""
     run_dir = run_dir.absolute()
     if run_dir != run_dir.resolve():
         raise SourceIndexError('session directory must be canonical')
@@ -102,7 +103,7 @@ def closed_source_rows(run_dir: Path, session_id: str, *, seal=None, strict=Fals
     rows = []
     with closing(sqlite3.connect(db_path.as_uri() + '?mode=ro&immutable=1', uri=True)) as conn:
         schema = conn.execute("SELECT value FROM metadata WHERE key='schema'").fetchone()
-        if conn.execute('PRAGMA user_version').fetchone() != (2,) or schema != (canonical(SESSION_SCHEMA),):
+        if conn.execute('PRAGMA user_version').fetchone() != (STORE_USER_VERSION,) or schema != (canonical(SESSION_SCHEMA),):
             raise SourceIndexError(f'expected {SESSION_SCHEMA}')
         if conn.execute('SELECT session, sealed FROM session_state WHERE singleton=1').fetchone() != (session_id, 1):
             raise SourceIndexError('session store identity or sealed state differs')

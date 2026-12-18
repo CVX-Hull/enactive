@@ -1,6 +1,6 @@
 """Supervisor-owned loopback spend broker (`spend-authorization/4`).
 
-One local HTTP server shared by the foreground player, live curator/hygiene and Sleep.
+One local HTTP server shared by the foreground player and live curator/hygiene.
 It holds the upstream provider credential and pins the upstream origin and routing; hosts receive only
 scoped capability URLs (`http://127.0.0.1:<port>/cap/<token>`). Every request takes a hold from the
 single rolling envelope (`tools/spend_authorization.py`), is forwarded over a revocable nonblocking
@@ -593,7 +593,7 @@ class SpendBroker:
                 self._cancel(handle)
 
     def close_background_admission(self, *, deadline: float | None = None, cancelled=None) -> bool:
-        """Fence new curator/sleep dispatches immediately and wait boundedly for any in-flight transition."""
+        """Fence new curator dispatches immediately and wait boundedly for any in-flight transition."""
         self._background_closed = True
         while True:
             if cancelled is not None and cancelled():

@@ -7,7 +7,6 @@ import pytest
 from harness.jsonio import canonical, file_sha256
 from harness.watch_terminal import (
     MAX_SAFE_INT,
-    OPERATIONAL_NOTES_HEAD_SCHEMA,
     PAUSE_REQUESTED_FILE,
     RECEIPT_FILE,
     RECEIPT_SCHEMA,
@@ -16,7 +15,6 @@ from harness.watch_terminal import (
     WATCH_TERMINAL_SCHEMA,
     actor_id_ordinal,
     read_watch_start,
-    validate_operational_notes_head,
     validate_sighting_order,
     validate_watch_terminal,
     verify_watch_terminal_on_disk,
@@ -124,7 +122,7 @@ def test_watch_terminal_pre_store_and_paired_receipt_rules(tmp_path: Path) -> No
         verify_watch_terminal_on_disk(tmp_path)
 
 
-def test_sighting_order_and_actor_ordinal_and_notes_head() -> None:
+def test_sighting_order_and_actor_ordinal() -> None:
     assert actor_id_ordinal('actor-1') == 1
     assert actor_id_ordinal('actor-10') == 10
     for bad in ('actor-0', 'actor-01', '001', 'actor-1.0', ''):
@@ -136,15 +134,3 @@ def test_sighting_order_and_actor_ordinal_and_notes_head() -> None:
     for bad in ([1.0, 2, 3], [1, 1.0000000000000001, 3], [1, 2, MAX_SAFE_INT + 1], [0, 1, 1], [True, 1, 1], [1, 2]):
         with pytest.raises(ValueError):
             validate_sighting_order(bad)
-
-    head = {
-        'schema': OPERATIONAL_NOTES_HEAD_SCHEMA,
-        'lineage_key': 'main-run',
-        'session_id': SESSION,
-        'claim_id': CLAIM,
-        'parent_checkpoint_sha256': 'a' * 64,
-        'notes_sha256': 'b' * 64,
-        'notes_cursor': 128,
-        'pinned_inputs_sha256': 'c' * 64,
-    }
-    assert validate_operational_notes_head(head) == head

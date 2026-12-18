@@ -1,12 +1,12 @@
 ---
 owner: lead
-review_trigger: Changes to tools/evaluate.py diagnostics, tools/memory_screen_checks.py, tools/knowledge_export.py, tools/endurance_eval.py or offline Sleep replay
+review_trigger: Changes to tools/evaluate.py diagnostics, tools/memory_screen_checks.py, tools/knowledge_export.py, or tools/endurance_eval.py
 status: active
 ---
 
 # Measurement tools
 
-This contract covers offline diagnostics, the memory screen checks and Sleep replay.
+This contract covers offline diagnostics, and the memory screen checks.
 Every value these tools report is interpretive and none reaches the player
 ([evaluation record](evaluation-record.md)).
 
@@ -19,7 +19,7 @@ their numbers for latency and delivery counts.
 | Command | Output format | Reports |
 | --- | --- | --- |
 | `host-summary` | `host-analysis/1` | Coverage, timing, usage and [prompt composition](#host-summary-host-analysis1) of `host.jsonl` traces. |
-| `control-summary` | `control-analysis/1` | Per `computer-session/2` database: original native dispositions and the timing distributions between intent, send and receipt. |
+| `control-summary` | `control-analysis/1` | Per `computer-session/3` database: original native dispositions and the timing distributions between intent, send and receipt. |
 | `python -m tools.memory_screen_checks` | text, or `--json`; `schedule` writes `curator-coverage-schedule/2` (`/1` for a sealed historical run) | Four [subcommands](#memory-screen-checks) for the [coverage-gated cut](player-host.md#coverage-gated-context-cut): `store`, `replay`, `cut` and `schedule`. |
 
 ### Endurance evaluation (`endurance-eval/3`)
@@ -28,7 +28,7 @@ their numbers for latency and delivery counts.
 python -m tools.endurance_eval --campaign-dir CAMPAIGN SESSION... --out REPORT.json --markdown SUMMARY.md
 ```
 
-The command reads sealed `campaign-run/19` sessions from one lineage in admission
+The command reads sealed `campaign-run/20` sessions from one lineage in admission
 order. Each path can name the run directory or a sealed bundle with a `run/`
 subdirectory. The report goes to standard output when `--out` is absent. Named
 outputs use new files outside the evidence and lineage directories. The tool
@@ -58,18 +58,8 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
   explicit actor reports. Each recurrence links to the prior trace occurrence and, when
   available, to the closest same-epoch completed input within ten foreground attempts
   that changed its captured frame and showed no recorded difficulty. The negative
-  control expects advice to be ignored. A Sleep packet from a later window does not
-  enter the counterfactual. `decision_effect` stays `null` until independently
+  control expects advice to be ignored. `decision_effect` stays `null` until independently
   adjudicated.
-  Each `prior_eligible_sleep_ranges` entry records exact packed-packet inclusion
-  visibility (`packed_observation_count`, `packed_context_count`,
-  `prior_evidence_has_identity`, `prior_in_observations`, `prior_in_context`,
-  `prior_in_nearby`, and `prior_included_in_packet`) derived from the prior
-  segment's validated `request_json` (checked for consistency against
-  `packed_packet` when present), matching `(source_id, op_seq)` per entry so null
-  identities and mismatched pairs never count as included. The summary also
-  reports `prior_eligible_recurrences`, `prior_packed_sleep_inclusions`, and
-  `prior_unanchored_eligible_recurrences`.
 - **Briefing omissions (`briefing_omissions`).** Each delivered opening or cut briefing
   reads the typed `printed` payload (`world`, `world_compact`, `leads`, `index`,
   `article_fact_ids`, `read_ids`, `handbook`, `stale_premises`) and
@@ -119,7 +109,7 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
   Normal `carry_opportunities` and `successor_recoveries` include only clean
   `working-state-final.json` handoffs, Resumes, and verified cuts, without
   synthesizing missing `final` snapshots into `state_snapshots`. Separately, when
-  a non-archived current `campaign-run/19` actor lacks `working-state-final.json`,
+  a non-archived current `campaign-run/20` actor lacks `working-state-final.json`,
   a fail-closed check verifies the `receipt.json` to `driver.json` to
   `actors.jsonl` to `actors/<actor>/driver-receipt.json` digest chain, failed
   final `settled` trace parity, clean process and group absence (`signals: []`),
@@ -139,51 +129,6 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
   observation. Missing and terminally evicted sources remain `unknown` without
   point-in-time evidence. Parked-recheck and premise-degraded notices are counted
   from pre-request `tail-notice` events in the trace.
-
-### Offline Sleep shadow replay (`sleep-shadow-replay/1`)
-
-```sh
-python -m tools.curator_host.sleep --shadow-replay --run SESSION --model MODEL [--sampler stock|balanced|episode] --out REPLAY.json
-```
-
-The replay also runs for each endurance session. It reads the sealed store and
-actor traces without a launch claim or lineage lock. It uses the Sleep evidence
-join, input fences, request packer and proposal gate. The report records
-`sampler` (`stock` by default) and identifies the Sleep source digests,
-digest-verified grounded observations in the exact packed request, and each
-range's eligibility. Each segment also includes `packed_packet` (`sampler`,
-`observation_count`, `context_count`, `observation_sources`,
-`observation_op_seqs`, `context_sources`, `context_op_seqs`, `nearby_op_seqs`,
-`unchanged_observations`, and `total_unchanged_observations`). The session-wide
-counter is a lower bound when Wake token usage is incomplete. Prepared requests
-share the strictly below-5% allowance `floor((W - 1) / 20)` for positive recorded
-Wake tokens `W`. The named model setting labels the packet and determines the
-packing calculation. Actual Sleep spend and tokens are zero. `--sampler` is
-restricted to `--shadow-replay` (live Sleep always uses `stock` ordering):
-`balanced` (12 spread anchors) and `episode` (6 spread anchors) are
-strictly game-neutral offline episode-preserving comparators that prioritize
-adverse settlements, refusal anchors, and unchanged-frame runs with immediate
-frame change in bounded contiguous windows within the 32-slot cap before filling
-spare slots in `stock` order.
-
-Offline shadow replay is a deterministic read-only approximation of live Sleep with
-three explicit bounds: (1) it slices maximal per-actor ranges of up to 4,096 operations
-rather than live rolling segments; (2) it sizes the shared `<5%` allowance from the
-end-of-session Wake token total rather than per-prefix intermediate totals (while still
-enforcing the strict `<5%` session ceiling); and (3) an off-schema compact candidate
-returns `rejected` with `invalid_operational_notes`, whereas live Sleep fails an
-off-schema model reply with `failed` (`sleep_model_failed`).
-
-`--lineage-dir` optionally reads a lineage head even when its claim is null,
-and supplies a checkpoint Notes seed only when the head matches the manifest's
-parent. The endurance command can discover this directory under
-`--campaign-dir`. `--base-notes` supplies an explicit seed, and in the absence
-of a supplied seed, replay can use the actor's digest-verified frozen Notes.
-`--candidate-notes` accepts a compact recorded delta or a complete proposal
-envelope and scores it against the observations visible in each fitting packet.
-Each verdict includes the gate result and reason or the notes that would
-publish. Shadow results remain report data. The replay creates no Sleep state
-database and makes no changes to the lineage, Notes head or sealed evidence.
 
 ### Host summary (`host-analysis/1`)
 
@@ -316,7 +261,7 @@ labels, the `parent_checkpoint_sha256` of the lineage binding, the run-wide `con
 the `label_check` and `label_error` diagnostics.
 
 Live trace projection (`harness/trace/projection.py`) accepts only current
-`campaign-run/19` manifests and never reads `data/evaluation/archive-sessions.json`.
+`campaign-run/20` manifests and never reads `data/evaluation/archive-sessions.json`.
 It reads `manifest.json` and `watch-start.json` directly, checks both session
 IDs against the store and the manifest bytes against the SHA-256 in the
 `campaign-watch-start/5` record (which carries no labels of its own), and supplies `world` and
@@ -350,7 +295,7 @@ The projection never copies the actor's private plan audit telemetry: `update_pl
 `working-state-commit` events and `tail-notice` events, whose exact host-authored `lines` can quote
 player-authored plan conditions, stay in the restricted host trace and never reach the curator.
 Explicit history calls use the [closed telemetry redaction](player-host-telemetry.md#telemetry)
-in the curator journal as well. Live curator staging uses current `campaign-run/19`
+in the curator journal as well. Live curator staging uses current `campaign-run/20`
 evidence only and is strictly isolated from `harness/historical/` and
 `data/evaluation/archive-sessions.json` under [S-MIGRATION](../standards/migration.md).
 
@@ -380,7 +325,7 @@ an `end` of `{actor_id, op_seq, operation}` or null, and a `restore` of
 `{seq, wall, target_version}` or null. The
 [schedule reader](../../tools/memory_screen_checks.py) writes each change of that prefix as
 `{wall, end, restore}` in a `curator-coverage-schedule/2`, places the `end` by its `op_seq`
-in the run's session store (`computer-session/2`, read through the evaluator's operations
+in the run's session store (`computer-session/3`, read through the evaluator's operations
 reader), and joins it to operation-creating calls in the host log. Retries count as one
 player request. A prefix covers a request once it includes the last operation
 that request created. It covers all requests of earlier actors. An `op_seq` that the store
@@ -409,7 +354,7 @@ only over a run of its own kind and a mixed pair is refused.
 
 `python -m tools.eviction_prefix_replay RUN... [--details] [--schedule FILE] [--coordinated] [--private-briefings]`
 replays the image projection and eviction policies over the recorded requests of current
-(`player-host/20`, telemetry 20, an optional `campaign-run/19` manifest, actors in numeric
+(`player-host/20`, telemetry 20, an optional `campaign-run/20` manifest, actors in numeric
 `actor-<N>` order) or indexed historical (`player-host/13`, `/14`, `/17` through `/19`) runs, never mixed in one
 command. When a `broker-refusal` with status `402` and code `spend-reserve-reached` is
 followed by an exact-prefix append carrying a `tail-notice` with `orderly_stop`, the reader

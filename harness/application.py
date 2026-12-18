@@ -10,7 +10,7 @@ from typing import Any
 import uuid
 
 from .computer.protocol import ControlError, canonical, closed
-from .contracts import SOURCE_RECALL_NOTE
+from .contracts import SOURCE_AVAILABILITY, SOURCE_RECALL_NOTE
 from .computer.runtime import ComputerRuntime
 from .player.contracts import PlayerError, common_arguments, hint_about, hint_kind, references
 from .player.journal import Journal
@@ -31,7 +31,7 @@ class Application:
         *,
         knowledge: Path,
         source_index: SourceIndex | None = None,
-        initial_agenda_refs: tuple[str, ...] | set[str] | list[str] = (),
+        board_source_ids: tuple[str, ...] | set[str] | list[str] = (),
     ) -> None:
         self.runtime, self.journal = runtime, journal
         self.knowledge = Knowledge(knowledge)
@@ -39,13 +39,42 @@ class Application:
         self.source_index = source_index
         self._disclosed_sources: set[str] = set()
         self._sync_disclosed(self.knowledge)
-        for ref in initial_agenda_refs:
+        # Frames the frozen Board pins are disclosed to the player as retrievable sources.
+        for ref in board_source_ids:
             if isinstance(ref, str) and (self.source_index is not None and self.source_index.contains(ref)):
                 self._disclosed_sources.add(ref)
         self.context_directory = context_directory
         context_directory.mkdir(mode=0o700)
         self.serial = threading.RLock()
         self.host: dict[str, Any] | None = None
+
+    def source_availability(self, source_ids: set[str] | list[str]) -> dict[str, Any]:
+        """The custody-owned `player-source-availability/1` projection of Board source pins.
+
+        A current-session pin is indexed when the session store has its row and available while that
+        row is retained with its pixels present; an ancestor pin is indexed when the frozen source
+        index lists it and available while its indexed bytes still verify. Nothing walks directories
+        outside these two owners."""
+        session = self.runtime.session
+        indexed, available = [], []
+        for identity in sorted(set(source_ids)):
+            if not isinstance(identity, str):
+                continue
+            if identity.startswith(session + '-'):
+                status = self.runtime.store.source_status(identity)
+                if status['metadata'] is None:
+                    continue
+                indexed.append(identity)
+                if status['path'] is not None and status['path'].is_file() and not status['path'].is_symlink():
+                    available.append(identity)
+            elif self.source_index is not None and self.source_index.contains(identity):
+                indexed.append(identity)
+                try:
+                    self.source_index.read_verified(identity)
+                except (OSError, SourceUnavailable):
+                    continue
+                available.append(identity)
+        return dict(schema=SOURCE_AVAILABILITY, session=session, indexed=indexed, available=available)
 
     def _sync_disclosed(self, knowledge: Knowledge) -> None:
         for fact in knowledge.value.get('facts', ()):

@@ -15,6 +15,8 @@ from . import journal, memory_reader
 from .archive import archive_sessions
 
 PACKAGE_LABELS = ('world', 'lineage', 'admission')
+#: Archived session stores this projection reads, by `(user_version, schema)`.
+ARCHIVED_STORES = {(1, 'computer-session/1'), (2, 'computer-session/2')}
 
 
 def archived_manifests(*, index: Path | None = None) -> dict[str, str]:
@@ -149,9 +151,14 @@ def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[
     try:
         with sealed(session/'session.sqlite3') as db:
             schema = db.execute("SELECT value FROM metadata WHERE key='schema'").fetchone()
-            if db.execute('PRAGMA user_version').fetchone()[0] != 1 or schema is None or json.loads(schema[0]) != 'computer-session/1':
-                raise ProjectionError(f'{session}: unsupported session store; expected computer-session/1')
-            sources = {sid: dict(json.loads(meta), state='retained') for sid, meta in db.execute('SELECT id, metadata FROM sources')}
+            store = (db.execute('PRAGMA user_version').fetchone()[0], json.loads(schema[0]) if schema else None)
+            if store not in ARCHIVED_STORES:
+                raise ProjectionError(f'{session}: unsupported session store; expected one of {sorted(ARCHIVED_STORES)}')
+            # A `computer-session/1` store predates eviction; a `/2` store records each source's state.
+            sources = ({sid: dict(json.loads(meta), state='retained')
+                        for sid, meta in db.execute('SELECT id, metadata FROM sources')} if store[0] == 1 else
+                       {sid: dict(json.loads(meta), state=state)
+                        for sid, meta, state in db.execute('SELECT id, metadata, state FROM sources')})
             rows = db.execute(
                 'SELECT o.id, o.actor, o.kind, o.created_wall, o.input_json, o.final_json, '
                 'COALESCE(c.source, n.source) FROM operations o '

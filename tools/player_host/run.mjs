@@ -1,15 +1,11 @@
 #!/usr/bin/env node
 import { link, lstat, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
-import { MAX_SOURCE_IMAGE_BYTES } from '../host_shared/contracts.mjs';
+import { SOURCE_AVAILABILITY } from '../host_shared/contracts.mjs';
 import { parseBoardTip, parseWorkingState, persistWorkingStateCommit, readBoardTip, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
 import { parseDeliveredKnowledgeJson } from './knowledge.mjs';
-import { readOperationalNotes } from './operational-notes.mjs';
 import { INPUT_LIMIT_BYTES, HOST_TELEMETRY, HostError, runHost, validateConfiguration, validateMcpConfiguration } from './host.mjs';
-
-const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 
 // player-host/20 modes: `run` hosts one actor, `validate` checks route and MCP
 // table offline. Each required flag occurs exactly once and each optional flag at
@@ -67,50 +63,18 @@ async function stageWorkingState(path, state) {
   }
 }
 
-async function pinSources(path, state, session, signal) {
-  const ids = new Set(state.items.flatMap(item => item.refs.filter(ref => ref.kind === 'source_id').map(ref => ref.id)));
-  const indexed = new Set(), available = new Set();
-  const actors = dirname(dirname(resolve(path)));
-  if (!ids.size || basename(actors) !== 'actors') return {indexed, available};
-  const admission = dirname(actors);
-  // The driver freezes the index. Check the indexed bytes for the plan badge.
-  let index = null, indexFile;
-  try {
-    indexFile = await open(join(admission, 'source-index.json'), constants.O_RDONLY | constants.O_NOFOLLOW);
-    if ((await indexFile.stat()).isFile()) index = JSON.parse(await indexFile.readFile('utf8'));
-  } catch {
-    // The pin remains in the plan with no current evidence of availability.
-  } finally {
-    await indexFile?.close();
-  }
-  const regular = async path => (await lstat(path).catch(() => null))?.isFile();
-  const relative = value => typeof value === 'string' && value.split('/').every(part => part && part !== '.' && part !== '..');
-  for (const id of ids) {
-    if (id.startsWith(session + '-')) {
-      if (await regular(join(admission, 'sources', id + '.png'))) { indexed.add(id); available.add(id); }
-      continue;
-    }
-    const entry = index?.schema === 'player-source-index/2' ? index.sources?.[id] : null;
-    const origin = entry && index.roots?.[entry.root];
-    if (!origin?.path?.startsWith('.runtime/') || !relative(origin.path) || !relative(entry.relpath)
-        || !id.startsWith(origin.session_id + '-')) continue;
-    indexed.add(id);
-    try {
-      const parts = `${origin.path}/${entry.relpath}`.split('/');
-      const filename = parts.pop();
-      let parent = process.cwd();
-      for (const part of parts) {
-        parent = join(parent, part);
-        if (!(await lstat(parent)).isDirectory()) throw new HostError('invalid-input-file');
-      }
-      const png = await readBounded(join(parent, filename), signal, MAX_SOURCE_IMAGE_BYTES, true);
-      if (png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
-          && createHash('sha256').update(png).digest('hex') === entry.source?.sha256) available.add(id);
-    } catch {
-      // The retained pin renders stale when the indexed bytes cannot be verified.
-    }
-  }
-  return {indexed, available};
+/** The custodian's `player-source-availability/1` projection of the frozen Board's source pins: which are
+ * indexed (current-session store rows or frozen index entries) and which still have verified pixels. */
+function parseSourceAvailability(bytes, session) {
+  let value;
+  try { value = JSON.parse(bytes); } catch { throw new HostError('invalid-source-availability'); }
+  const ids = list => Array.isArray(list) && list.length <= 4096
+    && list.every(id => typeof id === 'string' && id.length > 0 && id.length <= 256) && new Set(list).size === list.length;
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+      || Object.keys(value).sort().join() !== 'available,indexed,schema,session'
+      || value.schema !== SOURCE_AVAILABILITY || value.session !== session || !ids(value.indexed) || !ids(value.available)
+      || value.available.some(id => !value.indexed.includes(id))) throw new HostError('invalid-source-availability');
+  return {indexed:new Set(value.indexed), available:new Set(value.available)};
 }
 
 async function validateMode(argv) {
@@ -147,20 +111,20 @@ try {
   if (mode !== 'run') throw new HostError('invalid-arguments');
   const args = parseFlags(process.argv.slice(3), new Set(['--config', '--mcp-config', '--context', '--prompt',
     '--opening', '--session', '--actor-id', '--pending-control-id', '--delivered-knowledge', '--model', '--effort',
-    '--working-state', '--working-state-out', '-o']),
-    new Set(['--knowledge-updates', '--inputs-manifest', '--operational-notes', '--parent-board-tip']));
-  const [route, mcp, context, prompt, opening, knowledge, stateBytes, operationalNotes] = await Promise.all([
+    '--working-state', '--working-state-out', '--source-availability', '-o']),
+    new Set(['--knowledge-updates', '--parent-board-tip']));
+  const [route, mcp, context, prompt, opening, knowledge, stateBytes, availability] = await Promise.all([
     readBounded(args['--config'], controller.signal), readBounded(args['--mcp-config'], controller.signal),
     readBounded(args['--context'], controller.signal), readBounded(args['--prompt'], controller.signal),
     readBounded(args['--opening'], controller.signal),
     readFile(args['--delivered-knowledge'], {encoding:'utf8', signal:controller.signal}),
     readBounded(args['--working-state'], controller.signal, WORKING_STATE_MAX_BYTES + 1, true),
-    readOperationalNotes(args, path => readBounded(path, controller.signal, INPUT_LIMIT_BYTES, true)),
+    readBounded(args['--source-availability'], controller.signal),
   ]);
   let workingState;
   try { workingState = parseWorkingState(stateBytes); }
   catch { throw new HostError('invalid-working-state'); }
-  const workingStateSources = await pinSources(args['--working-state'], workingState, args['--session'], controller.signal);
+  const workingStateSources = parseSourceAvailability(availability, args['--session']);
   const outputDir = dirname(resolve(args['--working-state-out']));
   const actorsDir = dirname(outputDir);
   const commitDir = join(basename(actorsDir) === 'actors' ? dirname(actorsDir) : outputDir, 'working-state-commits');
@@ -177,7 +141,7 @@ try {
   }
   let settlement;
   const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt, opening,
-    operationalNotes, workingState, workingStateSources, boardTip,
+    workingState, workingStateSources, boardTip,
     persistWorkingStateCommit:(ordinal, bytes) => persistWorkingStateCommit(commitDir, ordinal, bytes),
     stageWorkingState:state => stageWorkingState(args['--working-state-out'], state),
     knowledge:parseDeliveredKnowledgeJson(knowledge), knowledgeUpdates:args['--knowledge-updates'] ?? null,

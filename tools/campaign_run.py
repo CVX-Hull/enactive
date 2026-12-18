@@ -13,7 +13,6 @@ import threading
 import time
 
 from harness.application import Application
-from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.launch import OwnedTarget
 from harness.computer.protocol import read_json
 from harness.computer.runtime import ComputerRuntime
@@ -27,6 +26,7 @@ from harness.trace.stores import DRAIN_REQUEST, drain_request, sealed
 from harness.watch_terminal import ADVANCE_ELIGIBLE_OUTCOMES, RECEIPT_SCHEMA, read_watch_start
 from tools.campaign_package import (
     DELIVERED_DIRECTORY, EXPECTED_SAVE_MANIFEST, ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config,
+    verify_target,
 )
 from tools.campaign_player import run_hosts
 from tools.campaign_resume import (
@@ -69,22 +69,21 @@ def _save_evidence(directory, userdir):
     return dict(ref=SAVE_MANIFEST, sha256=digest.hexdigest(), file_count=count, manifest_bytes=total)
 
 
-def _require_launch(directory, profile, manifest_sha, lineage, *, supervised):
-    """Called under the game lock before starting native custody."""
+def _require_launch(directory, profile, manifest_sha, lineage, root):
+    """Called under the game lock before starting native custody: the supervisor's launch claim, the
+    lineage parent and the bound prepared target (executable, adapter, wrapper, cwd, userdir and lock)."""
     if file_sha256(directory / 'manifest.json') != manifest_sha:
         raise ValueError('Manifest changed after preflight')
+    verify_target(profile['target'], profile['initial_files'], root=root)
     binding = profile['lineage']
     with lineage.locked():
         head, _ = lineage.read()
         claim = head['claim']
-        if supervised:
-            read_watch_start(directory, expected_session=profile['session'], expected_manifest_sha256=manifest_sha,
-                             expected_claim_id=binding['claim_id'])
-            if claim is None or (claim['state'], claim['session'], claim['claim_id'], claim['manifest_sha256']) != (
-                    'active', profile['session'], binding['claim_id'], manifest_sha):
-                raise ValueError('Custodian lacks an active launch claim')
-        elif claim is not None:
-            raise ValueError('Standalone custodian cannot use a claimed lineage')
+        read_watch_start(directory, expected_session=profile['session'], expected_manifest_sha256=manifest_sha,
+                         expected_claim_id=binding['claim_id'])
+        if claim is None or (claim['state'], claim['session'], claim['claim_id'], claim['manifest_sha256']) != (
+                'active', profile['session'], binding['claim_id'], manifest_sha):
+            raise ValueError('Custodian lacks an active launch claim')
         if (head['checkpoint_sha256'], head['config_sha256']) != (
                 binding['parent_checkpoint_sha256'], binding['config_sha256']):
             raise ValueError('Lineage checkpoint changed before native launch')
@@ -110,11 +109,6 @@ def _drain(directory, session, watermark, deadline):
     last = dict(zip(('actor_id', 'op_seq', 'operation'), row, strict=True)) if row is not None else None
     atomic_sidecar(directory / RUNNER_DIRECTORY / DRAIN_REQUEST,
                    drain_request(session, watermark, last, deadline), durable=True)
-
-
-def _terminal_input(directory, driver, settled_through):
-    """Delegate to the shared sealed-store terminal Quit-EOF predicate."""
-    return verify_terminal_input_in_store(directory, driver, settled_through)
 
 
 class _Cancellation:
@@ -188,29 +182,28 @@ def _await_admission(path: Path, session: str, token: str, stopped: _Cancellatio
     raise ValueError('Cancelled before actor admission')
 
 
-def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None = None,
-                 supervisor_pause_url: str | None = None, admission_release_file: Path | None = None,
-                 admission_release_token: str | None = None, supervisor_fd: int | None = None, root: Path | None = None) -> dict:
+def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, supervisor_pause_url: str,
+                 admission_release_file: Path, admission_release_token: str, supervisor_fd: int,
+                 root: Path | None = None) -> dict:
+    """The custodian half of the one supervised launch transaction (`tools.campaign_supervision`)."""
     directory = directory.resolve(strict=True)
     effective_root = ROOT if root is None else root.resolve(strict=True)
     manifest_sha = file_sha256(directory / 'manifest.json')
     profile, route, target = preflight(directory, root=root)
     config = read_lineage_config(profile, root=root)
     session = profile['session']
-    if (set(capabilities) != {'player'}
-            or (fence_token is None) != (supervisor_pause_url is None)):
-        raise ValueError('Campaign lacks the selected broker or Pause capabilities')
-    if ((admission_release_file is None) != (admission_release_token is None)
-            or (admission_release_file is None) != (supervisor_pause_url is None)
-            or (admission_release_file is None) != (supervisor_fd is None)):
-        raise ValueError('Supervised campaign requires admission release credentials and a supervisor ownership pipe')
+    if set(capabilities) != {'player'}:
+        raise ValueError('Campaign lacks the selected broker capability')
+    if (not fence_token or not supervisor_pause_url or admission_release_file is None
+            or not admission_release_token or type(supervisor_fd) is not int):
+        raise ValueError('Supervised campaign requires Pause, admission release credentials and a supervisor ownership pipe')
     for capability in capabilities.values():
         validate_broker_url(capability)
     if file_sha256(directory / 'manifest.json') != manifest_sha:
         raise ValueError('Manifest changed after preflight')
     lineage = Lineage(effective_root / '.runtime', profile['lineage']['key'])
-    owner = OwnedTarget(directory, session, target, Path(profile['library']['path']),
-                        Path(profile['shared_lock']), storage=profile['storage'])
+    owner = OwnedTarget(directory, session, {key: target[key] for key in ('argv', 'cwd', 'env')},
+                        Path(target['adapter']['path']), Path(target['lock']), storage=profile['storage'])
     runtime = memory = server = server_thread = None
     stopped = _Cancellation(owner, supervisor_fd)
     reserved = False
@@ -252,7 +245,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
             raise ValueError('Cancelled before custody reservation')
         owner.reserve()
         reserved = True
-        _require_launch(directory, profile, manifest_sha, lineage, supervised=supervisor_pause_url is not None)
+        _require_launch(directory, profile, manifest_sha, lineage, effective_root)
         board_bytes, board = read_board(directory / 'working-state.json')
         if hashlib.sha256(board_bytes).hexdigest() != profile['files']['working-state.json']:
             raise ValueError('Frozen working state digest differs')
@@ -261,7 +254,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
         memory = Journal(player_path)
         if stopped.is_set():
             raise ValueError('Cancelled before native launch')
-        (Path(profile['shared_lock']).parent.parent / 'logs').mkdir(parents=True, exist_ok=True)
+        (effective_root / '.runtime' / 'logs').mkdir(parents=True, exist_ok=True)
         # The waiter may see EOF before start() has installed a channel or written
         # the process marker. This thread still owns the exact child and closes it.
         channel = owner.start()
@@ -278,16 +271,14 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
         pins = board_source_pins(board, source_index, Knowledge(directory / 'delivered-knowledge.json').value,
                                  session=session)
         application = Application(runtime, memory, directory / 'contexts', knowledge=directory / 'delivered-knowledge.json',
-                                  source_index=source_index, initial_agenda_refs=pins['retrievable'])
+                                  source_index=source_index, board_source_ids=pins['retrievable'])
         server, server_thread = serve(application, profile['port'], operator_stopped=stopped,
                                        fence_token=fence_token, supervisor_pause_url=supervisor_pause_url)
         atomic_sidecar(directory / 'ready.json', runtime.ready(profile['port']), durable=True)
-        if admission_release_file is not None:
-            _await_admission(admission_release_file, session, admission_release_token, stopped)
+        _await_admission(admission_release_file, session, admission_release_token, stopped)
         updates = directory / RUNNER_DIRECTORY / DELIVERED_DIRECTORY if config['live_knowledge_updates'] else None
         driver = run_hosts(directory, profile, route, application, capabilities, stopped, updates,
-            native_exit_zero=close_native, board_bytes=board_bytes, lineage=lineage, diagnostics=diagnostics,
-            standalone=supervisor_pause_url is None)
+            native_exit_zero=close_native, board_bytes=board_bytes, lineage=lineage, diagnostics=diagnostics)
         outcome = driver['outcome']
     except (Exception, KeyboardInterrupt) as exc:
         custody['error'] = f'{type(exc).__name__}: {str(exc)[:500]}'
@@ -320,7 +311,8 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
                         and tail is not None and tail['op_seq'] != driver['settled_through']
                         and owner.channel.stopped_by_native_eof):
                     driver['terminal_unacknowledged_input'] = attempt(
-                        'terminal_input', lambda: _terminal_input(directory, driver, store_seal['settled_through']))
+                        'terminal_input', lambda: verify_terminal_input_in_store(
+                            directory, driver, store_seal['settled_through']))
             if outcome in ADVANCE_ELIGIBLE_OUTCOMES and not (store_seal and save_ref and driver
                     and custody['deciding_hosts_quiescent'] and custody['normal_native_exit_zero']
                     and settled_closeout(driver, closeout)):
@@ -355,20 +347,17 @@ def main(argv=None, *, root: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
     args = parser.parse_args(argv)
-    release = os.environ.get('ENACTIVE_ADMISSION_RELEASE_FILE')
-    inherited = os.environ.get('ENACTIVE_SUPERVISOR_FD')
-    supervisor_fd = int(inherited) if inherited is not None else None
-    if supervisor_fd is not None:
-        os.set_inheritable(supervisor_fd, False)
+    # Only `tools.campaign_supervision` starts a custodian; every value below comes from it.
+    supervisor_fd = int(os.environ['ENACTIVE_SUPERVISOR_FD'])
+    os.set_inheritable(supervisor_fd, False)
     try:
         receipt = run_campaign(args.run, capabilities=json.loads(os.environ['ENACTIVE_CAMPAIGN_CAPABILITIES']),
-            fence_token=os.environ.get('ENACTIVE_FENCE_TOKEN'), supervisor_pause_url=os.environ.get('ENACTIVE_PAUSE_URL'),
-            admission_release_file=Path(release) if release else None,
-            admission_release_token=os.environ.get('ENACTIVE_ADMISSION_RELEASE_TOKEN') or None,
+            fence_token=os.environ['ENACTIVE_FENCE_TOKEN'], supervisor_pause_url=os.environ['ENACTIVE_PAUSE_URL'],
+            admission_release_file=Path(os.environ['ENACTIVE_ADMISSION_RELEASE_FILE']),
+            admission_release_token=os.environ['ENACTIVE_ADMISSION_RELEASE_TOKEN'],
             supervisor_fd=supervisor_fd, root=root)
     finally:
-        if supervisor_fd is not None:
-            os.close(supervisor_fd)
+        os.close(supervisor_fd)
     print(json.dumps(receipt))
     return 0 if receipt['outcome'] in ADVANCE_ELIGIBLE_OUTCOMES else 1
 

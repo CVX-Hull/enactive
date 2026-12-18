@@ -1,19 +1,16 @@
 """R-REGRESSION, R-STALE-DOCS, R-GAME-COUPLING: check the live model contracts offline."""
 
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import runpy
 import subprocess
 import sys
 
 import pytest
 
-from harness.curator import check, knowledge, operational_notes, session
+from harness.curator import check, knowledge, session
 from harness.player_tools import tool_specs
-from tools.curator_host import sleep, sleep_gate, sleep_model
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -213,46 +210,6 @@ def test_curator_store_worklist_caps_rows_and_utf8_deterministically(lineages):
     assert len("\n".join(lines).encode("utf-8")) <= 12_288
     assert lines[-1] == f"Omitted {len(records) - shown} of {len(records)} advisory rows."
     assert 0 < shown < 40 if lineages else shown == 40
-
-
-def test_sleep_grounding_and_frozen_notes_parity(player_wire):
-    seed_builder = runpy.run_path(str(HOST_TESTS / "llm-surface-notes.py"))
-    notes = seed_builder["document"]()
-    digest = hashlib.sha256(operational_notes.encoded(notes)).hexdigest()
-    rendered = operational_notes.render_operational_notes_block(notes, digest)
-    assert rendered.startswith("<<<BEGIN NON-AUTHORITATIVE OPERATIONAL NOTES")
-    assert rendered.endswith("<<<END NON-AUTHORITATIVE OPERATIONAL NOTES>>>")
-    assert "NOT OPERATOR_CONTRACT" in rendered
-    wire = [row for case in player_wire if "with-notes" in case["case"] for row in case["requests"]]
-    for row in wire:
-        assert json.dumps(rendered, ensure_ascii=False) in json.dumps(row["messages"], ensure_ascii=False)
-
-    assert {"tools/curator_host/sleep_model.py", "tools/curator_host/sleep_gate.py",
-            "harness/curator/operational_notes.py", "tools/player_host/operational-notes.mjs",
-            "docs/player-guide.md"} <= set(sleep.FROZEN_FILES)
-    assert all((ROOT / name).is_file() for name in sleep.FROZEN_FILES)
-    source = notes["records"][0]["temporal_anchor"]
-    observation = sleep_gate.Observation(
-        session=source["session"], op_seq=source["op_seq"], source_sha256=source["source_sha256"],
-        observed_wall=source["observed_wall"], verified_evidence=("Observed fixture view",),
-        fallible_evidence=("Actor's fallible interpretation",), mechanically_grounded=True,
-    )
-    settings = sleep_model.ModelSettings("fixture/sleep", "default")
-    ungrounded = sleep_gate.Observation(
-        session=observation.session, op_seq=observation.op_seq,
-        source_sha256=observation.source_sha256, observed_wall=observation.observed_wall,
-    )
-    assert sleep_model.request_body(settings, notes, {source["source_id"]: ungrounded}, 16_000) is None
-    wire, _ = sleep_model.request_body(settings, notes, {source["source_id"]: observation}, 16_000)
-    payload = json.loads(wire)
-    messages = payload["messages"]
-    assert payload["response_format"] == sleep_model.RESPONSE_FORMAT
-    assert operational_notes.SCHEMA in messages[0]["content"]
-    supplied = json.loads(messages[1]["content"])
-    assert [row["id"] for row in supplied["notes"]] == [row["id"] for row in notes["records"]]
-    assert supplied["observations"][0]["source_id"] == source["source_id"]
-    assert supplied["observations"][0]["verified_evidence"] == ["Observed fixture view"]
-    assert supplied["observations"][0]["fallible_evidence"] == ["Actor's fallible interpretation"]
 
 
 def _resolve_ref(schema: dict, node: dict) -> dict:

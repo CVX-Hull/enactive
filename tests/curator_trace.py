@@ -42,13 +42,13 @@ def png(color) -> bytes:
     return stream.getvalue()
 
 
-def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/19',
+def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/20',
                    session_id: str = SESSION_ID, live: bool = False, context: dict | None = None) -> None:
     source_commit = 'c' * 40
     current = dict(live_knowledge_updates=live) if schema in ('campaign-run/12', 'campaign-run/13', 'campaign-run/14') else {}
     if schema in ('campaign-run/13', 'campaign-run/14', 'campaign-run/15'):
         current['context'] = {} if context is None else context
-    if schema == 'campaign-run/19':
+    if schema == 'campaign-run/20':
         current['context'] = {} if context is None else context
         current['lineage'] = dict(parent_checkpoint_sha256=None)
         labels = dict(world=None, lineage=None) | labels
@@ -57,7 +57,7 @@ def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/1
     (session/'manifest.json').write_bytes(package)
     opening = dict(session=session_id, source_commit=source_commit,
                    manifest_sha256=hashlib.sha256(package).hexdigest(), viewer_port=54321)
-    if schema == 'campaign-run/19':
+    if schema == 'campaign-run/20':
         opening.update(schema='campaign-watch-start/5', claim_id='e' * 32)
     else:
         opening.update(schema='campaign-watch-start/4', started_wall=1.0, started_monotonic=1.0)
@@ -197,7 +197,7 @@ class _Writer:
 
         atomic_sidecar(directory/'working-state.json', serialize_working_state(empty_working_state()))
         names = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'opening.txt', 'working-state.json')
-        self.write(directory/'frozen.json', dict(schema='player-host-inputs/9', actor_id=self.actor['id'],
+        self.write(directory/'frozen.json', dict(schema='player-host-inputs/10', actor_id=self.actor['id'],
             session=self.session, knowledge_updates=None,
             files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names}))
         self.log(dict(type='host-start', schema='player-host/20', telemetry_version=20, session=self.session, actor_id=self.actor['id']))
@@ -230,7 +230,7 @@ class _Writer:
                           result=dict(isError=False, content=[dict(type='text', text='{}')])))
         call, actions = f'c{self.calls}', [dict(type='key', key='RIGHT', modifiers=[])]
         self.log(dict(type='tool-start', tool_call_id=call, tool='computer_input', arguments=dict(actions=actions)))
-        operation = dict(schema='computer-operation/2', operation_id=uuid.uuid4().hex, session=self.session,
+        operation = dict(schema='computer-operation/3', operation_id=uuid.uuid4().hex, session=self.session,
                          actor_id=self.actor['id'], kind='input', status='pending', created_wall=time.time(),
                          deadline_monotonic=time.monotonic() + 15, receipts=[], source=None, remaining={},
                          reason='Original operation in progress', handoff=None)
@@ -281,7 +281,7 @@ class _Writer:
         self.calls += 1
         call = f'x{self.calls}'
         self.log(dict(type='tool-start', tool_call_id=call, tool='player_handoff', arguments=dict(summary='go on')))
-        operation = dict(schema='computer-operation/2', operation_id=uuid.uuid4().hex, session=self.session,
+        operation = dict(schema='computer-operation/3', operation_id=uuid.uuid4().hex, session=self.session,
                          actor_id=self.actor['id'], kind='handoff', status='sealed', created_wall=time.time(),
                          deadline_monotonic=time.monotonic() + 15, receipts=[], source=None, remaining={},
                          reason='Actor sealed', handoff=None)

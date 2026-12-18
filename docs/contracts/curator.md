@@ -21,8 +21,6 @@ Terms are in the [glossary](../glossary.md).
 | [`curator-gate/3`](#gate-result-curator-gate3) | `gate.jsonl` | Gate |
 | [`curator-runner-status/3`](#live-runner-status) | Live runner `status.json` | Live runner |
 | `container-manifest/1` | [Session](#session-close-out) and [draft](#drafts) manifests | Session runner |
-| [`operational-notes/2`](#operational-notes-operational-notes2) | `.runtime/lineages/<key>/operational-notes/<sha256>.json` | Sleep consolidation (`tools/curator_host/sleep.py`) |
-| [`sleep-consolidation/2`](#sleep-consolidation-sleep-consolidation2) | `sleep-summary.json` and immutable segment receipts | Sleep consolidation (`tools/curator_host/sleep.py`) |
 
 ## Who decides what
 
@@ -606,8 +604,7 @@ most 16,384 bytes (with each loss row showing at most 8 missing terms inline).
 
 ### Live runner configuration
 
-Supervision, Resume and [Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
-validate `curator-runner-config/5`.
+Supervision and Resume validate `curator-runner-config/5`.
 An attached live runner uses the frozen curator reservation for its admission cap.
 The Python runner registers each window or hygiene proxy before dispatch and
 settles the admission from verified proxy close-outs when the runner ends.
@@ -615,8 +612,6 @@ The spend broker forwards upstream HTTP 520–524 with the same failure accounti
 as 502–504. Upstream HTTP 403 broker diagnostics retain only a bounded refusal class
 matching the player telemetry vocabulary (`credits-or-limit`, `moderation`, `auth`,
 `upstream-provider`, or `unknown`).
-[Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
-requires its own authorized `lane: "sleep"` slice.
 The reader accepts only this version and its defined fields. An omitted or `null` `flex_escalation` disables
 escalation. An object opts in and accepts only the positive integer fields
 `after_deferrals` (default 2), `cooldown_windows` (default and maximum 2), and
@@ -781,111 +776,6 @@ projection](spectator-view.md#curator-runner-status) for reading archived status
 files.
 
 <a id="boundary-grooming-summary-curator-boundary-grooming2"></a>
-<a id="operational-notes-operational-notes1"></a>
-
-### Operational Notes (`operational-notes/2`)
-
-Bounded Dual-Polarity Operational Notes are stored outside `curator-knowledge/7` as
-immutable content-addressed canonical JSON files under
-`.runtime/lineages/<lineage_key>/operational-notes/<sha256>.json`, cryptographically
-pinned by digest in `lineage-head/3`'s `operational_notes` field (`tools/lineage_head.py`).
-Each document carries `schema: "operational-notes/2"`, `lineage_key`, `world`, `lineage`,
-`revision`, `parent_sha256`, `max_tokens: 2048`, deterministic `token_count <= 2048`,
-at most `32` individually pruned active `records` (never rolling-summarized prose blobs),
-and a bounded `rejection_ledger` (at most `64` entries). Every record carries `id`,
-`polarity` (`success` or `failure`), host-validated `authority_tier` (`OBSERVED_VERIFIED`
-or `AGENT_HYPOTHESIS`; `OPERATOR_CONTRACT` is strictly rejected and reserved for frozen
-operator text), `[iff <precondition>]` observable-context scoping, concise `guidance`,
-explicit `temporal_anchor` (`session`, `op_seq`, `source_id`, `source_sha256`,
-`clock_label`, `observed_wall`), and provenance (`root_cause`, `rationale`,
-`predicted_vs_observed`, `model_id`). Rendered fields stay single-line without `[`, `]`,
-control characters, or line/paragraph separators, allow single `<` and `>`, and reject
-reserved fence (`<<<`, `>>>`) or authority markers after compatibility normalization and
-default-ignorable stripping within code-point bounds (`precondition` 200, `guidance` 400,
-`source_id` 128, `clock_label` 64). At actor start and handoff, the player host
-renders the separately frozen Notes inside the `; NOT OPERATOR_CONTRACT` fence as a
-non-authoritative model input that survives context cuts. The token count is the full
-rendered block's UTF-8 byte length divided by four and rounded up, or zero with no
-rendered input when the record list is empty. Both the Python publication gate and the
-player-host startup reader enforce the same `262,144`-byte persisted document ceiling.
-Python publication validation is the
-authoritative gate; the player-host startup reader enforces the same rules as a second
-line of defence. The curator's public-file allowlist excludes the Notes. Staging carries
-a private guard containing only Notes prose from designated fields. The projection
-redacts that prose from tool arguments and refuses other observed leaks. Public lineage
-labels and temporal anchor identifiers retain their normal meaning in the projection.
-
-<a id="sleep-consolidation-sleep-consolidation1"></a>
-
-### Sleep consolidation (`sleep-consolidation/2`)
-
-Sleep claims disjoint segments of an actively claimed run. Each segment identifies
-one session and inclusive operation and foreground attempt ranges. The worker joins
-settled operations strictly below the live watermark with completed player-host
-request batches. A later foreground request or actor settlement closes a batch.
-The worker verifies retained source bytes against the store's digests and supplies
-bounded operation observations to the model. It keeps actions, settlement and receipts
-separate from fallible actor intents, errors and reports. If the actor's `frozen.json`
-pins a Notes digest, the worker requires the matching Notes file to filter private
-prose. Typed input contributes its length. Publishing an `OBSERVED_VERIFIED` record
-or pruning one requires verified mechanical evidence from the cited operation.
-Actor interpretations use `AGENT_HYPOTHESIS`. Sleep abstains with
-`no_grounded_wake_evidence` before a call when the segment has only retained
-frames. A model response with `evidence_resolved: false` abstains with
-`noisy_or_unresolved_evidence`. Packing samples bounded observations (`MAX_PROMPT_OBSERVATIONS = 32`) across
-the segment's sorted observations subject to the budget, alternating distinct mechanical and fallible observations.
-At least one grounded observation and a completion allowance must fit the
-remaining RSI budget. The completion floor is the UTF-8 byte length of a compact delta
-restating every active record divided by four and rounded up, plus 256 tokens. The model
-receives a strict JSON Schema `response_format` and returns a closed compact delta
-(`evidence_resolved`, `upserts`, `prunes`); the host deterministically materializes
-immutable document metadata, `temporal_anchor` fields from the cited supplied observation,
-`model_id`, and `token_count` into the closed `notes`, `prunes`, `evidence_resolved` gate
-envelope. Every removed record needs one evidenced prune.
-
-`tools.curator_host.sleep --run RUN --session SESSION --world WORLD --lineage LINEAGE`
-reads actor logs under `RUN/actors` (`--evidence-dir` names a separate directory with
-the same actor layout). CLI mode validation, candidate parsing, non-Flex player-route
-binding, and socket-timeout derivation are documented in
-[inter-session Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation).
-The six-field Notes CAS binds the active lineage claim, Notes base and cursor, and
-frozen input digests. It refuses publication after close-out or Pause.
-
-The `sleep-state.sqlite3` WAL database commits the segment cursor, closed actor-log
-byte range, claim lease and token ledger transactionally. Expired claims can reopen
-the same range. An undispatched
-reservation releases its tokens. If dispatch may have spent tokens, the ledger retains
-the reservation when usage is unknown. Completed ranges and ranges with broker
-policy refusals stay consumed. Broker gateway failures release their ranges for retry
-within the remaining RSI budget. The Curator host applies its bounded HTTP retry
-policy to broker `502`–`504` and `520`–`524` responses. Exhausted gateway retries count as
-provider failures. Broker `4xx` responses use the policy refusal path.
-
-Rolling counters survive pruning of completed segment and attempt history.
-The cumulative allowance for attempts, retries and rejections is
-`floor((W - 1) / 20)` for positive foreground Wake tokens `W`. Unknown Wake usage
-contributes zero to this lower bound and marks `wake_usage_complete` false as a
-diagnostic. Verified pre-dispatch refusals contribute a known zero. Sleep abstains
-with `wake_usage_unusable_or_zero` when the lower bound is zero. If the provider
-exceeds its reservation, Sleep records the reported usage and rejects the proposal.
-
-Each consolidation atomically replaces `sleep-summary.json` in the lineage's session
-Sleep directory by default. `--out` selects a directory or a JSON file for this
-latest summary. The first receipt for each segment is immutable at
-`sleep/<session>/segments/<segment_id>.json` under the lineage directory. Later
-receipts for a retried segment use `<segment_id>-<sleep_id>.json` alongside it. A retry rejected before binding uses
-a fresh receipt ID for the suffix.
-The receipt records `wake_segment`, `disposition`, `reason`, `provenance` (the manifest, claim,
-parent checkpoint, Notes base and frozen input pin), cumulative `tokens`, and the
-deterministic `gate` result when evaluated. `notes_sha256` identifies a published Notes
-revision when the attempt changes the head. `spend_usd` reports a canonical USD amount
-when available, or null for a model call whose charge is unknown. The broker maintains
-the authoritative spend settlement. A broker refusal with
-`X-Enactive-Broker-Dispatched: 0` settles Sleep usage at zero tokens and `$0`.
-When dispatch is possible and usage is unavailable, Sleep retains the token
-reservation and marks `sleep_usage_complete` false.
-The `input_diagnostics` object records available and supplied observation counts,
-the supplied operation sequence range, request byte count and completion limit.
 
 ## Drafts
 
@@ -1104,9 +994,9 @@ A change to a format here migrates its readers and writers in the same change
 | `harness/curator/window.py`, `harness/trace/projection.py` | Session labels, `context`, frame positions and coverage stamps, from `trace-projection/4` |
 | `harness/curator/runner.py`, `tools/curator_host/live_runner.py` | Version tags, `last_admission` stamp, `provider-error` outcomes and gate results |
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes, `provider-error` exit `75`, `broker-refusal` `retry_after`, continuation notes and failed `tool-call` diagnostics |
-| `tools/curator_host/runtime.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, session summary `tool_failures` and `finish_diagnostics`, `operational-notes/2`, `sleep-consolidation/2` summaries and offline Wake error-token density |
+| `tools/curator_host/runtime.py` | Gate results and session summary `tool_failures` and `finish_diagnostics` |
 | `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/5` and `curator-fact/8` shapes to the curator (including interleaved `hygiene`) |
-| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/19`, `lineage-head/3` `operational_notes` pins and Wake-boundary fenced prompt rendering |
+| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/20`, `lineage-head/4` checkpoint fields and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/7` validation, `player-knowledge/5` reads and compact query hits, flat `part_of` article hubs, stale-premise grouping, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
-| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/16`) and delivered snapshots |
+| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps (`spectator-view/17`) and delivered snapshots |

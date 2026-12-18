@@ -52,7 +52,7 @@ def test_live_readers_never_open_the_historical_index(tmp_path, monkeypatch, mal
     actor = run.actor()
     run.step(actor, 'observe', [], F('in_play', 3600))
     directory = run.finish()
-    assert read_manifest(directory)['schema'] == 'campaign-run/19'
+    assert read_manifest(directory)['schema'] == 'campaign-run/20'
     assert read_run(directory).actors == (actor,)
     root = tmp_path / 'evaluation'
     assert evaluate(directory, FakeBinding(), root).is_file()
@@ -184,7 +184,7 @@ def test_evaluate_cli_requires_historical_selection(tmp_path, monkeypatch, capsy
     root = tmp_path / 'evals'
     arguments = ['evaluate-run', str(run), '--root', str(root)]
     assert main(arguments, binding=FakeBinding()) == 1
-    assert 'expected campaign-run/19' in capsys.readouterr().err
+    assert 'expected campaign-run/20' in capsys.readouterr().err
     assert main([*arguments, '--historical'], binding=FakeBinding()) == 0
     record = json.loads(capsys.readouterr().out)
     assert record['session'] == SESSION
@@ -630,6 +630,7 @@ def test_the_sealed_v2_plans_read_without_changing_the_sealed_store():
 
 
 def test_attempt_four_current_manifest_dispatches_into_archive(tmp_path):
+    from harness.evaluation.core.sources import EvaluationError
     from harness.historical import read_historical_manifest, run_archive_entry
 
     session = '0d9d75a35ff8e906c12d6b9390a2df9d'
@@ -642,6 +643,9 @@ def test_attempt_four_current_manifest_dispatches_into_archive(tmp_path):
     assert archive.combination.working_state == 'player-working-state/3'
     assert read_historical_manifest(tmp_path) == manifest
     path.write_text(json.dumps(dict(manifest, session='a' * 32)))
+    with pytest.raises(EvaluationError, match='not listed for historical inspection'):
+        run_archive_entry(tmp_path)  # campaign-run/19 is archive-only
+    path.write_text(json.dumps(dict(manifest, schema='campaign-run/20', session='a' * 32)))
     assert run_archive_entry(tmp_path) is None
 
 

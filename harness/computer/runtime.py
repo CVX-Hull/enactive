@@ -19,13 +19,18 @@ from harness.contracts import COMPUTER_RECEIPT, COMPUTER_SOURCE
 from .channel import NativeChannel
 from .protocol import (
     COLLECTION_MARGIN_SECONDS, GEOMETRY_KEYS, MAX_HEADER_BYTES, OPERATION_SCHEMA, READY_SCHEMA,
-    STATUS_SCHEMA, ControlError, NoDispatch, validate_actions,
+    STATUS_SCHEMA, ControlError, NoDispatch, operation_outcome, validate_actions,
 )
 from .store import SessionStore
 
 
 class OperationExpired(ControlError):
     pass
+
+
+def _unresolved_or(reply: dict[str, Any], determined: str) -> str:
+    """A native partial or unknown report leaves the request's effect unresolved."""
+    return 'unresolved' if reply['disposition'] in ('partial', 'unknown') else determined
 
 
 def request_identity(value: str | None) -> str:
@@ -201,9 +206,11 @@ class ComputerRuntime:
         return metadata
 
     def _native(self, operation: dict[str, Any], kind: str, value: dict[str, Any] | None,
-                deadline: float) -> tuple[dict[str, Any], dict[str, Any] | None, bytes | None]:
+                deadline: float, action_index: int | None = None
+                ) -> tuple[dict[str, Any], dict[str, Any] | None, bytes | None]:
         identity = self.channel.allocate_id()
-        self.store.native_intent(operation['operation_id'], identity)
+        # The request kind and action ordinal are durable before any byte is published.
+        self.store.native_intent(operation['operation_id'], identity, kind, action_index)
         try:
             reply, png = self.channel.send_prepared(identity, kind, value, deadline)
         except NoDispatch as exc:
@@ -281,10 +288,12 @@ class ComputerRuntime:
                 for a in actions:
                     if a['type'] == 'click' and (a['x'] >= geometry['width'] or a['y'] >= geometry['height']):
                         raise ControlError('Pointer exceeds original full-image coordinates')
+            delivery = (dict(actions=len(actions), delivered=0, remaining='none', reason=None)
+                        if kind == 'input' else None)
             result = dict(schema=OPERATION_SCHEMA, operation_id=identity, session=self.session,
                 actor_id=actor_id, kind=kind, status='pending', created_wall=time.time(),
                 receipts=[], source=None, storage=self._storage.copy(),
-                reason='Original operation in progress', handoff=None)
+                reason='Original operation in progress', handoff=None, delivery=delivery, observation=None)
             try:
                 seq = self.store.begin(result, actions, deadline=original,
                                        source_id=source_id if geometry is not None else None)
@@ -295,41 +304,54 @@ class ComputerRuntime:
                 self.stop('Cannot retain original intent; no input submitted')
                 raise NoDispatch('Original intent storage failed before input') from exc
             png = None
+            # Delivery and observation are separate facts: a delivered prefix stays delivered whatever
+            # happens to the screenshot, and an unresolved request is never counted either way.
+            observing = delivery is None
+            in_native = False
             try:
-                for action in actions:
+                for index, action in enumerate(actions):
                     self._guard(actor_id)
                     if time.monotonic() >= original - COLLECTION_MARGIN_SECONDS:
                         raise OperationExpired('Original operation deadline exhausted')
                     if action['type'] == 'wait':
                         self._wait(actor_id, action['seconds'], original)
-                        continue
-                    if action['type'] == 'click':
-                        action = dict(action, geometry=geometry)
-                    reply, _, _ = self._native(result, 'input', action, original)
-                    if reply['disposition'] != 'delivered':
-                        result['status'] = 'unknown' if reply['disposition'] in ('partial', 'unknown') else 'refused'
-                        result['reason'] = reply['reason']
-                        break
-                else:
-                    result['status'] = 'completed'
-                    result['reason'] = 'Basic operations completed; application effect is not certified'
+                    else:
+                        if action['type'] == 'click':
+                            action = dict(action, geometry=geometry)
+                        in_native = True
+                        reply, _, _ = self._native(result, 'input', action, original, index)
+                        in_native = False
+                        if reply['disposition'] != 'delivered':
+                            delivery.update(remaining=_unresolved_or(reply, 'refused'), reason=reply['reason'])
+                            break
+                    delivery['delivered'] += 1
+                observing = True
                 # The post-input screenshot is an observation, not a goal verdict. It
                 # is skipped, not attempted, when no collection margin remains (#396).
-                if not self.channel.stopped.is_set() and time.monotonic() < original - COLLECTION_MARGIN_SECONDS:
+                if self.channel.stopped.is_set():
+                    result['observation'] = dict(status='skipped', reason='Input fenced before observation')
+                elif time.monotonic() >= original - COLLECTION_MARGIN_SECONDS:
+                    result['observation'] = dict(status='skipped', reason='No collection margin remains')
+                else:
+                    in_native = True
                     reply, metadata, png = self._native(result, 'observe', None, original)
+                    in_native = False
                     result['source'] = metadata
-                    if reply['disposition'] != 'delivered':
-                        result['status'] = 'unknown' if reply['disposition'] in ('partial', 'unknown') else 'refused'
-                        result['reason'] = reply['reason']
-            except OperationExpired as exc:
-                result.update(status='partial', reason=str(exc))
-                self.stop(str(exc))
+                    result['observation'] = (dict(status='captured', reason=None) if metadata is not None else
+                                             dict(status=_unresolved_or(reply, 'refused'), reason=reply['reason']))
             except BaseException as exc:
-                self.stop('Operation failed; original intent/receipts remain collectible')
-                result.update(status='unknown', reason=f'{type(exc).__name__}: {str(exc)[:500]}')
+                expired = isinstance(exc, OperationExpired)
+                reason = str(exc) if expired else f'{type(exc).__name__}: {str(exc)[:500]}'
+                self.stop(reason if expired else 'Operation failed; original intent/receipts remain collectible')
+                if not observing:
+                    delivery.update(remaining='unresolved' if in_native else 'not_attempted', reason=reason)
+                    result['observation'] = dict(status='skipped', reason='Delivery ended before observation')
+                else:
+                    result['observation'] = dict(status='unresolved' if in_native else 'skipped', reason=reason)
                 if not isinstance(exc, Exception):
                     raise
             finally:
+                result['status'], result['reason'] = operation_outcome(kind, delivery, result['observation'])
                 self._finish(result)
             return result, png
 
@@ -387,7 +409,8 @@ class ComputerRuntime:
             result = dict(schema=OPERATION_SCHEMA, operation_id=identity, session=self.session,
                 actor_id=actor_id, kind='handoff', status='sealed', created_wall=now,
                 receipts=[], source=None, storage=self._storage.copy(),
-                reason='Actor sealed; successor requires actual host/MCP quiescence', handoff=issuance)
+                reason='Actor sealed; successor requires actual host/MCP quiescence', handoff=issuance,
+                delivery=None, observation=None)
             seq = self.store.begin(result, None, deadline=time.monotonic())
             if seq is None:
                 return self.store.operation(identity, actor_id)

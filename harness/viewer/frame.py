@@ -29,7 +29,6 @@ class FrameSources:
     curator_results: tuple[tuple[str, Path], ...] = ()
     curator_sessions: tuple[tuple[str, Path], ...] = ()
     curator_runner_status: Path | None = None  # the curator runner's status.json, read at each request
-    sleep_consolidation: Path | None = None  # one Sleep consolidation receipt, shown only for a run in its closed Wake range
     curator_drafts: tuple[tuple[str, Path], ...] = ()
     #: Sealed `probe-episodes/1` documents already decoded to structured anchors by the historical reader, which
     #: the viewer may not import; `--sealed-episodes FILE` supplies them (`read_sealed_episodes`), shown beside

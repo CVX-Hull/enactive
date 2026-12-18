@@ -19,7 +19,7 @@ from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 # lock, and a reader's whole hold of the shared lock fits that bound.
 STORE_READ_LOCK = 'store-read.lock'
 STORE_CLOSING_MARKER = 'store-closing.json'
-STORE_USER_VERSION = 2
+STORE_USER_VERSION = 3
 # The curator stages only projection inputs. This store carries no custody or paging state.
 STAGED_SCHEMA = 'curator-window-store/1'
 STAGED_USER_VERSION = 1

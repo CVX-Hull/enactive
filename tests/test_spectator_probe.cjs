@@ -51,14 +51,12 @@ test('the probe observes the live run read-only and records a passing probe.json
     printed_deliveries_checked: 1, printed_counts_match_api: true,
     coverage_cards_checked: 1, coverage_matches_api: true,
   });
-  assert.equal(probe.curator.sleep_consolidation.source_status, 'available');
-  assert.equal(probe.curator.rendered_sleep.open, true);
   assert.deepEqual(probe.rendered_briefing_text, {matches_api: true, rows_checked: 2, fact_ids_checked: 1});
   assert.equal(probe.curator.rendered_hints_matches_api, true);
   assert.equal(probe.curator.rendered_poll_matches_api, true);
-  assert.equal(probe.curator.rendered_sleep_matches_api, true);
-  assert.equal(probe.sibling.sleep_source_status, 'other_run');
-  assert.equal(probe.sibling.rendered_sleep_matches_api, true);
+  assert.equal(probe.sibling.http, 200);
+  assert.equal(probe.sibling.schema, probe.reads.curator.schema);
+  assert.deepEqual(Object.keys(probe.curator).sort(), ['rendered_hints_matches_api', 'rendered_poll_matches_api']);
   assert.deepEqual(
     [probe.console_errors, probe.page_errors, probe.request_failed, probe.blocked_mutations, probe.problems, probe.unexpected_http_errors],
     [[], [], [], [], [], []],

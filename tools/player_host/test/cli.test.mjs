@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
-import { readOperationalNotes } from '../operational-notes.mjs';
 import { advanceWorkingStateCut, emptyWorkingState, serializeWorkingState, serializeWorkingStateCommit,
   workingStateSha256 } from '../working-state.mjs';
 import { plan, item as legacyItem } from './plan-fixture.mjs';
@@ -19,6 +18,8 @@ const item = (ordinal, fields = {}) => legacyItem(ordinal, {progress:{decisions:
 const python=process.env.ENACTIVE_TEST_PYTHON;
 const runner=fileURLToPath(new URL('../run.mjs',import.meta.url));
 const fixture=fileURLToPath(new URL('./lifecycle-mcp.py',import.meta.url));
+/** The custodian's `player-source-availability/1` projection for the fixture session. */
+const availability=(indexed=[],available=[])=>({schema:'player-source-availability/1',session:'2'.repeat(32),indexed,available});
 async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraArgs = () => [], setup = () => {}) {
   const dir=await mkdtemp(join(tmpdir(),'pi-host-cli-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -33,10 +34,10 @@ async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraAr
   const model={id:'fixture',name:'fixture',api:'openai-completions',provider:'fixture',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,input:['text','image'],reasoning:false,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:100};
   const route={schema:'player-host/20',endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:`http://127.0.0.1:${server.address().port}/cap/${'a'.repeat(64)}`,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
   const mcp={command:resolve(python),args:[fixture,join(dir,'log'),join(dir,'pid')],cwd:dir,enabled:true,required:true,enabled_tools:enabledTools,startup_timeout_sec:3,tool_timeout_sec:1};
-  const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json'),context:join(dir,'context.txt'),knowledge:join(dir,'delivered-knowledge.json'),prompt:join(dir,'prompt.txt'),opening:join(dir,'opening.txt'),final:join(dir,'final.txt'), boardIn:join(dir,'working-state.json'), boardOut:join(dir,'working-state-final.json')};
-  await Promise.all([writeFile(paths.route,JSON.stringify(route)),writeFile(paths.mcp,JSON.stringify(mcp)),writeFile(paths.context,'Frozen player guide'),writeFile(paths.prompt,'Offline mission'),writeFile(paths.opening,'Actor opening: offline fixture.'),writeFile(paths.final,'reserved'),writeFile(paths.boardIn,serializeWorkingState(emptyWorkingState())),writeFile(paths.knowledge,JSON.stringify(emptyKnowledge()))]);
+  const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json'),context:join(dir,'context.txt'),knowledge:join(dir,'delivered-knowledge.json'),prompt:join(dir,'prompt.txt'),opening:join(dir,'opening.txt'),final:join(dir,'final.txt'), boardIn:join(dir,'working-state.json'), boardOut:join(dir,'working-state-final.json'), availability:join(dir,'source-availability.json')};
+  await Promise.all([writeFile(paths.route,JSON.stringify(route)),writeFile(paths.mcp,JSON.stringify(mcp)),writeFile(paths.context,'Frozen player guide'),writeFile(paths.prompt,'Offline mission'),writeFile(paths.opening,'Actor opening: offline fixture.'),writeFile(paths.final,'reserved'),writeFile(paths.boardIn,serializeWorkingState(emptyWorkingState())),writeFile(paths.knowledge,JSON.stringify(emptyKnowledge())),writeFile(paths.availability,JSON.stringify(availability()))]);
   await setup(paths, dir);
-  const child=spawn(process.execPath,[runner,'run','--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--opening',paths.opening,'--session','2'.repeat(32),'--actor-id','actor-3','--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--working-state',paths.boardIn,'--working-state-out',paths.boardOut,'--model','fixture','--effort','off','-o',paths.final,...await extraArgs(dir)],{cwd:dir,env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
+  const child=spawn(process.execPath,[runner,'run','--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--opening',paths.opening,'--session','2'.repeat(32),'--actor-id','actor-3','--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--working-state',paths.boardIn,'--working-state-out',paths.boardOut,'--source-availability',paths.availability,'--model','fixture','--effort','off','-o',paths.final,...await extraArgs(dir)],{cwd:dir,env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
   t.after(()=>{if(child.exitCode===null) child.kill('SIGKILL');});
   let stdout='',stderr='';child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
   child.stdin.on('error',()=>{});
@@ -432,18 +433,13 @@ for (const [name, prepare, verify] of [
   }
 }
 
-test('CLI keeps indexed ancestor provenance on opening and badges unavailable images stale', async t => {
+test('CLI keeps indexed ancestor provenance on opening and badges pins the custodian reports unavailable stale', async t => {
   const delivery = JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-7/valid/wave2-full-delivery.json', import.meta.url)));
   const ids = [...new Set(delivery.facts.filter(fact => Object.hasOwn(fact.scope, 'world')
     && ['same','inherited'].includes(fact.branch_relation) && !fact.unverified_branch)
     .flatMap(fact => fact.citation_source_ids))].slice(0, 5);
   assert.equal(ids.length, 5);
   const unindexed = 'c'.repeat(32) + '-99';
-  const original = Buffer.from(png, 'base64');
-  const changed = Buffer.concat([original, Buffer.from('changed bytes')]);
-  const invalid = Buffer.from('corrupt header');
-  const digests = [original, original, invalid, original, original]
-    .map(bytes => createHash('sha256').update(bytes).digest('hex'));
   let projected, opening;
   const run = await cli(t, async (req, res) => {
     const chunks = [];
@@ -456,24 +452,12 @@ test('CLI keeps indexed ancestor provenance on opening and badges unavailable im
     res.writeHead(200, {'content-type':'text/event-stream'});
     res.end(await reply().text());
   }, {}, ['observe'], undefined, async (paths, dir) => {
-    const actor = join(dir, 'actors', 'actor-3');
-    const origin = '.runtime/ancestor';
-    const linked = '.runtime/linked-ancestor';
-    await mkdir(actor, {recursive:true});
-    await mkdir(join(dir, origin, 'sources'), {recursive:true});
-    await symlink('ancestor', join(dir, linked), 'dir');
-    await symlink('sources', join(dir, origin, 'frames'), 'dir');
-    paths.boardIn = join(actor, 'working-state.json');
+    // The host reads only the custodian's projection; a stray source index or image beside it is ignored.
     const boardState = plan([...ids, unindexed].map((id, i) => item(i + 1, {refs:[{kind:'source_id', id}]})));
-    const session_id = ids[0].split('-')[0];
-    const index = {schema:'player-source-index/2', roots:{ancestor:{path:origin, session_id}, linked:{path:linked, session_id}},
-      sources:Object.fromEntries(ids.map((id, i) => [id, {root:i === 3 ? 'linked' : 'ancestor',
-        relpath:`${i === 4 ? 'frames' : 'sources'}/${id}.png`,
-        source:{sha256:digests[i]}}]))};
-    const images = [original, changed, invalid, original, original];
     await Promise.all([writeFile(paths.boardIn, serializeWorkingState(boardState)),
-      writeFile(paths.knowledge, JSON.stringify(delivery)), writeFile(join(dir, 'source-index.json'), JSON.stringify(index)),
-      ...ids.map((id, i) => writeFile(join(dir, origin, 'sources', `${id}.png`), images[i]))]);
+      writeFile(paths.knowledge, JSON.stringify(delivery)),
+      writeFile(join(dir, 'source-index.json'), JSON.stringify({schema:'player-source-index/2', roots:{}, sources:{}})),
+      writeFile(paths.availability, JSON.stringify(availability(ids, ids.slice(0, 1))))]);
   });
   assert.equal((await run.finished)[0], 0);
   const badges = new Map(projected.items.map(row => [row.refs[0].id, row.refs[0].premise]));
@@ -489,10 +473,20 @@ test('CLI refuses the retired flags and invalid Board input before provider cont
   assert.equal((await invalid.finished)[0], 1);
   assert.deepEqual(invalid.read().events.map(({type,reason,requests})=>[type,reason,requests]),
     [['settled','invalid-working-state',0]]);
-  const retired = await cli(t, () => assert.fail('no inference for a retired flag'), {}, ['observe'],
-    dir => ['--agenda',join(dir,'retired.json')]);
-  assert.equal((await retired.finished)[0], 1);
-  assert.equal(retired.read().events.at(-1).reason,'invalid-arguments');
+  for (const flag of ['--agenda', '--operational-notes', '--inputs-manifest']) {
+    const retired = await cli(t, () => assert.fail('no inference for a retired flag'), {}, ['observe'],
+      dir => [flag,join(dir,'retired.json')]);
+    assert.equal((await retired.finished)[0], 1);
+    assert.equal(retired.read().events.at(-1).reason,'invalid-arguments', flag);
+  }
+  const ids = ['2'.repeat(32) + '-1'];
+  for (const projection of [{...availability(), session:'3'.repeat(32)}, availability([], ids),
+    {...availability(), extra:true}, {...availability(), schema:'player-source-availability/0'}]) {
+    const malformed = await cli(t, () => assert.fail('no inference for a malformed availability projection'), {},
+      ['observe'], undefined, paths => writeFile(paths.availability, JSON.stringify(projection)));
+    assert.equal((await malformed.finished)[0], 1);
+    assert.equal(malformed.read().events.at(-1).reason,'invalid-source-availability', JSON.stringify(projection));
+  }
 });
 
 test('CLI refuses finish and preserves attempted spend when Board persistence fails', async t => {
@@ -508,103 +502,4 @@ test('CLI refuses finish and preserves attempted spend when Board persistence fa
   assert.ok(events.at(-1).requests >= 1);
   assert.equal(await readFile(run.paths.final, 'utf8'), 'reserved');
   assert.equal(await readFile(run.paths.boardOut, 'utf8'), 'reserved');
-});
-
-const privateGuidance = 'Private Notes sentinel for the loopback model';
-const noteArgs = dir => ['--inputs-manifest', join(dir,'frozen.json'), '--operational-notes', join(dir,'operational-notes.json')];
-const noteManifest = data => JSON.stringify({schema:'player-host-inputs/9', session:'2'.repeat(32),
-  actor_id:'actor-3', knowledge_updates:null, files:{},
-  operational_notes_sha256:createHash('sha256').update(data).digest('hex')});
-
-test('the startup reader applies the shared Operational Notes cases to published bytes', async t => {
-  const cases = JSON.parse(await readFile(new URL('../../../tests/fixtures/operational-notes-adversarial.json',
-    import.meta.url), 'utf8'));
-  const published = JSON.parse(execFileSync(python, ['-c', `
-import hashlib, json
-from harness.curator import operational_notes as notes
-from tests.test_operational_notes import ADVERSARIAL, adversarial_bytes, adversarial_document
-out = {}
-for name, case in ADVERSARIAL.items():
-    doc = adversarial_document(case)
-    raw = adversarial_bytes(doc)
-    digest = hashlib.sha256(raw).hexdigest()
-    expected = notes.render_operational_notes_block(doc, digest) if case['accept'] else None
-    out[name] = {
-        'raw': raw.hex(),
-        'expected': expected,
-        'expected_sha256': None if expected is None else hashlib.sha256(expected.encode('utf-8')).hexdigest(),
-    }
-print(json.dumps(out))
-`], {cwd:new URL('../../../', import.meta.url), encoding:'utf8'}));
-  for (const [name, {accept, empty}] of Object.entries(cases)) {
-    await t.test(name, async () => {
-      const {raw, expected, expected_sha256} = published[name];
-      const bytes = Buffer.from(raw, 'hex');
-      const read = () => readOperationalNotes({
-        '--inputs-manifest':'manifest', '--operational-notes':'notes',
-        '--session':'2'.repeat(32), '--actor-id':'actor-3',
-      }, path => path === 'manifest' ? Buffer.from(noteManifest(bytes)) : bytes);
-      if (!accept) await assert.rejects(read, {message:'invalid-operational-notes'});
-      else if (empty) assert.equal(await read(), null);
-      else {
-        const rendered = await read();
-        assert.equal(rendered, expected);
-        assert.equal(createHash('sha256').update(rendered, 'utf8').digest('hex'), expected_sha256);
-      }
-    });
-  }
-});
-
-
-async function writeNotes(paths, dir, corrupt = false) {
-  const lineageKey = createHash('sha256').update(JSON.stringify(['fixture', 'fixture'])).digest('hex').slice(0, 32);
-  const note = {schema:'operational-notes/2', lineage_key:lineageKey, world:'fixture', lineage:'fixture',
-    revision:1, parent_sha256:null, max_tokens:2048, token_count:136, rejection_ledger:[], records:[{
-      id:'fixture-note', polarity:'success', authority_tier:'OBSERVED_VERIFIED', status:'active',
-      precondition:'The fixture presents a green tile', guidance:privateGuidance,
-      provenance:{root_cause:'Missed tile', rationale:'Check color', predicted_vs_observed:'Green tile', model_id:'fixture'},
-      temporal_anchor:{session:'2'.repeat(32), op_seq:1, source_id:'2'.repeat(32) + '-1',
-        source_sha256:'b'.repeat(64), observed_wall:1.5, clock_label:null},
-      created_revision:1, last_verified_revision:1,
-    }]};
-  const data = JSON.stringify(note);
-  await writeFile(join(dir, 'operational-notes.json'), corrupt ? '{ corrupt' : data, {mode:0o600});
-  await writeFile(join(dir, 'frozen.json'), noteManifest(data), {mode:0o600});
-  await configureBoardRun(paths, {...cutRoute, model:{contextWindow:40_000}});
-}
-
-test('the CLI checks private Notes bytes before parsing or contacting the broker', async t => {
-  const run = await cli(t, () => assert.fail('Notes mismatch must prevent a broker request'),
-    {}, ['observe'], noteArgs, (paths, dir) => writeNotes(paths, dir, true));
-  assert.equal((await run.finished)[0], 1);
-  assert.equal(run.read().events.at(-1).reason, 'operational-notes-sha256-mismatch');
-});
-
-test('the CLI delivers hash-bound private Notes as a separate part across a context cut', async t => {
-  const payloads = [];
-  const run = await cli(t, async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    payloads.push(JSON.parse(Buffer.concat(chunks)));
-    if (payloads.length <= 2) {
-      await serveReply(res, reply(null, [['observe', {}]], {cost:0}));
-    } else {
-      await serveReply(res, reply(null, [['player_finish', {
-        disposition:'task_complete', report:'Done', source_ids:[], control_id:null}]]));
-    }
-  }, {}, ['observe'], noteArgs, writeNotes);
-  assert.equal((await run.finished)[0], 0, JSON.stringify(run.read()));
-  const events = run.read().events;
-  assert.ok(events.some(row => row.type === 'context-cut' && row.outcome === 'cut'));
-  const messagesWithNotes = payload => payload.messages.filter(row => JSON.stringify(row).includes(privateGuidance));
-  for (const payload of payloads) {
-    const [part, ...rest] = messagesWithNotes(payload);
-    assert.deepEqual(rest, []);
-    assert.equal(part.role, 'user');
-    assert.match(JSON.stringify(part), /NON-AUTHORITATIVE OPERATIONAL NOTES/);
-    assert.doesNotMatch(JSON.stringify(part), /Offline mission|BEGIN FALLIBLE KNOWLEDGE/);
-    assert.deepEqual(part, messagesWithNotes(payloads[0])[0]);
-  }
-  assert.doesNotMatch(await readFile(run.paths.prompt, 'utf8'), new RegExp(privateGuidance));
-  assert.doesNotMatch(JSON.stringify(events), new RegExp(privateGuidance));
 });

@@ -25,11 +25,11 @@ def test_contract_generator_checks_the_current_file_and_reports_drift(tmp_path):
     shutil.copyfile(contracts.__file__, package / 'contracts.py')
     generated = tmp_path / contracts.GENERATED_PATH
     generated.parent.mkdir(parents=True)
-    generated.write_bytes(contracts.render_js().replace(b'computer-status/3', b'computer-status/2'))
+    generated.write_bytes(contracts.render_js().replace(b'computer-status/4', b'computer-status/3'))
     drifted = subprocess.run([*command, '--check'], cwd=tmp_path, capture_output=True, text=True)
     assert drifted.returncode == 1
     assert 'web/app/contracts.js:' in drifted.stderr
-    assert 'computer-status/2' in drifted.stderr and 'computer-status/3' in drifted.stderr
+    assert 'computer-status/3' in drifted.stderr and 'computer-status/4' in drifted.stderr
     assert 'python -m harness.contracts --write' in drifted.stderr
     subprocess.run([*command, '--write'], cwd=tmp_path, check=True)
     assert generated.read_bytes() == (contracts.ROOT / contracts.GENERATED_PATH).read_bytes()

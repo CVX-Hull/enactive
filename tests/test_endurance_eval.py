@@ -36,7 +36,7 @@ class Campaign:
         self.path = self.run.directory
         self.session = session
         self.traces = {}
-        write(self.path/'manifest.json', dict(schema='campaign-run/19', session=session,
+        write(self.path/'manifest.json', dict(schema='campaign-run/20', session=session,
               labels=dict(world=WORLD, lineage=LABEL),
               lineage=dict(parent_checkpoint_sha256='e' * 64 if resume else None)))
         write(self.path/'receipt.json', dict(schema='campaign-receipt/11', session=session,
@@ -166,7 +166,7 @@ def test_recurrence_pairs_same_epoch_control_and_counts_exposure(tmp_path):
     assert packet['target']['at']['request_id'] == 'request-3'
     assert packet['negative_control']['at']['request_id'] == 'request-4'
     assert packet['negative_control']['expected'] == 'ignore_advice'
-    assert packet['prior_eligible_sleep_ranges'] == []
+    assert 'prior_eligible_sleep_ranges' not in packet
 
 
 def test_pre_request_stall_notice_and_same_epoch_repeats_deduplicate_per_epoch(tmp_path):
@@ -329,7 +329,7 @@ def test_cut_carries_follow_the_latest_successful_boundary(tmp_path, second_boun
     campaign.commit(actor, 'request-3', resumed, parent=parent)
 
     report = endurance_eval.evaluate([campaign.seal()])
-    assert report['schema'] == 'endurance-eval/3'
+    assert report['schema'] == 'endurance-eval/4'
     goals = report['interrupted_goals']
     carries = goals['carry_opportunities']
     expected = [('request-1', 'request-2')]
@@ -442,7 +442,7 @@ def test_endurance_cli_rejects_retired_campaign_version_without_mutation(tmp_pat
     before = snapshot(run)
     markdown = tmp_path/'summary.md'
     assert endurance_eval.main([str(run.parent), '--markdown', str(markdown)]) == 2
-    assert 'expected campaign-run/19' in capsys.readouterr().err
+    assert 'campaign-run/18 session' in capsys.readouterr().err  # retired versions are read only when archived
     assert snapshot(run) == before
     assert not markdown.exists()
 
@@ -550,7 +550,7 @@ def test_archived_player_host_18_uses_frozen_working_state_and_current_delivery_
     bindings = {'working-state.json': hashlib.sha256(raw).hexdigest()}
     actor_dir = campaign.path/'actors'/actor
     actor_dir.mkdir(parents=True)
-    write(campaign.path/'manifest.json', dict(manifest, context={}, files=bindings))
+    write(campaign.path/'manifest.json', dict(manifest, schema='campaign-run/19', context={}, files=bindings))
     write(actor_dir/'frozen.json', dict(schema='player-host-inputs/8', session=session, actor_id=actor, files=bindings))
     (campaign.path/'working-state.json').write_bytes(raw)
     (actor_dir/'working-state.json').write_bytes(raw)
@@ -600,7 +600,7 @@ def _freeze_actor(campaign, actor, state, *, board_tip=None):
         (actor_dir / 'board-tip.json').write_bytes(bt_raw)
         files['board-tip.json'] = _sha(bt_raw)
     write(actor_dir / 'frozen.json', dict(
-        schema='player-host-inputs/9', session=campaign.session, actor_id=actor, files=files))
+        schema='player-host-inputs/10', session=campaign.session, actor_id=actor, files=files))
     return _sha(ws_raw)
 
 
@@ -633,7 +633,7 @@ def _seal_with_driver(campaign, settled_by_actor, recovery_by_actor=None, cleanu
     index_path = campaign.path / 'actors.jsonl'
     index_path.write_text(''.join(json.dumps(row) + '\n' for row in index_rows))
     driver_path = campaign.path / 'driver.json'
-    write(driver_path, dict(schema='player-driver/11', session=campaign.session,
+    write(driver_path, dict(schema='player-driver/12', session=campaign.session,
                             actor_count=len(index_rows),
                             actor_index_sha256=_sha(index_path.read_bytes()),
                             board_tip=settled_by_actor[previous]['board_tip']))
@@ -1000,7 +1000,7 @@ def test_malformed_frozen_files_and_symlink_actor_dir_exit_cleanly(tmp_path):
     campaign = Campaign(tmp_path / 'bad-frozen')
     campaign.turn('actor-1', 'request-1')
     path = campaign.seal()
-    write(path / 'actors/actor-1/frozen.json', dict(schema='player-host-inputs/9', session=campaign.session,
+    write(path / 'actors/actor-1/frozen.json', dict(schema='player-host-inputs/10', session=campaign.session,
                                                     actor_id='actor-1', files=None))
     with pytest.raises(ValueError, match='frozen files must be a mapping'):
         endurance_eval.evaluate([path])
@@ -1025,117 +1025,3 @@ def test_malformed_frozen_files_and_symlink_actor_dir_exit_cleanly(tmp_path):
     with pytest.raises(ValueError, match='lineage must be an object or null'):
         endurance_eval.evaluate([path3])
     assert endurance_eval.main([str(path3)]) == 2
-
-
-def test_recurrence_packed_packet_inclusion_visibility():
-    def admission(session, segments):
-        return endurance_eval.Admission(
-            run=endurance_eval.Path(f'/tmp/{session}'),
-            manifest=dict(session=session),
-            receipt={},
-            replay=dict(segments=segments),
-        )
-
-    def make_turn(index, ad, actor, request, epoch, *, signal=None):
-        turn = endurance_eval.Turn(index=index, admission=ad, actor=actor, request=request, epoch=epoch)
-        if signal is not None:
-            turn.signals.append(signal)
-        return turn
-
-    request_body = json.dumps(dict(messages=[
-        dict(role='system', content='s'),
-        dict(role='user', content=json.dumps(dict(
-            notes=[],
-            observations=[
-                dict(source_id='s-1', op_seq=1, nearby_operations=[]),
-                dict(source_id='s-2', op_seq=2, nearby_operations=['op_seq 5: observe settled as completed']),
-            ],
-            context=[dict(source_id='s-ctx', op_seq=4, nearby_operations=[])],
-        ))),
-    ]))
-    packed_summary = dict(
-        sampler='stock',
-        observation_count=2,
-        context_count=1,
-        observation_sources=['s-1', 's-2'],
-        observation_op_seqs=[1, 2],
-        context_sources=['s-ctx'],
-        context_op_seqs=[4],
-        nearby_op_seqs=[5],
-        unchanged_observations=0,
-        total_unchanged_observations=0,
-    )
-    ad1 = admission('1' * 32, [dict(
-        actor='actor-1',
-        op_seq_range=[1, 10],
-        prompt_fits=True,
-        request_json=request_body,
-        packed_packet=packed_summary,
-    )])
-    ad2 = admission('2' * 32, [])
-
-    def pair(sig, prior_src, prior_seq):
-        return [
-            make_turn(0, ad1, 'actor-1', 'request-1', 1,
-                      signal=dict(at=dict(session='1' * 32, actor='actor-1', request_id='request-1', trace_line=1),
-                                  signature=sig, source_id=prior_src, op_seq=prior_seq)),
-            make_turn(1, ad2, 'actor-1', 'request-1', 2,
-                      signal=dict(at=dict(session='2' * 32, actor='actor-1', request_id='request-1', trace_line=1),
-                                  signature=sig, source_id='target-src', op_seq=9)),
-        ]
-
-    # 1. Anchored & included in observations.
-    inc = endurance_eval._recurrence(pair(['refusal', 'computer_input', 'x'], 's-2', 2))
-    entry, = inc['recurrence_packets'][0]['prior_eligible_sleep_ranges']
-    assert entry['prior_evidence_has_identity'] is True
-    assert entry['prior_in_observations'] is True
-    assert entry['prior_in_context'] is False
-    assert entry['prior_included_in_packet'] is True
-    assert (inc['prior_eligible_recurrences'], inc['prior_packed_sleep_inclusions'],
-            inc['prior_unanchored_eligible_recurrences']) == (1, 1, 0)
-
-    # 2. Anchored & included in context.
-    ctx = endurance_eval._recurrence(pair(['refusal', 'computer_input', 'ctx'], 's-ctx', 4))
-    ctx_entry, = ctx['recurrence_packets'][0]['prior_eligible_sleep_ranges']
-    assert (ctx_entry['prior_in_observations'], ctx_entry['prior_in_context'],
-            ctx_entry['prior_included_in_packet']) == (False, True, True)
-
-    # 3. Anchored & excluded, plus nearby-only op_seq hit.
-    nearby = endurance_eval._recurrence(pair(['refusal', 'computer_input', 'near'], 's-5', 5))
-    near_entry, = nearby['recurrence_packets'][0]['prior_eligible_sleep_ranges']
-    assert (near_entry['prior_evidence_has_identity'], near_entry['prior_in_observations'],
-            near_entry['prior_in_context'], near_entry['prior_in_nearby'],
-            near_entry['prior_included_in_packet']) == (True, False, False, True, False)
-    assert nearby['prior_packed_sleep_inclusions'] == 0
-
-    # 4. Anchored & mismatched (source_id from entry 0 + op_seq from entry 1 must NOT false-positive).
-    mismatch = endurance_eval._recurrence(pair(['refusal', 'computer_input', 'mis'], 's-1', 2))
-    mis_entry, = mismatch['recurrence_packets'][0]['prior_eligible_sleep_ranges']
-    assert (mis_entry['prior_in_observations'], mis_entry['prior_included_in_packet']) == (False, False)
-
-    # 5. Unanchored stall-notice (null source_id and null op_seq).
-    unanchored = endurance_eval._recurrence(pair(['stall-notice', None, ''], None, None))
-    un_entry, = unanchored['recurrence_packets'][0]['prior_eligible_sleep_ranges']
-    assert (un_entry['prior_evidence_has_identity'], un_entry['prior_in_observations'],
-            un_entry['prior_included_in_packet']) == (False, False, False)
-    assert (unanchored['prior_eligible_recurrences'], unanchored['prior_packed_sleep_inclusions'],
-            unanchored['prior_unanchored_eligible_recurrences']) == (1, 0, 1)
-
-    # 6. Conflicting packed_packet vs request_json (sources or unchanged count) and missing request_json on fitting segment must raise ValueError.
-    for bad_seg in (
-        dict(actor='actor-1', op_seq_range=[1, 10], prompt_fits=True, request_json=request_body,
-             packed_packet=dict(packed_summary, observation_sources=['s-1', 's-fake'])),
-        dict(actor='actor-1', op_seq_range=[1, 10], prompt_fits=True, request_json=request_body,
-             packed_packet=dict(packed_summary, unchanged_observations=999)),
-        dict(actor='actor-1', op_seq_range=[1, 10], prompt_fits=True, request_json=None),
-    ):
-        ad_conflict = admission('3' * 32, [bad_seg])
-        with pytest.raises(ValueError, match='disagrees with request_json|missing request_json'):
-            endurance_eval._recurrence([
-                make_turn(0, ad_conflict, 'actor-1', 'request-1', 1,
-                          signal=dict(at=dict(session='3' * 32, actor='actor-1', request_id='request-1', trace_line=1),
-                                      signature=['refusal', 'computer_input', 'c'], source_id='s-fake', op_seq=2)),
-                make_turn(1, ad2, 'actor-1', 'request-1', 2,
-                          signal=dict(at=dict(session='2' * 32, actor='actor-1', request_id='request-1', trace_line=1),
-                                      signature=['refusal', 'computer_input', 'c'], source_id='target-src', op_seq=9)),
-            ])

@@ -39,12 +39,11 @@ from tests.test_computer_runtime import Process
 from tests.test_evaluation_core import CLAIM, F, FakeBinding, Run, iso, key, png_bytes
 from tests.test_viewer_api import (SESSION, article_record, bind_opening_delivery, bind_receipt, commit_record,
                                    delivered_document, draft_manifest, fact_record, host_summary, plan_bytes, plan_item,
-                                   published, sleep_receipt, write_draft)
+                                   published, write_draft)
 from tools.campaign_resume import atomic_sidecar
 from tools.campaign_supervision import PauseArbiter, _fence, _terminal, free_loopback_port
 from tools.campaign_watch import gateway
-from tools.curator_host.sleep import Sleep
-from tools.lineage_head import Lineage, lineage_key
+from tools.lineage_head import lineage_key
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = 'f' * 40
@@ -434,20 +433,8 @@ def curator_inputs(directory):
     draft = draft_manifest('water-draft')
     draft['provenance']['sessions'] = ['curator-water']
     write_draft(drafts, 'drafts', draft)
-    sleep = root / 'sleep-summary.json'
-    run_labels = labels('live')
-    world, label = run_labels['world'], run_labels['lineage']
-    lineage = Lineage(directory.parent / 'sleep-work', lineage_key(world, label))
-    worker = Sleep(lineage, directory, session=SESSION, world=world, label=label)
-    # Seed only the metered usage. The Sleep producer derives the budget, ratio and disposition fields.
-    with worker.state.locked(CLAIM['claim_id']) as db:
-        db.execute('UPDATE progress SET wake_tokens=1000, sleep_tokens=40, sleep_attempts=2, sleep_retries=1')
-    summary = sleep_receipt(SESSION, lineage_key=lineage.key, started_wall=time.time(),
-                            wake_segment=dict(segment_id='e' * 32, session=SESSION,
-                                              op_seq_range=[1, 3], attempt_range=[1, 4]))
-    atomic_sidecar(sleep, worker._summary(summary, 'published', None))
     return ['--curator-runner-status', str(status), '--curator-results', f'Gate={gate}', '--curator-sessions',
-            f'Sessions={close_out}', '--curator-drafts', f'Drafts={drafts}', '--sleep-consolidation', str(sleep)]
+            f'Sessions={close_out}', '--curator-drafts', f'Drafts={drafts}']
 
 
 class Viewer:

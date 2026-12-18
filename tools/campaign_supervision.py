@@ -352,14 +352,11 @@ def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_ov
         routes.update(broker_routes(config, secret))
     broker = SpendBroker(ledger, routes, hold_until_admitted=True)
     broker.start()
-    caps = {}
-    sleep_supported = '/api/v1/chat/completions' in player.provider.routes
-    for lane, route_name, enabled in (
-            ('player', 'player', True),
-            ('curator', 'curator', config is not None), ('sleep', 'player', sleep_supported)):
-        if enabled:
-            caps[lane] = broker.issue_token(lane, profile['session'], session_dir=directory,
-                                            route=route_name)['base_url']
+    caps = {'player': broker.issue_token('player', profile['session'], session_dir=directory,
+                                         route='player')['base_url']}
+    if config is not None:
+        caps['curator'] = broker.issue_token('curator', profile['session'], session_dir=directory,
+                                             route='curator')['base_url']
     if 'curator-default' in routes:
         caps['curator_default'] = broker.issue_token('curator', profile['session'], session_dir=directory,
                                                       route='curator-default')['base_url']
@@ -545,7 +542,7 @@ def _probe_json(port: int, path: str, timeout: float) -> dict | None:
 
 
 def _ready_marker(directory: Path, session: str, port: int) -> bool:
-    """The custodian has published a valid bounded `computer-ready/2` marker for this session and port."""
+    """The custodian has published a valid bounded `computer-ready/3` marker for this session and port."""
     try:
         ready = read_json(directory / 'ready.json', 65536)
     except (OSError, ValueError):
@@ -616,8 +613,6 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             claim_id=profile['lineage']['claim_id'], source_commit=profile['source_commit'], viewer_port=port)
     broker = child = viewer = runner = wake = gateway = gateway_thread = None
     token = secrets.token_hex(32)
-    sleep_capability = directory / 'private' / 'sleep-broker-url'
-    sleep_published = False
     interrupted = False
     ownership_write = None
     stopped_broker = None
@@ -714,7 +709,6 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                 and type(target) is dict and type(target.get('window_id')) is int and target['window_id'] > 0)
 
     staged_admission = admission_file.with_suffix('.json.tmp')
-    staged_sleep = sleep_capability.with_suffix('.tmp')
     try:
         broker, caps, expires = _broker(profile, route, config, directory, root=effective_root,
                                         upstream_override=upstream_override)
@@ -734,7 +728,6 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             *[arg for value in curator_results for arg in ('--curator-results', value)],
             *[arg for value in curator_sessions for arg in ('--curator-sessions', value)],
             *[arg for value in curator_drafts for arg in ('--curator-drafts', value)],
-            '--sleep-consolidation', str(lineage.path / 'sleep' / profile['session'] / 'sleep-summary.json'),
             *(['--curator-runner-status', str(directory / RUNNER_DIRECTORY / 'status.json')] if config else [])])
         released = ready('viewer', viewer_ready, [('Viewer', viewer)])
         if released:
@@ -768,37 +761,24 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         admitted = False
         if released:
             admission_file.parent.mkdir(parents=True, exist_ok=True)
-            staged_files = [(staged_admission, (canonical(dict(session=profile['session'], token=admission_token)) + '\n').encode())]
-            if 'sleep' in caps:
-                staged_files.append((staged_sleep, (caps['sleep'] + '\n').encode()))
-            for staged_path, payload in staged_files:
-                fd = os.open(staged_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, 'wb') as stream:
-                    stream.write(payload)
-                    stream.flush()
-                    os.fsync(stream.fileno())
+            payload = (canonical(dict(session=profile['session'], token=admission_token)) + '\n').encode()
+            fd = os.open(staged_admission, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
             owned_all = [('Custodian', child), ('Viewer', viewer)] + ([('Curator runner', runner)] if config is not None else [])
             released = ready('post-stage custodian status', custodian_ready, owned_all)
 
             def commit_admission():
-                nonlocal sleep_published
-                # Publish Sleep capability first when supported; open broker immediately before exposing release so
-                # Actor 1 never races into 403 admission-pending, and roll back both if the final rename fails.
-                if 'sleep' in caps:
-                    os.replace(staged_sleep, sleep_capability)
-                    sleep_published = True
+                # Open the broker immediately before exposing release so Actor 1 never races into
+                # 403 admission-pending, and revoke it if the final rename fails.
                 if hasattr(broker, 'open_admission'):
                     broker.open_admission()
                 try:
                     os.replace(staged_admission, admission_file)
                 except BaseException:
                     broker.revoke_all()
-                    if sleep_published:
-                        try:
-                            sleep_capability.unlink(missing_ok=True)
-                        except OSError:
-                            pass
-                        sleep_published = False
                     raise
 
             try:
@@ -808,11 +788,10 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                 if admitted:
                     sync_directory(admission_file.parent)
             finally:
-                for staged_path in (staged_admission, staged_sleep):
-                    try:
-                        staged_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                try:
+                    staged_admission.unlink(missing_ok=True)
+                except OSError:
+                    pass
         if admitted:
             if Path('/usr/bin/caffeinate').is_file():
                 wake = launch('wake', ['/usr/bin/caffeinate', '-di', '-w', str(child.pid)])
@@ -877,7 +856,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                         break
                     try:
                         live = broker.ledger.session_live_holds(
-                            profile['session'], lanes=('curator', 'sleep'), timeout=min(1.0, remaining))
+                            profile['session'], lanes=('curator',), timeout=min(1.0, remaining))
                     except sqlite3.OperationalError as exc:
                         if any(token in str(exc).lower() for token in ('locked', 'busy', 'interrupted')):
                             teardown_started.wait(min(0.05, max(0.0, quiesce_deadline - clock.monotonic())))
@@ -979,7 +958,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                     cleanup_errors.append(exc)
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
-            for path in (*([sleep_capability] if sleep_published else []), admission_file, staged_admission, staged_sleep):
+            for path in (admission_file, staged_admission):
                 try:
                     path.unlink(missing_ok=True)
                 except OSError as exc:

@@ -25,7 +25,6 @@ CAUSE_ENVELOPE_EXPIRY = 'envelope-expiring'
 CAUSE_SPEND_RESERVE = 'spend-reserve-reached'
 CAUSE_BROKER_CRASH = 'broker-crash'
 CAUSE_OPERATOR = 'operator'
-CAUSE_EXPERIMENT_POLICY = 'experiment-policy'
 
 _HEX32_RE = re.compile(r'\A[0-9a-f]{32}\Z')
 _CAUSE_RE = re.compile(r'\A[a-z0-9][a-z0-9_-]{0,63}\Z')

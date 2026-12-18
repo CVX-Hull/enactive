@@ -31,27 +31,46 @@ from tools.player_working_state import MAX_COMMIT_BYTES, read_board_commit
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSIONS = Path('.runtime/computer-sessions')
-RETIRED_REFLECTION_FIELDS = frozenset({
-    'reflection_requests_used', 'reflection_reported_usd', 'reflection_unpriced_requests',
-})
 DRIVER_FILE = 'driver.json'
 ACTOR_INDEX = 'actors.jsonl'
+#: The closed `campaign-receipt/11` record the custodian writes.
+RECEIPT_FIELDS = frozenset({'schema', 'session', 'manifest_sha256', 'started_at', 'ended_at', 'outcome', 'custody',
+                            'pause', 'driver_ref', 'store_seal', 'save_evidence_ref', 'spend'})
+#: The closed `player-driver/12` summary.
+DRIVER_FIELDS = frozenset({'schema', 'session', 'outcome', 'finish_up', 'actor_count', 'last_actor',
+                           'actor_index_sha256', 'board_tip', 'operation_tail', 'settled_through',
+                           'terminal_unacknowledged_input'})
 #: Custody facts every clean receipt reports as true.
 CLEAN_CUSTODY = ('deciding_hosts_quiescent', 'native_absence_verified', 'input_authority_revoked',
                  'normal_native_exit_zero')
-#: The closed `player-driver/11` record of a terminal input cut off by normal native exit.
-TERMINAL_INPUT_FIELDS = frozenset({'actor_id', 'op_seq', 'operation', 'kind', 'status', 'reason',
+#: The closed `player-driver/12` record of the one native request a normal native exit cut off: the
+#: tail input operation and the request's kind and (for input) action ordinal.
+TERMINAL_INPUT_FIELDS = frozenset({'actor_id', 'op_seq', 'operation', 'request_kind', 'action_index',
                                    'native_exit_zero'})
 
 
-def terminal_input_record(tail: dict) -> dict:
+def terminal_input_record(tail: dict, request_kind: str, action_index: int | None) -> dict:
     """The only `terminal_unacknowledged_input` value a sealed operation tail admits."""
-    return dict(tail, kind='input', status='unknown', reason=NATIVE_EOF_REASON, native_exit_zero=True)
+    return dict(tail, request_kind=request_kind, action_index=action_index, native_exit_zero=True)
+
+
+def _eof_cut(final: dict, request_kind: str, action_index: int | None) -> bool:
+    """Whether the tail's final record says native EOF cut off exactly this request."""
+    delivery, observation = final.get('delivery'), final.get('observation')
+    if not isinstance(delivery, dict) or not isinstance(observation, dict):
+        return False
+    if request_kind == 'input':
+        return (final.get('status') == 'unknown' and delivery.get('remaining') == 'unresolved'
+                and delivery.get('reason') == NATIVE_EOF_REASON and delivery.get('delivered') == action_index)
+    return (request_kind == 'observe' and action_index is None and final.get('status') == 'completed'
+            and delivery.get('remaining') == 'none'
+            and observation == dict(status='unresolved', reason=NATIVE_EOF_REASON))
 
 
 def verify_terminal_input_in_store(directory: Path, driver: dict, settled_through: int) -> dict | None:
     """Verify against the sealed `session.sqlite3` that the sole unsettled operation is the final actor's
-    unreceipted terminal input closed by native EOF (never fabricating receipts or advancing `settled_through`)."""
+    input whose one unreceipted native request native EOF cut off: an input action (delivery unresolved)
+    or the post-input observation after full delivery. Never fabricates receipts or advances `settled_through`."""
     store_path = directory / 'session.sqlite3'
     if store_path.is_symlink() or not store_path.is_file():
         return None
@@ -68,27 +87,28 @@ def verify_terminal_input_in_store(directory: Path, driver: dict, settled_throug
                                    'WHERE settled=0 ORDER BY seq LIMIT 2').fetchall()
             latest = db.execute('SELECT MAX(seq) FROM operations').fetchone()[0]
             # No DISTINCT: two unreceipted native intents on the tail operation must fail the single-intent rule.
-            unreceipted = db.execute('SELECT op_seq, operation FROM native_intents WHERE receipt IS NULL '
-                                     'ORDER BY op_seq LIMIT 2').fetchall()
+            unreceipted = db.execute('SELECT op_seq, operation, request_kind, action_index FROM native_intents '
+                                     'WHERE receipt IS NULL ORDER BY op_seq LIMIT 2').fetchall()
     except (OSError, ValueError, SealedStoreError, sqlite3.Error):
         return None
-    if state != (driver.get('session'), 1, settled_through) or len(unsettled) != 1:
+    if state != (driver.get('session'), 1, settled_through) or len(unsettled) != 1 or len(unreceipted) != 1:
         return None
     seq, identity, actor, kind, status, final = unsettled[0]
     tail = dict(actor_id=actor, op_seq=seq, operation=identity)
     last = driver.get('last_actor')
-    if (seq != settled_through + 1 or latest != seq or unreceipted != [(seq, identity)] or final is None
+    intent_seq, intent_operation, request_kind, action_index = unreceipted[0]
+    if (seq != settled_through + 1 or latest != seq or (intent_seq, intent_operation) != (seq, identity)
+            or kind != 'input' or final is None
             or driver.get('operation_tail') != tail or not isinstance(last, dict) or last.get('actor_id') != actor):
         return None
-    record = terminal_input_record(tail)
     try:
         final_obj = strict_loads(final)
     except ValueError:
         return None
-    if not isinstance(final_obj, dict) or (kind, status, final_obj.get('reason')) != (
-            record['kind'], record['status'], record['reason']):
+    if not isinstance(final_obj, dict) or final_obj.get('status') != status or not _eof_cut(
+            final_obj, request_kind, action_index):
         return None
-    return record
+    return terminal_input_record(tail, request_kind, action_index)
 
 
 def settled_closeout(driver: dict, receipt: dict) -> bool:
@@ -120,7 +140,10 @@ def settled_closeout(driver: dict, receipt: dict) -> bool:
             and isinstance(tail, dict) and set(tail) == {'actor_id', 'op_seq', 'operation'}
             and type(tail['op_seq']) is int and tail['op_seq'] == settled + 1
             and isinstance(last, dict) and tail['actor_id'] == last.get('actor_id')
-            and terminal == terminal_input_record(tail))
+            and terminal.get('request_kind') in ('input', 'observe')
+            and (terminal.get('action_index') is None if terminal['request_kind'] == 'observe'
+                 else type(terminal.get('action_index')) is int and terminal['action_index'] >= 0)
+            and terminal == terminal_input_record(tail, terminal['request_kind'], terminal['action_index']))
 
 
 def _verify_save_manifest(directory: Path, receipt: dict) -> None:
@@ -150,10 +173,10 @@ def _read_bounded_regular(path: Path, limit: int) -> bytes:
 
 def read_closeout_driver(directory: Path, receipt: dict, *, expected_outcome: str | None = None,
                          verify_save: bool = False) -> dict:
-    """Read the `player-driver/11` summary a clean receipt binds and verify its settled tail and sealed store."""
+    """Read the `player-driver/12` summary a clean receipt binds and verify its settled tail and sealed store."""
     from harness.contracts import CAMPAIGN_RECEIPT
 
-    if receipt.get('schema') != CAMPAIGN_RECEIPT or RETIRED_REFLECTION_FIELDS & receipt.keys():
+    if receipt.get('schema') != CAMPAIGN_RECEIPT or set(receipt) != RECEIPT_FIELDS:
         raise ValueError(f'Receipt is not a current {CAMPAIGN_RECEIPT} record')
     if expected_outcome is not None and receipt.get('outcome') != expected_outcome:
         raise ValueError(f'Receipt outcome {receipt.get("outcome")!r} disagrees with terminal {expected_outcome!r}')
@@ -174,10 +197,10 @@ def read_closeout_driver(directory: Path, receipt: dict, *, expected_outcome: st
     if hashlib.sha256(driver_bytes).hexdigest() != driver_ref.get('sha256'):
         raise ValueError('Driver record does not match the verified receipt')
     driver = strict_loads(driver_bytes.decode('utf-8'))
-    if (not isinstance(driver, dict) or driver.get('schema') != DRIVER_SCHEMA or driver.get('session') != receipt.get('session')
-            or driver.get('outcome') != receipt.get('outcome') or driver.get('actor_count') != driver_ref.get('actor_count')
-            or RETIRED_REFLECTION_FIELDS & driver.keys()
-            or 'board_tip' not in driver or file_sha256(index) != driver.get('actor_index_sha256')):
+    if (not isinstance(driver, dict) or set(driver) != DRIVER_FIELDS or driver['schema'] != DRIVER_SCHEMA
+            or driver['session'] != receipt.get('session')
+            or driver['outcome'] != receipt.get('outcome') or driver['actor_count'] != driver_ref.get('actor_count')
+            or file_sha256(index) != driver['actor_index_sha256']):
         raise ValueError(f'Driver record is not the {DRIVER_SCHEMA} summary of this receipt')
     validate_board_tip(driver['board_tip'])
     if not settled_closeout(driver, receipt):
@@ -270,8 +293,9 @@ def request_finish_up_cli(
 
 
 def prepared_userdir(profile: dict) -> Path:
-    path = Path(profile['shared_lock']).parent.parent / 'user'
-    if path != path.resolve():
+    """The userdir the bound prepared-target descriptor names; never derived from another path."""
+    path = Path(profile['target']['userdir'])
+    if not path.is_absolute() or path != path.resolve() or path.is_symlink():
         raise ValueError(f'{path}: prepared userdir must be canonical and symlink-free')
     return path
 

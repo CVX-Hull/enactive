@@ -262,12 +262,15 @@ def test_short_result_of_a_partial_or_unknown_delivery_names_the_operation_and_t
     channel.unknown = True
     raw = call(app, actor, 'computer_input', {'actions': [key()]})
     assert raw['status'] == 'unknown'
-    for status in ('unknown', 'partial'):
-        record = dict(raw, status=status)
+    prefix = {'actions': 2, 'delivered': 1, 'remaining': 'refused', 'reason': 'Unsupported basic key'}
+    for status, delivery, next_step in (('unknown', raw['delivery'], 'computer_result'),
+                                        ('partial', prefix, 'Observe before continuing')):
+        record = dict(raw, status=status, delivery=delivery)
         result = mcp_call(SimpleNamespace(config={}, call=lambda name, args: (record, None, False)), 'computer_input')
         shown = json.loads(result.content[0].text)
         assert shown['status'] == status and shown['operation_id'] == raw['operation_id']
-        assert 'never replayed' in shown['reason'] and 'computer_result' in shown['reason']
+        assert 'never replayed' in shown['reason'] and next_step in shown['reason']
+        assert 'delivery' not in shown and 'observation' not in shown
         assert 'receipts' not in shown and 'session' not in shown and 'actor_id' not in shown
         assert result.structured_content['receipts'] == actor_result(record)['receipts']
     pending = dict(raw, status='pending', source=None)

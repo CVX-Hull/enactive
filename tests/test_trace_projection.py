@@ -1,8 +1,8 @@
-"""Trace projection (`trace-projection/4`) over sealed `computer-session/2` stores, and the sealed-memory evidence reader.
+"""Trace projection (`trace-projection/4`) over sealed `computer-session/3` stores, and the sealed-memory evidence reader.
 
 The synthetic fixtures are portable and shared by the other trace and curator tests: `make_session`,
 `make_long_session` and `record_package` build the shape a sealed run has now (canonical `operations.seq`,
-numeric `actor-<N>` directories, `campaign-run/19` with `campaign-watch-start/5`). Historical `/1` stores,
+numeric `actor-<N>` directories, `campaign-run/20` with `campaign-watch-start/5`). Historical `/1` stores,
 packages and labels are read only under `harness/historical/` and are tested there.
 """
 from __future__ import annotations
@@ -33,8 +33,7 @@ SESSION_ID = 'a' * 32
 TOKEN = 'secret-custody-token-0123456789abcdef'
 BASE_URL = 'http://127.0.0.1:52341'
 ROUTE_KEY = 'provider-route-key-should-never-appear'
-NOTES_SENTINEL = 'private operational note sentinel: press the amber latch twice'
-PACKAGE = 'campaign-run/19'
+PACKAGE = 'campaign-run/20'
 
 
 @pytest.mark.parametrize(('labels', 'world'), [
@@ -120,7 +119,7 @@ def make_session(root: Path, name='s1', *, session_id=SESSION_ID) -> Path:
     (actor_dir/'actor.json').write_text(json.dumps(dict(token=TOKEN, base_url=BASE_URL, actor_id='actor-1')))
     (actor_dir/'route.json').write_text(json.dumps(dict(provider=dict(api_key=ROUTE_KEY, base_url=BASE_URL))))
     (actor_dir/'frozen.json').write_text(json.dumps(dict(
-        schema='player-host-inputs/9', actor_id='actor-1', files={'opening.txt': '0' * 64})))
+        schema='player-host-inputs/10', actor_id='actor-1', files={'opening.txt': '0' * 64})))
     (actor_dir/'host-process.json').write_text(json.dumps(dict(pid=1, argv=['host', TOKEN])))
     (actor_dir/'prompt.txt').write_text('Play the game.')
     events = [
@@ -156,7 +155,7 @@ def make_long_session(root: Path, name: str = 's1', steps: int = 12, actors: tup
         actor_dir.mkdir(parents=True)
         db.execute('INSERT INTO actors VALUES(?,?,?,?)', (directory, int(directory.split('-')[1]), 't', 'quiescent'))
         (actor_dir/'frozen.json').write_text(json.dumps(dict(
-            schema='player-host-inputs/9', actor_id=directory, files={'opening.txt': '0' * 64})))
+            schema='player-host-inputs/10', actor_id=directory, files={'opening.txt': '0' * 64})))
         (actor_dir/'prompt.txt').write_text(f'Play the game as {directory}.')
         (actor_dir/'player-final.txt').write_text(f'Actor {directory} report: everything, including the end.')
         events = [dict(type='host-start', schema='player-host/20', telemetry_version=20)]
@@ -816,7 +815,7 @@ def test_current_projection_rejects_retired_v8_frozen_inputs_manifest(tmp_path):
     record_package(session, labels=dict(world=None, lineage=None))
     (session/'actors'/'actor-1'/'frozen.json').write_text(json.dumps(dict(
         schema='player-host-inputs/8', actor_id='actor-1', files={'prompt.txt': '0' * 64})))
-    with pytest.raises(ProjectionError, match='expected current player-host-inputs/9 with opening.txt binding'):
+    with pytest.raises(ProjectionError, match='expected current player-host-inputs/10 with opening.txt binding'):
         project([session], tmp_path/'trace')
     assert no_output(tmp_path)
 
@@ -903,153 +902,7 @@ def test_a_historical_package_schema_is_not_a_live_package(tmp_path):
         project([session], tmp_path/'trace')
 
 
-@pytest.mark.parametrize('handoff', [False, True], ids=['initial-start', 'mid-lease-handoff'])
-def test_operational_notes_never_reach_the_projected_trace_or_the_received_prompt(tmp_path, handoff):
-    """The notes ride to the host beside the prompt, never in it: no projected file may hold them."""
-    actors = ('actor-1', 'actor-2') if handoff else ('actor-1',)
-    session = make_long_session(tmp_path, steps=2, actors=actors)
-    notes = json.dumps(dict(schema='operational-notes/2', records=[dict(guidance=NOTES_SENTINEL)]))
-    for directory in actors:
-        for name in ('operational-notes.json', 'operational-notes-part-1.txt', 'operational-notes-rendered.txt'):
-            (session/'actors'/directory/name).write_text(notes)
-    (session/'operational-notes.json').write_text(notes)
-    (session/'notes-head.json').write_text(notes)
-    (session/'contexts'/'operational-notes.json').write_text(notes)
-    if handoff:  # the mid-lease handoff packet's own files, beside its sealed packet
-        (session/'contexts'/'ctx-notes.json').write_text(notes)
-    out = tmp_path/'trace'
-    manifest = project([session], out)
-    assert NOTES_SENTINEL.encode() not in all_bytes(out)
-    assert not [p for p in out.rglob('*') if 'operational-notes' in p.name or p.name == 'notes-head.json']
-    for directory in actors:
-        assert (out/'s1'/directory/'received.txt').read_text() == f'Play the game as {directory}.'
-    assert 'operational-notes.json' in manifest['never_projected']
-    assert {p.name for p in (out/'s1'/'actor-1').iterdir()} == {'steps.jsonl', 'tools.jsonl', 'received.txt', 'final.txt'}
-
-
-SHORT_NOTE = 'Turn left'
-
-
-def short_note_session(tmp_path: Path) -> Path:
-    """A session whose private Notes hold one short instruction the player then typed, wrote and queried."""
-    session = make_long_session(tmp_path, steps=3, actors=('actor-1',))
-    notes = json.dumps(dict(schema='operational-notes/2', records=[dict(guidance=SHORT_NOTE, anchor='lineage-a')]))
-    (session/'actors'/'actor-1'/'operational-notes.json').write_text(notes)
-    typed = [dict(type='type', text=f'{SHORT_NOTE}!'), dict(type='key', key='RIGHT', modifiers=[])]
-    with closing(sqlite3.connect(session/'session.sqlite3')) as db:
-        db.execute("UPDATE operations SET input_json=? WHERE id='op-1'", (json.dumps(typed),))
-        db.commit()
-    events = [
-        dict(type='tool-start', tool_call_id='short-1', tool='computer_input', arguments=dict(
-            actions=[dict(type='type', text=SHORT_NOTE)], source_id=frame_id(1), intent=dict(text=f'so: {SHORT_NOTE}'))),
-        dict(type='tool-result', tool_call_id='short-1', tool='computer_input', wall_time='t',
-             result=dict(isError=False, content=[dict(type='text', text=json.dumps(dict(
-                 schema='player-computer-result/1', operation_id='op-1', status='completed')))])),
-        dict(type='tool-start', tool_call_id='short-2', tool='player_knowledge_query', arguments=dict(query=SHORT_NOTE.lower())),
-        dict(type='tool-result', tool_call_id='short-2', tool='player_knowledge_query', wall_time='t',
-             result=dict(isError=False, content=[])),
-    ]
-    with (session/'actors'/'actor-1'/'host.jsonl').open('a') as stream:
-        stream.write('\n' + '\n'.join(json.dumps(e) for e in events))
-    return session
-
-
-def test_short_private_notes_are_redacted_from_every_nested_prose_field(tmp_path):
-    """Pass 4 R2 #1: a private Note shorter than twelve characters is removed wherever prose carries it: a nested
-    `computer_input.arguments.actions[].text`, a projected step action, a nested intent and the journal, while public
-    identifiers stay as recorded and words that merely contain the Note are kept."""
-    session = short_note_session(tmp_path)
-    journal = tmp_path/'journal.sqlite3'
-    make_journal(journal)
-    with closing(sqlite3.connect(journal)) as db:
-        args = dict(text=f'{SHORT_NOTE}, then wait', source_ids=['s1'], intent='remember', cites=[])
-        db.execute('INSERT INTO calls VALUES(?,?,?,?)', ('h2', 'actor', 'player_hint', json.dumps(args)))
-        db.execute('INSERT INTO hints VALUES(?,?)', ('h2', json.dumps(dict(schema='player-hint/2', id='h2', actor_id='actor',
-                   created_wall=2, text=args['text'], source_ids=['s1'], about=[], kind=None, intent=SHORT_NOTE, cites=[]))))
-        db.commit()
-    out = tmp_path/'trace'
-    project([session], out, journal=journal)
-    assert SHORT_NOTE.encode() not in all_bytes(out)
-    calls = [json.loads(line) for line in (out/'s1'/'actor-1'/'tools.jsonl').read_text().splitlines()]
-    typed = next(call for call in calls if call['arguments'].get('source_id') == frame_id(1))
-    assert typed['arguments'] == dict(actions=[dict(type='type', text='[redacted]')], source_id=frame_id(1),
-                                      intent=dict(text='[redacted]'))
-    query = next(call for call in calls if call['tool'] == 'player_knowledge_query')
-    assert query['arguments']['query'] == 'turn left'       # matching is exact text, so another casing is the player's own
-    step = steps_of(out, 's1', 'actor-1')[0]
-    assert step['actions'] == [dict(type='type', text='[redacted]'), dict(type='key', key='RIGHT', modifiers=[])]
-    document = json.loads((out/'journal.json').read_text())
-    hint = next(row for row in document['hints'] if row['id'] == 'h2')
-    assert (hint['text'], hint['intent'], hint['source_ids']) == ('[redacted]', '[redacted]', ['s1'])
-    assert document['hints'][0]['text'] == 'out-of-window journal sentinel'
-
-
-def test_the_guard_fails_closed_if_a_short_note_reaches_unredacted_prose(tmp_path):
-    session = short_note_session(tmp_path)
-    (session/'contexts'/'ctx.json').write_text(json.dumps(dict(schema='player-handoff-context/1', context_id='ctx',
-        summary='carry on', knowledge=dict(text=f'{SHORT_NOTE} at the fork'))))   # handoff knowledge is copied, not redacted
-    with pytest.raises(ProjectionError, match='private Notes text'):
-        project([session], tmp_path/'trace')
-    assert no_output(tmp_path)
-
-
-def test_a_short_private_note_in_the_final_report_is_redacted_from_the_projected_text(tmp_path):
-    """Pass 4 R3 #1: plain-text public files are prose too. A short Note repeated in the player's final report is
-    redacted phrase by phrase, while public identifiers stay."""
-    session = short_note_session(tmp_path)
-    (session/'actors'/'actor-1'/'player-final.txt').write_text(
-        f'{SHORT_NOTE}. Then {SHORT_NOTE} again at {frame_id(1)}.\n')
-    out = tmp_path/'trace'
-    project([session], out)
-    assert SHORT_NOTE.encode() not in all_bytes(out)
-    assert (out/'s1'/'actor-1'/'final.txt').read_text() == (
-        f'[redacted]. Then [redacted] again at {frame_id(1)}.\n')
-
-
-def test_a_short_private_note_in_a_received_input_file_fails_closed(tmp_path):
-    session = short_note_session(tmp_path)
-    (session/'actors'/'actor-1'/'prompt.txt').write_text(f'Play. {SHORT_NOTE}.')   # harness inputs never carry Notes
-    with pytest.raises(ProjectionError, match='received.txt carries private Notes text'):
-        project([session], tmp_path/'trace')
-    assert no_output(tmp_path)
-
-
-@pytest.mark.parametrize('note', ['Hold\rWait', 'Notes text', 'redacted'])
-def test_a_short_private_rationale_is_removed_from_final_prose(tmp_path, note):
-    session = short_note_session(tmp_path)
-    actor = session/'actors'/'actor-1'
-    (actor/'operational-notes.json').write_text(json.dumps(dict(
-        schema='operational-notes/2', records=[dict(rationale=note)])))
-    (actor/'player-final.txt').write_bytes(f'Finished.\r\nBefore: {note}.\r\nAfter.\r'.encode())
-    out = tmp_path/'trace'
-    project([session], out)
-    final = (out/'s1'/'actor-1'/'final.txt').read_bytes()
-    assert final.startswith(b'Finished.\r\nBefore: ') and final.endswith(b'.\r\nAfter.\r')
-    assert note.encode() not in final
-
-
-def test_a_short_private_rationale_with_a_carriage_return_is_detected_in_received_input(tmp_path):
-    session = short_note_session(tmp_path)
-    actor = session/'actors'/'actor-1'
-    (actor/'operational-notes.json').write_text(json.dumps(dict(
-        schema='operational-notes/2', records=[dict(rationale='Hold\rWait')])))
-    (actor/'prompt.txt').write_bytes(b'Play. Hold\rWait.')
-    with pytest.raises(ProjectionError, match='received.txt carries private Notes text'):
-        project([session], tmp_path/'trace')
-    assert no_output(tmp_path)
-
-
-def test_the_guard_fails_closed_if_the_notes_text_reaches_a_copied_public_file(tmp_path):
-    session = make_long_session(tmp_path, steps=1, actors=('actor-1',))
-    notes = json.dumps(dict(schema='operational-notes/2', records=[dict(guidance=NOTES_SENTINEL)]))
-    (session/'actors'/'actor-1'/'operational-notes.json').write_text(notes)
-    (session/'actors'/'actor-1'/'prompt.txt').write_text(f'Play. {NOTES_SENTINEL}')  # a leak through a public file
-    with pytest.raises(ProjectionError, match='Secret guard'):
-        project([session], tmp_path/'trace')
-    assert no_output(tmp_path)
-
-
-def test_a_real_sealed_computer_session_2_store_projects_in_canonical_order(tmp_path):
+def test_a_real_sealed_computer_session_store_projects_in_canonical_order(tmp_path):
     from tests.test_trace_stores import Run
 
     run = Run(tmp_path)
@@ -1060,7 +913,7 @@ def test_a_real_sealed_computer_session_2_store_projects_in_canonical_order(tmp_
     actor = directory/'actors'/'actor-1'
     actor.mkdir(parents=True)
     (actor/'frozen.json').write_text(json.dumps(dict(
-        schema='player-host-inputs/9', actor_id='actor-1', files={'opening.txt': '0' * 64})))
+        schema='player-host-inputs/10', actor_id='actor-1', files={'opening.txt': '0' * 64})))
     (actor/'prompt.txt').write_text('Play.')
     manifest = project([directory], tmp_path/'trace')
     steps = steps_of(tmp_path/'trace', 'run', 'actor-1')

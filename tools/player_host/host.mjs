@@ -693,8 +693,9 @@ function resultSourceId(result) {
   return null;
 }
 
-/** Whether one computer input result leaves its delivery uncertain: a partial or unknown operation record, or a
- * transport receipt (no record; its first text) whose outcome is unknown. */
+/** Whether one computer input result leaves later mutations in its turn undecided: a partial record (the batch
+ * diverged from the plan after its delivered prefix) or unknown operation record, or a transport receipt (no
+ * record; its first text) whose outcome is unknown. */
 function uncertainDelivery(result, record) {
   if (record) return record.schema === 'player-computer-operation/2' && ['partial', 'unknown'].includes(record.status);
   let value;
@@ -1923,7 +1924,6 @@ export async function runHost(options) {
     requireThat(typeof options.prompt === 'string' && typeof options.context === 'string'
       && typeof options.opening === 'string' && options.opening.trim().length > 0, 'invalid-input');
     bounded(options.prompt); bounded(options.context); bounded(options.opening);
-    const notesMessage = options.operationalNotes ? userMessage(options.operationalNotes) : null;
     requireThat(options.knowledgeUpdates == null || text(options.knowledgeUpdates), 'invalid-input');
     if (fatal) throw new HostError(fatal);
     knowledge = lastAnnouncedKnowledge = boundaryKnowledge = validateKnowledge(options.knowledge);
@@ -2272,11 +2272,7 @@ export async function runHost(options) {
       });
     const fits = (tokens, outputTokens = model.maxTokens) => tokens + outputTokens < model.contextWindow;
     const baseContext = (validated, state, notices) => {
-      if (!state) {
-        const messages = withPlacedNotices(validated, notices);
-        if (notesMessage) messages.splice(2, 0, notesMessage);
-        return messages;
-      }
+      if (!state) return withPlacedNotices(validated, notices);
       const {cutMessageIndex, firstFreshMessageIndex, promptMessage, markerMessage} = state;
       const suffix = validated.slice(cutMessageIndex).map((message, offset) =>
         message.role === 'assistant' && cutMessageIndex + offset < firstFreshMessageIndex
@@ -2284,7 +2280,7 @@ export async function runHost(options) {
       // Pi keeps both the frozen system prompt and the tool table in this first message.
       const surviving = notices.filter(({at}) => at >= cutMessageIndex)
         .map(notice => ({...notice, at:notice.at - cutMessageIndex}));
-      return [validated[0], promptMessage, ...(notesMessage ? [notesMessage] : []), markerMessage, ...withPlacedNotices(suffix, surviving)];
+      return [validated[0], promptMessage, markerMessage, ...withPlacedNotices(suffix, surviving)];
     };
     const halvingStep = (remaining, threshold) => {
       if (threshold <= 0 || remaining > threshold) return 0;

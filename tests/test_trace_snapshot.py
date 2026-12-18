@@ -41,7 +41,7 @@ def prepare_actor(run: Run, actor_id: str = 'actor-1', *, operations: int = 6, f
     (directory/'working-state.json').write_text(json.dumps(dict(private='working state thread')))
     names = ('actor.json', 'route.json', 'context.txt', 'prompt.txt', 'opening.txt', 'working-state.json')
     (directory/'frozen.json').write_text(json.dumps(dict(
-        schema='player-host-inputs/9', actor_id=actor_id, session=run.session,
+        schema='player-host-inputs/10', actor_id=actor_id, session=run.session,
         files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names})))
     events = [dict(type='host-start', schema='player-host/20', telemetry_version=20, actor_id=actor_id)]
     for number in range(1, operations + 1):
@@ -209,50 +209,6 @@ def test_a_read_admitted_before_the_closing_marker_is_waited_for_and_the_store_t
     assert len(outcome['page'].operations) == 3 and outcome['page'].hold_seconds < READ_HOLD_BOUND_SECONDS
     assert seal['wal_bytes'] == 0 and not (run.directory/'store-closing.json').exists()
     assert snapshot.read_page(run.directory, closed_store=True).sealed
-
-
-def test_staged_handoff_filters_private_note_echo_and_keeps_public_identifiers(tmp_path):
-    from tests.test_trace_projection import NOTES_SENTINEL
-
-    run = Run(tmp_path)
-    run.settle(frame=True)
-    run.store.set_actor_stage('actor-1', 'quiescent')
-    _, operation, frame = run.settle('actor-2', frame=True)
-    actor = prepare_actor(run, 'actor-2', operations=1)
-    shared = 'public-survivor-lineage'
-    record_package(run.directory, session_id=run.session, labels=dict(world='world', lineage=shared))
-    notes = dict(schema='operational-notes/2', lineage=shared, records=[
-        dict(guidance=NOTES_SENTINEL, temporal_anchor=dict(source_id=frame, session=run.session))])
-    note_file = actor/'operational-notes.json'
-    note_file.write_text(json.dumps(notes))
-    frozen = actor/'frozen.json'
-    inputs = json.loads(frozen.read_text())
-    inputs['files'][note_file.name] = hashlib.sha256(note_file.read_bytes()).hexdigest()
-    frozen.write_text(json.dumps(inputs))
-
-    path = actor/'host.jsonl'
-    header, _, log = path.read_text().partition('\n')
-    hint = dict(type='tool-start', tool='player_hint', tool_call_id='hint',
-                arguments=dict(text=f'Quote: {NOTES_SENTINEL}', source_ids=[frame]))
-    answer = dict(type='tool-result', tool='player_hint', tool_call_id='hint', result={})
-    path.write_text(header + '\n' + json.dumps(hint) + '\n' + json.dumps(answer) + '\n'
-                    + log.replace('op-1', operation))
-    model = run.model()
-    try:
-        poll(run.directory, model)
-        staged = stage(run, model, tmp_path, 2, 2, 'actor-2')
-        out = tmp_path/'trace'
-        manifest = project([staged.directory], out)
-        projected = (out/'run'/'actor-2'/'tools.jsonl').read_text()
-        assert json.loads(projected.splitlines()[0])['arguments']['source_ids'] == [frame]
-        assert NOTES_SENTINEL not in projected
-        assert manifest['sessions'][0]['lineage'] == shared
-        assert (out/'frames'/f'{frame}.png').is_file()
-        assert not list(staged.directory.rglob('operational-notes.json'))
-        assert not list(out.rglob('*notes*'))
-    finally:
-        model.close()
-        run.store.connection.close()
 
 
 def test_successive_windows_resume_from_the_prior_host_byte_offset_after_restart(live, monkeypatch):

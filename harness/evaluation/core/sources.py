@@ -237,13 +237,13 @@ def _connect_readonly(path: Path) -> sqlite3.Connection:
     return connect_readonly(path, BUSY_TIMEOUT_SECONDS)
 
 
-def _operation(run_dir: Path, row: dict, sources: dict) -> Operation:
+def _operation(run_dir: Path, row: dict, sources: dict, operation_schema: str = OPERATION_SCHEMA) -> Operation:
     identity = row['id']
     where = f'{run_dir}/session.sqlite3:{identity}'
     final = loads(row['final_json'], where)
-    if (not isinstance(final, dict) or final.get('schema') != OPERATION_SCHEMA
+    if (not isinstance(final, dict) or final.get('schema') != operation_schema
             or final.get('operation_id') != identity):
-        raise EvaluationError(f'{where}: expected a settled {OPERATION_SCHEMA} operation')
+        raise EvaluationError(f'{where}: expected a settled {operation_schema} operation')
     source = final.get('source')
     source_id = source.get('source_id') if isinstance(source, dict) else None
     if source_id is None and row['frames']:
@@ -629,7 +629,7 @@ def is_pre_store_terminal(run_dir: Path, terminal: dict | None) -> bool:
 
 def read_end_facts(run_dir: Path, manifest: dict) -> EndFacts:
     """How a current run ended: the supervisor's `campaign-watch-terminal/5`, verified against the
-    `campaign-receipt/11` it binds (whose `driver_ref` names the `player-driver/11` summary), and the first
+    `campaign-receipt/11` it binds (whose `driver_ref` names the `player-driver/12` summary), and the first
     `finish-up-request/1`. A run with no terminal has not ended."""
     _require_current_manifest(run_dir / 'manifest.json', manifest)
     watch, receipt = read_terminal(run_dir, manifest)

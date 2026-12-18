@@ -20,7 +20,7 @@ connects them; player assertions never grant input custody or certify a save.
 All game-specific preparation stays outside the computer package.
 
 Start a fresh explicit session under `.runtime/computer-sessions/`, with a new
-`computer-session/2` SQLite store and exclusive launch marker **before** DB/native
+`computer-session/3` SQLite store and exclusive launch marker **before** DB/native
 creation. A selected partial directory refuses even without a DB. Never scan or
 drain old inboxes or unrelated retained sessions. The runtime rejects versions
 outside the current formats specified here. Retain upstream saves unchanged and
@@ -139,10 +139,21 @@ Clicks use a source actually returned to that actor. Keys and text need no sourc
 Validate the complete sequence before its first effect. Partial/unknown delivery
 permanently stops new input; collection retains the original IDs, never repeats it.
 
-`computer-operation/2` has `schema,operation_id,session,actor_id,kind,status,seq,
-settled_through,created_wall,receipts,source,storage,reason,handoff`. `seq` is the
+`computer-operation/3` has `schema,operation_id,session,actor_id,kind,status,seq,
+settled_through,created_wall,receipts,source,storage,reason,handoff,delivery,observation`. `seq` is the
 store insertion sequence; `settled_through` is the contiguous settled prefix when the
 operation finished; `storage` is the current storage report.
+`delivery` (input only; `null` otherwise) is `{actions,delivered,remaining,reason}`: the
+delivered prefix of the basic actions and what became of the rest (`remaining` is `none`,
+`refused`, `not_attempted` or `unresolved`; only an undelivered remainder carries a
+`reason`). `observation` is `{status,reason}` with `status` `captured`, `refused`,
+`unresolved` or `skipped`; only an uncaptured observation carries a `reason`. Delivery and
+observation are separate facts: a delivered prefix stays delivered whatever happens to the
+screenshot, and an unresolved request is counted neither way. The summary `status` derives
+from them: input is `completed` when every action was delivered (whatever the
+observation), `partial` when a delivered prefix was followed by a determined (refused or
+never attempted) remainder, `refused` when nothing was delivered and `unknown` while any
+request's effect is unresolved; an observation is `completed`, `refused` or `unknown`.
 Kinds: observe/input/handoff. Status: pending/completed/refused/partial/unknown/sealed.
 Client assigns the ID before HTTP submission; duplicates collect or refuse, never
 dispatch. Source/handoff are null unless present. MCP cancellation first requests
@@ -155,21 +166,22 @@ original receipt time. Per-read time is separate. Verify original bytes on sourc
 consumption. Full PNG remains available; derived player views disclose omissions.
 Host HTTP/time budgets are labelled separately from any custodian value.
 
-### Session store (`computer-session/2`)
+### Session store (`computer-session/3`)
 
-One SQLite store (`user_version` 2, WAL, `synchronous=FULL`) per session holds
-`operations(seq)`, a settled-only `changes(seq)` amendment log, `native_intents`,
+One SQLite store (`user_version` 3, WAL, `synchronous=FULL`) per session holds
+`operations(seq)`, a settled-only `changes(seq)` amendment log, `native_intents` (each row
+records its request kind, `input` or `observe`, and for input the action ordinal, durably
+before any byte is dispatched),
 `sources(..., state)` with `retained` or `evicted`, `frame_pins` and
 `session_state(settled_through, sealed)`. The writer is serialized and takes
 `BEGIN IMMEDIATE` for every pin or tombstone change.
 
-Storage policy is `floor_bytes`, `finish_bytes`, `recent_frame_seconds` and
+Storage policy is `finish_bytes`, `recent_frame_seconds` and
 `pin_all_frames`. After each capture the store evicts the oldest settled, unpinned
 frames older than `recent_frame_seconds` in bounded batches while available space
 (free disk minus WAL) is below `finish_bytes`. It requests finish-up
 (`disk-pressure`) only once no eligible frame remains and space is still below
-`finish_bytes`; a request already published is reused. `floor_bytes` is the
-configured lower bound reported with the policy. `pin_all_frames` pins every frame.
+`finish_bytes`; a request already published is reused. `pin_all_frames` pins every frame.
 
 An evicted source keeps its metadata and digest and commits the tombstone before the
 PNG is unlinked; reads then report `evicted`, meaning retention policy. `missing`
@@ -221,7 +233,7 @@ The custodian serves these loopback routes to the spectator and serves no page. 
 supervision the gateway ([spectator](../components/spectator.md))
 serves the page and relays them.
 
-`GET /api/status` is `computer-status/3`. It reports the target state, `stop`
+`GET /api/status` is `computer-status/4`. It reports the target state, `stop`
 disposition, operation sequence (`seq`, `settled_through`), bounded `storage`
 counts and policy, `actors`, `last_operation`, `latest_source` and
 `native_returncode`. `GET /api/source/ID` verifies and
@@ -256,7 +268,7 @@ authority renewal follows. Pause reasons never reach the actor or native stop in
 
 ## Reuse and qualification limits
 
-The spectator view API ([contract](spectator-view.md#spectator-view-api-spectator-view16))
+The spectator view API ([contract](spectator-view.md#spectator-view-api-spectator-view17))
 is a separate read-only projection of recorded data. It has no actor/native effects,
 grants no authority, replaces no current status/source and cannot block independent
 Pause. No archive, collector or semantic control API is added to these runtime ports.

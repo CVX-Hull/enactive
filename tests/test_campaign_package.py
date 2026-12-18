@@ -26,15 +26,17 @@ def test_only_selected_fresh_package_is_read(tmp_path):
 
 def first_unit(record):
     if not record['units']:
-        record['units'].append(dict(id='a', article_id=None, fact_ids=[], withheld=False))
+        record['units'].append(dict(id='a', article_id=None, fact_ids=[]))
     return record['units'][0]
 
 
 def unit_record_cases():
+    """Each departs from the one `knowledge-units/2` assignment: every unit delivered, no draw."""
     return dict(
         seed=lambda r: r.update(seed=214),
         draw_marker=lambda r: r.update(draw_sha256='0' * 64),
-        schema_only=lambda r: [r.pop(k) for k in ('version', 'seed', 'units', 'shared')],
+        retired_schema=lambda r: r.update(schema='knowledge-units/1'),
+        schema_only=lambda r: [r.pop(k) for k in ('version', 'units', 'shared')],
         missing_field=lambda r: first_unit(r).pop('fact_ids'),
         withheld=lambda r: first_unit(r).update(withheld=True),
     )
@@ -64,7 +66,7 @@ def test_package_rejects_wrong_lineage_authorization_or_private_policy(tmp_path,
         rewrite_route(directory, profile, reflection=dict(every_decisions=2, max_requests=5, timeout_seconds=10))
     write_manifest(directory, profile)
     monkeypatch.setattr(campaign_package, 'ROOT', tmp_path)
-    with git(), pytest.raises(ControlError, match='lineage|withholding|reflection'):
+    with git(), pytest.raises(ControlError, match='lineage|withholding|reflection|knowledge-units/2'):
         campaign_package.preflight(directory)
 
 
@@ -78,11 +80,11 @@ def test_freezing_writes_current_contract_without_consuming_the_claim(tmp_path):
                 if key not in ('schema', 'lineage', 'storage', 'recovery', 'finish_up')}
     frozen = campaign_package.freeze_manifest(directory, selected, lineage.read_config(), root=tmp_path)
     assert validate(directory, tmp_path)[0] == frozen
-    assert frozen['schema'] == 'campaign-run/19' and frozen['lineage']['config_sha256'] == profile['lineage']['config_sha256']
+    assert frozen['schema'] == 'campaign-run/20' and frozen['lineage']['config_sha256'] == profile['lineage']['config_sha256']
     assert path.read_bytes() != original and lineage.read()[0]['claim'] is None
 
 
-def test_freeze_manifest_and_read_manifest_reject_non_null_experiment_overlay(tmp_path):
+def test_freeze_manifest_and_read_manifest_reject_a_retired_experiment_overlay(tmp_path):
     from harness.evaluation.core.sources import EvaluationError, read_manifest
 
     directory, profile = package(tmp_path)
@@ -90,7 +92,7 @@ def test_freeze_manifest_and_read_manifest_reject_non_null_experiment_overlay(tm
     selected = {key: value for key, value in profile.items()
                 if key not in ('schema', 'lineage', 'storage', 'recovery', 'finish_up')}
     selected['experiment_overlay'] = dict(schema='experiment-overlay/2', arm='treatment')
-    with pytest.raises(ControlError, match='Experiment overlays are retired'):
+    with pytest.raises(ControlError, match='Invalid mechanical object fields'):
         campaign_package.freeze_manifest(directory, selected, lineage.read_config(), root=tmp_path)
 
     profile['experiment_overlay'] = dict(schema='experiment-overlay/2', arm='treatment')
@@ -114,7 +116,7 @@ def test_preflight_rejects_numeric_withheld_and_omitted_public_unit(tmp_path, mo
     profile_num['private_files']['units.json'] = file_sha256(units_path)
     write_manifest(directory_num, profile_num)
     monkeypatch.setattr(campaign_package, 'ROOT', tmp_path)
-    with git(), pytest.raises(ControlError, match='withholding'):
+    with git(), pytest.raises(ControlError, match='knowledge-units/2'):
         campaign_package.preflight(directory_num)
 
     # Omitting a public unit while recomputing both public and private digests must fail preflight.

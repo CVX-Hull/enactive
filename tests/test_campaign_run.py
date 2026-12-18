@@ -12,9 +12,13 @@ from unittest.mock import Mock, patch
 import pytest
 
 from harness.computer.channel import NATIVE_EOF_REASON, NativeChannel
-from harness.computer.protocol import DEFAULT_STORAGE_POLICY, OPERATION_SCHEMA, ControlError, NoDispatch
+from harness.computer.protocol import (
+    DEFAULT_STORAGE_POLICY, OPERATION_SCHEMA, ControlError, NoDispatch, operation_outcome,
+)
+from harness.contracts import COMPUTER_READY, COMPUTER_START, PLAYER_DRIVER
 from harness.computer.store import SessionStore
 from harness.jsonio import canonical, file_sha256
+from harness.prepared_app import game_lock_path
 from harness.player.knowledge import empty
 from harness.player.source_index import empty_source_index
 from harness.trace.stores import DRAIN_REQUEST, read_drain_request, sealed
@@ -48,7 +52,6 @@ def package(root, *, world='fixture-world', lineage='fixture-lineage', context=N
         'mcp-template.json': configuration('@ACTOR_CONFIG@'),
         'context.txt': 'Frozen context',
         'prompt.txt': 'Frozen mission',
-        'target.json': dict(argv=[str(root / 'native')], cwd=str(root), env={}),
         'source-index.json': empty_source_index(world, lineage),
     }
     for filename, value in values.items():
@@ -58,29 +61,32 @@ def package(root, *, world='fixture-world', lineage='fixture-lineage', context=N
     storage = dict(DEFAULT_STORAGE_POLICY)
     recovery = dict(consecutive_failures=3, failures_per_hour=10, backoff_seconds=0)
     finish_up = dict(grace_seconds=60)
-    initial = {str(root / 'options'): file_sha256(root / 'options')}
+    initial = {str(root / name): file_sha256(root / name) for name in ('options', 'native')}
+    (root / 'user').mkdir(exist_ok=True)
     curator_settings = None
     if curator is not None:
         path = directory / 'curator-runner-config.json'
         atomic_sidecar(path, curator)
         curator_settings = dict(config_sha256=file_sha256(path), drain_seconds=drain_seconds)
         initial[str(path)] = curator_settings['config_sha256']
-    config = dict(schema='lineage-config/2', lineage_key=key, world=world, live_knowledge_updates=live,
-                  curator=curator_settings, persistence={}, storage=storage, recovery=recovery,
+    config = dict(schema='lineage-config/3', lineage_key=key, world=world, live_knowledge_updates=live,
+                  curator=curator_settings, storage=storage, recovery=recovery,
                   finish_up=finish_up)
     digest = Lineage(root / '.runtime', key).write_config(config)
 
     def pin(path):
         return dict(path=str(path), sha256=file_sha256(path))
 
-    profile = dict(schema='campaign-run/19', context=context or {}, session=SESSION, source_commit=COMMIT,
+    target = dict(executable=pin(root / 'native'), adapter=pin(root / 'library'), argv=[str(root / 'native')],
+                  cwd=str(root), env={}, userdir=str(root / 'user'),
+                  lock=str(game_lock_path(root / '.runtime').resolve()))
+    profile = dict(schema='campaign-run/20', context=context or {}, session=SESSION, source_commit=COMMIT,
         labels=dict(lineage=lineage, world=world),
         files={filename: file_sha256(directory / filename) for filename in (*values, 'delivered-knowledge.json', 'working-state.json')},
         private_files={filename: hashes['private/' + filename] for filename in ('knowledge-full.json', 'units.json')},
-        initial_files=initial, native=pin(root / 'native'), library=pin(root / 'library'),
-        shared_lock=str(root / '.runtime/bridge/game.lock'), player_store=str(root / 'player.sqlite3'),
+        initial_files=initial, target=target, player_store=str(root / 'player.sqlite3'),
         host=dict(argv=[str(root / 'interpreter'), str(root / 'adapter')]), effort='off', port=8766,
-        recovery=recovery, finish_up=finish_up, storage=storage, operation_bounds={}, experiment_overlay=None,
+        recovery=recovery, finish_up=finish_up, storage=storage,
         lineage=dict(key=key, config_sha256=digest, parent_checkpoint_sha256=None, claim_id=CLAIM),
         authorization=dict(id='fixture-envelope', policy_sha256='d' * 64))
     write_manifest(directory, profile)
@@ -179,11 +185,14 @@ def test_resumed_driver_and_closeout_keep_the_tip_without_local_commits(tmp_path
     tip = dict(ordinal=3, commit_sha256=hashlib.sha256(raw).hexdigest(), state_sha256=state_sha)
     head, _ = lineage.read()
     checkpoint = dict(session='d' * 32, parent_checkpoint_sha256='e' * 64, closeout_sha256='f' * 64,
-                      save_manifest_sha256='0' * 64, board_tip=tip, knowledge_commit=None, notes_tip=None,
-                      source_catalog_tip=None)
+                      save_manifest_sha256='0' * 64, board_tip=tip)
     parent_sha = hashlib.sha256(canonical(checkpoint, sort_keys=True).encode()).hexdigest()
     lineage._write_head(dict(head, checkpoint=checkpoint, checkpoint_sha256=parent_sha))
     profile['lineage']['parent_checkpoint_sha256'] = parent_sha
+    write_manifest(directory, profile)
+    lineage.launch_start_two_phase(directory, session=SESSION, claim_id=CLAIM,
+                                  manifest_sha256=file_sha256(directory / 'manifest.json'),
+                                  viewer_port=None, source_commit=COMMIT)
     canonical_commit = lineage.path / 'board-commits' / f'{tip["commit_sha256"]}.json'
     canonical_commit.parent.mkdir()
     atomic_sidecar(canonical_commit, raw)
@@ -204,8 +213,10 @@ def test_resumed_driver_and_closeout_keep_the_tip_without_local_commits(tmp_path
                               add_actor=lambda: dict(actor_id='actor-1'), stop=Mock())
     try:
         route = json.loads((directory / 'route.json').read_bytes())
-        driver = run_hosts(directory, profile, route, SimpleNamespace(runtime=runtime), CAPS,
-                           threading.Event(), lineage=lineage, standalone=True)
+        application = SimpleNamespace(runtime=runtime, source_availability=lambda pins: dict(
+            schema='player-source-availability/1', session=SESSION, indexed=[], available=[]))
+        driver = run_hosts(directory, profile, route, application, CAPS,
+                           threading.Event(), lineage=lineage)
     finally:
         store.seal_and_close()
     runtime.stop.assert_not_called()
@@ -219,11 +230,15 @@ def test_resumed_driver_and_closeout_keep_the_tip_without_local_commits(tmp_path
     with pytest.raises(ValueError, match='Driver omitted the inherited Board tip'):
         checkpoint_board(lineage, directory, SESSION, dict(driver, board_tip=None))
     with pytest.raises(campaign_player.ControlError, match='Opening Board differs from the parent tip'):
-        campaign_player._parent_board_tip(lineage, profile, serialize_working_state(empty_working_state()), standalone=True)
+        campaign_player._parent_board_tip(lineage, profile, serialize_working_state(empty_working_state()))
+    active = lineage.read()[0]
     monkeypatch.setattr(lineage, 'read',
-                        lambda: (dict(head, checkpoint=dict(checkpoint, board_tip=None), checkpoint_sha256=parent_sha), 0))
+                        lambda: (dict(active, checkpoint=dict(checkpoint, board_tip=None)), 0))
     with pytest.raises(campaign_player.ControlError, match='Opening Board revision requires a parent tip'):
-        campaign_player._parent_board_tip(lineage, profile, (directory / 'working-state.json').read_bytes(), standalone=True)
+        campaign_player._parent_board_tip(lineage, profile, (directory / 'working-state.json').read_bytes())
+    monkeypatch.setattr(lineage, 'read', lambda: (dict(active, claim=None), 0))
+    with pytest.raises(campaign_player.ControlError, match='launch authority'):
+        campaign_player._parent_board_tip(lineage, profile, (directory / 'working-state.json').read_bytes())
     monkeypatch.undo()
 
     redirected = canonical_commit.with_name('redirected.json')
@@ -233,32 +248,54 @@ def test_resumed_driver_and_closeout_keep_the_tip_without_local_commits(tmp_path
         checkpoint_board(lineage, directory, SESSION, driver)
 
 
-def store_operation(store, n, *, actor='actor-1', kind='input', status='completed', delivered=(True,),
-                    reason='Basic operations completed; application effect is not certified'):
-    """One original operation as the runtime records it: a lost native delivery keeps no receipt."""
+CAPTURED = dict(status='captured', reason=None)
+
+
+def store_operation(store, n, *, actor='actor-1', kind='input', intents=None, delivery=None, observation=CAPTURED):
+    """One original operation as the runtime records it. `intents` are its native requests in order,
+    `(request_kind, action_index, receipted)`; an unresolved request keeps no receipt."""
+    if kind == 'input' and delivery is None:
+        delivery = dict(actions=1, delivered=1, remaining='none', reason=None)
+    if intents is None:
+        intents = [*(('input', 0, True),) * (kind == 'input'), ('observe', None, True)]
     operation = dict(schema=OPERATION_SCHEMA, operation_id=f'{n:032x}', session=SESSION, actor_id=actor, kind=kind,
                      status='pending', created_wall=100., receipts=[], source=None, storage=store.storage,
-                     reason='Original operation in progress', handoff=None)
+                     reason='Original operation in progress', handoff=None, delivery=delivery, observation=None)
     operation['seq'] = store.begin(operation, [], deadline=500.)
-    for index, receipted in enumerate(delivered):
+    for index, (request_kind, action_index, receipted) in enumerate(intents):
         native = f'{n * 16 + index:032x}'
-        store.native_intent(operation['operation_id'], native)
+        store.native_intent(operation['operation_id'], native, request_kind, action_index)
         if receipted:
             store.native_result(native, dict(schema='computer-receipt/2', id=native, session=SESSION, frame=None,
-                disposition='delivered', emitted_events=1, reason='SDL events emitted'), None)
-    store.finish(dict(operation, status=status, reason=reason))
+                disposition='delivered', emitted_events=int(request_kind == 'input'), reason='SDL events emitted'), None)
+    status, reason = operation_outcome(kind, delivery, observation)
+    store.finish(dict(operation, status=status, reason=reason, observation=observation))
     return operation
 
 
-def quit_eof(store, *, kind='input', delivered=(False,), reason=NATIVE_EOF_REASON, gap=False):
-    """The #1170 shape: settled play, then actor-2's Quit input cut off by the game's own exit."""
+def quit_eof(store, *, kind='input', cut='input', reason=NATIVE_EOF_REASON, gap=False):
+    """The #1170 shape: settled play, then actor-2's Quit input whose native request the game's own
+    exit cut off: its single action, its second action, or the observation after full delivery."""
     store.add_actor('actor-1', '1' * 64)
     store_operation(store, 1, actor='actor-1')
     store.set_actor_stage('actor-1', 'quiescent')
     store.add_actor('actor-2', '2' * 64)
-    store_operation(store, 2, actor='actor-2', kind='observe',
-                    **(dict(status='unknown', delivered=(False,), reason=NATIVE_EOF_REASON) if gap else {}))
-    store_operation(store, 3, actor='actor-2', kind=kind, status='unknown', delivered=delivered, reason=reason)
+    store_operation(store, 2, actor='actor-2', kind='observe', **(dict(
+        intents=[('observe', None, False)], observation=dict(status='unresolved', reason=NATIVE_EOF_REASON))
+        if gap else {}))
+    fenced = dict(status='skipped', reason='Input fenced before observation')
+    if kind == 'observe':
+        case = dict(intents=[('observe', None, False)], observation=dict(status='unresolved', reason=reason))
+    elif cut == 'input':
+        case = dict(intents=[('input', 0, False)], observation=fenced,
+                    delivery=dict(actions=1, delivered=0, remaining='unresolved', reason=reason))
+    elif cut == 'second-action':
+        case = dict(intents=[('input', 0, True), ('input', 1, False)], observation=fenced,
+                    delivery=dict(actions=2, delivered=1, remaining='unresolved', reason=reason))
+    else:
+        case = dict(intents=[('input', 0, True), ('observe', None, False)],
+                    observation=dict(status='unresolved', reason=reason))
+    store_operation(store, 3, actor='actor-2', kind=kind, **case)
 
 
 def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024', origin=NATIVE_EOF_REASON,
@@ -270,7 +307,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
     (directory / 'curator-runner').mkdir()
     (tmp_path / '.runtime/user').mkdir()
     (tmp_path / '.runtime/user/save').write_bytes(b'save')
-    target = json.loads((directory / 'target.json').read_bytes())
+    target = profile['target']
     route = json.loads((directory / 'route.json').read_bytes())
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
     manifest_sha = file_sha256(directory / 'manifest.json')
@@ -290,7 +327,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
         process = SimpleNamespace(pid=44)
 
         def reserve(self):
-            atomic_sidecar(directory / 'started.json', dict(schema='computer-start/2', session=SESSION))
+            atomic_sidecar(directory / 'started.json', dict(schema=COMPUTER_START, session=SESSION))
 
         def start(self):
             if supervisor_exit == 'spawn':
@@ -318,7 +355,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
             runtimes.append(self)
 
         def ready(self, port):
-            return dict(schema='computer-ready/2', session=SESSION, pid=44, viewer_url=f'http://127.0.0.1:{port}/')
+            return dict(schema=COMPUTER_READY, session=SESSION, pid=44, viewer_url=f'http://127.0.0.1:{port}/')
 
         def stop(self, _reason):
             pass
@@ -334,13 +371,15 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
         store = runtimes[0].store
         index = directory / 'actors.jsonl'
         index.write_bytes(b'')
-        return dict(schema='player-driver/11', session=SESSION, outcome='orderly_stop', actor_count=1024,
+        return dict(schema=PLAYER_DRIVER, session=SESSION, outcome='orderly_stop', actor_count=1024,
                     board_tip=None, finish_up=None, actor_index_sha256=file_sha256(index),
                     last_actor=dict(actor_id=last_actor), operation_tail=settled_tail(store),
                     settled_through=store.settled_through(), terminal_unacknowledged_input=None)
 
     def target_factory(*args, storage):
-        assert args[4] == Path(profile['shared_lock']) and storage == profile['storage']
+        assert args[2] == {key: target[key] for key in ('argv', 'cwd', 'env')}
+        assert args[3:5] == (Path(target['adapter']['path']), Path(target['lock']))
+        assert storage == profile['storage']
         return Target()
 
     runtimes = []
@@ -415,9 +454,13 @@ def test_supervised_custodian_requires_admission_release_credentials(tmp_path, m
     directory, profile = package(tmp_path)
     monkeypatch.setattr(campaign_run, 'preflight', lambda *_, **__: (profile, json.loads((directory / 'route.json').read_bytes()), {}))
     monkeypatch.setattr(campaign_run, 'read_lineage_config', lambda *_, **__: Lineage(tmp_path / '.runtime', profile['lineage']['key']).read_config())
-    with pytest.raises(ValueError, match='admission release'):
-        campaign_run.run_campaign(directory, capabilities=CAPS, fence_token='fence',
-                                  supervisor_pause_url='http://127.0.0.1:12345/api/pause', root=tmp_path)
+    for missing in (dict(admission_release_file=None), dict(admission_release_token=''), dict(supervisor_fd=None),
+                    dict(fence_token=''), dict(supervisor_pause_url='')):
+        arguments = dict(fence_token='fence', supervisor_pause_url='http://127.0.0.1:12345/api/pause',
+                         admission_release_file=tmp_path / 'release.json', admission_release_token='t',
+                         supervisor_fd=3) | missing
+        with pytest.raises(ValueError, match='admission release'):
+            campaign_run.run_campaign(directory, capabilities=CAPS, root=tmp_path, **arguments)
 
 
 def planned(directory, receipt):
@@ -425,17 +468,19 @@ def planned(directory, receipt):
     return supervision._planned(receipt, SimpleNamespace(returncode=0), directory)
 
 
-@pytest.mark.parametrize('delivered', [(False,), (True, False)], ids=['unacknowledged-input', 'lost-observation'])
-def test_quit_input_cut_off_by_normal_exit_preserves_orderly_stop_without_a_receipt(tmp_path, monkeypatch, delivered):
-    # The game saved and exited 0 while handling actor-2's Quit: its input (or the
-    # observation after it) has no native receipt, and the channel EOF fenced input first.
+@pytest.mark.parametrize(('cut', 'native'), [
+    ('input', ('input', 0)), ('second-action', ('input', 1)), ('observation', ('observe', None)),
+], ids=['unacknowledged-input', 'second-action', 'lost-observation'])
+def test_quit_input_cut_off_by_normal_exit_preserves_orderly_stop_without_a_receipt(tmp_path, monkeypatch, cut, native):
+    # The game saved and exited 0 while handling actor-2's Quit: one native request (an input
+    # action or the observation after full delivery) has no receipt, and the channel EOF fenced input first.
     directory, receipt, driver = custodian(tmp_path, monkeypatch, last_actor='actor-2',
-                                           operations=lambda store: quit_eof(store, delivered=delivered))
+                                           operations=lambda store: quit_eof(store, cut=cut))
     tail = dict(actor_id='actor-2', op_seq=3, operation=f'{3:032x}')
     assert receipt['outcome'] == driver['outcome'] == 'orderly_stop' and receipt['pause'] is False
     assert driver['operation_tail'] == tail
-    assert driver['terminal_unacknowledged_input'] == dict(tail, kind='input', status='unknown',
-                                                           reason=NATIVE_EOF_REASON, native_exit_zero=True)
+    assert driver['terminal_unacknowledged_input'] == dict(tail, request_kind=native[0], action_index=native[1],
+                                                           native_exit_zero=True)
     # Nothing is fabricated: the input stays unsettled and the prefix, seal and drain stop before it.
     assert driver['settled_through'] == receipt['store_seal']['settled_through'] == 2
     with sealed(directory / 'session.sqlite3') as db:
@@ -452,9 +497,11 @@ def test_quit_input_cut_off_by_normal_exit_preserves_orderly_stop_without_a_rece
     dict(operations=quit_eof, last_actor='actor-3'),
     dict(operations=lambda store: quit_eof(store, kind='observe')),
     dict(operations=lambda store: quit_eof(store, reason='Native delivery unresolved; original collection only')),
+    dict(operations=lambda store: quit_eof(store, cut='observation', reason='Native frame unresolved')),
     dict(operations=quit_eof, origin='Finish-up grace expired'),
     dict(operations=quit_eof, returncode=1),
-], ids=['earlier-gap', 'other-actor', 'observe-tail', 'non-eof-reason', 'non-eof-fence', 'abnormal-exit'])
+], ids=['earlier-gap', 'other-actor', 'observe-tail', 'non-eof-reason', 'non-eof-observation', 'non-eof-fence',
+        'abnormal-exit'])
 def test_any_other_unsettled_tail_downgrades_the_closeout(tmp_path, monkeypatch, case):
     directory, receipt, driver = custodian(tmp_path, monkeypatch, **dict(dict(last_actor='actor-2'), **case))
     assert receipt['outcome'] == driver['outcome'] == 'incomplete'
@@ -477,8 +524,9 @@ def test_settled_closeout_refuses_a_tampered_terminal_input_record(tmp_path, mon
     assert settled_closeout(driver, receipt)
     record = driver['terminal_unacknowledged_input']
     for changed in (dict(driver, terminal_unacknowledged_input=dict(record, op_seq=4)),
-                    dict(driver, terminal_unacknowledged_input=dict(record, reason='Operator Pause')),
-                    dict(driver, terminal_unacknowledged_input=dict(record, kind='observe')),
+                    dict(driver, terminal_unacknowledged_input=dict(record, request_kind='observe')),
+                    dict(driver, terminal_unacknowledged_input=dict(record, request_kind='observe', action_index=None,
+                                                                    reason=NATIVE_EOF_REASON)),
                     dict(driver, terminal_unacknowledged_input=dict(record, native_exit_zero=False)),
                     dict(driver, terminal_unacknowledged_input=dict(record, extra=True)),
                     dict(driver, settled_through=3),

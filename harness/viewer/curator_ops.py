@@ -416,7 +416,6 @@ def run_curator(info: RunInfo, sources: FrameSources, now: float, is_live: bool)
     sessions = [dict(row, poll_id=poll_ids.get(row['label'])) for row in found.rows[-MAX_SESSIONS:]]
     return dict(runner=runner, latest_poll=latest_poll, spend=found.spend, hint_resolutions=resolutions, delayed_outcomes=delayed, sessions=sessions,
                 sessions_omitted=max(0, len(found.rows) - MAX_SESSIONS),
-                sleep_consolidation=telemetry.sleep_consolidation(info, sources.sleep_consolidation),
                 session_verdicts=sum(row['verdicts_summary']['total'] for row in found.rows),
                 session_drafts={key: sum(row['drafts_summary'][key] for row in found.rows)
                                 for key in ('created', 'renewed', 'refused')},

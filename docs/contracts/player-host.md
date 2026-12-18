@@ -141,8 +141,8 @@ oversized results, before admission.
 ### Spend
 
 The supervisor owns the [loopback spend broker](../../tools/spend_broker.py).
-It holds the raw provider credential, the pinned origin and frozen routing. Player,
-curator and Sleep hosts receive scoped loopback capability URLs.
+It holds the raw provider credential, the pinned origin and frozen routing. Player
+and curator hosts receive scoped loopback capability URLs.
 The broker applies its frozen routing when the request omits it and refuses requests
 that supply different routing. Pause revokes the capabilities and closes in-flight
 upstreams. A client disconnect closes its own upstream immediately.
@@ -150,8 +150,8 @@ The broker accepts request bodies up to 24 MiB. A Flex curator route uses its
 configured request timeout for the header deadline, bounded by the broker's
 absolute request deadline.
 
-The broker uses one SQLite WAL `spend-authorization/4` envelope across its three
-lanes (`player`, `curator`, `sleep`). The envelope declares `limit_usd`, `finish_reserve_usd` and `expires_at`.
+The broker uses one SQLite WAL `spend-authorization/4` envelope across its two
+lanes (`player`, `curator`). The envelope declares `limit_usd`, `finish_reserve_usd` and `expires_at`.
 Before dispatch, the broker reserves the bound from the request and frozen prices.
 Ordinary holds must fit alongside recorded spend, active holds and the protected
 part of the ending reserve. Dispatch rechecks expiry and revocation.
@@ -161,7 +161,7 @@ part of the ending reserve. Dispatch rechecks expiry and revocation.
   The host waits up to two seconds for `orderly_stop` if it has yet to accept the
   control. If the wait expires, the host settles with `spend-reserve-reached`.
   The finishing foreground lane can draw the reserve within the overall limit.
-- Curator and Sleep requests blocked by the reserve receive HTTP 402
+- Curator requests blocked by the reserve receive HTTP 402
   `reserve-protected`. This refusal leaves the reserve for foreground finish-up.
 - The host classifies the broker refusal header before provider retries and
   emits `broker-refusal`. Actor and request IDs link host telemetry to the
@@ -178,7 +178,7 @@ supplies spend admission.
 [adapter billing rules](../operations/campaign-run.md#provider-reported-cost)).
 
 The broker bounds upstream work with header, semantic-idle and absolute
-deadlines. Every host request across all lanes (`player`, `curator`, `sleep`)
+deadlines. Every host request across both lanes (`player`, `curator`)
 makes at most one upstream HTTP POST and takes at most one ledger hold; the
 broker never hides a second potentially billable POST behind one host request.
 Before any bytes are sent upstream, the broker may race interleaved resolved
@@ -195,7 +195,7 @@ elapsed recovery time, interruptible immediately by orderly stop or
 cancellation) so brief outages
 recover inside the same warm actor without losing prompt cache. On non-Pause
 closeout, the supervisor closes new background admission (`402 broker-closing`)
-and waits up to 20 s for already-dispatched `curator` and `sleep` holds to
+and waits up to 20 s for already-dispatched `curator` holds to
 settle before terminating the curator runner, without delaying Emergency Pause.
 
 The driver reconciles each `request-start` with its cost record and checks
@@ -209,10 +209,10 @@ pre-dispatch refusals count.
 
 ### Delivered knowledge
 
-Every `campaign-run/19` package carries `delivered-knowledge.json` (`delivered-knowledge/7`),
+Every `campaign-run/20` package carries `delivered-knowledge.json` (`delivered-knowledge/7`),
 `source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/5`),
 including empty files of those formats when no prior knowledge, ancestor frames or plan exist.
-`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/9`).
+`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/10`).
 
 `delivered-knowledge/7` has exactly `schema`, `version`, `commit`, `repository_id`,
 `coverage`, `frame_clocks`, `articles`, `facts`, `history` and `archive`. `commit` is the 40-hexadecimal commit of
@@ -265,10 +265,10 @@ other:
   The empty delivery and withholding arms have empty history and `archive.records`.
 
 
-`player-host-inputs/9` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
-`session`, `operational_notes_sha256`, `files` (the SHA-256 of `actor.json`,
+`player-host-inputs/10` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
+`session`, `files` (the SHA-256 of `actor.json`,
 `route.json`, `mcp.json`, `context.txt`, `prompt.txt`, `opening.txt`, `delivered-knowledge.json`,
-`working-state.json`, plus `operational-notes.json` and `board-tip.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
+`working-state.json` and `source-availability.json`, plus `board-tip.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
 versions, else `null`. The `opening.txt` binding is required: the live window snapshot
 refuses a manifest that does not bind it or whose bytes differ. Live readers reject
 `player-host-inputs/8`, which had no opening file; sealed runs that carry it are read

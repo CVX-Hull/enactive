@@ -17,27 +17,25 @@ from harness.computer.protocol import validate_storage_policy
 from harness.jsonio import canonical, strict_loads
 from harness.prepared_app import game_lock_path
 from harness.watch_terminal import (
-    ADVANCE_ELIGIBLE_OUTCOMES, OPERATIONAL_NOTES_HEAD_SCHEMA, PAUSE_REQUESTED_FILE,
+    ADVANCE_ELIGIBLE_OUTCOMES, PAUSE_REQUESTED_FILE,
     RECEIPT_FILE, WATCH_START_FILE, WATCH_START_SCHEMA, WATCH_TERMINAL_FILE,
     WATCH_TERMINAL_SCHEMA, is_hex32, is_hex64, list_actor_dirs, read_watch_start,
-    validate_operational_notes_head, validate_watch_start, validate_watch_terminal,
+    validate_watch_start, validate_watch_terminal,
     verify_watch_terminal_on_disk, write_watch_start_atomic,
 )
 from tools import campaign_resume as boundary
 
-LINEAGE_HEAD_SCHEMA = 'lineage-head/3'
-LINEAGE_CONFIG_SCHEMA = 'lineage-config/2'
+LINEAGE_HEAD_SCHEMA = 'lineage-head/4'
+LINEAGE_CONFIG_SCHEMA = 'lineage-config/3'
 SUPERVISOR_LIVE_LOCK = 'supervisor-live.lock'
-NOTES_HEAD_SCHEMA = OPERATIONAL_NOTES_HEAD_SCHEMA
 DEFAULT_DRAIN_SECONDS = 420
 _CONFIG_FIELDS = {
     'schema', 'lineage_key', 'world', 'live_knowledge_updates', 'curator',
-    'persistence', 'storage', 'recovery', 'finish_up',
+    'storage', 'recovery', 'finish_up',
 }
 _HEAD_FIELDS = {'schema', 'lineage_key', 'config_sha256', 'checkpoint_sha256', 'checkpoint', 'claim'}
 _CHECKPOINT_FIELDS = {
-    'session', 'parent_checkpoint_sha256', 'closeout_sha256', 'save_manifest_sha256',
-    'board_tip', 'knowledge_commit', 'notes_tip', 'source_catalog_tip',
+    'session', 'parent_checkpoint_sha256', 'closeout_sha256', 'save_manifest_sha256', 'board_tip',
 }
 _CLAIM_FIELDS = {'claim_id', 'session', 'manifest_sha256', 'state', 'started_wall', 'reason'}
 
@@ -76,10 +74,10 @@ def validate_lineage_config(value: object) -> dict:
     _validate_label(value['world'], 'world')
     if type(value['live_knowledge_updates']) is not bool:
         raise ValueError('live_knowledge_updates must be Boolean')
-    for field in ('curator', 'persistence', 'recovery'):
-        optional = field == 'curator'
-        if not isinstance(value[field], dict) and not (optional and value[field] is None):
-            raise ValueError(f'Invalid lineage {field} settings')
+    if value['curator'] is not None and not isinstance(value['curator'], dict):
+        raise ValueError('Invalid lineage curator settings')
+    if not isinstance(value['recovery'], dict):
+        raise ValueError('Invalid lineage recovery settings')
     validate_storage_policy(value['storage'])
     finish_up = value['finish_up']
     _closed(finish_up, {'grace_seconds'})
@@ -107,9 +105,9 @@ def validate_head(value: object) -> dict:
         for field in ('closeout_sha256', 'save_manifest_sha256'):
             if not is_hex64(checkpoint[field]):
                 raise ValueError(f'Invalid checkpoint {field}')
-        for field in _CHECKPOINT_FIELDS - {'session', 'closeout_sha256', 'save_manifest_sha256', 'board_tip'}:
-            if checkpoint[field] is not None and not is_hex64(checkpoint[field]):
-                raise ValueError(f'Invalid checkpoint {field}')
+        parent = checkpoint['parent_checkpoint_sha256']
+        if parent is not None and not is_hex64(parent):
+            raise ValueError('Invalid checkpoint parent_checkpoint_sha256')
         boundary.validate_board_tip(checkpoint['board_tip'])
         if value['checkpoint_sha256'] != _sha256(checkpoint):
             raise ValueError('Checkpoint digest does not match the checkpoint')
@@ -329,7 +327,7 @@ class Lineage:
                 if (hashlib.sha256(raw).hexdigest() != manifest_sha256
                         or not isinstance(profile, dict) or profile.get('schema') != boundary.MANIFEST_SCHEMA
                         or profile.get('session') != session or profile.get('lineage') != expected
-                        or profile.get('source_commit', source_commit) != source_commit):
+                        or profile.get('source_commit') != source_commit):
                     raise ValueError('Launch manifest does not bind the current lineage and checkpoint')
             self._begin(head, session, manifest_sha256, claim_id, None)
             if after_starting_hook is not None:
@@ -400,8 +398,7 @@ class Lineage:
             self._write_head(dict(head, claim=None))
             return {'action': outcome}
 
-    def advance_on_closeout(self, run_dir, *, closeout_sha256, save_manifest_sha256, board_tip=None,
-                            knowledge_commit=None, source_catalog_tip=None) -> dict:
+    def advance_on_closeout(self, run_dir, *, closeout_sha256, save_manifest_sha256, board_tip) -> dict:
         run_dir = self._run_directory(run_dir)
         with self.locked():
             head, _ = self.read()
@@ -409,13 +406,9 @@ class Lineage:
             terminal, _ = verify_watch_terminal_on_disk(run_dir, **_binding(claim), fsync_dir=True)
             if terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES:
                 raise ValueError(f'Cannot advance from {terminal["outcome"]} terminal')
-            parent = head['checkpoint']
-            notes = self._claim_notes(head, claim)
             checkpoint = dict(
                 session=claim['session'], parent_checkpoint_sha256=head['checkpoint_sha256'],
-                closeout_sha256=closeout_sha256, save_manifest_sha256=save_manifest_sha256,
-                board_tip=board_tip, knowledge_commit=knowledge_commit, source_catalog_tip=source_catalog_tip,
-                notes_tip=notes['notes_sha256'] if notes is not None else parent['notes_tip'] if parent else None,
+                closeout_sha256=closeout_sha256, save_manifest_sha256=save_manifest_sha256, board_tip=board_tip,
             )
             return self._write_head(dict(head, checkpoint=checkpoint, checkpoint_sha256=_sha256(checkpoint), claim=None))
 
@@ -450,53 +443,6 @@ class Lineage:
                 boundary.sync_directory(self.path)
                 return head
             return self._write_head(dict(head, claim=dict(claim, state='paused_terminal', reason=reason)))
-
-    def read_notes_head(self) -> dict | None:
-        path = self.path / 'notes-head.json'
-        if not boundary._present(path):
-            return None
-        notes = validate_operational_notes_head(boundary.read_json_object(path, limit=4096))
-        if notes['lineage_key'] != self.key:
-            raise ValueError('Notes pointer lineage key mismatch')
-        return notes
-
-    def _claim_notes(self, head, claim) -> dict | None:
-        notes = self.read_notes_head()
-        if notes is None or (notes['session_id'], notes['claim_id']) != (claim['session'], claim['claim_id']):
-            return None
-        if notes['parent_checkpoint_sha256'] != head['checkpoint_sha256']:
-            raise ValueError('Notes pointer parent checkpoint mismatch')
-        return notes
-
-    def publish_operational_notes(
-        self, *, session_id: str, claim_id: str, parent_checkpoint_sha256: str | None,
-        notes_base: str | None, expected_cursor: int, pinned_inputs_sha256: str,
-        new_notes_sha256: str, new_notes_cursor: int, expected_pinned_inputs_sha256: str,
-    ) -> dict:
-        with self.locked():
-            head, _ = self.read()
-            claim = _claim_in(head, 'active')
-            if (session_id, claim_id, parent_checkpoint_sha256) != (
-                    claim['session'], claim['claim_id'], head['checkpoint_sha256']):
-                raise ValueError('Operational Notes CAS session, claim or parent checkpoint mismatch')
-            current = self._claim_notes(head, claim)
-            parent = head['checkpoint']
-            base = current['notes_sha256'] if current else parent['notes_tip'] if parent else None
-            cursor = current['notes_cursor'] if current else 0
-            if notes_base != base or type(expected_cursor) is not int or expected_cursor != cursor:
-                raise ValueError('Operational Notes CAS base or cursor mismatch')
-            if type(new_notes_cursor) is not int or new_notes_cursor <= cursor:
-                raise ValueError('Operational Notes cursor must advance')
-            if (pinned_inputs_sha256 != expected_pinned_inputs_sha256
-                    or current is not None and current['pinned_inputs_sha256'] != expected_pinned_inputs_sha256):
-                raise ValueError('Operational Notes CAS pinned inputs mismatch')
-            notes = validate_operational_notes_head(dict(
-                schema=NOTES_HEAD_SCHEMA, lineage_key=self.key, session_id=session_id, claim_id=claim_id,
-                parent_checkpoint_sha256=parent_checkpoint_sha256, notes_sha256=new_notes_sha256,
-                notes_cursor=new_notes_cursor, pinned_inputs_sha256=pinned_inputs_sha256,
-            ))
-            boundary.atomic_sidecar(self.path / 'notes-head.json', notes, replace=True, durable=True)
-            return notes
 
 
 def main(argv=None):
