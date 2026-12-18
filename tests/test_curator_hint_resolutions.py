@@ -344,3 +344,14 @@ def test_malformed_proposals_refuse_with_bounded_structured_diagnostics(tmp_path
     assert 'resolutions[3].fact_ids' in refused[3]
     refusal = hint_resolutions.Refusal('k', 'p', 'v')
     assert (refusal.kind, refusal.path, refusal.validator) == ('k', 'p', 'v')
+
+
+def test_legacy_top_level_editorial_files_are_rejected(tmp_path):
+    for name in (hint_resolutions.LEDGER, hint_resolutions.QUEUE):
+        state = tmp_path / name
+        state.mkdir()
+        (state / name).write_text('{}\n', encoding='utf-8')
+        with pytest.raises(ValueError, match='Unsupported legacy editorial layout'):
+            hint_resolutions.read_history(state)
+        with pytest.raises(ValueError, match='Unsupported legacy editorial layout'):
+            hint_resolutions.read_queue(state)

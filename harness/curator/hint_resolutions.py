@@ -64,7 +64,15 @@ def _proposal_refusal(index: int, error: object) -> Refusal:
     return Refusal('invalid hint resolution proposal', ''.join(parts), keyword)
 
 
+def _reject_legacy_editorial_layout(state: Path) -> None:
+    for name in (LEDGER, QUEUE):
+        legacy = state / name
+        if legacy.exists() or legacy.is_symlink():
+            raise ValueError(f'Unsupported legacy editorial layout at {legacy}; expected {EDITORIAL}/ generation')
+
+
 def read_history(state: Path) -> bytes:
+    _reject_legacy_editorial_layout(state)
     generation = state / EDITORIAL
     return (generation / LEDGER).read_bytes() if generation.exists() else b''
 
@@ -95,6 +103,7 @@ def validate_queue(queue: dict) -> dict:
 
 
 def read_queue(state: Path) -> dict:
+    _reject_legacy_editorial_layout(state)
     generation = state / EDITORIAL
     if not generation.exists():
         return dict(schema=DELAYED_OUTCOME_QUEUE, max_open=MAX_OPEN, max_history=MAX_HISTORY,

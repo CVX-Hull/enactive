@@ -79,11 +79,13 @@ def test_marker_sync_failure_cancels_exec_and_releases_lock(tmp_path, monkeypatc
     try:
         with pytest.raises(OSError, match='injected marker sync failure'):
             selected.start()
-        assert selected.process.wait(timeout=5) == 0
+        assert selected.process.wait(timeout=5) == 3
         assert not (selected.directory / 'target-ran').exists()
         assert (selected.directory / 'native-process.json').exists() == (sync_target == 'marker-directory')
     finally:
-        assert selected.close()['native_absence_verified']
+        receipt = selected.close()
+        assert receipt['native_absence_verified']
+        assert not receipt['normal_native_exit_zero']
     with selected.shared_lock.open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
