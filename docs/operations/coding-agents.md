@@ -144,7 +144,9 @@ checkout or a worktree, with the main checkout's Python
   Antigravity CLI `1.6.1` was observed reporting `cached_input_tokens > input_tokens`
   (`28,517` vs. `21,038` on `gemini-helium` Probe 2;
   [18 December Helium record](../acceptance/2026-12-18-gemini-helium-selector-and-routing-update-987.md)),
-  showing `input_tokens` excludes `cache_read_tokens` on `1.6.1`. Compare token counts within one coding agent, not across
+  showing `input_tokens` cannot be a superset containing all `cache_read_tokens` on
+  `1.6.1` (exact Antigravity token-accounting semantics remain undocumented in headless
+  CLI docs). Compare token counts within one coding agent, not across
   them. A coding agent prints its counts when a turn ends, so a run stopped at its time
   limit may report none. Name a Claude model by its full identifier and compare
   `models_reported` with it: the alias `haiku` is served by Claude Sonnet 5.5 on this
