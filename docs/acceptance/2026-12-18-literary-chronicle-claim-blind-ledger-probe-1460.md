@@ -113,7 +113,7 @@ All twelve Stage A artifacts are SHA-256-pinned in `.runtime/evaluations/chronic
 | Artifact | Bytes | SHA-256 (16-char prefix) | Role |
 | --- | ---: | --- | --- |
 | `docs/acceptance/2026-12-18-literary-chronicle-blind-review-packet-1460.md` | `52,843` | `196178e7d6868f3c` | Streamlined anonymized Markdown blind-review packet (tracked) |
-| `.runtime/evaluations/chronicle-probe-1460/blind-validator.html` | `60,634` | `7ddf3372ecb79092` | Streamlined local interactive HTML blind reader & JSON exporter |
+| `.runtime/evaluations/chronicle-probe-1460/blind-validator.html` | `60,801` | `dedab8d5105114df` | Streamlined local interactive HTML blind reader & JSON exporter |
 | `.runtime/evaluations/chronicle-probe-1460/sealed-key.json` | `551` | `ca771428c63f3b94` | Sealed codename key (`chmod 444`; unopened until Stage B) |
 | `.runtime/evaluations/chronicle-probe-1460/ledger_summary.json` | `978` | `1dd93f040fb2dbc1` | Stage 1 Clock-4 claim-blind ledger & `T1` quarantine counts |
 | `.runtime/evaluations/chronicle-probe-1460/stage3_summary.json` | `22,884` | `2d68bfc1cdff763f` | Paired Stage 3 entailment summary (`Astra` + `Sonnet`) |
