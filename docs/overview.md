@@ -150,7 +150,7 @@ and `spectator-view/18`.
 | Retrieval ranking: [#1417 parity benchmark](acceptance/2026-12-15-retrieval-parity-7arm-benchmark-and-local-pilot-1417.md), [#1423 multi-lineage pilot](acceptance/2026-12-15-multi-lineage-heldout-hybrid-mlx-colbert-retrieval-pilot-1423.md) | Offline or stand-in | `220/220` Python/JS `bm25_1hop` parity; `779` held-out and `220` dev queries over `19` arms gave `No-Go` for any live semantic dependency. | Any retrieval benefit in live play. |
 | Sleep consolidation: [#1418 simulation](acceptance/2026-12-15-aborted-actor-sleep-packet-inclusion-and-episode-sampler-simulation-1418.md) | Offline or stand-in | Verified aborted-actor attribution and a `4`-lineage simulation: `No-Go` for live Sleep, which is retired from the live system. | Live Sleep behavior or benefit. |
 | Continuous custody, spend authorization and spectator: [boundary contracts](design/continuous-play-boundary-contracts.md), [PR #1198](https://github.com/CVX-Hull/enactive/pull/1198) | Offline, 72-hour synthetic scale and compiled SDL fixture qualified | Bounded readers, WAL and eviction, finish-up triggers, the spend broker, launch claims and strictly terminal Pause hold at synthetic scale (`262,144` operations, `1,024` actors). | Real provider billing under the broker, or 72 hours of real play. Paid play needs separate spend approval. |
-| Offline Chronicle synthesis: [#1431 probe](acceptance/2026-12-16-offline-retrospective-chronicle-synthesis-probe-1431.md), [#1438 Stage A](acceptance/2026-12-18-multi-start-human-voice-chronicle-probe-1438.md) and [Stage B](acceptance/2026-12-18-multi-start-human-voice-chronicle-probe-stage-b-1438.md) | Offline or stand-in; `No-Go` for immediate `#143` UI | At `$0.00` (`0` PNG reads), `#1438` extended blinded review across both `#1424` Stage 2 starts, observing a `1–1` preference split (`4/5` Start 1, `3/5` Start 2) consistent with a narrower readability gap without isolating condition causality, while untouched Curator + Working State still narrated a false player self-report (`T1`) as fact and top renditions still read like log summaries. | Literary emergent-narrative readiness (`#1460`) or Chronicle UI readiness (`#143`, parked). |
+| Offline Chronicle synthesis: [#1431 probe](acceptance/2026-12-16-offline-retrospective-chronicle-synthesis-probe-1431.md), [#1438 Stage A](acceptance/2026-12-18-multi-start-human-voice-chronicle-probe-1438.md)/[Stage B](acceptance/2026-12-18-multi-start-human-voice-chronicle-probe-stage-b-1438.md), [#1460 Stage A](acceptance/2026-12-18-literary-chronicle-claim-blind-ledger-probe-1460.md)/[Stage B](acceptance/2026-12-19-literary-chronicle-probe-stage-b-and-literary-model-discovery-1460.md) | Offline or stand-in; `Iterate` (`#143` UI parked) | At `$0.00` (`0` PNG reads), `#1460` eliminated `#1438`'s `T1` false-self-report leak via deterministic Clock-4 pre-prose quarantine (`0/4` unflagged false self-reports across literary arms) and swept blinded human review `2–0` (`4/5` on both starts, `Clear preference`) for Literary Craft + verified stakes (`Arm L1`) over untouched `#1438` Documentary (`Arm B`) and Curator-only Literary (`Arm L2`), while forensic audit exposed session-cut joins, orphaned setups, singulative routine pacing, and UI/attestation leakage from flat-ledger prompting. | Four-layer Fabula→Syuzhet Literary Model validation (`#1467`, `$0.00`) or Chronicle UI readiness (`#143`, parked). |
 | Not yet qualified | Unqualified | — | Useful apparent cadence, causal learning benefit, default-stat seven-day survival, causal effect of starting customization, second-game control, broader geometry, Unicode/IME and actual-human takeover. |
 
 Delivered means SDL events were handed over. It does not mean the application
@@ -181,15 +181,15 @@ The [16 December 2026 strategic roadmap decision](decisions/owner-decisions.md#s
 sets the short-, mid-, and long-term horizon gates and periodic frontier re-check rhythm,
 which was subsequently re-checked in the post-`#1424` milestone
 [frontier re-check (`#1456`)](acceptance/2026-12-18-post-1424-milestone-frontier-recheck-1456.md);
-the [18 December `#1438` Stage B adjudication](decisions/owner-decisions.md#chronicle-probe-1438-stage-b-literary-craft-and-post-1442-staging-2026-12-18)
-(extending [the 16 December `#1431` decision](decisions/owner-decisions.md#chronicle-probe-1431-human-adjudication-and-human-voice-rule-2026-12-16))
-keeps `#143` Chronicle UI parked until literary narrative synthesis over a pre-verified
-claim-blind event ledger (`#1460`) succeeds under pure human readability and enjoyment
-scoring while keeping faithfulness automated;
-the [18 December post-`#1438` grooming decision](decisions/owner-decisions.md#grooming-post-1438-parallel-wave-1461-and-1460-2026-12-18)
-authorizes parallel `$0.00` staging of `#1461` (two-stage post-`#1442` validation, with
-Stage 2 separately `C-SPEND`-gated) and `#1460` (execution separately initiated) while
-keeping `#191` second-game work deferred until post-`#1442` live validation settles; and
+the [19 December `#1460` Stage B and literary-model decision](decisions/owner-decisions.md#chronicle-probe-1460-stage-b-literary-model-direction-2026-12-19)
+(extending [the 18 December `#1438` Stage B decision](decisions/owner-decisions.md#chronicle-probe-1438-stage-b-literary-craft-and-post-1442-staging-2026-12-18)
+and [the 16 December `#1431` decision](decisions/owner-decisions.md#chronicle-probe-1431-human-adjudication-and-human-voice-rule-2026-12-16))
+closes `#1460` as `Iterate`, keeps `#143` Chronicle UI parked, adopts the four-layer
+Fabula→Syuzhet Literary Model direction (`#1467`, `$0.00`, execution separately initiated)
+with independent Truth, Structure/Register, and streamlined human blind evaluation, holds
+`#1461` Stage 2 (`PR #1465` Stage 1 freeze merged) at `$0.00` pending separate `C-SPEND`
+approval, and keeps `#191` live second-game selection deferred until post-`#1442` live
+validation settles; and
 the fulfilled
 [Option A Stage 2 decision](decisions/owner-decisions-archive.md#approve-1424-stage2-option-a-envelope-2026-12-16)
 ([`#1424` Stage 2 measurement](acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md))
