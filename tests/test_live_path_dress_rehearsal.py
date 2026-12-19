@@ -773,7 +773,7 @@ def test_macos_seatbelt_and_compiled_sdl_dress_rehearsal(tmp_path, monkeypatch):
         # Rebind the prepared target to the exact-HEAD compiled SDL fixture + bridge.dylib.
         bind_target(profile, executable=fixture_bin, adapter=bridge_lib,
                     argv=[str(fixture_bin), str(run / 'sdl-events.jsonl'), '--hidden', '--exit-after-ms', '30000'],
-                    cwd=run, userdir=tmp_path / '.runtime/user',
+                    cwd=tmp_path / '.runtime/user', userdir=tmp_path / '.runtime/user',
                     env=dict(DYLD_FRAMEWORK_PATH=str(resources), DYLD_LIBRARY_PATH=str(resources)))
         selected = {k: v for k, v in profile.items()
                     if k not in ('schema', 'lineage', 'storage', 'recovery', 'finish_up')}
