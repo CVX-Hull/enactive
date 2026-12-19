@@ -140,8 +140,11 @@ checkout or a worktree, with the main checkout's Python
   `output_tokens` summed over the run, and `models_reported`, the models the coding
   agent says it served. A name the coding agent does not report is null. Codex and
   Antigravity report no served model, and Antigravity reports no cache writes. Claude
-  Code's `input_tokens` leaves cached tokens out, Codex's includes them, and what
-  Antigravity's includes is undetermined. Compare token counts within one coding agent, not across
+  Code's `input_tokens` leaves cached tokens out, Codex's includes them, and
+  Antigravity CLI `1.6.1` was observed reporting `cached_input_tokens > input_tokens`
+  (`28,517` vs. `21,038` on `gemini-helium` Probe 2;
+  [18 December Helium record](../acceptance/2026-12-18-gemini-helium-selector-and-routing-update-987.md)),
+  showing `input_tokens` excludes `cache_read_tokens` on `1.6.1`. Compare token counts within one coding agent, not across
   them. A coding agent prints its counts when a turn ends, so a run stopped at its time
   limit may report none. Name a Claude model by its full identifier and compare
   `models_reported` with it: the alias `haiku` is served by Claude Sonnet 5.5 on this
@@ -167,9 +170,11 @@ checkout or a worktree, with the main checkout's Python
 
 [Delegate definitions](../../.agents/delegates.json) supply the starts below and say
 how each coding agent's reply and usage are read. The starts are observed through
-Codex CLI 0.177.1, Claude Code 2.1.339/2.1.341 and Antigravity CLI 1.5.30 (with unchanged
-`20/20` local Antigravity selectors and `2/2` `1.5.30` locator shell smoke checks in the
-[12 December selector check](../acceptance/2026-12-12-cli-version-selector-check-987.md)). The
+Codex CLI `0.178.0`, Claude Code `2.1.339`/`2.1.341` and Antigravity CLI `1.6.1` (`23`
+active local Antigravity selectors including `gemini-helium-{low,medium,high,xhigh}`
+with `gemini-pro-orchestrator-argon` removed, non-interactive `agy usage`, and `2/2`
+`gemini-helium` `1.6.1` locator smoke checks in the
+[18 December Helium record](../acceptance/2026-12-18-gemini-helium-selector-and-routing-update-987.md)). The
 [attempts ledger](../../data/evaluation/coding-agent-attempts.jsonl) holds outcomes
 on repository tasks. Evidence recorded before this change came from earlier starts with
 sandboxes, permission limits or file-only wrappers; it describes those starts, not these.
@@ -177,18 +182,21 @@ sandboxes, permission limits or file-only wrappers; it describes those starts, n
 All three coding agents are configured to request automatic mode for every role, by the owner's
 decision of 26 November 2026
 ([decision log](../decisions/owner-decisions.md#all-harnesses-on-auto-with-lightweight-accident-checks)).
-On Antigravity CLI, shell execution has been observed across four versions: CLI `1.5.18`
+On Antigravity CLI, shell execution has been observed across five versions: CLI `1.5.18`
 passed a 6 s Hydrogen shell locator smoke check (`#1034`); on CLI `1.5.20`, `--mode auto`
 warned that auto mode was unavailable for this account and fell back to default mode
 while native wrapper probes still executed shell commands
 ([availability check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md));
 later ledger runs through `1.5.21`–`1.5.23` record outcomes without re-probing shell
 fallback; on CLI `1.5.27`, headless `agy --mode auto -p` auto-denied shell permission on
-a `#1299` explorer run (`empty_reply` until re-run with a no-shell brief); and on CLI
+a `#1299` explorer run (`empty_reply` until re-run with a no-shell brief); on CLI
 `1.5.30`, `2/2` read-only Hydrogen `locator` shell smoke checks passed (`7`–`9 s`, empty
 `stderr` with no `--mode auto` warning;
-[12 December selector check](../acceptance/2026-12-12-cli-version-selector-check-987.md)).
-Broader shell execution on `1.5.30` remains unverified beyond two trivial read-only
+[12 December selector check](../acceptance/2026-12-12-cli-version-selector-check-987.md));
+and on CLI `1.6.1`, a read-only `gemini-helium` `low` `locator` shell smoke check passed
+(`6 s`, `0 B` `stderr`;
+[18 December Helium record](../acceptance/2026-12-18-gemini-helium-selector-and-routing-update-987.md)).
+Broader shell execution on `1.5.30`–`1.6.1` remains unverified beyond trivial read-only
 locator commands; keep headless Antigravity briefs no-shell unless re-verified.
 
 | Role | Codex | Claude Code | Antigravity |
