@@ -11,7 +11,7 @@ scope: 'Anonymized streamlined blind-review packet (Rendition-Alder/Birch/Cedar 
 ## At a glance
 
 > [!IMPORTANT]
-> **Read and score this packet before opening [the Stage A study record](2026-12-18-literary-chronicle-claim-blind-ledger-probe-1460.md).** Each start presents three independently randomized renditions under botanical codenames. The codename key is sealed locally in `.runtime/evaluations/chronicle-probe-1460/sealed-key.json` until blind adjudication finishes. For interactive browser reading and one-click JSON export, open `.runtime/evaluations/chronicle-probe-1460/blind-validator.html` locally.
+> **Read and score this packet before opening the accompanying `#1460` Stage A study record.** Each start presents three independently randomized renditions under botanical codenames. The codename key is sealed locally in `.runtime/evaluations/chronicle-probe-1460/sealed-key.json` until blind adjudication finishes. For interactive browser reading and one-click JSON export, open `.runtime/evaluations/chronicle-probe-1460/blind-validator.html` locally.
 
 Per the 18 December 2026 standing rubric, factual verification and event coverage are handled by automated engineering gates rather than human grading. Score **purely as a human reader**:
 
