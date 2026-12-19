@@ -184,12 +184,12 @@ which was subsequently re-checked in the post-`#1424` milestone
 the [19 December `#1460` Stage B and literary-model decision](decisions/owner-decisions.md#chronicle-probe-1460-stage-b-literary-model-direction-2026-12-19)
 (extending [the 18 December `#1438` Stage B decision](decisions/owner-decisions.md#chronicle-probe-1438-stage-b-literary-craft-and-post-1442-staging-2026-12-18)
 and [the 16 December `#1431` decision](decisions/owner-decisions.md#chronicle-probe-1431-human-adjudication-and-human-voice-rule-2026-12-16))
-closes `#1460` as `Iterate`, keeps `#143` Chronicle UI parked, adopts the four-layer
-Fabula→Syuzhet Literary Model direction (`#1467`, `$0.00`, execution separately initiated)
-with independent Truth, Structure/Register, and streamlined human blind evaluation, holds
-`#1461` Stage 2 (`PR #1465` Stage 1 freeze merged) at `$0.00` pending separate `C-SPEND`
-approval, and keeps `#191` live second-game selection deferred until post-`#1442` live
-validation settles; and
+keeps `#143` Chronicle UI parked and adopts the four-layer Fabula→Syuzhet Literary Model
+direction with independent Truth, Structure/Register, and streamlined human blind
+evaluation, while holding paid post-`#1442` live validation (`#1461` Stage 2) at `$0.00`
+and keeping `#191` live second-game selection deferred until live validation settles (open
+issue status and execution staging live in GitHub Issues and [Project `#2`](https://github.com/users/CVX-Hull/projects/2),
+reconciled in [the 19 December grooming decision](decisions/owner-decisions.md#grooming-post-1460-reconciliation-and-cleanup-2026-12-19)); and
 the fulfilled
 [Option A Stage 2 decision](decisions/owner-decisions-archive.md#approve-1424-stage2-option-a-envelope-2026-12-16)
 ([`#1424` Stage 2 measurement](acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md))
