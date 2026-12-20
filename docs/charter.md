@@ -18,15 +18,19 @@ The user reviews purpose, outcomes and tradeoffs; maintainers need clear contrac
 and evidence; contributors need reproducible entry points; upstream compatibility
 requires a small understood patch and preserved provenance.
 
-Over the longer term, the project aims to make authentic, self-directed gameplay
-understandable and enjoyable as an emergent narrative grounded in enacted
-commitments, constraints, decisions, consequences, and discoveries—not limited to
-games where the player controls a single character, since systemic, strategy,
-colony, management, and other play processes also produce a reviewable story
-([decision](decisions/owner-decisions.md#emergent-narrative-vision-customization-and-1424-two-start-2026-12-16)).
-Narrative quality never enters the playing agent's objective, curated knowledge, or
-gameplay rewards: authentic play stays primary (`P-TRUTH`), and any future
-chronicle or narrator remains strictly read-only downstream of recorded evidence
+Over the longer term, the project aims to turn authentic, self-directed gameplay
+into compelling, evidence-bound **emergent-narrative videos** grounded in enacted
+commitments, constraints, decisions, consequences, and discoveries—drawing on
+cinema, serialized TV, anime, manga, and online visual-storytelling craft rather
+than traditional text literature, and spanning both character-based and
+non-character/systemic games (strategy, colony, management, logistics, and other
+play processes)
+([initial vision](decisions/owner-decisions.md#emergent-narrative-vision-customization-and-1424-two-start-2026-12-16),
+[video storytelling pivot](decisions/owner-decisions.md#chronicle-1467-stage-b-video-storytelling-pivot-2026-12-20)).
+Narrative or video quality never enters the playing agent's objective, curated
+knowledge, or gameplay rewards: authentic play stays primary (`P-TRUTH`), and any
+future chronicle, director, or video renderer remains strictly read-only
+downstream of recorded evidence
 ([ADR 008](decisions/008-evaluation-and-spectator.md)). The
 [current design and execution constraints](#constraints-assumptions-and-decisions)
 remain in force.
