@@ -20,7 +20,8 @@
     "GOOGLE_API_KEY",
     "GOOGLE_CLOUD_API_KEY",
     "GOOGLE_APPLICATION_CREDENTIALS",
-    "GOOGLE_GENAI_USE_VERTEXAI"
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "ELEVENLABS_API_KEY"
   ],
   "coding_agents": {
     "codex": {

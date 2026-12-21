@@ -86,9 +86,9 @@ waits for the custodian to durably publish `native-process.json` before it execu
 the game in the recorded process group.
 
 Only the supervisor-owned [spend broker](../../tools/spend_broker.py) holds provider
-keys. The guardian resolves them from the environment or the mapped keychain items and
-pins each upstream origin and route. It issues scoped loopback capability URLs, never a
-key, to two lanes:
+keys. The guardian uses `tools/credentials.py` to resolve them from the environment or
+the mapped keychain items and pins each upstream origin and route. It gives two lanes
+scoped loopback capability URLs without exposing the keys:
 
 - `player`, through the custodian (`ENACTIVE_CAMPAIGN_CAPABILITIES`) to
   each player host;
@@ -119,8 +119,8 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    check the [verified closure and digest](campaign-run.md#clean-stop-resume).
 2. Supply the selected route's credential: export its environment variable, or
    map it to your own keychain item in the git-ignored `.runtime/credentials.json`
-   ([setup](../setup.md#install-the-generic-gameplay-host)). The supervisor reads a mapped
-   item with `security find-generic-password` only when the variable is unset, and
+   ([setup](../setup.md#install-the-generic-gameplay-host)). The supervisor uses
+   `tools/credentials.py` to read a mapped item only when the variable is unset or empty, and
    gives the value only to its own spend broker; every child receives capability URLs,
    executable lookup and locale, never a key. No global permission entry is installed.
 3. Invoke from the selected checkout through engineering command permissions:
