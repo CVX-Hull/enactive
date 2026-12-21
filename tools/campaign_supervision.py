@@ -41,12 +41,12 @@ from harness.watch_terminal import (
 from tools.campaign_package import ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config
 from tools.campaign_resume import CLEAN_CUSTODY, atomic_sidecar, checkpoint_board, read_closeout_driver
 from tools.campaign_watch import UNSPECIFIED, gateway as watch_gateway
+from tools.credentials import CREDENTIALS as CREDENTIALS, credential
 from tools.lineage_head import SUPERVISOR_LAUNCH_SCHEMA, Lineage, hold_supervisor_live
 from tools.spend_authorization import LIVE_STATES, Ledger, _usd_context
 from tools.curator_host.providers import player_provider_spec
 from tools.spend_broker import ProviderRoute, SpendBroker
 
-CREDENTIALS = ROOT / '.runtime' / 'credentials.json'
 PAUSE_REPLY_SECONDS = 1.5
 REAP_GRACE_SECONDS = 15.0
 BACKGROUND_QUIESCE_SECONDS = 20.0
@@ -74,39 +74,6 @@ def loopback_origin(value: str | None) -> str | None:
         port = None
     if parts is None or not port or value != f'http://127.0.0.1:{port}':
         raise ValueError('Upstream override must be an exact http://127.0.0.1:<port> origin')
-    return value
-
-
-def credential(name: str, *, environ=os.environ, mapping: Path = CREDENTIALS, run=subprocess.run) -> str | None:
-    """Return the route credential from the environment, else from the mapped keychain item.
-
-    The value is returned only to the caller; it is never printed, logged or written.
-    """
-    if environ.get(name):
-        return environ[name]
-    if not mapping.is_file():
-        return None
-    try:
-        entries = read_json(mapping, 65536)
-    except ValueError as exc:
-        raise ValueError(f'Credential map {mapping} is not a bounded regular JSON file') from exc
-    if type(entries) is not dict:
-        raise ValueError(f'Credential map {mapping} must be a JSON object')
-    if name not in entries:
-        return None
-    entry = entries[name]
-    service = entry.get('keychain_service') if type(entry) is dict and set(entry) == {'keychain_service'} else None
-    if type(service) is not str or not service or len(service) > 256:
-        raise ValueError(f'Invalid credential map entry for {name}; use {{"keychain_service": "NAME"}}')
-    try:
-        # Allow time for a locked keychain's unlock dialog.
-        found = run(['/usr/bin/security', 'find-generic-password', '-s', service, '-w'],
-                    capture_output=True, text=True, timeout=60)
-    except subprocess.TimeoutExpired:
-        raise ValueError(f'Keychain item {service!r} for {name} timed out; unlock the keychain') from None
-    value = found.stdout.rstrip('\n') if found.returncode == 0 else ''
-    if not value:
-        raise ValueError(f'Keychain item {service!r} for {name} is unavailable')
     return value
 
 

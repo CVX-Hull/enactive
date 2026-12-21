@@ -67,9 +67,10 @@ npm --userconfig /dev/null --cache "$PWD/.cache/npm" --prefix tools/player_host 
 For the pinned route, its credential variable and dedicated host configuration,
 see [player host operations](operations/player-host.md).
 
-Keep the provider key out of files, arguments and logs. On a Mac, the
-[finite-test supervisor](operations/campaign-supervision.md#freeze-launch-and-inspect)
-can read your login-keychain item. Store the key as a generic password
+The shared repository resolver for supervised gameplay and offline tooling,
+including media helpers, is `tools/credentials.py`. It checks the environment first,
+then looks up a mapped item in the macOS Keychain. Keep plaintext keys out of
+files, arguments and logs. Store the key as a generic password
 (`security add-generic-password -s YOUR_ITEM -a "$USER" -w` prompts for it).
 Map the credential variable in the frozen `route.json` to your item in the checkout's
 git-ignored `.runtime/credentials.json`.
@@ -78,7 +79,12 @@ git-ignored `.runtime/credentials.json`.
 {"YOUR_ROUTE_KEY_VARIABLE": {"keychain_service": "YOUR_ITEM"}}
 ```
 
-Create this map in the worktree you run from.
+Create this map in the worktree you run from. The map stores only service names.
+Use this metadata-only command to check all mapped credential names.
+
+```sh
+.venv/bin/python -m tools.credentials check
+```
 
 ## Configure the structured player tools
 
