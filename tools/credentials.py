@@ -75,9 +75,9 @@ def require_credential(name: str, *, environ=os.environ, mapping: Path = CREDENT
 
 
 def credential_status(name: str, *, environ=os.environ, mapping: Path = CREDENTIALS, run=subprocess.run) -> dict:
-    """Check environment names and Keychain item metadata without reading passwords."""
+    """Check environment and Keychain item metadata without printing or returning passwords."""
     status = dict(name=name, source=None, keychain_service=None, present=False, mapping=str(mapping))
-    if any(key == name for key in environ):
+    if environ.get(name):
         return {**status, 'source': 'env', 'present': True}
     entries = _read_entries(mapping)
     if name not in entries:
@@ -98,12 +98,12 @@ def main(argv=None) -> int:
     check.add_argument('names', metavar='NAME', nargs='*')
     args = parser.parse_args(argv)
     try:
-        names = args.names or read_credential_map(CREDENTIALS)
+        names = list(args.names) if args.names else list(read_credential_map(CREDENTIALS))
         statuses = [credential_status(name, mapping=CREDENTIALS) for name in names]
     except ValueError as exc:
         parser.exit(1, f'{exc}\n')
     print(json.dumps(statuses))
-    return int(not all(status['present'] for status in statuses))
+    return int(not statuses or not all(status['present'] for status in statuses))
 
 
 if __name__ == '__main__':

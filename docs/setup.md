@@ -67,8 +67,8 @@ npm --userconfig /dev/null --cache "$PWD/.cache/npm" --prefix tools/player_host 
 For the pinned route, its credential variable and dedicated host configuration,
 see [player host operations](operations/player-host.md).
 
-The shared repository resolver for supervised gameplay and offline tooling,
-including media helpers, is `tools/credentials.py`. It checks the environment first,
+The shared repository resolver for supervised gameplay and offline tooling is
+`tools/credentials.py`. It checks the environment first,
 then looks up a mapped item in the macOS Keychain. Keep plaintext keys out of
 files, arguments and logs. Store the key as a generic password
 (`security add-generic-password -s YOUR_ITEM -a "$USER" -w` prompts for it).

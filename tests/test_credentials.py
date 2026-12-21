@@ -122,18 +122,25 @@ def test_lookup_failure_never_reports_subprocess_output(failure, mapping, run, c
     assert capsys.readouterr() == ('', '')
 
 
-def test_environment_status_checks_names_without_reading_values(mapping, run):
-    class NamesOnly(dict):
-        def __getitem__(self, key):
-            pytest.fail('status looked up an environment value')
-
-        def get(self, key):
-            pytest.fail('status looked up an environment value')
-
+def test_environment_status_reports_nonempty_and_falls_through_on_empty(mapping, run):
     mapping.write_text('invalid JSON')
-    status = credentials.credential_status('KEY', environ=NamesOnly(KEY='fake-secret'), mapping=mapping, run=run)
+    status = credentials.credential_status('KEY', environ={'KEY': 'fake-secret'}, mapping=mapping, run=run)
     assert status == dict(name='KEY', source='env', keychain_service=None, present=True, mapping=str(mapping))
+    assert 'fake-secret' not in json.dumps(status)
     run.assert_not_called()
+
+    mapping.write_text(json.dumps({'KEY': {'keychain_service': 'test-service'}}))
+    run.side_effect = None
+    run.return_value = subprocess.CompletedProcess([], 0, 'ignored', '')
+    empty_status = credentials.credential_status('KEY', environ={'KEY': ''}, mapping=mapping, run=run)
+    assert empty_status == dict(name='KEY', source='keychain', keychain_service='test-service',
+                                present=True, mapping=str(mapping))
+    run.assert_called_once_with(
+        ['/usr/bin/security', 'find-generic-password', '-s', 'test-service'],
+        capture_output=True, text=True, timeout=15,
+    )
+    unmapped = credentials.credential_status('OTHER', environ={'OTHER': ''}, mapping=mapping, run=run)
+    assert unmapped == dict(name='OTHER', source=None, keychain_service=None, present=False, mapping=str(mapping))
 
 
 @pytest.mark.parametrize('returncode', [0, 1])
@@ -168,6 +175,13 @@ def test_check_cli_only_prints_metadata(names, code, mapping, run, monkeypatch, 
     assert '-w' not in run.call_args.args[0]
 
 
-def test_supervisor_reexports_shared_credentials():
+def test_check_cli_exits_nonzero_when_no_credentials_mapped(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(credentials, 'CREDENTIALS', tmp_path / 'missing.json')
+    assert credentials.main(['check']) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ''
+    assert json.loads(captured.out) == []
+
+
+def test_supervisor_uses_shared_credential_resolver():
     assert campaign_supervision.credential is credentials.credential
-    assert campaign_supervision.CREDENTIALS == credentials.CREDENTIALS

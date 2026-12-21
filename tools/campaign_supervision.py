@@ -41,7 +41,7 @@ from harness.watch_terminal import (
 from tools.campaign_package import ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config
 from tools.campaign_resume import CLEAN_CUSTODY, atomic_sidecar, checkpoint_board, read_closeout_driver
 from tools.campaign_watch import UNSPECIFIED, gateway as watch_gateway
-from tools.credentials import CREDENTIALS as CREDENTIALS, credential
+from tools.credentials import credential
 from tools.lineage_head import SUPERVISOR_LAUNCH_SCHEMA, Lineage, hold_supervisor_live
 from tools.spend_authorization import LIVE_STATES, Ledger, _usd_context
 from tools.curator_host.providers import player_provider_spec
