@@ -150,7 +150,12 @@ checkout or a worktree, with the main checkout's Python
   them. A coding agent prints its counts when a turn ends, so a run stopped at its time
   limit may report none. Name a Claude model by its full identifier and compare
   `models_reported` with it: the alias `haiku` is served by Claude Sonnet 5.5 on this
-  host ([probes](../acceptance/2026-11-25-delegate-start-probes.md)).
+  host ([probes](../acceptance/2026-11-25-delegate-start-probes.md)), and
+  `claude-opus-5-6` / `claude-sonnet-5-6` (served via Claude Code `2.1.341` with one
+  non-fatal `unrecognized_model` `stderr` notice) can trigger server-side safeguard
+  fallback to an earlier Claude model on sensitive cyber, crypto, bio, or pretraining
+  prompts ([22 December record](../acceptance/2026-12-22-claude-56-guardrails-and-routing-update-987.md)),
+  making `models_reported` inspection mandatory on every `5.6` delegation.
 - **The acceptance check is run again outside.** With `--check`, the brief asks the
   delegate to end by saying whether it saw the check pass, fail or not run. After the
   run the call runs the same command in the worktree itself and reports both: what the delegate said and what the rerun showed.
