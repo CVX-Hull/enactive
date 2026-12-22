@@ -21,7 +21,7 @@ scope: '#1475 Stage 1 v5 Multi-Format & Unhurried Series Episode 1 Audio Gate up
 
 ## 1. Game-neutral multi-format taxonomy (`FORMAT_PROFILES`)
 
-`verify_radio_edit.py` (`4c87b0c48a58c7b8`) enforces explicit per-profile structural bounds (rejecting unknown `format_profile` values with `FORMAT_PROFILE`) while keeping `P-TRUTH`, spatial-transition continuity, four-class connectives, UI-lexicon filtering, and `G1–G4` guarded-contradiction rules identical across every video form and game family (`#191`):
+`verify_radio_edit.py` (`4c87b0c48a58c7b8`) enforces explicit per-profile structural bounds (rejecting unknown non-null `format_profile` values with `FORMAT_PROFILE`, while treating omitted or `null` values as backward-compatible v1–v4 defaults) while keeping `P-TRUTH`, spatial-transition continuity, four-class connectives, UI-lexicon filtering, and `G1–G4` guarded-contradiction rules identical across every video form and game family (`#191`):
 
 | `format_profile` | Scenes | Beats | Default word bounds | Intended use across CDDA and future `#191` games |
 | --- | --- | --- | --- | --- |
@@ -78,4 +78,4 @@ All untracked Stage 1 v1–v5 artifacts live under `.runtime/evaluations/video-s
 
 Stage 2 visuals remain **blocked** until human owner listening approves Stage 1 v5 (`#143` Chronicle/Video UI parked, `#1461` Stage 2 held at `$0.00`, `#191` live second-game selection deferred, `.runtime/evaluations/video-storyboard-1471/sealed-key.json` unopened).
 
-All `#1475` Stage 1 v5 delegated attempts (`claude-code / claude-opus-5-5 / high` unhurried `series_episode` draft, `codex / gpt-6.3-astra / medium` and `claude-code / claude-sonnet-5-5 / medium` pre-synthesis paired truth audits, plus clean-context opposite-family document review) are recorded in [the coding-agent attempts ledger](../../data/evaluation/coding-agent-attempts.jsonl).
+All four `#1475` Stage 1 v5 delegated attempts completed prior to R2 (`claude-code / claude-opus-5-5 / high` unhurried `series_episode` draft, `codex / gpt-6.3-astra / medium` and `claude-code / claude-sonnet-5-5 / medium` pre-synthesis paired truth audits, and clean-context opposite-family R1 document review `codex / gpt-6.3-astra / high`, `99 s`, `REQUEST_CHANGES`: `0` Blocking, `1` Important, `1` Minor — both confirmed and resolved) are recorded in [the coding-agent attempts ledger](../../data/evaluation/coding-agent-attempts.jsonl).
