@@ -26,7 +26,8 @@ than traditional text literature, and spanning both character-based and
 non-character/systemic games (strategy, colony, management, logistics, and other
 play processes)
 ([initial vision](decisions/owner-decisions.md#emergent-narrative-vision-customization-and-1424-two-start-2026-12-16),
-[video storytelling pivot](decisions/owner-decisions.md#chronicle-1467-stage-b-video-storytelling-pivot-2026-12-20)).
+[video storytelling pivot](decisions/owner-decisions.md#chronicle-1467-stage-b-video-storytelling-pivot-2026-12-20),
+[Story-First redesign](decisions/owner-decisions.md#video-storyboard-1471-stage-a-rejection-and-story-first-redesign-2026-12-20)).
 Narrative or video quality never enters the playing agent's objective, curated
 knowledge, or gameplay rewards: authentic play stays primary (`P-TRUTH`), and any
 future chronicle, director, or video renderer remains strictly read-only

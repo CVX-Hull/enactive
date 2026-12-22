@@ -150,7 +150,7 @@ and `spectator-view/18`.
 | Retrieval ranking: [#1417 parity benchmark](acceptance/2026-12-15-retrieval-parity-7arm-benchmark-and-local-pilot-1417.md), [#1423 multi-lineage pilot](acceptance/2026-12-15-multi-lineage-heldout-hybrid-mlx-colbert-retrieval-pilot-1423.md) | Offline or stand-in | `220/220` Python/JS `bm25_1hop` parity; `779` held-out and `220` dev queries over `19` arms gave `No-Go` for any live semantic dependency. | Any retrieval benefit in live play. |
 | Sleep consolidation: [#1418 simulation](acceptance/2026-12-15-aborted-actor-sleep-packet-inclusion-and-episode-sampler-simulation-1418.md) | Offline or stand-in | Verified aborted-actor attribution and a `4`-lineage simulation: `No-Go` for live Sleep, which is retired from the live system. | Live Sleep behavior or benefit. |
 | Continuous custody, spend authorization and spectator: [boundary contracts](design/continuous-play-boundary-contracts.md), [PR #1198](https://github.com/CVX-Hull/enactive/pull/1198) | Offline, 72-hour synthetic scale and compiled SDL fixture qualified | Bounded readers, WAL and eviction, finish-up triggers, the spend broker, launch claims and strictly terminal Pause hold at synthetic scale (`262,144` operations, `1,024` actors). | Real provider billing under the broker, or 72 hours of real play. Paid play needs separate spend approval. |
-| Offline Chronicle & video storytelling: [#1431](acceptance/2026-12-16-offline-retrospective-chronicle-synthesis-probe-1431.md), [#1438](acceptance/2026-12-18-multi-start-human-voice-chronicle-probe-stage-b-1438.md), [#1460](acceptance/2026-12-19-literary-chronicle-probe-stage-b-and-literary-model-discovery-1460.md), [#1467](acceptance/2026-12-20-four-layer-chronicle-stage-b-and-video-storytelling-pivot-1467.md), [#1471 Stage A](acceptance/2026-12-20-video-storyboard-edl-prototype-1471.md)/[Stage B redesign](acceptance/2026-12-20-video-storyboard-stage-b-rejection-and-story-first-redesign-1471.md) | Offline or stand-in; shot-first video `No-Go / Redesign` (`#143` UI parked) | Offline media receipt indexing (`media-receipt-index/1`), deterministic `storyboard-edl/1` linting, and local `.mp4` assembly run at `$0.00`, but the shot-first slide-deck video format fails basic human watchability and earlier `#1467` prose chronicles are retired as a baseline. | Watchable Story-First continuous video validation (`#1475`, staged under `#143` with an upfront Human Audio gate), unified Keychain credential management (`R-KEY-LEAK`), or Chronicle/Video UI readiness (`#143`, parked). |
+| Offline Chronicle & video storytelling: [#1431](acceptance/2026-12-16-offline-retrospective-chronicle-synthesis-probe-1431.md)–[#1467](acceptance/2026-12-20-four-layer-chronicle-stage-b-and-video-storytelling-pivot-1467.md), [#1471 redesign](acceptance/2026-12-20-video-storyboard-stage-b-rejection-and-story-first-redesign-1471.md), [#1475 Stage 0/1 v1–v5](acceptance/2026-12-22-multi-format-series-episode-audio-gate-1475.md), [Stage 1 retrospective](acceptance/2026-12-22-stage1-retrospective-and-persistence-audit-1475.md) | Offline; Stage 0 & Stage 1 Audio Gate cleared (`#143` UI parked) | Shared Keychain credential management (`tools/credentials.py`, `PR #1477`), multi-format `verify_radio_edit.py` (`7` profiles, `18/18` pytest), and unhurried survival-show `series_episode` continuous audio (`4 min 45.2 s`, `PR #1481`) passed the owner's Stage 1 Human Audio Gate after `#1471`'s shot-first rejection. | Stage 2 Living Spatial Canvas + spotlighted `raw_capture` + illustrated-panel rendering (`#1475`, awaiting next-steps discussion), Stage 3 playback adjudication, or `#143` Chronicle/Video UI readiness (parked). |
 | Not yet qualified | Unqualified | — | Useful apparent cadence, causal learning benefit, default-stat seven-day survival, causal effect of starting customization, second-game control, broader geometry, Unicode/IME and actual-human takeover. |
 
 Delivered means SDL events were handed over. It does not mean the application
@@ -186,15 +186,19 @@ the [20 December `#1471` Stage A rejection and Story-First video redesign decisi
 [the 19 December `#1460` Stage B decision](decisions/owner-decisions.md#chronicle-probe-1460-stage-b-literary-model-direction-2026-12-19),
 [the 18 December `#1438` Stage B decision](decisions/owner-decisions.md#chronicle-probe-1438-stage-b-literary-craft-and-post-1442-staging-2026-12-18),
 and [the 16 December `#1431` decision](decisions/owner-decisions.md#chronicle-probe-1431-human-adjudication-and-human-voice-rule-2026-12-16))
-settles `#1471` as `No-Go / Redesign`, keeps `#143` Chronicle/Video UI parked, retires `#1467` prose
-and shot-first slide-deck EDLs as baselines, and stages follow-up leaf `#1475` under `#143`
-(Story-First continuous Radio Edit gated by a Human Audio check before video rendering, unified
-Living Spatial Canvas + spotlighted `raw_capture` insets + consistent illustrated panels, and
-consistent repository-wide Keychain API-key management), while holding
-paid post-`#1442` live validation (`#1461` Stage 2) at `$0.00` and keeping `#191` live
-second-game selection deferred until live validation settles (open issue status and
+and its two 22 December refinements
+([genre-fit, high-level orientation, native research viewing & anti-elevation](decisions/owner-decisions.md#video-story-first-1475-genre-fit-and-anti-elevation-2026-12-22)
+and [multi-format profiles & unhurried openings](decisions/owner-decisions.md#video-story-first-1475-multi-format-and-unhurried-opening-2026-12-22))
+settle `#1471` as `No-Go / Redesign`, keep `#143` Chronicle/Video UI parked, retire `#1467` prose
+and shot-first slide-deck EDLs as baselines, and drive follow-up leaf `#1475` under `#143`:
+Stage 0 (`tools/credentials.py`, `PR #1477`) and the Stage 1 v5 Multi-Format Series Episode 1
+Human Audio Gate (`PR #1481`, [archived clearance](decisions/owner-decisions-archive.md#used-stage1-v5-audio-gate-and-d1-d3-rulings-1475-2026-12-22))
+are complete, while Stage 2 visuals (unified Living Spatial Canvas + spotlighted `raw_capture` insets +
+consistent illustrated panels) await owner next-steps discussion; meanwhile
+paid post-`#1442` live validation (`#1461` Stage 2) stays held at `$0.00` and `#191` live
+second-game selection stays deferred until live validation settles (open issue status and
 execution staging live in GitHub Issues and [Project `#2`](https://github.com/users/CVX-Hull/projects/2),
-reconciled in [the 19 December grooming decision](decisions/owner-decisions.md#grooming-post-1460-reconciliation-and-cleanup-2026-12-19)); and
+reconciled in [the 20 December grooming decision](decisions/owner-decisions.md#grooming-post-1467-reconciliation-and-cleanup-2026-12-20)); and
 the fulfilled
 [Option A Stage 2 decision](decisions/owner-decisions-archive.md#approve-1424-stage2-option-a-envelope-2026-12-16)
 ([`#1424` Stage 2 measurement](acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md))
