@@ -200,10 +200,10 @@ panels, a game-harmonized Living Spatial Canvas, `28` non-overlapping `RAW CAPTU
 and clean human-labeled cards with zero raw developer identifiers on screen, governed by
 [the 22 December Stage 2 scope decision](decisions/owner-decisions.md#video-story-first-1475-stage2-visual-scope-and-model-routing-2026-12-22),
 [the 22 December balanced-AI & game-analogous visuals decision](decisions/owner-decisions.md#video-story-first-1475-balanced-ai-and-game-analogous-visuals-2026-12-22),
-and [the 22 December story-native integration, model casting & entity registry decision](decisions/owner-decisions.md#video-story-first-1475-story-native-model-casting-and-entity-registry-2026-12-22),
-extended with [Earned Narrative Transitions & the narrative continuity ledger](decisions/owner-decisions.md#video-story-first-1475-earned-narrative-transitions-and-continuity-ledger-2026-12-22))
+and [the 22 December story-native integration, model casting & entity registry decision](decisions/owner-decisions.md#video-story-first-1475-story-native-model-casting-and-entity-registry-2026-12-22))
 are rendered with unanimous dual-family `SVHalluc` + entity-consistency R2 approval and full native playback QA, and `#1475`
-is stopped at the Stage 3 owner video viewing gate; meanwhile
+is stopped at the Stage 3 owner video viewing gate (with [Earned Narrative Transitions & the narrative continuity ledger](decisions/owner-decisions.md#video-story-first-1475-earned-narrative-transitions-and-continuity-ledger-2026-12-22)
+and cross-disciplinary storytelling theory specified offline for subsequent cuts); meanwhile
 paid post-`#1442` live validation (`#1461` Stage 2) stays held at `$0.00` and `#191` live
 second-game selection stays deferred until live validation settles (open issue status and
 execution staging live in GitHub Issues and [Project `#2`](https://github.com/users/CVX-Hull/projects/2),
