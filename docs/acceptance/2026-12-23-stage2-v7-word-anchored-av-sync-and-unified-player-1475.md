@@ -18,7 +18,7 @@ scope: "Issue #1475 Stage 2 v7 word-anchored audio-visual synchronization and un
 
 ## 1. Owner Viewing Feedback on Stage 2 v6 & Implemented Fixes
 
-Direct owner viewing of Stage 2 v6 (`08528bd0…`, `PR #1490`) surfaced two structural improvements, recorded in [the owner decision log](../decisions/owner-decisions.md#video-story-first-1475-word-anchored-av-sync-and-unified-player-2026-12-23):
+Direct owner viewing of Stage 2 v6 (`08528bd0…`, `PR #1490`) surfaced two structural improvements, recorded in [the owner decision log](../decisions/owner-decisions-archive.md#video-story-first-1475-word-anchored-av-sync-and-unified-player-2026-12-23):
 
 1. **Unified Player System to Viewers (Zero Separate Curator Framing):**
    - Replaced separate note-taker/field-guide-actor phrasing in `morgan_radio_edit_v10.json` (`794` words, `0` `verify_radio_edit.py` violations, `0` `check_narrative_continuity.py --strict-advisory` errors/advisories, clean-context `APPROVE_FOR_TTS`):

@@ -14,7 +14,7 @@ scope: '#1475 Stage 2 v3 story-native GPT-6.1 Terra casting, reusable entity-reg
 - **Issue:** [#1475](https://github.com/CVX-Hull/enactive/issues/1475) (child of [#143](https://github.com/CVX-Hull/enactive/issues/143), `Horizon: Now`, `In progress` / `Important`)
 - **Baseline:** `main` at `ae7ac2de` (`PR #1485`, Stage 2 v2 pixel-art prototype)
 - **Owner Decisions Acting Here:**
-  - Durable rules: [story-native integration, model casting & entity registry](../decisions/owner-decisions.md#video-story-first-1475-story-native-model-casting-and-entity-registry-2026-12-22)
+  - Durable rules: [story-native integration, model casting & entity registry](../decisions/owner-decisions-archive.md#video-story-first-1475-story-native-model-casting-and-entity-registry-2026-12-22)
   - Consumed one-off synthesis & render approval: [archived `v7` / Stage 2 v3 approval](../decisions/owner-decisions-archive.md#used-stage2-v3-v7-audio-and-entity-registry-render-1475-2026-12-22)
 - **Spend & Scope Invariants:** `0` live game launches, `0` live spend envelopes, `$0.00` extra image API spend (built-in `image-generator`), `2,088` Creator subscription characters delta on the owner's Keychain ElevenLabs entry (`enactive-dev-elevenlabs`, `240,018 -> 237,930` remaining, single `v7` synthesis frozen in `audio_v7/FREEZE.json`), zero edits to live runtime / player host / curator host / `web/app/`, `#143` Chronicle/Video UI parked, `#1461` Stage 2 held at `$0.00`, `#191` live second-game selection deferred, and `#1471` `sealed-key.json` (`chmod 444`) unopened.
 - **Adjudication Status:** Stopped cleanly at the **Stage 3 Owner Video Viewing Gate**. All agent reviews and `SVHalluc` audits recorded below are engineering evidence, not human approval.
