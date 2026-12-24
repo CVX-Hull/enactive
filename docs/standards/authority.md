@@ -89,8 +89,8 @@ applicable focused behavior tests chosen by the lead. The default common command
 `python tools/check.py` remains full. The [protected CI profile policy](../workflows/ci-profiles.md#protected-ci-profiles)
 owns eligibility and evidence reuse; [development-first delivery](../workflows/development.md#development-first-delivery)
 owns sequencing and escalation. Setup owns commands and environment requirements.
-Only a successful full profile establishes a full portable pass; fast, editorial
-and selected smoke results must state their narrower executed and unrun lanes.
+Report which checks ran and which were omitted for a fast checkpoint or a
+narrower profile (editorial, records or viewer).
 
 On behavior changes, update contract, tests, guide and overview as applicable.
 On failure, classify transport/perception/decision/engine/process, preserve

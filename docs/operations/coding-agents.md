@@ -162,8 +162,8 @@ checkout or a worktree, with the main checkout's Python
   result and what the worker observed during development. For a worker who
   left execution to the wrapper, the worker’s answer is `not run`.
   This is the lead’s independent execution under [S-AGENT](../standards/agents.md#the-leads-duties).
-  The rerun defaults to `--timeout` unless `--check-timeout` overrides it, and omitting
-  `--timeout` waits indefinitely; pass explicit limits (`900 s` for primary reviews,
+  The wrapper uses `--timeout` for acceptance unless `--check-timeout` overrides it.
+  Without either limit it waits indefinitely. Pass explicit limits (`900 s` for primary reviews,
   `1500`–`1800 s` for small/medium Claude workers, `2400 s` for hard or broad UI/viewer
   workers) and inspect a timed-out Claude worktree before discarding edits.
 - **Output parsing and concurrent checkouts.** Claude Code and Antigravity replies are

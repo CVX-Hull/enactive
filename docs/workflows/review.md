@@ -107,7 +107,7 @@ evidence, and an unexplained red check is not waived by a cheaper green one.
 Authority/Pause/identity/delivery/migration/cleanup failures block affected inputs.
 The required `controller` check and branch protection remain unchanged; the
 [profile policy](ci-profiles.md#protected-ci-profiles) selects the executed portable scope.
-An editorial or smoke result cannot be reported as a full regression pass.
+Only the full profile establishes a full portable regression pass.
 
 Use a larger **coherent outcome** with small inspectable implementation steps and
 cheap feedback throughout. Integrate related components and pay for broad checks
