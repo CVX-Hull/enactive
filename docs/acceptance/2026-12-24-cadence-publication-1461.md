@@ -24,8 +24,9 @@ remain unchanged.
 ## Stage 2 publication and verdict
 
 Apply the original scorecard with only the S5 publication clause replaced below.
-Keep S1–S4, the exposure rules and the live spectator requirement. Bind this
-amendment by commit and file hash with the original freeze in the launch inputs.
+Keep S1–S4, the exposure rules and the live spectator requirement. Record this amendment’s
+commit and file SHA-256 alongside the original freeze in the [campaign brief](../workflows/campaign-admission.md).
+The closed runtime manifest stays unchanged.
 
 For each start, publish one cadence section in the Stage 2 measurement record.
 Identify each admission and cite its sealed evaluation, receipt, replay inputs
@@ -58,7 +59,7 @@ exactly once. The rates describe cadence. None establishes useful decision laten
 
 **Fail** after any live admission if a required measure or its evidence is
 missing, any aggregate rate lacks a positive denominator, a session is
-omitted, any admission lacks a successful live `spectator-probe/1` against
+omitted, any exercised admission lacks a successful live `spectator-probe/1` against
 `spectator-view/18`, or any failed probe is unattributed. **Pass** after at
 least one admission only if all seven are published as specified and all probe
 conditions hold. **Inconclusive** if no admission launched. Preserve the original
