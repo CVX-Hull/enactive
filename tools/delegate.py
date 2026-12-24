@@ -31,7 +31,9 @@ SCHEMA = "delegates/4"
 TOKEN_NAMES = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
 # The hand-back's own statement of the acceptance check, asked for in the brief when the lead names a check.
 REPORTED = re.compile(r"^Acceptance check: (passed|failed|not run)\s*$", re.MULTILINE)
-REPORT_LINE = ("End your hand-back with one line of exactly this form, saying what you saw when you ran the "
+REPORT_LINE = ("The wrapper runs the acceptance command after hand-back. Leave that execution to the wrapper "
+               "unless you need it for development feedback. Report only results you observed. "
+               "End your hand-back with one line of exactly this form for the "
                "acceptance check: `Acceptance check: passed`, `Acceptance check: failed` or `Acceptance check: not run`.")
 # Seconds a stopped delegate gets to end by itself, and seconds for the version line.
 GRACE, VERSION_WAIT = 10, 30
@@ -419,7 +421,7 @@ def start(definitions: dict, *, coding_agent: str, model: str, effort: str, role
         else:
             result["detail"] = f"{result['detail']}; unexpected {summary}" if result["detail"] else "Unexpected " + summary
     if check:
-        # Run again here, outside any sandbox the delegate had, whatever it reported: a delegate that could not
+        # Run here, outside any sandbox the delegate had, whatever it reported: a delegate that could not
         # run the check, or returned nothing after editing, still leaves a tree the lead needs a result for.
         reported = REPORTED.findall(reply)
         result["check"] = {"command": check, "delegate_reported": reported[-1] if reported else "not stated",
@@ -456,7 +458,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--worktree", type=Path, help="the worktree the delegate works in")
     parser.add_argument("--out", type=Path, help="a scratch directory outside the checkout for the reply and the run's output")
     parser.add_argument("--owned-paths", nargs="+", help="worktree-relative files or directories the worker may edit")
-    parser.add_argument("--check", help="the brief's acceptance check, run again here in the worktree after the hand-back")
+    parser.add_argument("--check", help="the acceptance command to run in the worktree after hand-back")
     parser.add_argument("--timeout", type=float, help="seconds to wait for the hand-back; no limit when omitted")
     parser.add_argument("--check-timeout", type=float,
                         help="seconds to wait for the --check rerun; defaults to --timeout when omitted")

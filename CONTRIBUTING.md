@@ -26,8 +26,9 @@ reviewable outcome.
 
 Follow [setup](docs/setup.md) for pinned, project-local dependencies, tools and builds.
 
-For a development checkpoint, run the fast check and the relevant focused tests
-from the [testing guide](docs/testing.md).
+For a development checkpoint, run the relevant focused tests from the
+[testing guide](docs/testing.md). The commit hook runs the fast check on the
+working tree. Without the hook, run it explicitly.
 
 ```sh
 .venv/bin/python tools/check.py --fast

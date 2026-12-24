@@ -321,7 +321,9 @@ def test_the_acceptance_check_is_run_again_outside_the_delegate_and_both_results
     assert result["check"] | {"rerun_output": None} == {
         "command": "test -f note.txt", "delegate_reported": "not run", "rerun": "passed", "rerun_exit_code": 0,
         "rerun_output": None}
-    assert "Acceptance check: passed" in (stand_ins.out / "brief.txt").read_text()
+    brief = (stand_ins.out / "brief.txt").read_text()
+    assert "Acceptance check: passed" in brief
+    assert "Leave that execution to the wrapper" in brief
     # A delegate that says nothing about the check, and a check that fails here, are both reported as such.
     result, _ = stand_ins("third", check="test -f absent.txt")
     assert (result["check"]["delegate_reported"], result["check"]["rerun"]) == ("not stated", "failed")

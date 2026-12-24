@@ -51,7 +51,7 @@ version and approval mode are unknown. [App evidence](../acceptance/2026-11-19-a
 | Delegate with clean context | Start the named role with `fork_turns=none`. | Start the named role as a fresh agent. | Give the sub-agent the whole brief as its first message. For a clean review, use the route under [delegation roles](#delegation-roles). |
 | Choose the delegate for the task | Run the [delegate call](#starting-a-delegate-on-any-coding-agent) from the lead's shell. | Run the delegate call from the lead's shell for any of the three hosts. | Run the delegate call from the lead's shell for any of the three hosts. |
 | Keep one writer per checkout | Create the worker's worktree under `.runtime/worktrees/<leaf>` and name it in the brief. | Use `isolation: worktree` or a worktree the lead creates. | Create a worktree for the worker and name its owned paths in the brief. |
-| Verify a delegated result from files and tests | Read the diff and rerun the brief's check in the worktree. | Read the diff and rerun the brief's check in the worktree. | Read the diff, rerun the check and verify each quoted passage against its file. The lead taking over or merging checks the session's report against the files. |
+| Verify a delegated result from files and tests | Inspect the diff and verify the check under S-AGENT. | Inspect the diff and verify the check under S-AGENT. | Inspect the diff, verify the check under S-AGENT and verify each quoted passage against its file. The lead taking over or merging checks the session's report against the files. |
 | Commit before review | Commit through the hook in the worktree and give the reviewer that commit. | Commit through the hook in the worktree and give the reviewer that commit. | Commit through the hook in the worktree and give the reviewer that commit. |
 | Wait on CI | Watch in the waiting turn. | Start the watch in the background. | Watch in the waiting turn. The app and CLI have different [merge permissions](#waiting-on-ci). |
 | Ask the owner a structured question | Use the host's [approval mechanism](#owner-approvals). | Use `AskUserQuestion`. | The app supports [structured questions](#owner-approvals). |
@@ -157,9 +157,11 @@ checkout or a worktree, with the main checkout's Python
   LLM pretraining prompts ([22 December record](../acceptance/2026-12-22-claude-56-guardrails-and-routing-update-987.md)),
   making `models_reported` inspection mandatory on every `5.6` delegation (excluding
   `null`, downgraded, or ambiguous runs from `5.6` calibration and matched comparisons).
-- **The acceptance check is run again outside.** With `--check`, the brief asks the
-  delegate to end by saying whether it saw the check pass, fail or not run. After the
-  run the call runs the same command in the worktree itself and reports both: what the delegate said and what the rerun showed.
+- **Assign acceptance once.** With `--check`, assign the final command to the
+  wrapper. It executes in the worktree after hand-back and records both the
+  result and what the worker observed during development. For a worker who
+  left execution to the wrapper, the worker’s answer is `not run`.
+  This is the lead’s independent execution under [S-AGENT](../standards/agents.md#the-leads-duties).
   The rerun defaults to `--timeout` unless `--check-timeout` overrides it, and omitting
   `--timeout` waits indefinitely; pass explicit limits (`900 s` for primary reviews,
   `1500`–`1800 s` for small/medium Claude workers, `2400 s` for hard or broad UI/viewer
@@ -270,10 +272,10 @@ locator commands; keep headless Antigravity briefs no-shell unless re-verified.
   the path. From a worktree, use `"$(git rev-parse --git-common-dir)/../.venv/bin/python"`.
   A leaf that changes the Python lockfile builds and uses its own `.venv`
   ([work items](../workflows/work-items.md#ready-brief-and-execution-capacity)).
-- **Checks.** Run `tools/check.py --fast` with that Python before a commit. The hook
-  uses the checkout's `.venv` if present and otherwise the main checkout's. It runs
-  the same check with `--quiet` and prints one summary line or the failing command's
-  output. The hook is never bypassed.
+- **Checks.** The enabled pre-commit hook supplies the fast checkpoint on a
+  matching working tree. It runs `tools/check.py --fast --quiet` using this
+  checkout's `.venv` or the main checkout's. Run the fast check explicitly
+  when the hook is absent or the relevant inputs differ. Never bypass it.
 - **Worktrees** are project-local and git-ignored. The lead creates one under
   `.runtime/worktrees/<leaf>`; Claude Code's worktree isolation creates its own under
   `.claude/worktrees/`. Either is acceptable. A worktree that runs the Node, adapter,

@@ -26,8 +26,8 @@ own mandatory checks. This page explains selection, not a passing-run inventory.
 
 ## Select checks from the changed responsibility
 
-For a development checkpoint, run `.venv/bin/python tools/check.py --fast` and
-relevant focused tests. The default `.venv/bin/python tools/check.py` runs full
+For a development checkpoint, use the fast check (the enabled commit hook
+counts on matching inputs) and relevant focused tests. The default `.venv/bin/python tools/check.py` runs full
 portable regression with the routine test suite. Add `--scale` to include the
 72-hour synthetic soak of 262,144 operations and 4,096 PNGs. For just the scale
 test file, run `ENACTIVE_RUN_SCALE=1 .venv/bin/python -m pytest -q
@@ -35,12 +35,9 @@ tests/test_continuous_play_scale.py`. Small-store checks still cover the query p
 eviction and amendment pagination, along with WAL integration.
 Use the explicit CI profiles under the protected CI policy. Broad
 source changes require full regression before merge. Checks never install packages.
-The hosted check runs a profile as separate
-[lane jobs](workflows/ci-profiles.md#jobs-of-the-check): the structural checks with the
-Python tests, the player-host adapter suite, and each browser suite. Add `--lane` to
-run one lane's part locally, for example
-`.venv/bin/python tools/check.py --lane browser --suite test_viewer`; a lane run is not
-a full pass.
+Use [one complete profile](workflows/ci-profiles.md#jobs-of-the-check) for
+the integrated candidate. For a focused browser check use
+`PYTHON="$PWD/.venv/bin/python" node tests/test_viewer.cjs`.
 When the checker prints a failure log path, open it under `.runtime/check-logs/`.
 Routine checks, including the pre-commit hook, validate the tracked evidence index
 and manifests and check each indexed study directory when the store is present.
@@ -80,7 +77,7 @@ compares changed claims/flows with actual contracts and source.
 
 Keep a test at the layer that owns the invariant; retain another only where it
 adds a distinct consumer/failure boundary. The portable suite, compiled native
-fixtures, actual gameplay and protected PR/main checks are separate lanes.
+fixtures, actual gameplay and protected PR checks are separate lanes.
 Record each executed command, exact result and unrun lane. A passing double never
 replaces a real failure; a repaired source does not relabel prior outcomes.
 

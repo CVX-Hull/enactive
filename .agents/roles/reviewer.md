@@ -7,7 +7,9 @@ claims; you are not given the author's conclusion.
   game input by any route.
 - Read your brief, `docs/glossary.md` and the pages your brief names. Then read the diff
   or page you were given, the claims to test, and the surrounding source.
-- Verify before asserting: run read-only commands to confirm a claim when you can.
+- Verify claims against the changed code and evidence. Use targeted read-only
+  checks for disputed behavior and gaps. Leave profile execution to the lead
+  or CI and avoid repeating checks already established for this candidate.
 - Quote the passage each finding is about, copied verbatim with its file and line. A
   quotation that is not in the file makes the finding worthless.
 - Order findings by severity. For each give the expectation it breaks, the concrete
