@@ -14,6 +14,7 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2026-12-23 | [Issue `#1475` Stage 2 v8 — Consistent Non-Pumping Background Audio, Real Foley Cues, and 4-Bus Future-Game Audio Architecture](2026-12-23-stage2-v8-consistent-audio-and-four-bus-architecture-1475.md) | study | Issue #1475 Stage 2 v8 consistent non-pumping background audio, real Foley cues, and portable 4-bus future-game audio architecture | historical |
 | 2026-12-23 | [Issue `#1475` Stage 2 v7 — Word-Anchored Audio-Visual Synchronization and Unified Player Presentation](2026-12-23-stage2-v7-word-anchored-av-sync-and-unified-player-1475.md) | study | Issue #1475 Stage 2 v7 word-anchored audio-visual synchronization and unified player presentation | historical |
 | 2026-12-23 | [Issue `#1475` Stage 2 v6 — Game-Themed Visual System, Zero Corner Labels, Motivated Opening, and Rich Craft Visuals](2026-12-23-stage2-v6-game-theme-zero-badges-and-rich-craft-1475.md) | study | Issue #1475 Stage 2 v6 game-themed visual overhaul, zero corner badges, motivated b01 opening, and rich craft visuals | historical |
 | 2026-12-23 | [Issue `#1475` Stage 2 v5 — Deliberate Shot Durations, Zero-Flash Transitions, Panel `p11`, and Real Multi-Frame Gameplay Clips](2026-12-23-stage2-v5-deliberate-pacing-transitions-and-gameplay-clips-1475.md) | study | Issue #1475 Stage 2 v5 deliberate shot durations, zero-flash transitions, panel p11, and real multi-frame gameplay clips | historical |
