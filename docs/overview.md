@@ -193,7 +193,7 @@ settle `#1471` as `No-Go / Redesign`, accept Stage 2 v13 (`ea795df9…`) at the 
 paid post-`#1442` live validation (`#1461` Stage 2) stays held at `$0.00` and `#191` live
 second-game selection stays deferred until live validation settles (open issue status and
 execution staging live in GitHub Issues and [Project `#2`](https://github.com/users/CVX-Hull/projects/2),
-reconciled in [the 20 December grooming decision](decisions/owner-decisions.md#grooming-post-1467-reconciliation-and-cleanup-2026-12-20)); and
+reconciled in [the 24 December grooming & `#1461` reconciliation decision](decisions/owner-decisions.md#grooming-post-1475-offline-engine-leaf-and-1461-reconciliation-2026-12-24)); and
 the fulfilled
 [Option A Stage 2 decision](decisions/owner-decisions-archive.md#approve-1424-stage2-option-a-envelope-2026-12-16)
 ([`#1424` Stage 2 measurement](acceptance/2026-12-17-multi-start-authentic-campaign-stage2-1424.md))
