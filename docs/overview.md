@@ -162,8 +162,9 @@ stops further input and is collected by its original ID without replay.
 
 [Development-first delivery](workflows/development.md#development-first-delivery)
 uses focused checks and coherent committed checkpoints for authentic play.
-Source tests, compiled native interoperability, actual game outcomes, independent
-review and protected CI are separate evidence lanes. A fixture cannot substitute
+The [required controller](workflows/ci-profiles.md) accepts the matching complete
+local profile or runs it on the hosted runner. Independent review, compiled native
+interoperability and actual game outcomes each need their own evidence. A fixture cannot substitute
 for failed gameplay. Keep every failed or abandoned chain and its original limits.
 The [acceptance index](acceptance/index.md) lists the evidence; GitHub owns execution
 and remaining gates.

@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -52,17 +51,6 @@ class ProfileTests(unittest.TestCase):
     def pr(self, base=None, head=None, target="main"):
         return dict(pull_request=dict(base=dict(ref=target, sha=base or self.parent),
                                       head=dict(sha=head or self.candidate)))
-
-    def test_every_main_push_runs_the_structural_main_profile(self):
-        for path in ("harness/other.py", "tools/check.py", ".github/workflows/check.yml", "docs/overview.md",
-                     "unexpected.bin"):
-            with self.subTest(path=path):
-                self.git("reset", "--hard", self.main)
-                self.write(path, "Changed\n")
-                after = self.commit("any change")
-                plan = ci.choose(self.repository, "push", dict(ref="refs/heads/main", before=self.main, after=after),
-                                 after)
-                self.assertEqual(plan.profile, "main")
 
     def test_editorial_complete_pr_comparison(self):
         before = self.main
@@ -201,17 +189,88 @@ class ProfileTests(unittest.TestCase):
         head = self.commit("cross boundary rename")
         self.assertEqual(ci.choose(self.repository, "pull_request", self.pr(base=before, head=head), head).profile, "full")
 
-    def test_main_reports_the_closed_profile_without_running_tests(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            (directory / "event").write_text(json.dumps(self.event))
-            environment = dict(GITHUB_EVENT_PATH=str(directory / "event"), GITHUB_EVENT_NAME="push",
-                GITHUB_SHA=self.main, GITHUB_OUTPUT=str(directory / "output"),
-                GITHUB_STEP_SUMMARY=str(directory / "summary"))
-            with patch.dict(os.environ, environment), patch.object(ci, "Repository", return_value=self.repository):
-                ci.main()
-            self.assertEqual((directory / "output").read_text(), "profile=main\nscale=0\n")
-            self.assertIn("Tests ran on the pull request", (directory / "summary").read_text())
+    def test_publish_runs_the_complete_clean_profile_and_binds_the_status(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.main)
+        self.write("harness/computer/store.py", "store")
+        head = self.commit("scale")
+        expected = f"description={self.main} {self.git('rev-parse', 'HEAD^{tree}')} full scale=1"
+        commands = []
+        original = self.repository.command
+
+        def record(args):
+            if args[0] == "gh":
+                commands.append(args)
+                return b""
+            return original(args)
+
+        original_run = subprocess.run
+
+        def run(command, **kwargs):
+            if command[0] == "git":
+                return original_run(command, **kwargs)
+            commands.append(command)
+
+        with patch.object(self.repository, "command", side_effect=record), patch.object(subprocess, "run", run):
+            ci.publish_local(self.repository)
+            self.assertEqual(len(commands), 2)
+            self.assertEqual(commands[0][1:], ["tools/check.py", "--profile", "full", "--no-cache", "--scale"])
+            self.assertIn(f"repos/{ci.REPO}/statuses/{head}", commands[1])
+            self.assertIn(expected, commands[1])
+            self.write("untracked", "not in candidate")
+            with self.assertRaisesRegex(ValueError, "clean commit"):
+                ci.publish_local(self.repository)
+            self.assertEqual(len(commands), 2)
+
+    def test_failure_and_mutation_never_post_a_success(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.parent)
+        original_run = subprocess.run
+        for change in (False, True):
+            def run(command, **kwargs):
+                if command[0] == "git":
+                    return original_run(command, **kwargs)
+                self.assertEqual(command[1], "tools/check.py")
+                if change:
+                    self.write("README.md", "changed")
+                else:
+                    raise subprocess.CalledProcessError(1, command)
+            with patch.object(subprocess, "run", run), self.assertRaises(
+                    ValueError if change else subprocess.CalledProcessError):
+                ci.publish_local(self.repository)
+
+    def test_only_current_owner_result_for_the_exact_merge_tree_and_scope_is_reused(self):
+        event = self.pr()
+        event["repository"] = dict(full_name=ci.REPO, id=10, owner=dict(id=11))
+        event["pull_request"]["head"]["repo"] = {"id": 10}
+        plan = ci.Plan("full", "source")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        good = dict(context=ci.LOCAL_CONTEXT, creator=dict(id=11), state="success",
+                    description=ci.description(self.parent, tree, plan))
+        original = self.repository.command
+        statuses = [good]
+
+        def read(args):
+            if args[0] == "gh":
+                self.assertIn(f"repos/{ci.REPO}/commits/{self.candidate}/statuses", args)
+                return json.dumps(statuses).encode()
+            return original(args)
+
+        with patch.object(self.repository, "command", side_effect=read):
+            self.assertTrue(ci.reusable(self.repository, event, plan))
+            self.assertFalse(ci.reusable(self.repository, event, ci.Plan("full", "scale", True)))
+            self.assertFalse(ci.reusable(self.repository, event, ci.Plan("records", "other")))
+            for mismatch in (dict(creator={"id": 12}), dict(state="failure"), dict(state="pending"),
+                             dict(description=ci.description(self.main, tree, plan)),
+                             dict(description=ci.description(self.parent, "0"*40, plan))):
+                statuses = [good | mismatch, good]
+                self.assertFalse(ci.reusable(self.repository, event, plan))
+            statuses = []
+            self.assertFalse(ci.reusable(self.repository, event, plan))
+            statuses = [good]
+            event["pull_request"]["head"]["repo"]["id"] = 99
+            self.assertFalse(ci.reusable(self.repository, event, plan))
+            event["pull_request"]["head"]["repo"]["id"] = 10
+            self.git("reset", "--hard", self.parent)
+            self.assertFalse(ci.reusable(self.repository, event, plan))
 
     def test_deleted_editorial_file_and_odd_filename_use_native_complete_diff(self):
         before = self.main
@@ -265,186 +324,56 @@ class ModelsLineTests(unittest.TestCase):
     def test_commented_models_line_does_not_count(self):
         self.assertIsNotNone(ci.check_pr_models_line(_pull_request_body("<!--\nModels: hidden\n-->")))
 
-    def run_main(self, event_name, event, *argv):
+    def test_controller_checks_models_before_reuse_and_reports_selection(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            (directory / "event").write_text(json.dumps(event))
-            environment = dict(GITHUB_EVENT_PATH=str(directory / "event"), GITHUB_EVENT_NAME=event_name,
-                               GITHUB_SHA="0" * 40, GITHUB_OUTPUT=str(directory / "output"),
-                               GITHUB_STEP_SUMMARY=str(directory / "summary"))
-            choice = ci.Plan("full", "stub")
-            with patch.dict(os.environ, environment), patch.object(ci, "choose", return_value=choice):
-                try:
-                    ci.main(argv)
-                except SystemExit as error:
-                    return str(error), None
-                return None, (directory / "output").read_text()
-
-    def test_main_fails_pull_request_without_models_before_writing_output(self):
-        message, output = self.run_main("pull_request", _pull_request_body("No models here"), "--check-models")
-        self.assertIn("`Models:`", message)
-        self.assertIsNone(output)
-
-    def test_main_passes_pull_request_with_models(self):
-        message, output = self.run_main("pull_request", _pull_request_body("Models: lead A"), "--check-models")
-        self.assertIsNone(message)
-        self.assertEqual(output, "profile=full\nscale=0\n")
-
-    def test_main_ignores_models_for_push(self):
-        message, output = self.run_main("push", dict(ref="refs/heads/main"), "--check-models")
-        self.assertIsNone(message)
-        self.assertEqual(output, "profile=full\nscale=0\n")
-
-    def test_main_skips_models_check_without_flag(self):
-        message, output = self.run_main("pull_request", _pull_request_body("No models here"))
-        self.assertIsNone(message)
-        self.assertEqual(output, "profile=full\nscale=0\n")
-
-
-_PROFILE = "steps.validation.outputs.profile"
-_IS = re.compile(rf"{re.escape(_PROFILE)} == '([a-z]+)'(?: \|\| {re.escape(_PROFILE)} == '([a-z]+)')*")
-_IS_NOT = re.compile(rf"{re.escape(_PROFILE)} != '([a-z]+)'(?: && {re.escape(_PROFILE)} != '([a-z]+)')*")
-
-
-def runs_in(step: dict, profile: str) -> bool:
-    """Whether a workflow step runs for a profile. A step condition may only list profiles it runs in
-    (`== 'a' || == 'b'`) or profiles it does not run in (`!= 'a' && != 'b'`)."""
-    condition = step.get("if")
-    if condition is None:
-        return True
-    named = set(re.findall(r"'([a-z]+)'", condition))
-    if _IS.fullmatch(condition):
-        return profile in named
-    if _IS_NOT.fullmatch(condition):
-        return profile not in named
-    raise AssertionError(f"Unsupported step condition: {condition}")
+            environment = dict(GITHUB_EVENT_PATH=str(directory / "event"), GITHUB_EVENT_NAME="pull_request",
+                               GITHUB_SHA="0"*40, GITHUB_OUTPUT=str(directory / "output"), RECORDS_HOST_ROLE_DIRS="")
+            with patch.dict(os.environ, environment), patch.object(ci, "choose", return_value=ci.Plan("full", "stub")), \
+                    patch.object(ci, "reusable", return_value=True) as reused:
+                (directory / "event").write_text(json.dumps(_pull_request_body("No models")))
+                with self.assertRaisesRegex(SystemExit, "Models:"):
+                    ci.main()
+                reused.assert_not_called()
+                (directory / "event").write_text(json.dumps(_pull_request_body("Models: lead A")))
+                ci.main()
+            self.assertEqual((directory / "output").read_text(), "profile=full\nscale=0\nreuse=true\n")
 
 
 class WorkflowPolicyTests(unittest.TestCase):
-    """The required check stays truthful when its work is spread over several jobs (R-WRONG-MERGE)."""
+    """R-WRONG-MERGE: the protected job must run even without local evidence."""
 
-    def setUp(self):
-        root = Path(__file__).resolve().parents[1]
-        # BaseLoader retains Actions' `on` key without YAML1.1 boolean coercion;
-        # actionlint validates Actions syntax. These are our policy invariants.
-        self.workflow = yaml.load((root / ci.WORKFLOW).read_text(), Loader=yaml.BaseLoader)
-        self.jobs = self.workflow["jobs"]
-        self.profiles = ("full", "editorial", "main", *ci.COMPONENT_TESTS)
-
-    def installs(self, lane, text):
-        steps = [step for step in self.jobs[lane]["steps"] if text in step.get("run", "") + step.get("name", "")]
-        self.assertEqual(len(steps), 1, (lane, text))
-        return steps[0]
-
-    def test_triggers_permissions_and_the_job_set(self):
-        self.assertEqual(self.workflow["on"]["pull_request"],
-                         dict(branches=["main"], types=["opened", "synchronize", "reopened", "edited"]))
-        self.assertEqual(self.workflow["on"]["push"], dict(branches=["main"]))
-        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
-        self.assertEqual(set(self.jobs), {*ci.LANES, "controller"})
-        self.assertEqual(set(ci.PROFILE_LANES), set(self.profiles))  # a profile without a row is refused
-        for name, job in self.jobs.items():
-            with self.subTest(job=name):
-                self.assertIn("timeout-minutes", job)
-                self.assertNotIn("continue-on-error", job)
-                self.assertTrue(all("continue-on-error" not in step for step in job["steps"]))
-
-    def test_controller_always_runs_and_passes_only_if_every_other_job_succeeded(self):
-        controller = self.jobs["controller"]
-        self.assertEqual(set(controller["needs"]), set(self.jobs) - {"controller"})
-        # A skipped job satisfies a required check, and anything weaker than always() skips this one
-        # when a lane fails or the run is cancelled.
-        self.assertEqual(controller["if"], "always()")
-        self.assertEqual(len(controller["steps"]), 1)  # no checkout or setup that could fail first
-        step = controller["steps"][0]
-        self.assertNotIn("if", step)
-        self.assertNotIn("uses", step)
-        self.assertEqual(step["env"], {"RESULTS": "${{ join(needs.*.result, ' ') }}"})
-        # Run the step itself: it passes only for one success per needed job, and for nothing else.
-        lanes = len(controller["needs"])
-        cases = {" ".join(["success"] * lanes): 0, " ".join(["success"] * (lanes - 1) + ["failure"]): 1,
-                 " ".join(["success"] * (lanes - 1) + ["cancelled"]): 1, " ".join(["success"] * (lanes - 1) + ["skipped"]): 1,
-                 " ".join(["success"] * (lanes - 1)): 1, " ".join(["success"] * (lanes + 1)): 1, "": 1, "   ": 1}
-        for results, expected in cases.items():
-            with self.subTest(results=results):
-                done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env={"RESULTS": results, "PATH": os.environ["PATH"]},
-                                      capture_output=True, timeout=30)
-                self.assertEqual(min(done.returncode, 1), expected)
-
-    def test_every_lane_job_always_runs_selects_the_profile_and_runs_its_lane(self):
-        for lane in ci.LANES:
-            with self.subTest(lane=lane):
-                job = self.jobs[lane]
-                self.assertNotIn("if", job)  # a lane with nothing to do says so; it is never skipped
-                self.assertNotIn("needs", job)
-                steps = job["steps"]
-                checkout = steps[0]
-                self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
-                self.assertEqual(checkout["with"], {"fetch-depth": "0"})  # the selector compares complete history
-                selector = next(step for step in steps if step.get("id") == "validation")
-                expected = "python tools/ci.py --check-models" if lane == "structure-and-python" else "python tools/ci.py"
-                self.assertEqual(selector["run"], expected)
-                self.assertNotIn("if", selector)
-                checks = steps[-1]
-                self.assertEqual(checks["env"]["VALIDATION_PROFILE"], "${{ steps.validation.outputs.profile }}")
-                self.assertIn(f'tools/check.py --profile "$VALIDATION_PROFILE" --lane {lane}', checks["run"])
-                self.assertNotIn("if", checks)
-                self.assertEqual([step for step in steps if "check.py" in step.get("run", "")], [checks])
-                for step in steps:  # only the selected profile decides what a lane installs
-                    for profile in self.profiles:
-                        runs_in(step, profile)
-        browser = self.jobs["browser"]
-        self.assertEqual(browser["strategy"], {"fail-fast": "false", "matrix": {"suite": list(ci.BROWSER_SUITES)}})
-        self.assertEqual(browser["steps"][-1]["env"]["BROWSER_SUITE"], "${{ matrix.suite }}")
-        self.assertIn('--suite "$BROWSER_SUITE"', browser["steps"][-1]["run"])
-
-    def test_a_lane_installs_what_its_work_needs_in_every_profile_that_gives_it_work(self):
-        lockfile = "--require-hashes -r requirements-dev.lock"
-        needs = {
-            "structure-and-python": (lockfile, "ci --workspace tools/anchors --include-workspace-root=false"),
-            "adapter": (lockfile, "python -m venv .venv", "--prefix tools/player_host ci --ignore-scripts"),
-            "browser": (lockfile, "python -m venv .venv", "ci --workspaces=false",
-                        "--prefix tools/player_host ci --ignore-scripts", "puppeteer browsers install chrome",
-                        "Allow the project Chrome sandbox"),
-        }
-        for lane, texts in needs.items():
-            for profile in self.profiles:
-                for text in texts:
-                    with self.subTest(lane=lane, profile=profile, install=text):
-                        self.assertEqual(runs_in(self.installs(lane, text), profile), lane in ci.PROFILE_LANES[profile])
-        # The full and viewer Python tests can skip cases without the host packages.
-        for profile in self.profiles:
-            for host in ("player_host", "curator_host"):
-                with self.subTest(profile=profile, host=host):
-                    install = self.installs("structure-and-python", f"--prefix tools/{host} ci --ignore-scripts")
-                    self.assertEqual(runs_in(install, profile), profile in ("full", "viewer"))
-
-    def test_dependency_caches_are_pinned_and_match_their_lane_and_lockfile(self):
-        for lane in ci.LANES:
-            steps = self.jobs[lane]["steps"]
-            caches = [step for step in steps if step.get("uses", "").startswith("actions/cache@")]
-            paths = {path: step for step in caches for path in step["with"]["path"].split()}
-            expected = {".venv", ".cache/pip", ".cache/npm", ".cache/puppeteer"} if lane == "browser" else {".venv", ".cache/pip", ".cache/npm"}
-            self.assertEqual(set(paths), expected)
-            for step in caches:
-                self.assertRegex(step["uses"], r"^actions/cache@[0-9a-f]{40}$")
-                if ".venv" in step["with"]["path"]:
-                    self.assertIn("requirements-dev.lock", step["with"]["key"])
-                    self.assertIn("steps.python.outputs.python-version", step["with"]["key"])
-                    self.assertTrue(any(s.get("id") == "python" for s in steps), lane)
-                else:
-                    self.assertIn("package-lock.json", step["with"]["key"])
-                for profile in self.profiles:
-                    self.assertEqual(runs_in(step, profile), lane in ci.PROFILE_LANES[profile])
-        self.assertEqual(self.jobs["structure-and-python"]["steps"][-1]["env"]["ENACTIVE_RUN_SCALE"],
-                         "${{ steps.validation.outputs.scale }}")
-        structure_npm = next(
-            step for step in self.jobs["structure-and-python"]["steps"]
-            if step.get("uses", "").startswith("actions/cache@") and step["with"]["path"] == ".cache/npm"
-        )
-        self.assertIn("'hosts'", structure_npm["with"]["key"])
-        self.assertIn("'anchors'", structure_npm["with"]["key"])
-        self.assertIn("tests/test_continuous_play_scale.py", ci.COMPONENT_TESTS["viewer"])
+    def test_a_single_required_controller_validates_each_pr_and_falls_back_to_the_whole_profile(self):
+        workflow = yaml.load((ci.ROOT / ci.WORKFLOW).read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["on"], {"pull_request":
+            dict(branches=["main"], types=["opened", "synchronize", "reopened", "edited"])})
+        self.assertEqual(workflow["permissions"], {"contents": "read", "statuses": "read"})
+        self.assertEqual(set(workflow["jobs"]), {"controller"})
+        job = workflow["jobs"]["controller"]
+        self.assertIn("timeout-minutes", job)
+        self.assertNotIn("if", job)
+        checkout, select, *fallback = job["steps"]
+        self.assertEqual(checkout["with"]["fetch-depth"], "0")
+        self.assertEqual(checkout["with"]["persist-credentials"], "false")
+        self.assertEqual(select["run"], "python3 tools/ci.py")
+        self.assertEqual(select["id"], "validation")
+        for step in (checkout, select):
+            self.assertNotIn("if", step)
+        for step in fallback:
+            self.assertEqual(step["if"], "steps.validation.outputs.reuse != 'true'")
+        for step in job["steps"]:
+            self.assertNotIn("continue-on-error", step)
+            if "uses" in step:
+                self.assertRegex(step["uses"], r"^actions/[a-z-]+@[0-9a-f]{40}$")
+        run = fallback[-1]
+        self.assertEqual(run["env"], {"VALIDATION_PROFILE": "${{ steps.validation.outputs.profile }}",
+                                      "ENACTIVE_RUN_SCALE": "${{ steps.validation.outputs.scale }}"})
+        script = run["run"]
+        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+        for text in ("--require-hashes", "--ignore-scripts", "tools/player_host", "tools/curator_host",
+                     "puppeteer browsers install chrome", "apparmor_parser", "--workspace tools/anchors"):
+            self.assertIn(text, script)
+        self.assertTrue(script.strip().endswith('.venv/bin/python tools/check.py --profile "$VALIDATION_PROFILE"'))
 
 
 if __name__ == "__main__":

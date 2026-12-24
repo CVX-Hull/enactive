@@ -18,7 +18,7 @@ S-WORK/S-EVIDENCE/S-DOCS. The full user outcome remains the definition of Done.
 | Development checkpoint | Fast checks, relevant focused behavioral/negative tests, inspected diff and a Git commit; record unrun or failed lanes | A finite development run on that exact source; full review/CI may be pending |
 | Development run | Declared development purpose, objective, actor, source/native/configuration, finite attempts/resources/reserve and stop rules; retain original ledger/frames/unknowns | Player-owned meaningful gameplay and learning about the implementation. A qualifying run can establish the prospective functional mission outcome after full checks on its unchanged source and independent evidence review. Held-out and generalized claims require separately frozen evidence under the [evidence workflow](evidence-cadence.md). |
 | Integration checkpoint | A useful behavior composes end to end, or evidence identifies a concrete blocker; consolidate findings and current contracts | One cohesive independent review and appropriate portable profile/PR validation; broad source changes receive full regression before merge |
-| Formal acceptance and merge | Review the exact frozen candidate and retained run evidence; require the appropriate passed exact PR `controller` profile, full regression for broad source changes, required native/graphical outcomes and finding dispositions | The lead merges through existing main protection under the [standing delegation](../operator-permissions.md#engineering-decision-and-merge-delegation), without waiting for owner approval; Done/release waits for merged-main validation (the pull request's passed run on the tree main receives, plus main's structural checks; see [CI profiles](ci-profiles.md#protected-ci-profiles)) and applicable outcome evidence |
+| Formal acceptance and merge | Review the exact frozen candidate and retained run evidence; require the appropriate passed exact PR `controller` profile, full regression for broad source changes, required native/graphical outcomes and finding dispositions | The lead merges through existing main protection under the [standing delegation](../operator-permissions.md#engineering-decision-and-merge-delegation), without waiting for owner approval; Done/release waits for merged-main validation (the passed controller on the tree main receives; see [CI profiles](ci-profiles.md#protected-ci-profiles)) and applicable outcome evidence |
 
 Each iteration names its meaningful checkpoint, the outcome it selects, in its GitHub
 issue. An early menu failure is development evidence, not a reason to redefine success
@@ -78,7 +78,8 @@ integration. A run is feedback, not automatically a new iteration or publication
 
 ## Minimum checks and escalation
 
-Run `.venv/bin/python tools/check.py --fast` and the focused tests that exercise the
+Count the enabled commit hook as `.venv/bin/python tools/check.py --fast` on the
+same working tree. Otherwise run it explicitly. Run focused tests that exercise the
 changed behavior and its consequential failure boundaries. The fast command checks
 syntax/lint, imports, document structure/links and checks, evidence and whitespace; it does
 not run behavioral tests or the viewer browser suites. The lead names focused commands and
@@ -96,24 +97,17 @@ a development gate; a discovered applicable failure stops affected new inputs fo
 repair. Preserve all prior evidence and costs. Never suppress a failed gate or use
 `--no-verify` as the workflow.
 
-**Waiting for PR validation.** The check reports several
-[jobs](ci-profiles.md#jobs-of-the-check). The required one, `controller`, starts only
-after the lane jobs end, so it is not listed as a check before then, and passing lane
-jobs are not yet a passed check. Wait with one command until `controller` has
-reported. Never re-check by hand.
-- Watch the run: `gh run watch <RUN> --exit-status` ends when the whole run has,
-  `controller` included, and exits non-zero unless the run succeeded.
-  `gh run list --workflow check.yml --commit <HEAD-SHA>` gives the run. A later push
-  cancels that run; watch the new head's run.
-- Do not wait with `gh pr checks <PR> --watch`: it can end on passing lane jobs before
-  `controller` exists.
-- Once nothing but the check is outstanding, queue pinned auto-merge as the
-  [standing delegation](../operator-permissions.md#engineering-decision-and-merge-delegation)
-  describes. The commit it names is the one the review named, whichever jobs have
-  finished.
-- The watch's exit is then the only wake-up. Confirm the merge once with
-  `gh pr view <PR> --json state`.
-- A failure returns to repair.
+**Waiting for PR validation.** Select [local publication or hosted execution](ci-profiles.md#jobs-of-the-check)
+once for the integrated candidate. Use `gh run list --workflow check.yml --commit <HEAD-SHA>`
+to identify the run. When only the controller is pending, queue pinned auto-merge
+under the [standing delegation](../operator-permissions.md#engineering-decision-and-merge-delegation).
+Use one `gh run watch <RUN> --exit-status`. A superseding push requires the new
+head's run. A failure returns to repair.
+
+Confirm the merge once with `gh pr view <PR> --json state,mergeCommit`.
+Fetch main and compare `git rev-parse <merge-sha>^{tree}` with
+`git rev-parse <reviewed-head>^{tree}` before Done. Investigate any mismatch.
+This comparison replaces post-merge CI.
 
 A task whose finish line includes CI either ends with that wait running or contains
 it. [Coding-agent hosts](../operations/coding-agents.md#waiting-on-ci) maps how each

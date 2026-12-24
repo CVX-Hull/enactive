@@ -92,7 +92,7 @@ validation timing: frozen finite development runs follow fast/focused checks;
 formal acceptance follows reviewed exact-candidate checks under the
 [profile policy](ci-profiles.md#protected-ci-profiles). Unchanged-runtime
 procedural admissions reuse applicable evidence; they do not trigger another suite
-or reviewer. Consolidate publication, review and merged-main CI for the coherent
+or reviewer. Consolidate publication, review and protected validation for the coherent
 outcome. Do not require a new PR per tactical segment. Source/native changes and
 held-out assessments retain their declared verification and freeze requirements.
 C-REVIEW, C-NATIVE and C-RELEASE own these manual checks.

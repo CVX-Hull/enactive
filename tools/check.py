@@ -24,14 +24,11 @@ REQUIRED_DOCS = ("README.md", "AGENTS.md", "NOTICE.md", "CONTRIBUTING.md", "SECU
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 from harness.contracts import CONTRACTS, GENERATED_PATH, check_generated
-from tools.ci import ADAPTER_TESTS, BROWSER_SUITES, COMPONENT_TESTS, LANES, PROFILE_LANES
+from tools.ci import BROWSER_SUITES, COMPONENT_TESTS
 
 
 def _document_parsers():
-    """The lockfile's Markdown parsers, imported on first use.
-
-    This file then loads on the standard library alone, which the hosted adapter and browser lanes rely on:
-    they run it without the lockfile when they have nothing to do."""
+    """The lockfile's Markdown parsers, imported on first use."""
     try:
         import frontmatter
         from markdown_it import MarkdownIt
@@ -349,60 +346,13 @@ def main(argv: list[str] | None = None) -> int:
         _quiet = False
 
 
-def pytest_command(profile: str, lane: str | None = None, *, scale: bool = False) -> list[str]:
-    """The pytest command of a profile that runs tests: the whole of it, or the part one hosted lane runs."""
-    if lane == "adapter":
-        return [sys.executable, "-m", "pytest", "-q", *ADAPTER_TESTS]
+def pytest_command(profile: str, *, scale: bool = False) -> list[str]:
+    """Collect the selected tests once, including the adapter and rehearsal in full."""
     targets = ("tests",) if profile == "full" else COMPONENT_TESTS[profile]
-    # The adapter lane runs these files on its own runner, so the Python lane leaves them out.
-    without = [f"--ignore={path}" for path in ADAPTER_TESTS] if lane and profile == "full" else []
-    workers = min(os.cpu_count() or 4, 8) if lane is None else 4
+    workers = min(os.cpu_count() or 4, 8)
     distribution = "worksteal" if profile == "full" and not scale else "loadfile"
     return [sys.executable, "-m", "pytest", "-q", "-n", str(workers), "--dist", distribution,
-            "--max-worker-restart=0", "--durations=20", *without, *targets]
-
-
-def _lane(profile: str, lane: str, suite: str | None, *, scale: bool, evidence_full: bool, no_cache: bool) -> str:
-    """Run one hosted lane's part of a profile; return what ran, or that the profile has nothing for it."""
-    if profile not in PROFILE_LANES:
-        raise ValueError(f"Profile {profile} has no row in the lane table of tools/ci.py; refusing to treat "
-                         f"lane {lane} as having nothing to do")
-    if lane not in PROFILE_LANES[profile]:
-        return f"Lane {lane} has nothing to do in the {profile} profile; nothing was run."
-    if lane == "structure-and-python":
-        _structural(evidence_full=evidence_full, no_cache=no_cache)
-        ran = "structural checks only"
-        if profile == "full" or profile in COMPONENT_TESTS:
-            run(pytest_command(profile, lane, scale=scale), env={"ENACTIVE_RUN_SCALE": "1"} if scale else None)
-            ran = ("structural checks and the Python tests except " + ", ".join(ADAPTER_TESTS) if profile == "full"
-                   else f"structural checks and the {profile} tests")
-            if profile == "full":
-                ran += " (including the 72-hour soak)" if scale else " (routine suite)"
-    elif lane == "adapter":
-        run(pytest_command(profile, lane))
-        ran = ", ".join(ADAPTER_TESTS)
-    else:
-        node = shutil.which("node")
-        if node is None:
-            raise ValueError("Node.js is required for the browser suites; use an existing/local runtime")
-        browser_env = {"PYTHON": sys.executable}
-        rehearsal_cmd = [sys.executable, "-m", "pytest", "-q", "tests/test_live_path_dress_rehearsal.py"]
-        rehearsal_env = {"PYTHON": sys.executable, "ENACTIVE_REQUIRE_BROWSER": "1"}
-        if suite:
-            run([node, f"tests/{suite}.cjs"], env=browser_env)
-            ran = f"browser suite {suite}"
-            if profile == "full" and suite == "test_investigation_session":
-                run(rehearsal_cmd, env=rehearsal_env)
-                ran += " and live-path dress rehearsal (Chromium)"
-        else:
-            lanes_map = {name: [[node, f"tests/{name}.cjs"]] for name in BROWSER_SUITES}
-            if profile == "full":
-                lanes_map["dress_rehearsal"] = [rehearsal_cmd]
-            run_lanes(lanes_map, env=rehearsal_env if profile == "full" else browser_env)
-            ran = "browser suites " + ", ".join(BROWSER_SUITES) + (
-                " and live-path dress rehearsal (Chromium)" if profile == "full" else "")
-    return (f"Lane {lane} of the {profile} profile passed: {ran}. Only this lane's part of the profile ran "
-            "here; native build and real gameplay were not run.")
+            "--max-worker-restart=0", "--durations=20", *targets]
 
 
 def _check(argv: list[str] | None = None) -> str:
@@ -412,13 +362,8 @@ def _check(argv: list[str] | None = None) -> str:
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--fast", action="store_true",
                        help="Checkpoint structure/lint checks only; no behavioral or viewer tests")
-    scope.add_argument("--profile", choices=("full", "editorial", "main", *COMPONENT_TESTS), default="full",
-                       help="Strict validation profile (default: full); main is the structural checks a main "
-                            "push runs on the tree its pull request's run already tested")
-    parser.add_argument("--lane", choices=LANES,
-                        help="Run only this hosted lane's part of the profile; without it the whole profile runs")
-    parser.add_argument("--suite", choices=BROWSER_SUITES,
-                        help="With --lane browser: run this one suite instead of the full browser lane")
+    scope.add_argument("--profile", choices=("full", "editorial", *COMPONENT_TESTS), default="full",
+                       help="Strict validation profile (default: full)")
     parser.add_argument("--verify-evidence-full", action="store_true", help="Hash every retained evidence file")
     parser.add_argument("--no-cache", action="store_true", help="Run Import Linter without its local cache")
     parser.add_argument("--scale", action="store_true", help="Include the 72-hour synthetic scale tests")
@@ -426,30 +371,22 @@ def _check(argv: list[str] | None = None) -> str:
                         help="Print one closing line on success, or the failing command with its full output; "
                              "the check logs keep everything either way")
     args = parser.parse_args(argv)
-    if args.lane and args.fast:
-        parser.error("--lane selects part of a profile and cannot be combined with --fast")
-    if args.suite and args.lane != "browser":
-        parser.error("--suite applies only with --lane browser")
-    if args.scale and (args.fast or args.profile != "full" or args.lane not in (None, "structure-and-python")):
-        parser.error("--scale requires the full profile and its Python tests")
+    if args.scale and (args.fast or args.profile != "full"):
+        parser.error("--scale requires the full profile")
     scale = args.scale or os.environ.get("ENACTIVE_RUN_SCALE") == "1"
     _quiet = args.quiet
-    if args.lane:
-        return _lane(args.profile, args.lane, args.suite, scale=scale,
-                     evidence_full=args.verify_evidence_full, no_cache=args.no_cache)
     node = _structural(evidence_full=args.verify_evidence_full, no_cache=args.no_cache)
     if not args.fast and (args.profile == "full" or args.profile in COMPONENT_TESTS):
         lanes = {"pytest": [pytest_command(args.profile, scale=scale)]}
         env = {"ENACTIVE_RUN_SCALE": "1"} if scale else {}
-        if "browser" in PROFILE_LANES[args.profile]:
+        if args.profile == "full":
+            env["ENACTIVE_REQUIRE_BROWSER"] = "1"
+        if args.profile in ("full", "viewer"):
             env["PYTHON"] = sys.executable
             lanes.update({suite: [[node, f"tests/{suite}.cjs"]] for suite in BROWSER_SUITES})
         run_lanes(lanes, env=env or None)
     if args.fast:
         return "Fast checkpoint checks passed. Behavioral tests, viewer tests, native build and real gameplay were not run."
-    if args.profile == "main":
-        return ("Main structural checks passed on the tree its pull request's run tested. Tests, viewer "
-                "tests, native build and real gameplay were not run here.")
     if args.profile == "editorial":
         return "Editorial checks passed. Runtime tests, viewer tests, full regression, native build and real gameplay were not run."
     if args.profile in COMPONENT_TESTS:

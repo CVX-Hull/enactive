@@ -60,8 +60,13 @@ to this list.
   integration queues grow; raise the initial limit only after recording evidence and
   updating this standard.
 - **Verify a delegated result from files and tests.** The lead inspects the diff or
-  the result and reruns the brief's acceptance check, and verifies returned evidence
-  against files or primary sources. A report, an exit code or a status line never
+  the result, checks evidence against files or primary sources and owns one
+  independent execution of the brief's acceptance check. Count the lead's
+  `tools/delegate.py --check` output or a covering integration run when the
+  candidate, inputs, environment and assertions match. Inspect the command,
+  result and diff. Rerun affected checks if coverage is uncertain, inputs
+  changed or a failure needs investigation. Keep worker checks focused and
+  reserve the whole profile for integration. A report, an exit code or a status line never
   substitutes for that. A reviewer's finding is a delegated result too: the lead checks
   each passage it quotes against the tree before acting on it. After two unsuccessful
   repair attempts or ownership drift, the lead takes the work back.

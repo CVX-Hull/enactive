@@ -168,12 +168,13 @@ hashes in `build.json`. It is not a gameplay pass. Launch only through the froze
 play. The default is full portable regression. Protected profiles and selection
 are owned by [CI policy](workflows/ci-profiles.md#protected-ci-profiles), with exact
 membership in [tools/ci.py](../tools/ci.py). [Testing](testing.md) explains scope.
-The hosted check runs a profile as separate lane jobs; `--lane` runs one lane's part
-locally and is not a full pass.
+For a reviewed, pushed branch the maintainer can run
+`.venv/bin/python tools/ci.py --publish-local` before opening the PR.
+The controller uses [that result or hosted execution](workflows/ci-profiles.md#jobs-of-the-check).
 Checks do not compile the adapter or qualify actual game behavior.
 
 Enable the optional fast-check hook with `git config --local core.hooksPath .githooks`.
-The hook checks the working tree and uses the current checkout's `.venv`, with
+The hook satisfies the fast checkpoint for that working tree and uses the current checkout's `.venv`, with
 the main checkout's `.venv` as a fallback. Inspect the staged diff separately
 before committing.
 

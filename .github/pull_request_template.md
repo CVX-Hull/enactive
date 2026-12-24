@@ -13,8 +13,8 @@ Refs #
 
 <!-- Exact commands run and their results, including failures. Keep portable checks, native
 builds and observed gameplay separate, and state what was not run and why.
-Fast: .venv/bin/python tools/check.py --fast plus focused tests. Full: .venv/bin/python tools/check.py.
-Name the CI profile that ran (docs/workflows/ci-profiles.md). Redact secrets, private paths and saves. -->
+Count the commit hook once. List focused checks and where the final profile ran
+(local publication or hosted execution). See the CI policy (docs/workflows/ci-profiles.md). Redact secrets, private paths and saves. -->
 
 ## Controls and names
 
