@@ -289,14 +289,15 @@ version, the model, the effort, the date, the wall time, the token counts (`usag
 how the start ended (`hand_back`); an attempt with several starts sums their wall time
 and token counts. The lead supplies, where it recorded them, three properties of the brief (whether it decided
 the design or left it open, an estimate of the change's extent, and whether it named an
-acceptance check the delegate could run), the reason, its own rerun of the acceptance check, the
+acceptance check), the routing reason, the result of the lead’s independent
+[acceptance check](../standards/agents.md#the-leads-duties), the
 repairs it requested before the check passed or it gave up, whether it merged or
 used the result, the disposition of review findings, and any false report. A row whose `blind_preference` is not null is one
 of a matched run's two attempts.
 
 - **Read single attempts as a record, not a score.** For one configuration (coding
   agent, model and effort) in one role and kind of work: how often it handed back, how
-  often the lead's rerun passed without a repair, how long it took, and for a reviewer
+  often the work passed independent acceptance without a repair, how long it took, and for a reviewer
   how many findings were confirmed against how many rejected. The
   [delegate profiles](delegate-profiles.md) give the conclusions each sample supports.
 - **Count matched pairs within one kind of work.** Wins and losses are counted for a pair of
