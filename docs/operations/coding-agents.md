@@ -157,9 +157,10 @@ checkout or a worktree, with the main checkout's Python
   LLM pretraining prompts ([22 December record](../acceptance/2026-12-22-claude-56-guardrails-and-routing-update-987.md)),
   making `models_reported` inspection mandatory on every `5.6` delegation (excluding
   `null`, downgraded, or ambiguous runs from `5.6` calibration and matched comparisons).
-- **The acceptance check is run again outside.** With `--check`, the brief asks the
-  delegate to end by saying whether it saw the check pass, fail or not run. After the
-  run the call runs the same command in the worktree itself and reports both: what the delegate said and what the rerun showed.
+- **Assign acceptance once.** With `--check`, assign the final command to the
+  wrapper. It executes in the worktree after hand-back and records both the
+  result and what the worker observed during development. For a worker who
+  left execution to the wrapper, the worker’s answer is `not run`.
   This is the lead’s independent execution under [S-AGENT](../standards/agents.md#the-leads-duties).
   The rerun defaults to `--timeout` unless `--check-timeout` overrides it, and omitting
   `--timeout` waits indefinitely; pass explicit limits (`900 s` for primary reviews,

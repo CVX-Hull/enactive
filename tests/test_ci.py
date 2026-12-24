@@ -18,6 +18,7 @@ class ProfileTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.git("init", "-q", "-b", "main")
+        (self.root / "tools/player_host/node_modules").mkdir(parents=True)
         self.write("README.md", "Base\n")
         self.write("harness/example.py", "value=1\n")
         self.parent = self.commit("base")
@@ -188,6 +189,29 @@ class ProfileTests(unittest.TestCase):
         self.git("mv", "harness/example.py", "web/app/main.js")
         head = self.commit("cross boundary rename")
         self.assertEqual(ci.choose(self.repository, "pull_request", self.pr(base=before, head=head), head).profile, "full")
+
+    def test_dependency_and_workflow_changes_require_a_hosted_install_even_with_local_evidence(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.main)
+        for path in (ci.WORKFLOW, "requirements-dev.lock", "tools/player_host/package-lock.json"):
+            with self.subTest(path=path):
+                self.git("reset", "--hard", self.main)
+                self.write(path, "new input")
+                self.write("harness/computer/store.py", "scale")
+                head = self.commit("hosted install")
+                event = self.pr(self.main, head)
+                plan = ci.choose(self.repository, "pull_request", event, head)
+                self.assertEqual((plan.profile, plan.scale, plan.hosted_only), ("full", True, True))
+                self.assertFalse(ci.reusable(self.repository, event, plan))
+                with self.assertRaisesRegex(ValueError, "hosted controller"):
+                    ci.publish_local(self.repository)
+
+    def test_viewer_status_requires_the_host_packages_used_by_the_scale_fixture(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.main)
+        self.write("web/app/example.js", "source")
+        self.commit("viewer")
+        (self.root / "tools/player_host/node_modules").rmdir()
+        with self.assertRaisesRegex(ValueError, "player-host packages"):
+            ci.publish_local(self.repository)
 
     def test_publish_runs_the_complete_clean_profile_and_binds_the_status(self):
         self.git("update-ref", "refs/remotes/origin/main", self.main)

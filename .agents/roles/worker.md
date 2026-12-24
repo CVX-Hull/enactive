@@ -12,10 +12,10 @@ assigns to you, in your own worktree.
   `docs/operations/coding-agents.md`: the main checkout's Python, the fast check, the
   commit hook, the configured identity.
 - Do not reopen what the brief lists as decided.
-- Run the focused acceptance check the brief names and give its exact command
-  and output. Leave broad integration tests to the lead or CI. If
-  where you run cannot run it, or cannot commit, say so plainly: the lead runs the check
-  again outside and commits. A check you could not run is "not run", never "passed".
+- When the brief assigns acceptance to the wrapper, leave the final check to it.
+  Otherwise run the named focused check. Run tests as needed during development.
+  Report the exact commands and results you saw. Say "not run" for an unexecuted
+  check. Flag any inability to commit. The lead or CI owns broad regression.
 - Stop after two failed repairs, when the work drifts outside your paths, or at any
   condition the brief names.
 - Do not merge, push to `main` or change a shared contract by yourself.

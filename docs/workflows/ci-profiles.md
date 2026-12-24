@@ -48,6 +48,9 @@ Use the project lockfiles and [setup](../setup.md). The result is the
 maintainer's assertion about a trusted checkout. GitHub authenticates the
 reporter and binds the status to the head, but cannot inspect local packages,
 ignored files or the machine. A local pass establishes scope on that host.
+Workflow and dependency lock changes always run on the hosted runner to exercise
+the installation. Full and viewer publication requires the player-host packages
+in the main checkout for the scale fixture.
 Leave execution to the hosted runner when a Linux-specific result is needed,
 for forks or when the local prerequisites are missing. Pushes to an open PR
 trigger checks immediately, so let the runner own that update unless the

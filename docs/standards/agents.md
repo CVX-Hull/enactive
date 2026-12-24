@@ -122,7 +122,7 @@ Read first:      the glossary, and the pages the code area routes to
 Decided already: decisions the agent must not reopen
 Owned paths:     exact files or directories it may write; everything else is read-only
 Must not:        game launches, model calls, spend, GitHub writes, as apply
-Acceptance:      the check it runs and the result that means done
+Acceptance:      check, executor (worker or wrapper) and result that means done
 Stop when:       two failed repairs, drift beyond owned paths, or a named condition
 Hand back:       branch and commit, pull request, commands run and their output,
                  what was not done, and what it is unsure of

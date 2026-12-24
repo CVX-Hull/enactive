@@ -38,6 +38,7 @@ class Plan:
     profile: str
     reason: str
     scale: bool = False
+    hosted_only: bool = False
 
 
 # The checker inspects these root documents and every Markdown file in docs/.
@@ -160,18 +161,21 @@ def choose(repository: Repository, event_name: str, event: dict, sha: str, *,
         if pr.get("base", {}).get("ref") != "main":
             raise EvidenceUnavailable("Only main-targeting PRs have reduced validation")
         changes = repository.changes(pr["base"]["sha"], pr["head"]["sha"], merge_base=True)
+        scale = any(change.path in SCALE_PATHS for change in changes)
+        # A local installation cannot demonstrate a clean install of changed locks or a new workflow.
+        if any(c.path == WORKFLOW or c.path.endswith((".lock", "package-lock.json")) for c in changes):
+            return Plan("full", "Workflow or dependency lock changed", scale, hosted_only=True)
         if changes and all(change.regular and editorial(change.path) for change in changes):
             return Plan("editorial", "Complete comparison contains only eligible editorial paths")
         if selected := component(changes, host_role_dirs=host_role_dirs):
             return Plan(selected, f"Complete comparison is contained in the explicit {selected} boundary")
-        return Plan("full", "Cross-cutting, validation or unknown PR changes",
-                    any(change.path in SCALE_PATHS for change in changes))
+        return Plan("full", "Cross-cutting, validation or unknown PR changes", scale)
     except (EvidenceUnavailable, subprocess.SubprocessError, OSError, UnicodeError,
             json.JSONDecodeError, KeyError, TypeError) as error:
         # Expected missing/invalid read evidence never grants a reduced profile.
         # Execution failures remain outside this selector and fail the job.
         detail = str(error) if isinstance(error, EvidenceUnavailable) else type(error).__name__
-        return Plan("full", f"{detail}; full validation required", scale=True)
+        return Plan("full", f"{detail}; full validation required", scale=True, hosted_only=True)
 
 
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -222,6 +226,13 @@ def publish_local(repository: Repository) -> None:
     dirs = tuple(workflow["env"]["RECORDS_HOST_ROLE_DIRS"].split())
     plan = choose(repository, "pull_request", event, head, host_role_dirs=dirs)
 
+    if plan.hosted_only:
+        raise ValueError(f"{plan.reason}. Leave validation to the hosted controller.")
+    if plan.profile in ("viewer", "full"):
+        common = repository.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not (Path(common).parent / "tools/player_host/node_modules").is_dir():
+            raise ValueError("The scale tests need the main checkout's installed player-host packages")
+
     def require_clean():
         if repository.git("rev-parse", "HEAD") != head or repository.git("status", "--porcelain", "-uall"):
             raise ValueError("Local validation requires the same clean commit before and after testing")
@@ -243,6 +254,8 @@ def publish_local(repository: Repository) -> None:
 
 def reusable(repository: Repository, event: dict, plan: Plan) -> bool:
     """Only the newest matching context counts. An unavailable lookup falls back to hosted checks."""
+    if plan.hosted_only:
+        return False
     pr = event["pull_request"]
     repo = event["repository"]
     if repo["full_name"] != REPO or (pr["head"].get("repo") or {}).get("id") != repo["id"]:
