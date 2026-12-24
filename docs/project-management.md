@@ -18,7 +18,7 @@ records external support and limits.
 | [Development-first delivery](workflows/development.md) | Checkpoints from development play to formal acceptance and merge, gameplay as the feedback loop, minimum checks and escalation |
 | [Review by decision and risk](workflows/review.md) | Which review a change needs, risk-based assurance and milestone review |
 | [Design discovery and decision settlement](workflows/design-discovery.md) | Multi-lens pre-decision discovery and owner-decision settlement for open boundary leaves |
-| [Protected CI profiles](workflows/ci-profiles.md) | What the required check runs on pull requests and on main |
+| [Protected CI profiles](workflows/ci-profiles.md) | When the required PR check reuses local evidence and how to verify the merged tree |
 | [Evidence and documentation cadence](workflows/evidence-cadence.md) | When to record evidence and update documents, efficient discovery and upkeep |
 | [Campaign-driven improvement](workflows/campaign-admission.md) | Campaign admission and finding disposition |
 | [Authority and review surfaces](workflows/authority.md) | Which summaries may restate what, and the Project's views |
