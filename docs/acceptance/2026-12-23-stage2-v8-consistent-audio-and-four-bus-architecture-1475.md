@@ -18,7 +18,7 @@ scope: "Issue #1475 Stage 2 v8 consistent non-pumping background audio, real Fol
 
 ## 1. Owner Feedback on Stage 2 v7 & Implemented Audio Architecture
 
-Direct owner viewing of Stage 2 v7 (`bd262308…`, `PR #1491`) confirmed the visuals, sync, and unified framing and isolated background audio as the remaining gap, recorded in [the owner decision log](../decisions/owner-decisions.md#video-story-first-1475-consistent-background-audio-and-four-bus-architecture-2026-12-23):
+Direct owner viewing of Stage 2 v7 (`bd262308…`, `PR #1491`) confirmed the visuals, sync, and unified framing and isolated background audio as the remaining gap, recorded in [the owner decision log](../decisions/owner-decisions-archive.md#video-story-first-1475-consistent-background-audio-and-four-bus-architecture-2026-12-23):
 
 1. **Root causes diagnosed in `audio_v10` (`synthesize_radio_edit.py`):**
    - A synthetic 5-sine-wave `aevalsrc` organ drone (`-18 dB`) clashed with the warm CDDA visual theme.

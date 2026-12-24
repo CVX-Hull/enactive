@@ -18,7 +18,7 @@ scope: "Issue #1475 Stage 2 v6 game-themed visual overhaul, zero corner badges, 
 
 ## 1. Owner Viewing Feedback on Stage 2 v5 & Approved Design Changes
 
-Direct owner viewing of Stage 2 v5 (`882af0a5…`, `PR #1489`) raised four craft improvements, settled via structured follow-up choices and recorded in [the owner decision log](../decisions/owner-decisions.md#video-story-first-1475-game-theme-zero-corner-badges-and-rich-craft-2026-12-23):
+Direct owner viewing of Stage 2 v5 (`882af0a5…`, `PR #1489`) raised four craft improvements, settled via structured follow-up choices and recorded in [the owner decision log](../decisions/owner-decisions-archive.md#video-story-first-1475-game-theme-zero-corner-badges-and-rich-craft-2026-12-23):
 
 1. **Motivated `b01` opening field-guide rule (`morgan_radio_edit_v9.json` + `audio_v9/`):** Replaced the abrupt `"A quiet helper writes a field guide Terra can search."` line with an explicit survival-show memory stake (`"Long runs outgrow short-term memory, and a background note-taker turns what Morgan learns into a searchable field guide."`, `796` words, `0` `verify_radio_edit.py` violations, `0` `check_narrative_continuity.py --strict-advisory` errors/advisories, clean-context `APPROVE_FOR_TTS`).
 2. **Zero top-right corner labels (`top_right_labels_rendered: 0`):** Removed all persistent top-right attestation labels (`DRAMATIZATION`, `RAW CAPTURE`, `LEDGER DIAGRAM`, etc.) from every frame with zero opening/end-card disclosure text, relying on visual distinction between real game footage, illustrated art, and stylized maps/notebooks while preserving 100% machine-readable `visual_attestation_mode`, SHA-256 locks, and receipt provenance on all `64` events.

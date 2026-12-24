@@ -30,7 +30,7 @@ A frame-by-frame timing audit of `render_stage2_v4_video.py` exposed the exact m
 - **11 sub-`1.8 s` flash events** (most visibly `p09` held for only `0.93 s`).
 - **Static holds**, including a `16.7 s` static opening title card (`0.00`–`16.74 s`) and map windows holding still past `3.5 s`.
 
-Following the owner's direction to persist these pacing/transition rules and execute the proposed improvements, we codified `.runtime/evaluations/video-story-first-1475/shot-duration-and-transition-spec.md` and recorded the durable rule in [the owner decision log](../decisions/owner-decisions.md#video-story-first-1475-deliberate-pacing-transitions-and-gameplay-clips-2026-12-23).
+Following the owner's direction to persist these pacing/transition rules and execute the proposed improvements, we codified `.runtime/evaluations/video-story-first-1475/shot-duration-and-transition-spec.md` and recorded the durable rule in [the owner decision log](../decisions/owner-decisions-archive.md#video-story-first-1475-deliberate-pacing-transitions-and-gameplay-clips-2026-12-23).
 
 ## 2. Implemented Stage 2 v5 Upgrades
 

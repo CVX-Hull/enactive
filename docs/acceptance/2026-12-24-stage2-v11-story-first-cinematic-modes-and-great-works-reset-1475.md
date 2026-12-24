@@ -27,7 +27,7 @@ Owner viewing of Stage 2 v10 (`PR #1494`) identified four core filmmaking failur
 3. **Track 3 — Quantitative v9-vs.-v10 Visual Post-Mortem** (`codex / gpt-6.3-astra / high`, `332 s`, `swarm_track3_v9_vs_v10_astra/reply.md`): Measured the exact v9 → v10 regressions: `73.8%` (`245.97 s`) of v10 runtime sat on unbacked flat cards, time slates, or raw captures (`45/58` shots, `backdrop_ref: None` on `58/58`), `82.1%` used static `HOLD`, `0 s` of multi-frame gameplay clips remained (down from `8` clips / `43` frames), `0` pixel icons remained (down from `17` atlas icons + `eggs` + `2` workbenches), `shelter-flashlight` and `fire-dies-at-89` sliced captures into `648 × 32 px` (`2.25%` of screen area) horizontal slits, and a 3-dot schematic replaced v9's `2560 × 1440` Living Terrain Map.
 4. **Track 4 — Modular Four-Mode Engine & Opening Architecture** (`explorer` subagent `c8b6ed7f`): Designed the game-neutral `#191`-portable four-module visual extension (`map_renderer.py`, `icon_library.py`, `surface_cards.py`, `gameplay_view.py`), Option A vs. B openings, and the fast Two-Pillar Animatic Gate before full rendering.
 
-The owner approved **Option A** (Premise-First Atmospheric Hook) and the full `video-direction-bible/2` upgrade (`docs/decisions/owner-decisions.md#video-story-first-1475-great-works-artistic-license-and-cinematic-modes-2026-12-24`).
+The owner approved **Option A** (Premise-First Atmospheric Hook) and the full `video-direction-bible/2` upgrade (`docs/decisions/owner-decisions-archive.md#video-story-first-1475-great-works-artistic-license-and-cinematic-modes-2026-12-24`).
 
 ## 2. Upgraded `#191`-Portable Engine (`video-direction-bible/2`)
 
