@@ -2674,6 +2674,20 @@
       },
       "visibility": "private"
     },
+    "reference-run-diagnosis-445-7cd9b99c": {
+      "availability": "present",
+      "bytes": 10421,
+      "cited_by": [
+        "docs/acceptance/2026-12-24-reference-run-diagnosis-445.md"
+      ],
+      "files": 2,
+      "manifest_sha256": "b65239321a11a62dc14c30a77b49167ae9d1f25db662c5b4d71bb41cefc5ff7a",
+      "note": "One-off offline calculation and derived measures for the Reference run retrospective. Original evidence unchanged.",
+      "sources": {
+        ".": "offline measures on #1461 at 7cd9b99c"
+      },
+      "visibility": "private"
+    },
     "retained-memory-decision-791": {
       "availability": "present",
       "bytes": 12831582,
