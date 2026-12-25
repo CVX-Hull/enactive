@@ -112,7 +112,7 @@ separates a possible manual check from later automation tests.
 
 For [#1526](https://github.com/CVX-Hull/enactive/issues/1526), the owner
 [accepts losing existing RimWorld saves](decisions/owner-decisions.md#rimworld-for-the-player).
-**Check guest graphics feasibility next.** A guest would earn its cost by
+**Defer guest setup.** A guest would earn its cost by
 keeping windows, input and application changes away from other Mac work.
 Saving a second personal colony is no longer a reason to build one.
 
@@ -159,7 +159,7 @@ These are engineering estimates, with no timing or cost measurements.
 | --- | --- | --- | --- |
 | Dedicated native title with a project save folder | Keep saves, profile, selected caches and Enactive evidence local. Ordinary engine logs, legacy cleanup, crash output, other temporary files and installation-relative mod discovery remain possible. Keep file logging enabled. A future input mod needs a named location. | The host runs the game. Prefer a visible unfocused window for direct human return. Steam, alerts, a paused update loop or a process replacement can defeat coexistence. | Lowest additional setup. Deferred after the installed window study. Recheck the binding after game updates. |
 | Separate Mac login | A different home separates home-relative logs and preferences. A shared installation still shares mods. Independent game files would require separate provisioning. Check temporary paths and Steam separately. | Switching away removes ordinary human input. Getting back to the game interrupts the owner's session. Background presentation and a cross-session spectator connection are unproven. | Another account, permissions and session management. Poor fit for rapid takeover. |
-| Disposable macOS VM without shared host folders | Put the installation, mods, home, temporary storage and diagnostics on guest storage. Retain required evidence outside the disposable image before discarding it. | The game can be foreground inside the guest. Return control via the guest display. A game-local controller must own the exact game there. Owning the VM alone cannot prove game exit or safe input release. | Highest setup, storage, RAM, graphics contention and update burden. Worth investigating if guest graphics are viable. |
+| Disposable macOS VM without shared host folders | Put the installation, mods, home, temporary storage and diagnostics on guest storage. Retain required evidence outside the disposable image before discarding it. | The game can be foreground inside the guest. Return control via the guest display. A game-local controller must own the exact game there. Owning the VM alone cannot prove game exit or safe input release. | Highest setup, storage, RAM, graphics contention and update burden. No matching graphics evidence yet. |
 
 For all three, the [Steam account can still connect environments][cloud].
 Even a clean guest can synchronize title files if the same account and
@@ -180,6 +180,95 @@ Emergency Pause across the guest boundary. Losing that path cannot
 silently authorize continued input. Test host responsiveness under load
 in either case. The [next decision](design/game-local-control.md#decision-and-stopping-point)
 comes before building a backend.
+
+### Can the virtual GPU run this build?
+
+**Plausible through MoltenVK, unverified at device selection and
+presentation.** Public material read on 25 December 2026 for
+[#1530](https://github.com/CVX-Hull/enactive/issues/1530) narrows the
+question beyond Metal support. I searched for Mac 5014 startup logs,
+Waylith driver selection and virtual Mac successes and failures. I found
+no matching guest run. No new local observation.
+
+1. **What the game needs.** The [inventory](acceptance/2026-12-25-rimworld-mac-inventory.md#what-is-installed)
+   identifies Steam 26793372, unstable 1.7.5014 rev1195. The launcher is
+   universal but the bundled .NET host library is arm64. Assess the arm64
+   Mac path. Waylith ships with Vulkan bindings and two possible
+   translators. The [5014 startup trace](acceptance/2026-12-25-rimworld-window-and-handoff.md)
+   shows early GPU preferences, a Vulkan failure path and separate rules
+   for presenting a window. An offer to change to 1.6 cannot count as
+   success. Neither an Intel translation route nor a Linux or Windows
+   virtual GPU answers this question.
+2. **Which translator?** I read the Waylith headers and GraphicsDevice
+   selections in two public, modded M2 Pro logs bracketing that revision.
+   [5005.1082 on November 15](https://gist.github.com/HugsLibRecordKeeper/bdf6981b27ba6d374dd5d47e8acfd4d6)
+   and [5028.893 on December 13](https://gist.github.com/HugsLibRecordKeeper/391cb6390f9e377a86501bc2e43d1726)
+   both report arm64, MoltenVK 1.4.1 and effective Vulkan 1.2.0.
+   These support a candidate path, neither a minimum API requirement
+   nor the selection, library version or fallback order on 5014.
+   [LunarG's KosmicKrisp overview](https://www.lunarg.com/products/kosmickrisp/)
+   describes a different Vulkan driver using Metal 4 on Apple silicon
+   with macOS 26 or newer. The bundled name establishes no such
+   capabilities on the guest device or automatic substitution on failure.
+3. **What Metal exposes.** In the [virtual Mac example][virtual], the
+   app gets a virtual display and Metal acceleration backed by the host.
+   The guest device's features matter. In [MoltenVK 1.4.1 device setup](https://github.com/KhronosGroup/MoltenVK/blob/db445ff2042d9ce348c439ad8451112f354b8d2a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm#L2664-L2677)
+   the OS, Metal 3 family and argument buffer tier determine whether
+   encoders are needed. Below Tier 2 it also [disables Vulkan buffer device address](https://github.com/KhronosGroup/MoltenVK/blob/db445ff2042d9ce348c439ad8451112f354b8d2a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm#L3516-L3520).
+   These illustrate variation. I found no evidence that 5014 requires
+   that extension or that its shaders and descriptor use fit the guest.
+4. **Actual guest evidence cuts both ways.** In [MoltenVK #2373](https://github.com/KhronosGroup/MoltenVK/issues/2373)
+   (October 2024, report, stack and replies), descriptor pool creation
+   crashed in an argument encoder on an arm64 Sonoma VM with SDK
+   1.3.290.0 and 1.3.293.0. The reporter found no crash with 1.3.283.0
+   and [confirmed a workaround](https://github.com/KhronosGroup/MoltenVK/issues/2373#issuecomment-2444958808)
+   disabling Metal argument buffers. Conversely, the [Godot 4.8 report](https://github.com/godotengine/godot/issues/126694)
+   (December 19, system and reproduction notes) reports MoltenVK working
+   in a macOS 27.2 guest on an M1 Max. Its virtual device reported Apple5.
+   A fog scene failed on the separate direct Metal path using image atomics.
+   Neither report predicts a particular Waylith result.
+
+The missing link is a matching arm64 guest trace identifying the build,
+guest OS, virtual device and translator, passing Waylith's device and
+presentation queue selection, then showing fresh, correct windowed frames
+through actual scene changes. A device list or menu screenshot stops
+short. Even a positive trace would reopen only the deployment comparison.
+
+### Can the owner keep working?
+
+The cheapest credible alternative remains the dedicated native visible
+window above. It avoids a second OS and display path. The [size lock](acceptance/2026-12-25-rimworld-window-and-handoff.md#what-keeps-the-window-small)
+helps the original child but first show asks for activation. Focus loss
+can affect text and updates, and occlusion can suppress presentation.
+Hiding the window sacrifices a demonstrated way back. A guest could keep
+the game frontmost internally while the host view is covered. Whether it
+still supplies current frames and responds promptly is unknown. Budget
+for the OS image, game, updates, guest memory and CPU, shared GPU load
+and spectator transport. Compare host typing and pointer response under
+load alongside input-to-visible-effect delay, frame age and simulation
+progress. No resource sizing, latency result or paid product is assumed.
+
+In either case keep synthetic holds inside the game. No desktop injection,
+pointer grab, shortcut capture or forwarding unrelated typing. For a
+guest, physical return means deliberately entering the [view][guestview],
+taking precedence over synthetic input in the same game, then reliably
+returning the pointer and keyboard to host work. Test that separately from
+[Emergency Pause](contracts/computer-control.md#passive-spectator-reads-and-operator-pause).
+The owner needs a stop independent of guest focus and the player, including
+during a drag or stall. Fence automation permanently, release owned holds
+where possible and distinguish a stop request from confirmed cessation.
+A lost link leaves delivery uncertain. Suspending the VM proves neither
+release nor game exit. Supervised cleanup may end the game, so Pause
+cannot promise a playable window or saved progress.
+
+Both options face Steam before the size lock and a possible later engine
+restart. Require the original child and window throughout, inside the guest
+if used. Stop on replacement, overlap or lost identity. Never follow a name
+or assume a new Steam install yields the inventoried branch. Guest storage
+can contain the [native writes](acceptance/2026-12-25-rimworld-startup-writes.md)
+but offers no account or Cloud separation by itself. Preserve the campaign
+and evidence independently of guest disposal. Personal save tolerance
+does not cover them or unrelated host work.
 
 ## Reuse at the level of individual operations
 

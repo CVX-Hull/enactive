@@ -9,8 +9,8 @@ review_trigger: A title or build is selected, the observation boundary changes, 
 ## At a glance
 
 **Can a capable player manage a colony while the owner keeps working on
-the same Mac?** Defer a shared-desktop RimWorld launch. Check whether
-a guest can give the game its own foreground on the same Mac.
+the same Mac?** Defer both a shared-desktop RimWorld launch and guest setup.
+The virtual GPU remains an open question for Mac 5014.
 Keep CDDA's working SDL route.
 Choose how to deliver input separately from how to help the player read
 a screen. A mod could support ordinary play without a single colony command.
@@ -185,12 +185,13 @@ exact process ownership and avoid the [upstream launcher's name fallback](../res
 
 ### What would decide feasibility?
 
-1. **Check public evidence for the [guest option](../research-game-local-control.md#how-the-options-compare).**
-   Can the title's graphics path run on a virtual Mac display while the
-   host stays responsive? A guest could contain focus requests, dialogs
-   and game files. It costs memory and setup and still needs windowed
-   operation, Steam custody and physical takeover inside the guest.
-   Defer provisioning. Revisit native use if build-specific evidence
+1. **Wait for [matching guest graphics evidence](../research-game-local-control.md#can-the-virtual-gpu-run-this-build).**
+   MoltenVK is plausible on arm64. Other games and nearby RimWorld
+   revisions leave this build's device selection and presentation open.
+   Keep setup deferred unless a matching report shows changing windowed
+   scenes. Even then, decide only whether isolation merits the cost of
+   a separately scoped proposal. A failure rules out that configuration.
+   Revisit native use if build-specific evidence
    shows direct startup preserves the original child and window arguments,
    and either activation can be avoided or the owner accepts a dedicated
    startup interval. A matching App ID file alone cannot prove this.
