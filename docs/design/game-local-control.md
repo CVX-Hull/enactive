@@ -9,8 +9,9 @@ review_trigger: A title or build is selected, the observation boundary changes, 
 ## At a glance
 
 **Can a capable player manage a colony while the owner keeps working on
-the same Mac?** First investigate a dedicated, rendering-capable RimWorld
-session with input confined to that game. Keep CDDA's working SDL route.
+the same Mac?** Defer a shared-desktop RimWorld launch. Check whether
+a guest can give the game its own foreground on the same Mac.
+Keep CDDA's working SDL route.
 Choose how to deliver input separately from how to help the player read
 a screen. A mod could support ordinary play without a single colony command.
 
@@ -156,14 +157,20 @@ in the original brief. No live channel or objective edit is proposed here.
 
 ## Decision and stopping point
 
-**Prefer giving the player exclusive use of the existing Mac installation.**
+**Defer a native launch on the working Mac.** The
+[window and handoff study](../acceptance/2026-12-25-rimworld-window-and-handoff.md)
+found a plausible windowed start for the original process. The game
+itself requests activation. A Steam relaunch could lose both the window
+arguments and control of the child. Hidden operation leaves the owner
+without a proven way back into the game.
+
 The [owner accepts losing existing RimWorld saves](../decisions/owner-decisions.md#rimworld-for-the-player).
 We can stop designing around a second personal save history. That
 concession does not make loss of the player's active campaign a success.
 Preserve checkpoint, reload, failure and evidence requirements. Keep
 unrelated applications, files and account settings outside the trial.
 
-Use a fresh project profile for reproducibility. The [Mac 5014 inspection](../acceptance/2026-12-25-rimworld-startup-writes.md)
+For any later native proposal, use a fresh project profile for reproducibility. The [Mac 5014 inspection](../acceptance/2026-12-25-rimworld-startup-writes.md)
 identifies effects outside it. Account for log rotation, old-log cleanup,
 crash and temporary files, mod directory creation and potential profile
 or expansion changes. Before running, scope any exception to the
@@ -177,14 +184,14 @@ exact process ownership and avoid the [upstream launcher's name fallback](../res
 
 ### What would decide feasibility?
 
-1. **Before launch**, request a $0 static inspection of display and focus
-   requests, background updates, early dialogs and Steam handoff in the
-   named build. Identify a credible way to stay windowed from the first
-   frame. Static reading can expose a blocker, but only a live check can
-   demonstrate focus, progress and child continuity. The earlier
-   permissions are spent. If no credible route emerges, revisit
-   the [guest option](../research-game-local-control.md#how-the-options-compare).
-2. **If separately approved**, start with one attended, unmodified
+1. **Check public evidence for the [guest option](../research-game-local-control.md#how-the-options-compare).**
+   Can the title's graphics path run on a virtual Mac display while the
+   host stays responsive? A guest could contain focus requests, dialogs
+   and game files. It costs memory and setup and still needs windowed
+   operation, Steam custody and physical takeover inside the guest.
+   Defer provisioning. Reopen the cheaper native option if the launch
+   can preserve window arguments, exact ownership and other Mac work.
+2. **Only with a credible route and separate approval**, start with one attended, unmodified
    windowed session and no model or bridge. Observe focus and process
    identity from startup through normal exit. Switch deliberately
    to ordinary manual play, then work in a disposable

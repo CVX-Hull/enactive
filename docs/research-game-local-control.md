@@ -49,6 +49,9 @@ Unity-named compatibility types in the mod do not establish an SDL path.
 with a separate profile it can affect the installation and Steam. The
 [separate static inspection](acceptance/2026-12-25-rimworld-startup-writes.md)
 answers the early logging question for the installed Mac build.
+The [installed window study](acceptance/2026-12-25-rimworld-window-and-handoff.md)
+goes beyond the public sources below on the size lock, first activation,
+background updates and both restart paths.
 
 On 25 December 2026 I checked the [Mac inventory](acceptance/2026-12-25-rimworld-mac-inventory.md)
 against the sources below. This was a public text review only. For
@@ -66,7 +69,7 @@ They do not identify the binaries used for earlier tests.
 | Profile, mods and expansions | The [November 22 Mac 5014 check][sources] matches the game assembly. A missing known expansion was activated and persisted. A bad mod entry caused a profile reset. The comparison of unchanged default settings files was on Windows. The [proof runner][proof] creates separate preferences and mod configuration while staging files under the installation's `BridgeTools` and `Mods` and expecting Workshop Harmony. Cleanup after stopping cannot make those writes project-local. |
 | Steam client and bundle | The runner selects `SteamManaged`. On [Mac startup][macstart], a [readiness check][ready] can [open Steam][open]. Before spawning the resolved executable the [controller][controller] calls [EnsureAppIDFile][appid]. For a [Mac bundle][bundle] that can write `Contents/MacOS/steam_appid.txt` when absent or blank. A matching ID is left alone and a conflicting nonempty ID fails. Both the installed file's state and cleanup after exit are unknown. |
 | Cloud | [SteamDB's public app metadata][ufs] shows recursive save and scenario patterns (`*.rws`, `*.rsc`) and a Mac override under `~/Library/Application Support/RimWorld`. Avoid nesting a trial there. [Valve's Auto-Cloud documentation][cloud] explains why a separate directory elsewhere still leaves a question. The client can synchronize the ordinary tree at launch and exit independently of game code. App metadata cannot establish the owner's settings, branch behavior or exclusion of other cloud writes. |
-| Restart and stop | The [4981 restart notes][restart] describe a replacement waiting up to 15 seconds for its predecessor. Separately, [Valve's optional restart API][steamrestart] can substitute the library executable. If the file `steam_appid.txt` remains present, Valve says this check returns false even on later launches. No evidence here establishes whether Mac 5014 invokes that API. [GABS built-in stop][stop] prefers a verified workload PID. If unavailable, stopped or unverifiable, a configured name can cause it to signal every match. The runner specifies `RimWorld`. Its initial process check cannot guarantee ownership later. |
+| Restart and stop | The [4981 restart notes][restart] describe a replacement waiting up to 15 seconds for its predecessor. Separately, [Valve's optional restart API][steamrestart] can substitute the library executable. If the file `steam_appid.txt` remains present, Valve says this check returns false even on later launches. The public notes leave the call site open. The installed window study identifies it. [GABS built-in stop][stop] prefers a verified workload PID. If unavailable, stopped or unverifiable, a configured name can cause it to signal every match. The runner specifies `RimWorld`. Its initial process check cannot guarantee ownership later. |
 
 Replacing the launcher still leaves **where to load a mod**. On 5014
 [the command-line list][launch] accepts local Mods entries only. A
@@ -108,7 +111,7 @@ separates a possible manual check from later automation tests.
 
 For [#1526](https://github.com/CVX-Hull/enactive/issues/1526), the owner
 [accepts losing existing RimWorld saves](decisions/owner-decisions.md#rimworld-for-the-player).
-**Investigate the existing native installation first.** A guest would earn its cost by
+**Check guest graphics feasibility next.** A guest would earn its cost by
 keeping windows, input and application changes away from other Mac work.
 Saving a second personal colony is no longer a reason to build one.
 
@@ -153,9 +156,9 @@ These are engineering estimates, with no timing or cost measurements.
 
 | Option | What happens to files from startup through exit? | Who gets the screen and controls? | Cost and disposition |
 | --- | --- | --- | --- |
-| Dedicated native title with a project save folder | Keep saves, profile, selected caches and Enactive evidence local. Ordinary engine logs, legacy cleanup, crash output, other temporary files and installation-relative mod discovery remain possible. Keep file logging enabled. A future input mod needs a named location. | The host runs the game. Prefer a visible unfocused window for direct human return. Steam, alerts, a paused update loop or a process replacement can defeat coexistence. | Lowest additional setup. Investigate first. Recheck the binding after game updates. |
+| Dedicated native title with a project save folder | Keep saves, profile, selected caches and Enactive evidence local. Ordinary engine logs, legacy cleanup, crash output, other temporary files and installation-relative mod discovery remain possible. Keep file logging enabled. A future input mod needs a named location. | The host runs the game. Prefer a visible unfocused window for direct human return. Steam, alerts, a paused update loop or a process replacement can defeat coexistence. | Lowest additional setup. Deferred after the installed window study. Recheck the binding after game updates. |
 | Separate Mac login | A different home separates home-relative logs and preferences. A shared installation still shares mods. Independent game files would require separate provisioning. Check temporary paths and Steam separately. | Switching away removes ordinary human input. Getting back to the game interrupts the owner's session. Background presentation and a cross-session spectator connection are unproven. | Another account, permissions and session management. Poor fit for rapid takeover. |
-| Disposable macOS VM without shared host folders | Put the installation, mods, home, temporary storage and diagnostics on guest storage. Retain required evidence outside the disposable image before discarding it. | The game can be foreground inside the guest. Return control via the guest display. A game-local controller must own the exact game there. Owning the VM alone cannot prove game exit or safe input release. | Highest setup, storage, RAM, graphics contention and update burden. Second choice if host coexistence fails and guest graphics are viable. |
+| Disposable macOS VM without shared host folders | Put the installation, mods, home, temporary storage and diagnostics on guest storage. Retain required evidence outside the disposable image before discarding it. | The game can be foreground inside the guest. Return control via the guest display. A game-local controller must own the exact game there. Owning the VM alone cannot prove game exit or safe input release. | Highest setup, storage, RAM, graphics contention and update burden. Worth investigating if guest graphics are viable. |
 
 For all three, the [Steam account can still connect environments][cloud].
 Even a clean guest can synchronize title files if the same account and
