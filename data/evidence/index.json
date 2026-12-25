@@ -2313,6 +2313,20 @@
       },
       "visibility": "private"
     },
+    "post-1442-val-ref-1461-r1-d8ce5f45-adjudication": {
+      "availability": "present",
+      "bytes": 34271,
+      "cited_by": [
+        "docs/acceptance/2026-12-24-reference-campaign-1461.md"
+      ],
+      "files": 7,
+      "manifest_sha256": "d09f8eeb69385dd5cfb1bb5af0a3fc5120decb2cdd2721977abb0b7ed009c7cf",
+      "note": "Unedited independent score, brief and review result, full campaign verification, first-pass receipts log and all usage deltas.",
+      "sources": {
+        ".": ".runtime/evaluations/campaign-1461-stage2/adjudication at 0578623e"
+      },
+      "visibility": "private"
+    },
     "post-1442-val-ref-1461-r1-d8ce5f45-campaign": {
       "availability": "present",
       "bytes": 15289632,

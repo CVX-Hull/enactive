@@ -13,7 +13,7 @@ scope: 'Reference start, five-surface validation and independent adjudication fo
 The Reference start stopped after a failed second closeout.
 
 The player returned to the title screen and ended its second session
-without requesting application exit. Normal exit was unverified, so the second
+without requesting application exit. The normal exit check failed, so the second
 save cannot advance the lineage. The curator left 20 operations unexamined.
 The authorization was revoked. No restart, extra session or repair followed.
 
@@ -54,8 +54,10 @@ the title screen and explicitly reported leaving application exit unrequested.
 The actor settled successfully, but `normal_native_exit_zero` was false.
 [Custody](../../tools/campaign_run.py) made the receipt `incomplete` and
 [supervision](../operations/campaign-supervision.md) published `failed_post_actor`.
-Input was revoked, native absence verified and the store sealed. The second claim
-remains terminal against the first checkpoint. There was no second Resume,
+Input was revoked, native absence verified and the store sealed. The session is terminal. The claim in
+`lineage/head.json` stays `active` over the first checkpoint. The
+[recovery commands](../operations/campaign-run.md) cannot clear this
+post-actor failure or authorize another Resume. There was no second Resume,
 third admission, 48-hour observation or 1,800-decision target. The lifecycle
 stop takes precedence over remaining funds.
 
@@ -65,7 +67,7 @@ The first checkpoint binds save inventory `52de8edb…` and board revision 67
 (`4410e4fd…`). These match the successor's expected inventory and initial board.
 The first final report, second load intents and resumed board agree on Alex,
 Shane, the rural house and Spring day 61 at 1:05:53 PM. The clock gap is zero.
-This establishes one operational Resume. The evaluator records
+The second opening explicitly records a custodian-verified clean Resume. The evaluator records
 `lineage.continuity` as 0/1 with `unknown_identity`. Its knowledge comparison
 also reports a mismatch between the last delivered v25 and opening v27.
 The first runner drained through 872 and published through v27 before Resume.
@@ -73,6 +75,10 @@ Neither diagnostic is being counted as independent identity confirmation.
 
 Both `campaign-run/20` manifests bind to their receipts, both `player-host/20`
 traces settled, and both actor freezes bind their `source-availability.json`.
+S1 counts a receipt when its schema and bindings validate. A valid
+`campaign-receipt/11` can record failure. The second receipt records
+`incomplete`, with `run.lost = 1` for custody. That loss occurred after
+the first clean Resume and the S1 exposure thresholds.
 All six same-session and two ancestor recalls carry origin and the recall note.
 The host applied 21 and 20 cuts with zero uncovered turns and held back another
 21 and 20. There were no retired Sleep holds or artifacts. The evaluator censored
@@ -83,15 +89,18 @@ and 54 live publications met the remaining exposure floors.
 ## Settlement and drain
 
 The [run ledger](../../data/evaluation/runs.jsonl) records foreground accounting
-only. The combined ledger in `spend/ledger.sqlite3` includes background work.
+only. Summing settled holds by lane in `spend/ledger.sqlite3` gives
+**$11.133172550 of the $30 cap** ($8.77037155 player and $2.362801000 background).
 The final provider delta in `staging/authorization/key-deltas.json` matches
 `final-holds.json` exactly after reporting lag. No exposure or active hold
 remains. Four TLS deadlines released before dispatch. All other broker
 settlements recorded HTTP 200. All 42 runner summaries show Flex and no
-broker refusals. All 454 poll samples show a closed breaker. Neither capacity
+broker refusals. All 454 curator polls show a closed breaker.
+The player Standard breaker retained one failure and zero consecutive openings.
+There was no observed trip. Neither capacity
 deferral nor error-stream settlement was exercised. The first drain covered
 872/872. The failed second closeout did not qualify for a drain request.
-The frozen S2 failure applies even though charging reconciled.
+The runner recorded SIGTERM. The frozen S2 failure applies even though charging reconciled.
 
 ## Parked conditions
 
@@ -103,9 +112,9 @@ status changes produced valid states. Host telemetry retains intent rather
 than every raw plan argument, limiting checks of explicit restatement.
 
 Repeated rows need evidence that their condition already held. The treated leg
-(p4) still needed care at the evening check. It closed after the morning check.
-The ambulance (p14) remained a fallback until the sedan worked and was absent
-at request 827 of the second session. Tablets changed the initial water plan
+(p4) still needed care at the evening check. It closed at request 142 of the second session after the morning check.
+The ambulance (p14) remained a fallback until the sedan worked and was dropped
+at request 796 of the second session. Tablets changed the initial water plan
 by request 385 of the first session. Existing boiled water did not establish
 that the rain collector was lost or superseded. A handgun alone did not settle
 the usefulness of archery training. The recorded situations and closures show
@@ -117,7 +126,8 @@ The [Q4 manifest](../../data/evidence/post-1442-val-ref-1461-r1-d8ce5f45-q4.sha2
 includes `sessions-verify-full.txt`, `frame-pair-reconciliation.json` and
 `trace-projection-4-summary.json` in `campaign/receipts/`. Automated packaging
 matched 871/871 and 836/836 pairs with zero evictions, missing sources, hash
-mismatches or forbidden files or leakage. Full store verification passed.
+mismatches or forbidden files. The projection receipt lists no leakage hits
+outside the public guide and reports `secret_guard: passed`. Full store verification passed.
 Automated measurement and file hashing preceded adjudication. No adjudicator
 viewed PNGs.
 
@@ -128,6 +138,23 @@ Stage 1. The original rule and amendment still specify `/1`. Neither
 receipt has been relabeled. This is an evidence version mismatch, with
 no observed live parity failure.
 
+## Independent adjudication
+
+A clean-context reviewer independently scored the sealed evidence before
+reading the proposed verdict at `0578623e`. All five verdicts agreed.
+The [unamended review](../../data/evidence/post-1442-val-ref-1461-r1-d8ce5f45-adjudication.sha256)
+also retains the verification log and the complete provider delta sequence.
+The first settled total appears at `key-s01-2min` after the intermediate
+readings in the campaign bundle. The reviewer reproduced all seven measures
+and reported zero visual PNG reads.
+
+The lead checked the review against receipts and clarified the accounting,
+claim state, receipt validity, run loss, breaker and leakage evidence above.
+The receipt establishes failure of the normal-exit check. It does not identify
+a numeric process return code. First-pass execution and absence of visual
+inspection rely on the operators' records. A refused packaging invocation
+would leave no sealed bundle. No gameplay behavior changed.
+
 ## Reference cadence for #164
 
 The [first session](../../data/evidence/post-1442-val-ref-1461-r1-d8ce5f45-s01.sha256)
@@ -136,7 +163,9 @@ each contain `receipt.json` and the host trace.
 In the [campaign bundle](../../data/evidence/post-1442-val-ref-1461-r1-d8ce5f45-campaign.sha256)
 read `probes/{s01,s02}/probe.json`, `staging/evaluations/<session>/6-cdda-3.sqlite3`
 (final `evaluation-record/2`), `staging/endurance-eval.json` and the two ordered
-runs in `staging/replay.json` (default prefix replay, no wire transcoding).
+runs in `staging/replay.json`. The command was
+`python -m tools.eviction_prefix_replay .runtime/computer-sessions/post-1442-val-ref-1461-r1-s0?`
+with s01 and s02 in order and no wire transcoding.
 
 | Admission and session | no_effect.count | no_effect.longest | loop.count | loop.longest | host.stall_notices | mode.out_of_play_run (p50 / p95 / max, n) |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
