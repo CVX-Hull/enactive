@@ -13,9 +13,14 @@ scope: 'Static inspection of logging, cache selection and mod loading on one Mac
 **Defer a launch against the ordinary installation.** On Mac 1.7.5014
 rev1195, changing the save folder leaves early log rotation in the user's
 Library. Even with file logging disabled, another startup routine can
-delete two old Unity logs. Scanning installed mods can create a missing
+delete two old Unity logs. Crash reports also have a separate write path.
+Scanning installed mods can create a missing
 `Mods` directory beside the game. A mod that loads later cannot protect
 the owner from those earlier operations.
+
+The [public comparison for #1522](../research-game-local-control.md#can-the-upstream-launch-run-beside-other-mac-work)
+left Mac 5014 log placement open. The installed build confirms that
+the early log resolver ignores the save override, as on Mac 4981.
 
 These are possible effects read from code. No game code ran, no log or
 preference was opened and no presence, deletion or success is inferred.
@@ -78,7 +83,10 @@ after filesystem resolution and write permissions remain unverified.
    and write a report using the runtime log root, the logger's started
    root when the former is null, or the app base if the result is blank.
    This is independent of the Windows helper in the [public study](../research-game-local-control.md#what-can-change-outside-a-disposable-profile).
-   Suppressing the crash dialog does not redirect a report.
+   After path configuration the runtime log root uses the Mac location
+   in step 1. Its value during earlier failures and the actual destination
+   of any report are unverified. The inspected report routines have no
+   file-log disabled check. Suppressing the dialog does not redirect them.
 
 Engine disposal (00CF) and a registered process exit callback (1C6F)
 call `FileLog.Shutdown` (06D2), which attempts to flush and close a writer.
@@ -90,7 +98,7 @@ independent cleanup already rules out relying on suppression alone.
 
 ## What follows the save override?
 
-For a nonblank absolute `-savedatafolder`, RimWorld's
+For a nonblank `-savedatafolder`, RimWorld's
 `ResolveCacheRootOverride` (002E) normalizes the cache path.
 `ConfigureRuntime` (002C at DD–F8) supplies distinct paths through
 UnityStubs `UnityRuntime.ConfigurePaths` (004A) to Waylith
@@ -103,8 +111,8 @@ under the user profile. The log root is supplied separately again.
 | --- | --- |
 | Game profile | Assembly-CSharp `GenFilePaths` (3820, 3825, 3840, 3830) can create the chosen save and configuration folders and addresses `Config/ModsConfig.xml` there. RimWorld `EarlyPrefs` (0046) also consults the save argument. |
 | Shaders and layouts | RimWorld 002C at 102–12F chooses `ShaderCache` under the override or persistent root for a non-editor run. Waylith 0E63, 0E7D, 0E83 and 0EF8 cover cache setup, compiled entries, writes and layouts. |
-| Device, mesh and texture | Waylith 07CE, 173E and 0BD5 derive `HardwareProfile`, `MeshCache` and `TextureCache` from cache data. The texture path can fall back to the system temporary directory. The texture sweep (07FF) can record installation information and delete entries. |
-| Audio and bundles | UnityStubs 01E6 and 0205 use cache data with a persistent fallback. Audio initialization can create a folder. Bundle storage (0208) can sweep temporary files and replace entries. |
+| Device, mesh and texture | Waylith 07CE, 173E and 0BD5 derive `HardwareProfile`, `MeshCache` and `TextureCache` from cache data. The texture path can fall back to the system temporary directory. The texture sweep (07FF) can record installation information and delete entries. Waylith cache writes (021C) use a temporary file and move. |
+| Audio and bundles | UnityStubs 01E6 and 0205 use cache data with a persistent fallback. Audio initialization can create a folder. Bundle storage (0208) can sweep temporary files and calls File.Move at 8A. |
 | Temporary files | RimWorld 002C at ED passes the system temporary directory independently. Assembly-CSharp 3837 uses UnityStubs 05DF for the temporary path. A save override alone cannot guarantee that all temporary writes stay inside it. |
 
 Waylith also defines `PlatformPaths.DeleteMovedCaches` (0261). A search

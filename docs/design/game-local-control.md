@@ -164,7 +164,8 @@ conflict with the owner's requirement to leave other work alone.
 The [Mac 5014 static inspection](../acceptance/2026-12-25-rimworld-startup-writes.md)
 rules out relying on a separate save directory. Startup can rotate the
 ordinary log, delete older Unity logs and create a local mod directory.
-Disabling file logging leaves the cleanup and mod scan in place.
+Disabling file logging leaves the cleanup, crash report path and mod
+scan in place.
 
 Keep game-local input as the preferred direction. Before a native trial,
 identify a supported way to isolate both user storage and the game
