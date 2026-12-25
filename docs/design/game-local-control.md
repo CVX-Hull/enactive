@@ -156,11 +156,20 @@ in the original brief. No live channel or objective edit is proposed here.
 
 ## Decision and stopping point
 
-The [Mac inventory](../acceptance/2026-12-25-rimworld-mac-inventory.md)
-supports further research on mod loading. Before any native proposal, resolve
-all open questions in the inventory, including log, cache, profile and DLC
-writes, Steam Cloud exclusion, process replacement and how the owner
-can regain the game window.
-No continuing local access or launch is authorized. The [CDDA comparison](cdda-interface-comparison.md)
-proposes recall first. Assistance remains unproven. Desktop automation would require its own case for
-coexistence and permission.
+**Defer a native trial.** Keep the game-local candidate and study the
+input code separately from the [upstream launcher](../research-game-local-control.md#can-the-upstream-launch-run-beside-other-mac-work).
+Its installation writes and stop by name when process identity is lost
+conflict with the owner's requirement to leave other work alone.
+
+Seek public documentation or a maintainer's build-specific account of
+log initialization and rotation on Mac 1.7.5014 rev1195. Can both be
+confined before the first write, including startup failure? Match the
+entry and engine assemblies in the [Mac inventory](../acceptance/2026-12-25-rimworld-mac-inventory.md).
+Without that evidence, defer. A positive answer still leaves cache,
+profile and DLC writes, Steam Cloud exclusion, process continuity,
+foreground work and recovery of the actual game window unresolved.
+
+No continuing local access or launch is authorized. The
+[CDDA comparison](cdda-interface-comparison.md) proposes recall first.
+Assistance remains unproven. Desktop automation would require its own
+case for coexistence and permission.
