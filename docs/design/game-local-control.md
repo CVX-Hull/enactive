@@ -156,8 +156,8 @@ in the original brief. No live channel or objective edit is proposed here.
 
 ## Decision and stopping point
 
-**Prefer a dedicated, native RimWorld installation on this Mac.** The
-[owner accepts losing existing RimWorld saves](../decisions/owner-decisions.md#rimworld-for-the-player).
+**Prefer giving the player exclusive use of the existing Mac installation.**
+The [owner accepts losing existing RimWorld saves](../decisions/owner-decisions.md#rimworld-for-the-player).
 We can stop designing around a second personal save history. That
 concession does not make loss of the player's active campaign a success.
 Preserve checkpoint, reload, failure and evidence requirements. Keep
@@ -168,22 +168,26 @@ identifies effects outside it. Account for log rotation, old-log cleanup,
 crash and temporary files, mod directory creation and potential profile
 or expansion changes. Before running, scope any exception to the
 [project-local rule](../charter.md#constraints-assumptions-and-decisions)
-to the named title paths and trial. Include Steam behavior explicitly.
-A local input mod would need separate approval. Keep Enactive's exact
-process ownership and avoid the [upstream launcher's name fallback](../research-game-local-control.md#what-can-change-outside-a-disposable-profile).
+to the named title paths and trial. Ask specifically about native profile
+and log effects, creation of the installation's `Mods` directory, Steam
+client startup and possible Cloud synchronization. Keep app bundle edits
+such as adding `steam_appid.txt`, Steam settings changes and mod installation
+out of the initial proposal. Each would need separate permission. Require
+exact process ownership and avoid the [upstream launcher's name fallback](../research-game-local-control.md#what-can-change-outside-a-disposable-profile).
 
 ### What would decide feasibility?
 
-1. **Before launch**, establish whether the selected build can stay
-   windowed from its first frame, start without taking focus, and remain
-   the same owned process. Trace what enables unfocused updates and what
-   happens if Steam or an error dialog intervenes. A bounded read-only
-   inspection of those startup paths is the smallest next request. The
-   earlier permissions are spent. If no credible route emerges, revisit
+1. **Before launch**, request a $0 static inspection of display and focus
+   requests, background updates, early dialogs and Steam handoff in the
+   named build. Identify a credible way to stay windowed from the first
+   frame. Static reading can expose a blocker, but only a live check can
+   demonstrate focus, progress and child continuity. The earlier
+   permissions are spent. If no credible route emerges, revisit
    the [guest option](../research-game-local-control.md#how-the-options-compare).
 2. **If separately approved**, start with one attended, unmodified
-   windowed session and no model or bridge. Observe startup, switch
-   deliberately to ordinary manual play, then work in a disposable
+   windowed session and no model or bridge. Observe focus and process
+   identity from startup through normal exit. Switch deliberately
+   to ordinary manual play, then work in a disposable
    foreground task while the colony runs. Check focus, pointer, input
    destination, host responsiveness and visible progress. Return to
    the same window and exit normally. Stop on interference, uncertain

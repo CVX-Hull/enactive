@@ -45,8 +45,8 @@ Unity-named compatibility types in the mod do not establish an SDL path.
 
 ## Can the upstream launch run beside other Mac work?
 
-**Defer a native proposal.** A separate save folder is useful, but the
-test launcher can still affect the installation and Steam. The
+**Keep the upstream test launcher out of the native proposal.** Even
+with a separate profile it can affect the installation and Steam. The
 [separate static inspection](acceptance/2026-12-25-rimworld-startup-writes.md)
 answers the early logging question for the installed Mac build.
 
@@ -101,14 +101,14 @@ state or timing.
 For either mode, only a separately approved native exercise could
 demonstrate uninterrupted foreground work, fresh frames, input and
 release across updates, independent stop, native takeover and clean
-reload. The [inventory](acceptance/2026-12-25-rimworld-mac-inventory.md#smallest-next-evidence)
-defines that scope. No local check or launch followed this review.
+reload. The [design](design/game-local-control.md#decision-and-stopping-point)
+separates a possible manual check from later automation tests.
 
 ## What would a second environment buy on one Mac?
 
 For [#1526](https://github.com/CVX-Hull/enactive/issues/1526), the owner
 [accepts losing existing RimWorld saves](decisions/owner-decisions.md#rimworld-for-the-player).
-**Try to make native play work first.** A guest would earn its cost by
+**Investigate the existing native installation first.** A guest would earn its cost by
 keeping windows, input and application changes away from other Mac work.
 Saving a second personal colony is no longer a reason to build one.
 
@@ -140,7 +140,10 @@ is the build-specific source for game paths. No new device observation.
 - **macOS guest.** Apple's [WWDC22 virtual Mac demonstration][virtual]
   covers guest storage, Metal, a virtual display, input devices and
   optional shared folders on Apple silicon. That is a plausible way to
-  give the game its own foreground. Metal support alone does not establish
+  give the game its own foreground. The [guest view][guestview] can forward keyboard
+  and mouse events and [some system shortcuts][guestkeys]. Keep host
+  shortcuts available and check how the owner enters and leaves the
+  guest. Metal support alone does not establish
   that the [game's graphics stack](acceptance/2026-12-25-rimworld-mac-inventory.md#what-is-installed)
   works in a guest or at what speed.
 
@@ -161,6 +164,10 @@ sync behavior and possible relaunch before a trial. No change to account
 settings or assumption of a separate entitlement. A game copy alone still
 uses the same home. A save override, hidden window or late mod alone
 cannot provide full isolation.
+
+The alternative setups would need separate permission to create a
+login or provision a guest OS image, install the game and mods there,
+connect services and sign into Steam. No such setup is proposed now.
 
 For automated play, keep capture and the single input writer inside the
 chosen game boundary. Show only that game's pixels and receipts. A VM
@@ -279,3 +286,5 @@ separate failure cases. None measures an Enactive player.
 [switch]: https://support.apple.com/guide/mac-help/switch-quickly-between-users-mchlp2439/mac
 [sessions]: https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPMultipleUsers/Concepts/FastUserSwitching.html
 [virtual]: https://developer.apple.com/videos/play/wwdc2022/10002/
+[guestview]: https://developer.apple.com/documentation/virtualization/vzvirtualmachineview
+[guestkeys]: https://developer.apple.com/documentation/virtualization/vzvirtualmachineview/capturessystemkeys
