@@ -44,6 +44,7 @@ after a Steam update. No full-install fingerprint is implied.
 | File | SHA-256 |
 | --- | --- |
 | RimWorld | `7c8239f5c52ec0945cff834997f91f67fd81192982a44e18ee2ddee48e054cbe` |
+| RimWorld.dll | `381bfbb3dacab2fbf58dd4a6155e42cc120e0e80149745670d200223a3fdf92c` |
 | Assembly-CSharp.dll | `aed36980a0a6a0469432d2cd062e0917102b0019d07afc832b2c959c362273bb` |
 | Waylith.dll | `d5afbc0a4fb098a9f2b8f3aad63a35abe7292aee716faa976130f1ec31b46c99` |
 | Waylith.Windowing.dll | `715f7a69ef08650fe2590d46acb70753a950b2561dc1f99de3427351bb4341fe` |
@@ -55,17 +56,20 @@ Read the pinned [build evidence][build], [launch inventory][launch] and
 not the version string alone.
 
 - **Mod loading is plausible.** The Mac 5014 game assembly hash matches.
-  Upstream's isolated Mac tests loaded Harmony and the bridge. The
-  command-line mod list accepted local mods only. A separate, isolated
+  In a Mac APFS clone, the isolated configuration resolved Harmony. A
+  separate command-line test loaded the bridge and Multiplayer with a
+  local copy of Harmony. The command-line mod list accepted local mods only. A separate, isolated
   `Config/ModsConfig.xml` with package IDs is the more promising route.
   The list can be reset despite a running bridge. Omitting an installed
   expansion from `knownExpansions` can activate it and save the profile.
   A handshake alone cannot establish the actual active set. No use of the
   owner's normal profile or installed mod directory is proposed.
-- **Containment is unproven.** The shipped Readme documents a user-library
-  default and a save override. Upstream's Mac 4981 inspection reports that
+- **Containment is unproven.** The shipped Readme suggests a user-library
+  default and a save override. It may predate the engine change.
+  Upstream's Mac 4981 inspection reports that
   `-savedatafolder` covers saves, settings and a cache root but leaves the
-  engine log elsewhere. Its Waylith hash differs. The reported 5014 log
+  engine log elsewhere. Both RimWorld.dll and Waylith.dll hashes differ.
+  The reported 5014 log
   observation was on Windows. An option to suppress logging would lose
   evidence and is no proof of a redirect. A save override also cannot
   establish cloud exclusion. [Valve's Steam Cloud overview][cloud] describes
@@ -90,8 +94,10 @@ Steam settings.
 
 Only after those questions are resolved and a separate native decision,
 use a disposable, isolated profile and one owned windowed process. Prefer
-a visible unfocused window if a hidden one cannot be recovered. The minimal
-exercise has independent questions.
+a visible unfocused window if a hidden one cannot be recovered, only
+if separately approved. Unfocused play may pause on the earlier engine.
+Behavior on this build is unknown. The minimal exercise has independent
+questions.
 
 1. From startup through a modal dialog, verify exact child ownership,
    actual mod and expansion set, confined writes, fresh game-only frames
