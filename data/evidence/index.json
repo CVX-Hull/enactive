@@ -1486,6 +1486,21 @@
       },
       "visibility": "private"
     },
+    "episode-one-v11-reviewed-drafts-1475": {
+      "availability": "present",
+      "bytes": 460155169,
+      "cited_by": [
+        "docs/acceptance/2026-12-24-stage2-v11-story-first-cinematic-modes-and-great-works-reset-1475.md"
+      ],
+      "files": 25,
+      "manifest_sha256": "f6f8bd413daa530d82f6c67adb79eff164f033bba01fc9d30e55eaabf443f784",
+      "note": "Two superseded Episode One review exports with the 45cfb4bf and 131c0229 episode digest prefixes recorded in the v11 study. Retained with their accompanying files. The accepted v13 and the later v11 render are separate.",
+      "sources": {
+        "brightness-revision": "temporary #1475 brightness revision export/video_stage2_v11",
+        "initial-review": "temporary #1475 initial review export/video_stage2_v11"
+      },
+      "visibility": "private"
+    },
     "evacuee-continuity-744": {
       "availability": "present",
       "bytes": 10346299,
