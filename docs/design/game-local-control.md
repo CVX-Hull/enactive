@@ -150,10 +150,9 @@ and time conditions. Keep assisted results separate from the
 [unassisted goal](../decisions/owner-decisions.md#seven-day-campaign-without-engineering-help).
 
 [Owner direction](../decisions/owner-decisions.md#player-competence-and-owner-direction)
-is independent of the interface. Let setup-only constraints expire. A later
-owner preference could be offered once at a planning boundary, with room
-to decline or revise it. A binding challenge removes a choice and belongs
-in the original brief. No live channel or objective edit is proposed here.
+is independent of the interface. The [campaign proposal](campaign-start-choices.md)
+distinguishes an expiring setup choice from a later preference or an
+up-front challenge. No live channel or objective edit is proposed here.
 
 ## Decision and stopping point
 
