@@ -131,12 +131,12 @@ SPEND_LEDGER=".runtime/spend-authorizations/$AUTH_DIR_ID/ledger.sqlite3"
 .venv/bin/python -B -m tools.spend_authorization status "$AUTH_DIR_ID"
 
 # Opening check (after separate owner approval and fresh authorization creation)
-.venv/bin/python -B -m tools.run_ledger totals --study 1544 \
+.venv/bin/python -B -m tools.run_ledger totals --study 1548 \
   --envelope 30 --spend-ledger "$SPEND_LEDGER" --forecast-largest 9 \
   --finish-reserve 2.5 --min-finish-reserve 1 --min-remaining-seconds 7200
 
 # Pre-Resume check (after verified closeout and recording the opening admission)
-.venv/bin/python -B -m tools.run_ledger totals --study 1544 \
+.venv/bin/python -B -m tools.run_ledger totals --study 1548 \
   --envelope 30 --spend-ledger "$SPEND_LEDGER" \
   --finish-reserve 2.5 --min-finish-reserve 1 --min-remaining-seconds 7200
 ```
