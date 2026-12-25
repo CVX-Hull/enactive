@@ -13,13 +13,14 @@ scope: 'Windowed startup, focus, background updates and Steam handoff on one Mac
 **Defer a native test on the working desktop.** Mac 1.7.5014 rev1195 has
 a stronger way to request a window than the public notes suggested. A
 valid size argument locks ordinary mode changes. But the game asks for
-activation on first show. Steam can relaunch it before the lock takes
-effect. Hiding the window leaves no proven way for the owner to
-regain the controls.
+activation on first show. The Steam restart check precedes
+the lock, though the installed App ID file makes a direct launch
+plausible. Hiding the window leaves no proven way to regain control.
 
 A menu visit with the owner idle could tolerate initial activation. It
-would still expose the desktop to an unowned launch with unknown arguments
-and would say little about a colony running alongside work. Reconsider
+would say little about a colony running alongside work. If Steam did
+replace the process, the successor's arguments and window mode would be
+uncertain before the owner could intervene. Reconsider
 [an isolated guest](../design/game-local-control.md#decision-and-stopping-point)
 before proposing a launch. A guest would still need windowed operation,
 exact game ownership and a working renderer.
@@ -46,17 +47,21 @@ build only. Indirect calls and native behavior can change the outcome.
 ## How early can Steam intervene?
 
 1. **Before display arguments.** After logger setup, R004c `Program.Main`
-   at +45 constructs R0040, which calls A3b0e `SteamManager.InitIfNeeded`.
+   at +45 constructs `ConfigDependentCommandLine`. Despite the name,
+   R0040 +6 calls A3b0e `SteamManager.InitIfNeeded` without a settings check.
    Unless already initialized, it reaches the Steam restart check with
    the invalid App ID sentinel (+30) before ordinary initialization (+64).
+   No concrete title ID is passed here. The result with that sentinel
+   cannot be inferred from the generic API description alone.
    A true result or the handled library-load failure requests quit.
    A false result leads to initialization, with a warning and return on
    failure or Workshop and Steam Deck initialization on success.
 2. **A quit request can return.** U05e8 `Application.Quit` checks permission
    to quit and can return at +38 without forwarding the request if there
    is no current runtime. The traced runtime creation is later, in R0021
-   +22 and U0048 +3A. A0ec7 +5D can retry Steam initialization. There is
-   no basis to assume that a relaunch promptly removes the original.
+   +22 and U0048 +3A. A0ec7 +5D can repeat the restart
+   check if initialization has not succeeded. Do not assume a relaunch
+   promptly removes the original.
 3. **The file matters.** The name `steam_appid.txt` was present beside
    the executable. Its contents were outside scope.
    [Valve](https://partner.steamgames.com/doc/api/steam_api#SteamAPI_RestartAppIfNecessary)
@@ -96,8 +101,12 @@ takes the native-resolution path, which requests fullscreen through
 Abd2e and Abd26. Otherwise A3995 selects windowed, ordinary fullscreen
 or exclusive. U1374, U1376 and U137d–137e route changes through W0158–0159,
 which return early under the size lock. A0ec8 +85–9A reapplies preferences
-once after frame three when startup work permits. A new profile alone
-is a poor basis for promising a window.
+once after frame three when startup work permits. The A39bd constructor leaves
+dimensions and background execution at zero and false. If XML loading
+and compatibility handling preserve those defaults, a fresh profile
+requests native fullscreen and a visible game can idle after focus loss.
+An explicit background preference in a future project profile could
+address that idle condition. It cannot guarantee fresh frames.
 
 **Limits.** The modified-key toggle in W07ad +4F goes through W00c4
 +1CE–1E8 directly to W00d7, bypassing the lock. W00b5 also reflects
@@ -121,9 +130,10 @@ first frame is established.
   even order a live hidden window back out (M2c76). No reliable way
   to reveal that window for physical takeover was established.
 - On failure W00be +13C and W1879–187a can show a blocking alert through
-  W187f and M17aa +FF, or offer to open a report folder. A qualifying
-  Vulkan failure can query Steam for an older branch and offer a switch
-  to 1.6. Applying it requires an affirmative response (R0050–0052).
+  W187f and M17aa +FF, or offer to open a report folder. R004c +201–206
+  supplies the fallback. A qualifying Vulkan failure can query Steam
+  for an older branch and offer a switch to 1.6. Applying it requires
+  an affirmative response (R0050–0052).
   The external crash helper R0043 and driver advisory W11c1 both return
   early outside Windows. Suppressing the crash dialog would still leave
   ordinary activation and Steam.

@@ -170,7 +170,8 @@ concession does not make loss of the player's active campaign a success.
 Preserve checkpoint, reload, failure and evidence requirements. Keep
 unrelated applications, files and account settings outside the trial.
 
-For any later native proposal, use a fresh project profile for reproducibility. The [Mac 5014 inspection](../acceptance/2026-12-25-rimworld-startup-writes.md)
+For any later native proposal, use a fresh project profile for
+reproducibility. The [Mac 5014 inspection](../acceptance/2026-12-25-rimworld-startup-writes.md)
 identifies effects outside it. Account for log rotation, old-log cleanup,
 crash and temporary files, mod directory creation and potential profile
 or expansion changes. Before running, scope any exception to the
@@ -189,11 +190,13 @@ exact process ownership and avoid the [upstream launcher's name fallback](../res
    host stays responsive? A guest could contain focus requests, dialogs
    and game files. It costs memory and setup and still needs windowed
    operation, Steam custody and physical takeover inside the guest.
-   Defer provisioning. Reopen the cheaper native option if the launch
-   can preserve window arguments, exact ownership and other Mac work.
-2. **Only with a credible route and separate approval**, start with one attended, unmodified
-   windowed session and no model or bridge. Observe focus and process
-   identity from startup through normal exit. Switch deliberately
+   Defer provisioning. Revisit native use if build-specific evidence
+   shows direct startup preserves the original child and window arguments,
+   and either activation can be avoided or the owner accepts a dedicated
+   startup interval. A matching App ID file alone cannot prove this.
+2. **Only with a credible route and separate approval**, start with one
+   attended, unmodified windowed session and no model or bridge. Observe
+   focus and process identity from startup through normal exit. Switch deliberately
    to ordinary manual play, then work in a disposable
    foreground task while the colony runs. Check focus, pointer, input
    destination, host responsiveness and visible progress. Return to

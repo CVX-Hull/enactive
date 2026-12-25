@@ -97,8 +97,9 @@ state or timing.
   focus changes from Steam or an error dialog.
 - **Visible and unfocused** gives the owner a window to return to.
   [Bridge startup][startup] requests background execution under GABS.
-  I found no matching evidence that Mac 5014 keeps polling, rendering
-  and advancing when intended. A synthetic hold can mask physical
+  The [Mac 5014 frame paths](acceptance/2026-12-25-rimworld-window-and-handoff.md#what-keeps-working-without-focus)
+  separate event handling, rendering and game time. Whether they keep
+  working together remains open. A synthetic hold can mask physical
   input even while the pointer on the desktop stays still.
 
 For either mode, only a separately approved native exercise could
