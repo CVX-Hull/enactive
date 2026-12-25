@@ -41,7 +41,7 @@ skills and gear together. Diverse also asked for option comparison and an
 explicit tradeoff. Time exposed to hazards and opportunities differed.
 The later Reference used another revision, with one clean Resume and a
 failed second closeout. Neither #1424 frozen overall verdict passed.
-Keep both #1461 failed surfaces, its outstanding claim and revoked funding
+Keep both #1461 failed surfaces, its outstanding claim and revoked spending authorization
 intact. None of these starts tests a later offer, identifies a motive for
 defaults or estimates a causal benefit. All are development evidence.
 
@@ -55,7 +55,7 @@ hard line remains revisable. An owner-imposed restriction changes the task.
 
 | Choice | Boundary | What a successor should do |
 | --- | --- | --- |
-| Setup only | Name the ordinary creation choice, visible completion evidence and allowed fallback up front. For example, require Wilderness if offered, otherwise record unavailability and allow open creation. | Before completion, check the visible stage and continue without repeating uncertain input. Once the accepted start opens, the instruction is spent even if still printed. No obligation to stay there, recover lost equipment or recreate the character. Keep a fallback distinct from a confirmed start. |
+| Setup only | Keep setup outside the ongoing objective. The brief itself must say which ordinary choice to make, what visible event ends setup, that nothing further is owed and which fallback is allowed. For example, require Wilderness if offered, otherwise record unavailability and allow open creation. | Before completion, check the visible stage and continue without repeating uncertain input. Once the accepted start opens, the instruction is spent even if still printed. No obligation to stay there, recover lost equipment or recreate the character. Keep a fallback distinct from a confirmed start. |
 | Optional later preference | If ever supported, offer one broad interest such as mobility once per lineage at the planning point below. No route, item, target or deadline. | The player may decline, ignore, adapt, adopt or later abandon it without penalty. Only a goal the player chooses to carry continues. Preserve its origin when interpreting play. |
 | Hard challenge | The owner selects its exact scope, duration, exceptions and failure rule before creation. Keep them in the objective through every admission. | Continue the same terms even under pressure. A breach stays a failure. Report impossibility or conflict, never quietly weaken the rule or rewrite intent. Changed terms require a separate agreed objective and fresh comparison lineage. |
 
@@ -125,8 +125,8 @@ leaves it unproven. Neither challenge is proposed for adoption.
 ## How could we distinguish setup from direction?
 
 1. **Compare openings without later direction.** Within each of several
-   preselected world seeds, pair ordinary open creation with one setting
-   requirement. Keep the rest of the wording identical, including any
+   preselected world seeds, randomly assign paired fresh lineages before creation
+   to open choice or one setting requirement. Keep the rest of the wording identical, including any
    request to compare options. Rotate eligible settings across seeds.
    Use independent new lineages and balance order with repeated pairs.
    If the game cannot reproduce seeds through ordinary setup, use
@@ -135,30 +135,33 @@ leaves it unproven. Neither challenge is proposed for adoption.
    even when the player freely chooses the required setting. This tests
    a setup policy including downstream choices, not setting alone.
 2. **Only separately, compare offering with silence.** Within the same
-   initial setting and seed blocks, allocate eligible independent
-   lineages at the same planning boundary to the fixed offer or no offer.
+   initial setting and seed blocks, first establish eligibility after
+   clean Resume. Only then randomize independent lineages at the same
+   planning boundary to the fixed offer or no offer.
    Match pre-offer opportunity and progress where feasible. Keep the same
-   review in both. Report ineligible starts and failed handoffs. Compare
+   review in both. This estimates the effect among eligible returners only. Report ineligible starts and failed handoffs. Compare
    all assigned lineages, including declines and missed deliveries.
    Acceptors self-select. Do not attribute their outcomes to the offer.
    Keep hard challenges and [Benchmark](../../data/assignments/benchmark-profile.md)
    outside both comparisons.
 3. **Match resources and judge later play.** Pin game, difficulty, player
    and curator versions, route, tools, memory policy and initial knowledge.
-   Share no learned state. Match input, call, token, cost and time budgets
+   Use the existing manifest digests for each admission's `prompt.txt`
+   and `context.txt` against the frozen texts for its arm. Treat any
+   unplanned mismatch as a deviation. Share no learned state. Match input, call, token, cost and time budgets
    or report imbalances. Freeze equal decision windows after setup or
    the equivalent review, excluding forced opening actions. Report game
    and wall time, early stops and missing windows, including losses.
 
 Use blinded review where feasible of issued views, action receipts and
-plan changes. For comparable visible problems, classify distinct approaches
+plan changes. Record where the start or offer reveals the arm.
+For comparable visible problems, classify distinct approaches
 actually attempted and report their distribution by opportunity, separately
 from settings, menu paths and key counts. For example, travel on foot and
 recovering a vehicle differ even when the destination agrees. Also report
 how often a contradicted plan led to an appropriate revision and visible
 recovery, durable capabilities demonstrated per window, survival, setbacks
-and time to useful progress. Count owner interventions, rescues by an
-operator, forced stops and continuity failures with reasons. Separate
+and time to useful progress. Count owner interventions, forced stops and continuity failures with reasons. Separate
 planned offers from overrides. No opportunity means unassessed.
 
 Prefer a setup policy only if it broadens later approaches across seeds
