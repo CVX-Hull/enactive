@@ -161,13 +161,15 @@ input code separately from the [upstream launcher](../research-game-local-contro
 Its installation writes and stop by name when process identity is lost
 conflict with the owner's requirement to leave other work alone.
 
-Seek public documentation or a maintainer's build-specific account of
-log initialization and rotation on Mac 1.7.5014 rev1195. Can both be
-confined before the first write, including startup failure? Match the
-entry and engine assemblies in the [Mac inventory](../acceptance/2026-12-25-rimworld-mac-inventory.md).
-Without that evidence, defer. A positive answer still leaves cache,
-profile and DLC writes, Steam Cloud exclusion, process continuity,
-foreground work and recovery of the actual game window unresolved.
+First look for published evidence on Mac 1.7.5014 rev1195. Can log
+initialization and rotation be confined before the first write,
+including startup failure? Match the entry and engine assemblies in the
+[Mac inventory](../acceptance/2026-12-25-rimworld-mac-inventory.md).
+A positive answer still leaves the mod's location unresolved. A custom
+mod needs a project-owned loading path that leaves the installation and
+Workshop alone. Cache, profile and DLC writes, Steam Cloud exclusion,
+process continuity, foreground work and window recovery also remain open.
+Contacting Ludeon or a mod maintainer would require separate permission.
 
 No continuing local access or launch is authorized. The
 [CDDA comparison](cdda-interface-comparison.md) proposes recall first.

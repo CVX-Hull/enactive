@@ -46,15 +46,15 @@ Unity-named compatibility types in the mod do not establish an SDL path.
 ## Can the upstream launch run beside other Mac work?
 
 **Defer a native proposal.** A separate save folder is useful, but the
-test launcher can still affect the installation and Steam. The smallest
-open question is whether the Mac engine can send its first log write,
+test launcher can still affect the installation and Steam. The first
+question is whether the Mac engine can send its first log write,
 rotation and failure output to an owned directory. A negative answer
 would rule out the proposed launch with file logging intact.
 
 On 25 December 2026 I checked the [Mac inventory](acceptance/2026-12-25-rimworld-mac-inventory.md)
-against the sources below. This was a public text review only. For RimBridgeServer I read the launch notes and proof runner at the
-December 23 revision.
-I also read selected launch, Steam and stop paths in
+against the sources below. This was a public text review only. For
+RimBridgeServer I read the launch notes and proof runner at the December
+23 revision. I also read selected launch, Steam and stop paths in
 [GABS at aac5e66c](https://github.com/pardeike/GABS/tree/aac5e66ce1240dc4d470770578ae945b894086cd)
 (November 29). The two source snapshots describe a possible combination.
 They do not identify the binaries used for earlier tests.
@@ -65,23 +65,33 @@ They do not identify the binaries used for earlier tests.
 | --- | --- |
 | Logs and caches | The [October 17 Mac 4981 inspection][roots] separates the save, cache and log roots. The override covers saves and the shader cache. The log resolver ignores it. Startup may rotate an existing log before a mod can intervene. [Cold boot][launch] can bypass shader cache reads. Neither establishes where all writes go. Suppressing the file log loses evidence. The documented external crash helper is Windows-specific. I found no matching Mac 5014 account of log, cache and failure paths through exit. |
 | Profile, mods and expansions | The [November 22 Mac 5014 check][sources] matches the game assembly. A missing known expansion was activated and persisted. A bad mod entry caused a profile reset. The comparison of unchanged default settings files was on Windows. The [proof runner][proof] creates separate preferences and mod configuration while staging files under the installation's `BridgeTools` and `Mods` and expecting Workshop Harmony. Cleanup after stopping cannot make those writes project-local. |
-| Steam client and bundle | The runner selects `SteamManaged`. On [Mac startup][macstart], a [readiness check][ready] can [open Steam][open]. Before spawning the resolved executable the [controller][controller] calls [EnsureAppIDFile][appid]. For a [Mac bundle][bundle] that can write `Contents/MacOS/steam_appid.txt` when absent or blank. A matching ID is left alone and a conflicting nonempty ID fails. The installed file's state is unknown. |
+| Steam client and bundle | The runner selects `SteamManaged`. On [Mac startup][macstart], a [readiness check][ready] can [open Steam][open]. Before spawning the resolved executable the [controller][controller] calls [EnsureAppIDFile][appid]. For a [Mac bundle][bundle] that can write `Contents/MacOS/steam_appid.txt` when absent or blank. A matching ID is left alone and a conflicting nonempty ID fails. Both the installed file's state and cleanup after exit are unknown. |
 | Cloud | [SteamDB's public app metadata][ufs] shows recursive save and scenario patterns (`*.rws`, `*.rsc`) and a Mac override under `~/Library/Application Support/RimWorld`. Avoid nesting a trial there. [Valve's Auto-Cloud documentation][cloud] explains why a separate directory elsewhere still leaves a question. The client can synchronize the ordinary tree at launch and exit independently of game code. App metadata cannot establish the owner's settings, branch behavior or exclusion of other cloud writes. |
-| Restart and stop | The [4981 restart notes][restart] describe a replacement waiting up to 15 seconds for its predecessor. Separately, [Valve's optional restart API][steamrestart] can substitute the library executable. Valve documents an exception for `steam_appid.txt`. No evidence here establishes whether Mac 5014 invokes that API. [GABS built-in stop][stop] prefers a verified workload PID. If unavailable, stopped or unverifiable, a configured name can cause it to signal every match. The runner specifies `RimWorld`. Its initial process check cannot guarantee ownership later. |
+| Restart and stop | The [4981 restart notes][restart] describe a replacement waiting up to 15 seconds for its predecessor. Separately, [Valve's optional restart API][steamrestart] can substitute the library executable. If the file `steam_appid.txt` remains present, Valve says this check returns false even on later launches. No evidence here establishes whether Mac 5014 invokes that API. [GABS built-in stop][stop] prefers a verified workload PID. If unavailable, stopped or unverifiable, a configured name can cause it to signal every match. The runner specifies `RimWorld`. Its initial process check cannot guarantee ownership later. |
+
+Replacing the launcher still leaves **where to load a mod**. On 5014
+[the command-line list][launch] accepts local Mods entries only. A
+separate configuration can select Workshop packages but still depends
+on installed content. The [Mac report][sources] mentions an APFS clone
+for the configuration test. It does not establish an independent launch
+from a project-owned copy or a way to load our own code entirely from
+a project directory.
 
 ### Which window could work?
 
-The [October 17 Mac 4981 results][hidden] give stronger evidence than a
-user report for a limited claim. Hidden rendering produced changing
-pixels. Graphics-free headless mode timed out on capture despite a
+The [October 17 Mac 4981 results][hidden] show changing pixels under
+hidden rendering. Graphics-free headless mode timed out on capture despite a
 readiness signal. After reload, simulated Space failed to unpause in
 the hidden test. The [runner][space] records the result without
 requiring success. That result cannot distinguish key delivery, game
 state or timing.
 
-- **Hidden rendering** avoids a visible game surface and bypassed the
-  usual focus pause on 4981. No verified path here reveals that same
-  window for human takeover. A hidden game also says nothing about
+- **Hidden rendering** avoids a visible game surface. The [4981 code
+  inspection][launch] indicates a bypass of the usual focus pause.
+  The runner steps the simulation explicitly during its reload check.
+  That does not demonstrate autonomous progress while unfocused.
+  No verified path here reveals that same window for human takeover.
+  A hidden game also says nothing about
   focus changes from Steam or an error dialog.
 - **Visible and unfocused** gives the owner a window to return to.
   [Bridge startup][startup] requests background execution under GABS.
