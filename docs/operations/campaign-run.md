@@ -257,7 +257,7 @@ a `private/units.json` that is not exactly that layout.
 ### Spend envelope
 
 The [study approval](../operator-permissions.md#finite-gameplay-budget-delegation)
-sets the scope and total allowance. For each approved campaign start the owner
+sets the scope and total study allowance. For each approved campaign start the owner
 chooses the lineage's [rolling envelope](#spend-authorization) within that
 allowance based on realistic campaign costs. It covers the player and background
 work across admissions. The owner sets the ceiling (`limit_usd`), the part held for foreground finish-up
@@ -497,8 +497,10 @@ recorded run in the study has incomplete receipt accounting (`spend_complete: fa
 `--min-remaining-seconds`) preserves `accounting_complete: false` while computing bounded
 conservative headroom against the read-only `spend-authorization/4` ledger
 ([conservative continuation](../contracts/run-ledger.md#conservative-continuation)).
-For this calculation the ceiling must cover conservative spend across all lanes,
-twice the largest conservative admission and the remaining finish-up reserve.
+With `--spend-ledger`, `--envelope` must match the lineage's rolling limit
+even when the study covers several starts. That limit must cover conservative
+spend across all lanes, twice the largest conservative admission and the
+remaining finish-up reserve.
 Nonnegative headroom alone cannot clear the other continuation checks.
 The [live broker](#spend-authorization) separately checks each request. Passing
 that check leaves no guarantee of another admission.
