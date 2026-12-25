@@ -3,6 +3,7 @@ owner: lead
 status: historical
 date: '2026-12-25'
 scope: 'Design rationale for one expiring setting constraint and deferred alternatives under #1519'
+replacement: docs/workflows/campaign-admission.md
 ---
 
 # How much of a campaign should the owner choose?
