@@ -31,16 +31,36 @@ session length.
 
 The [continuation calculation](../contracts/run-ledger.md#conservative-continuation)
 subtracts all conservative charges, twice the largest admission and the remaining
-reserve. It applies **between** admissions. During play, the
+reserve. Before the first admission it uses the largest forecast in place
+of actual session history. During play, the
 [broker](../../tools/spend_authorization.py) checks each new request against
 committed spend, live holds, unresolved exposure and the protected reserve.
 
 | Question | Result for this start |
 | --- | --- |
-| Why was Resume affordable? | The first admission left $10.7750 in conservative headroom. The player-only calculation showed $16.8655 and omits background and reserve effects. |
-| Was there money for another admission? | The arithmetic alone would leave $5.2476 after both. The revoked envelope returns `admit: false` and null conservative headroom. The failed terminal independently rules out continuation. |
+| How did play start? | The $9 forecast left $9.50 of initial headroom after twice the forecast and the reserve. |
+| Why was Resume affordable? | The second admission passed with $10.7750 conservative headroom. The player-only figure of $16.8655 omits background and reserve effects. |
+| Was there money for another admission? | Arithmetic alone leaves $5.2476 after both. The revoked envelope returns `admit: false` and null conservative headroom. The failed terminal independently rules out continuation. |
 | What if the first session were much longer? | Holding the first remaining reserve fixed at $2.4757, a single settled session costing x needs a ceiling of at least 3x + $2.4757 to admit the next one. The break-even first spend is about $9.17 under $30 and $19.17 under a hypothetical $60. |
-| Would a $30 sitting fit a $60 campaign? | It could fit once. An immediate Resume under this rule would require about $92.48 of original allowance, before any other eligibility checks. This example requests no funds. |
+
+The sealed `staging/qualification/admit-s01.json` and `admit-s02.json`
+record the first two decisions. The revoked result is in `staging/totals.json`.
+
+**Illustrative ceilings.** In an empty envelope with a $2.50 reserve, a
+$60 ceiling permits an initial forecast of at most $28.75. A $30 forecast
+would fail that check even though the live broker could accommodate $30 in
+settled charges. The forecast is a planning input. It does not stop an
+admitted session when its running cost reaches the forecast.
+
+| Hypothetical first sitting | Initial minimum, twice forecast plus reserve | Minimum for a subsequent Resume if actual cost equals forecast |
+| --- | ---: | ---: |
+| $30 | $62.50 | about $92.48 |
+| $60 | $122.50 | about $182.48 |
+
+These are arithmetic thresholds assuming the same reserve usage as the
+first admission and no outstanding charges. They are neither spending
+requests nor evidence that this margin is optimal. Other eligibility
+conditions still apply.
 
 The observed all-lane burn was **$4.07 per active wall hour** or **$6.52 per
 1,000 completed inputs**, with 21.22% of charges outside the player lane.
@@ -176,7 +196,7 @@ python .runtime/evidence/reference-run-diagnosis-445-7cd9b99c/measure.py .runtim
 The calculation sums settled holds by lane, divides charges by summed receipt
 time or completed inputs and checks configured player cost against settlements.
 Peak reserve is the maximum prior finish debits plus the current finish hold.
-Headroom arithmetic omits the independent authorization and lifecycle gates.
+Reconstructed headroom omits the independent authorization and lifecycle gates.
 Match host request starts and completions by request ID and tool start and
 result by call ID. Percentiles use median and nearest rank for the upper tail.
 Request numbers above refer to `actors/actor-1/host.jsonl` within each
