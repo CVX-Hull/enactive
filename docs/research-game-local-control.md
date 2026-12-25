@@ -194,10 +194,9 @@ no matching guest run. No new local observation.
    identifies Steam 26793372, unstable 1.7.5014 rev1195. The launcher is
    universal but the bundled .NET host library is arm64. Assess the arm64
    Mac path. Waylith ships with Vulkan bindings and two possible
-   translators. The [5014 startup trace](acceptance/2026-12-25-rimworld-window-and-handoff.md)
+   translators. The [static 5014 startup analysis](acceptance/2026-12-25-rimworld-window-and-handoff.md)
    shows early GPU preferences, a Vulkan failure path and separate rules
-   for presenting a window. An offer to change to 1.6 cannot count as
-   success. Neither an Intel translation route nor a Linux or Windows
+   for presenting a window. Stop at an offer to change to 1.6. Do not accept it. Neither an Intel translation route nor a Linux or Windows
    virtual GPU answers this question.
 2. **Which translator?** I read the Waylith headers and GraphicsDevice
    selections in two public, modded M2 Pro logs bracketing that revision.
@@ -217,14 +216,17 @@ no matching guest run. No new local observation.
    encoders are needed. Below Tier 2 it also [disables Vulkan buffer device address](https://github.com/KhronosGroup/MoltenVK/blob/db445ff2042d9ce348c439ad8451112f354b8d2a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm#L3516-L3520).
    These illustrate variation. I found no evidence that 5014 requires
    that extension or that its shaders and descriptor use fit the guest.
-4. **Actual guest evidence cuts both ways.** In [MoltenVK #2373](https://github.com/KhronosGroup/MoltenVK/issues/2373)
+4. **Guest results depend on the workload and OS.** In [MoltenVK #2373](https://github.com/KhronosGroup/MoltenVK/issues/2373)
    (October 2024, report, stack and replies), descriptor pool creation
    crashed in an argument encoder on an arm64 Sonoma VM with SDK
    1.3.290.0 and 1.3.293.0. The reporter found no crash with 1.3.283.0
    and [confirmed a workaround](https://github.com/KhronosGroup/MoltenVK/issues/2373#issuecomment-2444958808)
-   disabling Metal argument buffers. Conversely, the [Godot 4.8 report](https://github.com/godotengine/godot/issues/126694)
-   (December 19, system and reproduction notes) reports MoltenVK working
-   in a macOS 27.2 guest on an M1 Max. Its virtual device reported Apple5.
+   disabling Metal argument buffers. A [smaller reproduction](https://github.com/KhronosGroup/MoltenVK/issues/2373#issuecomment-2465862518)
+   failed on a Sonoma guest but passed on Sequoia guests. It tested
+   encoder creation alone. The [Godot 4.8 report](https://github.com/godotengine/godot/issues/126694)
+   (December 19, system and reproduction notes) says MoltenVK ran
+   in a macOS 27.2 guest on an M1 Max but had rendering problems of its
+   own. Its virtual device reported Apple5.
    A fog scene failed on the separate direct Metal path using image atomics.
    Neither report predicts a particular Waylith result.
 
@@ -240,7 +242,7 @@ The cheapest credible alternative remains the dedicated native visible
 window above. It avoids a second OS and display path. The [size lock](acceptance/2026-12-25-rimworld-window-and-handoff.md#what-keeps-the-window-small)
 helps the original child but first show asks for activation. Focus loss
 can affect text and updates, and occlusion can suppress presentation.
-Hiding the window sacrifices a demonstrated way back. A guest could keep
+A hidden window has no proven way back. A guest could keep
 the game frontmost internally while the host view is covered. Whether it
 still supplies current frames and responds promptly is unknown. Budget
 for the OS image, game, updates, guest memory and CPU, shared GPU load
@@ -251,8 +253,10 @@ progress. No resource sizing, latency result or paid product is assumed.
 In either case keep synthetic holds inside the game. No desktop injection,
 pointer grab, shortcut capture or forwarding unrelated typing. For a
 guest, physical return means deliberately entering the [view][guestview],
-taking precedence over synthetic input in the same game, then reliably
-returning the pointer and keyboard to host work. Test that separately from
+having real input take precedence and [fence synthetic input](operations/pause-timeout.md)
+permanently for that admission, then reliably returning the pointer and
+keyboard to host work. Whether simply crossing the view can forward
+unintended pointer events or trigger a false takeover remains open. Test that separately from
 [Emergency Pause](contracts/computer-control.md#passive-spectator-reads-and-operator-pause).
 The owner needs a stop independent of guest focus and the player, including
 during a drag or stall. Fence automation permanently, release owned holds
