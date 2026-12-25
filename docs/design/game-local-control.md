@@ -161,6 +161,6 @@ supports further research on mod loading. Before any native proposal, resolve
 all open questions in the inventory, including log, cache, profile and DLC
 writes, Steam Cloud exclusion, process replacement and how the owner
 can regain the game window.
-No continuing local access or launch is authorized. The CDDA comparison can
-proceed independently. Desktop automation would require its own case for
+No continuing local access or launch is authorized. The [CDDA comparison](cdda-interface-comparison.md)
+proposes recall first. Assistance remains unproven. Desktop automation would require its own case for
 coexistence and permission.

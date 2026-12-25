@@ -94,6 +94,22 @@ do not predict CDDA or RimWorld performance.
   signals. A simple crop does not reproduce those results. Test whether
   existing source recall or magnification suffices before adding extraction.
 
+## When should the player decline a target?
+
+These abstracts were read on 25 December 2026 for the
+[CDDA comparison](design/cdda-interface-comparison.md). They motivate
+separate failure cases. None measures an Enactive player.
+
+- [ClickWise, 8 December revision](https://arxiv.org/abs/2612.11116v2)
+  distinguishes absent targets from blocked or disabled ones. Record what
+  the pixels establish and allow an unknown effect even for a legible row.
+- [Confidently Wrong, 4 December](https://arxiv.org/abs/2612.07265)
+  reports that plausible incorrect clicks can fool verifiers. Include a
+  changed view where the old point still lies on a real control.
+- [IGG, 23 October](https://arxiv.org/abs/2610.32536) treats finding a
+  target through interaction separately from locating it in a static
+  view. A frame pair cannot measure the cost of discovering the second view.
+
 [Research index](research.md) · [Local observations](acceptance/2026-12-24-player-interface-observations.md)
 
 [launch]: https://github.com/pardeike/RimBridgeServer/blob/a62e1f0c698ba13568510da3967f4f3a129d34c1/skills/rimworld-17/references/launch-arguments.md
