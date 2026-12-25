@@ -14,6 +14,7 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2026-12-25 | [What can RimWorld change before a player mod takes control?](2026-12-25-rimworld-startup-writes.md) | study | Static inspection of logging, cache selection and mod loading on one Mac build for #1525 | historical |
 | 2026-12-25 | [Can this RimWorld build run beside other Mac work?](2026-12-25-rimworld-mac-inventory.md) | study | Read-only inventory of one installed Steam Mac build and limits of upstream evidence for #1517 | historical |
 | 2026-12-25 | [Can a screen reader answer these CDDA questions?](2026-12-25-cdda-interface-fixtures.md) | study | Source and grammar audit of seven retained Reference views and one unresolved operation for #1518 | historical |
 | 2026-12-24 | [Issue `#1475` Stage 2 v9 — Spotted Location-Anchored Audio (`IEZA+S`), Modular `16:9` Geometry, Eye-Trace Continuity, and Perceptual Negative Space (*Yohaku* / *Ma*)](2026-12-24-stage2-v9-spotted-audio-and-modular-geometry-1475.md) | study | Issue #1475 Stage 2 v9 spotted location-anchored audio (IEZA+S), modular 16:9 screen geometry, eye-trace continuity, and perceptual negative space (yohaku/ma) | historical |

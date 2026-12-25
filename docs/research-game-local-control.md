@@ -46,10 +46,9 @@ Unity-named compatibility types in the mod do not establish an SDL path.
 ## Can the upstream launch run beside other Mac work?
 
 **Defer a native proposal.** A separate save folder is useful, but the
-test launcher can still affect the installation and Steam. The first
-question is whether the Mac engine can send its first log write,
-rotation and failure output to an owned directory. A negative answer
-would rule out the proposed launch with file logging intact.
+test launcher can still affect the installation and Steam. The
+[separate static inspection](acceptance/2026-12-25-rimworld-startup-writes.md)
+answers the early logging question for the installed Mac build.
 
 On 25 December 2026 I checked the [Mac inventory](acceptance/2026-12-25-rimworld-mac-inventory.md)
 against the sources below. This was a public text review only. For
