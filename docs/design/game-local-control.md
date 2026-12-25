@@ -161,15 +161,20 @@ input code separately from the [upstream launcher](../research-game-local-contro
 Its installation writes and stop by name when process identity is lost
 conflict with the owner's requirement to leave other work alone.
 
-First look for published evidence on Mac 1.7.5014 rev1195. Can log
-initialization and rotation be confined before the first write,
-including startup failure? Match the entry and engine assemblies in the
-[Mac inventory](../acceptance/2026-12-25-rimworld-mac-inventory.md).
-A positive answer still leaves the mod's location unresolved. A custom
-mod needs a project-owned loading path that leaves the installation and
-Workshop alone. Cache, profile and DLC writes, Steam Cloud exclusion,
-process continuity, foreground work and window recovery also remain open.
-Contacting Ludeon or a mod maintainer would require separate permission.
+The [Mac 5014 static inspection](../acceptance/2026-12-25-rimworld-startup-writes.md)
+rules out relying on a separate save directory. Startup can rotate the
+ordinary log, delete older Unity logs and create a local mod directory.
+Disabling file logging leaves the cleanup and mod scan in place.
+
+Keep game-local input as the preferred direction. Before a native trial,
+identify a supported way to isolate both user storage and the game
+installation from process start. A disposable profile covers only part
+of the first. A separate game tree alone would still share the user's
+log paths. A later feasibility study could compare an isolated environment
+with explicit support from the game for all affected paths. Require a
+way to load the mod there and preserve diagnostics. Steam Cloud exclusion,
+process continuity, background input and native takeover remain open.
+Contacting a maintainer would require separate permission.
 
 No continuing local access or launch is authorized. The
 [CDDA comparison](cdda-interface-comparison.md) proposes recall first.
