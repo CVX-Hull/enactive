@@ -114,6 +114,7 @@ batching and recovery. This is a proposed interaction, not a live tool.
 | Situation | Required distinction for a viable candidate |
 | --- | --- |
 | A paused colony looks unchanged | Distinguish unchanged content from stale capture. Associate actual pixels, geometry and presentation time with each returned source. No hidden game clock. |
+| The game stops polling during a gesture | For the proposed backend, count each event only at handoff to a real game input pass, or a polled state only when sampled. Pair press and release in their observed order across updates. A queued request or field assignment alone cannot establish delivery. Preserve a known incomplete sequence as partial and unresolved handoff as unknown. Neither proves a game effect. |
 | A press reaches the game before cancellation | Preserve partial or unknown delivery, neutralize only owned presses and collect the original operation without replay. A completed input with unclear game effect instead calls for visible inspection. |
 | The owner types in another app | No focus theft, desktop pointer motion, interception of unrelated input or routing to another window. Test startup, dialogs, drags, focus changes and exit. A separate computer is outside this proposal. |
 | The owner wants control back | Independent Emergency Pause permanently fences automation. Require a demonstrated way to regain the actual game window and controls. A hidden session without that path cannot qualify. Try a visible unfocused window if necessary. |

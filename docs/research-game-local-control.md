@@ -30,11 +30,15 @@ Unity-named compatibility types in the mod do not establish an SDL path.
   [Screenshot notes][shots] describe capture including dialogs. A hidden
   window still consumes graphics resources. No evidence here establishes
   continuous fresh frames, input exclusivity or takeover on the owner's Mac.
+  In the inspected Mac build the save directory override leaves the engine
+  log outside that directory. The inventory establishes no log redirect.
+  `-NoFileLog` disables the engine log and sacrifices that evidence.
+  Treat log containment as unresolved until the selected build supports an
+  owned location or a verified way to disable it with sufficient evidence.
 - **Run upstream.** The [source notes][sources] describe Mac mod loading on
   1.7.5014. Configuration can be read or changed before a command-line list
-  applies. A bad folder identifier led to a reset. The save directory override
-  alone did not relocate the inspected Mac engine log. The documented log
-  switch is a candidate to verify, not proof of containment.
+  applies. A bad folder identifier led to a reset. The reported run with
+  a log left in the default folder was on Windows.
 - **Reported to upstream.** The same notes attribute combined windowless
   input and capture to a user report. A successful load establishes much
   less than a reliable session. No documented build is assumed to be current
@@ -50,6 +54,12 @@ Unity-named compatibility types in the mod do not establish an SDL path.
 | [Screenshot path][capture] | Use the ordinary rendered view with overlays as the reference. Consider [clip arithmetic][clip] only after checking origin and scale. | Capture can collect target metadata, delete an existing same-name file, request a non-Steam screenshot and poll for nonzero length. This is insufficient for exact frame identity, complete decoding, safe storage or event ordering. Avoid target-guided crops and camera changes. |
 | [Dispatcher][dispatch] | Keep UI work on the game thread and bound the work queued. | A caller may time out after work starts. Cancellation of pending work and proof of no input differ. Never retry a gesture on a timeout. |
 | [Constructor][ctor], [startup][startup] and [project][build] | Reuse the build and initialization observations when estimating integration cost. | Startup applies patches. A managed launch can set background execution and a tick overlay. Keep the server, discovery, extensions, logs, debug actions, scripts, state queries, exact stepping and direct save/load outside the binding. |
+
+The [event injector][inject] substitutes GUI events as well as pointer state.
+A field write alone cannot establish that a game input pass occurred.
+The [completion logic][complete] can finish on an open menu. A success
+message from that path cannot establish that every intended event reached
+the input loop.
 
 The upstream [license file][lic] names MIT and specifies notice retention.
 Before any code adoption, compare maintaining a small attributed subset
@@ -103,3 +113,5 @@ do not predict CDDA or RimWorld performance.
 [startup]: https://github.com/pardeike/RimBridgeServer/blob/a62e1f0c698ba13568510da3967f4f3a129d34c1/Source/RimBridgeStartup.cs#L88-L160
 [build]: https://github.com/pardeike/RimBridgeServer/blob/a62e1f0c698ba13568510da3967f4f3a129d34c1/Source/RimBridgeServer.csproj
 [lic]: https://github.com/pardeike/RimBridgeServer/blob/a62e1f0c698ba13568510da3967f4f3a129d34c1/LICENSE
+[inject]: https://github.com/pardeike/RimBridgeServer/blob/a62e1f0c698ba13568510da3967f4f3a129d34c1/Source/RimBridgeMapClickInjector.cs#L191-L300
+[complete]: https://github.com/pardeike/RimBridgeServer/blob/a62e1f0c698ba13568510da3967f4f3a129d34c1/Source/RimBridgeMapClickInjector.cs#L315-L355
