@@ -1494,7 +1494,7 @@
       ],
       "files": 25,
       "manifest_sha256": "f6f8bd413daa530d82f6c67adb79eff164f033bba01fc9d30e55eaabf443f784",
-      "note": "Two superseded Episode One review exports with the 45cfb4bf and 131c0229 episode digest prefixes recorded in the v11 study. Retained with their accompanying files. The accepted v13 and the later v11 render are separate.",
+      "note": "The v11 study's paired review (R1, 45cfb4bf) maps to initial-review and its remediation (R2, 131c0229) to brightness-revision. Both include their accompanying files. The later v11 render (14d6939c) was absent from its historical location at sealing. The accepted v13 remains at .runtime/evaluations/video-story-first-1475/video_stage2_v13/episode.mp4 outside this study.",
       "sources": {
         "brightness-revision": "temporary #1475 brightness revision export/video_stage2_v11",
         "initial-review": "temporary #1475 initial review export/video_stage2_v11"
