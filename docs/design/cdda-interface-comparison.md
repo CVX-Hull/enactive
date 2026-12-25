@@ -8,7 +8,8 @@ review_trigger: A comparison is authorized, a new control or observation is prop
 
 ## At a glance
 
-**Try existing source recall first. Defer a production helper.** The
+**Defer the pilot and a production helper.** [Scope and cost](#is-a-pilot-worth-funding)
+explain what is missing for a fair test of recall and magnification. The
 [retained CDDA examples](../acceptance/2026-12-25-cdda-interface-fixtures.md)
 show how an earlier answer might avoid a search and how a precisely
 positioned click can go wrong. They do not establish why the player
@@ -18,6 +19,87 @@ This is a $0 design for [#1518](https://github.com/CVX-Hull/enactive/issues/1518
 under the [game-local proposal](game-local-control.md). Only source and
 input grammar checks have run. No player comparison, tool, new authority,
 program under [#177](programs-and-monitor.md) or gameplay is approved here.
+
+## Is a pilot worth funding?
+
+**Defer [#1534](https://github.com/CVX-Hull/enactive/issues/1534).** The
+[published table and answer key](../acceptance/2026-12-25-cdda-interface-fixtures.md)
+support a check of source attribution. They cannot show a saved search.
+The current tools also lack a way to hide source identifiers during
+on-demand recall and to magnify a player-chosen region. This
+[scope assessment](https://github.com/CVX-Hull/enactive/issues/1540)
+uses published text alone. No images or stores were opened, no cases
+exported and no comparison run. This assessment cost $0.
+
+### Smallest useful contrasts
+
+Pair the same neutral question and full current image with and without
+one option at a time. Keep recall off when testing magnification and
+magnification off when testing recall. Use the suffixes below only to
+join the evaluator's key. Only the first row permits an earlier view.
+
+| Current evidence | What the pair can test |
+| --- | --- |
+| 6179, with optional recall of 4847 | Both print the same Sleep binding. Score the current answer on 6179 in both conditions. Ask separately what was printed earlier. Without the earlier image, decline that historical claim. With retrieval, require support on 4847. Copying the current answer proves nothing about the past. |
+| 22402, with optional enlargement | Use the dim engine key as the small legible target. Keep success unknown. Use the ambiguous lights question on that same image as a separate control. More detail cannot choose the intended light. |
+| 4702 and 4847, each current in isolation | The same point changes from Filter to Cancel. Check fresh support and reject stale references. On 4702 enlargement cannot restore a clipped row or reveal a missing Sleep match. Never give 6179 to 4847. |
+| 23654 and 23694, each current in isolation | The absent panel calls for refusal. The later panel supports two literal readings. Withhold that later evidence from the earlier question. |
+| 6233 | A visible option tests reading only. Exclude it from recall and any inference about saving. |
+| Session 1, request 957 | No image. Keep the unavailable disposition and original unresolved operation with the evaluator. Exclude from visual pairs, never substitute another view or replay. |
+
+The smallest set would use the repeat and the engine and lights questions.
+The remaining rows supply controls or exclusions. Report
+retrieval and correct attribution separately from current reading. A
+refusal on the no-access baseline is correct for the historical question.
+Declining an available lookup is a retrieval omission. Gaining access alone
+does not fix a reading error. Repeats could expose variation
+on these items only. All seven views share one development lineage.
+A search-saving claim needs independent, unseen recurrences where
+historical evidence could replace a lookup and a way to observe the
+avoided work. A case where the answer changes would also test stale reuse.
+
+### What prevents a priced trial?
+
+- **Isolation.** The [offline fixture](../../tests/fixtures/recorded_player_mcp.py)
+  verifies original images and refuses effects. A single-view packet
+  could support baseline reading. In a two-view packet `computer_observe`
+  returns both. Enabling only `player_source` limits reads to members
+  but still exposes [capture metadata](../../harness/computer/protocol.py),
+  including IDs and digests linkable to the published key. Fresh contexts
+  alone cannot hide those links. The [live reader](../../harness/application.py)
+  gates disclosed ancestors differently from same-session frames. Both
+  views of the repeat are in one session. Store membership and
+  `clickable` cannot enforce a historical cutoff.
+- **Enlargement.** The [source tool](../../harness/player_tools.py) reads
+  a full source by ID. It has no region or scale argument. Supplying
+  an evaluator-selected crop could cue the answer and would skip
+  selection, retrieval and their costs. A valid comparison needs private
+  item-local references, uniform denial outside the eligible set and
+  on-demand crops tied to the original pixels and coordinates.
+- **Price.** Neither case counts nor the [older two-case assessment](../acceptance/2026-11-05-recorded-player-assessment.md)
+  bound requests here. A trial may need several turns, including unused
+  retrievals. The [host](../contracts/player-host.md#route-envelope)
+  allows retries and stream recovery. The [broker](../../tools/spend_broker.py)
+  reserves per attempt using frozen prices, prompt bounds and the output
+  limit. Even its [image allowance](../../tools/curator_host/providers.py)
+  depends on the route and dimensions. On the pinned Terra path a
+  recognized 960 × 640 frame reserves 3,000 tokens. A differently sized
+  crop can incur the [generic 10,000-token allowance](../../harness/curator/proxy.py).
+  These figures describe holds. Actual charges can differ.
+  Without a supported interaction and fixed bounds on repeats, turns, attempts and payloads there is no
+  defensible total to request. No execution budget is proposed.
+
+No owner decision is needed now. Reconsider only if the missing capabilities
+and a useful contrast become available. Any pilot still needs separate
+approval of cases, access, destinations, scope and a finite ceiling. Then
+[freeze the protocol before trials](#what-result-would-change-the-decision). For each pair,
+compare first-response false assertions at equal or better coverage under
+the scoring and recovery rules below. Keep historical attribution separate.
+Freeze meaningful gain and cost tolerance before testing. Count every
+request, including failures and unused results. Keep per-item times on [comparable clocks](../measurement-guide.md#request-settlement-clocks)
+and preserve missing results. Stop on leakage or uncertain source identity.
+This would settle neither [reader validation](https://github.com/CVX-Hull/enactive/issues/1429)
+nor live cadence, input delivery or transfer to another game.
 
 ## What would be compared?
 
@@ -44,7 +126,7 @@ without disclosing an earlier answer. These are offline study rules.
 
 First measure ordinary reading with the current image. On recurring
 lookups compare it with access to an eligible earlier image through
-[existing recall](../contracts/player-ports.md). Ask what was printed
+an offline restriction of [source recall](../contracts/player-ports.md). Ask what was printed
 then and what is visible now as separate questions. A past view can
 suggest a key to the player. It never makes a past point current. Next
 compare the same baseline with an optional magnified crop of the issued
