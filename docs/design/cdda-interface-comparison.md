@@ -87,8 +87,9 @@ avoided work. A case where the answer changes would also test stale reuse.
   The [broker](../../tools/spend_broker.py)
   reserves per attempt using frozen prices, prompt bounds and the output
   limit. Even its [image allowance](../../tools/curator_host/providers.py)
-  depends on the route and dimensions. On the pinned Terra path a
-  recognized 960 × 640 frame reserves 3,000 tokens. A differently sized
+  depends on the route and dimensions. The specialized bound for a
+  recognized 960 × 640 frame on the [pinned player route](../operations/player-host.md)
+  reserves 3,000 tokens. A differently sized
   crop can incur the [generic 10,000-token allowance](../../harness/curator/proxy.py).
   These figures describe holds. Actual charges can differ.
   A finite ceiling can be calculated by summing worst-case reservations
