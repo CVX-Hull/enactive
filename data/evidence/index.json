@@ -2313,6 +2313,66 @@
       },
       "visibility": "private"
     },
+    "post-1442-val-ref-1461-r1-d8ce5f45-campaign": {
+      "availability": "present",
+      "bytes": 15289632,
+      "cited_by": [
+        "docs/acceptance/2026-12-24-reference-campaign-1461.md"
+      ],
+      "files": 66,
+      "manifest_sha256": "11f8653fdcfc1d6f71dd7ea7a18a1ef76644aeeb1c96ecabf6a584af6f091984",
+      "note": "Reference measurements for #1461, usage deltas, revoked authorization, unchanged checkpoint, live probes, qualifications and offline refusal.",
+      "sources": {
+        "lineage": ".runtime/lineages/56e0c66877dd475a1faac8e5ab769708",
+        "offline-refusal": ".runtime/evaluations/campaign-1461-stage2/refused-offline-package",
+        "probes": ".runtime/evaluations/campaign-1461-stage2/spectator-probes",
+        "spend": ".runtime/spend-authorizations/auth-1461-ref-r1/ledger.sqlite3",
+        "staging": ".runtime/evaluations/campaign-1461-stage2/staging at d8ce5f45"
+      },
+      "visibility": "private"
+    },
+    "post-1442-val-ref-1461-r1-d8ce5f45-q4": {
+      "availability": "present",
+      "bytes": 2080,
+      "cited_by": [
+        "docs/acceptance/2026-12-24-reference-campaign-1461.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "ce3e65ea4a0bd8d422f67dd41bea880d6d9fa61a466f9940ce317f7cd71e1a36",
+      "note": "First automated Q4 packaging for the two #1461 admissions, including failed closeout.",
+      "sources": {
+        ".": "tools.campaign_evidence package@d8ce5f45"
+      },
+      "visibility": "private"
+    },
+    "post-1442-val-ref-1461-r1-d8ce5f45-s01": {
+      "availability": "present",
+      "bytes": 157833508,
+      "cited_by": [
+        "docs/acceptance/2026-12-24-reference-campaign-1461.md"
+      ],
+      "files": 1062,
+      "manifest_sha256": "307d7c1ed03abdf80affbaa2b68024b2c1328120a5a981cd5f52b24dd6f5db9a",
+      "note": "Reference s01 for #1461 including terminal, frozen inputs and retained sources.",
+      "sources": {
+        ".": ".runtime/computer-sessions/post-1442-val-ref-1461-r1-s01 at d8ce5f45"
+      },
+      "visibility": "private"
+    },
+    "post-1442-val-ref-1461-r1-d8ce5f45-s02": {
+      "availability": "present",
+      "bytes": 150821959,
+      "cited_by": [
+        "docs/acceptance/2026-12-24-reference-campaign-1461.md"
+      ],
+      "files": 1012,
+      "manifest_sha256": "0f79ea6217e07353583a5cab747272fa83501cb029dc23ccfe11a8195ad00a1d",
+      "note": "Reference s02 for #1461 including terminal, frozen inputs and retained sources.",
+      "sources": {
+        ".": ".runtime/computer-sessions/post-1442-val-ref-1461-r1-s02 at d8ce5f45"
+      },
+      "visibility": "private"
+    },
     "post-adoption-backlog-grooming": {
       "availability": "present",
       "bytes": 3859687,
