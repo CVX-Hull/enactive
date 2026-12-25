@@ -43,7 +43,7 @@ join the evaluator's key. Only the first row permits an earlier view.
 | 6179, with optional recall of 4847 | Both print the same Sleep binding. Score the current answer on 6179 in both conditions. Ask separately what was printed earlier. Without the earlier image, decline that historical claim. With retrieval, require support on 4847. Copying the current answer proves nothing about the past. |
 | 22402, with optional enlargement | Use the dim engine key as the small legible target. Keep success unknown. Use the ambiguous lights question on that same image as a separate control. More detail cannot choose the intended light. |
 | 4702 and 4847, each current in isolation | The same point changes from Filter to Cancel. Check fresh support and reject stale references. On 4702 enlargement cannot restore a clipped row or reveal a missing Sleep match. Never give 6179 to 4847. |
-| 23654 and 23694, each current in isolation | The absent panel calls for refusal. The later panel supports two literal readings. Withhold that later evidence from the earlier question. |
+| 23654 and 23694, each current in isolation | The absent panel calls for refusal. The later panel names both furniture and floor. Withhold that later evidence from the earlier question. |
 | 6233 | A visible option tests reading only. Exclude it from recall and any inference about saving. |
 | Session 1, request 957 | No image. Keep the unavailable disposition and original unresolved operation with the evaluator. Exclude from visual pairs, never substitute another view or replay. |
 
@@ -66,7 +66,9 @@ avoided work. A case where the answer changes would also test stale reuse.
   returns both. Enabling only `player_source` limits reads to members
   but still exposes [capture metadata](../../harness/computer/protocol.py),
   including IDs and digests linkable to the published key. Fresh contexts
-  alone cannot hide those links. The [live reader](../../harness/application.py)
+  alone cannot hide those links. The evaluator would need to offer
+  an opaque handle for the eligible view while retaining original
+  provenance privately. The [live reader](../../harness/application.py)
   gates disclosed ancestors differently from same-session frames. Both
   views of the repeat are in one session. Store membership and
   `clickable` cannot enforce a historical cutoff.
@@ -79,15 +81,21 @@ avoided work. A case where the answer changes would also test stale reuse.
 - **Price.** Neither case counts nor the [older two-case assessment](../acceptance/2026-11-05-recorded-player-assessment.md)
   bound requests here. A trial may need several turns, including unused
   retrievals. The [host](../contracts/player-host.md#route-envelope)
-  allows retries and stream recovery. The [broker](../../tools/spend_broker.py)
+  bounds pre-output attempts at four per logical foreground request.
+  Account separately for eligible stream recovery, including up to two
+  midstream retries per request and one deadline recovery per actor.
+  The [broker](../../tools/spend_broker.py)
   reserves per attempt using frozen prices, prompt bounds and the output
   limit. Even its [image allowance](../../tools/curator_host/providers.py)
   depends on the route and dimensions. On the pinned Terra path a
   recognized 960 × 640 frame reserves 3,000 tokens. A differently sized
   crop can incur the [generic 10,000-token allowance](../../harness/curator/proxy.py).
   These figures describe holds. Actual charges can differ.
-  Without a supported interaction and fixed bounds on repeats, turns, attempts and payloads there is no
-  defensible total to request. No execution budget is proposed.
+  A finite ceiling can be calculated by summing worst-case reservations
+  across permitted attempts once the route, items, conditions, repeats,
+  turn limits and maximum payloads are fixed. The required interaction
+  is missing, so there is no executable comparison to price. Defer
+  without requesting funds.
 
 No owner decision is needed now. Reconsider only if the missing capabilities
 and a useful contrast become available. Any pilot still needs separate
