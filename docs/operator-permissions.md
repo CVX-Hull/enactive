@@ -22,24 +22,35 @@ separate export approval.
 
 ## Finite gameplay budget delegation
 
-The owner manages the provider account balance, auto-recharge and key credit limit.
-The key's credit limit is the overall hard cap and is outside the code. Each study
-needs an owner-set envelope, and each run needs its own dollar limit. The lead checks
-the approval and frozen limit at admission and tracks provider-reported costs and
-unpriced attempts under the [campaign spend procedure](operations/campaign-run.md#spend-limit).
+The owner manages the account balance, auto-recharge and
+[provider key credit limit](decisions/owner-decisions.md#key-credit-limit-is-the-overall-cap).
+That external hard cap grants no study funding. The owner approves each study's
+scope and dollar envelope. Unused funds expire when that scope ends.
 
-**Actual-spend admission.** Within an open envelope, the lead allocates and admits
-runs without per-run approval only while the study's actual provider subtotal plus
-twice its largest admission so far stays within the envelope. The lead stops and
-asks the owner when the envelope is reached. Unused funds expire when the approved
-scope ends. The [campaign procedure](operations/campaign-run.md#start-and-close)
-covers the ledger and the separate admission bound for an incomplete trace.
+For a campaign, the approved start begins a lineage. Its finite dollar limit
+applies across the opening admission and any authorized clean Resumes.
+Each admission is a separate run with a frozen package that references the
+[same rolling envelope](decisions/owner-decisions.md#continuous-play-boundary-contracts-1193-2026-12-05).
+It gets no separate allocation. The lead checks the scope and
+[frozen authorization](operations/campaign-run.md#spend-envelope) at each admission.
+The lead tracks provider-reported costs and unpriced attempts.
+A balance left on one start does not authorize another start or a retry.
+
+**Actual-spend admission.** Within the approved scope, the lead may admit runs
+[without separate approval](decisions/owner-decisions.md#lead-admits-runs-within-study-envelope)
+only while the study's actual provider subtotal plus twice its largest admission
+so far fits the envelope. The [campaign procedure](operations/campaign-run.md#start-and-close)
+distinguishes strict receipt accounting from conservative continuation, which
+also accounts for all lanes, unresolved exposure and the remaining finish-up
+reserve. A failed admission check stops further admissions. At the envelope
+limit the lead stops and asks the owner. Any change of scope or limit needs
+owner approval.
 
 **Real-model checks before merge.** A change to how a model is prompted or how its reply
 is parsed may spend up to \$1 of provider credit before merge without a separate
 approval ([owner decision](decisions/owner-decisions.md#one-dollar-for-prompt-and-parser-checks)). The lead runs a
-short campaign package on the pinned route whose dollar limit and in-flight allowance
-together keep the spend within that \$1 ([spend limit](operations/campaign-run.md#spend-limit)),
+short campaign package on the pinned route and keeps total spend, including
+in-flight exposure, within that \$1 ([spend limit](operations/campaign-run.md#spend-limit)),
 and records the check in the pull request. The spend counts against the key's
 credit limit and opens no study envelope. Anything larger is asked with its price.
 
