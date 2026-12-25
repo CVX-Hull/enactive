@@ -45,8 +45,8 @@ Unity-named compatibility types in the mod do not establish an SDL path.
 
 ## Can the upstream launch run beside other Mac work?
 
-**Defer a native proposal.** A separate save folder is useful, but the
-test launcher can still affect the installation and Steam. The
+**Keep the upstream test launcher out of the native proposal.** Even
+with a separate profile it can affect the installation and Steam. The
 [separate static inspection](acceptance/2026-12-25-rimworld-startup-writes.md)
 answers the early logging question for the installed Mac build.
 
@@ -101,8 +101,81 @@ state or timing.
 For either mode, only a separately approved native exercise could
 demonstrate uninterrupted foreground work, fresh frames, input and
 release across updates, independent stop, native takeover and clean
-reload. The [inventory](acceptance/2026-12-25-rimworld-mac-inventory.md#smallest-next-evidence)
-defines that scope. No local check or launch followed this review.
+reload. The [design](design/game-local-control.md#decision-and-stopping-point)
+separates a possible manual check from later automation tests.
+
+## What would a second environment buy on one Mac?
+
+For [#1526](https://github.com/CVX-Hull/enactive/issues/1526), the owner
+[accepts losing existing RimWorld saves](decisions/owner-decisions.md#rimworld-for-the-player).
+**Investigate the existing native installation first.** A guest would earn its cost by
+keeping windows, input and application changes away from other Mac work.
+Saving a second personal colony is no longer a reason to build one.
+
+### What the public evidence establishes
+
+Read on 25 December 2026. I rechecked the pinned launch notes, Valve's
+Cloud and restart sections and the SteamDB file patterns above. The
+[Mac 5014 study](acceptance/2026-12-25-rimworld-startup-writes.md)
+is the build-specific source for game paths. No new device observation.
+
+- **Native Mac.** Apple's AppKit references for [activation][activation],
+  [new instances][instance] and [arguments][arguments] describe separate
+  requests. Activation defaults on. A normal open can reuse a running
+  copy. A sandboxed caller's launch arguments can be ignored. A launcher
+  can request no activation, but that says nothing about subsequent game
+  dialogs or Steam. Apple [warns against PID-only comparisons][pid].
+  Opening a bundle does not establish the [owned subprocess](contracts/computer-control.md#computer-operations-and-custody)
+  required for automated play.
+- **Window mode.** The [earlier engine notes][launch] describe size
+  and position, and a compatibility switch that disallows exclusive
+  fullscreen. They do not establish a windowed first frame on 5014.
+  An app can occupy the screen without exclusive display access. The
+  [hidden results](#which-window-could-work) leave physical recovery open.
+- **Separate login.** Apple's [Mac guide][switch] documents concurrent
+  logins. Its [archived developer guide][sessions] (2013) describes
+  processes continuing in a switched-out session without physical
+  keyboard or mouse input. This is weak evidence for a current graphics
+  workload. It does not demonstrate that this game will keep rendering.
+- **macOS guest.** Apple's [WWDC22 virtual Mac demonstration][virtual]
+  covers guest storage, Metal, a virtual display, input devices and
+  optional shared folders on Apple silicon. That is a plausible way to
+  give the game its own foreground. The [guest view][guestview] can forward keyboard
+  and mouse events and [some system shortcuts][guestkeys]. Keep host
+  shortcuts available and check how the owner enters and leaves the
+  guest. Metal support alone does not establish
+  that the [game's graphics stack](acceptance/2026-12-25-rimworld-mac-inventory.md#what-is-installed)
+  works in a guest or at what speed.
+
+### How the options compare
+
+These are engineering estimates, with no timing or cost measurements.
+
+| Option | What happens to files from startup through exit? | Who gets the screen and controls? | Cost and disposition |
+| --- | --- | --- | --- |
+| Dedicated native title with a project save folder | Keep saves, profile, selected caches and Enactive evidence local. Ordinary engine logs, legacy cleanup, crash output, other temporary files and installation-relative mod discovery remain possible. Keep file logging enabled. A future input mod needs a named location. | The host runs the game. Prefer a visible unfocused window for direct human return. Steam, alerts, a paused update loop or a process replacement can defeat coexistence. | Lowest additional setup. Investigate first. Recheck the binding after game updates. |
+| Separate Mac login | A different home separates home-relative logs and preferences. A shared installation still shares mods. Independent game files would require separate provisioning. Check temporary paths and Steam separately. | Switching away removes ordinary human input. Getting back to the game interrupts the owner's session. Background presentation and a cross-session spectator connection are unproven. | Another account, permissions and session management. Poor fit for rapid takeover. |
+| Disposable macOS VM without shared host folders | Put the installation, mods, home, temporary storage and diagnostics on guest storage. Retain required evidence outside the disposable image before discarding it. | The game can be foreground inside the guest. Return control via the guest display. A game-local controller must own the exact game there. Owning the VM alone cannot prove game exit or safe input release. | Highest setup, storage, RAM, graphics contention and update burden. Second choice if host coexistence fails and guest graphics are viable. |
+
+For all three, the [Steam account can still connect environments][cloud].
+Even a clean guest can synchronize title files if the same account and
+Cloud are used. Confirm the distribution, client startup, game-specific
+sync behavior and possible relaunch before a trial. No change to account
+settings or assumption of a separate entitlement. A game copy alone still
+uses the same home. A save override, hidden window or late mod alone
+cannot provide full isolation.
+
+The alternative setups would need separate permission to create a
+login or provision a guest OS image, install the game and mods there,
+connect services and sign into Steam. No such setup is proposed now.
+
+For automated play, keep capture and the single input writer inside the
+chosen game boundary. Show only that game's pixels and receipts. A VM
+would also need a responsive path for the spectator and independent
+Emergency Pause across the guest boundary. Losing that path cannot
+silently authorize continued input. Test host responsiveness under load
+in either case. The [next decision](design/game-local-control.md#decision-and-stopping-point)
+comes before building a backend.
 
 ## Reuse at the level of individual operations
 
@@ -206,3 +279,12 @@ separate failure cases. None measures an Enactive player.
 [steamrestart]: https://partner.steamgames.com/doc/api/steam_api#SteamAPI_RestartAppIfNecessary
 [roots]: https://github.com/pardeike/RimBridgeServer/blob/a62e1f0c698ba13568510da3967f4f3a129d34c1/skills/rimworld-17/references/engine-features.md#L129-L146
 [macstart]: https://github.com/pardeike/GABS/blob/aac5e66ce1240dc4d470770578ae945b894086cd/internal/lifecycle/start.go#L301-L354
+[activation]: https://developer.apple.com/documentation/appkit/nsworkspace/openconfiguration/activates
+[instance]: https://developer.apple.com/documentation/appkit/nsworkspace/openconfiguration/createsnewapplicationinstance
+[arguments]: https://developer.apple.com/documentation/appkit/nsworkspace/openconfiguration/arguments
+[pid]: https://developer.apple.com/documentation/appkit/nsrunningapplication/processidentifier
+[switch]: https://support.apple.com/guide/mac-help/switch-quickly-between-users-mchlp2439/mac
+[sessions]: https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPMultipleUsers/Concepts/FastUserSwitching.html
+[virtual]: https://developer.apple.com/videos/play/wwdc2022/10002/
+[guestview]: https://developer.apple.com/documentation/virtualization/vzvirtualmachineview
+[guestkeys]: https://developer.apple.com/documentation/virtualization/vzvirtualmachineview/capturessystemkeys

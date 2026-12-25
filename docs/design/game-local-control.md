@@ -9,7 +9,7 @@ review_trigger: A title or build is selected, the observation boundary changes, 
 ## At a glance
 
 **Can a capable player manage a colony while the owner keeps working on
-the same Mac?** First investigate an isolated, rendering-capable RimWorld
+the same Mac?** First investigate a dedicated, rendering-capable RimWorld
 session with input confined to that game. Keep CDDA's working SDL route.
 Choose how to deliver input separately from how to help the player read
 a screen. A mod could support ordinary play without a single colony command.
@@ -34,7 +34,7 @@ Never switch to desktop control in response to a failed operation.
 
 | Responsibility | CDDA | RimWorld proposal |
 | --- | --- | --- |
-| Launch and lifetime | Prepared project wrapper and owned user directory | Identify the exact child, distribution, window behavior, isolated mods, settings and writes. Refuse unclear ownership. |
+| Launch and lifetime | Prepared project wrapper and owned user directory | Identify the exact child, distribution, window behavior, approved mod source, settings and write locations. Refuse unclear ownership. |
 | Pixels and ordinary input | SDL renderer, events and queried pointer state | Rendered game view including dialogs. Use game-local virtual keys and pointer state. Preserve ordinary misses, disabled buttons and unexpected menus. |
 | Optional player aid | Find a row and its displayed binding in an eligible image | Read a Work table cell with its visible row and column headings. Return ambiguity when either heading is unclear. |
 | Memory | A binding learned in a particular configuration may change. | A remembered name or row position may refer to the wrong person after sorting, absence or death. |
@@ -156,28 +156,47 @@ in the original brief. No live channel or objective edit is proposed here.
 
 ## Decision and stopping point
 
-**Defer a native trial.** Keep the game-local candidate and study the
-input code separately from the [upstream launcher](../research-game-local-control.md#can-the-upstream-launch-run-beside-other-mac-work).
-Its installation writes and stop by name when process identity is lost
-conflict with the owner's requirement to leave other work alone.
+**Prefer giving the player exclusive use of the existing Mac installation.**
+The [owner accepts losing existing RimWorld saves](../decisions/owner-decisions.md#rimworld-for-the-player).
+We can stop designing around a second personal save history. That
+concession does not make loss of the player's active campaign a success.
+Preserve checkpoint, reload, failure and evidence requirements. Keep
+unrelated applications, files and account settings outside the trial.
 
-The [Mac 5014 static inspection](../acceptance/2026-12-25-rimworld-startup-writes.md)
-rules out relying on a separate save directory. Startup can rotate the
-ordinary log, delete older Unity logs and create a local mod directory.
-Disabling file logging leaves the cleanup, crash report path and mod
-scan in place.
+Use a fresh project profile for reproducibility. The [Mac 5014 inspection](../acceptance/2026-12-25-rimworld-startup-writes.md)
+identifies effects outside it. Account for log rotation, old-log cleanup,
+crash and temporary files, mod directory creation and potential profile
+or expansion changes. Before running, scope any exception to the
+[project-local rule](../charter.md#constraints-assumptions-and-decisions)
+to the named title paths and trial. Ask specifically about native profile
+and log effects, creation of the installation's `Mods` directory, Steam
+client startup and possible Cloud synchronization. Keep app bundle edits
+such as adding `steam_appid.txt`, Steam settings changes and mod installation
+out of the initial proposal. Each would need separate permission. Require
+exact process ownership and avoid the [upstream launcher's name fallback](../research-game-local-control.md#what-can-change-outside-a-disposable-profile).
 
-Keep game-local input as the preferred direction. Before a native trial,
-identify a supported way to isolate both user storage and the game
-installation from process start. A disposable profile covers only part
-of the first. A separate game tree alone would still share the user's
-log paths. A later feasibility study could compare an isolated environment
-with explicit support from the game for all affected paths. Require a
-way to load the mod there and preserve diagnostics. Steam Cloud exclusion,
-process continuity, background input and native takeover remain open.
-Contacting a maintainer would require separate permission.
+### What would decide feasibility?
 
-No continuing local access or launch is authorized. The
-[CDDA comparison](cdda-interface-comparison.md) proposes recall first.
-Assistance remains unproven. Desktop automation would require its own
-case for coexistence and permission.
+1. **Before launch**, request a $0 static inspection of display and focus
+   requests, background updates, early dialogs and Steam handoff in the
+   named build. Identify a credible way to stay windowed from the first
+   frame. Static reading can expose a blocker, but only a live check can
+   demonstrate focus, progress and child continuity. The earlier
+   permissions are spent. If no credible route emerges, revisit
+   the [guest option](../research-game-local-control.md#how-the-options-compare).
+2. **If separately approved**, start with one attended, unmodified
+   windowed session and no model or bridge. Observe focus and process
+   identity from startup through normal exit. Switch deliberately
+   to ordinary manual play, then work in a disposable
+   foreground task while the colony runs. Check focus, pointer, input
+   destination, host responsiveness and visible progress. Return to
+   the same window and exit normally. Stop on interference, uncertain
+   ownership or unexpected writes. Do not chase a replacement process.
+3. **Only a later input study** could establish game-local key and pointer
+   delivery, fresh frames, spectator parity, Pause during a hold, physical
+   takeover and clean save, exit and reload. A stationary image or a failed
+   background run needs diagnosis before deciding that a mod or VM helps.
+
+This is a design recommendation. No inspection, launch, installation,
+external contact or spend is granted. The [CDDA comparison](cdda-interface-comparison.md)
+remains independent. Desktop control stays a last resort.
