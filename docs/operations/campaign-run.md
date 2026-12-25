@@ -10,7 +10,7 @@ One [campaign custodian](../../tools/campaign_run.py) owns fresh mechanical targ
 store/server lifetime and final cleanup. The [driver](../../tools/campaign_player.py)
 rotates the frozen [player host](../contracts/player-host.md)/MCP groups under one
 original lease. The [package validator](../../tools/campaign_package.py) is authoritative
-for the closed `campaign-run/20` admission. Admission is that package check alone: it reads
+for admission of a closed `campaign-run/20` package. This check reads
 no game phase or identity, and no semantic mission service exists.
 
 A run is launched through [the maintained supervisor](campaign-supervision.md),
@@ -256,12 +256,24 @@ a `private/units.json` that is not exactly that layout.
 
 ### Spend envelope
 
-A package declares no dollar limit. Its `authorization` reference (`id`, `policy_sha256`) names
-one [spend authorization envelope](#spend-authorization) created beforehand for the lineage; the
-supervisor refuses a launch whose envelope is revoked, expired or bound to another lineage or
-policy digest. The owner chooses the envelope's `limit_usd`, `finish_reserve_usd` and `expires_at`
-from the realistic cost of the planned run and the approved allowance; the lead verifies the
-approved envelope against the frozen package before paid play.
+The [study approval](../operator-permissions.md#finite-gameplay-budget-delegation)
+sets the scope and total study allowance. For each approved campaign start the owner
+chooses the lineage's [rolling envelope](#spend-authorization) within that
+allowance based on realistic campaign costs. It covers the player and background
+work across admissions. The owner sets the ceiling (`limit_usd`), the part held for foreground finish-up
+(`finish_reserve_usd`) and the expiry (`expires_at`).
+
+The lead verifies the approved envelope against each frozen package before
+paid play. Its `authorization` reference (`id`, `policy_sha256`) pins the envelope.
+A package declares no separate dollar limit. A planned checkpoint tells the operator
+when to request a stop. It neither caps a sitting nor guarantees that a
+[clean Resume](#clean-stop-resume) will be affordable.
+
+For example, the [closed Reference approval](../decisions/owner-decisions-archive.md#reference-validation-1461)
+covered one start. [Both admissions](../acceptance/2026-12-24-reference-campaign-1461.md)
+shared $30, including a $2.50 finish-up reserve. The
+[roughly $5.50 interval](../acceptance/2026-12-24-reference-closeout-and-checkpoints.md#planning-for-the-next-admission-1506)
+scheduled reload observations. The authorization is revoked.
 
 The host contract defines [spend accounting and stops](../contracts/player-host.md#spend). The
 provider may bill attempts with unknown charges. The driver sums the cost records the hosts return
@@ -475,7 +487,7 @@ gets no row, and no further run is made until the lead resolves it.
 
 `run_ledger totals --study ISSUE --envelope USD` applies the
 [actual-spend admission rule](../operator-permissions.md#finite-gameplay-budget-delegation),
-with `--forecast-largest USD` standing in for the largest run before any completes; when any
+with `--forecast-largest USD` standing in for the largest admission before any completes. When any
 recorded run in the study has incomplete receipt accounting (`spend_complete: false` or
 `unreported_attempts > 0`, where `provider_usd` is preserved as a lower bound) or
 `unaccounted` accounting (no receipt spend where an actor may have incurred charges; see the
@@ -485,7 +497,13 @@ recorded run in the study has incomplete receipt accounting (`spend_complete: fa
 `--min-remaining-seconds`) preserves `accounting_complete: false` while computing bounded
 conservative headroom against the read-only `spend-authorization/4` ledger
 ([conservative continuation](../contracts/run-ledger.md#conservative-continuation)).
-This tracked study record is separate from the runtime spend authority.
+With `--spend-ledger`, `--envelope` must match the lineage's rolling limit
+even when the study covers several starts. That limit must cover conservative
+spend across all lanes, twice the largest conservative admission and the
+remaining finish-up reserve.
+Nonnegative headroom alone cannot clear the other continuation checks.
+The [live broker](#spend-authorization) separately checks each request. Passing
+that check leaves no guarantee of another admission.
 
 Never reopen the selected package, delete markers to retry, replay uncertain input
 or resume after user Pause. Use a fresh coherent admission after owned cleanup.
