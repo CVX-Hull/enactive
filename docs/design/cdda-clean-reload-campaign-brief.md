@@ -96,7 +96,7 @@ All historical figures come from tracked `data/evaluation/runs.jsonl` (read via 
 | `#1424` Reference, three sittings combined (`runs.jsonl` lines 8–10) | `$13.093903050` | `$3.898894275` | `$16.992797325` | `$2.50` reserve; `3/3` drains (`97.6 s`, `51.2 s`, `190.8 s`) | `15,315.9 s` total receipt time |
 | `#1424` Diverse Wilderness, three sittings combined (`runs.jsonl` lines 11–13) | `$14.572306500` | `$5.125215700` | `$19.697522200` | `$2.50` reserve; `3/3` drains (`142.1 s`, `148.7 s`, `172.3 s`) | `19,532.8 s` total receipt time |
 
-Because `#1461`'s second sitting skipped application exit and curator drain, these figures inform planning targets and cannot certify a safe minimum. In `#1461`'s first sitting, post-stop curator drain spent `$0.049210975` from **ordinary capacity** (curator requests cannot draw the foreground finish reserve and receive HTTP 402 `reserve-protected` while protected reserve remains, or `envelope-exhausted` once that reserve has been consumed).
+Because `#1461`'s second sitting skipped application exit and curator drain, these figures inform planning targets and cannot certify a safe minimum. In `#1461`'s first sitting, post-stop curator drain spent `$0.049210975` from **ordinary capacity** (curator requests cannot draw the foreground finish reserve: when a requested hold exceeds ordinary capacity, they receive HTTP 402 `reserve-protected` while protected reserve remains, or `envelope-exhausted` once that reserve has been consumed).
 
 ### Planned-ending rules for both sittings
 
