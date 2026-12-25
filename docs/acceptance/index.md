@@ -14,6 +14,7 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2026-12-25 | [Can this RimWorld build run beside other Mac work?](2026-12-25-rimworld-mac-inventory.md) | study | Read-only inventory of one installed Steam Mac build and limits of upstream evidence for #1517 | historical |
 | 2026-12-24 | [Issue `#1475` Stage 2 v9 — Spotted Location-Anchored Audio (`IEZA+S`), Modular `16:9` Geometry, Eye-Trace Continuity, and Perceptual Negative Space (*Yohaku* / *Ma*)](2026-12-24-stage2-v9-spotted-audio-and-modular-geometry-1475.md) | study | Issue #1475 Stage 2 v9 spotted location-anchored audio (IEZA+S), modular 16:9 screen geometry, eye-trace continuity, and perceptual negative space (yohaku/ma) | historical |
 | 2026-12-24 | [Stage 2 v13: Survival-Stakes Opening and Natural-Flow `eleven_v4` Voices (`#1475`)](2026-12-24-stage2-v13-natural-v4-voices-and-survival-opening-1475.md) | study | #1475 Stage 2 v13 survival-stakes opening, natural-flow eleven_v4 voices, and R2 cut-timing polish | historical |
 | 2026-12-24 | [Stage 2 v12: Clean Chronological Opening, Indoor Kitchen Oven Panel, and Cross-Family AI Voice Casting (`#1475`)](2026-12-24-stage2-v12-clean-opening-indoor-oven-and-voice-casting-1475.md) | study | #1475 Stage 2 v12 clean chronological opening, indoor kitchen oven panel, and cross-family AI voice casting | historical |

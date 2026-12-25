@@ -156,11 +156,9 @@ in the original brief. No live channel or objective edit is proposed here.
 
 ## Decision and stopping point
 
-The smallest next decision is permission for a **read-only inspection of
-one owner-identified RimWorld Mac build** at $0 under
-[#1517](https://github.com/CVX-Hull/enactive/issues/1517). Stop at a
-containment assessment. No search of installed titles, modification, launch,
-purchase, mod adoption or gameplay. Defer without a suitable build. A
-plausible path would justify a separate native decision. The CDDA comparison
-can be designed independently. Desktop automation would require its own
-case for coexistence and permission.
+The [Mac inventory](../acceptance/2026-12-25-rimworld-mac-inventory.md)
+supports further research on mod loading. Before any native proposal, resolve
+where the selected engine writes and how the owner can regain the game window.
+No continuing local access or launch is authorized. The CDDA comparison can
+proceed independently. Desktop automation would require its own case for
+coexistence and permission.
