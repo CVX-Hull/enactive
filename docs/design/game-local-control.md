@@ -117,7 +117,7 @@ batching and recovery. This is a proposed interaction, not a live tool.
 | The game stops polling during a gesture | For the proposed backend, count each event only at handoff to a real game input pass, or a polled state only when sampled. Pair press and release in their observed order across updates. A queued request or field assignment alone cannot establish delivery. Preserve a known incomplete sequence as partial and unresolved handoff as unknown. Neither proves a game effect. |
 | A press reaches the game before cancellation | Preserve partial or unknown delivery, neutralize only owned presses and collect the original operation without replay. A completed input with unclear game effect instead calls for visible inspection. |
 | The owner types in another app | No focus theft, desktop pointer motion, interception of unrelated input or routing to another window. Test startup, dialogs, drags, focus changes and exit. A separate computer is outside this proposal. |
-| The owner wants control back | Independent Emergency Pause permanently fences automation. Require a demonstrated way to regain the actual game window and controls. A hidden session without that path cannot qualify. Try a visible unfocused window if necessary. |
+| The owner wants control back | Independent Emergency Pause permanently fences automation. Require a demonstrated way to regain the actual game window and controls. A hidden session without that path cannot qualify. A visible unfocused alternative would need approval and evidence that the game keeps polling and advancing when intended. |
 | The player leaves the map | Distinguish save, menu, normal application exit, owned cleanup and verified reload. Emergency Pause is no checkpoint. Keep the [closeout and budget findings](../acceptance/2026-12-24-reference-closeout-and-checkpoints.md) intact. |
 | An aid is unavailable | Keep raw control and uncertainty visible. Preserve the original frame alongside any annotation in the trace and spectator. A viewer failure has no effect on custody. |
 
@@ -156,11 +156,11 @@ in the original brief. No live channel or objective edit is proposed here.
 
 ## Decision and stopping point
 
-The smallest next decision is permission for a **read-only inspection of
-one owner-identified RimWorld Mac build** at $0 under
-[#1517](https://github.com/CVX-Hull/enactive/issues/1517). Stop at a
-containment assessment. No search of installed titles, modification, launch,
-purchase, mod adoption or gameplay. Defer without a suitable build. A
-plausible path would justify a separate native decision. The CDDA comparison
-can be designed independently. Desktop automation would require its own
-case for coexistence and permission.
+The [Mac inventory](../acceptance/2026-12-25-rimworld-mac-inventory.md)
+supports further research on mod loading. Before any native proposal, resolve
+all open questions in the inventory, including log, cache, profile and DLC
+writes, Steam Cloud exclusion, process replacement and how the owner
+can regain the game window.
+No continuing local access or launch is authorized. The CDDA comparison can
+proceed independently. Desktop automation would require its own case for
+coexistence and permission.
