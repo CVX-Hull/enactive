@@ -207,9 +207,12 @@ separate. Repeated or older retained pixels do not become new captures.
 To record what a spectator sees without touching the run, point the read-only observer at the
 printed gateway URL:
 `node tools/spectator_probe.cjs --url http://127.0.0.1:PORT/ --out DIR [--session HEX32] [--sibling-session HEX32] [--claim-id HEX32] [--manifest-sha256 HEX64] [--source-commit HEX40]`.
-For a campaign scorecard, freeze the [producer](../../tools/spectator_probe.cjs)
-receipt schema `spectator-probe/2` separately from the live API schema
-`spectator-view/18`. Supply the expected session explicitly. Without it the probe
+For a campaign scorecard, take `PROBE_SCHEMA` from the
+[producer](../../tools/spectator_probe.cjs) at the frozen commit (currently
+`spectator-probe/2`) separately from the [live API schemas](../../web/app/contracts.js)
+(current view `spectator-view/18`). A receipt covers only its capture window
+and named session. Specify the timing, count and any required sibling reads
+when defining the observation. Supply the expected session explicitly. Without it the probe
 uses the session from `/api/status`, which cannot establish that the operator
 picked the intended run. Compare the requested and resolved sessions, status
 session and selected run with the package. Match the recorded claim ID to the
@@ -219,8 +222,10 @@ by the probe. Missing or mismatched provenance leaves attribution unproved.
 
 The observer drives sandboxed Chrome without clicking controls. It blocks
 unexpected mutations and off-origin requests and expects 403 for its one
-intentional `POST /api/status`. Success requires exit 0 and a matching
-`probe.json` with `ok: true`. The producer checks browser problems, drawn and
+intentional `POST /api/status`. Score the observation from a matching
+`probe.json` with `ok: true`. The producer sets exit 0 on success. Investigate
+a nonzero command result separately even if a file exists.
+The producer checks browser problems, drawn and
 composited pixels, current frame progress, session and picker agreement,
 `computer-status/4`, runs and required view reads, intermediate commit bytes,
 and rendered working state, intents, briefing and curator hint and poll parity.

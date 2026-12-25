@@ -19,7 +19,8 @@ The [Reference verdict](2026-12-24-reference-campaign-1461.md) stands, including
 the failed curator and spectator criteria. This review extends the
 [run diagnosis](2026-12-24-reference-run-diagnosis-445.md) using the sealed
 `post-1442-val-ref-1461-r1-d8ce5f45-{s01,s02,campaign}` packages under
-`.runtime/evidence/`. It changes no prompt, enforcement, claim, save or approval.
+`.runtime/evidence/`. It informs the [second-game comparison](../design/second-game-feasibility.md)
+and changes no prompt, enforcement, claim, save or approval.
 
 ## What the player was asked to finish (#1507)
 
@@ -106,6 +107,13 @@ The [rolling broker](../../tools/spend_authorization.py) protects both lanes
 within that one envelope. The $5.50 interval scheduled reload observations in
 this study. It imposed no session cap. All scenarios below are illustrative.
 
+The permissions page also speaks of each run's own dollar limit. The
+[owner's rolling-pool decision](../decisions/owner-decisions.md#continuous-play-boundary-contracts-1193-2026-12-05)
+and [package contract](../operations/campaign-run.md#spend-envelope) explain
+the distinction here. The approved start had a finite limit shared across
+admissions. The package references it without declaring a separate amount.
+Resolve that terminology before relying on it for a new approval.
+
 1. **Opening.** With no history, subtract twice the largest forecast and the
    reserve. The $9 forecast left $9.50 under $30 with $2.50 protected.
    Forecasts of $30 and $60 need $62.50 and $122.50 respectively. Even a
@@ -156,9 +164,13 @@ it means accepting that even a clean stop might end the study. For endurance
 without a required reload, favor a longer sitting within the live limits.
 It avoids reload overhead and another failure opportunity at the cost of
 more work exposed to interruption. Retain the [twice-largest rule](../operator-permissions.md#finite-gameplay-budget-delegation).
-It preserves room against variable future cost beyond the broker's next
-request test. One expensive outlier can strand useful funds and past costs
-cannot bound a new game. This evidence cannot calibrate a replacement.
+The broker can refuse the next request while the player is still far from
+a safe save. The finish reserve only funds a bounded foreground ending.
+The margin makes it less likely that a fresh admission immediately consumes
+its ordinary capacity before reaching a checkpoint. It does not earmark
+those funds or guarantee a reachable save. One expensive outlier can strand
+useful funds and past costs cannot bound a new game. This evidence cannot
+calibrate a replacement.
 
 ### The ending needs money, time and disk together
 
@@ -208,7 +220,10 @@ and compare its source revision. Both match at `d8ce5f45`, with respective
 claim prefixes `5b03c73a` and `04fe730f` and manifest prefixes `ad2ccde2`
 and `7abb11cf`. Both report `ok: true` on `spectator-probe/2`, status
 `computer-status/4` and runs and required reads on `spectator-view/18`.
-Both satisfy the prospective receipt comparison. Neither satisfies the frozen
+Both satisfy the prospective receipt comparison. Neither includes a sibling
+read. The two brief observation windows establish no whole-session guarantee.
+The qualification logs record success without an independent process status.
+Neither satisfies the frozen
 `/1` predicate. An absent observation supplies no evidence, a false result
 records failure and wrong provenance cannot establish the target. No live
 probe, alternate reader or retroactive rescore was used.

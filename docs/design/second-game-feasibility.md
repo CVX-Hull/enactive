@@ -67,13 +67,19 @@ decide what a safe game position looks like.
 
 ## Smallest feasibility check and where to stop
 
-1. **Only with permission**, inspect the named build's architecture, signature,
-   launcher and linked renderer/input libraries against its documented options
+1. **Only with permission**, inspect the named build's architecture, launcher,
+   linked renderer and input libraries, signature, hardened runtime and
+   entitlements relevant to the [launcher's](../../harness/computer/launch.py)
+   `DYLD_INSERT_LIBRARIES` path. Compare its documented options
    for isolated settings, saves and windowed use. Return build identity,
    supporting observations and unknowns. Stop after that inventory. Absence,
    unclear isolation, a protected launch path or incompatible graphics calls
    are reasons to report a blocker. Do not alter signing, protections or
-   configuration, search other titles or obtain another build.
+   configuration, search other titles or obtain another build. Expect a
+   Cocoa-only path to rule out this bridge for that binary. That leaves open
+   a separate decision about reviewing the source for macOS SDL build options
+   versus investigating Stellaris. Even a plausible match cannot show that
+   injection survives launch.
 2. **A separate later decision** would cover design discovery and any bounded
    native exercise. A library name cannot show that the
    [bridge](../../harness/computer/native/bridge.mm) sees `SDL_RenderPresent`
