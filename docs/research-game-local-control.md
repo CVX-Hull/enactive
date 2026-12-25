@@ -178,8 +178,9 @@ chosen game boundary. Show only that game's pixels and receipts. A VM
 would also need a responsive path for the spectator and independent
 Emergency Pause across the guest boundary. Losing that path cannot
 silently authorize continued input. Test host responsiveness under load
-in either case. The [next decision](design/game-local-control.md#decision-and-stopping-point)
-comes before building a backend.
+in either case. The [deployment deferral](decisions/owner-decisions.md#defer-rimworld-deployment)
+leaves the [conditions for reconsideration](design/game-local-control.md#what-would-decide-feasibility)
+open to new evidence.
 
 ### Can the virtual GPU run this build?
 

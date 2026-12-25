@@ -1,12 +1,17 @@
 ---
 owner: lead
-status: proposed
-review_trigger: A campaign brief proposes a starting constraint, later preference or binding challenge
+status: historical
+date: '2026-12-25'
+scope: 'Design rationale for one expiring setting constraint and deferred alternatives under #1519'
 ---
 
 # How much of a campaign should the owner choose?
 
 ## At a glance
+
+The [owner decision](../decisions/owner-decisions.md#expiring-campaign-setting)
+settles the setup choice. The [campaign workflow](../workflows/campaign-admission.md)
+records the direction for future briefs. The comparison below remains unapproved.
 
 **Vary the starting situation first. Leave the next goal to the player.**
 For a future Authentic Campaign, choose one ordinary starting constraint
