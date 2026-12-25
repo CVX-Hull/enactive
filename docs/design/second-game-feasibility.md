@@ -1,14 +1,19 @@
 ---
 owner: lead
-status: proposed
-review_trigger: "The owner names a title or permits a scoped local feasibility check under #191"
+status: historical
+date: '2026-12-24'
+scope: 'Offline comparison before the owner prioritized game-local control research'
 ---
 
 # Which second game should Enactive investigate first?
 
 ## At a glance
 
-**Recommend OpenTTD for a read-only feasibility check.** Managing several
+This records the original comparison. The [new direction](../decisions/owner-decisions.md#game-local-control-and-assistance)
+puts [game-local RimWorld research](game-local-control.md) first. The Unity
+assumption below predates verification of the Waylith transition.
+
+**Original recommendation for a read-only check — OpenTTD.** Managing several
 routes without a protagonist would expose assumptions about a single survivor
 and a single active goal. Source availability makes the first technical
 question unusually tractable. The main risk is that the Mac build uses Cocoa

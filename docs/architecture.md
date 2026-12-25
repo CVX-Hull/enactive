@@ -212,7 +212,10 @@ defines the limits of keeping file publication outside the game callbacks.
 
 The computer package imports no game interpretation. Shared player hints and context consume only the computer port and explicit player data.
 CDDA-specific preparation stays outside that package. This separation is a source
-boundary; actual portability to a second game remains unqualified.
+boundary. Actual portability to a second game remains unqualified. The
+[owner direction](decisions/owner-decisions.md#game-local-control-and-assistance)
+guides [game-local control research](design/game-local-control.md). The
+[computer contract](contracts/computer-control.md) still covers one backend.
 
 Current coupling. None of it is in the shared player code. The entries inside
 `harness/computer/` are platform coupling (macOS, SDL and dyld injection), not game coupling:
