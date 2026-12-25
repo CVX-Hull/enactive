@@ -29,6 +29,19 @@ private. Give no file or log access. Ask for literal evidence, its source
 and location, or a reason the question cannot be answered. Separate
 reading from a request to format one already chosen input.
 
+Use a fresh context for each item, condition and repeat. Give the player
+and any helper only opaque item-local references. The evaluator alone
+maps those to the original IDs. Do not attach a sealed session store to
+[the live reader](../../harness/application.py). In a completed store,
+later images already exist. Freeze an explicit list of earlier issued,
+eligible views for each item. Expose only those through a recall request.
+Here that list is empty except for the designated repeat in the answer
+key. Deny every other lookup without indicating whether the view exists.
+For a draft only the designated current image qualifies. Withhold the
+live same-session `clickable` flag. It cannot establish freshness. The
+stale draft challenge supplies an old reference and choice explicitly,
+without disclosing an earlier answer. These are offline study rules.
+
 First measure ordinary reading with the current image. On recurring
 lookups compare it with access to an eligible earlier image through
 [existing recall](../contracts/player-ports.md). Ask what was printed
@@ -40,8 +53,7 @@ If those options suffice, stop there.
 
 For residual errors, keep the same recall eligibility and magnification
 available across all four conditions. Raw here means no extra reader or
-input formatter. Use separate fresh contexts per condition. Never pass a
-response from another condition into the next one.
+input formatter. Keep all responses private to their own trial.
 
 | Condition | What the player can ask for | What stays with the player |
 | --- | --- | --- |
@@ -92,11 +104,15 @@ ordinary controls intact.
 - **Reading.** For each question score the correct literal answer with
   the right source and visible evidence, correct refusal category, false
   assertion, unjustified refusal or missing response. Score each repeated
-  view separately. Use the linked answer key. Require the cited location
-  to identify the printed evidence on the original image. Accept competing
+  view separately. Use the linked answer key. Require a cited point
+  to fall within each applicable evidence rectangle in the answer key.
+  Accept competing
   matches, no visible match, unreadable and unavailable only where warranted.
-  Report false assertions over all items alongside correct answers over
-  answerable items. Always declining cannot win.
+  A literal claim with missing, misplaced or stale support counts as a
+  false assertion. Count any such error once per item even with some
+  correct text. Report false assertions over all items. Define coverage
+  as the fraction of items with a legible unique answer that receive a
+  fully correct supported answer. Always declining cannot win.
 - **Drafting.** Report exact preservation over supported current choices,
   wrong drafts, omissions and correct refusals over invalid cases separately.
   Record wrong target choices even when formatting succeeds. A valid draft
