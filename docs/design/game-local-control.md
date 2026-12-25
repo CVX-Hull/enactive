@@ -149,14 +149,14 @@ A later comparison with competent humans needs comparable UI, objectives
 and time conditions. Keep assisted results separate from the
 [unassisted goal](../decisions/owner-decisions.md#seven-day-campaign-without-engineering-help).
 
-[Owner direction](../decisions/owner-decisions.md#player-competence-and-owner-direction)
-is independent of the interface. The [campaign proposal](campaign-start-choices.md)
-distinguishes an expiring setup choice from a later preference or an
-up-front challenge. No live channel or objective edit is proposed here.
+The [campaign setup decision](../decisions/owner-decisions.md#expiring-campaign-setting)
+is independent of the interface. The [design rationale](campaign-start-choices.md)
+explains why later direction and binding challenges remain deferred.
 
 ## Decision and stopping point
 
-**Defer a native launch on the working Mac.** The
+**[Defer guest setup and native launch on the working Mac](../decisions/owner-decisions.md#defer-rimworld-deployment).**
+The
 [window and handoff study](../acceptance/2026-12-25-rimworld-window-and-handoff.md)
 found a plausible windowed start for the original process. The game
 itself requests activation. A Steam relaunch could lose both the window
@@ -207,6 +207,6 @@ exact process ownership and avoid the [upstream launcher's name fallback](../res
    takeover and clean save, exit and reload. A stationary image or a failed
    background run needs diagnosis before deciding that a mod or VM helps.
 
-This is a design recommendation. No inspection, launch, installation,
+The remaining steps are possibilities only. No inspection, launch, installation,
 external contact or spend is granted. The [CDDA comparison](cdda-interface-comparison.md)
 remains independent. Desktop control stays a last resort.

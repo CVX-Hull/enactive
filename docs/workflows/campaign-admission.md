@@ -65,6 +65,13 @@ Benchmark and Authentic Campaign outcomes are compared separately and never pool
   automatic retrieval ranking, only if live Authentic Campaign evidence shows anchors
   drifting across context cuts in plan prose.
 
+For a fresh Authentic Campaign, the [chosen approach](../decisions/owner-decisions.md#expiring-campaign-setting)
+is one ordinary setting constraint outside the ongoing objective. It expires
+when play opens, at the visible event named in the brief. A cut, handoff
+or clean Resume does not renew it. The player chooses and revises later aims. Later owner
+preferences and binding challenges remain deferred. This direction leaves
+frozen assignments and Benchmark unchanged and authorizes no run.
+
 Before banking long optional work, reconcile actual current inventory and observed
 resource dependencies with the full remaining outcome. Separate current visibility,
 remembered terrain, historical possession and generic mechanics. A replenishment
