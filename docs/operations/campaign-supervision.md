@@ -207,19 +207,36 @@ separate. Repeated or older retained pixels do not become new captures.
 To record what a spectator sees without touching the run, point the read-only observer at the
 printed gateway URL:
 `node tools/spectator_probe.cjs --url http://127.0.0.1:PORT/ --out DIR [--session HEX32] [--sibling-session HEX32] [--claim-id HEX32] [--manifest-sha256 HEX64] [--source-commit HEX40]`.
-When `--session` is omitted, it defaults to the live session returned by `/api/status`; `--claim-id`,
-`--manifest-sha256` and `--source-commit` are record-only provenance fields echoed verbatim into
-`probe.json`. It drives the page in sandboxed Chrome with a request-interception guard that aborts any
-unexpected non-GET/HEAD or off-origin request before transmission, never clicks Pause or any control,
-and sends one intentional `POST /api/status` (`redirect: 'manual'`) that the gateway must refuse with
-403. Invalid CLI arguments exit `2` before creating files; once arguments validate, it always writes
-`probe.json` (`spectator-probe/1`, even on observation failure) alongside any screenshots captured
-before a failure (`watch.png`, `curator.png` and `diagnostics.png`),
-exiting nonzero unless the feed canvas drew pixels with clean opaque compositing, the active session and run-picker selection matched,
-all required spectator endpoints answered HTTP 200 on current schemas with `intermediate_commits_without_bytes == 0`,
-rendered working-state, and story intents (`source == "host_trace"`) agreed with the API, the browser saw no unexpected failure or blocked mutation,
-and (with `--sibling-session`) the closed sibling run's curator endpoint answered HTTP 200 on the current `spectator-view/18` schema.
-It is outside readiness, Pause, spend and [ADR 008](../decisions/008-evaluation-and-spectator.md)'s
+For a campaign scorecard, take `PROBE_SCHEMA` from the
+[producer](../../tools/spectator_probe.cjs) at the frozen commit (currently
+`spectator-probe/2`) separately from the [live API schemas](../../web/app/contracts.js)
+(current view `spectator-view/18`). A receipt covers only its capture window
+and named session. Specify the timing, count and any required sibling reads
+when defining the observation. Supply the expected session explicitly. Without it the probe
+uses the session from `/api/status`, which cannot establish that the operator
+picked the intended run. Compare the requested and resolved sessions, status
+session and selected run with the package. Match the recorded claim ID to the
+launch claim, the manifest SHA-256 to the package bytes and the source commit to
+the frozen revision. Those three optional arguments are echoed, not verified
+by the probe. Missing or mismatched provenance leaves attribution unproved.
+
+The observer drives sandboxed Chrome without clicking controls. It blocks
+unexpected mutations and off-origin requests and expects 403 for its one
+intentional `POST /api/status`. Score the observation from a matching
+`probe.json` with `ok: true`. The producer sets exit 0 on success. Investigate
+a nonzero command result separately even if a file exists.
+The producer checks browser problems, drawn and
+composited pixels, current frame progress, session and picker agreement,
+`computer-status/4`, runs and required view reads, intermediate commit bytes,
+and rendered working state, intents, briefing and curator hint and poll parity.
+With `--sibling-session` it also requires the sibling curator read on the current view.
+
+Invalid arguments exit 2 before observation. An observed failure writes
+`ok: false` and exits 1. Inspect `error`, `problems`, browser diagnostics,
+response truncation and any captured `watch.png`, `curator.png` or
+`diagnostics.png`. A missing receipt (for example after a write failure)
+leaves no observation to score. Screenshots alone cannot establish success.
+The probe is outside readiness, Pause, spend and [ADR 008](../decisions/008-evaluation-and-spectator.md)'s
 mid-run isolation: its result never gates admission or stops play.
 
 ## Failure and owned cleanup
