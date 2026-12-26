@@ -146,7 +146,7 @@ def _game_metrics(campaign, explicit, sessions, binding):
                     metric = records.read_metrics(db).get(('survival.game_hours', ''))
                     if metric and metric.missing is None:
                         retain(session, metric.value, path, records.SCHEMA)
-        paths.update(campaign.glob('*run-metrics.jsonl'))
+        paths.update(path for path in campaign.glob('*run-metrics.jsonl') if path.is_file())
 
     for path in sorted(paths):
         for _, row in _rows(path):
@@ -1378,20 +1378,25 @@ def markdown(report):
     keys = ('foreground_turns', 'hands_on_decisions', 'input_actions', 'actors', 'handoffs', 'context_cuts',
             'resume_boundaries', 'wall_seconds', 'elapsed_game_hours')
 
-    def row(label, exposure, partial):
+    def row(label, exposure, notes):
         values = [exposure[key] for key in keys]
         cells = ['unknown' if value is None else f'{value:.3f}' if isinstance(value, float) else str(value)
                  for value in values]
-        if partial and values[-1] is not None:
-            cells[-1] += ' (partial clock coverage)'
+        if notes and values[-1] is not None:
+            cells[-1] += ' (' + ', '.join(sorted(notes)) + ')'
         return '| ' + ' | '.join([label, *cells]) + ' |'
 
     recurrence, omissions, goals = (report[key] for key in (
         'difficulty_recurrence', 'briefing_omissions', 'interrupted_goals'))
-    partial = {s['session'] for s in report['sessions']
-               if (s['exposure']['game_hours_evidence'] or {}).get('kind') == 'observed-clock-labels'}
-    rows = [row(s['session'], s['exposure'], s['session'] in partial) for s in report['sessions']]
-    rows.append(row('Lineage', report['exposure'], bool(partial)))
+    caveats = {'observed-clock-labels': 'partial clock coverage', 'run-metrics/3': 'snapshot finality unknown'}
+    rows, notes = [], set()
+    for session in report['sessions']:
+        exposure = session['exposure']
+        note = caveats.get((exposure['game_hours_evidence'] or {}).get('kind'))
+        if note:
+            notes.add(note)
+        rows.append(row(session['session'], exposure, [note] if note else []))
+    rows.append(row('Lineage', report['exposure'], notes))
     lines = ['# Endurance evaluation', '', header, *rows, '',
              f"- Difficulty recurrence found {len(recurrence['recurrence_packets'])} cross-boundary "
              f"recurrences with {recurrence['paired_negative_controls']} paired negative controls.",

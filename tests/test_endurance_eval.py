@@ -12,7 +12,7 @@ from harness.evaluation.registry import DEFAULT_BINDING, binding_type
 from harness.jsonio import canonical
 from harness.trace.stores import sealed
 from tests.test_trace_stores import Run
-from tools import campaign_resume, endurance_eval
+from tools import campaign_resume, endurance_eval, evaluate
 from tools.player_working_state import empty_working_state, serialize_working_state, working_state_sha256
 
 
@@ -161,11 +161,11 @@ def test_clock_reading_respects_a_binding_that_rejects_bare_time():
 def duration_record(root, session, hours, *, state='final', recorded_session=None):
     binding = binding_type(DEFAULT_BINDING)
     path = records.record_path(root, session, binding.binding_id, binding.binding_version)
-    meta = dict(core_version=records.CORE_VERSION, binding_id=binding.binding_id,
+    meta = dict(run="duration", core_version=records.CORE_VERSION, binding_id=binding.binding_id,
                 binding_version=binding.binding_version, session=recorded_session or session, state=state)
     with records.RecordWriter.create(path, meta) as writer:
         writer.replace_metrics([records.MetricRow('survival.game_hours', 1, dict(hours=hours), 2, None, None)])
-    return dict(meta, schema='run-metrics/3', metrics={'survival.game_hours': dict(hours=hours)})
+    return evaluate.headline(path)
 
 
 @pytest.mark.parametrize('layout', ['evaluators', 'campaign/evaluators', '.', 'evaluations'])
@@ -203,7 +203,9 @@ def test_mixed_duration_provenance_and_incomplete_coverage(tmp_path):
     assert endurance_eval.markdown(result).count('partial clock coverage') == 2
     metrics = tmp_path/'explicit.jsonl'
     write(metrics, row)
-    assert endurance_eval.evaluate(runs, metric_paths=[metrics])['exposure']['elapsed_game_hours'] == 5
+    from_snapshot = endurance_eval.evaluate(runs, metric_paths=[metrics])
+    assert from_snapshot['exposure']['elapsed_game_hours'] == 5
+    assert 'snapshot finality unknown' in endurance_eval.markdown(from_snapshot)
     duration_record(tmp_path, first.session, 4, recorded_session=second.session)
     with pytest.raises(ValueError, match='identity mismatch'):
         endurance_eval.evaluate(runs, campaign_dir=tmp_path)

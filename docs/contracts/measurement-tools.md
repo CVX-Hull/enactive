@@ -38,13 +38,15 @@ Per-session and lineage exposure includes distinct foreground logical requests w
 foreground attempts, completed input operations (hands-on decisions), recorded
 non-wait actions, actor counts and boundaries, successful context cuts, handoffs,
 and session and Resume boundaries. Wall duration uses receipt timestamps. Game
-hours use a finalized record for the current core, selected binding and session.
+hours prefer a finalized record for the current core, selected binding and session.
 Pass the campaign directory containing `evaluators/`, a sealed bundle containing
 `campaign/evaluators/`, the evaluator root itself, or the runtime containing
 `evaluations/`. The reader selects the writer's versioned filename under each
 session. It also reads current `run-metrics/3` snapshots at the supplied root
 (`*run-metrics.jsonl`) or via repeatable `--metrics`. Matching sources must agree.
-Count a session once and prefer the finalized database for provenance.
+Count a session once. Snapshot rows carry no finality flag. When a snapshot is the
+only metric source, Markdown marks finality unknown on that session and any numeric
+total containing it. For JSON totals consult each session’s evidence kind.
 With neither metric, the reader uses nondecreasing clock readings from source metadata or
 adopted knowledge's frame clocks, preferring binding-parsed calendar readings when both are
 present. The binding's `parse_clock_label` interprets clock labels. The CDDA binding accepts bare
