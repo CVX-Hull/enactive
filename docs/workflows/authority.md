@@ -45,13 +45,8 @@ The Project README links this contract, the overview and these four saved views:
 | Direction | What outcome comes next and why? Open `outcome` aggregates grouped by Horizon; show milestone, Horizon, outcome and decision needed |
 | Needs attention | What needs intervention? Open items labelled blocked or decision-needed, or blocked through an issue dependency (`is:blocked`); a generic risk label alone does not qualify. The lead flags aging In progress work during checkpoint triage |
 
-For fresh-session orientation, list the open repository issues on Project `#2`.
-For grooming checks, run the on-demand read-only audit.
-
-```sh
-gh project item-list 2 --owner CVX-Hull --query 'repo:CVX-Hull/enactive is:issue is:open' --limit 100
-.venv/bin/python tools/github_audit.py
-```
+Use the [filtered Project query and read-only audit](work-items.md#ready-brief-and-execution-capacity)
+for fresh-session orientation and grooming.
 
 The **Needs attention** view uses cross-field `OR`, which
 [GitHub's Project filters](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/filtering-projects)

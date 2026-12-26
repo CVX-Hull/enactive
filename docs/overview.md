@@ -173,7 +173,19 @@ and remaining gates.
 
 ## Current direction and decisions
 
-[ADR006](decisions/006-computer-control-boundary.md) defines the computer-control boundary. Active focus is on the core playing system under [#445](https://github.com/CVX-Hull/enactive/issues/445), with [#164](https://github.com/CVX-Hull/enactive/issues/164) owning useful decision latency, [#191](https://github.com/CVX-Hull/enactive/issues/191) owning second-game feasibility (currently deferred per [the deployment deferral](decisions/owner-decisions.md#defer-rimworld-deployment)), and [#143](https://github.com/CVX-Hull/enactive/issues/143) keeping Chronicle / Video UI parked under the [consolidated Story-First video standard](decisions/owner-decisions.md#video-story-first-1475-stage3-acceptance-and-consolidated-standard-2026-12-24). Fresh Authentic Campaign openings follow [the expiring-setting rule](decisions/owner-decisions.md#expiring-campaign-setting). Zero spend envelopes are currently active; any new paid campaign or second-game selection requires separate owner approval ([operator permissions](operator-permissions.md)). Open work, horizons, and priorities live in GitHub Issues and [Project `#2`](https://github.com/users/CVX-Hull/projects/2).
+The goal is [continuous, self-directed play](charter.md#purpose-and-success).
+A player can reload the right knowledge and still act on an older sighting.
+The [project retrospective](acceptance/2026-12-26-project-retrospective-and-engineering-routes-1565.md)
+explains what the campaigns established about continuity and how to distinguish
+delivery from an improvement in play.
+
+[Ordinary computer control](decisions/006-computer-control-boundary.md) leaves
+game decisions with the player. A fresh Authentic Campaign uses an
+[expiring setting](decisions/owner-decisions.md#expiring-campaign-setting).
+A [second deployment](decisions/owner-decisions.md#defer-rimworld-deployment)
+and any new paid study need [separate authorization](operator-permissions.md).
+The [Story-First standard](design/story-first-video-direction.md) applies to
+offline storytelling. Narrative aims never enter the player's objectives.
 
 Each development run freezes its route and configuration; the
 [development-run method](development-runs.md) says how comparisons are measured and
