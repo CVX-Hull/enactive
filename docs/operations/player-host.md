@@ -63,6 +63,11 @@ It pins one tag, `openai` or `azure` for default and `openai/flex` or
 `openai` for Flex. The broker rejects a mismatched request tier or routing, or a
 different curator price schedule for this model.
 
+Hosts cannot supply plugins. After validation the broker adds
+`"plugins":[{"id":"web","enabled":false}]` to each supervised Terra request,
+including curator escalation and hygiene. This [disables inherited web search](https://openrouter.ai/docs/guides/features/plugins#disabling-a-default-plugin)
+when the workspace permits overrides. It leaves messages and function tools intact.
+
 The broker holds the cost of **1,050,000 prompt tokens** plus the requested
 completion limit (at most 128,000), allowing every prompt token to cost
 as much as the most expensive input or cache class. This uses the whole
@@ -76,15 +81,33 @@ At freeze, compare every eligible variant, tier, token limit and fee against
 the [endpoint listing](https://openrouter.ai/api/v1/models/openai/gpt-6.1-terra/endpoints)
 and the exact source. Check [routing](https://openrouter.ai/docs/guides/routing/provider-selection)
 and [tier selection](https://openrouter.ai/docs/guides/features/service-tiers).
-Establish that no private endpoint, bring-your-own-key route or additional
-billable service can apply. Stop on an unknown or uncovered path, changed
+For each credential in use, establish the following at freeze and on Resume.
+
+- Match the [current key](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key)
+  workspace ID privately to the settings being inspected. Check model access,
+  regions, provider restrictions and allowed tiers. Use the same credential
+  resolution as supervision. Keep keys, account identifiers, raw responses
+  and billing details out of the evidence.
+- Check plan entitlements, private grants, routing overrides, shadow copies
+  and [BYOK](https://openrouter.ai/docs/guides/overview/auth/byok) integrations.
+  No private or BYOK path may apply. A public price match, zero past BYOK
+  usage or an off BYOK-only switch cannot establish this.
+- Verify Web Search **Prevent overrides** is off. Check workspace plugins,
+  guardrails, classifiers and other automatic services for extra billing.
+  A permitted server tool needs a request that enables it. Verify the host
+  and broker still exclude it. Separate [credit purchase fees](https://openrouter.ai/pricing)
+  from request charges. Usage can trigger an owner-managed automatic
+  purchase outside the usage ceiling. Address it separately in the
+  funding decision. Purchases grant no run allowance.
+
+Stop on an unknown or uncovered path, changed
 rates or an unexplained charge above a hold. At closeout before any
 Resume, the operator checks `diagnostic_json` for `above_hold` in
 `python -m tools.spend_authorization status AUTHORIZATION --include-holds`.
 The flag records a breach of the assumed bound. It does not itself
 stop dispatch or veto ledger admission. Reconcile it and re-establish
-coverage before continuing. These C-SPEND checks cost a route comparison
-at freeze and a hold inspection at closeout (R-OVERSPEND). They cannot
+coverage before continuing. These C-SPEND checks cost a workspace and route
+comparison per admission and a hold inspection at closeout (R-OVERSPEND). They cannot
 guarantee provider behavior or replace the owner's hard cap. Other models
 and direct routes need their own coverage evidence.
 

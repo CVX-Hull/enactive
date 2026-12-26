@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 import json
 import re
@@ -75,8 +75,12 @@ class Provider:
     affinity_header: str | None = None  # session-affinity header the broker sets, if the provider has one
     response_error: Callable[[bytes], dict | None] = no_response_error  # safe provider-specific classifications only
     prompt_bound: Callable[[str, bytes, object], int] | None = None
+    # Adapter-owned additions to the upstream body, never accepted from a host.
+    fixed_fields: dict = field(default_factory=dict, hash=False)
 
     def __post_init__(self):
+        if self.fields.intersection(self.fixed_fields):
+            raise ValueError('Fixed upstream fields must be outside the host allowlist')
         # The broker sets these itself; a provider must not let the host's values through.
         owned = {'authorization', 'x-api-key', 'content-length', 'accept-encoding', 'transfer-encoding', 'host',
                  *(h.lower() for h in (self.key_header, self.beta_header, self.affinity_header) if h)}

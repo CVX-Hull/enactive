@@ -14,6 +14,7 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2026-12-26 | [Can the workspace add a charge outside the hold?](2026-12-26-wilderness-workspace-fees-1595.md) | measurement | Read-only account qualification and broker search exclusion on the proposed Wilderness routes (#1595) | historical |
 | 2026-12-26 | [What can the finish reserve cover?](2026-12-26-wilderness-price-coverage-1593.md) | measurement | Public rate verification, offline hold replay and conditional finish capacity for one proposed start (#1593) | historical |
 | 2026-12-26 | [Post-`#1558` Wilderness clean-reload diagnosis and erratum (`#445`)](2026-12-26-wilderness-clean-reload-diagnosis-445.md) | measurement | Post-#1558 multi-lens offline diagnosis (gameplay, curator memory, systems/clock/cost forensics, and erratum to #1558 campaign record §2) on sealed cdda-reload-1558-r1 evidence at 6e96f40a | historical |
 | 2026-12-26 | [Can four hours of play test next-day reuse?](2026-12-26-wilderness-benchmark-feasibility-1588.md) | measurement | Offline feasibility, capacity and price for one proposed default-stat Wilderness Benchmark (#1588) | historical |

@@ -206,7 +206,10 @@ def campaign_openrouter(model: dict, tier: str, *, curator_price: Price | None =
 
     # Count the whole context even for a small body. Wire bytes and image dimensions
     # cannot establish the billed prompt size after provider-side conversion.
+    # Omitting plugins can inherit paid search from the workspace. At freeze
+    # verify that the workspace permits this request-level override.
     return replace(OPENROUTER, request_refusal=pinned_request,
+                   fixed_fields={'plugins': [{'id': 'web', 'enabled': False}]},
                    prompt_bound=lambda *_: TERRA_CONTEXT), price
 
 

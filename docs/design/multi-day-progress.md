@@ -16,9 +16,10 @@ will yield that result remains open. Hold replication until the first result. Th
 a proposed $40 ceiling for the core. The [preparation decision](../decisions/owner-decisions-archive.md#prepare-default-wilderness-benchmark)
 covered [offline checks and pricing](../acceptance/2026-12-26-wilderness-benchmark-feasibility-1588.md) at $0.
 The [price and reserve check](../acceptance/2026-12-26-wilderness-price-coverage-1593.md)
-supports revised limits only if the exact account and routes qualify.
-Hold for account evidence and separate explicit gameplay and funding decisions.
-No live package, provider calls, spending or gameplay are authorized.
+supports the revised limits for the [inspected workspace](../acceptance/2026-12-26-wilderness-workspace-fees-1595.md)
+with inherited search disabled. Recheck the exact account and routes at admission.
+Gameplay and funding require separate explicit decisions. Neither is approved.
+No live package, inference or repeat is authorized.
 
 ## One world and one question
 
