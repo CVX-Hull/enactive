@@ -242,7 +242,7 @@ the CLI `1.5.27` headless shell-denial observation and
   the fixed lookup set (`haiku` Low `17 s`, `terra` Medium `18 s`). On primary reviews,
   pass `--timeout 900`: through `3399ae4e`, all five December 2026 reviewer timeouts occurred at `420`–`600 s`
   with zero timeouts at `900 s` (earlier on 27 November, Opus High timed out once
-  at `900 s` on `#1025`; post-`3399ae4e` row `2,240` recorded one `901 s` timeout under `--timeout 900` on broad outside research). On hard or broad UI/viewer workers, pass `--timeout 2400`:
+  at `900 s` on `#1025`; post-`3399ae4e` row `2,240` recorded one `901 s` reviewer timeout under `--timeout 900` on `#1339` trace adjudication, while row `2,477` was an explorer timeout at `901 s` on `#1471` outside research). On hard or broad UI/viewer workers, pass `--timeout 2400`:
   `claude-opus-5-5` High (`33%` hard-change timeout rate) and `claude-sonnet-5-5` Medium
   (`18.4%` bounded timeout rate) frequently leave usable worktree edits (`6` of `7`
   post-`dd06634c` Claude worker timeouts merged: `4` with `acceptance=passed`, `1` null,
