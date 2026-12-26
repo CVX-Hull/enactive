@@ -59,8 +59,8 @@ against the [shared tier table](../../data/curator/openrouter-prices-2026-11-08.
 at broker construction. Both player endpoint rows must match when present.
 The player uses explicit `default` on `openai`, `azure` or their ordered pair.
 The curator uses the same table, including the long tier, even on Flex.
-Its supported tags are the same for default and `openai/flex` or `openai`
-for Flex. The broker rejects a mismatched request tier or routing, or a
+It pins one tag, `openai` or `azure` for default and `openai/flex` or
+`openai` for Flex. The broker rejects a mismatched request tier or routing, or a
 different curator price schedule for this model.
 
 The broker holds the cost of **1,050,000 prompt tokens** plus the requested
@@ -78,8 +78,13 @@ and the exact source. Check [routing](https://openrouter.ai/docs/guides/routing/
 and [tier selection](https://openrouter.ai/docs/guides/features/service-tiers).
 Establish that no private endpoint, bring-your-own-key route or additional
 billable service can apply. Stop on an unknown or uncovered path, changed
-rates or an unexplained charge above a hold. This C-SPEND comparison costs
-a route check per freeze and can rule out a run (R-OVERSPEND). It cannot
+rates or an unexplained charge above a hold. At closeout before any
+Resume, the operator checks `diagnostic_json` for `above_hold` in
+`python -m tools.spend_authorization status AUTHORIZATION --include-holds`.
+The flag records a breach of the assumed bound. It does not itself
+stop dispatch or veto ledger admission. Reconcile it and re-establish
+coverage before continuing. These C-SPEND checks cost a route comparison
+at freeze and a hold inspection at closeout (R-OVERSPEND). They cannot
 guarantee provider behavior or replace the owner's hard cap. Other models
 and direct routes need their own coverage evidence.
 

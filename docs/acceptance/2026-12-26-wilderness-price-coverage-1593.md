@@ -89,7 +89,9 @@ $0.42191875 and $0.80288. The host's flat estimate is separate.
 A missing charge commits the larger of the estimate and hold, including
 the full hold when usage is absent. Only verified pre-output capacity
 deferrals and unsent releases contribute zero in the replay rules.
-Settle an above-hold charge in full and stop for reconciliation.
+The broker settles an above-hold charge in full and flags it. The
+[operator check](../operations/player-host.md#campaign-price-coverage)
+blocks continuation until reconciled. Dispatch can continue before detection.
 
 ## Read-only replay
 
@@ -147,7 +149,11 @@ With two full holds, $11 can trip at $5.50424 settled or exposed
 times are 119.8 and 163.4 minutes. Divide T minus active holds by dollars
 per minute. Even the faster spending S02 projects to $8.49827 in two
 hours, barely below the revised pair crossing. Missing usage, extra
-overlap or a changed pace can still shorten play.
+overlap or a changed pace can still shorten play. In temporary test
+ledgers, seed $5.50424 or $8.50424 of settlements, place H for the player
+then H for the curator. The broker latched exactly $11 or $14 respectively,
+once even after both releases. With no usage on sequential finish attempts,
+the $3 reserve refused the second and $9 refused the fourth.
 
 Keep the 120-minute, storage and game-clock stops in the proposal.
 The operator's 1,200-second expiry margin precedes the supervisor's

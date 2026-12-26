@@ -111,7 +111,7 @@ $40 − 3A − R ≥ 0, where R is the unused reserve. Require explicit
 `admit: true`, no active holds, R at least the larger of $6 and prior
 settled finish spend, more than 9,000 seconds remaining, verified policy
 and lineage, and explained, bounded exposure. Preserve incomplete receipts.
-Stop on any failed check or unverified [price coverage](../operations/player-host.md#campaign-price-coverage).
+Check above-hold diagnostics before Resume. Stop on any failed check or unverified [price coverage](../operations/player-host.md#campaign-price-coverage).
 The owner controls the separate provider hard cap.
 
 ## Before a future freeze
