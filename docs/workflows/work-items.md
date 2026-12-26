@@ -166,7 +166,8 @@ require separate authorization.
 ## Occupied lead time
 
 For the [approved allocation](../decisions/owner-decisions.md#occupied-lead-time),
-use one cumulative line under **Current state** on the accountable work issue.
+keep one cumulative line per allocation block under **Current state** on the
+accountable work issue. Keep a prior block’s line until its review records totals.
 Update it at the usual handoff, pause or close, including work without a PR.
 Use the allocation issue number for the block (#1602 for the first 40 hours).
 A mixed handoff might read
@@ -180,10 +181,11 @@ delivery to the outcome served. Split only material additional work. Shared
 infrastructure and administration stand alone. Exclude parallel agent time,
 unattended runtime and CI waits. Never substitute issue age or PR duration.
 
-At the existing outcome review, search open and closed issue bodies for
-`Lead time #1602` and check coverage against work selected in the block.
-Count each issue’s latest line once, including paused work. Compare minutes and shares of known
-time against targets on the coordinating issue. Identify estimates, missing
+At the existing outcome review, search open and closed issue bodies for the
+block’s identifier (for example, `Lead time #1602`). Check coverage against
+selected work. Count each issue’s latest line for that block once, including
+paused work. Compare minutes and shares of known time against targets on
+the coordinating issue. Identify estimates, missing
 work and remaining overlaps before shifting the next selection. Preserve the
 line across edits. No timer, separate ledger or merge gate. One line per
 existing update limits overhead while reducing the risk of mistaking parallel
