@@ -26,8 +26,11 @@ does not accept gameplay.
 Select one fresh canonical project-local directory under `.runtime/computer-sessions/`.
 Its manifest binds the exact clean source commit and SHA256 of seven required inputs
 (`route.json`, `mcp-template.json`, `context.txt`, `prompt.txt`,
-`delivered-knowledge.json`, `source-index.json` and `working-state.json`). The six inputs
-other than `delivered-knowledge.json` are each at most 1 MiB. Create the knowledge file in the
+`delivered-knowledge.json`, `source-index.json` and `working-state.json`). The [package validator](../../tools/campaign_package.py) applies a 1 MiB limit each
+to the route, MCP template, context and prompt. It validates knowledge, source
+index and working state separately. The [host](../contracts/player-host.md)
+receives a bounded source availability projection and the bounded plan.
+Create the knowledge file in the
 [export step](#freeze-delivered-knowledge), including for empty knowledge, alongside the
 frozen same-lineage `player-source-index/2` (`source-index.json`) and starting
 `player-working-state/5` (`working-state.json`, empty when starting fresh).
@@ -281,12 +284,12 @@ and reports unreported attempts separately; read the counted figures from the re
 block ([Start and close](#start-and-close)). A confirmed pre-dispatch refusal counts as an
 observed attempt with zero spend. An unreported charge leaves receipt spend incomplete.
 
-The credit limit the owner sets on the provider key is the hard cap, and the code
-cannot read it. The [operator permissions](../operator-permissions.md#finite-gameplay-budget-delegation)
+The credit limit the owner sets on the provider key is the hard cap.
+The campaign runtime does not check it. The [operator permissions](../operator-permissions.md#finite-gameplay-budget-delegation)
 assign provider billing to the owner. Preserve provider credit refusals
 as run evidence with the attempt's returned cost or explicit unknown.
 
-Package limits: seven input files other than `delivered-knowledge.json` each ≤1 MiB; 1–16 initial files; host argv of 1–8 entries,
+The package also requires 1–16 initial files and a host command of 1–8 entries,
 the first an absolute regular file and the rest canonical project-local files tracked
 by the clean source commit (ignored `.runtime`, `.worktrees` or dependency files refuse), with
 the frozen adapter's `validate` mode accepting the route and MCP template; port 1024–65535;
