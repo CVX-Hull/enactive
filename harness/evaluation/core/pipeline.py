@@ -40,8 +40,8 @@ from .host import CREATING_TOOLS
 from .live_host import LiveHost
 from .live_rows import LiveRows
 from .live_timeline import RECONCILE_ROWS, LiveTimeline
-from .lineage import DAY_METRIC, ELAPSED_METRIC, KNOWLEDGE_METRIC, METRIC as LINEAGE_METRIC
-LINEAGE_METRICS = (LINEAGE_METRIC, ELAPSED_METRIC, DAY_METRIC, KNOWLEDGE_METRIC)
+from .lineage import DAY_METRIC, ELAPSED_METRIC, KNOWLEDGE_METRIC, PUBLICATION_METRIC, METRIC as LINEAGE_METRIC
+LINEAGE_METRICS = (LINEAGE_METRIC, ELAPSED_METRIC, DAY_METRIC, KNOWLEDGE_METRIC, PUBLICATION_METRIC)
 from .records import (CORE_VERSION, EvaluationError, MetricRow, ReadingRow, RecordWriter, StepRow, dumps,
     record_path)
 from .sources import (CURRENT_INPUTS, HostCursor, HostEvent, RunInputs, list_actor_dirs, read_bound_knowledge,

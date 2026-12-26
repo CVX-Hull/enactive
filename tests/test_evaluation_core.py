@@ -1499,6 +1499,74 @@ def day_lineage(tmp_path: Path, name: str, *, critical: bool = False, death: boo
     return [tmp_path / f'{name}-one', tmp_path / f'{name}-two']
 
 
+@pytest.mark.parametrize('case, expected', [
+    ('drained', True), ('same-version-different-bytes', False), ('no-drain', True),
+    ('missing-export', None), ('newer-tag', None), ('unbound-opening', None),
+    ('different-parent', None), ('wrong-operation', None), ('incomplete-drain', None),
+])
+def test_publication_carry_uses_confirmed_export_and_bound_resume(tmp_path, case, expected):
+    from harness.jsonio import canonical, file_sha256
+
+    one, two = day_lineage(tmp_path, 'ab')
+    root = tmp_path / 'records'
+    stitch([one, two], FakeBinding(), root)
+
+    def save(path, value):
+        path.write_text(json.dumps(value))
+        return file_sha256(path)
+
+    first, second = (json.loads((d / 'manifest.json').read_bytes()) for d in (one, two))
+    session = first['session']
+    driver = save(one / 'driver.json', dict(schema='player-driver/12', session=session, board_tip=None))
+    digest = file_sha256(one / 'manifest.json')
+    receipt = save(one / 'receipt.json', dict(schema='campaign-receipt/11', session=session, manifest_sha256=digest,
+        outcome='orderly_stop', driver_ref=dict(ref='driver.json', sha256=driver),
+        save_evidence_ref=dict(sha256='b' * 64)))
+    terminal = save(one / 'watch-terminal.json', dict(schema='campaign-watch-terminal/5', session=session,
+        claim_id=CLAIM['claim_id'], manifest_sha256=digest, outcome='orderly_stop', ended_at=BASE + 100,
+        receipt_sha256=receipt, receipt_ref='receipt.json', pause_requested=False, reason=None))
+    parent = dict(session=session, parent_checkpoint_sha256=None, closeout_sha256=terminal,
+                  save_manifest_sha256='b' * 64, board_tip=None)
+    checkpoint = hashlib.sha256(canonical(parent, sort_keys=True).encode()).hexdigest()
+
+    runner = one / 'curator-runner'
+    exports = runner / 'delivered'
+    exports.mkdir(parents=True)
+    end = dict(actor_id='actor-1', operation='f' * 32, op_seq=3)
+    drain = dict(state='drained', target_settled_through=3, target_last_operation=end)
+    if case == 'incomplete-drain':
+        drain['state'] = 'deadline'
+    save(runner / 'status.json', dict(schema='curator-runner-status/3', session=session, state='ended',
+        latest_version=4 if case == 'newer-tag' else 3, drain=None if case == 'no-drain' else drain,
+        covered_prefix=dict(restore=None, end=end, settled_through=3)))
+    save(exports / 'covered-prefix.json', dict(schema='curator-covered-prefix/2', session=session,
+        restored=False, version='v3', actor_id='actor-1',
+        operation_id='0' * 32 if case == 'wrong-operation' else end['operation']))
+    value = dict(schema='delivered-knowledge/7', version='v3', facts=[])
+    if case != 'missing-export':
+        save(exports / 'v3.json', value)
+    if case == 'same-version-different-bytes':
+        value['facts'] = ['different']
+    opening = save(two / 'delivered-knowledge.json', value)
+    second['files'] = {'delivered-knowledge.json': '0' * 64 if case == 'unbound-opening' else opening}
+    second['lineage']['parent_checkpoint_sha256'] = '1' * 64 if case == 'different-parent' else checkpoint
+    manifest = save(two / 'manifest.json', second)
+    save(two / 'watch-start.json', dict(schema='campaign-watch-start/5', session=second['session'],
+        claim_id=CLAIM['claim_id'], manifest_sha256=manifest, viewer_port=None, source_commit='a' * 40))
+
+    result = stitch([one, two], FakeBinding(), root)
+    item, = result['lineage.publication_carry']['boundaries']
+    assert item['matches'] is expected
+    assert bool(item['missing']) == (expected is None)
+    if expected is not None:
+        assert item['published_version'] == item['frozen_version'] == 'v3'
+        assert item['drain'] == ('no_drain' if case == 'no-drain' else 'drained')
+    for path in result['records']:
+        row = metrics_of(Path(path))['lineage.publication_carry']
+        assert (row.count, row.denominator) == (int(expected is True), int(expected is not None))
+        assert row.value == result['lineage.publication_carry']
+
+
 def test_lineage_elapsed_day_check_and_knowledge_carry(tmp_path):
     result = stitch(day_lineage(tmp_path, 'ab'), FakeBinding(), tmp_path / 'evals')
     elapsed = result['lineage.elapsed']

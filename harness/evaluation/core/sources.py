@@ -11,6 +11,7 @@ import stat
 from typing import Iterator
 
 from harness.contracts import (
+    CURATOR_RUNNER_STATUS,
     PLAYER_HOST_TELEMETRY,
     CAMPAIGN_RECEIPT as RECEIPT_SCHEMA,
     CAMPAIGN_RUN as MANIFEST_SCHEMA,
@@ -25,10 +26,11 @@ from harness.contracts import (
     PLAYER_SOURCE_READ,
 )
 from harness.finish_up import read_finish_up_request
-from harness.jsonio import file_sha256
+from harness.jsonio import canonical, file_sha256
 from harness.money import is_canonical_usd
 from harness.trace import snapshot
-from harness.watch_terminal import (DRIVER_SCHEMA as DRIVER_SCHEMA, RECEIPT_SCHEMA as RECEIPT_SCHEMA,
+from harness.watch_terminal import (ADVANCE_ELIGIBLE_OUTCOMES, is_hex64, read_watch_start,
+                                    DRIVER_SCHEMA as DRIVER_SCHEMA, RECEIPT_SCHEMA as RECEIPT_SCHEMA,
                                     WATCH_START_SCHEMA as WATCH_START_SCHEMA, is_hex32, list_actor_dirs,
                                     verify_watch_terminal_on_disk)
 
@@ -174,6 +176,100 @@ def _bound_knowledge(directory, expected, schema, *, strict, validate=None):
             raise
         return None
     return value
+
+
+def _publication(run_dir: Path, session: str) -> tuple[str, str, str]:
+    """A terminal confirmed export. The runner can see a later tag without confirming it."""
+    runner = run_dir / 'curator-runner'
+    delivered = runner / 'delivered'
+    if runner.is_symlink():
+        raise EvaluationError('unbound runner')
+
+    def document(directory, name, schema):
+        raw = _read_frozen_bytes(directory, name)
+        if not raw or len(raw) > MAX_JSON_FILE_BYTES:
+            raise EvaluationError('missing export evidence')
+        value = loads(raw)
+        if not isinstance(value, dict) or value.get('schema') != schema:
+            raise EvaluationError('unknown export evidence')
+        return value, raw
+
+    status, _ = document(runner, 'status.json', CURATOR_RUNNER_STATUS)
+    prefix, _ = document(delivered, 'covered-prefix.json', 'curator-covered-prefix/2')
+    covered = status['covered_prefix']
+    end = covered['end']
+    number = status['latest_version']
+    if (status['session'] != session or status['state'] != 'ended'
+            or type(number) is not int or number <= 0 or covered['restore'] is not None
+            or prefix['session'] != session or prefix['restored'] is not False
+            or prefix['version'] != f'v{number}' or not is_hex32(end['operation']) or not end['actor_id']
+            or prefix['operation_id'] != end['operation'] or prefix['actor_id'] != end['actor_id']):
+        raise EvaluationError('unconfirmed or ambiguous publication')
+    drain = status['drain']
+    if drain is not None and (drain['state'] != 'drained' or drain['target_last_operation'] != end
+                              or drain['target_settled_through'] != covered['settled_through']):
+        raise EvaluationError('incomplete drain')
+    version = prefix['version']
+    value, raw = document(delivered, f'{version}.json', DELIVERED_KNOWLEDGE)
+    if value.get('version') != version:
+        raise EvaluationError('export version mismatch')
+    return version, hashlib.sha256(raw).hexdigest(), 'drained' if drain else 'no_drain'
+
+
+def _resume_link(previous: Path, manifest: dict, current: Path, successor: dict) -> bool:
+    """Compare the recorded checkpoint identity. This is not live Resume admission."""
+    before, after = manifest['lineage'], successor['lineage']
+    if (before['key'] != after['key'] or before['config_sha256'] != after['config_sha256']
+            or not is_hex64(after['parent_checkpoint_sha256']) or manifest['session'] == successor['session']):
+        return False
+    read_watch_start(current, expected_session=successor['session'], expected_claim_id=after['claim_id'],
+                     expected_manifest_sha256=file_sha256(current / 'manifest.json'))
+    terminal, receipt = verify_watch_terminal_on_disk(previous, expected_session=manifest['session'],
+        expected_claim_id=before['claim_id'], fsync_dir=False)
+    if (terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES or not receipt
+            or receipt['outcome'] != terminal['outcome'] or receipt['driver_ref']['ref'] != 'driver.json'
+            or not is_hex64(receipt['save_evidence_ref']['sha256'])):
+        return False
+    raw = _read_frozen_bytes(previous, 'driver.json')
+    if not raw or hashlib.sha256(raw).hexdigest() != receipt['driver_ref']['sha256']:
+        return False
+    driver = loads(raw)
+    if driver['schema'] != DRIVER_SCHEMA or driver['session'] != manifest['session']:
+        return False
+    checkpoint = dict(session=manifest['session'], parent_checkpoint_sha256=before['parent_checkpoint_sha256'],
+                      closeout_sha256=file_sha256(previous / 'watch-terminal.json'),
+                      save_manifest_sha256=receipt['save_evidence_ref']['sha256'], board_tip=driver['board_tip'])
+    return hashlib.sha256(canonical(checkpoint, sort_keys=True).encode()).hexdigest() == after['parent_checkpoint_sha256']
+
+
+def publication_comparison(previous: Path, manifest: dict, current: Path, successor: dict) -> dict:
+    """Missing evidence for one link must not turn into a mismatch or erase the other observations."""
+    result = dict(published_version=None, frozen_version=None, drain=None, matches=None)
+    missing = []
+    errors = (KeyError, TypeError, ValueError, OSError, EvaluationError)
+    try:
+        version, digest, drain = _publication(previous, manifest['session'])
+        result.update(published_version=version, drain=drain)
+    except errors:
+        missing.append('unconfirmed_publication')
+    try:
+        expected = successor['files']['delivered-knowledge.json']
+        frozen = read_bound_knowledge(current, expected, DELIVERED_KNOWLEDGE, strict=False)
+        if not frozen or not isinstance(frozen.get('version'), str) or not frozen['version']:
+            missing.append('unverified_opening')
+        else:
+            result['frozen_version'] = frozen['version']
+    except errors:
+        missing.append('unverified_opening')
+    try:
+        linked = _resume_link(previous, manifest, current, successor)
+    except errors:
+        linked = False
+    if not linked:
+        missing.append('unverified_resume')
+    if not missing:
+        result['matches'] = digest == expected
+    return dict(result, missing=missing)
 
 
 def _manifest_document(run_dir: Path) -> tuple[Path, dict]:

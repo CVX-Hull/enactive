@@ -242,6 +242,10 @@ test('Diagnostics separates reported player and curator spend and the estimate',
   await S.until(page, () => document.querySelector('#more-calls img')?.naturalWidth > 0);
   await go('#diagnostics/metrics', '#more-metrics .metrics dt .pv');
   assert.match(await text('#more-metrics'), /Decisions.*Milestone ladder/i);
+  await S.pick(page, fx, 'complete');
+  await S.until(page, () => document.querySelector('#more-metrics')?.textContent.includes('bytes match'));
+  assert.match(await text('#more-metrics'), /Last live delivery.*v15 → v17 · versions mismatch/is);
+  assert.match(await text('#more-metrics'), /Confirmed publication.*v17 → v17 · bytes match/is);
   await go('#diagnostics/readers', '#more-readers tbody tr');
   assert.match(await text('#more-readers'), /clock.*mode|mode.*clock/);
 });

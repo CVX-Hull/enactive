@@ -30,7 +30,7 @@ from harness.contracts import (CAMPAIGN_RECEIPT, CAMPAIGN_RUN, COMPUTER_START, C
                                DELAYED_OUTCOME_QUEUE, DELIVERED_KNOWLEDGE, HINT_RESOLUTION, PLAYER_HOST, PLAYER_HOST_INPUTS)
 from harness.curator.runner import LiveReader, Runner
 from harness.evaluation.core.pipeline import evaluate
-from harness.evaluation.core.records import EventRow, RecordWriter, StepRow, record_path
+from harness.evaluation.core.records import EventRow, MetricRow, RecordWriter, StepRow, record_path
 from harness.player.journal import Journal
 from harness.server import serve
 from harness.watch_terminal import WATCH_START_SCHEMA, write_watch_start_atomic
@@ -143,6 +143,16 @@ def recorded_runs(runs, records):
         if name != 'unfinished':
             bind_receipt(directory, session, spend=SPEND if name in ('receipt', 'partial') else None, custody=CUSTODY)
         path = evaluate(directory, FakeBinding(), records, state='live' if name == 'unfinished' else 'final')
+        if name == 'complete':
+            pair = dict(previous_run='before', run=name, opening_knowledge_version='v17',
+                        closing_knowledge_version='v15', matches=False)
+            carried = dict(previous_run='before', run=name, published_version='v17',
+                           frozen_version='v17', matches=True, drain='drained', missing=[])
+            with RecordWriter.open(path) as writer, writer.transaction():
+                writer.upsert_metrics([
+                    MetricRow('lineage.knowledge_carry', 1, dict(boundaries=[pair], matched=0), 0, 1, None),
+                    MetricRow('lineage.publication_carry', 1, dict(boundaries=[carried], matched=1), 1, 1, None),
+                ])
         if name == 'scale':
             seed_scale(path, session)
         if name == 'hostile':
