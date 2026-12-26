@@ -14,6 +14,7 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2026-12-26 | [CDDA Wilderness clean-reload verification campaign and independent adjudication (`#1558`)](2026-12-26-cdda-wilderness-clean-reload-campaign-1558.md) | run | Wilderness clean-reload live verification campaign, two admissions, --commitment-stop-usd verification, Q4 sealing, #164 cadence publication, and independent adjudication for #1558 at 5a3956be | historical |
 | 2026-12-25 | [Can RimWorld keep a window beside other Mac work?](2026-12-25-rimworld-window-and-handoff.md) | study | Windowed startup, focus, background updates and Steam handoff on one Mac build for #1528 | historical |
 | 2026-12-25 | [What can RimWorld change before a player mod takes control?](2026-12-25-rimworld-startup-writes.md) | study | Static inspection of logging, cache selection and mod loading on one Mac build for #1525 | historical |
 | 2026-12-25 | [Can this RimWorld build run beside other Mac work?](2026-12-25-rimworld-mac-inventory.md) | study | Read-only inventory of one installed Steam Mac build and limits of upstream evidence for #1517 | historical |

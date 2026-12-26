@@ -1,9 +1,9 @@
 ---
 owner: lead
-status: proposed
-review_trigger: 'When #1558 is approved, revised, or completed by live campaign adjudication'
+status: historical
 date: '2026-12-25'
 scope: 'Fresh CDDA Authentic Campaign clean-reload verification brief for #1558 verifying #1551, #1554, and #1557'
+replacement: docs/acceptance/2026-12-26-cdda-wilderness-clean-reload-campaign-1558.md
 ---
 
 # CDDA clean-reload verification brief (`#1558`)
@@ -13,7 +13,7 @@ scope: 'Fresh CDDA Authentic Campaign clean-reload verification brief for #1558 
 - **Question:** After `#1551` (`PR #1556`, `2af1b045`), `#1554` (`PR #1555`, `283e6ea1`), and `#1557` (`PR #1559`, `a5c50883`) landed on `main`, does one fresh Cataclysm: Dark Days Ahead (CDDA) Authentic Campaign (`cdda-reload-1558-r1`) pass all four frozen live-play surfaces — expiring Wilderness setup with anchor hygiene, normal application exit with earliest transient `--commitment-stop-usd` enforcement, final curator drain and billing reconciliation, and matching clean reload with live `spectator-probe/2` parity, first-pass Q4 packaging, and all seven `#164` cadence measures?
 - **Answer:** Proposed single-lineage, two-admission verification campaign (one fresh start and one planned clean Resume) under a recommended **$30 study allowance** and equal **$30 rolling lineage ceiling** (`$2.50` protected finish reserve, `$1` minimum remaining finish reserve at Resume, `$9` opening forecast, `6 h` fixed UTC window, `> 7,200 s` pre-Resume margin), using **Wilderness** as the single ordinary expiring opening constraint and `--commitment-stop-usd` (`4.5` on S01, `5.5` on S02) on `tools/campaign_supervision.py`.
 - **What is not known:** Live player adherence to the clarified `data/assignments/authentic-campaign-profile.md` from the first `update_plan` onward, live triggering of `--commitment-stop-usd` at an actual transient commitment crossing, live HTTP `403` moderation category capture (`moderation_reasons` when structured categories survive sanitization), Flex `429` deferral settlement, and actual sitting spend remain unverified before authorized live play. (Exact-HEAD compiled SDL qualification and `6/6` Chromium/Seatbelt dress rehearsal passed at `a5c50883`.)
-- **Owner decisions needed:** Live campaign execution and any finite spending envelope require a separate owner `C-SPEND` approval after this `$0` freeze, pricing, and exact-HEAD native-qualification leaf completes. This brief authorizes zero spending and zero live admissions.
+- **Owner decisions needed:** None — completed and superseded by the [adjudicated campaign record](../acceptance/2026-12-26-cdda-wilderness-clean-reload-campaign-1558.md) (`4 Pass / 0 Fail`, `auth-1558-reload-r1` revoked and archived).
 
 This brief follows the [campaign admission workflow](../workflows/campaign-admission.md), keeps `#1461` (`d8ce5f45`) and `#1548` (`0983be7a`) sealed bundles, launch claims, revoked authorizations (`auth-1461-ref-r1`, `auth-1548-reload-r1`), and verdicts completely untouched, and uses a brand-new lineage label (`cdda-reload-1558-r1`, lineage key `544fd5161fd118f2048fbb42e5835305`) and fresh authorization ID (`auth-1558-reload-r1`). Terms follow the [glossary](../glossary.md).
 
