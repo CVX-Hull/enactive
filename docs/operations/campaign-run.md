@@ -422,7 +422,7 @@ retains actual same-page admission/Pause evidence and its limits.
 During live play, keep elapsed/receipt checks short enough to meet the selected
 operator stop window. Note that periodic status snapshots can miss transient
 in-flight holds that settle between polls; pass `--commitment-stop-usd` to latch
-the earliest transient all-lane commitment crossing inside the supervisor's broker
+the first committed upward crossing inside the supervisor's broker
 process (see [Spend authorization](#spend-authorization)), and record any missed
 manual polling crossing as a protocol deviation.
 Delegate extended review when it competes with runtime
