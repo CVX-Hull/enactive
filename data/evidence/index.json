@@ -902,6 +902,67 @@
       },
       "visibility": "private"
     },
+    "cdda-reload-1548-r1-0983be7a-adjudication": {
+      "availability": "present",
+      "bytes": 8034420,
+      "cited_by": [
+        "docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-campaign-1548.md"
+      ],
+      "files": 13,
+      "manifest_sha256": "e89a203342a964bf51b2cde40e7d312b23b861e16af7564258ef0f4cf0e0f1e9",
+      "note": "Unedited independent cross-family adjudication, brief, Q4 refusal diagnostics, full store verification log, and #164 cadence/evaluation summary reports for #1548.",
+      "sources": {
+        ".": ".runtime/evaluations/campaign-1548-adjudication at 0983be7a",
+        "reports": ".runtime/evaluations/campaign-1548-reports at 0983be7a"
+      },
+      "visibility": "private"
+    },
+    "cdda-reload-1548-r1-0983be7a-campaign": {
+      "availability": "present",
+      "bytes": 6027111,
+      "cited_by": [
+        "docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-campaign-1548.md"
+      ],
+      "files": 54,
+      "manifest_sha256": "b8b37a6c6333323e2d894dba3e70619150c1594fd3fabd9a48e34e5654692cd6",
+      "note": "Campaign records for #1548: lineage head and board commits, live S01/S02 spectator probes, revoked spend ledger, OpenRouter key snapshots, qualifications, and freeze bundle.",
+      "sources": {
+        "freeze": ".runtime/evaluations/campaign-1548-freeze at 0983be7a",
+        "lineage": ".runtime/lineages/c2ca396485528465f5dbe864cd74e2fa",
+        "probes": ".runtime/evidence-staging/cdda-reload-1548-r1/probes",
+        "spend": ".runtime/spend-authorizations/auth-1548-reload-r1/ledger.sqlite3",
+        "staging": ".runtime/evidence-staging/cdda-reload-1548-r1 at 0983be7a"
+      },
+      "visibility": "private"
+    },
+    "cdda-reload-1548-r1-0983be7a-s01": {
+      "availability": "present",
+      "bytes": 143043867,
+      "cited_by": [
+        "docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-campaign-1548.md"
+      ],
+      "files": 755,
+      "manifest_sha256": "d8e1aebe27e1ed0190cb061c07059855097b2b1cefbe0121288336f5052cced0",
+      "note": "Wilderness opening sitting S01 for #1548 including terminal, frozen inputs, curator drain, and retained sources.",
+      "sources": {
+        ".": ".runtime/computer-sessions/cdda-reload-1548-r1-s01 at 0983be7a"
+      },
+      "visibility": "private"
+    },
+    "cdda-reload-1548-r1-0983be7a-s02": {
+      "availability": "present",
+      "bytes": 188107055,
+      "cited_by": [
+        "docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-campaign-1548.md"
+      ],
+      "files": 997,
+      "manifest_sha256": "f57eb7cdc47319e43d309e0f7eefaac074e17be11f7a1f91b2cd73f95a1fcea5",
+      "note": "Wilderness clean-Resume sitting S02 for #1548 including terminal, frozen inputs, curator drain, and retained sources.",
+      "sources": {
+        ".": ".runtime/computer-sessions/cdda-reload-1548-r1-s02 at 0983be7a"
+      },
+      "visibility": "private"
+    },
     "coding-agent-lead-backlog-grooming": {
       "availability": "present",
       "bytes": 689713,
