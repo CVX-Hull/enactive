@@ -977,6 +977,91 @@
       },
       "visibility": "private"
     },
+    "cdda-reload-1558-r1-5a3956be-adjudication": {
+      "availability": "present",
+      "bytes": 16415,
+      "cited_by": [
+        "docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-freeze-and-pricing-1558.md"
+      ],
+      "files": 1,
+      "manifest_sha256": "f0fb8f0d21a0cc487f95cabc1961b27dbc728fedd4d42ef647e606b309dbfd8e",
+      "note": "#1558 independent opposite-family adjudication hand-back (0 visual PNG reads; 4 Pass / 0 Fail)",
+      "sources": {
+        "adjudication": "codex-gpt-6.2-sol-xhigh-5a3956be"
+      },
+      "visibility": "private"
+    },
+    "cdda-reload-1558-r1-5a3956be-campaign": {
+      "availability": "present",
+      "bytes": 16360363,
+      "cited_by": [
+        "docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-freeze-and-pricing-1558.md"
+      ],
+      "files": 38,
+      "manifest_sha256": "1d778c0fae1cbc7511ac223f012f2809f339048be6b4403d9c1646f3ee5aa25c",
+      "note": "#1558 build/qual, dress-rehearsal.log, spectator probes + exit codes, OpenRouter key snapshots, spend ledger snapshot, and evaluator outputs",
+      "sources": {
+        "campaign": "5a3956be"
+      },
+      "visibility": "private"
+    },
+    "cdda-reload-1558-r1-5a3956be-evaluators": {
+      "availability": "present",
+      "bytes": 5673102,
+      "cited_by": [
+        "docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-freeze-and-pricing-1558.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "55f1ace152da96a93321a1b55bc5c2e6a011e6d7495abdd72ec4cbb293352a0a",
+      "note": "#1558 finalized evaluation-record/2 SQLite databases and lag-settled OpenRouter key snapshot",
+      "sources": {
+        "evaluators": "5a3956be",
+        "settled-key": "5a3956be"
+      },
+      "visibility": "private"
+    },
+    "cdda-reload-1558-r1-5a3956be-q4": {
+      "availability": "present",
+      "bytes": 2018,
+      "cited_by": [
+        "docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-freeze-and-pricing-1558.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "b9264cd35a73985d8f2af0936c863c6520b579bf9f88e7e4e31f5f8b02b159a2",
+      "note": "#1558 first-pass Q4 evidence package over sealed S01 and S02",
+      "sources": {
+        ".": "tools.campaign_evidence package@5a3956be"
+      },
+      "visibility": "private"
+    },
+    "cdda-reload-1558-r1-5a3956be-s01": {
+      "availability": "present",
+      "bytes": 91151742,
+      "cited_by": [
+        "docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-freeze-and-pricing-1558.md"
+      ],
+      "files": 629,
+      "manifest_sha256": "54ed3aa8ef05ef5489ffac03315a0b72d92973bc33561b474bbeb81f2cbb16ef",
+      "note": "#1558 CDDA Wilderness clean-reload S01 raw session bundle (5a3956be)",
+      "sources": {
+        ".": "5a3956be"
+      },
+      "visibility": "private"
+    },
+    "cdda-reload-1558-r1-5a3956be-s02": {
+      "availability": "present",
+      "bytes": 103980763,
+      "cited_by": [
+        "docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-freeze-and-pricing-1558.md"
+      ],
+      "files": 720,
+      "manifest_sha256": "e75cf25188b7147044e47241607176d6c780c2d3830872c9ec5da9ee8b3cd1c1",
+      "note": "#1558 CDDA Wilderness clean-reload S02 raw session bundle (5a3956be)",
+      "sources": {
+        ".": "5a3956be"
+      },
+      "visibility": "private"
+    },
     "coding-agent-lead-backlog-grooming": {
       "availability": "present",
       "bytes": 689713,
