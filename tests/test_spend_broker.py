@@ -168,6 +168,89 @@ def stack(tmp_path):
         upstream.close()
 
 
+def test_session_commitment_stop_latches_a_transient_hold_and_ignores_other_sessions(stack):
+    seen = []
+    ledger, broker, route = stack(Upstream(cost=Decimal('0.001')),
+                                  session_commitment_stop=(SESSION, '0.01'), notify_commitment_stop=seen.append)
+    other = broker.issue_token('curator', 'b' * 32)
+    player = broker.issue_token('player', SESSION)
+    assert post(broker, other)[0] == 200
+    assert seen == []
+
+    assert post(broker, player)[0] == 200
+    assert ledger.session_commitment(SESSION) == '0.001'
+    event, = seen
+    assert (event.session, event.lane, event.previous_usd, event.committed_usd, event.mutation) == (
+        SESSION, 'player', '0', format_usd(unit_hold(route)), 'place_hold')
+    crossing, = (row for row in broker.events if row['event'] == 'study-commitment-threshold-crossed')
+    assert crossing['threshold_usd'] == '0.01'
+    assert crossing['observed_at'] == event.observed_at
+    assert crossing['hold_id'] == event.hold_id
+    assert post(broker, player)[0] == 200
+    broker.retry_commitment_stop()
+    assert seen == [event]
+
+
+def test_above_hold_stop_retries_the_same_crossing_without_failing_settlement(stack):
+    seen = []
+
+    def notify(event):
+        seen.append(event)
+        if len(seen) == 1:
+            raise OSError('private failure detail')
+
+    ledger, broker, route = stack(Upstream(cost=Decimal('0.2')), limit='1',
+                                  session_commitment_stop=(SESSION, '0.1'), notify_commitment_stop=notify)
+    assert post(broker, broker.issue_token('curator', SESSION))[0] == 200
+    assert ledger.session_commitment(SESSION) == '0.2'
+    event, = seen
+    assert (event.lane, event.previous_usd, event.committed_usd, event.mutation) == (
+        'curator', format_usd(unit_hold(route)), '0.2', 'settle_hold')
+    failure, = (row for row in broker.events if row['event'] == 'study-stop-notify-failed')
+    assert failure['error'] == 'OSError' and 'private failure detail' not in repr(failure)
+    broker.retry_commitment_stop()
+    broker.retry_commitment_stop()
+    assert seen == [event, event]
+
+
+def test_revocation_blocks_stop_retries_and_shutdown_unsubscribes_from_shared_ledger(stack):
+    seen = []
+
+    def notify(event):
+        seen.append(event)
+        raise ValueError('failed')
+
+    ledger, broker, _ = stack(Upstream(cost=Decimal('0')), session_commitment_stop=(SESSION, '0.01'),
+                              notify_commitment_stop=notify)
+    assert post(broker, broker.issue_token('player', SESSION))[0] == 200
+    broker.revoke_all()
+    broker.retry_commitment_stop()
+    assert len(seen) == 1
+    broker.shutdown()
+    assert SESSION not in ledger._commitment_observers
+    _, unconfigured, _ = stack(Upstream(cost=Decimal('0')), ledger=ledger)
+    assert post(unconfigured, unconfigured.issue_token('player', SESSION))[0] == 200
+    assert len(seen) == 1
+    assert not any(row['event'].startswith('study-') for row in unconfigured.events)
+
+
+def test_commitment_threshold_stays_out_of_capability_status_and_refusals(stack):
+    threshold = '123.456789'
+    _, broker, _ = stack(Upstream(), session_commitment_stop=(SESSION, threshold), notify_commitment_stop=lambda _: None)
+    cap = broker.issue_token('player', SESSION)
+    connection = http.client.HTTPConnection('127.0.0.1', broker.port, timeout=5)
+    try:
+        connection.request('GET', cap['base_url'].split(str(broker.port), 1)[1] + '/v1/enactive/status')
+        response = connection.getresponse()
+        assert response.status == 204
+        assert threshold not in repr((response.getheaders(), response.read()))
+    finally:
+        connection.close()
+    status, headers, body = post(broker, cap, path='/unknown')
+    assert status == 404
+    assert threshold not in repr((cap, headers, body))
+
+
 # -- capability URLs and pinning ---------------------------------------------------------------
 @pytest.mark.parametrize('url', [
     'http://127.0.0.1:8080/cap/' + 'a' * 64, 'http://127.0.0.1:8080/cap/' + 'a' * 64 + '/'])

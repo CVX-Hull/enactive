@@ -10,7 +10,9 @@ Wire USD uses exact canonical decimal text (`harness.money`).
 from __future__ import annotations
 
 import argparse
-from contextlib import closing, contextmanager
+from collections import deque
+from collections.abc import Callable
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import MAX_EMAX, MIN_EMIN, Context, Decimal, localcontext
@@ -20,6 +22,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from urllib.parse import quote
 
@@ -136,6 +139,18 @@ class HoldDecision:
 
 
 @dataclass(frozen=True)
+class CommitmentIncrease:
+    envelope_id: str
+    session: str
+    lane: str
+    hold_id: str
+    previous_usd: str
+    committed_usd: str
+    observed_at: float
+    mutation: str
+
+
+@dataclass(frozen=True)
 class BreakerDecision:
     admitted: bool
     retry_after_seconds: int | None = None
@@ -164,6 +179,8 @@ class Ledger:
         if self.path != self.path.resolve():
             raise ValueError('Spend ledger path must be canonical and symlink-free')
         self._envelope_id: str | None = None
+        self._commitment_lock = threading.Lock()
+        self._commitment_observers: dict[str, dict[object, tuple[Callable, deque[CommitmentIncrease]]]] = {}
 
     @staticmethod
     def path_for(runtime: Path, authorization_id: str) -> Path:
@@ -290,6 +307,86 @@ class Ledger:
         db.execute('UPDATE envelopes SET unit_places = ?, tracked_units = ?, active_units = ?,'
                    ' exposure_units = ?, finish_units = ? WHERE id = ?', (places, *units, envelope['id']))
 
+    @staticmethod
+    def _session_commitment(db, envelope_id: str, session: str) -> Decimal:
+        total = Decimal(0)
+        for state, hold_usd, settled_usd in db.execute(
+                "SELECT state, hold_usd, settled_usd FROM holds WHERE envelope_id = ? AND session = ?"
+                " AND state NOT IN ('released', 'capacity_deferred')", (envelope_id, session)):
+            if state in LIVE_STATES:
+                amount = parse_usd(hold_usd)
+            else:
+                # For missing usage, settled spend plus unresolved exposure is max(held, settled).
+                amount = parse_usd(settled_usd)
+                if state == 'missing_usage':
+                    amount = max(amount, parse_usd(hold_usd))
+            total = _usd_context(total, amount).add(total, amount)
+        return total
+
+    def session_commitment(self, session: str, *, timeout: float = 5.0) -> str:
+        """Read exact all-lane commitment for one session from a read-only WAL snapshot."""
+        with self._read_connection(timeout=timeout) as db:
+            envelope_id = self._envelope_id or self._envelope(db)['id']
+            return format_usd(self._session_commitment(db, envelope_id, session))
+
+    def observe_session_commitment(self, session: str, observer: Callable[[CommitmentIncrease], None]) -> Callable[[], None]:
+        """Subscribe on this Ledger instance. Return a function that removes the subscription."""
+        subscription = object()
+        with self._commitment_lock:
+            self._commitment_observers.setdefault(session, {})[subscription] = (observer, deque())
+
+        def unsubscribe():
+            with self._commitment_lock:
+                observers = self._commitment_observers.get(session)
+                if observers is not None:
+                    removed = observers.pop(subscription, None)
+                    if removed is not None:
+                        removed[1].clear()
+                    if not observers:
+                        del self._commitment_observers[session]
+
+        return unsubscribe
+
+    def _record_commitment_increase(self, events, db, envelope_id, session, lane, hold_id, now, mutation, increase):
+        with self._commitment_lock:
+            if increase <= 0 or session not in self._commitment_observers:
+                return
+        previous = self._session_commitment(db, envelope_id, session)
+        committed = _usd_context(previous, increase).add(previous, increase)
+        events.append(CommitmentIncrease(envelope_id, session, lane, hold_id, format_usd(previous),
+                                         format_usd(committed), now, mutation))
+
+    @contextmanager
+    def _commitment_transaction(self):
+        events = []
+        ready = []
+        with ExitStack() as after_commit:
+            with self._transaction() as db:
+                yield db, events
+                if not events:
+                    return
+                # Take the queue lock before releasing SQLite's writer lock to preserve commit order.
+                after_commit.enter_context(self._commitment_lock)
+            for event in events:
+                for observer, pending in self._commitment_observers.get(event.session, {}).values():
+                    if not pending:
+                        ready.append((observer, pending))
+                    pending.append(event)
+        for observer, pending in ready:
+            while True:
+                with self._commitment_lock:
+                    if not pending:
+                        break
+                    event = pending[0]
+                try:
+                    observer(event)
+                except Exception:
+                    # Accounting already committed. Observer errors must never reach the caller.
+                    pass
+                with self._commitment_lock:
+                    if pending:
+                        pending.popleft()
+
     def status(self, *, include_holds: bool = False, now: float | None = None, timeout: float | None = None) -> dict:
         now = time.time() if now is None else now
         with self._read_connection(timeout=timeout) as db:
@@ -317,20 +414,21 @@ class Ledger:
                 identifier(value, what='correlation id')
         if not isinstance(expires_wall, (int, float)) or not 0 < expires_wall < math.inf:
             raise ValueError('Invalid hold expiry')
-        with self._transaction() as db:
+        with self._commitment_transaction() as (db, events):
             envelope = self._envelope(db, envelope_id)
             now = time.time() if now is None else now
             refused = self._refusal(db, envelope, session, lane, amount, finish_up, now)
             if refused is not None:
                 return HoldDecision(False, None, *refused)
             hold_id = secrets.token_hex(16)
+            self._record_commitment_increase(events, db, envelope_id, session, lane, hold_id, now, 'place_hold', amount)
             db.execute('INSERT INTO holds (hold_id, envelope_id, session, lane, actor_id, request_id, broker_instance_id,'
                        " hold_usd, finish_up, state, settled_usd, expires_wall, created_wall, updated_wall)"
                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'held', '0', ?, ?, ?)",
                        (hold_id, envelope_id, session, lane, actor_id, request_id, broker_instance_id,
                         format_usd(amount), int(finish_up), float(expires_wall), now, now))
             self._update_totals(db, envelope, active=amount, finish=amount if finish_up else Decimal(0))
-            return HoldDecision(True, hold_id)
+        return HoldDecision(True, hold_id)
 
     def _refusal(self, db, envelope, session, lane, amount, finish_up, now) -> tuple[str, str] | None:
         if refused := self._dispatch_refusal(envelope, now):
@@ -392,11 +490,15 @@ class Ledger:
             raise DispatchRefused(*refused)
         return envelope['expires_wall']
 
-    def _set_terminal(self, db, row, state, settled, diagnostic, now):
+    def _set_terminal(self, db, row, state, settled, diagnostic, now, *, commitment_events=None):
         settled = parse_usd(format_usd(settled))
         held = parse_usd(row['hold_usd'])
         exposure = unresolved_exposure(state, held, settled)
         committed = held if exposure else settled
+        if commitment_events is not None and committed > held:
+            increase = _usd_context(committed, held).subtract(committed, held)
+            self._record_commitment_increase(commitment_events, db, row['envelope_id'], row['session'], row['lane'],
+                                             row['hold_id'], now, 'settle_hold', increase)
         finish_delta = _usd_context(committed, held).subtract(committed, held) if row['finish_up'] else Decimal(0)
         self._update_totals(db, self._envelope(db, row['envelope_id']), tracked=settled,
                             active=held.copy_negate(), exposure=exposure, finish=finish_delta)
@@ -406,7 +508,7 @@ class Ledger:
         return dict(self._hold(db, row['hold_id']))
 
     def _finish(self, hold_id, state, settled, diagnostic, now, *, unsent=False) -> dict:
-        with self._transaction() as db:
+        with self._commitment_transaction() as (db, events):
             row = self._hold(db, hold_id)
             if row['state'] not in LIVE_STATES:
                 return dict(row)
@@ -414,7 +516,7 @@ class Ledger:
                 raise ValueError('A dispatched hold cannot be released as a pre-dispatch abort')
             if state == 'capacity_deferred' and row['state'] != 'dispatched':
                 raise ValueError('A capacity deferral requires a dispatched hold')
-            return self._set_terminal(db, row, state, settled, diagnostic, now)
+            return self._set_terminal(db, row, state, settled, diagnostic, now, commitment_events=events)
 
     def release_pre_dispatch(self, hold_id: str, *, reason: str = 'pre-dispatch-abort', diagnostic: dict | None = None,
                              now: float | None = None) -> dict:

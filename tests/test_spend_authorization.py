@@ -1,9 +1,11 @@
 """`spend-authorization/4`: one rolling pool, protected finish-up reserve, hold recovery, persisted breaker."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import FrozenInstanceError
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -47,6 +49,103 @@ def test_create_writes_schema_four_wal_and_canonical_money(tmp_path):
         assert db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
         assert {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} >= {
             'envelopes', 'holds', 'rate_breakers'}
+
+
+def test_session_commitment_counts_each_hold_once_across_lanes(tmp_path):
+    ledger = make(tmp_path, '100', '0')
+    tiny = '0.' + '0' * 40 + '1'
+    hold(ledger, 'curator', tiny)
+    ledger.mark_dispatched(hold(ledger, 'player', '2').hold_id)
+    ledger.settle_hold(hold(ledger, 'player', '4').hold_id, Decimal('3'))
+    ledger.settle_hold(hold(ledger, 'curator', '5').hold_id)
+    ledger.settle_hold(hold(ledger, 'curator', '6').hold_id, estimated_usd=Decimal('1'))
+    ledger.settle_hold(hold(ledger, 'curator', '7').hold_id, estimated_usd=Decimal('8'))
+    ledger.release_pre_dispatch(hold(ledger, 'player', '10').hold_id)
+    deferred = hold(ledger, 'curator', '10').hold_id
+    ledger.mark_dispatched(deferred)
+    ledger.defer_capacity(deferred, diagnostic={})
+    hold(ledger, 'player', '40', session='other-session')
+    with ledger._transaction():
+        assert ledger.session_commitment(SESSION, timeout=0.1) == '24.' + '0' * 40 + '1'
+    assert ledger.session_commitment('other-session') == '40'
+    assert ledger.session_commitment('unknown-session') == '0'
+
+
+def test_commitment_observer_runs_after_commit_and_retains_transient_amounts(tmp_path):
+    ledger = make(tmp_path)
+    events, snapshots = [], []
+
+    def observe(event):
+        events.append(event)
+        # A separate connection can see the committed hold and acquire the writer lock.
+        with ledger._transaction(timeout=0.1):
+            snapshots.append(ledger.session_commitment(SESSION))
+
+    with sqlite3.connect(ledger.path) as db:
+        ddl = db.execute('SELECT sql FROM sqlite_master ORDER BY name').fetchall()
+        unsubscribe = ledger.observe_session_commitment(SESSION, observe)
+        first = hold(ledger, usd='1.25').hold_id
+        ledger.release_pre_dispatch(first)
+        second = hold(ledger, 'curator', '1').hold_id
+        ledger.mark_dispatched(second)
+        ledger.settle_hold(second, estimated_usd=Decimal('2.75'))
+        ledger.settle_hold(second, Decimal('3'))  # Terminal and idempotent.
+        unsubscribe()
+        hold(ledger, 'curator')
+        assert db.execute('PRAGMA user_version').fetchone() == (4,)
+        assert db.execute('SELECT sql FROM sqlite_master ORDER BY name').fetchall() == ddl
+
+    assert snapshots == ['1.25', '1', '2.75']
+    assert [(e.hold_id, e.lane, e.previous_usd, e.committed_usd, e.mutation) for e in events] == [
+        (first, 'player', '0', '1.25', 'place_hold'),
+        (second, 'curator', '0', '1', 'place_hold'),
+        (second, 'curator', '1', '2.75', 'settle_hold'),
+    ]
+    assert all(e.envelope_id == ledger.envelope_id and e.session == SESSION and e.observed_at > 0 for e in events)
+    with pytest.raises(FrozenInstanceError):
+        events[0].session = 'other-session'
+
+
+def test_observer_failure_cannot_undo_hold_or_settlement(tmp_path):
+    ledger = make(tmp_path)
+    calls = []
+
+    def fail(event):
+        calls.append(event.mutation)
+        raise OSError('notification failed')
+
+    ledger.observe_session_commitment(SESSION, fail)
+    decision = hold(ledger)
+    assert decision.admitted
+    assert ledger.settle_hold(decision.hold_id, Decimal('2'))['state'] == 'settled'
+    assert ledger.session_commitment(SESSION) == '2'
+    assert calls == ['place_hold', 'settle_hold']
+
+
+def test_concurrent_commitment_crossings_deliver_in_commit_order_without_blocking_writes(tmp_path):
+    ledger = make(tmp_path)
+    entered, unblock = threading.Event(), threading.Event()
+    events = []
+
+    def observe(event):
+        events.append(event)
+        if len(events) == 1:
+            entered.set()
+            unblock.wait(3)
+
+    ledger.observe_session_commitment(SESSION, observe)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(hold, ledger, 'curator', '2')
+        try:
+            assert entered.wait(2)
+            ledger.release_pre_dispatch(events[0].hold_id)
+            second = pool.submit(hold, ledger, 'player', '3').result(1)
+            assert ledger.session_commitment(SESSION) == '3'
+            assert len(events) == 1
+        finally:
+            unblock.set()
+    assert [event.hold_id for event in events] == [first.result().hold_id, second.hold_id]
+    assert [(event.previous_usd, event.committed_usd) for event in events] == [('0', '2'), ('0', '3')]
 
 
 def test_totals_and_admission_preserve_usd_digits_beyond_default_decimal_precision(tmp_path):

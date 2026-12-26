@@ -1,6 +1,7 @@
 """Crash and concurrency checkpoints at the supervisor's actual publication boundary."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from decimal import Decimal
 from http.client import HTTPConnection
 import json
 import os
@@ -17,6 +18,7 @@ from unittest.mock import Mock
 import pytest
 
 from harness.computer.launch import group_alive
+from harness.finish_up import CAUSE_OPERATOR, FINISH_UP_REQUEST, read_finish_up_request, request_finish_up
 from harness.jsonio import file_sha256
 from harness.server import serve
 from harness.watch_terminal import (
@@ -25,6 +27,7 @@ from harness.watch_terminal import (
 from tests.test_campaign_resume import QUIT_TAIL, put, quit_eof_record, sealed_with_driver
 from tests.test_campaign_resume import launched as resume_launched
 from tests.test_campaign_run import CAPS, CLAIM, COMMIT, SESSION, package
+from tests.wait_helpers import wait_for
 from harness.computer.store import SessionStore
 
 
@@ -36,6 +39,7 @@ from tools import campaign_resume as resume
 from tools.campaign_resume import atomic_sidecar
 from tools.campaign_watch import gateway
 from tools.lineage_head import Lineage, supervisor_live
+from tools.spend_authorization import Ledger
 
 
 def _clean(directory):
@@ -767,6 +771,130 @@ def _never_admitted(run, *, released=False):
     assert not list(run.glob('actors*')) and not (run / 'private' / 'admission-release.json').exists()
     assert (run / 'released').exists() is released
     assert not supervisor_live(run)
+
+
+@pytest.mark.parametrize('scenario', ['transient', 'disk-pressure', 'spend-reserve-reached', 'envelope-expiring',
+                                     'retry', 'pause-before', 'pause-during'])
+def test_supervised_session_commitment_stop(tmp_path, monkeypatch, scenario):
+    real_broker = guard._broker
+    run, profile, lineage, _, ports = _handshake(tmp_path, monkeypatch)
+    route = json.loads((run / 'route.json').read_bytes())
+    manifest_before = (run / 'manifest.json').read_bytes()
+    Ledger.create(profile['lineage']['key'], '10', '1', '2099-01-01T00:00:00Z',
+                  path=Ledger.path_for(tmp_path / '.runtime', profile['authorization']['id']),
+                  policy_sha256=profile['authorization']['policy_sha256'])
+    # Use the real broker wiring and a ledger-only workload. All spawned children are stand-ins.
+    brokers = []
+    threshold = '1.23456789'
+    observed_at = time.time()
+    calls = []
+    notify_entered, release_notify = threading.Event(), threading.Event()
+
+    def build_broker(profile, _route, config, directory, **options):
+        broker, caps, expires = real_broker(profile, route, config, directory, **options)
+        brokers.append(broker)
+        if scenario == 'envelope-expiring':
+            expires = time.time() + profile['finish_up']['grace_seconds'] / 2
+        return broker, caps, expires
+
+    def publish(directory, session, cause, observed=None, hard_deadline=None, **options):
+        if cause == CAUSE_OPERATOR:
+            calls.append((observed, threading.current_thread()))
+            if scenario == 'retry' and len(calls) == 1:
+                raise OSError('transient finish-up write failure')
+            if scenario == 'pause-during':
+                notify_entered.set()
+                assert release_notify.wait(5)
+        return request_finish_up(directory, session, cause, observed, hard_deadline, **options)
+
+    monkeypatch.setattr(guard, '_broker', build_broker)
+    monkeypatch.setattr(guard, 'request_finish_up', publish)
+
+    def spawn(argv, **kwargs):
+        assert threshold not in repr((argv, kwargs['env']))
+        if 'harness.viewer' in argv:
+            return viewer_double(argv, kwargs)
+        if 'tools.campaign_run' in argv:
+            return custodian_double(run, profile, '''
+while not (_run / 'fixture-done').exists():
+    time.sleep(.01)
+''', [], kwargs)
+        return subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+
+    if scenario in ('disk-pressure', 'spend-reserve-reached'):
+        request_finish_up(run, SESSION, scenario)
+    prior = read_finish_up_request(run, SESSION)
+
+    def drive():
+        try:
+            assert wait_for((run / 'released').exists, timeout=5)
+            broker, = brokers
+            ledger = broker.ledger
+            winner = prior
+            if scenario == 'envelope-expiring':
+                assert wait_for((run / FINISH_UP_REQUEST).exists, timeout=5)
+                winner = read_finish_up_request(run, SESSION)
+                assert winner['cause'] == scenario and winner['hard_deadline'] is not None
+            if scenario == 'pause-before':
+                assert _pause_http(ports[0])[0] == 200
+
+            def cross():
+                decision = ledger.place_hold(ledger.envelope_id, SESSION, 'curator', '2', broker.instance_id,
+                                             time.time() + 30, now=observed_at)
+                assert decision.admitted
+                ledger.settle_hold(decision.hold_id, Decimal('0.01'))
+                assert ledger.session_commitment(SESSION) == '0.01'
+
+            if scenario == 'pause-during':
+                with ThreadPoolExecutor(1) as notifier:
+                    crossing = notifier.submit(cross)
+                    try:
+                        assert notify_entered.wait(5)
+                        assert _pause_http(ports[0])[0] == 200
+                        assert not crossing.done()
+                    finally:
+                        release_notify.set()
+                    crossing.result(timeout=5)
+            else:
+                cross()
+                if scenario == 'pause-before':
+                    assert read_finish_up_request(run, SESSION) is None
+                    assert calls == []
+                elif scenario == 'retry':
+                    assert wait_for((run / FINISH_UP_REQUEST).exists, timeout=5)
+                    assert calls == [(observed_at, threading.current_thread()), (observed_at, threading.main_thread())]
+                    assert any(e['event'] == 'study-stop-notify-failed' and e['error'] == 'OSError' for e in broker.events)
+                else:
+                    assert calls == [(observed_at, threading.current_thread())]
+
+            if winner is not None:
+                assert read_finish_up_request(run, SESSION) == winner
+            elif scenario != 'pause-before':
+                record = read_finish_up_request(run, SESSION)
+                assert (record['schema'], record['cause'], record['observed_at']) == (
+                    'finish-up-request/1', CAUSE_OPERATOR, observed_at)
+                assert threshold not in repr(record)
+        finally:
+            (run / 'fixture-done').touch()
+
+    with ThreadPoolExecutor(1) as operator:
+        driving = operator.submit(drive)
+        terminal = guard.run_supervised(run, popen=spawn, upstream_override='http://127.0.0.1:9',
+                                        commitment_stop_usd=threshold)
+        driving.result(timeout=5)
+    assert (run / 'manifest.json').read_bytes() == manifest_before
+    if scenario.startswith('pause-'):
+        assert terminal['outcome'] == 'paused'
+        assert lineage.read()[0]['claim']['state'] == 'paused_terminal'
+
+
+@pytest.mark.parametrize('threshold', ['0', '-1', '1.0', '1e-3', 'NaN'])
+def test_supervision_rejects_invalid_commitment_stop_before_launch(tmp_path, monkeypatch, threshold):
+    preflight = Mock(side_effect=AssertionError('preflight ran with an invalid threshold'))
+    monkeypatch.setattr(guard, 'preflight', preflight)
+    with pytest.raises(ValueError, match='(canonical USD|positive USD)'):
+        guard.main(['--run', str(tmp_path), '--commitment-stop-usd', threshold])
+    preflight.assert_not_called()
 
 
 @pytest.mark.parametrize('failure', ['viewer', 'custodian-timeout', 'curator'])
