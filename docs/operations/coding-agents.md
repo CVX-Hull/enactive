@@ -179,12 +179,11 @@ checkout or a worktree, with the main checkout's Python
   not commit, merge or push.
 
 [Delegate definitions](../../.agents/delegates.json) supply the starts below and say
-how each coding agent's reply and usage are read. The starts are observed through
-Codex CLI `0.178.0`, Claude Code `2.1.339`/`2.1.341` and Antigravity CLI `1.6.1` (`23`
-active local Antigravity selectors including `gemini-helium-{low,medium,high,xhigh}`
-with `gemini-pro-orchestrator-argon` removed, non-interactive `agy usage`, and `2/2`
-`gemini-helium` `1.6.1` locator smoke checks in the
-[18 December Helium record](../acceptance/2026-12-18-gemini-helium-selector-and-routing-update-987.md)). The
+how each coding agent's reply and usage are read. The [catalog inspection](../acceptance/2026-12-26-project-retrospective-and-engineering-routes-1565.md#catalog-and-public-comparison)
+covers Codex CLI `0.178.0`, Claude Code `2.1.358` and Antigravity CLI `1.6.4`.
+To inspect availability, use listed Codex model entries, expand **More models**
+in Claude Code's `/model` picker without saving a selection, or run `agy models`.
+Count distinct models separately from effort variants and aliases. The
 [attempts ledger](../../data/evaluation/coding-agent-attempts.jsonl) holds outcomes
 on repository tasks. Evidence recorded before this change came from earlier starts with
 sandboxes, permission limits or file-only wrappers; it describes those starts, not these.
@@ -206,7 +205,7 @@ a `#1299` explorer run (`empty_reply` until re-run with a no-shell brief); on CL
 and on CLI `1.6.1`, a read-only `gemini-helium` `low` `locator` shell smoke check passed
 (`6 s`, `0 B` `stderr`;
 [18 December Helium record](../acceptance/2026-12-18-gemini-helium-selector-and-routing-update-987.md)).
-Broader shell execution on `1.5.30`–`1.6.1` remains unverified beyond trivial read-only
+Broader shell execution remains unverified here beyond trivial read-only
 locator commands; keep headless Antigravity briefs no-shell unless re-verified.
 
 | Role | Codex | Claude Code | Antigravity |

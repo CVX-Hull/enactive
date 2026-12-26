@@ -83,7 +83,7 @@ A crashed worker or failed command fails the profile.
 
 | Profile | Runs on | Additional checks | Supported claim |
 | --- | --- | --- | --- |
-| Full (also the default local command) | A pull request with any change outside the other profiles | Portable pytest suite (up to eight xdist workers) and every suite in `BROWSER_SUITES`. The 72-hour soak runs on its storage, projection and curator runner paths. | Full portable regression; native build and gameplay remain separate |
+| Full (also the default local command) | A pull request with any change outside the other profiles | Portable pytest suite (up to eight xdist workers) and every suite in `BROWSER_SUITES`. The synthetic 72-hour soak runs for scale-sensitive paths and when the selector cannot establish the change set. | Full portable regression; native build and gameplay remain separate |
 | Editorial | A pull request changing only eligible documents | None | Document and structural validation only |
 | Records | A pull request confined to the records allowlist and eligible documents | Run ledger, retained evidence, document and record-index checks, delegation and host-neutrality tests, and viewer API catalog coverage | Record and consumer validation |
 | Viewer | A pull request confined to viewer paths, optionally with eligible documents and the coding-agent attempts ledger | Viewer API, frames, campaign watch, routine scale viewer projection, isolation, runtime purge, attempts ledger and boundary tests, plus every suite in `BROWSER_SUITES` | Contained viewer and boundary regression |
