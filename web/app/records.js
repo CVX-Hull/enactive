@@ -327,9 +327,9 @@ function prefixText(prefix) {
   return `${end} · restore ${known(prefix.restore, 'seq')} to ${versionNumber(prefix.restore.target_version)} at ${wallText(prefix.restore.wall)}`;
 }
 
-function drainText(drain) {
-  if (drain === null) return 'none requested';
-  if (!drain || drain === 'unknown') return 'unknown';
+function drainText(status) {
+  const {drain} = status;
+  if (!drain || drain === 'unknown') return known(status, 'drain', 'none recorded');
   return `${known(drain, 'state')} · target ${known(drain, 'target_settled_through')} settled · ${known(drain, 'confirmed_covered_ops')} confirmed covered of ${known(drain, 'examined_ops')} examined`;
 }
 
@@ -351,8 +351,11 @@ export function HygieneFacts({status}) {
 
 function CoverageSignals({status}) {
   const breaker = status.rate_breaker;
-  return html`<dt>Ingestion breaker</dt><dd>${known(breaker, 'state')} · ${known(breaker, 'failures')} consecutive ingestion failures</dd>
-    <dt>Drain</dt><dd class="wrapany">${drainText(status.drain)}</dd>`;
+  const description = breaker && breaker !== 'unknown'
+    ? `${known(breaker, 'state')} · ${known(breaker, 'failures')} consecutive ingestion failures`
+    : known(status, 'rate_breaker', 'unknown');
+  return html`<dt>Ingestion breaker</dt><dd>${description}</dd>
+    <dt>Drain</dt><dd class="wrapany">${drainText(status)}</dd>`;
 }
 
 /** The status highlights in the card, and the full status below the snapshot timings. */

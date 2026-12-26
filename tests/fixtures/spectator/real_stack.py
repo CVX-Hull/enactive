@@ -384,7 +384,7 @@ class LiveRun:
 
 
 def paired_runner_status(directory, runs, scenario):
-    """Give both real routes the same status snapshot, apart from session identity."""
+    """Match runner values across routes, with distinct session IDs and snapshot times."""
     hygiene = {
         'drained': dict(state='ingestion-due', pending_count=13, last_version=None),
         'reset': dict(state='eligible', pending_count=0, last_version=2),
@@ -399,10 +399,14 @@ def paired_runner_status(directory, runs, scenario):
                         unexamined_ops=0, drain=dict(state='drained', target_settled_through=25,
                             target_last_operation=end, deadline_wall=snapshot['updated_wall'],
                             examined_ops=25, confirmed_covered_ops=25))
+    elif scenario == 'unavailable':
+        # Exercise the real projection's parent-level withholding markers.
+        snapshot.update(drain='private/drain', rate_breaker='private/breaker')
     for key, run in [('live', directory), ('complete', runs / 'complete')]:
         path = run / 'curator-runner' / 'status.json'
         path.parent.mkdir(exist_ok=True)
-        atomic_sidecar(path, dict(snapshot, session=SESSIONS[key]), replace=True)
+        written = snapshot['updated_wall'] - (1 if key == 'complete' else 0)
+        atomic_sidecar(path, dict(snapshot, session=SESSIONS[key], updated_wall=written), replace=True)
 
 
 def curator_inputs(directory):

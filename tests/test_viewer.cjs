@@ -236,6 +236,7 @@ for (const [runnerCase, state, windows, version] of [
     await S.ready(page);
     const facts = selector => page.$$eval(selector + ' dt', terms => Object.fromEntries(terms.map(term =>
       [term.innerText, term.nextElementSibling.innerText.replace(/\s+/g, ' ').trim()])));
+    let liveStamp;
     for (const run of ['live', 'complete']) {
       if (run === 'complete') {
         await go('#watch', '#tl');
@@ -252,14 +253,24 @@ for (const [runnerCase, state, windows, version] of [
       await disclosure('.runnerbox');
       await S.visible(page, '[data-runner-facts]');
       const coverage = await facts('#cur-runner');
-      for (const selector of ['#cur-hygiene', '[data-runner-facts]']) {
-        const rows = await facts(selector);
+      const details = await facts('[data-runner-facts]');
+      const stamp = new Date(data.runner.status.updated_wall * 1000).toISOString().replace('.000Z', 'Z');
+      if (run === 'live') liveStamp = stamp;
+      else assert.notEqual(stamp, liveStamp);
+      assert.equal(details['Status written'].split(' · ')[0], stamp);
+      for (const rows of [coverage, details]) {
+        if (runnerCase === 'unavailable') {
+          assert.match(rows.Drain, /^withheld/);
+          assert.match(rows['Ingestion breaker'], /^withheld/);
+        } else if (runnerCase === 'drained') assert.match(rows.Drain, /^drained .*25 confirmed covered of 25 examined/);
+        else assert.equal(rows.Drain, 'none recorded');
+      }
+      for (const rows of [await facts('#cur-hygiene'), details]) {
         assert.equal(rows['Confirmed ingestion windows'],
           `${windows} Since the last completed hygiene attempt, or since session start if none has finished.`);
         assert.equal(rows['Last published hygiene version'], String(version ?? 'none'));
         if (runnerCase === 'drained') {
           assert.match(rows['Last hygiene decision'], /^ingestion-due .*drain.*earlier decision/i);
-          assert.match(selector === '#cur-hygiene' ? coverage.Drain : rows.Drain, /^drained .*25 confirmed covered of 25 examined/);
           assert.equal(coverage.Unexamined, '0 operations');
           assert.equal(coverage.Unconfirmed, '0 operations');
         } else if (state === 'cooldown') assert.match(rows['Hygiene breaker'], /^cooldown .*timer/);
