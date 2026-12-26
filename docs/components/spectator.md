@@ -65,6 +65,10 @@ bar shows its `seq`, `settled_through`, `storage` (evicted frames, free disk, lo
 verification. A failed spectator image read reports unavailable without calling
 actor-side source-failure fencing, so it never affects actor capture or input integrity.
 Browser reads do not select a player store or create observations.
+Under **Source → Record and storage**, a finish-up ID means storage saw a
+request under pressure. Without an ID the request state is unknown. An
+[operator request](../operations/pause-timeout.md#request-finish-up) can exist
+without storage pressure. An ID does not prove delivery or completion.
 `POST /api/pause` accepts `{}` and bypasses actor/executor/DB waits. Its
 `computer-pause/1` response identifies the actual receiving session and original
 stop facts. Authenticated actor tools use `/api/tool`; source reads use

@@ -77,7 +77,9 @@ function renderAllowances() {
   const st = latest && latest.storage;
   const rows = latest ? [['Sequence', `${val(latest.seq)} · settled through ${val(latest.settled_through)}`],
     ['Frames evicted', val(st && st.evicted_count)], ['Free disk', bytes(st && st.available_bytes)],
-    ['Log size', bytes(st && st.wal_bytes)], ['Finish-up', st && st.finish_up_id ? String(st.finish_up_id) : 'not requested']]
+    ['Log size', bytes(st && st.wal_bytes)],
+    // Storage samples request IDs only under pressure. Other causes can leave this field empty.
+    ['Finish-up', st?.finish_up_id ? `Request recorded by storage · ${st.finish_up_id}` : 'Unknown from storage']]
     : [['Status', 'No status reported.']];
   $('allowance-list').replaceChildren(...rows.flatMap(([name, text]) => [el('dt', '', name), el('dd', '', text)]));
 }
