@@ -36,7 +36,8 @@ share that lineage's rolling envelope. Each run has a frozen package that
 references the limit without receiving a separate allocation.
 The lead checks the scope and
 [frozen authorization](operations/campaign-run.md#spend-envelope) at each admission.
-The lead tracks provider-reported costs and unpriced attempts.
+The lead [accepts returned charges directly](decisions/owner-decisions.md#trust-returned-provider-costs)
+and tracks unpriced attempts separately. There is no routine billing audit.
 A balance left on one start does not authorize another start or a retry.
 
 **Actual-spend admission.** Within the approved scope, the lead may admit runs
