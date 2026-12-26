@@ -372,7 +372,7 @@ def test_terminal_quit_input_lost_to_normal_exit_advances_and_resumes(tmp_path, 
     prompt_1 = _actor_prompt(successor, profile, 1)
     prompt_2 = _actor_prompt(successor, profile, 2)
     opening = _actor_opening(profile, 1)
-    handoff = _actor_opening(profile, 2)
+    handoff = _actor_opening(profile, 2, transition='handoff')
     for prompt in (prompt_1, prompt_2):
         assert prompt.encode().startswith(mission)
         assert 'Verified clean Resume.' not in prompt
