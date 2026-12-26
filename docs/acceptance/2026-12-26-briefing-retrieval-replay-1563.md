@@ -21,8 +21,9 @@ did not add evidence. Neither intervention can fix an unpublished observation.
 
 Used the sealed S01 and S02 actor-1 bundles for
 `cdda-reload-1558-r1-5a3956be` and `cdda-reload-1548-r1-0983be7a`.
-The ranking modules match both deployed commits. Offline analysis at
-`07d1385e` used Python and Node, no generation or native execution and $0 in
+The ranking modules match both deployed commits. Offline analysis used Python and Node on the tree merged as `43378d5f`.
+The one-off analysis scripts were local. The method and grades below are
+the durable record. There was no generation or native execution and $0 in
 campaign charges. No writes to source evidence. Counts are appearances unless
 marked distinct. These are two exposed lineages, each with repeated decisions.
 
@@ -72,7 +73,7 @@ briefing plus reservation across variants was 21,045 on #1558 and 23,987 on
 #1548. No simulated choice feeds a later request.
 
 1. **Expired setup.** Both creation summaries described completed setup by
-   their first briefing (`antoine-andrew-live-start` or
+   their first appearance (`antoine-andrew-live-start` or
    `minh-wilderness-start-opened` was already present). Treat the summary as
    low priority for play, without asserting all its attributes expired.
    Stable-partition these two IDs last among ordinary unfiled fact positions
@@ -92,16 +93,18 @@ briefing plus reservation across variants was 21,045 on #1558 and 23,987 on
 | Outcome | #1558 | #1548 |
 | --- | --- | --- |
 | Setup row / pointer appearances, baseline → demotion | 13 / 10 → 3 / 1 | 8 / 0 → 4 / 1 |
-| Briefings with changed membership after demotion | 10 | 4 |
+| Briefings with changed row membership after demotion | 10 | 4 |
 | Promoted rows / lost rows | 10 / 10 | 5 / 5 |
 | Clearly relevant gains / losses under the rubric | 3 / 0 | 3 / 1 |
-| Recency changed row order / pointer lists / membership | 1 / 2 / 0 | 0 / 0 / 0 |
-| Reversal changed first three index positions as a group / membership | 25 / 0 | 27 / 0 |
+| Recency changed row order / pointer lists / row membership | 1 / 2 / 0 | 0 / 0 / 0 |
+| Reversal changed first three index positions as a group / row membership | 25 / 0 | 27 / 0 |
 
 A helpful row supplies an observed resource, constraint or method for the
 then-active Board task. Count only direct support under one analyst's reading.
 Generic proximity, a plausible later project or a later read earns no credit.
-For audit, the complete membership changes follow. Every promoted row was
+No active item in the affected requests called for creation ratings or
+initial settings, so no setup loss earned direct credit. The row changes
+follow. Every promoted row was
 already a pointer. Every lost row was setup except the interruption below.
 
 - #1558 S01 credited dirty frozen soup at request 267, completed boiling at
@@ -117,6 +120,27 @@ already a pointer. Every lost row was setup except the interruption below.
   appearances of a generic safe-mode message (306 and S02 opening) might
   help but do not identify a current threat. No generalization from one loss.
 
+**Pointer effects.** Each overflow list holds only three IDs. Demotion
+therefore nearly removed setup from view. Counting rows and pointers
+together, it disappeared from 19/23 previously exposed briefings in #1558
+and 3/8 in #1548. The underlying record remained searchable. Pointers
+carry no prose, so the direct-support scores above exclude pointer-only
+changes.
+
+- #1558 lost 20 pointers (ten promoted to rows and ten setup pointers)
+  and gained 20 (one setup demotion and 19 previously unlisted IDs).
+  New exposures in S01 request order were mission failure, bathroom
+  supplies twice, soup pickup, nearby water and flint, flashlight and
+  burdock. S02 added starch recipe, cycles, fodder recipe, basement
+  supplies, boiled water, campsite food menu twice, bathroom water,
+  bowl craft, toilet refill, post-craft supplies and dampness.
+- #1548 lost five pointers to promotion and gained five. Setup and
+  the interrupted craft moved from rows to pointers. The three newly
+  listed entries were world settings, dog sightings and weapon inputs.
+  In particular, the displaced warning was still retrievable by ID.
+- Recency alone swapped two #1558 frozen-oil pointers for the later
+  label at S02 request 72 and pickup at 532. No transfer pointer changed.
+
 ## Capped retrieval
 
 Score the returned **record** against the contemporaneous stated intent. Give
@@ -129,11 +153,15 @@ snippet alone and recall over all possible answers remain unknown.
 
 | Campaign | Relevant in first ten | No credited hit | First three, baseline / recency / reversal |
 | --- | ---: | ---: | --- |
-| #1558 | 115/390 (29.5%) | 4/39 | 51 / 51 / 19 of 117 |
+| #1558 | 113/390 (29.0%) | 4/39 | 50 / 51 / 19 of 117 |
 | #1548 | 29/130 (22.3%) | 2/13 | 13 / 13 / 8 of 39 |
 
 Demotion changes only the briefing. Neither ordering changes precision at ten.
-One changed grade per capped query would move that estimate by ten percentage
+At #1558 S02 request 505, the pickup bears directly on whether the campsite
+still offers the jug. Counting its two older location hits as topical also
+would raise the total to 115 and baseline first-three credits to 51. The
+stricter grades exclude both. At 295 none of the jug sightings answers how
+to cook. One changed grade per capped query would move that estimate by ten percentage
 points. The following one-based credited ranks allow rescoring. Take capped
 calls in host order across S01 then S02, including separate calls on the
 same request. `X` means rank ten and `-` means none.
@@ -141,11 +169,14 @@ same request. `X` means rank ten and `-` means none.
 ```text
 #1558 S01  156789 12345 12346789
 #1558 S02  1234567 79X - 2345 2356 35 14 3456 346 139 - 4689 1 2 1 458X 12
-           2378 234 2589 1 1 34 2345678X 279X 1 1234567 3 37 23 1 - - 23456X 123 3
+           2378 234 2589 1 1 34 2345678X 9X 1 1234567 3 37 23 1 - - 23456X 123 3
 #1548 S02  59 68 25 2 129 123 123457X 12 - 89 X - 3458
 ```
 
 ## Cases and disposition
+
+The following cases are from #1558. The single empty query on transfer
+(#1548 S01 request 282, bleeding at v9) remains unclassified.
 
 - **Unavailable then.** S01 request 386 returned no bowl hit at v11
   (coverage through step 325). The two sources for the step-360 recipe
