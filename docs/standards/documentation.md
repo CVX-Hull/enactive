@@ -165,7 +165,7 @@ project in the source table.
 | --- | --- | --- | --- |
 | Link and publication date | What was read | Where the evidence stops applying | What the evidence supports here |
 
-Run `python -m tools.documents --write` to regenerate the tables in the
+Run `.venv/bin/python -m tools.documents --write` to regenerate the tables in the
 [research index](../research.md). When the question is settled, mark the research
 page `historical` and link it from the page that owns any resulting rule.
 

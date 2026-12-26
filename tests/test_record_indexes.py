@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tools import documents
 
 
@@ -80,7 +82,7 @@ def test_index_lists_records_newest_first_and_detects_staleness(tmp_path):
     (tmp_path / "docs/design").mkdir()
     record(tmp_path, "2026-01-01-old.md", "2026-01-01", "First | piped", "Old record")
     record(tmp_path, "2026-02-01-new.md", "2026-02-01", "Second", "New record")
-    assert documents.check_indexes(tmp_path) == [f"{i}: stale; run python -m tools.documents --write"
+    assert documents.check_indexes(tmp_path) == [f"{i}: stale; run .venv/bin/python -m tools.documents --write"
                                                   for i in documents.INDEXES]
     for index in documents.INDEXES:
         (tmp_path / index).write_text(documents.render_index(tmp_path, index))
@@ -89,7 +91,7 @@ def test_index_lists_records_newest_first_and_detects_staleness(tmp_path):
     new, old = text.index("[New record](2026-02-01-new.md)"), text.index("[Old record](2026-01-01-old.md)")
     assert new < old and "First \\| piped" in text and "index.md)" not in text.split("| --- |")[-1]
     record(tmp_path, "2026-03-01-added.md", "2026-03-01", "Third", "Added")
-    assert documents.check_indexes(tmp_path) == ["docs/acceptance/index.md: stale; run python -m tools.documents --write"]
+    assert documents.check_indexes(tmp_path) == ["docs/acceptance/index.md: stale; run .venv/bin/python -m tools.documents --write"]
 
 
 def test_decision_index_lists_only_numbered_records_and_links_replacements(tmp_path):
@@ -118,7 +120,7 @@ def test_decision_index_lists_only_numbered_records_and_links_replacements(tmp_p
     (tmp_path / "docs/replacement reference.md").write_text("No heading.\n")
     older.write_text(older.read_text().replace("docs/decisions/001-new.md", "docs/replacement reference.md"))
     assert "[replacement reference.md](../replacement%20reference.md)" in documents.render_index(tmp_path, index)
-    assert documents.check_indexes(tmp_path) == [f"{index}: stale; run python -m tools.documents --write"]
+    assert documents.check_indexes(tmp_path) == [f"{index}: stale; run .venv/bin/python -m tools.documents --write"]
     # A fragment stays on the link, and a file that is not Markdown is named, not titled.
     older.write_text(older.read_text().replace("docs/replacement reference.md", "docs/decisions/001-new.md#later"))
     assert "| [Later ADR](001-new.md#later) |" in documents.render_index(tmp_path, index)
@@ -221,6 +223,26 @@ def test_research_metadata_applies_to_every_status_and_current_openings(tmp_path
         assert documents.check_metadata(root) == []
 
 
+@pytest.mark.parametrize("marker_order", [(), ("start",), ("end",), ("start", "start", "end"),
+                                            ("start", "end", "end"), ("end", "start")])
+def test_malformed_research_markers_are_rejected_without_writes(tmp_path, monkeypatch, capsys, marker_order):
+    markers = {"start": documents.RESEARCH_TABLES_START, "end": documents.RESEARCH_TABLES_END}
+    root = metadata_root(tmp_path)
+    for index in documents.INDEXES:
+        target = root / index
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(documents.render_index(root, index))
+    path = root / documents.RESEARCH_PAGE
+    original = "\r\n".join(["# Research", *(markers[name] for name in marker_order), "Keep this.\n"]).encode()
+    path.write_bytes(original)
+    error = "docs/research.md: missing or malformed generated research-table markers"
+    assert documents.check_indexes(root) == [error]
+    monkeypatch.setattr(documents, "ROOT", root)
+    assert documents.main(["--write"]) == 1
+    assert error in capsys.readouterr().err
+    assert path.read_bytes() == original
+
+
 def test_research_tables_staleness_and_write_preserve_surrounding_prose(tmp_path, monkeypatch):
     root = metadata_root(tmp_path)
     for name, status, stamp in (
@@ -237,11 +259,9 @@ def test_research_tables_staleness_and_write_preserve_surrounding_prose(tmp_path
     before = f"# Research\r\n\r\nKeep this.\r\n{documents.RESEARCH_TABLES_START}"
     after = f"{documents.RESEARCH_TABLES_END}\r\n\r\nKeep this too.\n"
     path = root / "docs/research.md"
-    path.write_bytes(before.encode())
-    assert documents.check_indexes(root) == []  # no complete marker pair
     original = (before + "\r\n\r\nOld tables.\r\n\r\n" + after).encode()
     path.write_bytes(original)
-    assert documents.check_indexes(root) == ["docs/research.md: stale; run python -m tools.documents --write"]
+    assert documents.check_indexes(root) == ["docs/research.md: stale; run .venv/bin/python -m tools.documents --write"]
     assert path.read_bytes() == original
     rendered = documents.render_research_tables(root)
     assert rendered.splitlines() == [

@@ -132,11 +132,11 @@ read-only audit when grooming calls for checking the issue hierarchy.
 
 ```sh
 gh project item-list 2 --owner CVX-Hull --query 'repo:CVX-Hull/enactive is:issue is:open' --limit 100
-python tools/github_audit.py
+.venv/bin/python tools/github_audit.py
 ```
 
-The filter and limit avoid the default 30-item Project listing. The audit paginates
-sub-issues so a first page of 20 cannot be mistaken for the full hierarchy.
+The filter and limit avoid the default 30-item Project listing. The audit fetches up
+to 100 sub-issues per parent and warns on truncation.
 
 Keep one active integration slice and at most two implementation workers, each in its own
 project-local worktree (`.runtime/worktrees/<leaf>`, or where the host's worktree
@@ -159,6 +159,8 @@ nothing uncommitted.
 When it helps a decision, state the effort an outcome merits and estimate a range
 for the whole outcome, including review, integration and validation. Forecast only
 when useful, using local evidence, stated capacity and assumptions. Update the range
-when scope or evidence changes. Run, token and financial allowances require separate authorization.
+when scope or evidence changes. Lines, commits, PRs, tests and agent utilization measure
+activity. Judge success by the outcome's acceptance. Run, token and financial allowances
+require separate authorization.
 
 [Workflow index](../project-management.md).

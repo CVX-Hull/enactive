@@ -65,7 +65,7 @@ The question arose during the [three-day campaign memory review (#1019)](https:/
 to inform memory design across `#1020`–`#1027`. Approved policy covers curator
 scope ([Kinds 1–5 only](decisions/owner-decisions.md#curator-records-statement-kinds-one-to-five),
 [strategist deferred](decisions/owner-decisions.md#separate-strategist-deferred-1024)),
-[player working state](decisions/owner-decisions.md#player-working-state-agenda-1026),
+[player working state](contracts/player-host.md#working-state),
 [keyed inertial world state](decisions/owner-decisions.md#keyed-inertial-world-state-and-live-repair-1020),
 [zero-model lookup](decisions/owner-decisions.md#zero-model-lexical-index-embeddings-deferred-1020),
 [kinematic anchors and frame clock](decisions/owner-decisions.md#kinematic-anchors-frame-clock-and-on-demand-depictions-1021),

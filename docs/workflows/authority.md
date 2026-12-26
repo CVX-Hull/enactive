@@ -50,7 +50,7 @@ For grooming checks, run the on-demand read-only audit.
 
 ```sh
 gh project item-list 2 --owner CVX-Hull --query 'repo:CVX-Hull/enactive is:issue is:open' --limit 100
-python tools/github_audit.py
+.venv/bin/python tools/github_audit.py
 ```
 
 The **Needs attention** view uses cross-field `OR`, which

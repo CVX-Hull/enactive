@@ -14,6 +14,10 @@ HORIZONS = ("Now", "Next", "Later")
 ATTENTION_LABELS = {"blocked", "decision-needed"}
 BRIEF_HEADINGS = ("Current state", "Problem/Outcome", "Acceptance", "Owner and paths",
                   "Stop condition", "Owner decision needed", "Depends on", "Links", "Revisit when")
+FORM_HEADINGS = {
+    "problem and intended outcome": ("problem", "outcome"),
+    "depends on and revisit when": ("depends on", "revisit when"),
+}
 PROJECT_FIELD_MIRROR = re.compile(
     r"\b(?:Status\*{0,2}\s*:\*{0,2}\s*\*{0,2}(?:Ready|In progress|Backlog|Done)|"
     r"Priority\*{0,2}\s*:\*{0,2}\s*\*{0,2}(?:Urgent|Important|Follow-up)|"
@@ -30,6 +34,7 @@ ISSUE_FIELDS = """
   issueDependenciesSummary { blockedBy }
   projectItems(first: 100) {
     totalCount
+    pageInfo { hasNextPage endCursor }
     nodes {
       project { number owner { ... on User { login } ... on Organization { login } } }
       status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
@@ -45,18 +50,15 @@ def _gh_json(*args: str):
     return json.loads(result.stdout)
 
 
-def _repo_issues(repo: str, state: str) -> list[dict]:
-    pages = _gh_json("api", "--paginate", "--slurp", f"repos/{repo}/issues?state={state}&per_page=100")
-    return [issue for page in pages for issue in page if "pull_request" not in issue]
-
-
 def fetch_snapshot(repo: str, owner: str, project: int, recent_closed: int) -> dict:
-    opened = _repo_issues(repo, "open")
+    pages = _gh_json("api", "--paginate", "--slurp", f"repos/{repo}/issues?state=open&per_page=100")
+    opened = [issue for page in pages for issue in page if "pull_request" not in issue]
     closed = []
     if recent_closed:
-        # The repository issues endpoint cannot sort by closed_at.
-        closed = sorted(_repo_issues(repo, "closed"), key=lambda issue: issue["closed_at"], reverse=True)
-        closed = closed[:recent_closed]
+        # The repository issues endpoint cannot sort by closed_at. Use one page of recent updates.
+        candidates = _gh_json("api", f"repos/{repo}/issues?state=closed&sort=updated&direction=desc&per_page=100")
+        closed = sorted((issue for issue in candidates if "pull_request" not in issue),
+                        key=lambda issue: issue["closed_at"], reverse=True)[:recent_closed]
     project_listing = _gh_json(
         "project", "item-list", str(project), "--owner", owner,
         "--query", f"repo:{repo} is:issue is:open", "--limit", "100", "--format", "json"
@@ -99,11 +101,12 @@ def _missing_brief_headings(lines: list[str]) -> list[str]:
     headings = set()
     for line in lines:
         match = re.match(
-            r"^\s*(?:#{1,6}\s+(.+?)\s*#*\s*$|(?:\d+\.\s+|[-*]\s+)?\*\*(.+?)(?::\*\*|\*\*\s*(?::|$)))",
+            r"^\s*(?:#{1,6}\s+(.+?)\s*#*\s*$|(?:\d+\.\s+|[-*]\s+)?\*\*(.+?)(?:[.:]\*\*|\*\*\s*(?::|$)))",
             line,
         )
         if match:
-            headings.add((match[1] or match[2]).strip().rstrip(":").casefold())
+            heading = (match[1] or match[2]).strip().rstrip(":.").casefold()
+            headings.update(FORM_HEADINGS.get(heading, (heading,)))
     return [heading for heading in BRIEF_HEADINGS if not headings.intersection(heading.casefold().split("/"))]
 
 
@@ -125,12 +128,17 @@ def audit_snapshot(snapshot: dict, *, owner: str = "CVX-Hull", project: int = 2)
         for issue in sorted(issues, key=lambda item: item["number"]):
             number = issue["number"]
             info = snapshot["details"][number]
+            project_items = info["projectItems"]
+            project_truncated = (project_items["pageInfo"]["hasNextPage"]
+                                 or project_items["totalCount"] > len(project_items["nodes"]))
             for field in ("subIssues", "blockedBy", "blocking", "projectItems"):
                 connection = info[field]
                 fetched, total = len(connection["nodes"]), connection["totalCount"]
                 if total > fetched:
                     warnings.append(f"#{number}: GraphQL {field} returned {fetched} of {total} items.")
-            items = [item for item in info["projectItems"]["nodes"]
+                elif field == "projectItems" and project_truncated:
+                    warnings.append(f"#{number}: GraphQL projectItems returned {fetched} items and has more pages.")
+            items = [item for item in project_items["nodes"]
                      if item["project"]["number"] == project
                      and item["project"]["owner"]["login"].casefold() == owner.casefold()]
             statuses = [(item.get("status") or {}).get("name") for item in items]
@@ -138,12 +146,15 @@ def audit_snapshot(snapshot: dict, *, owner: str = "CVX-Hull", project: int = 2)
             if len(items) == 1 and rest_status and rest_status != statuses[0]:
                 disagreements += 1
 
+            labels = {label["name"].casefold() for label in issue["labels"]}
+            is_outcome = "outcome" in labels
+            is_leaf = not is_outcome and info["subIssues"]["totalCount"] == 0
             if not opened:
-                if info["stateReason"] == "COMPLETED" and "Done" not in statuses:
+                if is_leaf and not project_truncated and info["stateReason"] == "COMPLETED" and "Done" not in statuses:
                     findings.append(f"#{number}: closed as completed and missing Project #{project} Done status.")
                 continue
 
-            if not items:
+            if not items and not project_truncated:
                 findings.append(f"#{number}: open issue missing from Project #{project}.")
             elif len(items) > 1:
                 findings.append(f"#{number}: open issue appears {len(items)} times in Project #{project}.")
@@ -153,7 +164,6 @@ def audit_snapshot(snapshot: dict, *, owner: str = "CVX-Hull", project: int = 2)
             item = items[0] if len(items) == 1 else {}
             status, priority, horizon = ((item.get(field) or {}).get("name")
                                          for field in ("status", "priority", "horizon"))
-            labels = {label["name"].casefold() for label in issue["labels"]}
             by_label = bool(labels & ATTENTION_LABELS)
             by_dependency = info["issueDependenciesSummary"]["blockedBy"] > 0
             if "blocked" in labels or by_dependency:
@@ -163,16 +173,16 @@ def audit_snapshot(snapshot: dict, *, owner: str = "CVX-Hull", project: int = 2)
             if by_dependency and not by_label:
                 dependency_only.append(number)
 
-            if "outcome" in labels:
+            if is_outcome:
                 outcomes[horizon if horizon in HORIZONS else "Other or missing"].append(number)
-                if len(items) <= 1 and not horizon:
+                if not project_truncated and len(items) <= 1 and not horizon:
                     findings.append(f"#{number}: outcome missing Horizon.")
                 if priority or status:
                     findings.append(f"#{number}: outcome carries Priority or Status.")
-            elif info["subIssues"]["totalCount"] == 0:
+            elif is_leaf:
                 if status in leaf_counts:
                     leaf_counts[status] += 1
-                if len(items) <= 1 and (not status or not priority):
+                if not project_truncated and len(items) <= 1 and (not status or not priority):
                     missing = " and ".join(field for field, value in (("Status", status), ("Priority", priority)) if not value)
                     findings.append(f"#{number}: leaf missing {missing}.")
                 if horizon:
@@ -223,7 +233,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", default="CVX-Hull/enactive")
     parser.add_argument("--project", type=int, default=2)
     parser.add_argument("--owner", default="CVX-Hull")
-    parser.add_argument("--recent-closed", type=int, default=20)
+    parser.add_argument("--recent-closed", type=int, default=20,
+                        help="maximum closed issues to check from one page of the latest closed-item updates")
     parser.add_argument("--json", action="store_true", help="emit the report as JSON")
     parser.add_argument("--strict", action="store_true", help="exit 1 if advisory drift findings exist")
     args = parser.parse_args(argv)

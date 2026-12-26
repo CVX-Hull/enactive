@@ -64,9 +64,6 @@ The generated [design index](design/index.md) lists design notes and proposals.
 
 <!-- END GENERATED RESEARCH TABLES -->
 
-### Current: the question is open
-See the open entries in [Research pages](#research-pages).
-
 ### Recent agentic coding evidence
 See the [October evidence matrix](research-initial-literature-and-reuse-baseline.md#recent-agentic-coding-evidence).
 

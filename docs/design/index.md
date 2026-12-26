@@ -13,11 +13,11 @@ All design proposals, active designs, living domain syntheses, and retired desig
 | Status | Design | Date | Scope | Replaced by |
 | --- | --- | --- | --- | --- |
 | active | [Story-First Video direction](story-first-video-direction.md) | 2026-12-24 | Standing game-general Story-First Video Storytelling Standard (offline prototype; #143 UI parked) |  |
+| active | [Prospective curator gate](prospective-curator-gate.md) | undated | Later-trace qualification for curator programs and risk classes at the parked #177 cutover |  |
 | proposed | [Bounded program interface brief](bounded-program-interface.md) | undated | Artifact identity, eligibility, revocation and passive execution for curator-submitted programs |  |
 | proposed | [Would assistance help the player read and act?](cdda-interface-comparison.md) | undated | Proposed CDDA comparison of player-visible observation and control assistance |  |
 | proposed | [Game-local control and optional assistance](game-local-control.md) | undated | Game-local input, player-visible observations, assistance and controller boundaries |  |
 | proposed | [Programs and monitor](programs-and-monitor.md) | undated | Curator program library, supervised execution and stop-only monitoring |  |
-| proposed | [Prospective curator gate](prospective-curator-gate.md) | undated | Later-trace qualification for curator programs and risk classes at the parked #177 cutover |  |
 | historical | [How much of a campaign should the owner choose?](campaign-start-choices.md) | 2026-12-25 | Design rationale for one expiring setting constraint and deferred alternatives under #1519 | [Campaign-driven improvement](../workflows/campaign-admission.md) |
 | historical | [CDDA clean-reload campaign brief](cdda-clean-reload-campaign-brief.md) | 2026-12-25 | Planning and execution brief for the completed #1544/#1513/#1548 CDDA Wilderness clean-reload campaign | [CDDA Wilderness clean-reload campaign and independent adjudication (`#1548`)](../acceptance/2026-12-25-cdda-wilderness-clean-reload-campaign-1548.md) |
 | historical | [Which second game should Enactive investigate first?](second-game-feasibility.md) | 2026-12-24 | Offline comparison before the owner prioritized game-local control research |  |

@@ -47,7 +47,7 @@ grooming sub-caps, and earlier world-memory and belief-calculus priorities;
 empirical questions on extended-play grounding, precedence, findability, delivery
 and curation cost/cadence remain open for validation in live play. [Curator contract](contracts/curator.md#facts-curator-fact8) ·
 [Kinds 1–5 decision](decisions/owner-decisions.md#curator-records-statement-kinds-one-to-five) ·
-[Player working-state decision](decisions/owner-decisions.md#player-working-state-agenda-1026) ·
+[player working state](contracts/player-host.md#working-state) ·
 [Keyed inertial state decision](decisions/owner-decisions.md#keyed-inertial-world-state-and-live-repair-1020) ·
 [Kinematic anchors and frame clock decision](decisions/owner-decisions.md#kinematic-anchors-frame-clock-and-on-demand-depictions-1021) ·
 [Statement kinds, grounded `when` and precedence decision](decisions/owner-decisions.md#statement-kinds-grounded-when-two-strength-deps-and-precedence-1022) ·

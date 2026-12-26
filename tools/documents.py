@@ -191,6 +191,8 @@ def check_risks(root: Path) -> list[str]:
         except (OSError, ValueError, YAMLError):
             continue  # check_metadata reports an unreadable page
         if metadata.get("status") in ("active", "proposed"):
+            if path == root / RESEARCH_PAGE:
+                text = without_research_tables(text)
             errors += [f"{path.relative_to(root)}: {name} is not in the risk register"
                        for name in sorted(set(RISK_ID.findall(text)) - set(defined))]
     return errors
@@ -231,8 +233,11 @@ TABLE_CELL_EXEMPTIONS = {"docs/decisions/owner-decisions-archive.md", *INDEXES}
 
 def _decision_settles_errors(tokens, first_line: int) -> list[str]:
     errors = []
+    columns = None
     tokens = iter(tokens)
     for token in tokens:
+        if token.type == "table_open":
+            columns = None
         if token.type != "tr_open":
             continue
         cells = []
@@ -241,17 +246,21 @@ def _decision_settles_errors(tokens, first_line: int) -> list[str]:
                 break
             if row_token.type == "inline":
                 cells.append(row_token.content.strip())
-        if len(cells) < 4:
+        if columns is None:
+            columns = {cell.casefold(): index for index, cell in enumerate(cells)}
             continue
-        stamp = re.sub(r'^<a id="[^"]+"></a>\s*', "", cells[0])
+        if not {"date", "what it settles"} <= columns.keys():
+            continue
+        stamp = re.sub(r"^(?:<a\s+[^>]*>\s*</a>\s*)+", "", cells[columns["date"]])
+        settles = cells[columns["what it settles"]]
         try:
             row_date = (date.fromisoformat(stamp) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", stamp)
                         else datetime.strptime(stamp, "%d %B %Y").date())
         except ValueError:
             continue
-        if row_date >= DECISION_SETTLES_FROM and len(cells[3]) > MAX_DECISION_SETTLES_CHARS:
+        if row_date >= DECISION_SETTLES_FROM and len(settles) > MAX_DECISION_SETTLES_CHARS:
             errors.append(f"{OWNER_DECISIONS}:{first_line + token.map[0]}: What it settles exceeds "
-                          f"{MAX_DECISION_SETTLES_CHARS:,} characters ({len(cells[3]):,}). "
+                          f"{MAX_DECISION_SETTLES_CHARS:,} characters ({len(settles):,}). "
                           "Move detailed specifications into the owning current page and link it.")
     return errors
 
@@ -410,29 +419,48 @@ def render_research_tables(root: Path) -> str:
     return "\n\n".join(sections) + "\n"
 
 
+def _split_research_tables(text: str) -> tuple[str, str, str]:
+    before, start, rest = text.partition(RESEARCH_TABLES_START)
+    block, end, after = rest.partition(RESEARCH_TABLES_END)
+    if (not (start and end) or text.count(RESEARCH_TABLES_START) != 1
+            or text.count(RESEARCH_TABLES_END) != 1):
+        raise ValueError(f"{RESEARCH_PAGE}: missing or malformed generated research-table markers")
+    return before + start, block, end + after
+
+
+def without_research_tables(text: str) -> str:
+    """Blank the generated region, retaining line numbers for checks of authored prose."""
+    try:
+        before, block, after = _split_research_tables(text)
+    except ValueError:
+        return text  # check_indexes reports invalid markers.
+    return before + re.sub(r"[^\r\n]+", "", block) + after
+
+
 def _research_update(root: Path) -> str | None:
     path = root / RESEARCH_PAGE
     if not path.is_file():
         return None
     with path.open(newline="") as page:
         text = page.read()
-    before, start, rest = text.partition(RESEARCH_TABLES_START)
-    block, end, after = rest.partition(RESEARCH_TABLES_END)
-    if not (start and end):
-        return None
+    before, block, after = _split_research_tables(text)
     newline = "\r\n" if block.startswith("\r\n") else "\n"
     generated = ("\n\n" + render_research_tables(root) + "\n").replace("\n", newline)
     if block != generated:
-        return before + start + generated + end + after
+        return before + generated + after
     return None
 
 
 def check_indexes(root: Path) -> list[str]:
     stale = [index for index in INDEXES
              if not (root / index).is_file() or (root / index).read_text() != render_index(root, index)]
-    if _research_update(root) is not None:
-        stale.append(RESEARCH_PAGE)
-    return [f"{index}: stale; run python -m tools.documents --write" for index in stale]
+    errors = [f"{index}: stale; run .venv/bin/python -m tools.documents --write" for index in stale]
+    try:
+        if _research_update(root) is not None:
+            errors.append(f"{RESEARCH_PAGE}: stale; run .venv/bin/python -m tools.documents --write")
+    except ValueError as error:
+        errors.append(str(error))
+    return errors
 
 
 def check_all(root: Path) -> list[str]:
@@ -442,9 +470,13 @@ def check_all(root: Path) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     write = (argv if argv is not None else sys.argv[1:]) == ["--write"]
     if write:
+        try:
+            research = _research_update(ROOT)
+        except ValueError as error:
+            print(f"Document index generation failed: {error}", file=sys.stderr)
+            return 1
         for index in INDEXES:
             (ROOT / index).write_text(render_index(ROOT, index))
-        research = _research_update(ROOT)
         if research is not None:
             (ROOT / RESEARCH_PAGE).write_text(research, newline="")
         print("Generated the document indexes and research tables.")

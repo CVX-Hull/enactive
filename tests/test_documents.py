@@ -224,7 +224,7 @@ class DocumentTests(unittest.TestCase):
             "| --- | --- | --- | --- | --- |\n"
             f'| <a id="old"></a>25 December 2026 | Q | {big} | {big} | L |\n'
             f'| <a id="boundary"></a>26 December 2026 | Q | {big} | {big[:-1]} | {big} |\n'
-            f'| <a id="new"></a>2026-12-26 | Q | {big} | {big} | L |\n'
+            f'| <a id="new"></a> <a id="second-anchor"></a>2026-12-26 | Q | {big} | {big} | L |\n'
             f"| 27 December 2026 | Q | short | {big} | L |\n"
         )
         errors = documents.check_structure(self.root)
@@ -232,6 +232,24 @@ class DocumentTests(unittest.TestCase):
         for line, error in zip((12, 13), errors):
             assert error.startswith(f"{documents.OWNER_DECISIONS}:{line}: What it settles exceeds 2,000 characters")
             assert "owning current page and link it" in error
+
+    def test_owner_decision_settles_cap_uses_each_tables_headers(self):
+        path = self.root / documents.OWNER_DECISIONS
+        path.parent.mkdir()
+        big = "x" * (documents.MAX_DECISION_SETTLES_CHARS + 1)
+        path.write_text(
+            self.active + "\n| WHAT IT SETTLES | Question | Links | The owner's answer | date |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            f"| Short | Q | L | {big} | 26 December 2026 |\n"
+            f"| {big} | Q | L | Short | 27 December 2026 |\n"
+            "\n| Date | What it settles | The owner's answer |\n"
+            "| --- | --- | --- |\n"
+            f"| 28 December 2026 | {big} | Short |\n"
+        )
+        errors = documents.check_structure(self.root)
+        assert len(errors) == 2
+        for line, error in zip((11, 15), errors):
+            assert error.startswith(f"{documents.OWNER_DECISIONS}:{line}: What it settles exceeds 2,000 characters")
 
     def test_main_runs_check_structure(self):
         import contextlib

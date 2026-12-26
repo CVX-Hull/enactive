@@ -1,6 +1,6 @@
 ---
 owner: lead
-status: proposed
+status: active
 scope: 'Later-trace qualification for curator programs and risk classes at the parked #177 cutover'
 review_trigger: 'The owner reopens #177, the coordinated programs cutover begins, or the curator contract changes'
 ---
@@ -9,7 +9,7 @@ review_trigger: 'The owner reopens #177, the coordinated programs cutover begins
 
 ## At a glance
 
-- **Status.** This design applies at the coordinated programs cutover. The [10 December decision](../decisions/owner-decisions.md#settle-177-nogo-sleep-and-stage1-freeze-2026-12-10) keeps `#177` parked.
+- **Status.** The gate contract is settled under `#996`. Implementation is parked pending the coordinated `#177` cutover under the [10 December decision](../decisions/owner-decisions.md#settle-177-nogo-sleep-and-stage1-freeze-2026-12-10).
 - **Question.** What should the submission gate check on later traces, for which artifacts, and under what `confirm / reject / defer` contract for `#468` (risk classes and stop-only monitor) and `#469` (program fitting and probation)?
 - **Approved contract ([28 November 2026 decision](../decisions/owner-decisions.md#prospective-gate-programs-only-contract-996)).**
   1. **Programs and risk classes only; knowledge stays structural.** Facts and articles remain on immediate structural publication ([curator contract](../contracts/curator.md#gate-and-pre-validation)) via separate knowledge submissions so live `40/60` curation never deadlocks or starves coverage-gated context cuts. Later-trace gating applies solely to revision-keyed program qualification (`#469`) and syntactic risk-class verification (`#468`), and program submissions never advance `curator-coverage/2`.
