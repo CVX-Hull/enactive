@@ -13,8 +13,9 @@ One bounded start is worth considering if the decision is whether to
 replicate a visible chain of self-directed work. The [offline cases](../acceptance/2026-12-26-commitment-reuse-1570.md)
 include selected next-day skill use. Whether the first eligible project
 will yield that result remains open. Hold replication until the first result. The forecast is about $17 settled with
-a proposed $40 ceiling for the core. The [preparation decision](../decisions/owner-decisions.md#prepare-default-wilderness-benchmark)
-covers offline checks and pricing at $0. The campaign remains a proposal.
+a proposed $40 ceiling for the core. The [preparation decision](../decisions/owner-decisions-archive.md#prepare-default-wilderness-benchmark)
+covered [offline checks and pricing](../acceptance/2026-12-26-wilderness-benchmark-feasibility-1588.md) at $0.
+Resolve player price coverage and finish reserve fit before considering funding.
 No live package, provider calls, spending or gameplay are authorized.
 
 ## One world and one question

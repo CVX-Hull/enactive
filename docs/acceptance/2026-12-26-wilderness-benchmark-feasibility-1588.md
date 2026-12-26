@@ -23,7 +23,7 @@ tier. The observed prompts fit the lower tier. The configured window alone
 does not establish that future ones will. Resolve coverage at freeze or
 stop. No observed overcharge or production failure follows from this check.
 
-The [decision](../decisions/owner-decisions.md#prepare-default-wilderness-benchmark)
+The [decision](../decisions/owner-decisions-archive.md#prepare-default-wilderness-benchmark)
 covered $0 preparation only. No live package, authorization, game, inference,
 provider request or change to play. [#1589](https://github.com/CVX-Hull/enactive/issues/1589)
 needs separate approval of scope **and** funding. No repeat is included.
@@ -170,7 +170,7 @@ that share. Four hours includes setup and overhead in the observed rates.
   counts by 7,200 / receipt seconds. Expect 1,379–1,407 attempts and
   1,188–1,306 captures per sitting. Mean `sources.bytes` by session was
   132–207 KiB, peak single frame 341,092 bytes. At 1,500 frames per
-  sitting and 350 KiB each, three copies use 3.01 GiB total. Within
+  sitting and 350 KiB each, three copies use under 3.01 GiB total. Within
   10 GiB free that leaves about 6 GiB after protecting 1 GiB for finish,
   for saves, WAL, evaluator stores, curator versions and other growth.
   `df -h .` showed 62 GiB free. Pin every frame, reforecast at Resume
@@ -208,9 +208,25 @@ that share. Four hours includes setup and overhead in the observed rates.
   differs from billed usage. Peak reported player input plus cache reads
   and writes was 81,321. Largest observed player and curator holds were
   $1.4681 and $0.9136 rounded up, about $2.38 together if concurrent.
-  These are historical sensitivities, never hard limits. Recheck provider
-  terms and worst reachable prices before funding. If the price basis
-  cannot cover the route, hold play for separate resolution.
+  The [dual route](../../tools/curator_host/providers.py) uses the generic
+  10,000 tokens per inline image for reservations. This explains how a
+  bound can cross the long tier even with modest billed input.
+
+For a concrete stress case take the largest #1558 player `hold_usd`
+overall and among `finish_up` rows. Invert the flat formula with the
+configured 16,384 output limit, (hold × 1,000,000 − 81,920) / 1.25.
+The respective prompt bounds of 1,108,875 and 970,430 would reserve
+$2.8950675 and $2.548955 at the recorded long tier. A higher hold could
+trigger the $11 stop earlier. A single dispatched finish with the latter
+exposure and no usage would leave only $0.451045 of $3. That fails
+the $1 Resume minimum and could prevent a second finish request even
+with study money left. The [broker](../../tools/spend_authorization.py)
+requires finishing holds to fit the remaining reserve itself.
+
+These are sensitivities, not observed charges. Recheck reachable prices,
+trigger timing and reserve fit together before considering funding.
+Neither $12 nor $3 has been qualified under revised rates. Stop if
+coverage cannot be established. The owner controls the key's hard cap.
 
 ### When continuation stops
 
