@@ -178,6 +178,7 @@ def _verify_recovered_actor(run, stored_actor, record, settlement, successor_ind
             or type(recovery['successor_index']) is not int or recovery['successor_index'] != successor_index
             or any(key not in record or record[key] is not None for key in ('handoff', 'player_finish'))
             or record.get('orchestration_error') is not None
+            or record.get('trace_error') is not None
             or cleanup['process_absent'] is not True or cleanup['group_absent'] is not True
             or cleanup.get('signals') != [] or stored_actor['stage'] != 'quiescent'
             or stored_actor['id'] in unsettled_actors):

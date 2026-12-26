@@ -122,6 +122,8 @@ def closed_session(root: Path, name: str, session: str, *, recovered=None) -> tu
                 record['recovery']['reason'] = 'request-timeout'
             if recovered in {'handoff', 'player_finish', 'orchestration_error'}:
                 record[recovered] = {'refused': True}
+            if recovered == 'trace_error':
+                record['trace_error'] = 'ValueError'
             if recovered == 'signals':
                 record['cleanup']['signals'] = ['SIGTERM']
         _put(actor/'driver-receipt.json', record)
@@ -173,6 +175,7 @@ def test_complete_session_accepts_verified_recovered_predecessor(tmp_path):
     ('handoff', 'no verified recovery'),
     ('player_finish', 'no verified recovery'),
     ('orchestration_error', 'no verified recovery'),
+    ('trace_error', 'no verified recovery'),
     ('signals', 'no verified recovery'),
     ('stage', 'no verified recovery'),
     ('unsettled', 'no verified recovery'),
