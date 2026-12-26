@@ -96,7 +96,9 @@ For each credential in use, establish the following at freeze and on Resume.
   guardrails, classifiers and other automatic services for extra billing.
   A permitted server tool needs a request that enables it. Verify the host
   and broker still exclude it. Separate [credit purchase fees](https://openrouter.ai/pricing)
-  from request charges. Owner-managed purchases grant no run allowance.
+  from request charges. Usage can trigger an owner-managed automatic
+  purchase outside the usage ceiling. Address it separately in the
+  funding decision. Purchases grant no run allowance.
 
 Stop on an unknown or uncovered path, changed
 rates or an unexplained charge above a hold. At closeout before any

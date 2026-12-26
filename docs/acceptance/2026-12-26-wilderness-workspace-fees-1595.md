@@ -77,10 +77,18 @@ provider rows. Neither a cache hit nor a Flex discount is required.
 
 | Possible extra cost | Evidence and consequence |
 | --- | --- |
-| Credit purchase or recharge | [Standard's 5.5% fee](https://openrouter.ai/pricing) applies when buying credits. It does not increase the per-request hold. Purchase minimums and taxes are outside the provider-reported study subtotal. The proposed $40 is no authorization to buy credits. |
+| Credit purchase or recharge | [Standard purchase fees](https://openrouter.ai/docs/faq) apply to credit purchases. Card purchases add 5.5% with a $0.80 minimum. Crypto purchases add 5% without a minimum fee. Neither increases a request hold. |
 | [BYOK](https://openrouter.ai/docs/guides/overview/auth/byok) | No applicable integration. Do not rely on the free allowance, an inferred provider price or the key limit to bound direct provider charges. |
 | Search | The selected rows list $0.01 for web search, with no separate request charge listed. This is an optional service. The host cannot ask for the plugin, an online model suffix or a [server tool](https://openrouter.ai/docs/guides/features/server-tools). The broker also disables inherited search. |
 | Other add-ons | No workspace classifiers, guardrails or trace destination were configured. Response healing and Pareto routing were off. The host sends no PDF, preset or [Alignment rules](https://openrouter.ai/docs/guides/features/plugins/alignment). The workspace showed no other auto-enabled billable plugin. Server tool permissions alone do not request tools. |
+
+**The proposed $40 covers provider usage only.** Drawing down credits can
+trigger an [automatic purchase](https://openrouter.ai/docs/faq#credit-and-billing-systems)
+when the balance falls below a configured threshold. Its amount, fees,
+any invoicing charge and applicable taxes can fall outside that ceiling.
+The lead checked recharge status privately at 19:33 UTC. Keep billing
+settings private. The owner controls recharge and must account for it
+separately in any funding decision. No cash outlay is authorized here.
 
 ## Why the broker adds one field
 
