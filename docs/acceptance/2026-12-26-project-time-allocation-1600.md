@@ -10,9 +10,9 @@ scope: 'Where delivery, delegation and campaign time went during 20–26 Decembe
 
 ## At a glance
 
-**The clearest gap is the time devoted to making play feel responsive
-and easy to follow.** Together these two outcomes received under 2% of
-both measured time shares in the week. Even after attention shifted
+**Responsiveness and spectator work together accounted for under 2%
+of weekly delivery time and under 2% of recorded delegate time.**
+The proposal gives them 30% of lead attention, a different measure. Even after attention shifted
 back to gameplay on 25–26 December, their combined share was only
 2.4% of delivery time and 3.3% of delegate time.
 
