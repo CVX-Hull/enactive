@@ -33,6 +33,8 @@ TRACE_EVENTS = BOARD_EVENTS | {'request-start', 'response-complete', 'tool-start
                                'context-cut', 'knowledge-delivery', 'tail-notice'}
 DIAGNOSTIC = re.compile(r'\b(error|mismatch|refus(?:al|ed)|fail(?:ed|ure)|invalid|unchanged|no[- ]op|stalled)\b', re.I)
 DYNAMIC_ID = re.compile(r'\b[0-9a-f]{16,}(?:-\d+)?\b|\b\d+\b', re.I)
+TIME_OF_DAY = re.compile(r'(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?', re.I)
+DAY_SECONDS = 24 * 3600
 
 
 def _json(path, schema=None):
@@ -52,17 +54,74 @@ def _rows(path, limit=32 * 1024 * 1024):
                 yield line, strict_loads(raw)
 
 
-def _clock_hours(labels, parse_clock):
-    readings = [reading for label in labels if isinstance(label, str) and (reading := parse_clock(label))]
+def _clock_reading(label, parse_clock):
+    if not isinstance(label, str):
+        return None
+    dated = parse_clock(label)
+    if dated is not None:
+        return dated
+    match = TIME_OF_DAY.fullmatch(label.strip())
+    if match is None:
+        return None
+    hour, minute, second = (int(value or 0) for value in match.groups()[:3])
+    period = match[4]
+    if minute >= 60 or second >= 60 or hour >= 24 or (period and not 1 <= hour <= 12):
+        return None
+    if period:
+        hour = hour % 12 + (12 if period.upper() == 'PM' else 0)
+    return None, hour * 3600 + minute * 60 + second
+
+
+def _clock_hours(readings):
+    """Measure the observed span in frame order. A bare clock contributes only forward
+    time-of-day differences. Calendar readings on the same basis establish the elapsed
+    time between their anchors, including explicit day crossings (even when the prior
+    reading was bare). A backward step without a proving calendar anchor, or contradictory
+    calendar readings, leaves the span unknown."""
     if len(readings) < 2:
         return None
-    basis, start = readings[0]
-    previous = start
-    for other, seconds in readings[1:]:
-        if other != basis or seconds < previous:
+    elapsed = 0
+    anchor = None
+    previous = None
+    for basis, seconds in readings:
+        if previous is not None:
+            prior_basis, prior_seconds = previous
+            if basis is not None and prior_basis is not None:
+                if basis != prior_basis or seconds < prior_seconds:
+                    return None
+                elapsed += seconds - prior_seconds
+            elif basis is not None and anchor is not None:
+                anchor_basis, anchor_seconds, anchor_elapsed = anchor
+                dated_elapsed = anchor_elapsed + seconds - anchor_seconds
+                min_elapsed = elapsed + (seconds - prior_seconds) % DAY_SECONDS
+                if (basis != anchor_basis or dated_elapsed < min_elapsed
+                        or (dated_elapsed - min_elapsed) % DAY_SECONDS != 0):
+                    return None
+                elapsed = dated_elapsed
+            else:
+                delta = seconds % DAY_SECONDS - prior_seconds % DAY_SECONDS
+                if delta < 0:
+                    return None
+                elapsed += delta
+        if basis is not None:
+            anchor = basis, seconds, elapsed
+        previous = basis, seconds
+    return elapsed / 3600
+
+
+def _verified_terminal_input(admission):
+    """Read only the current custodian's receipt-bound native EOF proof."""
+    if admission.manifest.get('schema') != CAMPAIGN_RUN:
+        return None
+    try:
+        manifest = boundary._bytes(admission.run/'manifest.json', 1024 * 1024)
+        if hashlib.sha256(manifest).hexdigest() != admission.receipt.get('manifest_sha256'):
             return None
-        previous = seconds
-    return (previous - start) / 3600
+        driver = boundary.read_closeout_driver(admission.run, admission.receipt)
+    except campaign_evidence.READ_ERRORS:
+        return None
+    terminal = driver['terminal_unacknowledged_input']
+    return terminal if terminal and terminal['request_kind'] == 'input' else None
 
 
 def _game_metrics(campaign, explicit, sessions):
@@ -245,7 +304,7 @@ def _signal(turn, line, kind, tool, reason, *, source=None, op_seq=None):
     turn.signals.append(dict(at=turn.where(line), signature=signature, source_id=source, op_seq=op_seq))
 
 
-def _trace_difficulties(turns):
+def _trace_difficulties(turns, verified_terminals):
     epoch, prior_frame, prior_repeat, repeats, observed_repeats = None, None, None, 0, 0
     seen_operations = set()
     seen_difficulties = set()
@@ -269,7 +328,11 @@ def _trace_difficulties(turns):
             identity = result.get('operation_id')
             status = result.get('status')
             difficulty = (turn.admission.session, identity, status)
-            if identity and status in {'refused', 'partial', 'unknown'} and difficulty not in seen_difficulties:
+            terminal = verified_terminals.get(turn.admission.session)
+            quit_eof = (terminal is not None and status == 'unknown' and result.get('kind') == 'input'
+                        and identity == terminal['operation'] and turn.actor == payload.get('actor_id') == terminal['actor_id']
+                        and type(payload.get('seq')) is int and payload['seq'] == terminal['op_seq'])
+            if identity and status in {'refused', 'partial', 'unknown'} and not quit_eof and difficulty not in seen_difficulties:
                 seen_difficulties.add(difficulty)
                 _signal(turn, line, 'operation-settlement', result.get('kind', tool),
                         f"{status}: {result.get('reason', '')}", source=source,
@@ -335,8 +398,8 @@ def _boundary(prior, later):
     return 'context-cut'
 
 
-def _recurrence(turns):
-    _trace_difficulties(turns)
+def _recurrence(turns, verified_terminals):
+    _trace_difficulties(turns, verified_terminals)
     by_signature = defaultdict(list)
     controls = defaultdict(list)
     for turn in turns:
@@ -1236,7 +1299,16 @@ def _board_summary(snapshots, carries, notices, events, aborted_boundaries=(), a
 
 
 def _observed_hours(admission, knowledge, parse_clock):
-    labels = {}
+    readings = {}
+    prefix = admission.session + '-'
+
+    def retain(identity, label):
+        if (identity.startswith(prefix) and re.fullmatch(r'[0-9]{1,20}', identity[len(prefix):])
+                and (reading := _clock_reading(label, parse_clock)) is not None):
+            previous = readings.get(identity)
+            if previous is None or (previous[0] is None and reading[0] is not None):
+                readings[identity] = reading
+
     for actor in sorted(admission.actors, key=actor_id_ordinal):
         initial, find = knowledge.for_actor(admission, actor)
         snapshots = [initial]
@@ -1245,14 +1317,11 @@ def _observed_hours(admission, knowledge, parse_clock):
                              if event['type'] == 'knowledge-delivery' and event.get('outcome') == 'delivered')
         for snapshot in filter(None, snapshots):
             for identity, clock in snapshot.get('frame_clocks', {}).items():
-                if identity.startswith(admission.session + '-') and identity not in labels:
-                    labels[identity] = clock.get('label') if isinstance(clock, dict) else clock
+                retain(identity, clock.get('label') if isinstance(clock, dict) else clock)
     for identity, source in admission.sources.items():
-        candidate = source.get('clock_label')
-        if candidate and (identity not in labels or (parse_clock(candidate) and not parse_clock(labels[identity]))):
-            labels[identity] = candidate
-    by_frame = sorted(labels, key=lambda identity: int(identity.rsplit('-', 1)[1]))
-    hours = _clock_hours([labels[identity] for identity in by_frame], parse_clock)
+        retain(identity, source.get('clock_label'))
+    by_frame = sorted(readings, key=lambda identity: int(identity[len(prefix):]))
+    hours = _clock_hours([readings[identity] for identity in by_frame])
     return hours, (dict(kind='observed-clock-labels', sources=by_frame) if hours is not None else None)
 
 
@@ -1290,7 +1359,8 @@ def evaluate(paths, *, campaign_dir=None, knowledge_dir=None, metric_paths=(), b
         for page in campaign_evidence.sealed_store_pages(admission.run, admission.session, admission.store_version):
             admission.ingest_page(page)
     turns = _turns(admissions)
-    difficulty_recurrence = _recurrence(turns)
+    difficulty_recurrence = _recurrence(turns, {
+        admission.session: _verified_terminal_input(admission) for admission in admissions})
     briefing_omissions, interrupted_goals = _knowledge_and_board(admissions, turns, knowledge)
     for admission in admissions:
         hours, provenance = (metrics[admission.session] if admission.session in metrics

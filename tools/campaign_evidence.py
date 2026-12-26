@@ -123,7 +123,7 @@ def sealed_actor_traces(run: Path, session: str) -> dict[str, Path]:
 REQUIRED_ACTOR_INPUTS = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt',
                          'opening.txt', 'delivered-knowledge.json', 'working-state.json',
                          SOURCE_AVAILABILITY_FILE)
-#: Outcomes for which every recorded actor trace must close in a successful `settled` event.
+#: Outcomes for which the final actor must close in a successful `settled` event.
 _CLEAN_ACTOR_OUTCOMES = frozenset(('completed', 'orderly_stop'))
 
 
@@ -144,8 +144,8 @@ def _verify_actor_receipt(path: Path, actor: str, expected_index: int) -> dict:
     return record
 
 
-def _verify_actor_trace_settlement(path: Path, actor: str, session: str, receipt_outcome: str) -> None:
-    """Every actor trace must end in a valid `settled` event consistent with the session outcome."""
+def _verify_actor_trace_settlement(path: Path, actor: str, session: str, record: dict) -> dict:
+    """Every actor trace must end in the terminal event bound by its indexed driver receipt."""
     last = None
     with path.open('rb') as stream:
         for line_no, raw in enumerate(stream, 1):
@@ -163,8 +163,25 @@ def _verify_actor_trace_settlement(path: Path, actor: str, session: str, receipt
     if (last is None or last.get('type') != 'settled' or type(last.get('ok')) is not bool
             or type(last.get('requests')) is not int or last['requests'] < 0):
         raise ValueError(f'{path}: actor trace is missing its terminal settled event')
-    if receipt_outcome in _CLEAN_ACTOR_OUTCOMES and last['ok'] is not True:
-        raise ValueError(f'{path}: actor trace settled ok={last["ok"]!r} disagrees with {receipt_outcome!r}')
+    bound = record.get('settled')
+    if (not isinstance(last.get('reason'), str) or not last['reason']
+            or not isinstance(bound, dict) or type(bound.get('ok')) is not bool or bound != last):
+        raise ValueError(f'{path}: terminal settled event differs from its actor driver receipt')
+    return last
+
+
+def _verify_recovered_actor(run, stored_actor, record, settlement, successor_index, unsettled_actors):
+    recovery = record.get('recovery')
+    cleanup = record['cleanup']
+    if (type(recovery) is not dict or set(recovery) != {'reason', 'successor_index'}
+            or recovery['reason'] != settlement['reason']
+            or type(recovery['successor_index']) is not int or recovery['successor_index'] != successor_index
+            or any(key not in record or record[key] is not None for key in ('handoff', 'player_finish'))
+            or record.get('orchestration_error') is not None
+            or cleanup['process_absent'] is not True or cleanup['group_absent'] is not True
+            or cleanup.get('signals') != [] or stored_actor['stage'] != 'quiescent'
+            or stored_actor['id'] in unsettled_actors):
+        raise ValueError(f'{run}: {stored_actor["id"]} has no verified recovery to actor-{successor_index}')
 
 
 def _regular_bytes(path: Path, limit: int = 1024 * 1024) -> bytes:
@@ -225,25 +242,29 @@ def complete_session(path: Path) -> tuple[Path, dict]:
     driver = strict_loads(driver_bytes)
     if (hashlib.sha256(driver_bytes).hexdigest() != driver_ref['sha256'] or not isinstance(driver, dict)
             or set(driver) != boundary.DRIVER_FIELDS or driver['schema'] != PLAYER_DRIVER
-            or driver['session'] != session or driver['actor_count'] != driver_ref['actor_count']):
+            or driver['session'] != session or driver['outcome'] != receipt['outcome']
+            or driver['actor_count'] != driver_ref['actor_count']):
         raise ValueError(f'{run}: driver.json is not the {PLAYER_DRIVER} summary the receipt binds')
     index = run/boundary.ACTOR_INDEX
     rows = [strict_loads(line) for line in _regular_bytes(index, 64 * 1024 * 1024).splitlines()]
     if file_sha256(index) != driver['actor_index_sha256'] or len(rows) != driver['actor_count']:
         raise ValueError(f'{run}: actor index differs from the driver summary')
-    indexed = []
+    records = {}
     for position, row in enumerate(rows, 1):
         actor = row.get('actor_id') if isinstance(row, dict) else None
-        actor_id_ordinal(actor)
-        if (set(row) != {'actor_id', 'ref', 'sha256'} or row['ref'] != f'actors/{actor}/driver-receipt.json'
+        if (actor_id_ordinal(actor) != position or set(row) != {'actor_id', 'ref', 'sha256'}
+                or row['ref'] != f'actors/{actor}/driver-receipt.json'
                 or file_sha256(run/row['ref']) != row['sha256'] or (run/row['ref']).is_symlink()):
             raise ValueError(f'{run}: actor index row for {actor} does not bind its driver receipt')
-        _verify_actor_receipt(run/row['ref'], actor, position)
-        indexed.append(actor)
+        records[actor] = _verify_actor_receipt(run/row['ref'], actor, position)
+    if driver['last_actor'] != (rows[-1] if rows else None):
+        raise ValueError(f'{run}: driver last actor differs from its index')
+    indexed = list(records)
     first = next(sealed_store_pages(run, session))
     settled = first['state']['settled_through']
     with sealed(run/snapshot.STORE) as db:
         latest = db.execute('SELECT seq, id, actor FROM operations ORDER BY seq DESC LIMIT 1').fetchone()
+        unsettled = db.execute('SELECT seq, actor FROM operations WHERE settled=0 ORDER BY seq').fetchall()
     tail = driver['operation_tail']
     if (receipt['store_seal'] != dict(session=session, sealed=True, settled_through=settled, wal_bytes=0)
             or driver['settled_through'] != settled
@@ -256,9 +277,28 @@ def complete_session(path: Path) -> tuple[Path, dict]:
     if not stored == directories == traces == indexed:
         raise ValueError(f'{run}: store actors {stored}, actor directories {directories}, traces {traces} and '
                          f'indexed actors {indexed} differ')
-    for actor in stored:
+    clean = receipt['outcome'] in _CLEAN_ACTOR_OUTCOMES
+    if clean and not stored:
+        raise ValueError(f'{run}: clean outcome lacks a final actor')
+    unsettled_actors = {actor for _, actor in unsettled}
+    for position, stored_actor in enumerate(first['actors'], 1):
+        actor = stored_actor['id']
+        if stored_actor['ordinal'] != position:
+            raise ValueError(f'{run}: store ordinal for {actor} differs from the actor index')
         _actor_inputs(run, actor, session)
-        _verify_actor_trace_settlement(trace_map[actor], actor, session, receipt['outcome'])
+        record = records[actor]
+        settlement = _verify_actor_trace_settlement(trace_map[actor], actor, session, record)
+        if position < len(stored) and not settlement['ok']:
+            _verify_recovered_actor(run, stored_actor, record, settlement, position + 1, unsettled_actors)
+        elif position == len(stored) and clean and not settlement['ok']:
+            raise ValueError(f'{run}: final actor settled ok=False disagrees with {receipt["outcome"]!r}')
+    terminal_input = driver['terminal_unacknowledged_input']
+    if terminal_input is not None:
+        if (not clean or not boundary.settled_closeout(driver, receipt)
+                or boundary.verify_terminal_input_in_store(run, driver, settled) != terminal_input):
+            raise ValueError(f'{run}: sealed store does not verify the terminal unacknowledged input')
+    elif clean and (unsettled or settled != (latest[0] if latest else 0)):
+        raise ValueError(f'{run}: clean outcome has an unsettled operation tail')
     return run, manifest
 
 

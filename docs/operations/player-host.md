@@ -205,13 +205,16 @@ The driver passes `--source-availability ACTOR/source-availability.json`. In a r
 ### Recovering a pre-dispatch abort
 
 The driver can carry the plan into a new actor on the original lease after an
-accounted `provider-error`, `request-timeout` or `incomplete-provider-stream`. It
+accounted `provider-error`, `request-timeout` or `incomplete-provider-stream`, or
+an `upstream-stall` with a verified pre-dispatch refusal on the terminal request. It
 checks paired tool starts/results, rejects uncertainty or executable arguments in
 the terminal abort, verifies old host and MCP group absence, and requires the
 retired writer, fully receipted lease and live native process. Every committed plan
 file must match its telemetry version and digest. With zero commit events, the
 driver carries the verified opening plan. The failed actor's exact settlement stays
 in its own receipt, and the campaign records recovery and successor provenance.
+The successor's opening notice identifies the verified pre-dispatch abort recovery,
+the carried working state and zero pending uncertain operations.
 
 Recovery is bounded by the package's rolling `recovery` breakers (`consecutive_failures`,
 `failures_per_hour`, and `backoff_seconds`), with no per-admission dollar or wall-clock

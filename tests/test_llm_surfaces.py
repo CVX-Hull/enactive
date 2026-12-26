@@ -295,6 +295,11 @@ def test_assignment_profiles_state_their_boundaries_and_stay_game_neutral():
     assert "unmodified baseline stats" in benchmark and "only to traits" in benchmark
     assert "Freeform" in benchmark and "explicit declaration" in benchmark
     assert "ordinary, player-visible creation screens" in authentic and "Freeform" in authentic and "barred" in authentic
+    assert "Creation-mode constraints apply only during initial setup" in authentic
+    assert "From the first `update_plan` onward, keep them out of behavioral anchors and continuing rules" in authentic
+    assert "record setup status briefly as a fact" in authentic
+    assert "continuing rules you choose for yourself" in authentic
+    assert "Carry anchors across cuts, handoffs, recovery and Clean Resume" in authentic
     assert "behavioral anchors" in authentic.lower() and "capability-expansion `aim`" in authentic
     assert "`player_handoff`" in authentic and "`summary`" in authentic and "`aim`" in authentic
     assert "precedence" in authentic and "relabel" in authentic

@@ -480,12 +480,15 @@ records its status, `body_read`, a closed `refusal_class`, and sanitized
 when available, including terminal refusals. Every failed stream start emits
 `provider-refusal` with `body_read:true` and `stream_start_error:true`, with
 identifiers derived from its parsed error object when present. Missing,
-malformed or unsafe identifiers remain null. See the
+malformed or unsafe identifiers remain null. A parsed HTTP 403 message can
+produce a single-line, 256-byte `refusal_excerpt` in the local host trace.
+The host redacts common credential forms, URLs, paths and 64-hex hashes
+before truncating and omits excerpts on moderation refusals. Player requests
+and spectator telemetry exclude the field. See the
 [telemetry contract](../../docs/contracts/player-host-telemetry.md#telemetry).
 A body-read failure prevents the event except for a 502/503/504, which records
 `body_read:false` and null identifiers. `response-headers` adds the server's
-requested delay and suppression for 402, 403, 429, 502, 503 and 504. Raw error
-messages, bodies and credentials stay private. Eligibility and the remaining
+requested delay and suppression for 402, 403, 429, 502, 503 and 504. Eligibility and the remaining
 retry budget determine whether a failed attempt enters backoff. Use the existing
 [offline evaluator](../../docs/measurement-guide.md#retained-host-and-browser-analysis)
 to analyze traces; future telemetry versions are not silently interpreted.

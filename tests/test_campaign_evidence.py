@@ -66,47 +66,71 @@ def _put(path: Path, value: dict) -> None:
     path.write_text(json.dumps(value))
 
 
-def closed_session(root: Path, name: str, session: str) -> tuple[Path, list[str]]:
+def closed_session(root: Path, name: str, session: str, *, recovered=None) -> tuple[Path, list[str]]:
     """A complete closed `campaign-run/20` session under `root/name/run`: an observation, then two inputs, sealed,
     with the actor's frozen inputs and trace, the driver summary, the receipt and the terminal that binds it."""
     base = root/name
     base.mkdir(parents=True)
     run = Run(base, session)
     frames = [_operation(run, kind) for kind in ('observe', 'input', 'input')]
+    final_index = 2 if recovered is not None else 1
+    if recovered is not None:
+        run.store.set_actor_stage('actor-1', 'sealed' if recovered == 'stage' else 'quiescent')
+        run.actor('actor-2')
+        if recovered == 'unsettled':
+            with run.store.connection as db:
+                db.execute('UPDATE operations SET settled=0 WHERE seq=1')
     store_seal = run.store.seal_and_close()
     directory = run.directory
     record_package(directory, session_id=session)
-    actor = directory/'actors'/'actor-1'
-    actor.mkdir(parents=True)
-    inputs = {
-        'actor.json': json.dumps(dict(schema='player-adapter/2', session=session, actor_id='actor-1')),
-        'route.json': json.dumps(dict(schema='player-host/20', model='test/model')),
-        'mcp.json': json.dumps(dict(mcpServers={})),
-        'context.txt': 'Guide.', 'prompt.txt': 'Play.', 'opening.txt': 'Begin.',
-        'delivered-knowledge.json': json.dumps(dict(schema='delivered-knowledge/7', units=[])),
-        'working-state.json': json.dumps(dict(schema='player-working-state/5', items=[])),
-        'source-availability.json': json.dumps(dict(schema='player-source-availability/1', session=session,
-                                                    indexed=[], available=[])),
-    }
-    for filename, text in inputs.items():
-        (actor/filename).write_text(text)
-    _put(actor/'frozen.json', dict(schema='player-host-inputs/10', session=session, actor_id='actor-1',
-                                   knowledge_updates=None, files={n: _sha(actor/n) for n in inputs}))
-    (actor/'host.jsonl').write_text(
-        json.dumps(dict(type='host-start', schema='player-host/20', telemetry_version=20,
-                        session=session, actor_id='actor-1')) + '\n'
-        + json.dumps(dict(type='settled', ok=True, reason='external_stop_complete', requests=1,
-                          player_requests=1, spent_usd='0.000000')) + '\n'
-    )
-    (actor/'player-final.txt').write_text('')
-    _put(actor/'driver-receipt.json', dict(
-        index=1, actor_id='actor-1', cleanup=dict(process_absent=True, group_absent=True),
-        observed_attempts=1, unreported_attempts=0, spend_complete=True, reported_usd='0.000000'))
-    last = dict(actor_id='actor-1', ref='actors/actor-1/driver-receipt.json', sha256=_sha(actor/'driver-receipt.json'))
-    (directory/'actors.jsonl').write_text(json.dumps(last) + '\n')
+    rows = []
+    for index in range(1, final_index + 1):
+        actor_id = f'actor-{index}'
+        actor = directory/'actors'/actor_id
+        actor.mkdir(parents=True)
+        inputs = {
+            'actor.json': json.dumps(dict(schema='player-adapter/2', session=session, actor_id=actor_id)),
+            'route.json': json.dumps(dict(schema='player-host/20', model='test/model')),
+            'mcp.json': json.dumps(dict(mcpServers={})),
+            'context.txt': 'Guide.', 'prompt.txt': 'Play.', 'opening.txt': 'Begin.',
+            'delivered-knowledge.json': json.dumps(dict(schema='delivered-knowledge/7', units=[])),
+            'working-state.json': json.dumps(dict(schema='player-working-state/5', items=[])),
+            'source-availability.json': json.dumps(dict(schema='player-source-availability/1', session=session,
+                                                        indexed=[], available=[])),
+        }
+        for filename, content in inputs.items():
+            (actor/filename).write_text(content)
+        _put(actor/'frozen.json', dict(schema='player-host-inputs/10', session=session, actor_id=actor_id,
+                                       knowledge_updates=None, files={n: _sha(actor/n) for n in inputs}))
+        predecessor = index < final_index
+        settlement = dict(type='settled', ok=not predecessor and recovered != 'final-failure',
+                          reason='provider-error' if predecessor else 'external_stop_complete',
+                          requests=1, player_requests=1, spent_usd='0.000000')
+        trace_settlement = dict(settlement, reason='request-timeout') if predecessor and recovered == 'trace' else settlement
+        (actor/'host.jsonl').write_text(
+            json.dumps(dict(type='host-start', schema='player-host/20', telemetry_version=20,
+                            session=session, actor_id=actor_id)) + '\n' + json.dumps(trace_settlement) + '\n')
+        (actor/'player-final.txt').write_text('')
+        record = dict(index=index, actor_id=actor_id, settled=settlement, handoff=None, player_finish=None,
+                      cleanup=dict(process_absent=True, group_absent=True, signals=[]),
+                      observed_attempts=1, unreported_attempts=0, spend_complete=True, reported_usd='0.000000')
+        if predecessor:
+            record['recovery'] = dict(reason=settlement['reason'], successor_index=2)
+            if recovered == 'successor':
+                record['recovery']['successor_index'] = 3
+            if recovered == 'reason':
+                record['recovery']['reason'] = 'request-timeout'
+            if recovered in {'handoff', 'player_finish', 'orchestration_error'}:
+                record[recovered] = {'refused': True}
+            if recovered == 'signals':
+                record['cleanup']['signals'] = ['SIGTERM']
+        _put(actor/'driver-receipt.json', record)
+        rows.append(dict(actor_id=actor_id, ref=f'actors/{actor_id}/driver-receipt.json',
+                         sha256=_sha(actor/'driver-receipt.json')))
+    (directory/'actors.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
     _put(directory/'driver.json', dict(
-        schema='player-driver/12', session=session, outcome='orderly_stop', finish_up=None, actor_count=1,
-        last_actor=last, actor_index_sha256=_sha(directory/'actors.jsonl'), board_tip=None,
+        schema='player-driver/12', session=session, outcome='orderly_stop', finish_up=None, actor_count=final_index,
+        last_actor=rows[-1], actor_index_sha256=_sha(directory/'actors.jsonl'), board_tip=None,
         operation_tail=dict(actor_id='actor-1', op_seq=3, operation='op-3'),
         settled_through=store_seal['settled_through'], terminal_unacknowledged_input=None))
     _put(directory/'receipt.json', dict(
@@ -114,7 +138,7 @@ def closed_session(root: Path, name: str, session: str) -> tuple[Path, list[str]
         started_at=1.0, ended_at=2.0, outcome='orderly_stop', pause=False, spend=None, save_evidence_ref=None,
         custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
                      input_authority_revoked=True),
-        driver_ref=dict(ref='driver.json', sha256=_sha(directory/'driver.json'), actor_count=1),
+        driver_ref=dict(ref='driver.json', sha256=_sha(directory/'driver.json'), actor_count=final_index),
         store_seal=store_seal))
     _put(directory/'watch-terminal.json', dict(
         schema='campaign-watch-terminal/5', session=session, claim_id='e' * 32,
@@ -134,6 +158,31 @@ def sealed_session(tmp_path: Path, study: str, session: str, *, damage=None) -> 
 
 def sealed_studies(tmp_path: Path) -> set[str]:
     return set(evidence.read_index(where(tmp_path)['manifests'])['studies'])
+
+
+def test_complete_session_accepts_verified_recovered_predecessor(tmp_path):
+    base, _ = closed_session(tmp_path, 'recovered', SESSION, recovered='valid')
+    run, manifest = campaign_evidence.complete_session(base)
+    assert run == base/'run'
+    assert manifest['session'] == SESSION
+
+
+@pytest.mark.parametrize('case,match', [
+    ('successor', 'no verified recovery'),
+    ('reason', 'no verified recovery'),
+    ('handoff', 'no verified recovery'),
+    ('player_finish', 'no verified recovery'),
+    ('orchestration_error', 'no verified recovery'),
+    ('signals', 'no verified recovery'),
+    ('stage', 'no verified recovery'),
+    ('unsettled', 'no verified recovery'),
+    ('trace', 'terminal settled event differs'),
+    ('final-failure', 'final actor settled ok=False'),
+])
+def test_complete_session_refuses_unverified_recovery_or_final_failure(tmp_path, case, match):
+    base, _ = closed_session(tmp_path, 'recovered', SESSION, recovered=case)
+    with pytest.raises(ValueError, match=match):
+        campaign_evidence.complete_session(base)
 
 
 def test_package_seals_q4_receipts_that_verify_and_cover_every_input(tmp_path):

@@ -616,9 +616,15 @@ def test_upstream_403_uses_the_shared_retry_through_the_cli(adapter, host_factor
     if not suppress:
         assert hosted.provider.requests[0]["body"] == hosted.provider.requests[1]["body"]
     assert hosted.attempts()[0]["reported_cost_usd"] is None
-    for name in ("host.jsonl", "host-stderr.log"):
-        output = hosted.paths[name].read_text()
-        assert all(value not in output for value in (BROKER_TOKEN, private_message, private_raw))
+    assert diagnostic["refusal_excerpt"] == f"{private_message} [redacted]"
+    identifiers = {key: value for key, value in diagnostic.items() if key != "refusal_excerpt"}
+    other_events = [event for event in events if event is not diagnostic]
+    assert all(value not in json.dumps(identifiers) for value in (BROKER_TOKEN, private_message, private_raw))
+    assert all(value not in json.dumps(other_events) for value in (BROKER_TOKEN, private_message, private_raw))
+    assert all(value not in hosted.paths["host-stderr.log"].read_text()
+               for value in (BROKER_TOKEN, private_message, private_raw))
+    assert all(value not in hosted.paths["host.jsonl"].read_text() for value in (BROKER_TOKEN, private_raw))
+    assert all(private_message not in req["body"].decode("utf-8", "replace") for req in hosted.provider.requests)
 
 
 def test_revoked_broker_capability_fences_the_host(adapter, host_factory):

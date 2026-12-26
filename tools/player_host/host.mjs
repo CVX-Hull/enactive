@@ -69,6 +69,7 @@ const IMAGE_WIRE = fileURLToPath(new URL('./image_wire.py', import.meta.url));
 const MIN_WIRE_TRANSCODE_BYTES = 1024;
 const IMAGE_WIRE_TIMEOUT_MS = 2000;
 const PROVIDER_ERROR_LIMIT_BYTES = 16_384;
+const REFUSAL_EXCERPT_BYTES = 256;
 // The server delay cap matches the pinned helper's default.
 const MAX_RETRY_DELAY_MS = 60000;
 const DEFAULT_MAX_ADMISSION_WAIT_MS = 360_000;
@@ -759,8 +760,28 @@ function markProgress(progress, name, at) {
 }
 function diagnosticId(value, secret) {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:/ -]{0,159}$/.test(value)
-    && !value.includes(secret) && !/[a-f0-9]{64}/.test(value) ? value : null;
+    && !value.includes(secret) && !/[a-f0-9]{64}/i.test(value) ? value : null;
 }
+function refusalExcerpt(message, secret) {
+  if (!text(message)) return null;
+  const cleaned = message.replace(/\s/gu, ' ').replace(/\p{C}/gu, '')
+    .replaceAll(secret, '[redacted]')
+    .replace(/\b(?:bearer|basic)\s+[^\s"',;]+/gi, '[redacted]')
+    .replace(/\b(?:x-api-key|authorization|api[ _-]?key|(?:(?:access|refresh)[ _-])?token|password|secret|credentials?)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '[redacted]')
+    .replace(/\b(?:x-api-key|api[ _-]?key)\s+(?=[A-Za-z0-9._-]*\d)[A-Za-z0-9._-]{8,}/gi, '[redacted]')
+    .replace(/\b(?:sk[-_]|pk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|eyJ)[\w.-]+|\bAIza[0-9A-Za-z_-]{10,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\b[\w-]+-(?:private-key|secret|token)\b/gi, '[redacted]')
+    .replace(/[^\s"'<>]+@[^\s"'<>]+\.[^\s"'<>]+/g, '[redacted]')
+    .replace(/[a-f0-9]{64}/gi, '[redacted]')
+    .replace(/\b(?:www\.|mailto:|data:)[^\s"',;]+/gi, '[redacted]')
+    .replace(/["'][^"']*[\\/][^"']*["']/g, '[redacted]')
+    .replace(/[^\s"'<>]+/g, token => /[\\/]/.test(token) ? '[redacted]' : token)
+    .replace(/ {2,}/g, ' ').trim();
+  const bytes = Buffer.from(cleaned);
+  let end = Math.min(bytes.length, REFUSAL_EXCERPT_BYTES);
+  while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString('utf8').trim() || null;
+}
+
 function refusalDiagnostic(error, secret) {
   const metadata = error?.metadata;
   const raw = metadata?.raw;
@@ -801,7 +822,7 @@ function refusalDiagnostic(error, secret) {
     || /^(?:openrouter )?(?:account|(?:api )?key|spend(?:ing)?|usage)$/i.test(words([metadata?.limit_source]));
   const rateLimit = /\b429\b/.test(kind)
     || /\b(?:rate limit(?:s|ed|ing)?|too many requests|throttl(?:e|ed|ing))\b/i.test(details);
-  // Free-form text is classification input only. Explicit terminal evidence wins over provider attribution.
+  // Explicit terminal evidence wins over provider attribution.
   let refusalClass = 'unknown';
   if (metadata?.flagged_input != null || (Array.isArray(metadata?.reasons) && metadata.reasons.length > 0)
       || /\b(?:moderat(?:ion|ed)|flagged|safety|policy|guardrails?|blocklist|content filter(?:ed|ing)?|(?:blocked|prohibited) content|(?:content|prompt) blocked)\b/i.test(details)) {
@@ -2952,8 +2973,12 @@ export async function runHost(options) {
             }
             if (object(parsed?.usage)) requestReportedCost = profile.extractCost(null, parsed);
             const error = parsed?.error;
-            const refusal = refusalDiagnostic(object(error) ? error : parsed, SDK_PLACEHOLDER);
-            emit('provider-refusal', {request_id:attemptId, status:response.status, body_read:errorBody !== null, ...refusal.diagnostic});
+            const inspected = object(error) ? error : parsed;
+            const refusal = refusalDiagnostic(inspected, SDK_PLACEHOLDER);
+            const excerpt = response.status === 403 && refusal.diagnostic.refusal_class !== 'moderation'
+              ? refusalExcerpt(inspected?.message, SDK_PLACEHOLDER) : null;
+            emit('provider-refusal', {request_id:attemptId, status:response.status, body_read:errorBody !== null,
+              ...refusal.diagnostic, ...(excerpt === null ? {} : {refusal_excerpt:excerpt})});
             const retryClass = canRetry(response) && profile.retryClass(response.status, refusal, error, response.headers);
             if (retryClass) return retry(attemptId, retryClass, response.status, response.headers);
             if (errorBody === null) throw new HostError('provider-error');

@@ -689,13 +689,19 @@ def _actor_prompt(directory, profile, index):
                      'handoff or clean Resume.')
 
 
-def _actor_opening(profile, index):
+def _actor_opening(profile, index, transition=None):
     """The one-time admission facts for this actor (`player-host/20`): the host appends them once to the opening
     user message, which every request keeps until the first context cut replaces it."""
-    if index > 1:
+    if transition == 'recovery':
+        opening = (f'Actor opening: you continue this mechanical session after a verified recovery from '
+                   f'actor-{index - 1}’s pre-dispatch abort. You open with zero pending uncertain operations, '
+                   'and the verified working state carries over. Observe the current screen before acting.')
+    elif transition == 'handoff':
         opening = (f'Actor opening: you continue this mechanical session after actor-{index - 1} sealed its handoff. '
                    'You open with zero pending uncertain operations, and its committed working state and summary '
                    'carry over. Observe the current screen before acting.')
+    elif index != 1:
+        raise ValueError('Successor opening requires a verified transition')
     elif profile['lineage']['parent_checkpoint_sha256'] is not None:
         # The custodian admits hosts only after locked launch verification.
         opening = ('Actor opening: you open with zero pending uncertain operations.\n\n'
@@ -738,6 +744,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
     quiescent = spend_complete = True
     index_digest = hashlib.sha256()
     requested = None
+    transition = None
     finish_deadline = None
     started = time.monotonic()
 
@@ -781,7 +788,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                     write_new(target / 'mcp.json', configuration(str(actor_file)))
                     write_new(target / 'context.txt', (directory / 'context.txt').read_text(), text=True)
                     write_new(target / 'prompt.txt', _actor_prompt(directory, profile, index), text=True)
-                    write_new(target / 'opening.txt', _actor_opening(profile, index), text=True)
+                    write_new(target / 'opening.txt', _actor_opening(profile, index, transition), text=True)
                     write_new(target / 'player-final.txt', '', text=True)
                     if live_updates is not None:
                         write_new(target / UPDATES_FILE, '', text=True)
@@ -892,6 +899,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                         while not stopped.is_set() and time.monotonic() < backoff_end and not poll_finish():
                             stopped.wait(min(.1, max(0, backoff_end - time.monotonic())))
                         record['recovery'] = dict(reason=disposition, successor_index=index + 1)
+                        transition = 'recovery'
                         settled = True
                     elif disposition == 'handoff':
                         event = record['handoff']
@@ -900,6 +908,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                         if serialize_working_state(final) != board_bytes or final['situation'] != context['summary']:
                             raise ControlError('Handoff Board differs from its authoritative commit')
                         runtime.confirm_quiescent(actor_id, event['handoff_id'], host_quiescent=True)
+                        transition = 'handoff'
                         consecutive_failures = 0
                         settled = True
                     elif disposition in ('task_complete', 'cannot_continue', 'external_stop_complete'):

@@ -40,10 +40,15 @@ non-wait actions, actor counts and boundaries, successful context cuts, handoffs
 and session and Resume boundaries. Wall duration uses receipt timestamps. Game
 hours come from recorded `run-metrics/3` rows (also supplied via repeatable
 `--metrics`) or a finalized evaluation database in the campaign's evaluations
-directory. With neither metric, the reader uses comparable nondecreasing
-binding-parsed clock readings from source metadata or adopted knowledge's frame
-clocks. Missing or incomparable readings give `null`. Lineage duration sums
-admission durations and is `null` when a session lacks that duration.
+directory. With neither metric, the reader uses nondecreasing clock readings from source metadata or
+adopted knowledge's frame clocks, preferring binding-parsed calendar readings when both are
+present. The shared tool also accepts bare time-of-day readings (`H:MM[:SS] [AM|PM]`) as
+forward-only differences without inferring midnight rollovers; calendar readings on the same
+basis override intermediate intervals and prove explicit day crossings (including across an
+intermediate bare reading before a dated anchor). Bare-only spans are lower bounds. Missing,
+backward (unless proved by a later same-basis calendar anchor) or contradictory readings give
+`null`. Lineage duration sums admission durations and is `null` when a session lacks that
+duration.
 
 The evidence tables follow the
 [preregistered endurance questions](../decisions/owner-decisions.md#pre-long-run-behavioral-package-and-endurance-questions-2026-12-07)
@@ -52,7 +57,12 @@ under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`,
 - **Difficulty recurrence (`difficulty_recurrence`).** Recurrence requires a recorded
   signature in two exposure epochs separated by a successful cut, actor boundary or
   admission boundary, emitting at most one recurrence packet per signature per epoch.
-  Signals include typed refusals, adverse settlements, plan refusals, stall notices
+  Signals include typed refusals, adverse settlements (excluding only a custodian-verified
+  terminal Quit-EOF input matching the receipt-bound `driver.json`
+  `terminal_unacknowledged_input` with `request_kind: "input"`, `native_exit_zero: true`, and
+  the matching session, actor, `seq` and operation; the store retains the original `unknown`
+  delivery and every other unknown, partial or refused operation remains counted), plan
+  refusals, stall notices
   (captured from pre-request `tail-notice` events), repeated unchanged captures and
   explicit actor reports. Each recurrence links to the prior trace occurrence and, when
   available, to the closest same-epoch completed input within ten foreground attempts
