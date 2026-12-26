@@ -222,6 +222,58 @@ test('Curator renders runner, session and gate records', async () => {
   assert.equal(await page.$('#cur-sleep'), null);
 });
 
+// R-REGRESSION: compare real live and recorded routes with the same runner snapshot.
+// Each scenario owns a temporary stack so the normal runner fixture stays untouched.
+for (const [runnerCase, state, windows, version] of [
+  ['drained', 'ingestion-due', 13, null], ['reset', 'eligible', 0, 2],
+  ['unavailable', 'unknown', 'unknown', 'unknown'],
+  ['cooldown', 'cooldown', 1, null], ['half-open', 'half-open', 1, null],
+]) {
+  test(`Curator hygiene matches live and recorded status at 390px: ${runnerCase}`, async t => {
+    const pair = await S.startFixture({runnerCase});
+    t.after(() => pair.stop());
+    page = await S.open(browser, pair.url, {width: 390, mobile: true});
+    await S.ready(page);
+    const facts = selector => page.$$eval(selector + ' dt', terms => Object.fromEntries(terms.map(term =>
+      [term.innerText, term.nextElementSibling.innerText.replace(/\s+/g, ' ').trim()])));
+    for (const run of ['live', 'complete']) {
+      if (run === 'complete') {
+        await go('#watch', '#tl');
+        await S.pick(page, pair, run);
+      }
+      await go('#curator', '#cur-hygiene');
+      const route = `/api/view/run/${pair.sessions[run]}/curator`;
+      assert.ok(page.diagnostics.responses.some(r => r.pathname === route && r.status === 200), route);
+      const data = await pair.view(run, 'curator');
+      assert.equal(data.runner.status.session, pair.sessions[run]);
+      assert.deepEqual(data.runner.status.hygiene, {state, pending_count: windows, last_version: version});
+      await disclosure('#cur-wal');
+      await S.visible(page, '.runnerbox');
+      await disclosure('.runnerbox');
+      await S.visible(page, '[data-runner-facts]');
+      const coverage = await facts('#cur-runner');
+      for (const selector of ['#cur-hygiene', '[data-runner-facts]']) {
+        const rows = await facts(selector);
+        assert.equal(rows['Confirmed ingestion windows'],
+          `${windows} Since the last completed hygiene attempt, or since session start if none has finished.`);
+        assert.equal(rows['Last published hygiene version'], String(version ?? 'none'));
+        if (runnerCase === 'drained') {
+          assert.match(rows['Last hygiene decision'], /^ingestion-due .*drain.*earlier decision/i);
+          assert.match(selector === '#cur-hygiene' ? coverage.Drain : rows.Drain, /^drained .*25 confirmed covered of 25 examined/);
+          assert.equal(coverage.Unexamined, '0 operations');
+          assert.equal(coverage.Unconfirmed, '0 operations');
+        } else if (state === 'cooldown') assert.match(rows['Hygiene breaker'], /^cooldown .*timer/);
+        else if (state === 'half-open') assert.match(rows['Hygiene breaker'], /^half-open .*elapsed.*retry/);
+        else assert.equal(rows['Last hygiene decision'], state);
+      }
+      assert.doesNotMatch(await text('[data-view="curator"]'), /windows pending/i);
+      assert.equal(await S.noOverflow(page), true);
+      if (runnerCase === 'drained') await S.shot(page, `curator-drained-${run}`);
+    }
+    assert.deepEqual(Object.keys((await pair.state()).requests).filter(key => !key.startsWith('GET ')), []);
+  });
+}
+
 test('Diagnostics separates reported player and curator spend and the estimate', async () => {
   await open();
   await go('#diagnostics/requests', '#top-costliest tbody button');

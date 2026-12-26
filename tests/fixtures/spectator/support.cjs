@@ -10,9 +10,9 @@ const ROOT = path.join(__dirname, '..', '..', '..');
 const venvPython = path.join(ROOT, '.venv', 'bin', 'python');
 const SHOTS = process.env.SPECTATOR_SHOTS;
 
-async function startFixture() {
+async function startFixture({runnerCase} = {}) {
   const python = process.env.ENACTIVE_TEST_PYTHON || process.env.PYTHON || (fs.existsSync(venvPython) ? venvPython : 'python3');
-  const child = spawn(python, ['-m', 'tests.fixtures.spectator.real_stack'],
+  const child = spawn(python, ['-m', 'tests.fixtures.spectator.real_stack', ...(runnerCase ? ['--runner-case', runnerCase] : [])],
     {cwd: ROOT, stdio: ['pipe', 'pipe', 'inherit']});
   const lines = readline.createInterface({input: child.stdout});
   const closed = once(child, 'close');

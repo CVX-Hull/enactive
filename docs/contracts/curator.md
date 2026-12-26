@@ -766,10 +766,19 @@ records two bounded fields.
 `{state, last_version, pending_count}`: `last_version` is the integer publication
 number of the last published hygiene version (`null` before any hygiene
 publication), `pending_count` is the count of confirmed non-hygiene admission
-windows since the last completed hygiene attempt (interrupted, non-started and
-Flex-deferred hygiene outcomes leave `pending_count` intact), and `state` starts
-as `not-evaluated`. An active hygiene breaker reports `cooldown` or `half-open`.
-Otherwise evaluated `read` polls report `ingestion-due` (a
+windows since the last completed hygiene attempt, or since session start if
+none has completed. A completed attempt resets the count even without a
+publication. Interrupted, non-started and Flex-deferred attempts leave it
+intact. The count measures elapsed ingestion windows. It can be positive
+when the runner is drained with zero unexamined and unconfirmed operations.
+It gives no count of repairs or outstanding work.
+
+Hygiene `state` starts as `not-evaluated`. An active hygiene breaker reports
+`cooldown` or `half-open` according to the runner clock at the snapshot.
+Otherwise the runner retains the latest hygiene decision. Choosing an
+ingestion window sets `ingestion-due` even during drain. With no window,
+drain skips hygiene evaluation and can retain that decision through completion.
+Evaluated `read` polls report `ingestion-due` (a
 window is chosen), `disabled`, `backlog` (above
 `max_unexamined_steps`), `min-windows` (`pending_count` below `min_windows`),
 `unavailable` (including an active route-scoped broker `Retry-After` cooldown), `check-error`, `no-work` (the check did not trigger),

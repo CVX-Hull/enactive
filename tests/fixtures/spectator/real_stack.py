@@ -39,7 +39,7 @@ from tests.test_computer_runtime import Process
 from tests.test_evaluation_core import CLAIM, F, FakeBinding, Run, iso, key, png_bytes
 from tests.test_viewer_api import (SESSION, article_record, bind_opening_delivery, bind_receipt, commit_record,
                                    delivered_document, draft_manifest, fact_record, host_summary, plan_bytes, plan_item,
-                                   published, write_draft)
+                                   published, runner_status, write_draft)
 from tools.campaign_resume import atomic_sidecar
 from tools.campaign_supervision import PauseArbiter, _fence, _terminal, free_loopback_port
 from tools.campaign_watch import gateway
@@ -383,6 +383,28 @@ class LiveRun:
         return dict(state='final')
 
 
+def paired_runner_status(directory, runs, scenario):
+    """Give both real routes the same status snapshot, apart from session identity."""
+    hygiene = {
+        'drained': dict(state='ingestion-due', pending_count=13, last_version=None),
+        'reset': dict(state='eligible', pending_count=0, last_version=2),
+        'cooldown': dict(state='cooldown', pending_count=1, last_version=None),
+        'half-open': dict(state='half-open', pending_count=1, last_version=None),
+        'unavailable': {},
+    }[scenario]
+    snapshot = runner_status(hygiene=hygiene, latest_version=14, publication_count=14)
+    if scenario == 'drained':
+        end = snapshot['covered_prefix']['end']
+        snapshot.update(state='ended', covered_prefix=dict(settled_through=25, end=end, restore=None),
+                        unexamined_ops=0, drain=dict(state='drained', target_settled_through=25,
+                            target_last_operation=end, deadline_wall=snapshot['updated_wall'],
+                            examined_ops=25, confirmed_covered_ops=25))
+    for key, run in [('live', directory), ('complete', runs / 'complete')]:
+        path = run / 'curator-runner' / 'status.json'
+        path.parent.mkdir(exist_ok=True)
+        atomic_sidecar(path, dict(snapshot, session=SESSIONS[key]), replace=True)
+
+
 def curator_inputs(directory):
     root = directory / 'curator-runner'
     status = root / 'status.json'
@@ -619,6 +641,8 @@ def run_fixture():
         live.wire = wire
         stack.callback(live.runtime.close)
         viewer = Viewer(directory, records, runs, curator_inputs(directory))
+        if sys.argv[1:2] == ['--runner-case']:
+            paired_runner_status(directory, runs, sys.argv[2])
         stack.callback(viewer.down)
         viewer.up()
         manifest_digest = digest(directory / 'manifest.json')

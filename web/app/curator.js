@@ -3,7 +3,7 @@
 // verdicts and drafts.
 import {html, useEffect, useRef, useState, Panel, Pv, Waiting, Insufficient, Disclosure, Table, count, label, plural, pct, secs, usd2, bytes} from './ui.js';
 import {store, runPath, useView} from './data.js';
-import {EditorialSummary, resolutionText, RunnerDetail, RUNNER_STATES, RUNNER_STATUS, known} from './records.js';
+import {EditorialSummary, resolutionText, HygieneFacts, RunnerDetail, RUNNER_STATES, RUNNER_STATUS, known} from './records.js';
 
 const KINDS = {admission: 'Window', hygiene: 'Hygiene'};
 const isNumber = v => typeof v === 'number' && Number.isFinite(v);
@@ -25,7 +25,7 @@ function RunnerCard({runner}) {
   const latest = typeof s.latest_version === 'number' ? `v${s.latest_version}` : s.latest_version;
   return html`<section class="kpi panel interp" id="cur-runner" aria-label="Coverage and runner"><h3>Coverage & runner</h3>
     <div class="big">${RUNNER_STATES[s.state] || 'state unknown'}</div><div class="sub">${s.status_schema}</div>
-    <dl class="kv"><dt>Examined</dt><dd>${known(s, 'examined_ops')} operations</dd><dt>Unexamined</dt><dd>${known(s, 'unexamined_ops')} operations</dd>
+    <dl class="kv"><dt>Examined</dt><dd>${known(s, 'examined_ops')} operations</dd><dt>Unconfirmed</dt><dd>${known(s, 'unconfirmed_ops')} operations</dd><dt>Unexamined</dt><dd>${known(s, 'unexamined_ops')} operations</dd>
       <dt>Latest version</dt><dd>${versionLink(latest)}</dd><dt>Publications</dt><dd>${known(s, 'publication_count')}</dd>
       <${RunnerDetail} data=${runner} compact /></dl></section>`;
 }
@@ -70,20 +70,15 @@ function SpendCard({spend}) {
 
 /** Card 3: interleaved hygiene passes, their failures, and their per-pass watch where the runner recorded one. */
 function HygieneCard({spend, sessions, runner}) {
-  const s = runner.status;
   const passes = sessions.filter(r => r.session_kind === 'hygiene');
   const failed = spend && typeof spend.hygiene_failed === 'number'
     ? spend.hygiene_failed
     : passes.filter(r => !r.flex_deferred && (r.session_state === 'failed' || r.session_state === 'aborted'
       || (r.host_end?.ok === false && !(r.session_state === 'sealed' && r.host_end?.reason === 'request-limit')))).length;
-  const hygiene = s && s.hygiene && s.hygiene !== 'unknown' ? s.hygiene : null;
-  const breaker = s && s.rate_breaker && s.rate_breaker !== 'unknown' ? s.rate_breaker : null;
   return html`<section class="kpi panel interp" id="cur-hygiene" aria-label="Hygiene health"><h3>Hygiene health</h3>
     <div class="big num" id="cur-hygiene-passes">${(n => `${count(n)} ${n === 1 ? 'pass' : 'passes'}`)(spend ? spend.hygiene_sessions : passes.length)}</div>
     <div class="sub">${failed} hygiene failed in all</div>
-    <dl class="kv">${hygiene ? html`<dt>State</dt><dd>${known(hygiene, 'state')}</dd><dt>Last version</dt><dd>${hygiene.last_version === null ? 'none' : known(hygiene, 'last_version')}</dd>
-        <dt>Windows pending</dt><dd>${known(hygiene, 'pending_count')}</dd>` : html`<dt>Watch</dt><dd>not recorded</dd>`}
-      <dt>Rate breaker</dt><dd>${breaker ? `${known(breaker, 'state')} · ${known(breaker, 'failures')} consecutive ingestion failures` : 'unknown'}</dd></dl></section>`;
+    <dl class="kv"><${HygieneFacts} status=${runner.status} /></dl></section>`;
 }
 
 // A missing summary can still arrive only while the run is live and the curator runner has not stopped or ended.
@@ -231,7 +226,7 @@ export function CuratorTab({csess}) {
         ${csess ? html`<${SessionDrawer} run=${run} id=${csess} close=${close} awaitSummary=${awaitSummary} key=${csess} />` : null}</div><//>`}
     <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`${gateNote} · ${draftNote}`}>${() => html`<${GateRows} gates=${gates} drafts=${drafts} sessionVerdicts=${sessionVerdicts} sessionDrafts=${sessionDrafts} />`}<//>
     <${Disclosure} id="cur-wal" title="Runner status" note="the curator runner's bounded status, read without a lock">${() => html`<${Panel} span="s12">
-      <h3>Latest poll</h3><${LatestPoll} read=${data.latest_poll} /><details class="runnerbox"><summary>Every runner status figure</summary><${RunnerDetail} data=${runner} /></details><//>`}<//>
+      <h3>Latest poll</h3><${LatestPoll} read=${data.latest_poll} /><details class="runnerbox"><summary>Runner status details</summary><${RunnerDetail} data=${runner} /></details><//>`}<//>
     <${Disclosure} id="cur-hints" title="Hint resolutions & delayed outcomes">${() => html`<${EditorialPanel} resolutions=${data.hint_resolutions} queue=${data.delayed_outcomes} />`}<//>
     </section>`;
 }
