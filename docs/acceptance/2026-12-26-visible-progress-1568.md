@@ -45,7 +45,8 @@ C recovery from a visible obstacle or mistake, R an avoidable repeat with
 the same answer already visible and unchanged need, U indeterminate.
 Rate the focal task, preferring R only on positive evidence and C when
 recovery is central. Stop if C and R cannot be reproduced with a concordant
-example of each. The raw confusion counts include empty classes.
+example of each. The confusion counts describe focal labels only. No separate blind
+substep vote was taken. Zero R leaves repetition within windows unresolved.
 
 | First ↓ / second → | P | I | C | R | U |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -67,20 +68,20 @@ dates the observed evidence. The onset and interpretation may differ.
 
 | Case | Issue/session | Requests | Operations | Reads | Lead / capture | Start / return / shown | Wall / model wait | Inputs/h | Outside runs |
 | --- | --- | --- | --- | --- | --- | --- | --- | ---: | --- |
-| A | 1548/1 | 80–84 | 77–81 | P1 P1 | P 1586 | 0.00 / 4.59 / 3.87 | 27.11 / 24.21 | 664 | 1 |
-| B | 1558/2 | 104–108 | 90–94 | C5 C5 | C 3798 | 21.97 / 24.52 / 24.18 | 24.52 / 22.27 | 734 | 5 |
-| C | 1461/2 | 165–171 | 144–150 | P4 P4 | P 6606 | 13.58 / 21.01 / 20.66 | 39.57 / 27.21 | 637 | 5, 1 |
-| D | 1558/2 | 448–451 | 385–388 | P1 C3 | U 13716 | 8.85 / 12.01 / 11.62 | 16.28 / 14.21 | 884 | 1 |
-| E | 1558/1 | 77–81 | 74–78 | P2 P5 | P 1539 | 4.13 / 8.07 / 7.68 | 20.48 / 18.19 | 879 | 1, 1 |
-| F | 1558/2 | 219–225 | 191–193 | I7 I7 | I 7646 | 26.02 / 29.71 / 29.35 | 29.71 / 27.51 | 364 | 1 |
-| G | 1461/1 | 80–83 | 76–79 | I2 P1 | U 1530 | 0.00 / 3.25 / 2.89 | 22.50 / 20.74 | 640 | 1 |
-| H | 1558/2 | 462–469 | 398–402 | P1 P1 | P 13856 | 0.00 / 6.84 / 6.42 | 53.19 / 49.26 | 338 | 4 |
-| I | 1548/2 | 80–84 | 77–81 | P2 P2 | P 2099 | 5.86 / 9.57 / 9.16 | 22.55 / 20.11 | 798 | — |
-| J | 1461/2 | 148–155 | 129–135 | P5 P5 | P 5766 | 19.95 / 24.44 / 24.05 | 39.47 / 30.46 | 639 | 1, 2, 2 |
-| K | 1558/2 | 298–302 | 259–263 | I3 I3 | I 9540 | 9.28 / 12.86 / 12.45 | 20.77 / 18.68 | 867 | 5 |
-| L | 1461/2 | 80–86 | 70–76 | P4 P2 | P 2676 | 12.48 / 18.77 / 18.09 | 35.42 / 24.74 | 711 | 3, 2 |
-| M | 1558/2 | 321–324 | 282–285 | P1 P1 | P 10201 | 0.00 / 5.43 / 5.04 | 28.18 / 25.98 | 511 | 1 |
-| N | 1558/1 | 215–218 | 207–210 | P1 P1 | U 7628 | 0.00 / 7.10 / 6.70 | 26.51 / 21.46 | 543 | 1 |
+| A · westward move | 1548/1 | 80–84 | 77–81 | P1 P1 | P 1586 | 0.00 / 4.59 / 3.87 | 27.11 / 24.21 | 664 | 1 |
+| B · spear wielded | 1558/2 | 104–108 | 90–94 | C5 C5 | C 3798 | 21.97 / 24.52 / 24.18 | 24.52 / 22.27 | 734 | 5 |
+| C · asleep | 1461/2 | 165–171 | 144–150 | P4 P4 | P 6606 | 13.58 / 21.01 / 20.66 | 39.57 / 27.21 | 637 | 5, 1 |
+| D · door secured | 1558/2 | 448–451 | 385–388 | P1 C3 | U 13716 | 8.85 / 12.01 / 11.62 | 16.28 / 14.21 | 884 | 1 |
+| E · fuel placed | 1558/1 | 77–81 | 74–78 | P2 P5 | P 1539 | 4.13 / 8.07 / 7.68 | 20.48 / 18.19 | 879 | 1, 1 |
+| F · current pile | 1558/2 | 219–225 | 191–193 | I7 I7 | I 7646 | 26.02 / 29.71 / 29.35 | 29.71 / 27.51 | 364 | 1 |
+| G · descent | 1461/1 | 80–83 | 76–79 | I2 P1 | U 1530 | 0.00 / 3.25 / 2.89 | 22.50 / 20.74 | 640 | 1 |
+| H · burdock eaten | 1558/2 | 462–469 | 398–402 | P1 P1 | P 13856 | 0.00 / 6.84 / 6.42 | 53.19 / 49.26 | 338 | 4 |
+| I · westward shift | 1548/2 | 80–84 | 77–81 | P2 P2 | P 2099 | 5.86 / 9.57 / 9.16 | 22.55 / 20.11 | 798 | — |
+| J · work interrupted | 1461/2 | 148–155 | 129–135 | P5 P5 | P 5766 | 19.95 / 24.44 / 24.05 | 39.47 / 30.46 | 639 | 1, 2, 2 |
+| K · nine matches | 1558/2 | 298–302 | 259–263 | I3 I3 | I 9540 | 9.28 / 12.86 / 12.45 | 20.77 / 18.68 | 867 | 5 |
+| L · 65% bow | 1461/2 | 80–86 | 70–76 | P4 P2 | P 2676 | 12.48 / 18.77 / 18.09 | 35.42 / 24.74 | 711 | 3, 2 |
+| M · entry | 1558/2 | 321–324 | 282–285 | P1 P1 | P 10201 | 0.00 / 5.43 / 5.04 | 28.18 / 25.98 | 511 | 1 |
+| N · field travel | 1558/1 | 215–218 | 207–210 | P1 P1 | U 7628 | 0.00 / 7.10 / 6.70 | 26.51 / 21.46 | 543 | 1 |
 
 - A and I show movement, with a dog check and a detour respectively.
   N shows travel but proximity to the claimed campsite remains unclear.
@@ -100,7 +101,8 @@ dates the observed evidence. The onset and interpretation may differ.
   A whole-window label hides secondary work even in M.
 - F's full read at 219 already mentions the mask. The query at 221 and
   earlier views at 222–223 (S01 captures 5339 and 5346) precede a current
-  pickup list confirming it. Redundant location lookup remains possible.
+  pickup list confirming it. Keep the query itself indeterminate.
+  Its top hit repeats the prior record, but the query also returns layout information.
   The historical views can help navigation. The current check has a
   distinct result. K changes an empty filter to nine choices and examines
   different recipes. Neither establishes waste.
