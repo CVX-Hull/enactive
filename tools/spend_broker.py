@@ -748,11 +748,12 @@ class SpendBroker:
                 elif request['provider'] != route.routing:
                     return refuse(400, 'request-not-allowed', 'provider routing must be the pinned routing')
             reason = refusal(route.provider, request)
+            if reason:
+                return refuse(400, 'request-not-allowed', reason)
+            request.update(route.provider.fixed_fields)
             body = json.dumps(request, separators=(',', ':')).encode()
         except (ValueError, TypeError, RecursionError):
             return refuse(400, 'malformed-body', 'Body must be well-formed JSON')
-        if reason:
-            return refuse(400, 'request-not-allowed', reason)
         model = request.get('model')
         price = route.prices.get(model) if isinstance(model, str) else None
         limit = request.get(route.provider.output_field)

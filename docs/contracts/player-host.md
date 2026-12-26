@@ -147,7 +147,9 @@ The supervisor owns the [loopback spend broker](../../tools/spend_broker.py).
 It holds the raw provider credential, the pinned origin and frozen routing. Player
 and curator hosts receive scoped loopback capability URLs.
 The broker applies its frozen routing when the request omits it and refuses requests
-that supply different routing. Pause revokes the capabilities and closes in-flight
+that supply different routing. On the [selected campaign route](../operations/player-host.md#campaign-price-coverage)
+it disables inherited web search after validating the host body. The host cannot
+supply plugin settings. Pause revokes the capabilities and closes in-flight
 upstreams. A client disconnect closes its own upstream immediately.
 The broker accepts request bodies up to 24 MiB. A Flex curator route uses its
 configured request timeout for the header deadline, bounded by the broker's

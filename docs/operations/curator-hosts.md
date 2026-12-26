@@ -168,7 +168,8 @@ settled, and its accounting lives in the envelope ledger, not in a per-session s
   admission refusals without blind 1 s retries, and the runner treats `rate-breaker-open` and
   `concurrency-limit` as transient. The persisted breaker opens after three failures in five
   minutes and uses `route:lane:tier`, keeping Flex and Standard independent.
-- **Bounds.** A request body is at most 24 MiB (`BROKER_MAX_BODY`), the response accounting buffer is capped
+- **Bounds.** The host body is at most 24 MiB (`BROKER_MAX_BODY`). The broker can add pinned routing and
+  the [Terra search override](player-host.md#campaign-price-coverage) before forwarding. The response accounting buffer is capped
   at 32 MiB (`MAX_RESPONSE`), and the broker's output-token and upstream deadlines apply. Exceeding
   the response buffer aborts the request.
 - **Client disconnects.** A client disconnect or Pause closes the upstream immediately and settles

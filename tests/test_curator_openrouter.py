@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import replace
 from decimal import Decimal
 import http.client
 from http.server import BaseHTTPRequestHandler
@@ -33,7 +34,8 @@ def sse(usage):
 
 
 @contextmanager
-def openrouter(tmp_path, usage, cap='1', *, truncated=False, status=200, betas=frozenset(), session='test-curator'):
+def openrouter(tmp_path, usage, cap='1', *, truncated=False, status=200, betas=frozenset(), session='test-curator',
+               route=None, lane='curator'):
     data = usage if isinstance(usage, bytes) else sse(usage)
     seen = []
 
@@ -52,11 +54,11 @@ def openrouter(tmp_path, usage, cap='1', *, truncated=False, status=200, betas=f
 
     server, origin = serve(Handler)
     ledger = Ledger.create('test-curator', cap, '0', '2099-01-01T00:00:00Z', path=tmp_path/'ledger.sqlite3')
-    route = ProviderRoute('router', OPENROUTER, origin, 'real-router-key',
-                          PRICES, max_output_tokens=4096, betas=betas)
+    route = (replace(route, upstream=origin) if route else
+             ProviderRoute('router', OPENROUTER, origin, 'real-router-key', PRICES, max_output_tokens=4096, betas=betas))
     broker = SpendBroker(ledger, route)
     port = broker.start()
-    token = broker.issue_token('curator', session)['token']
+    token = broker.issue_token(lane, session)['token']
     try:
         yield ledger, port, token, seen
     finally:
@@ -161,6 +163,7 @@ def test_the_reported_cost_settles_and_the_key_stays_with_the_broker(tmp_path):
         assert sent['anthropic-version'] == '2026-10-21' and sent['anthropic-beta'] == 'allowed-beta'
         assert 'x-other' not in sent and sent['accept-encoding'] == 'identity'
         assert seen[0]['path'] == ROUTE and seen[0]['body']['service_tier'] == 'default'
+        assert 'plugins' not in seen[0]['body']
         assert all(secret not in json.dumps(snapshot) for secret in ('real-router-key', token, affinity))
 
 
@@ -196,6 +199,32 @@ def terra_route(tags):
                            cost=cost, compat=dict(openRouterRouting=routing)))
 
 
+@pytest.mark.parametrize(('name', 'tier'), [('player', 'default'), ('curator', 'flex'), ('curator-default', 'default')])
+def test_terra_broker_disables_inherited_search_without_accepting_host_plugins(tmp_path, name, tier):
+    from tools.curator_host import live_runner, runtime
+
+    origin = 'http://127.0.0.1:9'
+    if name == 'player':
+        provider, _, _, routing, price = player_provider_spec(terra_route(['openai', 'azure']))
+        route = ProviderRoute(name, provider, origin, 'stand-in', {TERRA: price}, routing=routing)
+    else:
+        config = dict(prices=runtime.DEFAULT_PRICES, upstream=origin, arm='terra',
+                      service_tier='flex', flex_escalation={}, host=runtime.HOST_DEFAULTS)
+        route = live_runner.broker_routes(config, None)[name]
+    lane = 'player' if name == 'player' else 'curator'
+    request = body(model=TERRA, service_tier=tier, max_completion_tokens=16384,
+                   tools=[dict(type='function', function=dict(name='look'))])
+    with openrouter(tmp_path, dict(cost=0.001), cap='3', route=route, lane=lane) as (ledger, port, token, seen):
+        for plugins in ([], [dict(id='web')], [dict(id='web', enabled=False)]):
+            assert post(port, dict(request, plugins=plugins), token)[0] == 400
+        assert not seen and not ledger.status(include_holds=True)['holds']
+        assert post(port, request, token)[0] == 200
+        (sent,) = seen
+        assert sent['body'] == dict(request, provider=route.routing, plugins=[dict(id='web', enabled=False)])
+        (row,) = ledger.status(include_holds=True)['holds']
+        assert row['hold_usd'] == '2.74788' and row['settled_usd'] == '0.001'
+
+
 @pytest.mark.parametrize('tags', [['openai'], ['azure'], ['openai', 'azure']])
 def test_player_reserves_full_context_but_estimates_at_the_reported_prompt_tier(tags):
     provider, _, _, routing, price = player_provider_spec(terra_route(tags))
@@ -209,6 +238,11 @@ def test_player_reserves_full_context_but_estimates_at_the_reported_prompt_tier(
     for prompt, expected in [(271999, '0.42191875'), (272000, '0.80288')]:
         assert provider.estimate(price, dict(prompt_tokens=prompt, completion_tokens=16384)) == Decimal(expected)
     assert provider.usage_cost(dict(cost=Decimal('0.001'))) == Decimal('0.001')
+
+
+def test_fixed_fields_cannot_replace_a_validated_host_field():
+    with pytest.raises(ValueError, match='host allowlist'):
+        replace(OPENROUTER, fixed_fields={'service_tier': 'priority'})
 
 
 def test_player_refuses_uncovered_endpoints_and_mismatched_base_rates():
