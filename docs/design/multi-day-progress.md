@@ -1,45 +1,40 @@
 ---
 owner: lead
-status: proposed
-review_trigger: Owner considers a longer default-stat start or the assignment, cost basis or continuation gate changes
-scope: 'One default-stat start testing next-day reuse of player-chosen work (#1570)'
+status: historical
+date: '2026-12-26'
+scope: 'Approved one-start Wilderness Benchmark assignment, limits and prospective scorecard (#1589)'
 ---
 
 # Can the player use yesterday's work?
 
 ## At a glance
 
-**Both decisions are open.** The [candidate and offline checks](../acceptance/2026-12-26-wilderness-decision-preparation-1597.md)
-support putting one start to the owner. The [earlier examples](../acceptance/2026-12-26-commitment-reuse-1570.md)
+Follow the first project in one default-stat start. The [earlier examples](../acceptance/2026-12-26-commitment-reuse-1570.md)
 show selected next-day skill use. They leave open whether the player's
 first eligible project will pay off. Four hours may run out first.
 
 ## Two decisions for #1589
 
-| Owner choice | Proposed yes | If withheld |
-| --- | --- | --- |
-| Gameplay | One supervised Benchmark start on the reviewed candidate below. One survivor, at most two sittings and one clean Resume. Target 36 elapsed game hours. Request finish by 120 wall minutes each, then allow 600 seconds of grace, 420 seconds for drain and 20 seconds for quiescence. Allow the selected service to receive player-visible observations and mission context. No replacement, extension or repeat. | Keep the game closed even if funds are available. |
-| Funding | One $40 provider usage ceiling for the whole study and its single lineage, **including** $9 for foreground finish-up. Fixed expiry eight hours from envelope creation. Owner confirms coverage from existing credits only for the full window. No purchase, automatic recharge, account change or rollover. | No envelope, inference or play even if the scope is approved. |
+- [Gameplay approval](../decisions/owner-decisions.md#wilderness-benchmark-gameplay)
+  covers the [reviewed candidate](../acceptance/2026-12-26-wilderness-decision-preparation-1597.md)
+  and assignment below. Use the selected service for player-visible
+  observations and mission context. Keep one survivor and at most
+  two sittings. A clean reload verifies continuity.
+- [Funding approval](../decisions/owner-decisions.md#wilderness-benchmark-funding)
+  covers provider usage under the limits below. The owner handles
+  billing, including any automatic recharge and associated fees.
+  A credit purchase is separate from the usage ceiling. It cannot
+  extend the run. The lead checks the approved terms, reported costs
+  and unresolved exposure at each admission.
 
-The lead recommends the scope for a single descriptive result. **Hold
-funding unless existing credits suffice.** The [owner manages billing](../decisions/owner-decisions.md#owner-manages-billing-lead-tracks-inference).
-For a yes, the owner must allow for key limits, competing usage, reporting
-lag and any [automatic purchase threshold](../acceptance/2026-12-26-wilderness-workspace-fees-1595.md#which-charges-apply)
-over the full $40. The lead checks the approved terms and ledger at
-each admission, including reported costs and unresolved exposure.
-If coverage becomes uncertain, hold. This adds one condition to the
-funding decision to avoid unapproved purchases (R-STUDY-OVERRUN).
-A different funding basis needs its own explicit terms.
-
-Record both decisions before any live packaging, envelope creation or
-play. One approval never implies the other. Reconcile any candidate change
-before freeze. Reopen affected decisions if scope, route or cost terms change.
+Reconcile candidate changes before freeze. Reopen affected decisions
+if the scope, route or cost terms change. No repeat is included.
 
 ## One world and one question
 
 Use the [Benchmark profile](../../data/assignments/benchmark-profile.md)
 because it fixes default stats. Keep the [Authentic profile](../workflows/campaign-admission.md)
-and its player-selected build separate. Propose one fresh unseen world,
+and its player-selected build separate. Use one fresh unseen world,
 default rules, ordinary non-Freeform creation, 8/8/8/8, default Survivor
 profession and no discretionary skill, stat or trait changes. Use Wilderness
 as the sole opening setting. Verify compatibility at freeze. If unavailable,
@@ -127,14 +122,14 @@ without starting again.
 
 ## Fit and cost
 
-Assume the [Wilderness route and accounting basis](../acceptance/2026-12-26-cdda-wilderness-clean-reload-campaign-1558.md)
-at its observed prices, subject to a new freeze. These are historical-rate
-scenarios. Use a fresh opening and at most one clean Resume. Request
+For the projections only, use the [Wilderness route and accounting basis](../acceptance/2026-12-26-cdda-wilderness-clean-reload-campaign-1558.md)
+at its observed prices. Verify current rates before each admission.
+Use a fresh opening and at most one clean Resume. Request
 finish-up at the first of 120 wall minutes from supervisor invocation per sitting,
 $14 session commitment across both lanes, 1,200 seconds before the fixed eight-hour
 expiry, storage pressure or 36 elapsed game hours as observed by the
 operator, regardless of outcome. Keep the existing
-600-second grace, 420-second drain and quiescence. A transient hold can
+600-second grace, 420-second drain and 20-second quiescence. A transient hold can
 trigger early and finishing can add charges. Preserve Emergency Pause.
 An early target in the opening still requires a clean reload check if
 admissible, then finish immediately. Otherwise mark that check unexercised.
@@ -149,8 +144,8 @@ $16.29, #1548 gives just 4.0 and $15.14 before unresolved exposure.
 These are stress cases, with different builds and events. Clock speed,
 safety and spend per hour need not persist.
 
-Propose **$40 total with $9 protected for finishing** across the two
-sittings. No replication, pooling or rollover. Use $14 as the initial
+Use **$40 total with $9 protected for finishing** across both lanes and
+sittings. Set expiry once, eight hours from envelope creation. No replication, pooling or rollover. Use $14 as the initial
 largest-admission forecast. The [hold replay and stress cases](../acceptance/2026-12-26-wilderness-price-coverage-1593.md)
 explain the $14 trigger, the reserve and the $6 minimum at Resume. Neither
 the forecast nor the trigger caps a sitting. Missing usage can end the study
@@ -167,7 +162,7 @@ settled finish spend, more than 9,000 seconds remaining, verified policy
 and lineage, and explained, bounded exposure. Preserve incomplete receipts.
 Check above-hold diagnostics before Resume. Stop on any failed check or unverified [price coverage](../operations/player-host.md#campaign-price-coverage).
 The owner controls the separate provider hard cap.
-Even the opening needs $37 at the proposed forecast and reserve
+Even the opening needs $37 at the approved forecast and reserve
 (2 × $14 + $9). The roughly $17 historical projection cannot serve as
 the allowance under those assumptions.
 
