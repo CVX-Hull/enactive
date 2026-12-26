@@ -54,6 +54,11 @@ test('the real control strip reports custody, storage, a decoded PNG and the gat
   assert.match(await text('#control-freshness'), /^Last status received \S+;/);
   assert.match(await page.$eval('#statussub', n => n.textContent.replace(/\s+/g, ' ')), /actor-1 active.*last input completed.*seq 4 · settled through 4.*0 frames evicted/);
   assert.match(await page.$eval('#allowance-list', n => n.textContent), /Sequence4 · settled through 4Frames evicted0Free disk\d/);
+  assert.equal(status.storage.finish_up_id, null);
+  await page.click('.src-details > summary');
+  await page.click('#allowances > summary');
+  assert.match(await text('#allowance-list'), /Finish-up Unknown from storage/);
+  await page.click('.src-details > summary');
   assert.deepEqual(await page.$eval('#frame', img => [img.complete, img.naturalWidth, img.naturalHeight, img.hidden]),
     [true, 640, 360, false]);
   assert.match(await page.$eval('#source-details', n => n.textContent), /Capture: 4\nSHA-256: [a-f\d]{64}/);
