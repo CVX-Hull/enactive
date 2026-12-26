@@ -1,22 +1,19 @@
 """OpenRouter request validation and settlement through the spend broker."""
 from __future__ import annotations
 
-from base64 import b64encode
 from contextlib import contextmanager
 from decimal import Decimal
 import http.client
 from http.server import BaseHTTPRequestHandler
-from io import BytesIO
 import json
 from pathlib import Path
 import time
 
 import pytest
-from PIL import Image
 
-from harness.curator.proxy import IMAGE_TOKENS, Price, body_token_bound, refusal
+from harness.curator.proxy import IMAGE_TOKENS, Price, refusal
 from tests.fixtures.openrouter_stand_in import ROUTE, serve, sse as _sse_chunks
-from tools.curator_host.providers import ANTHROPIC, OPENROUTER, PNG_960X640_PREFIX, TERRA, TERRA_FRAME_TOKENS, reported_cost, reported_cost_usd
+from tools.curator_host.providers import ANTHROPIC, OPENROUTER, TERRA, player_provider_spec, reported_cost, reported_cost_usd
 
 from tools.spend_authorization import Ledger
 from tools.spend_broker import ProviderRoute, SpendBroker, session_affinity
@@ -191,49 +188,62 @@ def test_inline_images_reserve_a_bounded_token_count_not_their_encoding(tmp_path
         assert len(seen) == 1
 
 
-@pytest.mark.parametrize('endpoint', ['openai', 'openai/flex'])
-@pytest.mark.parametrize('tier', ['default', 'flex'])
-def test_pinned_terra_counts_decoded_text_and_reduces_the_bound_only_for_known_frame_geometry(endpoint, tier):
-    routing = dict(only=[endpoint], order=[endpoint], allow_fallbacks=False, require_parameters=True)
-    frame = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAA8AAAAKA'
-    assert frame == PNG_960X640_PREFIX
-    other = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAA8AAAAKB'
-    value = '"a"\n' * 1000
-    request = body(model=TERRA, provider=routing, service_tier=tier, messages=[dict(role='user', content=[
-        dict(type='text', text=value), dict(type='image_url', image_url=dict(url=frame))])])
-
-    def encoded(payload):
-        return json.dumps(payload, separators=(',', ':')).encode()
-
-    wire = encoded(request)
-    bound = OPENROUTER.prompt_bound(TERRA, wire, request)
-    assert bound > len(value.encode()) + TERRA_FRAME_TOKENS
-    assert bound < body_token_bound(TERRA, wire, request)
-    request['messages'][0]['content'][1]['image_url']['url'] = other
-    assert OPENROUTER.prompt_bound(TERRA, encoded(request), request) - bound == IMAGE_TOKENS - TERRA_FRAME_TOKENS
-    request['provider'] = dict(routing, only=['other'], order=['other'])
-    assert OPENROUTER.prompt_bound(TERRA, encoded(request), request) == body_token_bound(TERRA, encoded(request), request)
+def terra_route(tags):
+    cost = dict(input=1, output=5, cacheRead=.05, cacheWrite=1.25)
+    routing = dict(only=tags, order=tags, allow_fallbacks=False, require_parameters=True)
+    return dict(service_tier='default', endpoint_costs={tag: cost.copy() for tag in tags} if len(tags) > 1 else None,
+                model=dict(id=TERRA, provider='openrouter', maxTokens=16384, contextWindow=1048576,
+                           cost=cost, compat=dict(openRouterRouting=routing)))
 
 
-@pytest.mark.parametrize('mode,color', [('RGB', (42, 70, 93)), ('RGBA', (42, 70, 93, 0))])
-def test_pinned_terra_reserves_the_same_tokens_for_lossless_webp_frames(mode, color):
-    endpoint = ['openai']
-    routing = dict(only=endpoint, order=endpoint, allow_fallbacks=False, require_parameters=True)
+@pytest.mark.parametrize('tags', [['openai'], ['azure'], ['openai', 'azure']])
+def test_player_reserves_full_context_but_estimates_at_the_reported_prompt_tier(tags):
+    provider, _, _, routing, price = player_provider_spec(terra_route(tags))
+    request = body(model=TERRA, provider=routing, max_completion_tokens=16384)
+    assert refusal(provider, request) is None
+    assert refusal(provider, dict(request, service_tier='flex'))
+    for text in ['short', 'x' * 1_100_000]:
+        request['messages'][0]['content'] = text
+        tokens = provider.prompt_bound(TERRA, json.dumps(request).encode(), request)
+        assert price.reservation(tokens, 16384) == Decimal('2.74788')
+    for prompt, expected in [(271999, '0.42191875'), (272000, '0.80288')]:
+        assert provider.estimate(price, dict(prompt_tokens=prompt, completion_tokens=16384)) == Decimal(expected)
+    assert provider.usage_cost(dict(cost=Decimal('0.001'))) == Decimal('0.001')
 
-    def request_bound(size):
-        encoded = BytesIO()
-        Image.new(mode, size, color).save(encoded, 'WEBP', lossless=True, exact=True, method=0)
-        raw = encoded.getvalue()
-        assert raw[8:16] == b'WEBPVP8L'
-        assert bool(int.from_bytes(raw[21:25], 'little') & (1 << 28)) == (mode == 'RGBA')
-        url = 'data:image/webp;base64,' + b64encode(raw).decode()
-        request = body(model=TERRA, provider=routing, messages=[dict(role='user', content=[
-            dict(type='image_url', image_url=dict(url=url))])])
-        wire = json.dumps(request, separators=(',', ':')).encode()
-        return OPENROUTER.prompt_bound(TERRA, wire, request) - len(wire) + len(url)
 
-    assert request_bound((960, 640)) == 256 + 32 + TERRA_FRAME_TOKENS
-    assert request_bound((959, 640)) == 256 + 32 + IMAGE_TOKENS
+def test_player_refuses_uncovered_endpoints_and_mismatched_base_rates():
+    with pytest.raises(ValueError, match='endpoint'):
+        player_provider_spec(terra_route(['openai', 'openai/fast']))
+    route = terra_route(['openai', 'azure'])
+    route['endpoint_costs']['azure']['cacheWrite'] = 1
+    with pytest.raises(ValueError, match='rates'):
+        player_provider_spec(route)
+    route = terra_route(['openai'])
+    route['model']['cost']['output'] = 6
+    with pytest.raises(ValueError, match='rates'):
+        player_provider_spec(route)
+
+
+def test_curator_pins_both_campaign_tiers_and_rejects_a_flat_override(tmp_path):
+    from tools.curator_host import live_runner, runtime
+
+    config = dict(prices=runtime.DEFAULT_PRICES, upstream='http://127.0.0.1:9', arm='terra',
+                  service_tier='flex', flex_escalation={}, host=runtime.HOST_DEFAULTS)
+    routes = live_runner.broker_routes(config, None)
+    for name, tier in [('curator', 'flex'), ('curator-default', 'default')]:
+        route = routes[name]
+        price = route.prices[TERRA]
+        assert route.provider.request_refusal(dict(service_tier=tier)) is None
+        assert route.provider.request_refusal(dict(service_tier='default' if tier == 'flex' else 'flex'))
+        tokens = route.provider.prompt_bound(TERRA, b'{}', {})
+        assert price.reservation(tokens, route.max_output_tokens) == Decimal('2.74788')
+        assert price.reservation(tokens, live_runner.HYGIENE_MAX_OUTPUT_TOKENS) == Decimal('2.68644')
+    flat = json.loads(runtime.DEFAULT_PRICES.read_text())
+    del flat['models'][TERRA]['long_prompt']
+    override = tmp_path / 'flat.json'
+    override.write_text(json.dumps(flat))
+    with pytest.raises(ValueError, match='rates'):
+        live_runner.broker_routes(dict(config, prices=override), None)
 
 
 def test_a_bring_your_own_key_route_settles_at_the_upstream_charge_too():

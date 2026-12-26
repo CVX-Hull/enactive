@@ -82,7 +82,10 @@ Each role sets `endpoint_costs` to null on a direct or single-endpoint route.
 On a two-endpoint route, it is a closed object keyed by the two declared tags.
 Each value has finite nonnegative `input`, `output`, `cacheRead` and `cacheWrite`
 rates in dollars per million tokens. For each field, that role's `model.cost`
-equals the higher of the two endpoint rates.
+equals the higher of the two endpoint rates. These are base rates for
+host estimates. The [selected route](../operations/player-host.md#campaign-price-coverage)
+also binds the broker to the shared long-input tier and the full endpoint
+context. Route shape validation alone cannot establish price coverage.
 
 Dollar amounts on the spend and telemetry wire use canonical plain decimal USD,
 such as `"0.4096"`. The provider's billing numbers are decoded as decimals when
@@ -152,9 +155,12 @@ absolute request deadline.
 
 The broker uses one SQLite WAL `spend-authorization/4` envelope across its two
 lanes (`player`, `curator`). The envelope declares `limit_usd`, `finish_reserve_usd` and `expires_at`.
-Before dispatch, the broker reserves the bound from the request and frozen prices.
-Ordinary holds must fit alongside recorded spend, active holds and the protected
-part of the ending reserve. Dispatch rechecks expiry and revocation.
+Before dispatch, the broker reserves the frozen prompt bound and the requested
+output limit at the highest reachable cost. Ordinary holds must fit alongside
+recorded spend, unresolved exposure, active holds and the unused ending reserve.
+A foreground attempt that finds the finish request on disk must fit both the
+remaining reserve itself and the overall limit, even before host acknowledgement.
+Dispatch rechecks expiry and revocation.
 
 - An ordinary foreground request blocked by the reserve receives HTTP 402
   `spend-reserve-reached`. The broker publishes the durable finish-up request.

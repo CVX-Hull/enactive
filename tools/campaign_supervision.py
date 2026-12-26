@@ -26,7 +26,6 @@ from harness.contracts import (
 )
 from harness.computer.launch import close_group, group_alive
 from harness.computer.protocol import read_json
-from harness.curator.proxy import Price
 from harness.curator.knowledge import Repository
 from harness.curator.runner import COVERAGE_DELIVERY_FILE
 from harness.finish_up import CAUSE_BROKER_CRASH, CAUSE_ENVELOPE_EXPIRY, CAUSE_OPERATOR, request_finish_up, sync_directory
@@ -300,9 +299,7 @@ def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_ov
             ref['policy_sha256'], profile['lineage']['key']) or envelope['revoked'] or envelope['expired']:
         raise ValueError('Campaign does not bind an active authorized envelope')
     model = route['model']
-    rates = model['cost']
-    price = Price(*(Decimal(str(rates[key])) for key in ('input', 'output', 'cacheWrite', 'cacheRead')))
-    provider, key_name, upstream, routing = player_provider_spec(model)
+    provider, key_name, upstream, routing, price = player_provider_spec(route)
     secret = credential
     if loopback_origin(upstream_override) is not None:
         if config is not None and config['upstream'] != upstream_override:

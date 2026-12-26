@@ -1,12 +1,10 @@
 """Provider request rules, price estimates and response classifiers for the spend broker."""
 from __future__ import annotations
 
-import base64
 from dataclasses import replace
 from decimal import Context, Decimal, MAX_EMAX, MIN_EMIN, getcontext
-import json
 
-from harness.curator.proxy import IMAGE_TOKENS, Price, Provider, body_token_bound, inline_images, response_events, usage_events
+from harness.curator.proxy import Price, Provider, response_events, usage_events
 from harness.money import format_usd, parse_provider_usd
 
 PER = Decimal(1_000_000)
@@ -58,64 +56,9 @@ ANTHROPIC = Provider(
 # Provider preferences that only choose among backends for the requested model.
 ROUTING = frozenset({'order', 'only', 'ignore', 'allow_fallbacks', 'require_parameters', 'data_collection', 'zdr'})
 TERRA = 'openai/gpt-6.1-terra'
-PNG_960X640_PREFIX = 'data:image/png;base64,' + base64.b64encode(
-    b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR' + (960).to_bytes(4) + (640).to_bytes(4)).decode()
-WEBP_DATA_PREFIX = 'data:image/webp;base64,'
-# Four such frames added about 3,600 prompt tokens in the sealed #896-b A7 trace.
-# Reserve for the route's full image detail, including variation across frames.
-TERRA_FRAME_TOKENS = 3_000
-
-
-def _pinned_terra(model: str, request: object) -> bool:
-    routing = request.get('provider') if isinstance(request, dict) else None
-    return (model == TERRA and isinstance(routing, dict)
-            and routing.keys() == {'only', 'order', 'allow_fallbacks', 'require_parameters'}
-            and routing['allow_fallbacks'] is False and routing['require_parameters'] is True
-            and routing['only'] == routing['order'] and routing['only'] in (['openai'], ['openai/flex']))
-
-
-def _openrouter_prompt_bound(model: str, body: bytes, request: object) -> int:
-    if not _pinned_terra(model, request):
-        return body_token_bound(model, body, request)
-    messages = request.get('messages', [])
-    tools = request.get('tools') or []
-    if not isinstance(messages, list) or not isinstance(tools, list):
-        return body_token_bound(model, body, request)
-    return _terra_bound(body, messages, request) + 32 * len(tools)
-
-
-def _terra_frame(data: str) -> bool:
-    if data.startswith(PNG_960X640_PREFIX):
-        return True
-    if not data.startswith(WEBP_DATA_PREFIX):
-        return False
-    offset = len(WEBP_DATA_PREFIX)
-    try:
-        header = base64.b64decode(data[offset:offset + 36], validate=True)
-    except ValueError:
-        return False
-    if len(header) < 25 or header[:4] != b'RIFF' or header[8:16] != b'WEBPVP8L' or header[20] != 0x2f:
-        return False
-    dimensions = int.from_bytes(header[21:25], 'little') & ~(1 << 28)  # allow alpha_is_used
-    return dimensions == (959 | (639 << 14))
-
-
-def _terra_bound(body: bytes, messages: list, request: dict) -> int:
-    # Text in a message is tokenized as decoded content. Exclude the wire JSON's
-    # escaping for that content only. Keep the complete byte bound for arguments,
-    # schemas and unfamiliar shapes, and allow for provider-side prompt framing.
-    saved = 0
-    for message in messages:
-        content = message.get('content') if isinstance(message, dict) else None
-        parts = content if isinstance(content, list) else []
-        texts = [content] if isinstance(content, str) else [
-            part.get('text') for part in parts if isinstance(part, dict) and part.get('type') == 'text']
-        for value in texts:
-            if isinstance(value, str):
-                saved += len(json.dumps(value)) - 2 - len(value.encode('utf-8', 'backslashreplace'))
-    image_adjustment = sum((TERRA_FRAME_TOKENS if _terra_frame(data) else IMAGE_TOKENS) - len(data)
-                           for data in inline_images(request))
-    return len(body) - saved + image_adjustment + 256 + 32 * len(messages)
+# Public endpoint context, including headroom above the advertised prompt maximum.
+# Recheck alongside the shared table and eligible tags at freeze (see player-host operations).
+TERRA_CONTEXT = 1_050_000
 
 
 def _openrouter_tool(tool: dict) -> str | None:
@@ -229,14 +172,51 @@ OPENROUTER = Provider(
     frozenset({'text', 'image_url', 'function', 'reasoning.text', 'reasoning.summary', 'reasoning.encrypted'}),
     tool_refusal=_openrouter_tool, estimate=_openrouter_estimate, usage_cost=_openrouter_usage_cost,
     request_refusal=_openrouter_request,
-    affinity_header='x-session-id', response_error=_openrouter_error, prompt_bound=_openrouter_prompt_bound, **COMMON)
+    affinity_header='x-session-id', response_error=_openrouter_error, **COMMON)
 
 
-def player_provider_spec(model: dict) -> tuple[Provider, str, str, dict | None]:
-    """Return `(provider, key_env_name, upstream_origin, routing)` for one player route model."""
+def _base_price(cost: dict) -> Price:
+    return Price(*(Decimal(str(cost[key])) for key in ('input', 'output', 'cacheWrite', 'cacheRead')))
+
+
+def campaign_openrouter(model: dict, tier: str, *, curator_price: Price | None = None,
+                        endpoint_costs: dict | None = None) -> tuple[Provider, Price]:
+    """Bind the supervised route to the tiers that its frozen prices cover."""
+    if model['id'] != TERRA:
+        return OPENROUTER, curator_price or _base_price(model['cost'])
+
+    from tools.curator_host.runtime import DEFAULT_PRICES, load_prices
+
+    price = load_prices(DEFAULT_PRICES)[TERRA]
+    base = replace(price, long_prompt=None)
+    routing = model['compat']['openRouterRouting']
+    allowed = {'default': {'openai', 'azure'}, 'flex': {'openai/flex', 'openai'}}
+    if (not routing['only'] or not set(routing['only']) <= allowed.get(tier, set())
+            or model['maxTokens'] > 128_000 or model['contextWindow'] > TERRA_CONTEXT):
+        raise ValueError('Unsupported campaign endpoint, service tier or token limit')
+    if (price.long_prompt is None or _base_price(model['cost']) != base
+            or any(_base_price(cost) != base for cost in (endpoint_costs or {}).values())
+            or (curator_price is not None and curator_price != price)):
+        raise ValueError('Campaign rates differ from the frozen tiered price')
+
+    def pinned_request(request: dict) -> str | None:
+        if request.get('service_tier') != tier:
+            return 'service tier must match the frozen route'
+        return _openrouter_request(request)
+
+    # Count the whole context even for a small body. Wire bytes and image dimensions
+    # cannot establish the billed prompt size after provider-side conversion.
+    return replace(OPENROUTER, request_refusal=pinned_request,
+                   prompt_bound=lambda *_: TERRA_CONTEXT), price
+
+
+def player_provider_spec(route: dict) -> tuple[Provider, str, str, dict | None, Price]:
+    """Return provider, credential name, origin, routing and price for the player."""
+    model = route['model']
     routing = model.get('compat', {}).get('openRouterRouting')
     if model['provider'] == 'openrouter':
-        return OPENROUTER, 'OPENROUTER_API_KEY', 'https://openrouter.ai', routing
+        provider, price = campaign_openrouter(model, route['service_tier'], endpoint_costs=route['endpoint_costs'])
+        return provider, 'OPENROUTER_API_KEY', 'https://openrouter.ai', routing, price
 
     def direct_request(payload: dict) -> str | None:
         if payload.get('store') not in (None, False):
@@ -248,4 +228,4 @@ def player_provider_spec(model: dict) -> tuple[Provider, str, str, dict | None]:
         OPENROUTER, name='openai-completions', routes=frozenset({'/chat/completions'}),
         output_field=output_field, fields=(OPENROUTER.fields - {'provider'}) | {output_field, 'reasoning_effort'},
         request_refusal=direct_request, affinity_header=None)
-    return provider, 'OPENAI_API_KEY', model['baseUrl'], routing
+    return provider, 'OPENAI_API_KEY', model['baseUrl'], routing, _base_price(model['cost'])

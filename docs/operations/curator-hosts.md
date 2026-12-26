@@ -198,12 +198,13 @@ Default reservation and fallback prices are in [`data/curator/openrouter-prices-
 The `terra` (`flex`) rates listed above come from OpenRouter's public
 [`openai/gpt-6.1-terra` endpoints card](https://openrouter.ai/api/v1/models/openai/gpt-6.1-terra/endpoints)
 (queried 27 November 2026). The loader validates finite, nonnegative decimal-string rates and keeps
-the base rates and any recorded `long_prompt` tier separately. The broker reserves conservatively at
-the `default` price file's highest tier reachable by the request's prompt-token bound (on Terra:
-`$1 / $5 / $0.05 / $1.25` per MTok below `272,000` tokens, and `$2 / $7.50 / $0.10 / $2.50` per
-MTok at or above `272,000` tokens), and missing-cost fallback estimates from the response's actual token usage at the tier matching
-its prompt tokens. Without usable usage, the actual charge remains unknown and the
-`spend-authorization/4` ledger retains the full hold ceiling as `missing_usage` exposure.
+the base rates and any recorded `long_prompt` tier separately. For supervised
+Terra, [campaign price coverage](player-host.md#campaign-price-coverage) applies
+to ingestion, hygiene and escalation. The broker reserves at standard rates
+even on Flex. A missing-cost estimate uses the actual prompt count to select
+the standard tier (long from 272,000 tokens), with every input token at the
+most expensive input or cache rate. The ledger retains any uncovered hold as
+`missing_usage` exposure, including the full amount without usable usage.
 Reported actual fees remain
 authoritative; old receipts are not repriced. The [#1047 `flex` probe](../acceptance/2026-11-27-flex-tier-probe-1047.md)
 confirmed on 27 November 2026 that pinned `openai/flex` with `service_tier: "flex"` applies `flex`
@@ -219,9 +220,8 @@ appended messages. A tool result can therefore push one request beyond that pres
 that tier; the preset is not a hard pre-request token limit. The price file's `long_prompt_note`
 states the same beside the rates.
 
-**What differs from the actor's route.** The broker forwards a fixed field list, so the curator's
-route sets `maxTokensField: max_completion_tokens` (the actor uses `max_tokens`); the curator route
-refuses `max_tokens`. The curator explicitly requests its configured `service_tier` (`default` or
+**Request fields.** Both selected hosts use `max_completion_tokens`.
+The curator explicitly requests its configured `service_tier` (`default` or
 `flex`) via the pinned SDK's `onPayload` hook, records `requested_service_tier` at host start and
 `applied_service_tier` per response, and the broker refuses an omitted or unlisted tier (default
 upstream timeout `>= 960 s` accommodates `flex` queueing; upstream `flex` `429` capacity responses
@@ -275,18 +275,16 @@ is recorded; it leaves no surviving process. The check is the escape suite
 (`tests/curator_adversary.py` through `tests/test_curator_sandbox.py`) run with these roots in
 the layout; the [#454 record](../acceptance/2026-11-08-curator-shadow-454.md#isolation) holds its last result.
 
-**Image cap, byte budget and cache stability.** On every attempt, the broker computes a full-request hold against the shared rolling envelope, counting each inline image as a bounded number of input tokens (`IMAGE_TOKENS`), not its base64 bytes, at the arm's highest reachable input price.
+**Image cap, byte budget and cache stability.** The broker computes one
+full-request hold against the shared rolling envelope per attempt.
 The host enforces a hard per-session cap of `--max-context-images` (default `16`) and a pre-append
 serialized request-body guard (`REQUEST_BODY_BUDGET_BYTES = 7,500,000`, below the broker's 24 MiB
 `BROKER_MAX_BODY`), plus exact pixel-hash duplicate short-circuiting. Mid-session image eviction is
 removed: once the image or byte cap is reached, additional `view_frame` requests return text-only
 pointers so earlier images and the prompt-cache prefix stay byte-for-byte intact.
-- **Reservation.** Pinned-route Terra 960×640 PNG frames (`PNG_960X640_PREFIX`) reserve
-  `TERRA_FRAME_TOKENS` (3,000) input tokens at the request's reachable tier (`$0.06` per request at
-  16 frames in the base cache-write tier, or `$0.12` in the long-prompt tier, before text or
-  output) on both `openai` and `openai/flex`. Non-standard images, other models, or unpinned routes
-  reserve `IMAGE_TOKENS` (10,000) at the highest reachable input price (`$1.28` at 16 images on
-  Opus).
+- **Reservation.** Supervised Terra uses the full context regardless of
+  image count. The generic bound for other arms counts each inline image at
+  `IMAGE_TOKENS` (10,000) in place of its encoded bytes.
 - **Body size.** The largest of the 1,932 frames in the sealed `397-seven-day` study (the
   [#397 lineage](../acceptance/2026-11-07-seven-day-397.md)) is 322,175 bytes, or 429,568 as
   base64, a design input. Sixteen such frames stay under the `7,500,000`-byte pre-append guard and

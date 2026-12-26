@@ -51,6 +51,38 @@ govern the rest.
 The [host reference](../../tools/player_host/README.md) owns exact closed fields.
 Unsupported route and player-view configurations are rejected as executable inputs.
 
+### Campaign price coverage
+
+For supervised OpenRouter `openai/gpt-6.1-terra` requests the
+[adapter](../../tools/curator_host/providers.py) checks the base rates
+against the [shared tier table](../../data/curator/openrouter-prices-2026-11-08.json)
+at broker construction. Both player endpoint rows must match when present.
+The player uses explicit `default` on `openai`, `azure` or their ordered pair.
+The curator uses the same table, including the long tier, even on Flex.
+Its supported tags are the same for default and `openai/flex` or `openai`
+for Flex. The broker rejects a mismatched request tier or routing, or a
+different curator price schedule for this model.
+
+The broker holds the cost of **1,050,000 prompt tokens** plus the requested
+completion limit (at most 128,000), allowing every prompt token to cost
+as much as the most expensive input or cache class. This uses the whole
+advertised context even on short requests. Body bytes, image dimensions,
+host estimates and cut targets do not determine billed tokens. Holds can
+trigger early finish-up or prevent another attempt. Reported charges and
+[missing-cost accounting](campaign-run.md#provider-reported-cost) remain
+separate. The host's flat estimate can understate a long request.
+
+At freeze, compare every eligible variant, tier, token limit and fee against
+the [endpoint listing](https://openrouter.ai/api/v1/models/openai/gpt-6.1-terra/endpoints)
+and the exact source. Check [routing](https://openrouter.ai/docs/guides/routing/provider-selection)
+and [tier selection](https://openrouter.ai/docs/guides/features/service-tiers).
+Establish that no private endpoint, bring-your-own-key route or additional
+billable service can apply. Stop on an unknown or uncovered path, changed
+rates or an unexplained charge above a hold. This C-SPEND comparison costs
+a route check per freeze and can rule out a run (R-OVERSPEND). It cannot
+guarantee provider behavior or replace the owner's hard cap. Other models
+and direct routes need their own coverage evidence.
+
 ### Lossless WebP wire projection
 
 The host transcodes eligible canonical PNG frames (`>= 1,024` bytes, 8-bit RGB/RGBA)
