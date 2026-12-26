@@ -58,10 +58,10 @@ async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraAr
 
 function exitStatus(events, [code, signal], requests) {
   const connected = events.some(event => event.type === 'mcp-connected');
-  const cut = events.some(event => event.type === 'context-cut');
-  const phase = cut ? 'cut' : requests ? 'request' : connected ? 'connected' : 'preconnection';
+  const lastCut = events.findLast(event => event.type === 'context-cut')?.outcome ?? 'none';
+  const phase = requests ? 'request' : connected ? 'connected' : 'preconnection';
   const reason = events.at(-1)?.type === 'settled' ? events.at(-1).reason : 'none';
-  return `code=${code} signal=${signal} phase=${phase} requests=${requests} reason=${reason}`;
+  return `code=${code} signal=${signal} phase=${phase} requests=${requests} lastCut=${lastCut} reason=${reason}`;
 }
 
 async function waitForFirstRequest(run) {
@@ -87,7 +87,7 @@ test('CLI first-request wait fails when MCP startup times out', {timeout:10_000}
   const run = await cli(t, (_req, res) => res.end(), {}, ['observe'], undefined, undefined,
     {startupTimeoutSeconds:1, startupDelaySeconds:4});
   await assert.rejects(waitForFirstRequest(run), {
-    message:/^CLI exited before first request \(code=1 signal=null phase=preconnection requests=0 reason=[a-z][a-z-]*\)$/,
+    message:/^CLI exited before first request \(code=1 signal=null phase=preconnection requests=0 lastCut=none reason=[a-z][a-z-]*\)$/,
   });
   const {events} = run.read();
   assert.ok(!events.some(event => event.type === 'mcp-connected' || event.type === 'request-start'));
