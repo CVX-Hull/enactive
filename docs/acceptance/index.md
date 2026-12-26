@@ -14,6 +14,7 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2026-12-26 | [Post-`#1558` Wilderness clean-reload diagnosis and erratum (`#445`)](2026-12-26-wilderness-clean-reload-diagnosis-445.md) | measurement | Post-#1558 multi-lens offline diagnosis (gameplay, curator memory, systems/clock/cost forensics, and erratum to #1558 campaign record §2) on sealed cdda-reload-1558-r1 evidence at 6e96f40a | historical |
 | 2026-12-26 | [CDDA Wilderness clean-reload verification campaign and independent adjudication (`#1558`)](2026-12-26-cdda-wilderness-clean-reload-campaign-1558.md) | run | Wilderness clean-reload live verification campaign, two admissions, --commitment-stop-usd verification, Q4 sealing, #164 cadence publication, and independent adjudication for #1558 at 5a3956be | historical |
 | 2026-12-25 | [Can RimWorld keep a window beside other Mac work?](2026-12-25-rimworld-window-and-handoff.md) | study | Windowed startup, focus, background updates and Steam handoff on one Mac build for #1528 | historical |
 | 2026-12-25 | [What can RimWorld change before a player mod takes control?](2026-12-25-rimworld-startup-writes.md) | study | Static inspection of logging, cache selection and mod loading on one Mac build for #1525 | historical |
