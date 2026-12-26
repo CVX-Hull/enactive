@@ -15,7 +15,9 @@ include selected next-day skill use. Whether the first eligible project
 will yield that result remains open. Hold replication until the first result. The forecast is about $17 settled with
 a proposed $40 ceiling for the core. The [preparation decision](../decisions/owner-decisions-archive.md#prepare-default-wilderness-benchmark)
 covered [offline checks and pricing](../acceptance/2026-12-26-wilderness-benchmark-feasibility-1588.md) at $0.
-Resolve player price coverage and finish reserve fit before considering funding.
+The [price and reserve check](../acceptance/2026-12-26-wilderness-price-coverage-1593.md)
+supports revised limits only if the exact account and routes qualify.
+Hold for account evidence and separate explicit gameplay and funding decisions.
 No live package, provider calls, spending or gameplay are authorized.
 
 ## One world and one question
@@ -74,7 +76,7 @@ cannot identify a learning effect or a population rate.
 Assume the [Wilderness route and accounting basis](../acceptance/2026-12-26-cdda-wilderness-clean-reload-campaign-1558.md)
 at its observed prices, subject to a new freeze. These are historical-rate
 scenarios. Use a fresh opening and at most one clean Resume. Request
-finish-up at the first of 120 wall minutes per sitting, $11 session
+finish-up at the first of 120 wall minutes per sitting, $14 session
 commitment across both lanes, 1,200 seconds before the fixed eight-hour
 expiry, storage pressure or 36 elapsed game hours as observed by the
 operator, regardless of outcome. Keep the existing
@@ -93,34 +95,24 @@ $16.29, #1548 gives just 4.0 and $15.14 before unresolved exposure.
 These are stress cases, with different builds and events. Clock speed,
 safety and spend per hour need not persist.
 
-For each start separately, forecast $12 as the largest admission, allowing
-room above the roughly $8.27 per sitting implied by #1558. Plan a $40 study
-and equal rolling ceiling including $3 for finish-up. Optional independent
-replication in a separate study adds about $17 expected and a proposed $40
-ceiling, or about $34 and $80 combined. No pooling or rollover.
+Propose **$40 total with $9 protected for finishing** across the two
+sittings. No replication, pooling or rollover. Use $14 as the initial
+largest-admission forecast. The [hold replay and stress cases](../acceptance/2026-12-26-wilderness-price-coverage-1593.md)
+explain the $14 trigger, the reserve and the $6 minimum at Resume. Neither
+the forecast nor the trigger caps a sitting. Missing usage can end the study
+before reload. No reserve guarantees a save or a clean stop.
 
-Apply [ledger admission](../../tools/run_ledger.py) and the
-[broker rules](../operations/campaign-run.md#spend-authorization).
-Before any admission, the receipt-only margin is $40 − 2 × $12 = $16.
-Protecting the $3 reserve leaves $13 conservative headroom.
-After one sitting replace the forecast by actual all-lane conservative
-cost A, including receipt floors and unresolved exposure. Subtract A,
-twice A and remaining reserve R from $40. The examples assume that other entry conditions hold.
-
-| First sitting | R | Resume margin | Arithmetic decision |
-| --- | ---: | ---: | --- |
-| $8 settled including $0.10 finishing, no exposure | $2.90 | $13.10 | Fits |
-| $12 including non-finish `missing_usage` exposure, full reserve | $3 | $1 | Fits |
-| $12 settled plus $1 non-finish `missing_usage` exposure | $3 | −$2 | Stop |
-| Any `held` or `dispatched` row | Any | Unavailable | Stop |
-
-The first example leaves $32 of the ceiling, of which $2.90 remains
-protected. The $13.10 entry margin does not allocate the next sitting.
-Require the study rule and explicit conservative admission, verified
-bindings, no active holds, more than 9,000 seconds
-left before Resume and reserve at least the larger of $1 and prior
-finish spend. Stop on a failed gate. The owner controls the separate
-provider hard cap.
+Use [conservative continuation](../contracts/run-ledger.md#conservative-continuation)
+with the verified study ledger, `--envelope 40 --forecast-largest 14
+--finish-reserve 9 --min-finish-reserve 6 --min-remaining-seconds 9000`.
+The opening conservative margin is $3. For the one possible Resume,
+replace the forecast with all-lane conservative cost A. Require
+$40 − 3A − R ≥ 0, where R is the unused reserve. Require explicit
+`admit: true`, no active holds, R at least the larger of $6 and prior
+settled finish spend, more than 9,000 seconds remaining, verified policy
+and lineage, and explained, bounded exposure. Preserve incomplete receipts.
+Check above-hold diagnostics before Resume. Stop on any failed check or unverified [price coverage](../operations/player-host.md#campaign-price-coverage).
+The owner controls the separate provider hard cap.
 
 ## Before a future freeze
 

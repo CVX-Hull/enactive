@@ -186,7 +186,9 @@ With two tags, `endpoint_costs` is a closed object with the two declared tags as
 its exact keys. Each value is a closed rate object with finite nonnegative
 `input`, `output`, `cacheRead` and `cacheWrite` numbers in dollars per million
 tokens. Each field of `model.cost` must equal the higher of the two corresponding
-rates. The package uses these maximum rates for the in-flight planning bound.
+rates. These base rates feed the host's configured estimate. The supervisor
+applies [campaign price coverage](../../docs/operations/player-host.md#campaign-price-coverage)
+to the broker hold and missing-cost estimate.
 Single-endpoint and direct routes set `endpoint_costs` to null. A direct route
 omits `openRouterRouting`.
 

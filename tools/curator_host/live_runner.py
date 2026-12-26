@@ -47,7 +47,7 @@ from harness.trace.projection import project, valid_context  # noqa: E402
 from harness.watch_terminal import actor_id_ordinal, read_watch_start  # noqa: E402
 from tools import knowledge_export  # noqa: E402
 from tools.spend_broker import ProviderRoute, validate_broker_url  # noqa: E402
-from tools.curator_host.providers import OPENROUTER  # noqa: E402
+from tools.curator_host.providers import campaign_openrouter  # noqa: E402
 from tools.campaign_package import DELIVERED_DIRECTORY, RUNNER_DIRECTORY, read_lineage_config  # noqa: E402
 from tools.curator_host import runtime as host_runtime  # noqa: E402
 
@@ -162,7 +162,7 @@ def read_config(path: Path, runtime: Path) -> dict:
 
 def broker_routes(config: dict, credential) -> dict[str, ProviderRoute]:
     prices = host_runtime.load_prices(config['prices'])
-    key = credential('OPENROUTER_API_KEY') if config['upstream'] == 'https://openrouter.ai' else 'local-stand-in'
+    key = None
     selected = {'curator': None}
     if config['flex_escalation'] is not None:
         selected['curator-default'] = 'flex-deferred'
@@ -171,7 +171,10 @@ def broker_routes(config: dict, credential) -> dict[str, ProviderRoute]:
     for name, escalation in selected.items():
         host = session_host_configuration(config, prices, escalation_reason=escalation)
         model = host['model']
-        routes[name] = ProviderRoute(name, OPENROUTER, config['upstream'], key, {model['id']: prices[model['id']]},
+        provider, price = campaign_openrouter(model, host['service_tier'], curator_price=prices[model['id']])
+        if key is None:
+            key = credential('OPENROUTER_API_KEY') if config['upstream'] == 'https://openrouter.ai' else 'local-stand-in'
+        routes[name] = ProviderRoute(name, provider, config['upstream'], key, {model['id']: price},
             routing=model['compat']['openRouterRouting'], max_output_tokens=config['host']['max_output_tokens'],
             absolute_timeout=timeout,
             **({'header_timeout': timeout} if host['service_tier'] == 'flex' else {}))
