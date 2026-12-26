@@ -45,6 +45,25 @@ The Project README links this contract, the overview and these four saved views:
 | Direction | What outcome comes next and why? Open `outcome` aggregates grouped by Horizon; show milestone, Horizon, outcome and decision needed |
 | Needs attention | What needs intervention? Open items labelled blocked or decision-needed, or blocked through an issue dependency (`is:blocked`); a generic risk label alone does not qualify. The lead flags aging In progress work during checkpoint triage |
 
+For fresh-session orientation, list the open repository issues on Project `#2`.
+For grooming checks, run the on-demand read-only audit.
+
+```sh
+gh project item-list 2 --owner CVX-Hull --query 'repo:CVX-Hull/enactive is:issue is:open' --limit 100
+python tools/github_audit.py
+```
+
+The **Needs attention** view uses cross-field `OR`, which
+[GitHub's Project filters](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/filtering-projects)
+do not guarantee. At checkpoints, verify membership with the union of three
+native queries over open repository issues, one each for `label:blocked`,
+`label:decision-needed`, and `is:blocked`, or use the audit.
+
+Use the Project's [native auto-archive workflow](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/archiving-items-automatically)
+for completed issues with `is:issue is:closed reason:completed updated:<@today-30d`.
+Keep merge-to-Done disabled. Use close-to-Done only if it preserves cancelled
+and duplicate dispositions.
+
 At a meaningful checkpoint, update the Project with outcomes achieved, next
 outcome, risks/blockers, decisions needed and evidence links. Give consequences
 in plain language; implementation detail belongs behind links. Routine authorized

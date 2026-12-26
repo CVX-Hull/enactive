@@ -2,6 +2,7 @@
 owner: lead
 status: proposed
 review_trigger: A title or build is selected, the observation boundary changes, or a player aid has comparative evidence
+scope: 'Game-local input, player-visible observations, assistance and controller boundaries'
 ---
 
 # Game-local control and optional assistance

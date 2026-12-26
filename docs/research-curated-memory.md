@@ -1,12 +1,18 @@
 ---
 owner: lead
 status: active
-date: 2026-11-08
+date: '2026-11-08'
 scope: Primary-source synthesis for ADR 009 on agent memory, concurrent consolidation, ontology induction and evaluation, and oversight interfaces
 review_trigger: Decisions on player context, ontology or spectator methods, or new evidence that changes a recommendation
 ---
 
 # Research synthesis for ADR 009: memory, ontology and oversight
+
+## At a glance
+
+- **Open question.** Which write, retrieval, ontology and oversight methods improve play or supervision?
+- **Evidence cutoff.** 8 November 2026.
+- **Current rule or evidence.** The curator owns writes to the [knowledge store](components/curator.md).
 
 The literature search cutoff is **2026-11-08** (America/New_York). Conclusions whose
 newest supporting source is older than **2025-05-08**, 18 months before that cutoff, are

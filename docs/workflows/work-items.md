@@ -7,9 +7,12 @@ status: active
 # Work items and flow
 
 GitHub Issues own scope, acceptance, the accountable owner, blockers and exceptions.
-The linked Project owns each item's execution stage. Pull requests own implementation,
+Project `#2` owns the authoritative `Status` for leaves and `Horizon` for outcomes.
+Ignore GitHub's separate repository-level REST `issue.status` field. Pull requests own implementation,
 checks and review. There is no other tracker: the Project and the issues are the only
-list of open outcomes and work, and no page in the repository lists them.
+list of open outcomes and work, and no page in the repository lists them. The
+[tracking and dossier decision](../decisions/owner-decisions.md#tracking-research-dossier-governance-2026-12-25)
+sets this division of responsibility.
 
 A backlog grooming, the lead's review of open issues and the Project with the owner,
 is recorded by the issues and the Project it changes; it gets no dated record. A
@@ -44,10 +47,11 @@ reduce optional scope before weakening required quality or evidence.
 | In progress | Being built, checked, reviewed or validated; the PR shows which |
 | Done | The lead verified acceptance, evidence and documentation on merged main |
 
-- **Priority** on every leaf: *Urgent* for a broken user constraint or a failed
-  control, *Important* for the next outcome, *Follow-up* for useful later work. **Horizon** on outcomes only: Now, Next, Later
-  (with a revisit trigger). The Project's views select leaves by Status and outcomes by
-  Horizon ([authority and review surfaces](authority.md)).
+- Set **Priority** on every leaf. Use *Urgent* for a broken user constraint or a
+  failed control, *Important* for the next outcome, and *Follow-up* for useful later work.
+- Set only **Horizon** on outcomes. Use *Now*, *Next* or *Later*, with a revisit
+  trigger for *Later*. Leave their **Status** and **Priority** unset. See
+  [authority and review surfaces](authority.md) for the saved views.
 - **Dates:** none kept by hand. Cycle time comes from GitHub's own timestamps: a PR
   opened to merged, an issue opened to closed.
 - **Review and validation** state lives on the PR (draft, checks, review threads) and in
@@ -58,8 +62,8 @@ reduce optional scope before weakening required quality or evidence.
   keeps the edit history, comments record events, and owner decisions go in the
   [owner decision log](../decisions/owner-decisions.md). A description does not repeat
   Project fields.
-- **Parking or deferring** returns an item to Backlog with its reason and resumption
-  trigger.
+- **Parking or deferring** returns a leaf to Backlog. Record the reason and resumption
+  trigger in its description. For outcomes, update Horizon and the revisit trigger.
   Duplicates and cancellations close as not planned and are excluded from delivery.
 - A merged pull request never closes an issue: the repository's "Auto-close issues with
   merged linked pull requests" setting is off, and no merge-to-Done rule is used, so
@@ -70,23 +74,69 @@ reduce optional scope before weakening required quality or evidence.
 
 ## Ready brief and execution capacity
 
-The issue form collects a proposal. Once an issue is groomed, its description has
-these parts, each a line or a short list:
+The issue form collects the current state, problem or intended outcome, and
+acceptance at proposal intake. Fill in the other fields during grooming. Copy this
+eight-part brief when grooming in the GitHub UI or preparing a body file for
+`gh issue create --body-file <file>` or `gh issue edit <issue> --body-file <file>`.
+For an outcome, use `## Outcome` in place of `## Problem`.
 
-1. **Current state**: what is built, what is decided, what is next.
-2. **Outcome** for an outcome, **Problem** for a leaf.
-3. **Acceptance**.
-4. **Owner and paths**.
-5. **Stop condition**.
-6. **Owner decision needed**, asked as the
-   [approval request requirements](../operator-permissions.md#requesting-owner-approval) say.
-7. **Depends on** and **Revisit when**.
-8. **Links**: parent, design, at most three records. An outcome's Links name the
-   design that governs it.
+```markdown
+## Current state
 
-A leaf is Ready when parts 2 to 6 are complete and the decisions it needs are made. A
-worker handoff is a brief that follows the
-[brief template](../standards/agents.md#brief-template).
+Describe what is built, what is decided and what comes next.
+
+## Problem
+
+Name the problem and the intended result.
+
+## Acceptance
+
+State the observable result and the evidence that will establish it.
+
+## Owner and paths
+
+Name the accountable owner and affected paths or boundaries.
+
+## Stop condition
+
+State when to stop or rescope.
+
+## Owner decision needed
+
+State the question or resolution. Write "None" if no decision is needed.
+
+## Depends on
+
+List prerequisites, or write "None".
+
+**Revisit when.** State the trigger, or write "None".
+
+## Links
+
+Link the parent issue and governing design or dossier as applicable.
+Include at most three dated acceptance records.
+```
+
+- **Outcome** owns the result, acceptance and limitations across its children and links the governing design or dossier.
+- **Bounded implementation leaf** names one reviewable change, its owned paths and the checks that establish acceptance.
+- **Discovery or research leaf** names the question or decision, the evidence that can settle it and the stopping rule.
+- **Campaign or run leaf** names the frozen run inputs and limits, outcome evidence and stopping rule.
+
+A leaf is Ready when the brief is complete and required owner decisions are made.
+Use the [approval request requirements](../operator-permissions.md#requesting-owner-approval)
+for open decisions and the [brief template](../standards/agents.md#brief-template) for
+a worker handoff.
+
+For fresh-session orientation, start with the filtered Project query and use the
+read-only audit when grooming calls for checking the issue hierarchy.
+
+```sh
+gh project item-list 2 --owner CVX-Hull --query 'repo:CVX-Hull/enactive is:issue is:open' --limit 100
+python tools/github_audit.py
+```
+
+The filter and limit avoid the default 30-item Project listing. The audit paginates
+sub-issues so a first page of 20 cannot be mistaken for the full hierarchy.
 
 Keep one active integration slice and at most two implementation workers, each in its own
 project-local worktree (`.runtime/worktrees/<leaf>`, or where the host's worktree
@@ -106,12 +156,9 @@ nothing uncommitted.
 
 ## Estimates and forecasts
 
-An appetite states how much effort an outcome merits; an estimate predicts the effort;
-a forecast predicts completion under stated capacity. None of them grants run, token or
-financial allowances. Estimate a range for the whole outcome when it helps a decision,
-forecast from this project's own history with its sample and assumptions, and re-estimate
-openly when scope or evidence changes. Lines, commits, PRs, tests and agent utilization
-are activity, not success targets. Review the critical path, including review and the
-serialized native lane: more workers do not shorten a shared bottleneck.
+When it helps a decision, state the effort an outcome merits and estimate a range
+for the whole outcome, including review, integration and validation. Forecast only
+when useful, using local evidence, stated capacity and assumptions. Update the range
+when scope or evidence changes. Run, token and financial allowances require separate authorization.
 
 [Workflow index](../project-management.md).

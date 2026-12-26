@@ -7,7 +7,9 @@ Scope from the highest changed responsibility down; link the design if a boundar
 
 Refs #
 
-<!-- Reference issues with Refs. Merging closes nothing; the lead closes an issue after validation. -->
+<!-- Reference issues with Refs. After merged-main validation, close completed issues
+with the matching reason, reconcile Project #2 Status, check parent outcomes and
+dependents, record follow-ups, and remove finished worktrees and branches. -->
 
 ## Verification
 

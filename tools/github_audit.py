@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Read-only orientation and drift audit of GitHub Issues and their Project."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+
+
+LEAF_STATUSES = ("Ready", "In progress", "Backlog")
+HORIZONS = ("Now", "Next", "Later")
+ATTENTION_LABELS = {"blocked", "decision-needed"}
+BRIEF_HEADINGS = ("Current state", "Problem/Outcome", "Acceptance", "Owner and paths",
+                  "Stop condition", "Owner decision needed", "Depends on", "Links", "Revisit when")
+PROJECT_FIELD_MIRROR = re.compile(
+    r"\b(?:Status\*{0,2}\s*:\*{0,2}\s*\*{0,2}(?:Ready|In progress|Backlog|Done)|"
+    r"Priority\*{0,2}\s*:\*{0,2}\s*\*{0,2}(?:Urgent|Important|Follow-up)|"
+    r"Horizon\*{0,2}\s*:\*{0,2}\s*\*{0,2}(?:Now|Next|Later))\b|"
+    r"\((?:Ready|In progress|Backlog|Done)\s*/\s*(?:Urgent|Important|Follow-up)\b", re.I
+)
+ISSUE_FIELDS = """
+  number
+  stateReason
+  parent { number }
+  subIssues(first: 100) { totalCount nodes { number } }
+  blockedBy(first: 100) { totalCount nodes { number state } }
+  blocking(first: 100) { totalCount nodes { number state } }
+  issueDependenciesSummary { blockedBy }
+  projectItems(first: 100) {
+    totalCount
+    nodes {
+      project { number owner { ... on User { login } ... on Organization { login } } }
+      status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+      priority: fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+      horizon: fieldValueByName(name: "Horizon") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+    }
+  }
+"""
+
+
+def _gh_json(*args: str):
+    result = subprocess.run(["gh", *args], capture_output=True, text=True, check=True)
+    return json.loads(result.stdout)
+
+
+def _repo_issues(repo: str, state: str) -> list[dict]:
+    pages = _gh_json("api", "--paginate", "--slurp", f"repos/{repo}/issues?state={state}&per_page=100")
+    return [issue for page in pages for issue in page if "pull_request" not in issue]
+
+
+def fetch_snapshot(repo: str, owner: str, project: int, recent_closed: int) -> dict:
+    opened = _repo_issues(repo, "open")
+    closed = []
+    if recent_closed:
+        # The repository issues endpoint cannot sort by closed_at.
+        closed = sorted(_repo_issues(repo, "closed"), key=lambda issue: issue["closed_at"], reverse=True)
+        closed = closed[:recent_closed]
+    project_listing = _gh_json(
+        "project", "item-list", str(project), "--owner", owner,
+        "--query", f"repo:{repo} is:issue is:open", "--limit", "100", "--format", "json"
+    )
+    repo_owner, repo_name = repo.split("/")
+    numbers = sorted({issue["number"] for issue in opened + closed})
+    details = {}
+    # Keep the nested connection cost bounded per request.
+    for start in range(0, len(numbers), 20):
+        batch = numbers[start:start + 20]
+        fields = "\n".join(f"issue{number}: issue(number: {number}) {{ {ISSUE_FIELDS} }}" for number in batch)
+        query = "query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) {" + fields + "} }"
+        result = _gh_json("api", "graphql", "-f", f"query={query}", "-f", f"owner={repo_owner}", "-f", f"repo={repo_name}")
+        if result.get("errors"):
+            raise ValueError(f"GraphQL errors: {result['errors']}")
+        issues = result["data"]["repository"]
+        for number in batch:
+            issue = issues[f"issue{number}"]
+            if issue is None:
+                raise ValueError(f"GraphQL omitted issue #{number}.")
+            details[number] = issue
+    return dict(opened=opened, closed=closed, details=details, project_listing=project_listing)
+
+
+def _body_lines(body: str):
+    fence = None
+    for line in body.splitlines():
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if marker:
+            run, suffix = marker.groups()
+            if fence is None:
+                fence = run
+            elif run.startswith(fence) and not suffix.strip():
+                fence = None
+        elif fence is None:
+            yield line
+
+
+def _missing_brief_headings(lines: list[str]) -> list[str]:
+    headings = set()
+    for line in lines:
+        match = re.match(
+            r"^\s*(?:#{1,6}\s+(.+?)\s*#*\s*$|(?:\d+\.\s+|[-*]\s+)?\*\*(.+?)(?::\*\*|\*\*\s*(?::|$)))",
+            line,
+        )
+        if match:
+            headings.add((match[1] or match[2]).strip().rstrip(":").casefold())
+    return [heading for heading in BRIEF_HEADINGS if not headings.intersection(heading.casefold().split("/"))]
+
+
+def audit_snapshot(snapshot: dict, *, owner: str = "CVX-Hull", project: int = 2) -> dict:
+    """Analyze REST issues, their GraphQL details and the filtered Project listing."""
+    leaf_counts = dict.fromkeys(LEAF_STATUSES, 0)
+    outcomes = {horizon: [] for horizon in (*HORIZONS, "Other or missing")}
+    blocked = []
+    label_only = []
+    dependency_only = []
+    findings = []
+    warnings = []
+    disagreements = 0
+    listing = snapshot["project_listing"]
+    if listing["totalCount"] > len(listing["items"]):
+        warnings.append(f"Project #{project} open listing returned {len(listing['items'])} of {listing['totalCount']} items.")
+
+    for opened, issues in ((True, snapshot["opened"]), (False, snapshot["closed"])):
+        for issue in sorted(issues, key=lambda item: item["number"]):
+            number = issue["number"]
+            info = snapshot["details"][number]
+            for field in ("subIssues", "blockedBy", "blocking", "projectItems"):
+                connection = info[field]
+                fetched, total = len(connection["nodes"]), connection["totalCount"]
+                if total > fetched:
+                    warnings.append(f"#{number}: GraphQL {field} returned {fetched} of {total} items.")
+            items = [item for item in info["projectItems"]["nodes"]
+                     if item["project"]["number"] == project
+                     and item["project"]["owner"]["login"].casefold() == owner.casefold()]
+            statuses = [(item.get("status") or {}).get("name") for item in items]
+            rest_status = (issue.get("status") or {}).get("name")
+            if len(items) == 1 and rest_status and rest_status != statuses[0]:
+                disagreements += 1
+
+            if not opened:
+                if info["stateReason"] == "COMPLETED" and "Done" not in statuses:
+                    findings.append(f"#{number}: closed as completed and missing Project #{project} Done status.")
+                continue
+
+            if not items:
+                findings.append(f"#{number}: open issue missing from Project #{project}.")
+            elif len(items) > 1:
+                findings.append(f"#{number}: open issue appears {len(items)} times in Project #{project}.")
+            if "Done" in statuses:
+                findings.append(f"#{number}: open issue marked Done.")
+
+            item = items[0] if len(items) == 1 else {}
+            status, priority, horizon = ((item.get(field) or {}).get("name")
+                                         for field in ("status", "priority", "horizon"))
+            labels = {label["name"].casefold() for label in issue["labels"]}
+            by_label = bool(labels & ATTENTION_LABELS)
+            by_dependency = info["issueDependenciesSummary"]["blockedBy"] > 0
+            if "blocked" in labels or by_dependency:
+                blocked.append(number)
+            if by_label and not by_dependency:
+                label_only.append(number)
+            if by_dependency and not by_label:
+                dependency_only.append(number)
+
+            if "outcome" in labels:
+                outcomes[horizon if horizon in HORIZONS else "Other or missing"].append(number)
+                if len(items) <= 1 and not horizon:
+                    findings.append(f"#{number}: outcome missing Horizon.")
+                if priority or status:
+                    findings.append(f"#{number}: outcome carries Priority or Status.")
+            elif info["subIssues"]["totalCount"] == 0:
+                if status in leaf_counts:
+                    leaf_counts[status] += 1
+                if len(items) <= 1 and (not status or not priority):
+                    missing = " and ".join(field for field, value in (("Status", status), ("Priority", priority)) if not value)
+                    findings.append(f"#{number}: leaf missing {missing}.")
+                if horizon:
+                    findings.append(f"#{number}: leaf carries Horizon.")
+
+                if status in ("Ready", "In progress"):
+                    missing_headings = _missing_brief_headings(list(_body_lines(issue.get("body") or "")))
+                    if missing_headings:
+                        findings.append(f"#{number}: {status} leaf brief missing {', '.join(missing_headings)}.")
+                    if not issue["assignees"]:
+                        findings.append(f"#{number}: {status} leaf is unassigned.")
+
+            if any(PROJECT_FIELD_MIRROR.search(line) for line in _body_lines(issue.get("body") or "")):
+                findings.append(f"#{number}: body may mirror Project fields.")
+
+    if label_only or dependency_only:
+        warnings.append("GitHub's cross-field OR limitation can hide Needs attention items. Check the label and dependency filters separately.")
+    return dict(leaf_counts=leaf_counts, outcomes=outcomes, blocked=blocked,
+                attention_label_only=label_only, attention_dependency_only=dependency_only,
+                rest_status_disagreements=disagreements, findings=findings, warnings=warnings)
+
+
+def _issue_list(numbers: list[int]) -> str:
+    return ", ".join(f"#{number}" for number in numbers) or "none"
+
+
+def format_markdown(report: dict) -> str:
+    lines = ["## Orientation summary", "",
+             "- Leaves: " + ", ".join(f"{status} {count}" for status, count in report["leaf_counts"].items()),
+             "- Outcomes by Horizon:"]
+    lines.extend(f"  - {horizon}: {_issue_list(numbers)}" for horizon, numbers in report["outcomes"].items())
+    lines.extend([
+        f"- Blocked open issues: {_issue_list(report['blocked'])}",
+        f"- Needs attention, label only: {_issue_list(report['attention_label_only'])}",
+        f"- Needs attention, dependency only: {_issue_list(report['attention_dependency_only'])}",
+        f"- REST issue status disagreements with Project Status: {report['rest_status_disagreements']}",
+        "", "## Advisory drift findings", "",
+    ])
+    lines.extend(f"- {finding}" for finding in report["findings"] or ["None."])
+    if report["warnings"]:
+        lines.extend(["", "## Warnings", ""])
+        lines.extend(f"- {warning}" for warning in report["warnings"])
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", default="CVX-Hull/enactive")
+    parser.add_argument("--project", type=int, default=2)
+    parser.add_argument("--owner", default="CVX-Hull")
+    parser.add_argument("--recent-closed", type=int, default=20)
+    parser.add_argument("--json", action="store_true", help="emit the report as JSON")
+    parser.add_argument("--strict", action="store_true", help="exit 1 if advisory drift findings exist")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
+        parser.error("--repo must be OWNER/REPO")
+    if args.project < 1 or args.recent_closed < 0:
+        parser.error("--project must be positive and --recent-closed must be nonnegative")
+    try:
+        snapshot = fetch_snapshot(args.repo, args.owner, args.project, args.recent_closed)
+        report = audit_snapshot(snapshot, owner=args.owner, project=args.project)
+    except subprocess.CalledProcessError as error:
+        print(f"GitHub audit failed: {error.stderr.strip() or error}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"GitHub audit failed: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else format_markdown(report))
+    return int(args.strict and bool(report["findings"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

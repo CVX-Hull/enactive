@@ -1,43 +1,18 @@
 ---
 owner: lead
 status: active
-date: 2026-11-26
-scope: 'Outside evidence from 29 works beyond short-horizon game agents on stale memory precedence, evolving off-screen state, environmental tracking, active sensing, multi-session error carry-forward, scientific discovery and human-factors failure modes'
+date: '2026-11-26'
+scope: 'Evidence from 29 works on off-screen state, environmental tracking, active sensing and errors carried across sessions'
 review_trigger: 'A study tests keyed inertial state, kinematic anchors, grounded when/precedence, findability/hygiene, post-cut delivery, player_agenda, interleaved hygiene grooming or non-real-time curation cadence in extended play'
 ---
 
 # Research on long-horizon off-screen state, environmental tracking and non-gaming memory analogues
 
-The search cutoff was **26 November 2026** (America/New_York). This page is a
-companion to [what a player's memory should hold and who writes it](research-memory-statement-kinds.md).
-That page drew mainly on short-horizon agent-memory benchmarks and brief game
-trials. In extended, persistent, partially observable worlds such as CDDA,
-Civilization, RimWorld or Minecraft, relevant state exceeds both active context
-and what is visible on screen, so play resembles running a multi-week software
-project, a laboratory programme or a warehouse operation as much as solving
-isolated benchmark episodes.
-
-The question arose during the [three-day campaign memory review (#1019)](https://github.com/CVX-Hull/enactive/issues/1019)
-to inform memory design across `#1020`–`#1027`. Approved policy covers curator
-scope ([Kinds 1–5 only](decisions/owner-decisions.md#curator-records-statement-kinds-one-to-five),
-[strategist deferred](decisions/owner-decisions.md#separate-strategist-deferred-1024)),
-[player working state](decisions/owner-decisions.md#player-working-state-agenda-1026),
-[keyed inertial world state](decisions/owner-decisions.md#keyed-inertial-world-state-and-live-repair-1020),
-[zero-model lookup](decisions/owner-decisions.md#zero-model-lexical-index-embeddings-deferred-1020),
-[kinematic anchors and frame clock](decisions/owner-decisions.md#kinematic-anchors-frame-clock-and-on-demand-depictions-1021),
-[statement kinds, grounded `when` and precedence](decisions/owner-decisions.md#statement-kinds-grounded-when-two-strength-deps-and-precedence-1022),
-[findability, typed-incidence hygiene and safe merges](decisions/owner-decisions.md#findability-typed-incidence-hygiene-safe-merges-and-retrieval-1023),
-[post-cut deltas, retired recall and lineage source index](decisions/owner-decisions.md#post-cut-deltas-retire-recall-and-lineage-source-index-1025),
-[interleaved hygiene-only live grooming](decisions/owner-decisions.md#interleaved-hygiene-only-live-grooming-1027)
-and [curation cost, cadence and non-real-time tier](decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027).
-Empirical validation of extended-play grounding, precedence, findability,
-delivery and non-real-time curation stays active here;
-issue status lives on the [Project](https://github.com/users/CVX-Hull/projects/2).
-Related research covers [memory statement kinds](research-memory-statement-kinds.md),
-[memory, ontology and oversight](research-curated-memory.md) and
-[belief under conflict](research-belief-under-conflict.md).
-
 ## At a glance
+
+- **Open question.** How should the player divide tracking across game tools, external memory and re-observation over continuous play?
+- **Evidence cutoff.** 26 November 2026.
+- **Current rule or evidence.** See the [keyed inertial state rule](decisions/owner-decisions.md#keyed-inertial-world-state-and-live-repair-1020) and [kinematic anchors](decisions/owner-decisions.md#kinematic-anchors-frame-clock-and-on-demand-depictions-1021).
 
 - **Stale external instructions usually prevailed over live code in tested conflicts.**
   In a controlled coding-agent test, agents followed stale instruction files in
@@ -74,6 +49,37 @@ Related research covers [memory statement kinds](research-memory-statement-kinds
   nurse-reported nuisance-alarm burden (L27, L28), while one preregistered
   experiment detected no significant allegiance-bias reduction from a partial
   competing-hypotheses procedure against an already-falsificationist control (L29).
+
+## Scope and current policy
+
+The search cutoff was **26 November 2026** (America/New_York). This page is a
+companion to [what a player's memory should hold and who writes it](research-memory-statement-kinds.md).
+That page drew mainly on short-horizon agent-memory benchmarks and brief game
+trials. In extended, persistent, partially observable worlds such as CDDA,
+Civilization, RimWorld or Minecraft, relevant state exceeds both active context
+and what is visible on screen, so play resembles running a multi-week software
+project, a laboratory programme or a warehouse operation as much as solving
+isolated benchmark episodes.
+
+The question arose during the [three-day campaign memory review (#1019)](https://github.com/CVX-Hull/enactive/issues/1019)
+to inform memory design across `#1020`–`#1027`. Approved policy covers curator
+scope ([Kinds 1–5 only](decisions/owner-decisions.md#curator-records-statement-kinds-one-to-five),
+[strategist deferred](decisions/owner-decisions.md#separate-strategist-deferred-1024)),
+[player working state](decisions/owner-decisions.md#player-working-state-agenda-1026),
+[keyed inertial world state](decisions/owner-decisions.md#keyed-inertial-world-state-and-live-repair-1020),
+[zero-model lookup](decisions/owner-decisions.md#zero-model-lexical-index-embeddings-deferred-1020),
+[kinematic anchors and frame clock](decisions/owner-decisions.md#kinematic-anchors-frame-clock-and-on-demand-depictions-1021),
+[statement kinds, grounded `when` and precedence](decisions/owner-decisions.md#statement-kinds-grounded-when-two-strength-deps-and-precedence-1022),
+[findability, typed-incidence hygiene and safe merges](decisions/owner-decisions.md#findability-typed-incidence-hygiene-safe-merges-and-retrieval-1023),
+[post-cut deltas, retired recall and lineage source index](decisions/owner-decisions.md#post-cut-deltas-retire-recall-and-lineage-source-index-1025),
+[interleaved hygiene-only live grooming](decisions/owner-decisions.md#interleaved-hygiene-only-live-grooming-1027)
+and [curation cost, cadence and non-real-time tier](decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027).
+Empirical validation of extended-play grounding, precedence, findability,
+delivery and non-real-time curation stays active here;
+issue status lives on the [Project](https://github.com/users/CVX-Hull/projects/2).
+Related research covers [memory statement kinds](research-memory-statement-kinds.md),
+[memory, ontology and oversight](research-curated-memory.md) and
+[belief under conflict](research-belief-under-conflict.md).
 
 ## Brief and method
 

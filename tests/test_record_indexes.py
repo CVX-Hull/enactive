@@ -39,16 +39,16 @@ def test_a_dated_record_names_its_kind_and_the_index_shows_it(tmp_path):
     glance = "## At a glance\n\nShort."
     for refused in ("decision", "change"):
         record(root, "2026-12-01-new.md", "2026-12-01", "New", "New", kind=refused, body=glance)
-        assert documents.check_metadata(root) == [
-            f"docs/acceptance/2026-12-01-new.md: front matter needs kind: run | study | measurement | review ({documents.RECORD_RULE})"]
+        [error] = documents.check_metadata(root)
+        assert error.startswith("docs/acceptance/2026-12-01-new.md: schema violation at $.kind:")
     record(root, "2026-12-01-new.md", "2026-12-01", "New", "New", kind="review", body=glance)
     assert documents.check_metadata(root) == []
     page = root / "docs/design/page.md"
-    page.write_text("---\nowner: lead\nstatus: active\nreview_trigger: x\nkind: run\n---\n\n# Page\n")
+    page.write_text("---\nowner: lead\nstatus: active\nreview_trigger: x\nkind: run\n---\n\n# Page\n\n" + glance)
     assert documents.check_metadata(root) == ["docs/design/page.md: kind belongs to dated records under docs/acceptance only"]
 
 
-def test_records_and_proposed_designs_open_with_at_a_glance(tmp_path):
+def test_records_and_current_designs_open_with_at_a_glance(tmp_path):
     root = metadata_root(tmp_path)
     missing = f"the first section after the title must be '## At a glance' ({documents.REVIEWER_RULE})"
     # Not first, a deeper heading, or inside a code fence: none of these opens the page.
@@ -67,13 +67,17 @@ def test_records_and_proposed_designs_open_with_at_a_glance(tmp_path):
     design.write_text("---\nowner: lead\nstatus: proposed\nreview_trigger: x\n---\n\n# Note\n\n## At a glance\n\nShort.\n")
     assert documents.check_metadata(root) == []
     design.write_text("---\nowner: lead\nstatus: active\nreview_trigger: x\n---\n\n# Note\n\nBody.\n")
-    assert documents.check_metadata(root) == []  # only a proposed note awaits a reviewer's decision
+    assert documents.check_metadata(root) == [f"docs/design/note.md: {missing}"]
+    design.write_text(design.read_text() + "\n## At a glance\n\nShort.\n")
+    (root / documents.DESIGN_INDEX).write_text(documents.render_index(root, documents.DESIGN_INDEX))
+    assert documents.check_metadata(root) == []
 
 
 def test_index_lists_records_newest_first_and_detects_staleness(tmp_path):
     (tmp_path / "docs/acceptance").mkdir(parents=True)
     (tmp_path / "docs/changes").mkdir()
     (tmp_path / "docs/decisions").mkdir()
+    (tmp_path / "docs/design").mkdir()
     record(tmp_path, "2026-01-01-old.md", "2026-01-01", "First | piped", "Old record")
     record(tmp_path, "2026-02-01-new.md", "2026-02-01", "Second", "New record")
     assert documents.check_indexes(tmp_path) == [f"{i}: stale; run python -m tools.documents --write"
@@ -162,3 +166,97 @@ def test_an_unquoted_hash_in_front_matter_is_rejected(tmp_path):
         "---\nowner: lead\nstatus: historical\nkind: review\ndate: '2026-01-02'\nscope: Audit #400 of things\n---\n\n# Bare\n\n## At a glance\n\nBody.\n")
     assert documents.check_metadata(tmp_path) == [
         "docs/acceptance/2026-01-02-bare.md: quote a front-matter value containing ' #'; YAML reads the rest as a comment"]
+
+
+def note(root, name, status, stamp="", scope="A | scope", body="## At a glance\n", replacement=""):
+    metadata = f"owner: lead\nstatus: {status}\n"
+    if status in ("active", "proposed"):
+        metadata += "review_trigger: changes\n"
+    if stamp:
+        metadata += f"date: {stamp}\n"
+    if scope:
+        metadata += f"scope: {scope}\n"
+    if replacement:
+        metadata += f"replacement: {replacement}\n"
+    (root / name).write_text(f"---\n{metadata}---\n\n# {Path(name).stem}\n\n{body}")
+
+
+def test_design_index_groups_by_status_then_orders_dates_and_filenames(tmp_path):
+    root = metadata_root(tmp_path)
+    for name, status, stamp in (
+        ("b-active", "active", "2026-12-01"), ("a-active", "active", "2026-12-01"),
+        ("new-active", "active", "2026-12-02"), ("undated", "active", ""),
+        ("proposal", "proposed", "2026-12-03"), ("old", "historical", "2026-12-04"),
+        ("retired", "superseded", "2026-12-05"),
+    ):
+        note(root, f"docs/design/{name}.md", status, stamp, replacement="docs/design/a-active.md" if name == "retired" else "")
+    (root / documents.DESIGN_INDEX).write_text("---\nowner: [bad\n---\n")
+    rendered = documents.render_index(root, documents.DESIGN_INDEX)
+    rows = [line for line in rendered.splitlines() if line.startswith("| ")][2:]
+    assert [line.split(" | ")[1] for line in rows] == [
+        f"[{name}]({name}.md)" for name in ("new-active", "a-active", "b-active", "undated", "proposal", "old", "retired")
+    ]
+    assert rows[-1] == r"| superseded | [retired](retired.md) | 2026-12-05 | A \| scope | [a-active](a-active.md) |"
+
+
+def test_research_metadata_applies_to_every_status_and_current_openings(tmp_path):
+    root = metadata_root(tmp_path)
+    name = "docs/research-example.md"
+    for status in ("active", "proposed", "historical", "superseded"):
+        replacement = "README.md" if status == "superseded" else ""
+        note(root, name, status, replacement=replacement, body="")
+        errors = documents.check_metadata(root)
+        assert f"{name}: research front matter needs date" in errors
+        note(root, name, status, "2026-12-01", scope="''", replacement=replacement)
+        assert any("$.scope" in error for error in documents.check_metadata(root))
+        note(root, name, status, "2026-12-01", scope="", replacement=replacement)
+        assert f"{name}: research front matter needs scope" in documents.check_metadata(root)
+        note(root, name, status, "2026-12-01", replacement=replacement, body="## Different\n")
+        errors = documents.check_metadata(root)
+        if status in ("active", "proposed"):
+            assert len(errors) == 1 and "At a glance" in errors[0]
+        else:
+            assert errors == []
+        note(root, name, status, "2026-12-01", replacement=replacement)
+        assert documents.check_metadata(root) == []
+
+
+def test_research_tables_staleness_and_write_preserve_surrounding_prose(tmp_path, monkeypatch):
+    root = metadata_root(tmp_path)
+    for name, status, stamp in (
+        ("research-b", "active", "2026-12-03"), ("research-a", "proposed", "2026-12-03"),
+        ("research-old-open", "active", "2026-12-02"), ("research-retired", "superseded", "2026-12-05"),
+        ("research-history", "historical", "2026-12-04"),
+    ):
+        note(root, f"docs/{name}.md", status, stamp, replacement="docs/research-a.md" if name == "research-retired" else "")
+    for index in documents.INDEXES:
+        target = root / index
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(documents.render_index(root, index))
+    assert documents.check_indexes(root) == []
+    before = f"# Research\r\n\r\nKeep this.\r\n{documents.RESEARCH_TABLES_START}"
+    after = f"{documents.RESEARCH_TABLES_END}\r\n\r\nKeep this too.\n"
+    path = root / "docs/research.md"
+    path.write_bytes(before.encode())
+    assert documents.check_indexes(root) == []  # no complete marker pair
+    original = (before + "\r\n\r\nOld tables.\r\n\r\n" + after).encode()
+    path.write_bytes(original)
+    assert documents.check_indexes(root) == ["docs/research.md: stale; run python -m tools.documents --write"]
+    assert path.read_bytes() == original
+    rendered = documents.render_research_tables(root)
+    assert rendered.splitlines() == [
+        "### Current: the question is open", "",
+        "| Cutoff | Page | Status | Scope |", "| --- | --- | --- | --- |",
+        r"| 2026-12-03 | [research-a](research-a.md) | proposed | A \| scope |",
+        r"| 2026-12-03 | [research-b](research-b.md) | active | A \| scope |",
+        r"| 2026-12-02 | [research-old-open](research-old-open.md) | active | A \| scope |",
+        "", "### Historical: the question is settled", "",
+        "| Cutoff | Page | Status | Scope | Replaced by |", "| --- | --- | --- | --- | --- |",
+        r"| 2026-12-05 | [research-retired](research-retired.md) | superseded | A \| scope | [research-a](research-a.md) |",
+        r"| 2026-12-04 | [research-history](research-history.md) | historical | A \| scope |  |",
+    ]
+    monkeypatch.setattr(documents, "ROOT", root)
+    monkeypatch.setattr(documents, "check_all", documents.check_indexes)
+    assert documents.main(["--write"]) == 0
+    assert path.read_bytes() == (before + ("\n\n" + rendered + "\n").replace("\n", "\r\n") + after).encode()
+    assert documents.check_indexes(root) == []

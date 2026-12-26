@@ -7,6 +7,7 @@ body:
       value: |
         Search existing issues and describe one reviewable outcome. Proposals are not commitments.
         An issue has one current description: when things change, replace it instead of adding a section (docs/workflows/work-items.md). Owner decisions go in docs/decisions/owner-decisions.md.
+        See the [Ready brief and execution capacity](https://github.com/CVX-Hull/enactive/blob/main/docs/workflows/work-items.md#ready-brief-and-execution-capacity) for command-line or automated creation and grooming rules for leaves and outcomes.
         Redact secrets and private data; use the security policy for suspected vulnerabilities.
   - type: textarea
     id: state
@@ -23,65 +24,34 @@ body:
     validations:
       required: true
   - type: textarea
-    id: scope
-    attributes:
-      label: Scope
-      description: Separate required core from optional scope. Start at the highest affected architecture boundary, then name components, interfaces/state/callers, code/tests and operating docs. Link parent context and shared acceptance; no duplicate plan is required.
-    validations:
-      required: true
-  - type: textarea
-    id: exclusions
-    attributes:
-      label: Exclusions
-      description: State what this proposal will leave out so it stays bounded.
-    validations:
-      required: true
-  - type: textarea
     id: acceptance
     attributes:
-      label: Acceptance and evidence
-      description: Give observable success/failure and stop/rescope conditions. Select checks and design/code/outcome reviews by risk. Include needed validation, current documentation and cleanup; do not require every lane or a report per attempt. A negative investigation does not accept a failed capability.
+      label: Acceptance
+      description: Describe what someone can observe to judge success or failure, and what evidence supports that judgment.
     validations:
       required: true
+  - type: textarea
+    id: owner-paths
+    attributes:
+      label: Owner and paths
+      description: Optional at intake. Before Ready, name the accountable owner and the affected paths or boundaries.
+  - type: textarea
+    id: stop
+    attributes:
+      label: Stop condition
+      description: Optional at intake. Before Ready, state when to stop or rescope.
+  - type: textarea
+    id: decision
+    attributes:
+      label: Owner decision needed
+      description: Optional at intake. Before Ready, record how any required owner decision was resolved, or write "None".
   - type: textarea
     id: dependencies
     attributes:
-      label: Dependencies and blockers
-      description: Link related issues or decisions; identify prerequisites. Write none known if appropriate.
-    validations:
-      required: true
-  - type: dropdown
-    id: size
-    attributes:
-      label: Estimated size
-      options:
-        - S; one bounded slice
-        - M; several cohesive steps
-        - L; split before Ready
-        - Unknown; investigation needed
-    validations:
-      required: true
-  - type: dropdown
-    id: confidence
-    attributes:
-      label: Confidence in estimate
-      options:
-        - High; comparable local evidence
-        - Medium; understood with material assumptions
-        - Low; major unknowns
-    validations:
-      required: true
+      label: Depends on and Revisit when
+      description: Optional at intake. Before Ready, list prerequisites and any trigger for revisiting the work. Write "None" where a field does not apply.
   - type: textarea
-    id: effort
+    id: links
     attributes:
-      label: Appetite and forecast
-      description: Before Ready, state what effort this outcome merits, estimated whole-outcome range/units and assumptions (including review, integration, rework and completion). Link parent values for shared work; unknowns are valid during proposal. Planning does not authorize or renew game/API resources.
-    validations:
-      required: true
-  - type: textarea
-    id: uncertainty
-    attributes:
-      label: Alternatives, risks and unknowns
-      description: Note consequential tradeoffs, maintenance cost and assumptions to verify. Write none known if appropriate.
-    validations:
-      required: true
+      label: Links
+      description: Optional at intake. Before Ready, link the parent issue and governing design or dossier as applicable, and include up to three dated acceptance records.

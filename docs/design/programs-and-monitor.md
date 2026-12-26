@@ -2,6 +2,7 @@
 owner: lead
 status: proposed
 review_trigger: "The owner decides whether to take up the programs line, the curator contract's fact or gate rules change, or a program producer is built."
+scope: 'Curator program library, supervised execution and stop-only monitoring'
 ---
 
 # Programs and monitor

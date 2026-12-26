@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-date: 2026-11-07
+date: '2026-10-17'
 scope: Research for the never-implemented monitor proposal; rationale only
 ---
 

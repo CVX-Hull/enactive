@@ -1,12 +1,18 @@
 ---
 owner: lead
 status: active
-date: 2026-11-28
+date: '2026-11-28'
 scope: Evidence for comparing belief representations on matched observations
-review_trigger: 'New matched-case evidence changes the choice of a belief representation or #666 reopens belief replay'
+review_trigger: A recurring post-hygiene belief-conflict error or new matched-case evidence changes the case for belief replay
 ---
 
 # Research on belief under conflict
+
+## At a glance
+
+- **Open question.** How do qualitative revision and numerical belief representations compare on matched conflicting observations?
+- **Evidence cutoff.** 28 November 2026.
+- **Current rule or evidence.** Replay stopped at [offline feasibility](decisions/owner-decisions.md#belief-method-replay-scoping-and-feasibility-stop-677). The [fact store carries no belief value](decisions/owner-decisions.md#no-belief-value-in-the-fact-store).
 
 This review examines how agent memory handles conflicting observations and what evidence
 could decide between qualitative revision and a numerical representation. It shares the

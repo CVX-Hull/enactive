@@ -215,6 +215,24 @@ class DocumentTests(unittest.TestCase):
         self.assertTrue(errors[0].startswith("README.md:10:"))
         self.assertTrue(errors[1].startswith("tools/player_host/README.md:10:"))
 
+    def test_owner_decision_settles_cap_applies_from_cutover(self):
+        path = self.root / documents.OWNER_DECISIONS
+        path.parent.mkdir()
+        big = "x" * (documents.MAX_DECISION_SETTLES_CHARS + 1)
+        path.write_text(
+            self.active + "\n| Date | Question | The owner's answer | What it settles | Links |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            f'| <a id="old"></a>25 December 2026 | Q | {big} | {big} | L |\n'
+            f'| <a id="boundary"></a>26 December 2026 | Q | {big} | {big[:-1]} | {big} |\n'
+            f'| <a id="new"></a>2026-12-26 | Q | {big} | {big} | L |\n'
+            f"| 27 December 2026 | Q | short | {big} | L |\n"
+        )
+        errors = documents.check_structure(self.root)
+        assert len(errors) == 2
+        for line, error in zip((12, 13), errors):
+            assert error.startswith(f"{documents.OWNER_DECISIONS}:{line}: What it settles exceeds 2,000 characters")
+            assert "owning current page and link it" in error
+
     def test_main_runs_check_structure(self):
         import contextlib
         import io

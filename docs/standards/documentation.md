@@ -83,7 +83,10 @@ log row per owner decision and a reviewer's attention to tense; no check enforce
   source. Where a rule rests on a decision or a result, the page links the log row or
   the record once.
 - **A dated record is for evidence a diff cannot hold**: a run, a study, a measurement
-  or a review. Related results in one piece of work share one record. Everything else
+  or a review. Keep one consolidated record in `docs/acceptance/` per settled study,
+  campaign or leaf that needs a record. Keep per-iteration drafts in the work item
+  or pull request and record backlog grooming in GitHub Issues and Project `#2`.
+  Everything else
   that is written down has another home and gets no record:
   - what a change did, a cleanup or removal included, why, and which checks ran: its
     pull request, which is what S-EVIDENCE asks to be recorded. An inventory or hash
@@ -98,7 +101,11 @@ log row per owner decision and a reviewer's attention to tense; no check enforce
   owner's words, what it settles, and a link to the evidence. A decision is added in
   the change that acts on it, or in a change of its own when it alters nothing else
   (an approval of spend, a limit set outside the repository). An issue or pull request
-  may also carry the agreement. Current pages cite the specific row. The log groups
+  may also carry the agreement. Keep one atomic decision per row. Limit each new
+  "What it settles" cell to 2,000 characters. Put standing specifications in the
+  current page that owns them and link it. Routine backlog grooming and wave staging
+  belong in GitHub Issues and Project `#2` and receive no log rows. Current pages cite
+  the specific row. The log groups
   [in-force decisions](../decisions/owner-decisions.md#in-force) by subject. The archive's
   [Replaced](../decisions/owner-decisions-archive.md#replaced) section holds decisions a later
   decision replaces. Its [Used approvals and rulings on finished work](../decisions/owner-decisions-archive.md#used-approvals-and-rulings-on-finished-work)
@@ -115,9 +122,6 @@ log row per owner decision and a reviewer's attention to tense; no check enforce
     evidence that an issue's outcome is met.
 
   A decision is a log row and a change is a pull request, so neither is a record kind.
-- **A research page is current only while its question is open.** When the decision it
-  informs is made, the page becomes `historical` and its conclusion is stated, with a
-  link, on the page that owns the resulting rule.
 - **An ADR states a decision and its reasons and then stops changing.** It does not
   track the standing of the work it proposes. A design note is `proposed` while its
   owner decisions are open. When they are made it becomes `historical`, unless it is
@@ -148,6 +152,33 @@ restated the rule; they stay as they are: the
 [lookup effort study](../acceptance/2026-11-19-lookup-effort-at-retained-resource-choices-804.md)
 and the [request deadline record](../acceptance/2026-11-19-request-deadline-during-provider-backoff-805.md).
 C-REVIEW applies these rules to changed pages.
+
+## Research pages and living syntheses (dossiers)
+
+Research pages in `docs/research-*.md` require a YAML `date` for the research cutoff
+and a concise `scope`. The cutoff is the last date covered by the source search.
+Active and proposed research pages open with `## At a glance`. Discover primary
+sources across the full relevant time horizon and record what transfers to this
+project in the source table.
+
+| Primary source / date | Read scope | Transfer limit | Consequence |
+| --- | --- | --- | --- |
+| Link and publication date | What was read | Where the evidence stops applying | What the evidence supports here |
+
+Run `python -m tools.documents --write` to regenerate the tables in the
+[research index](../research.md). When the question is settled, mark the research
+page `historical` and link it from the page that owns any resulting rule.
+
+When a multi-session effort needs a standing synthesis before it ships, keep one
+`status: active` dossier in `docs/design/` or `docs/research-*.md`, according to its
+purpose. A recurring frontier watch or a standing direction for storytelling or
+control can use a dossier. Open with `## At a glance` and link the owning GitHub
+outcome. Project statuses, priority queues and child-issue lists stay in GitHub.
+Fold shipped design rules into components and contracts, then mark the dossier
+`historical` and link the replacement. Mark an abandoned dossier `historical`.
+
+The [tracking and dossier decision](../decisions/owner-decisions.md#tracking-research-dossier-governance-2026-12-25)
+governs these pages, dated evidence and decision log entries.
 
 ## Writing for a reviewer
 

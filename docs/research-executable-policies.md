@@ -1,8 +1,8 @@
 ---
 owner: lead
 status: historical
-date: 2026-10-29
-scope: Pre-cutover background archived on this date; not current executable policy or new research qualification
+date: '2026-10-23'
+scope: 'Executable policy runtimes, program safety and evaluation for the October 2026 design'
 ---
 
 # Player-authored executable policies

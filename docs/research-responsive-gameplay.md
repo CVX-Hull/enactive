@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-date: 2026-11-07
+date: '2026-10-22'
 scope: '2026-10-22 targeted review for brief 060; its sources predate the #289 cutover'
 ---
 

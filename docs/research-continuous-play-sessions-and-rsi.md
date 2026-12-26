@@ -2,7 +2,7 @@
 owner: lead
 status: historical
 date: '2026-12-03'
-scope: Empirical 7-campaign admission-boundary audit and 2022–2026 primary-source literature discovery (including Aug–Dec 2, 2026 RSI recency sweep) informing the continuous-play and purposeful-session architecture decision under issue 387
+scope: 'Seven-campaign boundary audit and primary-source review of continuous play, purposeful sessions and bounded self-improvement'
 replacement: docs/decisions/owner-decisions.md#continuous-play-sessions-and-bounded-sleep-2026-12-03
 ---
 

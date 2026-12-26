@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-date: 2026-11-07
+date: '2026-10-24'
 scope: 2026-10-24 literature synthesis behind the multi-level player direction, which was not adopted
 ---
 

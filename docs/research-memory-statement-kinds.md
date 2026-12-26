@@ -1,19 +1,44 @@
 ---
 owner: lead
 status: active
-date: 2026-11-26
+date: '2026-11-26'
 scope: 'Outside evidence from 79 works on what statements player memory can hold, who writes them, and how stale entries are found and retired'
 review_trigger: 'A study tests Kinds 1–5 statement kinds, keyed inertial state, kinematic anchors, grounded when/precedence, findability/hygiene, post-cut delivery, player_agenda, non-real-time curation cadence or a separate strategist in extended play'
 ---
 
 # Research on what a player's memory should hold and who writes it
 
+## At a glance
+
+- **Open question.** How do statement grounding, precedence, findability, delivery and curation cadence hold up in extended play?
+- **Evidence cutoff.** 26 November 2026.
+- **Current rule or evidence.** The [curator contract](contracts/curator.md#facts-curator-fact8) and [working-state contract](contracts/player-host.md#working-state) state the current rules.
+
+- **Different statements need different support.** An outcome documents an
+  occasion. A causal claim needs evidence for the link. A recommendation also
+  needs a goal and conditions.
+- **Average gains can coexist with failures on previously solved tasks** (S01).
+  Some tests favored raw records, others distilled lessons or both (S07, S30,
+  S59, S72). Procedures helped in some settings and hurt in others (S02, S74, S79).
+- **Studies used several ways to preserve continuity.** A *context cut* removes
+  earlier material from the player's active context. *Working state* is what
+  the player needs to resume its task, such as progress, commitments and next
+  steps. Results varied across tests of player notes, harness state and auxiliary
+  writers (S12, S13, S61, S64).
+- **The benefit of an Enactive strategist is open.** A *strategist* is a
+  separate agent that sets or revises longer-horizon plans for the player.
+  Planner gains varied with training, architecture and task (S23, S38).
+- **The closest gameplay comparison ran for 24 hours** and tested bundled
+  changes with an emulator-derived map (S16).
+
+## Scope and current policy
+
 The search cutoff was **26 November 2026** (America/New_York). The current curator
 schema uses `curator-fact/8` (five-value `statement_kind`: `observation`, `state`,
 `outcome`, `inference`, `synthesis`). Approved policy covers curator writing scope
-(Kinds 1–5 only, strategist deferred), player working state (`player-working-state/4`,
-evolving from earlier `player_agenda`), keyed inertial world-state retirement, kinematic anchors
-with sparse per-frame game-time labels and on-demand depictions, five-value
+(Kinds 1–5 only, strategist deferred), [player working state](contracts/player-host.md#working-state), which has advanced
+beyond `player-working-state/4` and the earlier `player_agenda`. It also covers keyed
+inertial world-state retirement, kinematic anchors with sparse per-frame game-time labels and on-demand depictions, five-value
 `statement_kind` with grounded `when`, two-strength `depends_on` and live
 observation precedence, record findability with typed-incidence hygiene and safe
 merges, post-cut claim-level deltas with retired LLM recall and same-lineage
@@ -34,25 +59,6 @@ and curation cost/cadence remain open for validation in live play. [Curator cont
 The question arose in the [three-day campaign memory review (#1019)](https://github.com/CVX-Hull/enactive/issues/1019).
 Related research covers [memory, ontology and oversight](research-curated-memory.md)
 and [belief under conflict](research-belief-under-conflict.md).
-
-## At a glance
-
-- **Different statements need different support.** An outcome documents an
-  occasion. A causal claim needs evidence for the link. A recommendation also
-  needs a goal and conditions.
-- **Average gains can coexist with failures on previously solved tasks** (S01).
-  Some tests favored raw records, others distilled lessons or both (S07, S30,
-  S59, S72). Procedures helped in some settings and hurt in others (S02, S74, S79).
-- **Studies used several ways to preserve continuity.** A *context cut* removes
-  earlier material from the player's active context. *Working state* is what
-  the player needs to resume its task, such as progress, commitments and next
-  steps. Results varied across tests of player notes, harness state and auxiliary
-  writers (S12, S13, S61, S64).
-- **The benefit of an Enactive strategist is open.** A *strategist* is a
-  separate agent that sets or revises longer-horizon plans for the player.
-  Planner gains varied with training, architecture and task (S23, S38).
-- **The closest gameplay comparison ran for 24 hours** and tested bundled
-  changes with an emulator-derived map (S16).
 
 ## Brief and method
 

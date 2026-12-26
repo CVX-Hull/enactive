@@ -8,6 +8,7 @@ body:
         Search existing issues first. For suspected vulnerabilities, follow the
         [security policy](https://github.com/CVX-Hull/enactive/blob/main/SECURITY.md).
         Redact tokens, credentials, personal paths and private data. Do not upload saves by default.
+        After triage accepts the bug for work, the lead rewrites the description in the [canonical eight-part leaf format](https://github.com/CVX-Hull/enactive/blob/main/docs/workflows/work-items.md#ready-brief-and-execution-capacity), with the reproduction evidence linked or summarized.
   - type: textarea
     id: outcome
     attributes:

@@ -1,8 +1,8 @@
 ---
 owner: lead
 status: historical
-date: 2026-10-29
-scope: Pre-cutover background archived on this date; not current executable policy or new research qualification
+date: '2026-10-19'
+scope: 'October 2026 memory architecture and integration evidence for the pre-cutover player'
 ---
 
 # Memory and gameplay architecture assessment
