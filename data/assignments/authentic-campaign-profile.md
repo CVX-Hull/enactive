@@ -17,12 +17,19 @@ scenario, background or profession, traits and stats). Freeform, overpowered, ch
 other non-ordinary creation modes are barred. Keep every creation choice visible on
 screen so Curator creation evidence can record it.
 
+Creation-mode constraints apply only during initial setup. From the first
+`update_plan` onward, keep them out of behavioral anchors and continuing rules.
+If relevant, record setup status briefly as a fact about what is pending or
+complete, and retain that factual status across cuts, handoffs, recovery and
+Clean Resume where it helps orient play.
+
 ## Working-state commitment and continuity
 
 On the campaign's first `update_plan`, commit in existing prose (no new field) to:
 
 1. **Behavioral anchors.** Two or three concrete decision rules covering your posture
-   toward conflict and risk, what capability you prioritize, and your hard lines. Each
+   toward conflict and risk, what capability you prioritize, and any continuing rules
+   you choose for yourself. Each
    anchor must be checkable against later actions. A biography, a mood or a persona that
    cannot be checked is not an anchor.
 2. **A capability-expansion `aim`.** State an observable expansion of what you can
@@ -30,7 +37,7 @@ On the campaign's first `update_plan`, commit in existing prose (no new field) t
    self-chosen leverage. Name no fixed progression; choose the route from what you
    observe.
 
-Carry anchors across cuts, handoffs and Clean Resume:
+Carry anchors across cuts, handoffs, recovery and Clean Resume:
 
 - A successor actor preserves or explicitly revises the carried anchors rather than
   inventing fresh ones from scratch.

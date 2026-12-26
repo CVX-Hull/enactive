@@ -5,9 +5,12 @@ import shutil
 
 import pytest
 
+from harness.computer.channel import NATIVE_EOF_REASON
+from harness.evaluation.cdda.clock import parse_clock_label
 from harness.jsonio import canonical
+from harness.trace.stores import sealed
 from tests.test_trace_stores import Run
-from tools import endurance_eval
+from tools import campaign_resume, endurance_eval
 from tools.player_working_state import empty_working_state, serialize_working_state, working_state_sha256
 
 
@@ -122,6 +125,95 @@ class Campaign:
             path.write_text(''.join(json.dumps(row) + '\n' for row in [*events, dict(type='settled')]))
         self.run.store.seal_and_close()
         return self.path
+
+
+@pytest.mark.parametrize('labels, hours', [
+    (['8:00:00 AM', '8:18:37 AM', 'Spring, day 61 8:31:36 AM'], 1896 / 3600),
+    (['8:31:36 AM', '10:02:38AM'], 5462 / 3600),
+    (['Day 1 23:59', 'Day 2 00:01'], 2 / 60),
+    (['Day 1 08:00', '08:30', 'Day 2 09:00'], 25),
+    (['11:59 PM', '12:01 AM'], None),
+    (['Day 1 23:59', '00:01', 'Day 2 00:02'], None),
+    (['Day 2 10:00', 'Day 2 09:59'], None),
+    (['Spring, day 61 08:00', 'Summer, day 1 09:00'], None),
+    (['10:00', '09:59'], None),
+    (['Dawn', '10:75', '12:04'], None),
+])
+def test_clock_hours_uses_only_observed_order_and_explicit_day_crossings(labels, hours):
+    readings = [reading for label in labels
+                if (reading := endurance_eval._clock_reading(label, parse_clock_label)) is not None]
+    assert endurance_eval._clock_hours(readings) == hours
+
+
+def test_observed_hours_orders_frame_numbers_within_each_admission(tmp_path):
+    first, second = (Campaign(tmp_path/'first', '1' * 32),
+                     Campaign(tmp_path/'second', '2' * 32, resume=True, start=200))
+    for campaign in (first, second):
+        campaign.turn('actor-1', 'request-1')
+    clocks = {
+        f'{second.session}-12': '10:30 AM', f'{first.session}-20': '9:00 AM',
+        f'{first.session}-2': '8:00 AM', f'{second.session}-2': '9:00 AM',
+        f'{second.session}-4': 'Dawn',
+    }
+    for campaign in (first, second):
+        write(campaign.path/'delivered-knowledge.json', dict(
+            schema='delivered-knowledge/7', version='v1', repository_id=REPOSITORY, frame_clocks=clocks))
+    report = endurance_eval.evaluate([first.seal(), second.seal()])
+    assert report['exposure']['elapsed_game_hours'] == 2.5
+    for session, hours, last in zip(report['sessions'], (1, 1.5), (20, 12), strict=True):
+        assert session['exposure']['elapsed_game_hours'] == hours
+        evidence = session['exposure']['game_hours_evidence']
+        assert evidence['sources'] == [f"{session['session']}-2", f"{session['session']}-{last}"]
+
+
+@pytest.mark.parametrize('defect', [None, 'exit', 'actor', 'sequence', 'operation', 'binding', 'store', 'trace'])
+def test_recurrence_excludes_only_verified_terminal_input(tmp_path, defect):
+    campaign = Campaign(tmp_path/'admission')
+    actor = 'actor-1'
+    campaign.turn(actor, 'request-1')
+    campaign.run.settle(actor)
+    for identity, status in [('a' * 32, 'unknown'), ('b' * 32, 'partial'), ('c' * 32, 'refused')]:
+        campaign.result(actor, 'request-1', 'computer_input', dict(
+            schema='player-computer-operation/2', kind='input', status=status, operation_id=identity))
+    operation = 'd' * 32
+    tail = dict(actor_id=actor, op_seq=2, operation=operation)
+    with campaign.run.store.connection as db:
+        db.execute(
+            "INSERT INTO operations(seq,id,actor,kind,created_wall,deadline,input_json,final_json,status,settled) "
+            "VALUES(2,?,?,'input',2,12,?,?,'unknown',0)",
+            (operation, actor, json.dumps([KEY]), json.dumps(dict(
+                status='unknown',
+                delivery=dict(delivered=0, remaining='unresolved', reason=NATIVE_EOF_REASON if defect != 'store' else 'other'),
+                observation=dict(status='skipped')))))
+        db.execute(
+            "INSERT INTO native_intents(id,operation,op_seq,request_kind,action_index,timing) "
+            "VALUES(?,?,2,'input',0,'{}')", ('e' * 32, operation))
+    for tool in ('computer_input', 'computer_result'):
+        campaign.result(actor, 'request-1', tool, dict(
+            schema='player-computer-operation/2', kind='input', status='unknown',
+            actor_id=actor, operation_id=operation, seq=1 if defect == 'trace' else 2))
+    run = campaign.seal()
+    terminal = campaign_resume.terminal_input_record(tail, 'input', 0)
+    change = {'exit': {'native_exit_zero': False}, 'actor': {'actor_id': 'actor-2'},
+              'sequence': {'op_seq': 1}, 'operation': {'operation': 'f' * 32}}
+    terminal.update(change.get(defect, {}))
+    (run/'actors.jsonl').write_text('')
+    write(run/'driver.json', dict(
+        schema='player-driver/12', session=campaign.session, outcome='orderly_stop', finish_up=None,
+        actor_count=1, last_actor={'actor_id': actor}, actor_index_sha256=_sha((run/'actors.jsonl').read_bytes()),
+        board_tip=None, operation_tail=tail, settled_through=1, terminal_unacknowledged_input=terminal))
+    write(run/'receipt.json', dict(
+        schema='campaign-receipt/11', session=campaign.session, manifest_sha256=_sha((run/'manifest.json').read_bytes()),
+        started_at=100, ended_at=190, outcome='orderly_stop', pause=False, spend=None,
+        save_evidence_ref={'ref': 'save-manifest.jsonl'},
+        custody=dict.fromkeys(campaign_resume.CLEAN_CUSTODY, True),
+        driver_ref=dict(ref='driver.json', sha256='0' * 64 if defect == 'binding' else _sha((run/'driver.json').read_bytes()),
+                        actor_count=1),
+        store_seal=dict(session=campaign.session, sealed=True, settled_through=1, wal_bytes=0)))
+    report = endurance_eval.evaluate([run])
+    assert report['difficulty_recurrence']['signal_occurrences'] == (3 if defect is None else 4)
+    with sealed(run/'session.sqlite3') as db:
+        assert db.execute('SELECT status, settled FROM operations WHERE id=?', (operation,)).fetchone() == ('unknown', 0)
 
 
 def test_recurrence_pairs_same_epoch_control_and_counts_exposure(tmp_path):

@@ -815,8 +815,10 @@ handoff successor and a new admission's first actor, with no provider call:
   notes are fallible game context and cannot impose an input fence.
 - **Opening notice and cuts (message lifetime).** The driver writes each actor's one-time
   admission facts to a separate opening file (`--opening`): the actor opens with zero
-  pending uncertain operations and is the admission's first actor, a handoff successor, or
-  the first actor after a verified Resume. The host appends it once to the actor's opening
+  pending uncertain operations and identifies the admission's first actor, its verified
+  clean Resume, or its verified successor transition (handoff or pre-dispatch abort
+  recovery). The recovery notice describes the carried working state and asks the
+  successor to observe before acting. The host appends it once to the actor's opening
   user message, between the assignment and the opening briefing, and never to the
   assignment (`--prompt`) itself. Every request of the opening segment re-sends that same
   message, so they share one cached prompt prefix and the notice costs no cache rewrite

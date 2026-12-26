@@ -14,7 +14,7 @@ const upstream = () => ({code:403, message:`Upstream provider returned an error.
   metadata:{provider_name:'Fixture Endpoint', provider_code:'endpoint_refused', raw:privateRaw}});
 const ofType = (events, type) => events.filter(event => event.type === type);
 
-test('terminal HTTP 403 classes win over provider attribution and disclose no free text', async t => {
+test('terminal HTTP 403 classes win over provider attribution and confine excerpts to local diagnostics', async t => {
   const cases = [
     ['credits-or-limit', {code:'insufficient_quota'}, true],
     ['credits-or-limit', {message:'API key spending limit exceeded'}, false],
@@ -46,8 +46,10 @@ test('terminal HTTP 403 classes win over provider attribution and disclose no fr
     assert.equal(result.reason, 'provider-error');
     assert.equal(result.requests, 1);
     assert.deepEqual(ofType(events, 'provider-retry'), []);
+    const {refusal_excerpt, ...identifiers} = refusal;
+    assert.equal(refusal_excerpt, refusalClass === 'moderation' ? undefined : error.message);
     for (const value of ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', privateMessage, privateRaw, privateExcerpt, oversizedLabel, error.message]) {
-      assert.ok(!JSON.stringify({result, events}).includes(value));
+      assert.ok(!JSON.stringify({result, identifiers, otherEvents:events.filter(event=>event !== refusal)}).includes(value));
     }
   }
 });
@@ -88,7 +90,35 @@ test('an upstream HTTP 403 retries with the identical body and separate cost rec
   assert.deepEqual(ofType(events, 'provider-retry').map(event => [event.stage, event.request_id, event.retry_class ?? event.previous_request_id]),
     [['eligible', 'request-1', 'provider-403-failover'], ['started', 'request-2', 'request-1']]);
   assert.deepEqual(ofType(events, 'response-complete').map(event => event.reported_cost_usd), ['0.03', '0.000038']);
-  for (const value of [privateMessage, privateRaw]) assert.ok(!JSON.stringify(events).includes(value));
+  assert.equal(refusal.refusal_excerpt, upstream().message);
+  assert.ok(!JSON.stringify(events).includes(privateRaw));
+  assert.ok(!bodies.some(body=>body.includes(privateMessage)));
+});
+
+test('HTTP 403 excerpt redacts credentials, hashes, paths and controls before the UTF-8 byte cap', async t => {
+  const secrets = [
+    'enactive-loopback', 'sk-or-v1-AlphaKey', 'fixture-access-secret', 'literal-password',
+    'Bearer opaque123', 'A'.repeat(64), 'https://user:pass@example.invalid/private',
+    '/Users/private/file', 'C:\\Users\\private\\file', '../private/file', 'www.example.invalid',
+  ];
+  const heading = 'Diagnostic café';
+  const message = [heading + '\r\n\u0000\u001b\u202e',
+    secrets[0], secrets[1], 'api_key=' + secrets[2], 'password="' + secrets[3] + '"', ...secrets.slice(4),
+    '界'.repeat(200)].join(' ');
+  const {events, bodies, result} = await scenario(t, [
+    response({message, metadata:{provider_name:'Fixture Endpoint'}}), reply(),
+  ]);
+  const [event] = ofType(events, 'provider-refusal');
+  const excerpt = event.refusal_excerpt;
+  assert.equal(result.ok, true);
+  assert.equal(event.body_read, true);
+  assert.ok(excerpt.startsWith(heading));
+  assert.ok(excerpt.includes('[redacted]'));
+  assert.doesNotMatch(excerpt, /[\p{C}\uFFFD]/u);
+  assert.ok(Buffer.byteLength(excerpt) >= 254 && Buffer.byteLength(excerpt) <= 256);
+  for (const secret of secrets) assert.ok(!JSON.stringify(events).includes(secret), secret);
+  assert.equal(bodies[0], bodies[1]);
+  assert.ok(!bodies.some(body=>body.includes(heading)));
 });
 
 test('the HTTP 403 retry shares the attempt budget with other refusals', async t => {

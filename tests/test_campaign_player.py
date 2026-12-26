@@ -40,17 +40,26 @@ def test_fresh_actor_prompts_scope_custody_without_rewriting_package(tmp_path):
             assert 'prose cannot carry an input fence across a handoff or clean Resume' in prompt
             assert 'zero pending uncertain operations' not in prompt
             assert 'Verified clean Resume.' not in prompt
-    # The opening notice is the one-time admission fact for exactly one actor (player-host/20).
-    first, successor, resume = (_actor_opening(profile, 1), _actor_opening(profile, 2), _actor_opening(resumed, 1))
-    for opening in (first, successor, resume):
-        assert 'zero pending uncertain operations' in opening
-        assert opening.endswith('This opening notice belongs to your opening context only; context cuts do not repeat it.')
-    assert 'first actor of this admission' in first and 'Verified clean Resume.' not in first
-    assert 'after actor-1 sealed its handoff' in successor and 'Verified clean Resume.' not in successor
-    assert 'Verified clean Resume.' in resume and 'Never replay prior input.' in resume
-    assert 'Verified clean Resume.' not in _actor_opening(resumed, 2)
     assert (tmp_path / 'prompt.txt').read_bytes() == mission
     assert (tmp_path / 'working-state.json').read_bytes() == working_state
+
+
+@pytest.mark.parametrize('index, parent, transition, expected, absent', [
+    (1, None, None, 'first actor of this admission', ('Verified clean Resume.', 'actor-0')),
+    (1, 'c' * 64, None, 'Never replay prior input.', ('sealed its handoff', 'pre-dispatch abort')),
+    (2, 'c' * 64, 'handoff', 'after actor-1 sealed its handoff', ('Verified clean Resume.', 'pre-dispatch abort')),
+    (2, 'c' * 64, 'recovery', 'actor-1’s pre-dispatch abort', ('Verified clean Resume.', 'sealed its handoff')),
+])
+def test_actor_opening_reports_only_its_verified_transition(index, parent, transition, expected, absent):
+    opening = _actor_opening(dict(lineage=dict(parent_checkpoint_sha256=parent)), index, transition)
+    assert expected in opening
+    assert 'zero pending uncertain operations' in opening
+    assert opening.endswith('This opening notice belongs to your opening context only; context cuts do not repeat it.')
+    assert all(phrase not in opening for phrase in absent)
+    if parent and index == 1:
+        assert 'Verified clean Resume.' in opening
+    if transition == 'recovery':
+        assert 'verified working state carries over' in opening
 
 
 def cost(request, amount, purpose='player'):
