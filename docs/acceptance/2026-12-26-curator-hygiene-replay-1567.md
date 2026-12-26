@@ -61,8 +61,13 @@ Use the greatest version first present by poll start as the lower bound.
 Use the greatest version whose last absence began by poll end as the upper
 bound, including the opening baseline and treating unknown absence as
 possible. At every content check both bounds agreed with `latest_version`.
-These are inferred tag selections, since a no-work call does not log its
-callback argument. For reproduction, the following are version × poll
+This assumes serialized publication by the session runner, with no unseen
+external publisher. The positive tags across admissions were contiguous.
+Within each admission the nonbaseline watcher versions exactly matched
+published verdicts in the ingestion end rows (17, 18, 21 and 23 in table
+order). These are inferred selections. A no-work call does not log its
+callback argument. Without that publication assumption the upper bound
+would be unknown. For reproduction, the following are version × poll
 counts, in order. Repeated checks of unchanged content are correlated.
 
 | Admission | Versions checked |
@@ -130,7 +135,20 @@ four case families. None would warrant an automatic pass. The sole raw pair
 would be a spurious merge request under a rule treating every lexical match
 as sufficient. Zero such requests were dispatched. No complete human
 labeling of every possible pair exists, so population recall is unknown.
-The evidence supports neither automatic linking nor relaxed world scope.
+
+**Ingestion already grouped the vehicle evidence.** Under the
+[existing ingestion guidance](../../tools/curator_host/prompt.md), a
+persistent location can warrant a short article. In all 18 available
+exports from v15 through v35, `field-campsite-motorcycles` cites both
+eastern inspections in one claim. At v35 the western claim is separate
+and `field-campsite-layout` cites the first, unspecified cycle. Checking
+only direct links would miss this organization. The earlier
+[diagnosis](2026-12-26-wilderness-clean-reload-diagnosis-445.md) overstated
+the lack of linkage in this example. The three jug facts at v35 have
+no links, backlinks or citing articles. Their changing label and possession
+are poor candidates for a durable location claim. Whether a temporal link
+would help the player remains open. Retain the existing ingestion guidance
+and world scope.
 
 [#1416](https://github.com/CVX-Hull/enactive/issues/1416) reported 110
 appearances of 20 distinct false pairs and five of 17 passes doing only
@@ -154,8 +172,10 @@ the future poll schedule. There is no observed per-pass cost in either run.
 As a scheduling sensitivity check, compare each content poll's end with
 the next recorded ingestion poll's start. The frozen hygiene ceiling was
 150 seconds and eight requests. The gap was under 150 seconds for 29/37
-and 37/52 in #1558 and 34/56 and 58/81 in #1548. This measures possible
-contention for a full-length pass across **all** checks. It is neither
+and 37/52 in #1558 and 34/56 and 58/81 in #1548. Among the 56
+world-pair opportunities specifically, the gap was under
+150 seconds at 4/4 in S01 and 37/52 in S02, or 41/56 overall. This
+measures possible contention for a full-length pass. It is neither
 actual delay nor a forecast. No external calls, native execution or
 mutations of sealed evidence were needed.
 
@@ -163,8 +183,10 @@ The viewer already passes through the recorded state and count.
 [Curator details](../../web/app/curator.js) and
 [records](../../web/app/records.js) both say windows are pending. Prefer
 “Confirmed windows since hygiene” with a session-start explanation when
-none has run, plus “Last hygiene decision” alongside current drain and
-coverage. Do not infer a task count or erase the last decision. A separate
+none has run, plus “Hygiene state” alongside current drain and coverage. Explain that
+drain may preserve the last decision and that the breaker can instead
+report cooldown or half-open based on time. Keep the last decision visible when
+recorded. A separate
 display change should check C-SPECTATOR parity across live and recorded
 views, missing fields, a completed pass, and a drained zero-backlog fixture
 with a positive count. Keep the wire and player/curator prompts untouched.
