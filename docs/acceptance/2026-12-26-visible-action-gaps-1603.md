@@ -26,7 +26,8 @@ time. The avoidable part is unknown.
 ## Two ways to count the same time
 
 [Wilderness clean reload](2026-12-26-cdda-wilderness-clean-reload-campaign-1558.md#4-sealed-private-evidence-manifests)
-supplies both sessions. Seconds below use the host wall clock. The first
+supplies both sessions. A one-off script used millisecond wall times and
+[run ledger](../../data/evaluation/runs.jsonl) admissions. The first
 two rows cover the whole admission, including startup and exit. The next
 two start and end at the first and last completed input captures in each
 sitting. Never add the two sets.
@@ -39,7 +40,7 @@ sitting. Never add the two sets.
 | S02 captures | 579 gaps | 3,496.381 | 3,033.432 | 435.365 | 27.584 |
 | Captures combined | 1,078 gaps | 6,278.554 | 5,377.944 | 851.730 | 48.880 |
 
-The median gap was 5.162 s and nearest-rank p95 was 10.603 s. The 69 gaps
+The median gap was 5.1625 s and nearest-rank p95 was 10.603 s. The 69 gaps
 of at least 10 s held 877.455 s of response wait in 958.958 s. Across
 the eight [selected examples](2026-12-26-visible-progress-1568.md#where-the-activity-and-its-timing-diverge)
 from these sittings (B, D, E, F, H, K, M, N), the original first-request
@@ -62,7 +63,9 @@ its image was already presented when the receipt was sent.
 | S01 fuel placement (E) | 74–75 | 1534–1539 | 77–78 | 3.935 | 3.456 | 0.448 | 0.345 | 0.031 |
 
 - S02 request 325 took 6.630 s before a knowledge read. Attempts 326
-  and 327 hit upstream stalls at 10.029 and 10.027 s. Request 328 took
+  and 327 ended in broker refusals after 10.029 and 10.027 s.
+  [TLS deadlines before dispatch](2026-12-26-wilderness-clean-reload-diagnosis-445.md)
+  explain those waits. Neither request reached the model. Request 328 took
   4.239 s. The remaining 2.787 s outside tools and responses includes
   retry delays. The longest individual response interval was elsewhere,
   S02 request 165 at 11.651 s (S01 maximum 9.136 s at 339).
@@ -110,9 +113,12 @@ In the [bridge](../../harness/computer/native/bridge.mm), `poll` pumps
 before the observe branch, then `finish` queues the captured PNG and
 returns. A later pump sends it. Compare the current fixture against one
 bounded nonblocking send opportunity after queueing, preserving receive-first
-Pause priority and the existing byte budget. Replay identical frames and
-inputs, including a blocked reader and Pause. Require identical PNG bytes,
-geometry, source association, receipt order and custody outcomes. Reject
-on information loss, delayed fencing or no repeatable latency reduction.
+Pause priority and the shared 256 KiB and eight incoming packet bounds
+per pump. Do not reset either budget to enable an extra send. Replay
+identical frames and inputs with a blocked reader. Also inject Pause
+or EOF during encoding before the first image byte. Witness the native
+fence at that boundary. Require identical PNG bytes, original presentation
+timestamps, geometry, source association, receipt order and custody outcomes.
+Reject on information loss, delayed fencing or no repeatable latency reduction.
 The 0.376 s median-case exposure includes unavoidable work. A fixture gain
 alone would establish neither live benefit nor permission to change play.
