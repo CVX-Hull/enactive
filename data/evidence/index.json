@@ -927,7 +927,7 @@
       "manifest_sha256": "b8b37a6c6333323e2d894dba3e70619150c1594fd3fabd9a48e34e5654692cd6",
       "note": "Campaign records for #1548: lineage head and board commits, live S01/S02 spectator probes, revoked spend ledger, OpenRouter key snapshots, qualifications, and freeze bundle.",
       "sources": {
-        "freeze": ".runtime/evaluations/campaign-1548-freeze at 0983be7a",
+        "freeze": ".runtime/evaluations/campaign-1548-freeze at 6dfba305",
         "lineage": ".runtime/lineages/c2ca396485528465f5dbe864cd74e2fa",
         "probes": ".runtime/evidence-staging/cdda-reload-1548-r1/probes",
         "spend": ".runtime/spend-authorizations/auth-1548-reload-r1/ledger.sqlite3",
