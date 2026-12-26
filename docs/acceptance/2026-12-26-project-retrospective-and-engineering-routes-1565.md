@@ -161,8 +161,9 @@ with a coding agent does not transfer its score.
   Terra and Opus 5.5. The [Flex probe](2026-11-27-flex-tier-probe-1047.md)
   verified 20 of 20 Terra requests on two windows at half the corresponding
   default rates. The larger historical cost drop included a different workspace
-  and token mix. A successor needs [shadow parity](../decisions/owner-decisions.md#smaller-models-tried-in-narrower-roles-first)
-  on corrections and timely publication as well as a joint cost comparison.
+  and token mix. The [owner decision](../decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027)
+  specifies quality, yield, savings and latency criteria for any successor
+  shadow replay. That comparison remains deferred.
 - **Evidence reader.** The [six-surface assessment](2026-12-15-decision-models-six-surface-assessment-1429.md)
   found no positive deaths among 240 validation examples. Disagreement can
   identify cases for human inspection. It cannot establish sensitivity without
@@ -221,8 +222,8 @@ The [Codex summary](https://artificialanalysis.ai/agents/coding-agents/codex)
 rounds Astra 6.3 Max to 55. The same snapshot puts High and Extra-high within
 rounding distance for this index. The latter takes longer. Opus 5.6 Extra-high
 and Max also nearly tie with widely different mean times. The Sonnet Medium gap
-concerns coding tasks. The [earlier visual evidence](2026-12-22-claude-56-guardrails-and-routing-update-987.md)
-motivates a separate layout comparison on actual rendered output. Helium's
+concerns coding tasks. The [vendor’s visual claims](2026-12-22-claude-56-guardrails-and-routing-update-987.md)
+motivate a separate layout comparison on actual rendered output. Helium's
 Low score cautions against generalizing from successful locator probes.
 The [November snapshot](2026-11-26-coding-agent-model-evidence-reread.md)
 remains evidence about the earlier configurations only.
