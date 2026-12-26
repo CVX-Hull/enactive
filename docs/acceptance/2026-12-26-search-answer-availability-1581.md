@@ -45,6 +45,10 @@ including empties. To recompute:
    the retained #1563 call lists. Count requests within admission, exact
    query strings across each lineage. Every (query, version) pair was
    distinct within lineage. Even different strings can ask one question.
+   Expand the actor's `context-manifest` deltas with
+   [replay_manifests](../../harness/evaluation/core/context.py).
+   All 68 result texts matched the tool call ID, UTF-8 byte count and
+   SHA-256 in the next completed request.
 2. Use each result's own version. Verify opening bytes against
    `frozen.json`, updates against `knowledge-updates.jsonl` digest,
    repository, commit and version, and equal bytes for shared runner
@@ -134,7 +138,8 @@ availability. Whether either omission mattered to the player stays unknown.
 - **Mask, [window F](2026-12-26-visible-progress-1568.md#where-the-activity-and-its-timing-diverge).**
   Request 219 returned the complete v21 fact about the western basement
   pile. It named the unselected mask. The intent at 220 already mentioned
-  it. At 221 rank one retained the western pile but cut the item list.
+  it. The outgoing request at 221 still contained the exact 1,304-byte
+  result from 219. The new rank one retained the pile but cut the list.
   Rank two described the stairs and layout. The location is useful with
   the prior read, even though the snippet alone does not link the mask
   to that pile. All ten ID/snippet pairs had appeared before the cut at
@@ -147,6 +152,8 @@ availability. Whether either omission mattered to the player stays unknown.
   complete record gives examples including frybread and glazed carrot.
   The earlier oil panel (158, capture 5322) and the panel immediately
   before the query (527, capture 16415) displayed those examples.
+  The manifests at 159 and 528 respectively mark the images as `sent`
+  with matching source hashes.
   Rank three concerns a weapon. Item-panel suggestions do not establish
   which cooking recipes were checked or feasible. The clipped names
   supply leads, with no evidence they were missing from the player.
