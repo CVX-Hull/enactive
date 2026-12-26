@@ -17,8 +17,9 @@ on `(socket, cancel pipe, client)`, so Pause or a client disconnect closes the u
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal, DecimalException
 import errno
 from functools import partial
@@ -43,8 +44,8 @@ from harness.curator.proxy import (FORWARD_HEADERS, MAX_RESPONSE, READ_TIMEOUT, 
                                    ResponseTooLarge, body_token_bound, refusal, response_events, sse_event_kind,
                                    token_usage, usage_events)
 from harness.finish_up import CAUSE_SPEND_RESERVE, read_finish_up_request, request_finish_up
-from harness.money import format_usd
-from tools.spend_authorization import LANES, DispatchRefused, Ledger
+from harness.money import format_usd, parse_usd
+from tools.spend_authorization import LANES, CommitmentIncrease, DispatchRefused, Ledger
 
 REFUSAL_HEADER = 'X-Enactive-Broker-Refusal'
 DISPATCHED_HEADER = 'X-Enactive-Broker-Dispatched'
@@ -401,16 +402,36 @@ class _Shim:
         return io.BufferedReader(self._reader, 65536)
 
 
+def parse_commitment_stop_usd(value: str) -> Decimal:
+    threshold = parse_usd(value)
+    if threshold <= 0:
+        raise ValueError('Commitment stop requires positive USD')
+    return threshold
+
+
 class SpendBroker:
     def __init__(self, ledger: Ledger, routes: dict[str, ProviderRoute] | ProviderRoute, *,
                  host: str = '127.0.0.1', port: int = 0, instance_id: str | None = None, max_events: int = 2000,
-                 hold_until_admitted: bool = False):
+                 hold_until_admitted: bool = False, session_commitment_stop: tuple[str, str] | None = None,
+                 notify_commitment_stop: Callable[[CommitmentIncrease], None] | None = None):
         if isinstance(routes, ProviderRoute):
             routes = {routes.name: routes}
         if not routes:
             raise ValueError('A broker needs at least one pinned route')
         if host != '127.0.0.1':
             raise ValueError('The spend broker binds loopback 127.0.0.1 only')
+        if (session_commitment_stop is None) != (notify_commitment_stop is None):
+            raise ValueError('A session commitment stop requires a threshold and a notifier')
+        self._study_session, self._study_threshold = None, None
+        if session_commitment_stop is not None:
+            self._study_session, usd = session_commitment_stop
+            self._study_threshold = parse_commitment_stop_usd(usd)
+        self._study_notify = notify_commitment_stop
+        self._study_lock = threading.Lock()
+        self._study_crossing: CommitmentIncrease | None = None
+        self._study_notifying = self._study_notified = False
+        self._study_last_notify_error: str | None = None
+        self._stop_observing = None
         self.ledger, self.routes = ledger, dict(routes)
         self.host, self._port = host, port
         self.instance_id = instance_id or 'broker-' + secrets.token_hex(8)
@@ -458,6 +479,8 @@ class SpendBroker:
         Handler.broker = broker
         self._server = ThreadingHTTPServer((self.host, self._port), Handler)
         self._server.daemon_threads = True
+        if self._study_session is not None:
+            self._stop_observing = self.ledger.observe_session_commitment(self._study_session, self._observe_commitment)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
         self._maintenance_thread = threading.Thread(target=self._maintain, name='spend-broker-maintenance', daemon=True)
@@ -470,6 +493,9 @@ class SpendBroker:
 
     def shutdown(self) -> None:
         self.revoke_all()
+        if self._stop_observing is not None:
+            self._stop_observing()
+            self._stop_observing = None
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
@@ -624,6 +650,48 @@ class SpendBroker:
 
     def _event(self, event: str, **fields) -> None:
         self.events.append(dict(event=event, time=time.time(), **fields))
+
+    def _observe_commitment(self, event: CommitmentIncrease) -> None:
+        threshold = self._study_threshold
+        if not parse_usd(event.previous_usd) < threshold <= parse_usd(event.committed_usd):
+            return
+        with self._study_lock:
+            if self._revoked or self._study_crossing is not None:
+                return
+            self._study_crossing = event
+            self._study_notifying = True
+            stop, self._stop_observing = self._stop_observing, None
+            self._event('study-commitment-threshold-crossed', threshold_usd=format_usd(threshold), **asdict(event))
+        if stop is not None:
+            # First crossing is latched; stop scanning envelope holds inside SQLite write transactions.
+            stop()
+        self._notify_commitment_stop(event)
+
+    def retry_commitment_stop(self) -> None:
+        """Retry the first crossing's notification without holding custody or ledger locks."""
+        with self._study_lock:
+            event = self._study_crossing
+            if event is None or self._revoked or self._study_notifying or self._study_notified:
+                return
+            self._study_notifying = True
+        self._notify_commitment_stop(event)
+
+    def _notify_commitment_stop(self, event: CommitmentIncrease) -> None:
+        notified = False
+        error_name = None
+        try:
+            if not self._revoked:
+                self._study_notify(event)
+                notified = True
+        except Exception as exc:
+            error_name = type(exc).__name__
+        finally:
+            with self._study_lock:
+                self._study_notifying = False
+                self._study_notified = notified
+                if error_name is not None and error_name != self._study_last_notify_error:
+                    self._study_last_notify_error = error_name
+                    self._event('study-stop-notify-failed', session=event.session, error=error_name)
 
     # -- one request ---------------------------------------------------------------------------
     def serve_request(self, handler: '_Handler') -> None:

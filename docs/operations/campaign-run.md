@@ -342,7 +342,7 @@ wins durably; later requests find the existing one. Recorded causes are:
 | `envelope-expiring` | The supervisor, within `finish_up.grace_seconds` of the envelope's `expires_at` |
 | `spend-reserve-reached` | The broker, when an ordinary foreground request is refused by the protected reserve; the finishing foreground may then draw it |
 | `broker-crash` | The supervisor, when the broker thread has stopped |
-| `operator` | `python -m tools.campaign_resume request-finish-up --run RUN [--reason TEXT]` |
+| `operator` | `python -m tools.campaign_resume request-finish-up --run RUN [--reason TEXT]`, or the first committed crossing of a [configured session commitment stop](campaign-supervision.md#freeze-launch-and-inspect) |
 
 The driver delivers the request to the running actor as an `orderly_stop` control and gives it
 `finish_up.grace_seconds` from the request's `observed_at` (or until its earlier `hard_deadline`); at expiry the custodian fences input.
@@ -638,6 +638,13 @@ package's `authorization` reference pins the envelope ID and its `policy_sha256`
 refuses a launch whose envelope is revoked, expired or bound to another lineage key or policy
 digest. The envelope's `expires_at` is also a finish-up trigger: within `finish_up.grace_seconds` of
 it the supervisor requests an orderly stop.
+
+For an approved study commitment stop, pass `--commitment-stop-usd USD` to supervision. The
+threshold covers only the selected session across both lanes. It counts active holds at their
+reserved amounts, settled holds at their booked amounts, and missing-usage holds at the higher
+of their reserved and booked amounts. Released and capacity-deferred holds contribute zero.
+The threshold lives only in the supervisor process, outside the package, player context,
+and spend ledger schema.
 
 Inspect exposure with `python -m tools.spend_authorization [--runtime-root DIR] status AUTHORIZATION`.
 Append `--include-holds` to include per-request rows from the same read-only WAL snapshot.

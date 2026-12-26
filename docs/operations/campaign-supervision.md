@@ -142,6 +142,17 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    and the curator editorial panel against the run API. The [recorded-result contract](../contracts/spectator-view.md#recorded-curator-results)
    owns bounds, source states and snapshot identity.
 
+   Add `--commitment-stop-usd USD` for a planned study stop on the selected session's
+   [all-lane commitment](campaign-run.md#spend-authorization). Supply positive canonical USD,
+   for example `1.25`. The broker latches the first upward crossing after the hold or settlement
+   commits, even if a transient hold has already dropped out by the next supervisor poll.
+   It immediately requests finish-up with cause `operator` and the crossing's observation time.
+   If publication raises an error, the supervisor retries that same crossing during active play.
+   Because retries keep the original crossing's `observed_at`, driver finish-up grace shrinks by
+   the retry delay (and is zero if failures outlast `grace_seconds`).
+   An existing finish-up cause wins first, and Emergency Pause still fences the run and lineage
+   even if the notification is in flight.
+
    When the lineage configuration names a curator, supervision reads the package's frozen
    `curator-runner-config.json` with `live_runner.read_config` before the claim and runs the
    runner. `--curator-runner CONFIG` is optional and is refused unless it is byte-identical to

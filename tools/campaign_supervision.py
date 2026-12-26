@@ -29,7 +29,7 @@ from harness.computer.protocol import read_json
 from harness.curator.proxy import Price
 from harness.curator.knowledge import Repository
 from harness.curator.runner import COVERAGE_DELIVERY_FILE
-from harness.finish_up import CAUSE_BROKER_CRASH, CAUSE_ENVELOPE_EXPIRY, request_finish_up, sync_directory
+from harness.finish_up import CAUSE_BROKER_CRASH, CAUSE_ENVELOPE_EXPIRY, CAUSE_OPERATOR, request_finish_up, sync_directory
 from harness.jsonio import canonical, file_sha256
 from harness.money import format_usd, parse_usd
 from harness.trace.stores import DRAIN_REQUEST, read_drain_request
@@ -43,9 +43,9 @@ from tools.campaign_resume import CLEAN_CUSTODY, atomic_sidecar, checkpoint_boar
 from tools.campaign_watch import UNSPECIFIED, gateway as watch_gateway
 from tools.credentials import credential
 from tools.lineage_head import SUPERVISOR_LAUNCH_SCHEMA, Lineage, hold_supervisor_live
-from tools.spend_authorization import LIVE_STATES, Ledger, _usd_context
+from tools.spend_authorization import LIVE_STATES, CommitmentIncrease, Ledger, _usd_context
 from tools.curator_host.providers import player_provider_spec
-from tools.spend_broker import ProviderRoute, SpendBroker
+from tools.spend_broker import ProviderRoute, SpendBroker, parse_commitment_stop_usd
 
 PAUSE_REPLY_SECONDS = 1.5
 REAP_GRACE_SECONDS = 15.0
@@ -291,7 +291,8 @@ def _no_credential(name: str) -> str:
     raise ValueError(f'A loopback upstream override never reads the {name} credential')
 
 
-def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_override: str | None = None):
+def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_override: str | None = None,
+            commitment_stop_usd: str | None = None, notify_commitment_stop=None):
     ref = profile['authorization']
     ledger = Ledger(Ledger.path_for(root / '.runtime', ref['id']))
     envelope = ledger.status()
@@ -317,7 +318,9 @@ def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_ov
     if config is not None:
         from tools.curator_host.live_runner import broker_routes
         routes.update(broker_routes(config, secret))
-    broker = SpendBroker(ledger, routes, hold_until_admitted=True)
+    stop = None if commitment_stop_usd is None else (profile['session'], commitment_stop_usd)
+    broker = SpendBroker(ledger, routes, hold_until_admitted=True, session_commitment_stop=stop,
+                         notify_commitment_stop=notify_commitment_stop)
     broker.start()
     caps = {'player': broker.issue_token('player', profile['session'], session_dir=directory,
                                          route='player')['base_url']}
@@ -484,11 +487,13 @@ def _planned(receipt, child, directory):
     return True
 
 
-def run_supervised(directory: Path, **options) -> dict:
+def run_supervised(directory: Path, *, commitment_stop_usd: str | None = None, **options) -> dict:
     """Supervise one campaign while holding the run's lifetime lock, so recovery cannot race it."""
+    if commitment_stop_usd is not None:
+        parse_commitment_stop_usd(commitment_stop_usd)
     directory = directory.resolve(strict=True)
     with hold_supervisor_live(directory) as bind_launch:
-        return _supervise(directory, bind_launch=bind_launch, **options)
+        return _supervise(directory, bind_launch=bind_launch, commitment_stop_usd=commitment_stop_usd, **options)
 
 
 def _probe_json(port: int, path: str, timeout: float) -> dict | None:
@@ -552,7 +557,10 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                    readiness_timeout_seconds: float = READINESS_TIMEOUT_SECONDS,
                    readiness_poll_seconds: float = READINESS_POLL_SECONDS,
                    background_quiesce_seconds: float = BACKGROUND_QUIESCE_SECONDS,
+                   commitment_stop_usd: str | None = None,
                    bind_launch=None) -> dict:
+    if commitment_stop_usd is not None:
+        parse_commitment_stop_usd(commitment_stop_usd)
     directory = directory.resolve(strict=True)
     effective_root = ROOT if root is None else root.resolve(strict=True)
     runtime = effective_root / '.runtime'
@@ -614,6 +622,13 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             pass  # exact cleanup is checked by the owning supervisor
 
     arbiter = PauseArbiter(directory, profile['session'], teardown)
+    commitment_stop_closed = threading.Event()
+
+    def notify_commitment_stop(event: CommitmentIncrease) -> None:
+        if (broker._revoked or arbiter.won() or teardown_started.is_set() or commitment_stop_closed.is_set()
+                or interrupted or (directory / PAUSE_REQUESTED_FILE).exists()):
+            return
+        request_finish_up(directory, profile['session'], CAUSE_OPERATOR, event.observed_at, reason='Planned study stop')
 
     def interrupt(_signum, _frame):
         nonlocal interrupted
@@ -679,7 +694,9 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
     staged_admission = admission_file.with_suffix('.json.tmp')
     try:
         broker, caps, expires = _broker(profile, route, config, directory, root=effective_root,
-                                        upstream_override=upstream_override)
+                                        upstream_override=upstream_override, commitment_stop_usd=commitment_stop_usd,
+                                        notify_commitment_stop=(notify_commitment_stop
+                                                                if commitment_stop_usd is not None else None))
         gateway = watch_gateway(directory, profile['session'], profile['source_commit'], profile['port'],
                                 arbiter.request, viewer_port=port)
         gateway_thread = threading.Thread(target=gateway.serve_forever, name='campaign-watch', daemon=True)
@@ -784,6 +801,9 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                     clock.time() >= expires - profile['finish_up']['grace_seconds']):
                 _finish_trigger(broker, expires, directory, profile, clock)
                 finish_triggered = True
+            if commitment_stop_usd is not None and not arbiter.won():
+                broker.retry_commitment_stop()
+        commitment_stop_closed.set()
         _reap(child, grace=REAP_GRACE_SECONDS if teardown_started.is_set() else 0)
         try:
             receipt = _receipt(directory, profile, digest)
@@ -802,6 +822,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                         arbiter.request(UNSPECIFIED)
                         break
     except Exception as exc:
+        commitment_stop_closed.set()
         reason = f'{type(exc).__name__}: {str(exc)[:240]}'
         _terminate(child)
     paused_recorded = False
@@ -958,10 +979,11 @@ def main(argv=None) -> int:
     parser.add_argument('--curator-sessions', action='append', default=[])
     parser.add_argument('--curator-drafts', action='append', default=[])
     parser.add_argument('--curator-runner', type=Path)
+    parser.add_argument('--commitment-stop-usd', help='Positive canonical USD for a planned session commitment stop')
     options = parser.parse_args(argv)
     result = run_supervised(options.run, runs=options.runs, curator_results=options.curator_results,
                             curator_sessions=options.curator_sessions, curator_drafts=options.curator_drafts,
-                            curator_runner=options.curator_runner)
+                            curator_runner=options.curator_runner, commitment_stop_usd=options.commitment_stop_usd)
     print(json.dumps(result))
     return 0 if result['outcome'] in ADVANCE_ELIGIBLE_OUTCOMES else 1
 
