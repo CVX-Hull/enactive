@@ -721,12 +721,22 @@ carry real `ended_wall` values), `covered_prefix` (`settled_through`, `end`,
 missing or mistyped fields become `"unknown"`. Any string longer than `512`
 characters or containing `/` or `\` is withheld as `null`, and its containing
 object carries `omitted_characters` mapping withheld field names to original
-character counts. Across the UI, the runner card renders state and
-`examined_ops` / `unexamined_ops`, the Spend & tier card renders session-derived
-spend and deferrals, the Hygiene health card renders `hygiene` (`state`,
-`last_version`, `pending_count`, where `state` includes `cooldown` and `half-open`), hygiene failure totals and `rate_breaker`
-(`state` and consecutive ingestion failures), and the full runner detail in run
-records renders `baseline_published` alongside the runner status fields.
+character counts.
+
+Live and recorded Curator pages use the same [runner summary](curator.md#live-runner-status).
+Coverage shows examined, unconfirmed and unexamined operations, the ingestion
+rate breaker and drain. Spend & tier uses session summaries. Hygiene health and
+the full runner detail show the last hygiene decision separately. During drain
+the decision may persist after ingestion ends. A reported hygiene breaker
+(`cooldown` or `half-open`) replaces that decision and describes the runner
+clock at snapshot time. The browser never advances it.
+
+`hygiene.pending_count` counts confirmed ingestion windows since the last
+completed hygiene attempt or, if none, session start. A positive value can
+coexist with a completed drain. Neither the repair count nor the backlog
+can be read from it. The last published hygiene version can remain null
+after a completed attempt. Missing counts stay unknown. Hygiene health also
+shows pass and failure totals, and the full detail includes `baseline_published`.
 
 The Curator page also receives `latest_poll` with `source_status` and `status`.
 It reads the last complete `curator-runner-poll/4` row from a bounded suffix of

@@ -327,25 +327,43 @@ function prefixText(prefix) {
   return `${end} · restore ${known(prefix.restore, 'seq')} to ${versionNumber(prefix.restore.target_version)} at ${wallText(prefix.restore.wall)}`;
 }
 
-function drainText(drain) {
-  if (drain === null) return 'none requested';
-  if (!drain || drain === 'unknown') return 'unknown';
+function drainText(status) {
+  const {drain} = status;
+  if (!drain || drain === 'unknown') return known(status, 'drain', 'none recorded');
   return `${known(drain, 'state')} · target ${known(drain, 'target_settled_through')} settled · ${known(drain, 'confirmed_covered_ops')} confirmed covered of ${known(drain, 'examined_ops')} examined`;
 }
 
-function RunnerSignals({status}) {
-  const hygiene = status.hygiene, breaker = status.rate_breaker;
-  return html`<dt>Rate breaker</dt><dd>${known(breaker, 'state')} · ${known(breaker, 'failures')} failures</dd>
-    <dt>Hygiene</dt><dd>${known(hygiene, 'state')} · ${known(hygiene, 'pending_count')} windows pending</dd>
-    <dt>Drain</dt><dd class="wrapany">${drainText(status.drain)}</dd>`;
+export function HygieneFacts({status}) {
+  if (!status) return html`<dt>Hygiene status</dt><dd>unavailable</dd>`;
+  const {hygiene, drain} = status;
+  const fact = (key, none = 'unknown') => hygiene && hygiene !== 'unknown'
+    ? known(hygiene, key, none) : known(status, 'hygiene', 'unknown');
+  const state = fact('state');
+  const breaker = state === 'cooldown' || state === 'half-open';
+  let explanation;
+  if (state === 'cooldown') explanation = 'The cooldown timer was running when this status was saved.';
+  else if (state === 'half-open') explanation = 'The cooldown had elapsed when this status was saved. A retry still depends on other checks.';
+  else if (drain && drain !== 'unknown') explanation = 'Drain skips hygiene checks, so an earlier decision can remain here.';
+  return html`<dt>Confirmed ingestion windows</dt><dd>${fact('pending_count')}<p class="note">Since the last completed hygiene attempt, or since session start if none has finished.</p></dd>
+    <dt>${breaker ? 'Hygiene breaker' : 'Last hygiene decision'}</dt><dd>${state}${explanation ? html`<p class="note">${explanation}</p>` : null}</dd>
+    <dt>Last published hygiene version</dt><dd>${fact('last_version', 'none')}</dd>`;
+}
+
+function CoverageSignals({status}) {
+  const breaker = status.rate_breaker;
+  const description = breaker && breaker !== 'unknown'
+    ? `${known(breaker, 'state')} · ${known(breaker, 'failures')} consecutive ingestion failures`
+    : known(status, 'rate_breaker', 'unknown');
+  return html`<dt>Ingestion breaker</dt><dd>${description}</dd>
+    <dt>Drain</dt><dd class="wrapany">${drainText(status)}</dd>`;
 }
 
 /** The status highlights in the card, and the full status below the snapshot timings. */
 export function RunnerDetail({data, error, compact = false}) {
   const s = data?.status;
-  if (compact) return s ? html`<${RunnerSignals} status=${s} />` : null;
+  if (compact) return s ? html`<${CoverageSignals} status=${s} />` : null;
   return html`<div class="runner-detail">
-    <p class="note">What the curator has done during this run. Read from the curator runner's status file at each request, without a lock; nothing is sent to the curator. Every figure is a count of operations as of the runner's last successful read; operations settled after it are unknown.</p>
+    <p class="note">The viewer reads the runner's status file at each request without a lock or a message to the curator. Operation counts reflect the runner's last successful read. Later settlements are unknown.</p>
     ${!data ? html`<${Waiting} store=${store} what="the curator runner status" error=${error} />` : html`<p data-runner-status>Status file: ${RUNNER_STATUS[data.source_status] || 'state unknown.'}</p>
       ${s ? html`<dl class="kv wide" data-runner-facts>
         <dt>Runner</dt><dd>${RUNNER_STATES[s.state] || 'unknown'}</dd>
@@ -355,7 +373,8 @@ export function RunnerDetail({data, error, compact = false}) {
         <dt>Unexamined operations</dt><dd>${known(s, 'unexamined_ops')}</dd>
         <dt>Latest version</dt><dd>${s.latest_version === 'unknown' ? 'unknown' : versionNumber(s.latest_version)} · ${known(s, 'publication_count')} publications</dd>
         <dt>Baseline published</dt><dd>${s.baseline_published === true ? 'yes' : s.baseline_published === false ? 'no' : 'unknown'}</dd>
-        <${RunnerSignals} status=${s} />
+        <${CoverageSignals} status=${s} />
+        <${HygieneFacts} status=${s} />
         <dt>Status written</dt><dd>${wallText(s.updated_wall)} · read by the viewer ${wallText(data.read_wall)}</dd></dl>
       <${Omissions} value=${s} />` : null}`}</div>`;
 }
