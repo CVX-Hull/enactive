@@ -75,8 +75,9 @@ def _clock_reading(label, parse_clock):
 def _clock_hours(readings):
     """Measure the observed span in frame order. A bare clock contributes only forward
     time-of-day differences. Calendar readings on the same basis establish the elapsed
-    time between their anchors, including explicit day crossings. A backward step next
-    to a bare clock, or contradictory calendar readings, leaves the span unknown."""
+    time between their anchors, including explicit day crossings (even when the prior
+    reading was bare). A backward step without a proving calendar anchor, or contradictory
+    calendar readings, leaves the span unknown."""
     if len(readings) < 2:
         return None
     elapsed = 0
@@ -85,17 +86,23 @@ def _clock_hours(readings):
     for basis, seconds in readings:
         if previous is not None:
             prior_basis, prior_seconds = previous
-            delta = (seconds - prior_seconds if basis is not None and prior_basis is not None
-                     else seconds % DAY_SECONDS - prior_seconds % DAY_SECONDS)
-            if delta < 0:
-                return None
-            elapsed += delta
-        if basis is not None and anchor is not None:
-            anchor_basis, anchor_seconds, anchor_elapsed = anchor
-            dated_elapsed = anchor_elapsed + seconds - anchor_seconds
-            if basis != anchor_basis or dated_elapsed < elapsed:
-                return None
-            elapsed = dated_elapsed
+            if basis is not None and prior_basis is not None:
+                if basis != prior_basis or seconds < prior_seconds:
+                    return None
+                elapsed += seconds - prior_seconds
+            elif basis is not None and anchor is not None:
+                anchor_basis, anchor_seconds, anchor_elapsed = anchor
+                dated_elapsed = anchor_elapsed + seconds - anchor_seconds
+                min_elapsed = elapsed + (seconds - prior_seconds) % DAY_SECONDS
+                if (basis != anchor_basis or dated_elapsed < min_elapsed
+                        or (dated_elapsed - min_elapsed) % DAY_SECONDS != 0):
+                    return None
+                elapsed = dated_elapsed
+            else:
+                delta = seconds % DAY_SECONDS - prior_seconds % DAY_SECONDS
+                if delta < 0:
+                    return None
+                elapsed += delta
         if basis is not None:
             anchor = basis, seconds, elapsed
         previous = basis, seconds

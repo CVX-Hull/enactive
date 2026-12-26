@@ -100,10 +100,13 @@ test('HTTP 403 excerpt redacts credentials, hashes, paths and controls before th
     'enactive-loopback', 'sk-or-v1-AlphaKey', 'fixture-access-secret', 'literal-password',
     'Bearer opaque123', 'A'.repeat(64), 'https://user:pass@example.invalid/private',
     '/Users/private/file', 'C:\\Users\\private\\file', '../private/file', 'www.example.invalid',
+    'alice@example.com', 'user:hunter2@internal.host', 'AIzaSyFixtureKey123', 'AKIAIOSFODNN7EXAMPLE',
+    'abc.def.ghi', 'abcdef123456',
   ];
   const heading = 'Diagnostic café';
   const message = [heading + '\r\n\u0000\u001b\u202e',
-    secrets[0], secrets[1], 'api_key=' + secrets[2], 'password="' + secrets[3] + '"', ...secrets.slice(4),
+    secrets[0], secrets[1], 'api_key=' + secrets[2], 'password="' + secrets[3] + '"',
+    ...secrets.slice(4, 15), 'token: ' + secrets[15], 'X-Api-Key ' + secrets[16],
     '界'.repeat(200)].join(' ');
   const {events, bodies, result} = await scenario(t, [
     response({message, metadata:{provider_name:'Fixture Endpoint'}}), reply(),
