@@ -13,8 +13,9 @@ One bounded start is worth considering if the decision is whether to
 replicate a visible chain of self-directed work. The [offline cases](../acceptance/2026-12-26-commitment-reuse-1570.md)
 include selected next-day skill use. Whether the first eligible project
 will yield that result remains open. Hold replication until the first result. The forecast is about $17 settled with
-a $40 ceiling for the core. This is a design only. No spend request,
-assignment change, packaging or run authorization.
+a proposed $40 ceiling for the core. The [preparation decision](../decisions/owner-decisions.md#prepare-default-wilderness-benchmark)
+covers offline checks and pricing at $0. The campaign remains a proposal.
+No live package, provider calls, spending or gameplay are authorized.
 
 ## One world and one question
 
