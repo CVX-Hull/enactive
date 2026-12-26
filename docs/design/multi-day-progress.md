@@ -9,17 +9,32 @@ scope: 'One default-stat start testing next-day reuse of player-chosen work (#15
 
 ## At a glance
 
-One bounded start is worth considering if the decision is whether to
-replicate a visible chain of self-directed work. The [offline cases](../acceptance/2026-12-26-commitment-reuse-1570.md)
-include selected next-day skill use. Whether the first eligible project
-will yield that result remains open. Hold replication until the first result. The forecast is about $17 settled with
-a proposed $40 ceiling for the core. The [preparation decision](../decisions/owner-decisions-archive.md#prepare-default-wilderness-benchmark)
-covered [offline checks and pricing](../acceptance/2026-12-26-wilderness-benchmark-feasibility-1588.md) at $0.
-The [price and reserve check](../acceptance/2026-12-26-wilderness-price-coverage-1593.md)
-supports the revised limits for the [inspected workspace](../acceptance/2026-12-26-wilderness-workspace-fees-1595.md)
-with inherited search disabled. Recheck the exact account and routes at admission.
-Gameplay and funding require separate explicit decisions. Neither is approved.
-No live package, inference or repeat is authorized.
+**Both decisions are open.** The [candidate and offline checks](../acceptance/2026-12-26-wilderness-decision-preparation-1597.md)
+support putting one start to the owner. The [earlier examples](../acceptance/2026-12-26-commitment-reuse-1570.md)
+show selected next-day skill use. They leave open whether the player's
+first eligible project will pay off. Four hours may run out first.
+
+## Two decisions for #1589
+
+| Owner choice | Proposed yes | If withheld |
+| --- | --- | --- |
+| Gameplay | One supervised Benchmark start on the reviewed candidate below. One survivor, up to two 120-minute sittings, at most one clean Resume, 36 elapsed game hours as the target. Allow the selected service to receive player-visible observations and mission context. No replacement, extension or repeat. | Keep the game closed even if funds are available. |
+| Funding | One $40 provider usage ceiling for the whole study and its single lineage, **including** $9 for foreground finish-up. Fixed expiry eight hours from envelope creation. Existing credits only. No purchase, automatic recharge, account change or rollover. | No envelope, inference or play even if the scope is approved. |
+
+The lead recommends the scope for a single descriptive result. **Hold
+funding unless existing credits suffice.** At freeze and before Resume,
+check privately that both provider key headroom and available credits
+above any [automatic purchase threshold](../acceptance/2026-12-26-wilderness-workspace-fees-1595.md#which-charges-apply)
+cover the full remaining allowance, including unsettled liabilities.
+Allow for reporting lag, rounding and other account use. Isolate competing
+use or bound it independently. Reconcile across any key reset. Uncertain
+headroom blocks admission. This private check costs one account comparison
+per admission to avoid an unapproved purchase (R-STUDY-OVERRUN).
+A different funding basis needs its own explicit terms.
+
+Record both decisions before any live packaging, envelope creation or
+play. One approval never implies the other. Reconcile any candidate change
+before freeze. Reopen affected decisions if scope, route or cost terms change.
 
 ## One world and one question
 
@@ -72,13 +87,51 @@ Keep separate worlds, survivors, knowledge and authorizations. Report
 both starts separately before any breadth discussion. Even two successes
 cannot identify a learning effect or a population rate.
 
+## Player assignment
+
+Use the [guide](../player-guide.md) as context and the entire Benchmark
+profile as the start of the prompt. Append only the following block and
+[clause 2](cdda-clean-reload-campaign-brief.md#reviewed-cdda-game-binding-clauses)
+on exit and uncertain delivery. Use the quoted paragraphs without quote
+markers. Omit the other brief's objective and clause 1. These inputs
+persist across actors and cuts. Keep the scorecard, timers, decisions and
+study identifiers out of both actors' instructions.
+
+```text
+## Ongoing objective
+
+Survive and pursue and revise goals of your own choosing. No milestone ends play.
+
+## CDDA [GAME-BINDING]
+
+For initial creation only, use ordinary visible creation with the default
+non-Freeform pool, Wilderness and the default Survivor profession. Keep
+8/8/8/8. Make no discretionary stat, skill or trait changes. Inspect the
+visible lists and selections, clear filters or scroll if needed, and check
+the creation summary and any displayed rating before starting. Report
+what is visible and any uncertainty. If you cannot verify the required
+setup, stop and report it without substitution.
+
+Keep brief setup status in situation and lifecycle summaries. If interrupted
+in creation, continue from the visible stage while authorized. At the first
+visible controllable world view this constraint expires permanently. Keep
+it out of later goals and searches. A cut or handoff never renews it.
+With an existing survivor, including on clean Resume at the title screen,
+never enter New Game. Load only the existing save on Resume. Before
+advancing, compare the visible identity, game clock and a persistent detail
+to the carried baseline. Stop and report any mismatch or missing evidence
+without starting again.
+
+### Normal application exit and uncertain input
+```
+
 ## Fit and cost
 
 Assume the [Wilderness route and accounting basis](../acceptance/2026-12-26-cdda-wilderness-clean-reload-campaign-1558.md)
 at its observed prices, subject to a new freeze. These are historical-rate
 scenarios. Use a fresh opening and at most one clean Resume. Request
-finish-up at the first of 120 wall minutes per sitting, $14 session
-commitment across both lanes, 1,200 seconds before the fixed eight-hour
+finish-up at the first of 120 wall minutes from supervisor invocation per sitting,
+$14 session commitment across both lanes, 1,200 seconds before the fixed eight-hour
 expiry, storage pressure or 36 elapsed game hours as observed by the
 operator, regardless of outcome. Keep the existing
 600-second grace, 420-second drain and quiescence. A transient hold can
@@ -114,28 +167,40 @@ settled finish spend, more than 9,000 seconds remaining, verified policy
 and lineage, and explained, bounded exposure. Preserve incomplete receipts.
 Check above-hold diagnostics before Resume. Stop on any failed check or unverified [price coverage](../operations/player-host.md#campaign-price-coverage).
 The owner controls the separate provider hard cap.
+Even the opening needs $37 at the proposed forecast and reserve
+(2 × $14 + $9). The roughly $17 historical projection cannot serve as
+the allowance under those assumptions.
 
-## Before a future freeze
+## Review checkpoints
 
-No live fix follows from the rubric. Use the current finalized clock and
-publication checks. Recheck prompt and binding under C-LLM-SURFACES,
-prices, context and storage fit, retained-bundle evaluation and
-[admission requirements](../workflows/campaign-admission.md).
-The six prior admissions project roughly 1,380–1,410 foreground attempts
-per two hours from ledger attempts and receipt seconds. At #1558's
-ratio of captures to attempts that is about 1,260 captures per sitting.
-The six sealed session stores average 132–207 KiB per capture by
-`sum(sources.bytes) / count(*)`. Allow for automatic records, cuts,
-retries and larger images. At 250 KiB
-per frame two such sittings use about 615 MiB for one PNG copy. Budget
-multiple copies, saves, journals, evaluator stores and the finish margin.
-Keep all frames, check at least 10 GiB free and reforecast at Resume.
-Verify the 59-image projection, 60k/20k cuts, 32,768-token reserve and
-growing plan, knowledge, source index and trace sizes against actual
-reader and package limits. Stop on an unsupported capacity assumption.
-
-Before play, require separately approved scope, finite allowance, fresh
-freeze, reviewed exact source, matching native adapter, pipeline and
-lock qualification, Chromium/Seatbelt rehearsal and a working independent
-Pause. Resolve any reproduced production issue first. Retain negative
-receipts and seal the evidence. Nothing here reopens a prior authorization.
+- **Before release.** The lead alone owns the runtime. Serialize with
+  other native work. Apply [campaign admission](../workflows/campaign-admission.md)
+  and [supervision](../operations/campaign-supervision.md) to the exact clean
+  source and reviewed inputs. Verify unchanged prices, tiers, search exclusion,
+  account, at least 10 GiB free, [reader and image capacity](../acceptance/2026-12-26-wilderness-benchmark-feasibility-1588.md#capacity-and-price)
+  and actor isolation. Start empty after preserving prior
+  data. Require matching build, browser, sandbox, lock, current evaluator
+  and independent Pause evidence. Resolve reproduced production defects first.
+- **Each sitting.** Set `--commitment-stop-usd 14`. The lead monitors
+  wall time, expiry and visible game time from the first verified in-world
+  clock and requests [orderly finish](../operations/campaign-run.md#finish-up-and-external-stop)
+  at the earliest stop. Record request time and any overshoot. Never infer
+  game time from wall time. Cancel on observed death or replacement.
+  At first segment review check creation and rating against frames. Record
+  absent ratings separately from obscured requirements. Inspect each
+  handoff, failure and uncertain operation. Take one [spectator sample](../operations/campaign-supervision.md)
+  at the first visible operation per sitting, including the sibling on Resume.
+  Require exit zero, `spectator-probe/2`, `ok: true` and verified session,
+  claim, manifest and source. Keep Pause available without testing it on the run.
+- **Between sittings.** Reconcile stop, terminal receipt, frame coverage,
+  closed save manifest, checkpoint, plan and drained export. Require the
+  financial and time checks above, reforecast capacity with at least 10 GiB
+  free, and match the frozen successor before release. Compare the carried
+  survivor, clock and persistent detail visibly before further play.
+  If already at target, request finish as soon as the comparison is made.
+- **Closeout.** Revoke promptly on final stop or refusal to continue.
+  Seal every attempt, including failures. Recompute the elapsed clock
+  and date boundary, then use one independent clean high-effort review
+  of the full first-project chain, contrary frames and all five verdicts.
+  The lead adjudicates discrepancies and records unresolved evidence.
+  Share the same admissions with #164 and #143. No extra probe run.
