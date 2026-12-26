@@ -1,15 +1,18 @@
 """CDDA evaluation binding: readers over pasted text crops, ladder over synthetic histories."""
+from datetime import date, timedelta
 from pathlib import Path
 import tempfile
 import time
 import unittest
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from harness.evaluation.cdda import CddaBinding
 from harness.evaluation.cdda import readers as rd
 from harness.evaluation.cdda.atlas import Atlas
+from harness.evaluation.cdda.clock import parse_clock_label
 from harness.evaluation.core.binding import FrameReading, Vital
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'evaluation' / 'cdda'
@@ -17,6 +20,27 @@ FIXTURES = Path(__file__).parent / 'fixtures' / 'evaluation' / 'cdda'
 POSITIONS = {'death_dialog': (324, 64), 'main_menu': (0, 368)}
 BINDING = CddaBinding()
 DAY = 86400
+
+
+@pytest.mark.parametrize('label, expected', [
+    (' 8:18:37am ', (None, 8 * 3600 + 18 * 60 + 37)),
+    ('23:59', (None, DAY - 60)),
+    ('12:00 AM', (None, 0)),
+    ('12:00 PM', (None, 12 * 3600)),
+    ('1:05 PM', (None, 13 * 3600 + 5 * 60)),
+    ('Spring, day 61 8:31:36 AM', (('day', 'spring'), 61 * DAY + 8 * 3600 + 31 * 60 + 36)),
+    ('2026-01-01T08:00:05+02:00', (('iso', timedelta(hours=2)), date(2026, 1, 1).toordinal() * DAY + 8 * 3600 + 5)),
+    ('2026-02-30T08:00', None),
+    ('day 1 08:00AM', None),
+    ('08:60', None),
+    ('08:00:60', None),
+    ('24:00', None),
+    ('0:30 AM', None),
+    ('13:00 PM', None),
+    ('Dawn', None),
+])
+def test_parse_clock_label(label, expected):
+    assert parse_clock_label(label) == expected
 
 
 def synth(*names, edit=None) -> Path:

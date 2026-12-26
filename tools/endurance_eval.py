@@ -33,7 +33,6 @@ TRACE_EVENTS = BOARD_EVENTS | {'request-start', 'response-complete', 'tool-start
                                'context-cut', 'knowledge-delivery', 'tail-notice'}
 DIAGNOSTIC = re.compile(r'\b(error|mismatch|refus(?:al|ed)|fail(?:ed|ure)|invalid|unchanged|no[- ]op|stalled)\b', re.I)
 DYNAMIC_ID = re.compile(r'\b[0-9a-f]{16,}(?:-\d+)?\b|\b\d+\b', re.I)
-TIME_OF_DAY = re.compile(r'(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?', re.I)
 DAY_SECONDS = 24 * 3600
 
 
@@ -55,21 +54,7 @@ def _rows(path, limit=32 * 1024 * 1024):
 
 
 def _clock_reading(label, parse_clock):
-    if not isinstance(label, str):
-        return None
-    dated = parse_clock(label)
-    if dated is not None:
-        return dated
-    match = TIME_OF_DAY.fullmatch(label.strip())
-    if match is None:
-        return None
-    hour, minute, second = (int(value or 0) for value in match.groups()[:3])
-    period = match[4]
-    if minute >= 60 or second >= 60 or hour >= 24 or (period and not 1 <= hour <= 12):
-        return None
-    if period:
-        hour = hour % 12 + (12 if period.upper() == 'PM' else 0)
-    return None, hour * 3600 + minute * 60 + second
+    return None if not isinstance(label, str) else parse_clock(label)
 
 
 def _clock_hours(readings):

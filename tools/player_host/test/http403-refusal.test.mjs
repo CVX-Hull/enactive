@@ -7,9 +7,9 @@ const privateMessage = 'private prompt from the request';
 const privateRaw = 'private provider response content';
 const privateExcerpt = 'private prompt';
 const oversizedLabel = 'x'.repeat(65);
-const response = (error, {nested = true, headers, usage} = {}) => new Response(JSON.stringify({
+const response = (error, {nested = true, headers, usage, status = 403} = {}) => new Response(JSON.stringify({
   ...(nested ? {error} : error), usage,
-}), {status:403, headers:{'content-type':'application/json', 'retry-after-ms':'0', ...headers}});
+}), {status, headers:{'content-type':'application/json', 'retry-after-ms':'0', ...headers}});
 const upstream = () => ({code:403, message:`Upstream provider returned an error. ${privateMessage}`,
   metadata:{provider_name:'Fixture Endpoint', provider_code:'endpoint_refused', raw:privateRaw}});
 const ofType = (events, type) => events.filter(event => event.type === type);
@@ -48,6 +48,7 @@ test('terminal HTTP 403 classes win over provider attribution and confine excerp
     assert.deepEqual(ofType(events, 'provider-retry'), []);
     const {refusal_excerpt, ...identifiers} = refusal;
     assert.equal(refusal_excerpt, refusalClass === 'moderation' ? undefined : error.message);
+    assert.deepEqual(refusal.moderation_reasons, fields.metadata?.reasons);
     for (const value of ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', privateMessage, privateRaw, privateExcerpt, oversizedLabel, error.message]) {
       assert.ok(!JSON.stringify({result, identifiers, otherEvents:events.filter(event=>event !== refusal)}).includes(value));
     }
@@ -56,13 +57,47 @@ test('terminal HTTP 403 classes win over provider attribution and confine excerp
 
 test('OpenRouter moderation with provider attribution stops after one attempt', async t => {
   const {result, bodies, events} = await scenario(t, [response({code:403, message:'',
-    metadata:{reasons:['violence'], flagged_input:privateMessage, provider_name:'OpenAI'}}), reply()]);
+    metadata:{reasons:'violence', flagged_input:`${privateMessage} contains violence`, provider_name:'OpenAI'}}), reply()]);
   const [refusal] = ofType(events, 'provider-refusal');
   assert.deepEqual([refusal.refusal_class, refusal.provider_name], ['moderation', 'OpenAI']);
+  assert.deepEqual(refusal.moderation_reasons, ['violence']);
   assert.equal(result.reason, 'provider-error');
   assert.equal(bodies.length, 1);
   assert.deepEqual(ofType(events, 'provider-retry'), []);
   assert.ok(!JSON.stringify({result, events}).includes(privateMessage));
+});
+
+test('moderation categories use bounded identifiers from structured reasons', async t => {
+  const flaggedInput = 'echoed-input';
+  const freeText = 'unsafe free text';
+  const message = 'ignored-object-message';
+  const hash = 'a'.repeat(64);
+  const secret = 'prefix-enactive-loopback-suffix';
+  const maxLabel = 'a'.repeat(63) + 'z';
+  const reasons = [flaggedInput, freeText, hash, secret, oversizedLabel,
+    {code:'safety/blocked', type:'policy.type', reason:'policy:reason', message},
+    'safety/blocked', maxLabel, 'category-5', 'category-6', 'category-7', 'category-8', 'category-9'];
+  const {events} = await scenario(t, [response({code:403, message:privateMessage,
+    metadata:{reasons, flagged_input:` ${flaggedInput} `}})]);
+  const [refusal] = ofType(events, 'provider-refusal');
+  assert.deepEqual(refusal.moderation_reasons, ['safety/blocked', 'policy.type', 'policy:reason',
+    maxLabel, 'category-5', 'category-6', 'category-7', 'category-8']);
+  assert.equal(refusal.refusal_excerpt, undefined);
+  for (const hidden of [flaggedInput, freeText, hash, secret, oversizedLabel, message, privateMessage, 'category-9']) {
+    assert.ok(!JSON.stringify(refusal).includes(hidden), hidden);
+  }
+});
+
+test('moderation categories are omitted when empty or when the HTTP status differs', async t => {
+  for (const [status, reasons] of [[403, 'echoed-input'], [400, {code:'safety/blocked'}]]) {
+    const {events} = await scenario(t, [response({code:status,
+      metadata:{reasons, flagged_input:' echoed-input '}}, {status})]);
+    const [refusal] = ofType(events, 'provider-refusal');
+    assert.equal(refusal.status, status);
+    assert.equal(refusal.refusal_class, 'moderation');
+    assert.equal(refusal.moderation_reasons, undefined);
+    assert.equal(refusal.refusal_excerpt, undefined);
+  }
 });
 
 test('secret-bearing diagnostic fields are null even when surrounded by identifier characters', async t => {

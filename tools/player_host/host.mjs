@@ -842,6 +842,12 @@ function refusalDiagnostic(error, secret) {
     && ![402, 429].includes(Number(code)) && !(Number(code) === 403 && refusalClass === 'upstream-provider'));
   const rawErrorType = [metadata?.error_type, error?.type, rawError?.type, structuredRaw?.type]
     .find(value => typeof value === 'string' && value.trim().length > 0)?.trim() ?? null;
+  const flaggedInput = typeof metadata?.flagged_input === 'string' ? metadata.flagged_input.trim() : null;
+  const moderationReasons = refusalClass === 'moderation' ? [...new Set(reasons
+    .flatMap(entry => object(entry) ? [entry.code, entry.type, entry.reason] : typeof entry === 'string' ? [entry] : [])
+    .map(identifier)
+    .filter(id => id !== null && /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$/.test(id) && id.trim() !== flaggedInput))]
+    .slice(0, 8) : [];
   return {
     diagnostic:{refusal_class:refusalClass, provider_name:providerName,
       error_type:identifier(metadata?.error_type ?? error?.type ?? rawError?.type ?? structuredRaw?.type),
@@ -849,7 +855,7 @@ function refusalDiagnostic(error, secret) {
       provider_error_code:identifier(metadata?.provider_code ?? rawError?.code ?? structuredRaw?.code),
       limit_source:identifier(metadata?.limit_source), reason:identifier(metadata?.reason)},
     terminal:invalidRequest || terminalStatus || ['auth', 'moderation'].includes(refusalClass),
-    creditLimit, rateLimit, details, codes, rawErrorType,
+    creditLimit, rateLimit, details, codes, rawErrorType, moderationReasons,
   };
 }
 
@@ -2975,10 +2981,13 @@ export async function runHost(options) {
             const error = parsed?.error;
             const inspected = object(error) ? error : parsed;
             const refusal = refusalDiagnostic(inspected, SDK_PLACEHOLDER);
-            const excerpt = response.status === 403 && refusal.diagnostic.refusal_class !== 'moderation'
+            const moderation = refusal.diagnostic.refusal_class === 'moderation';
+            const excerpt = response.status === 403 && !moderation
               ? refusalExcerpt(inspected?.message, SDK_PLACEHOLDER) : null;
+            const moderationReasons = response.status === 403 && moderation && refusal.moderationReasons.length
+              ? {moderation_reasons:refusal.moderationReasons} : {};
             emit('provider-refusal', {request_id:attemptId, status:response.status, body_read:errorBody !== null,
-              ...refusal.diagnostic, ...(excerpt === null ? {} : {refusal_excerpt:excerpt})});
+              ...refusal.diagnostic, ...moderationReasons, ...(excerpt === null ? {} : {refusal_excerpt:excerpt})});
             const retryClass = canRetry(response) && profile.retryClass(response.status, refusal, error, response.headers);
             if (retryClass) return retry(attemptId, retryClass, response.status, response.headers);
             if (errorBody === null) throw new HostError('provider-error');

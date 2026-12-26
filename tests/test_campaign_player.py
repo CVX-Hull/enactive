@@ -1,4 +1,5 @@
 """Original host-attempt and spend accounting, and known prelaunch failures."""
+from contextlib import nullcontext
 from decimal import Decimal
 import hashlib
 import json
@@ -104,7 +105,7 @@ def test_host_events_in_flight_tracks_requests_and_tools(tmp_path):
 
 
 def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, idle=False, wedged=False,
-                      settle_gap=False, publish_at=0, expire_at_launch=False, external=None):
+                      settle_gap=False, publish_at=0, expire_at_launch=False, external=None, recover=False):
     """Run the real driver and telemetry reader with scripted child events on a deterministic clock."""
     session = 'a' * 32
     board = serialize_working_state(empty_working_state())
@@ -121,10 +122,23 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
         state='active', session=session, claim_id='c' * 32)), None)
     now = 0.0
     fenced = threading.Event()
-    native = SimpleNamespace(poll=lambda: 0 if not fence and now >= .1 else None)
+    native = SimpleNamespace(poll=lambda: 0 if not (fence or recover) and now >= .1 else None)
     channel = SimpleNamespace(stopped=fenced, stop_origin=lambda: dict(reason='Test input fence'))
     runtime = Mock(process=native, channel=channel)
-    runtime.add_actor.return_value = dict(actor_id='actor-1')
+    actor_id = 'actor-1'
+    actor_ids = iter(('actor-1', 'actor-2') if recover else ('actor-1',))
+
+    def add_actor():
+        nonlocal actor_id
+        actor_id = next(actor_ids)
+        return dict(actor_id=actor_id)
+
+    runtime.add_actor.side_effect = add_actor
+    if recover:
+        runtime.serial = nullcontext()
+        runtime.store.deliveries_settled.return_value = True
+        runtime.retire_actor.return_value = dict(retired=True)
+        profile['recovery'] = dict(consecutive_failures=1, failures_per_hour=2, backoff_seconds=0)
     request = (None if finish_limit is None else
                dict(observed_at=100, hard_deadline=100 + finish_limit, finish_up_id='b' * 32))
     monkeypatch.setattr(campaign_player, 'read_finish_up_request', lambda *_: request if now >= publish_at else None)
@@ -153,6 +167,17 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
         assert not expire_at_launch, 'Host launched after its deadline'
         output = stdout
         emit(START)
+        child.returncode = None
+        if recover and actor_id == 'actor-1':
+            request_id = 'request-1'
+            emit(dict(type='request-start', request_id=request_id, purpose='player'),
+                 dict(type='broker-refusal', request_id=request_id, purpose='player', status=504, code='upstream-stall'),
+                 dict(cost(request_id, '0'), usage_available=False, upstream_dispatched=False,
+                      cost_source='pre-dispatch-refusal'),
+                 dict(type='abort', reason='upstream-stall', response_progress=dict(tool_argument_bytes=0)),
+                 dict(type='settled', ok=False, reason='upstream-stall', requests=1, player_requests=1,
+                      spent_usd='0', board_tip=None))
+            child.returncode = 1
         return child
 
     def wait(seconds):
@@ -172,7 +197,7 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
             if settle_gap:
                 emit(dict(cost('request-2', '0'), stop_reason='toolUse'))
             else:
-                (tmp_path / 'actors/actor-1/working-state-final.json').write_bytes(board)
+                (tmp_path / 'actors' / actor_id / 'working-state-final.json').write_bytes(board)
                 emit(cost('request-2', '0'),
                      dict(type='player-finish', disposition=disposition, control_id=control_id, working_state_sha256=digest),
                      dict(type='settled', ok=True, reason=disposition, requests=2, player_requests=2,
@@ -181,7 +206,7 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
                 child.returncode = 0
         if settle_gap and now == 1.0:
             disposition = 'cannot_continue' if fence else 'task_complete'
-            (tmp_path / 'actors/actor-1/working-state-final.json').write_bytes(board)
+            (tmp_path / 'actors' / actor_id / 'working-state-final.json').write_bytes(board)
             emit(dict(type='player-finish', disposition=disposition, control_id=None, working_state_sha256=digest))
         if settle_gap and now == 1.2:
             disposition = 'cannot_continue' if fence else 'task_complete'
@@ -202,6 +227,19 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
                        board_bytes=board, lineage=lineage)
     record = json.loads((tmp_path / result['last_actor']['ref']).read_bytes())
     return result, record, runtime, now
+
+
+def test_run_hosts_opens_successor_after_verified_pre_dispatch_abort(tmp_path, monkeypatch):
+    result, record, runtime, _ = report_grace_case(tmp_path, monkeypatch, recover=True)
+    assert result['outcome'] == 'completed' and result['actor_count'] == 2
+    assert record['actor_id'] == 'actor-2'
+    runtime.retire_actor.assert_called_once_with('actor-1')
+    predecessor = json.loads((tmp_path / 'actors/actor-1/driver-receipt.json').read_bytes())
+    assert predecessor['recovery'] == dict(reason='upstream-stall', successor_index=2)
+    opening = (tmp_path / 'actors/actor-2/opening.txt').read_text()
+    assert 'actor-1’s pre-dispatch abort' in opening
+    assert 'verified working state carries over' in opening
+    assert 'sealed its handoff' not in opening
 
 
 def test_native_exit_allows_in_flight_report_turn_to_finish(tmp_path, monkeypatch):

@@ -148,6 +148,14 @@ def test_clock_hours_uses_only_observed_order_and_explicit_day_crossings(labels,
     assert endurance_eval._clock_hours(readings) == hours
 
 
+def test_clock_reading_respects_a_binding_that_rejects_bare_time():
+    def parse_clock(label):
+        assert label == '08:30'
+        return None
+
+    assert endurance_eval._clock_reading('08:30', parse_clock) is None
+
+
 def test_observed_hours_orders_frame_numbers_within_each_admission(tmp_path):
     first, second = (Campaign(tmp_path/'first', '1' * 32),
                      Campaign(tmp_path/'second', '2' * 32, resume=True, start=200))

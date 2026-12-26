@@ -52,6 +52,15 @@ printable UTF-8, at most 256 bytes after redaction of known credential forms,
 URLs, paths and 64-hex hashes. It stays in the local host trace. Player context
 and spectator telemetry exclude it, the full refusal body and raw metadata.
 
+An HTTP 403 classified as moderation may carry `moderation_reasons` in the local
+host trace. The host takes categories from string entries in `metadata.reasons`
+or from the `code`, `type` and `reason` fields of object entries. It accepts a
+single entry or an array and keeps up to eight distinct identifiers in order.
+Each identifier is at most 64 characters. The host discards values containing
+the host's SDK credential placeholder or a 64-hex hash, and exact echoes of the trimmed flagged
+input. It omits the field when no category survives. Player context and spectator
+telemetry exclude the list.
+
 The background reader timestamps verified staging and buffers the event in memory.
 The host flushes it and update refusals during request preparation or actor close-out.
 Restore records when the host applies the coverage fallback, or when the actor

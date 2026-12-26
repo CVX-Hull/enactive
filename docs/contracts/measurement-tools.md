@@ -42,8 +42,9 @@ hours come from recorded `run-metrics/3` rows (also supplied via repeatable
 `--metrics`) or a finalized evaluation database in the campaign's evaluations
 directory. With neither metric, the reader uses nondecreasing clock readings from source metadata or
 adopted knowledge's frame clocks, preferring binding-parsed calendar readings when both are
-present. The shared tool also accepts bare time-of-day readings (`H:MM[:SS] [AM|PM]`) as
-forward-only differences without inferring midnight rollovers; calendar readings on the same
+present. The binding's `parse_clock_label` interprets clock labels. The CDDA binding accepts bare
+time-of-day labels (`H:MM[:SS] [AM|PM]`). The shared tool uses bare readings for forward-only
+differences without inferring midnight rollovers. Calendar readings on the same
 basis override intermediate intervals and prove explicit day crossings (including across an
 intermediate bare reading before a dated anchor). Bare-only spans are lower bounds. Missing,
 backward (unless proved by a later same-basis calendar anchor) or contradictory readings give
