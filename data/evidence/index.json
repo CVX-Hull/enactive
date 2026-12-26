@@ -935,6 +935,20 @@
       },
       "visibility": "private"
     },
+    "cdda-reload-1548-r1-0983be7a-evaluators": {
+      "availability": "present",
+      "bytes": 7233536,
+      "cited_by": [
+        "docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-campaign-1548.md"
+      ],
+      "files": 2,
+      "manifest_sha256": "8927e6e163b843e4b99de096dd3e76fabe435b0c8e702231baa15427c225a70a",
+      "note": "Finalized evaluation-record/2 SQLite databases (6-cdda-3.sqlite3) for #1548 S01 and S02 cited by the campaign record and adjudication brief.",
+      "sources": {
+        ".": ".runtime/evaluations/campaign-1548-evals at 0983be7a"
+      },
+      "visibility": "private"
+    },
     "cdda-reload-1548-r1-0983be7a-s01": {
       "availability": "present",
       "bytes": 143043867,

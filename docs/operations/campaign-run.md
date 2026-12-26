@@ -374,8 +374,9 @@ of the prepared userdir while it still holds the launch lock, and `receipt.json`
 `save_evidence_ref`. A resumed successor freezes `expected-save-manifest.jsonl` in
 `initial_files`. Under the launch lock, the custodian verifies the checkpoint, head and active
 launch claim, and that the prepared saves hash to the parent checkpoint's `save_manifest_sha256`,
-before starting native. The driver writes its close-out to `driver.json`.
-Both the driver and the custodian receipt carry the exact package references.
+before starting native. The driver writes its close-out to `driver.json`, binding the actor index (`actors.jsonl`),
+and the custodian's `receipt.json` binds the frozen package (`manifest_sha256`), `driver.json`,
+sealed store, and save inventory.
 The custodian writes `ready.json` after starting
 its service. The driver creates exclusive per-actor inputs/host traces and
 operator-only resource notes. `frozen.json` is `player-host-inputs/10`, which also binds
@@ -389,7 +390,9 @@ reserves actor `working-state-final.json` through `--working-state-out`. At hand
 it checks the sealed actor/session, handoff ID, context ID, context digest, final
 plan validity and digest, and equality of the plan situation and sealed context
 summary. Apply the same checks to an interrupted seal collected by
-`computer_result`. The successor gets those exact plan bytes, evaluated against
+`computer_result`. For verified pre-dispatch abort recovery (no handoff seal), the driver
+instead carries the predecessor's latest verified committed working-state tip
+([player host recovery](player-host.md#recovering-a-pre-dispatch-abort)). The successor gets those exact plan bytes, evaluated against
 its adopted knowledge, alongside the unchanged mission. The context stays with
 custody and audit. Verify host/MCP quiescence and persist `driver-receipt.json`
 before launching the successor. Receipt persistence failure marks the run
@@ -417,7 +420,11 @@ the [Watch/Timeline report](../acceptance/2026-10-29-spectator-watch-timeline.md
 retains actual same-page admission/Pause evidence and its limits.
 
 During live play, keep elapsed/receipt checks short enough to meet the selected
-operator stop window. Delegate extended review when it competes with runtime
+operator stop window. Note that periodic status snapshots can miss transient
+in-flight holds that settle between polls; when a frozen study rule requires
+triggering at the earliest transient commitment crossing, record any missed
+crossing as a protocol deviation (see [#1551](https://github.com/CVX-Hull/enactive/issues/1551)).
+Delegate extended review when it competes with runtime
 ownership. Record a missed window or late closeout observation as a deviation;
 a planned browser Pause is not evidence that the click occurred. No additional
 monitoring service or per-action approval is required.
@@ -461,12 +468,16 @@ A `completed` or `orderly_stop` closeout normally requires `operation_tail` to b
 while handling the final actor's last input, such as Quit: the channel EOF arrives before that
 input's native receipt, or before the receipt of the observation that follows it. The custodian
 then reads the sealed store and records `terminal_unacknowledged_input`
-(`{actor_id, op_seq, operation, kind: "input", status: "unknown", reason, native_exit_zero: true}`,
-with `reason` the channel EOF reason) only if all of these hold: no Pause or cancellation; the
+(`{actor_id, op_seq, operation, request_kind, action_index, native_exit_zero}`,
+where `request_kind` is `"input"` with a nonnegative integer `action_index` on
+native-channel EOF delivery, or `"observe"` with `action_index: null` when
+native-channel EOF cuts off the post-input observation after full delivery, and
+`native_exit_zero: true`) only if all of these hold: no Pause or cancellation; the
 first input fence was the channel EOF; custody reports normal native exit zero, native absence,
 quiescent hosts and revoked input; the store is sealed and the save evidence is bound; and that
 input, belonging to `last_actor`, is the newest operation, the only unsettled one, at
-`settled_through + 1`, with an unreceipted native delivery. Otherwise the field is `null` and an
+`settled_through + 1`, with an unreceipted native delivery (validated against the
+store's own delivery/observation EOF records). Otherwise the field is `null` and an
 unsettled tail downgrades the outcome to `incomplete`. The input stays unsettled: no receipt is
 created, nothing replays it, and `settled_through`, the store seal and the curator drain stop
 before it. Supervision, deferred advancement and Resume apply the same check to the bound
@@ -517,10 +528,11 @@ actual outcomes; each new admission still needs its own evidence and closeout.
 
 A checkpoint requires positively verified supervised closure, quiescent actors,
 revoked input authority, native absence, and a successful settlement matching the
-original player finish and recorded outcome. The operation store must have no
-unresolved delivery. The final operation may record unknown delivery only when every
-unknown entry records native-channel EOF, none is partial, and native exited with
-code 0 and no signals. The lock-captured save manifest must be bound to the sealed custodian
+original player finish and recorded outcome. The operation store must be settled through `settled_through` with no
+unresolved delivery, except for the single verified terminal Quit-EOF operation
+described above (`terminal_unacknowledged_input` at `settled_through + 1`, belonging
+to `last_actor`, with native-channel EOF, non-partial delivery, and signal-free
+native exit code `0`). The lock-captured save manifest must be bound to the sealed custodian
 receipt (`save_evidence_ref`).
 
 A lineage's `lineage-head/4` is created with its `lineage-config/3` and moves only by closeout

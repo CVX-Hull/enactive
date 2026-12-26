@@ -32,8 +32,10 @@ and close SQLite stores before sealing), names a manifest line cannot hold and t
 different origins for one subdir; leaves
 nothing behind if it fails; and only removes write permission. A sealed study is never
 rewritten; removing one is an owner decision, recorded by setting its `availability` to
-`removed` and its `removed` field to the date and reason. `tools/evidence.py verify` runs in the fast checks (file set,
-total bytes, no write permission) and the full profile (every hash). The store lives in
+`removed` and its `removed` field to the date and reason. `tools/evidence.py verify --index-only` runs in routine local checks and the pre-commit hook
+(tracked index, citations, manifest hashes, counts and study directory presence); full
+file-set, byte-count, read-only and SHA-256 verification (`tools/evidence.py verify --full`
+or `tools/check.py --verify-evidence-full`) runs explicitly on seal, acceptance and pre-cleanup checks. The store lives in
 the main checkout and every worktree reads it there. A sealed study missing from a
 present store is an error. Once a clone has held the store, its local Git configuration
 records `enactive.evidenceStore=expected`, and a missing store is an error too; a fresh
