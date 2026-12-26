@@ -217,6 +217,18 @@ const GROUPS = {survival: 'Survival', custody: 'Custody', pace: 'Pace and game t
 export function metricText(m) {
   const v = m.value;
   if (v && typeof v === 'object' && !Array.isArray(v)) {
+    if (['lineage.knowledge_carry', 'lineage.publication_carry'].includes(m.name) && Array.isArray(v.boundaries)) {
+      const published = m.name === 'lineage.publication_carry';
+      return v.boundaries.map((b, i) => {
+        const from = published ? b.published_version : b.closing_knowledge_version;
+        const to = published ? b.frozen_version : b.opening_knowledge_version;
+        const verdict = b.matches == null ? 'unknown' : b.matches ? 'match' : 'mismatch';
+        const why = published && b.missing?.length ? ` (${b.missing.map(label).join(', ')})` : '';
+        const kind = published ? 'bytes' : 'versions';
+        const drain = published && b.drain ? ` · ${label(b.drain)}` : '';
+        return `${i + 1}. ${from ?? '?'} → ${to ?? '?'} · ${kind} ${verdict}${drain}${why}`;
+      }).join(' · ') || 'No boundary';
+    }
     if (typeof v.calls === 'number') return `${v.calls} calls, ${v.refused} refused, ${v.errors} errors`;
     if ('value' in v) {
       const rest = Object.entries(v).filter(([k, x]) => k !== 'value' && x !== null && x !== 0 && x !== undefined);
@@ -232,6 +244,11 @@ export function metricText(m) {
 const metricNumber = n => (Math.abs(n) >= 100 ? count(Math.round(n)) : trim(+n.toFixed(3)));
 const metricNote = m => [m.count !== null && m.count !== undefined ? `n ${trim(m.count)}${m.denominator ? `/${trim(m.denominator)}` : ''}` : '', m.missing ? (typeof m.missing === 'number' ? `${trim(m.missing)} missing` : (/missing/i.test(label(m.missing)) ? label(m.missing) : `missing: ${label(m.missing)}`)) : ''].filter(Boolean).join(' · ');
 
+const carryLabels = new Map([
+  ['lineage.knowledge_carry', 'Last live delivery → opening version'],
+  ['lineage.publication_carry', 'Confirmed publication → frozen opening'],
+]);
+
 function Metrics({s}) {
   const labels = s.labels || {}, facts = s.facts || {};
   const groups = new Map();
@@ -244,7 +261,7 @@ function Metrics({s}) {
   return html`<${Panel} title="Run facts" note=${evaluationNote(s)} span="s4"><dl class="kv"><dt>Run</dt><dd>${shortId(s.run)}</dd><dt>Decisions</dt><dd>${s.decisions ?? '—'} <${Pv} source="recorded" /></dd><dt>Episodes</dt><dd>${(s.outcome || {}).episodes ?? '—'}</dd>
       <dt>World</dt><dd>${labels.world || '—'}</dd><dt>Lineage</dt><dd>${labels.lineage || '—'}</dd><dt>Source commit</dt><dd>${String(facts.source_commit || '').slice(0, 7) || '—'}</dd>
       <dt>Evaluator</dt><dd>core ${s.versions?.core_version} · ${s.versions?.binding_id} ${s.versions?.binding_version}</dd></dl><//>
-    ${[...groups.entries()].map(([name, list]) => html`<${Panel} title=${name} span="s4"><dl class="kv metrics">${list.map(m => html`<dt>${label(m.name.split('.').slice(1).join('.'))}${m.key ? ` · ${label(m.key)}` : ''} <${Pv} source=${m.source} /><${Unvalidated} metric=${m} /></dt>
+    ${[...groups.entries()].map(([name, list]) => html`<${Panel} title=${name} span="s4"><dl class="kv metrics">${list.map(m => html`<dt>${carryLabels.get(m.name) ?? label(m.name.split('.').slice(1).join('.'))}${m.key ? ` · ${label(m.key)}` : ''} <${Pv} source=${m.source} /><${Unvalidated} metric=${m} /></dt>
       <dd title=${metricNote(m)}>${metricText(m)} <span class="note sub">${metricNote(m)}</span></dd>`)}</dl><//>`)}
     <${Panel} title="Milestone ladder" note=${s.ladder ? `highest reached: ${label(s.ladder.highest || 'none')}` : ''} span="s12">
       <${Table} columns=${[{title: 'Milestone', render: r => label(r.id)}, {title: 'Status', render: r => label(r.status)}, {title: 'Evidence', render: r => html`<${Pv} source=${r.evidence} />`},

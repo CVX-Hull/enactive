@@ -109,8 +109,9 @@ Its `metadata.state` is `live` or `final`.
   elsewhere is never modified.
 - **Lineage.** `evaluate-lineage` takes one lineage's admission run directories in order. It
   scores any admission without a `final` store as `evaluate-run` does, then writes
-  `continuity` events and the four `lineage.*` metrics (continuity, elapsed time, the day
-  check and knowledge carry) into every admission's store. Stitching again after re-scoring an
+  `continuity` events and the five `lineage.*` metrics (continuity, elapsed time, the day
+  check, knowledge carry and publication carry) into every admission's store. Publication
+  carry is unknown for any pair without two current manifests. Stitching again after re-scoring an
   admission restores them.
 - **Current versions.** Core 6 (`CORE_VERSION = 6`) and CDDA binding 3. Binding 3
   includes `severe_needs` and reads game screens the player works in as `ui`
@@ -267,7 +268,30 @@ size or layout changes (this follows the custom-code table in
 
 The current core reports current journal activity with `knowledge.reads`,
 `knowledge.deliveries`, `context.uncovered_cuts` and `source.ancestor_reads`.
-Lineage stitching reports knowledge carry as `lineage.knowledge_carry`.
+Lineage stitching makes two independent comparisons. Diagnostics → Metrics
+displays both from the summary's metric rows. Last live delivery compares version
+labels. The next opening label is the first delivered briefing, falling back to
+the frozen snapshot. It can differ from the frozen opening if play already
+received a newer briefing.
+
+Confirmed publication compares the predecessor's final exported bytes with the
+successor's manifest-bound `delivered-knowledge.json` on disk. Stitching reads
+these artifacts even when it reuses evaluator stores. It checks the successor
+start binding, lineage and configuration and reconstructs the referenced parent
+checkpoint digest from the terminal, bound receipt and driver Board tip.
+This identifies the recorded link. It does not reauthorize Resume, revalidate
+saves or prove what the player used.
+
+The terminal runner status and non-restored covered prefix must agree on session,
+last covered operation and exported version. The latest version must be the higher of
+the confirmed ingestion prefix and any published hygiene verdict. An explicit drain must have completed
+at that target. With no drain, a confirmed final export can still be checked.
+Only publications the runner recorded are in scope. A recorded later unconfirmed
+tag, restore, incomplete drain, missing export, unverifiable
+opening or unresolved link leaves the comparison unknown. The boundary records
+the export and frozen versions, drain disposition, byte match and missing reasons.
+A verified mismatch counts in the denominator. The reader never infers equal
+bytes from equal version strings.
 
 The [historical evaluator](../../harness/historical/evaluation.py) derives
 `agenda.calls` and the historical `player-memory/2` memory and program metrics
@@ -319,7 +343,8 @@ its `count` and `denominator`, and the viewer shows an insufficient sample as su
 | `lineage.continuity` | Per admission boundary: same identity (or `unknown`) and game-time gap (negative means rewound) | boundaries | — |
 | `lineage.elapsed` | Game time from admission 1's first in-play clock to the lineage's last accepted reading (a rewind lowers it), with total decisions, overall game seconds per decision (null when elapsed is not positive), long-activity hours and their share of elapsed time (null when elapsed is not positive, and above 1 when a reload undid long activities), and `episode_changes` (a restarted clock or another survivor inside an admission) | game seconds | No accepted reading: missing (`no_game_time`) |
 | `lineage.day_check` | Alive one game day after the lineage's first in-play clock, with no severe need ([rules](#the-one-day-check)) | 1 | No clock: `no_game_time`; not crossed: `not_reached`; needs never legible after the crossing: `needs_not_legible`; death in the lag: `died_in_lag` |
-| `lineage.knowledge_carry` | Per boundary, compares the preceding closing and next opening knowledge versions. The value contains `boundaries` and `matched`. | Boundaries with both versions recorded | `single_admission` or `no_delivered_knowledge` |
+| `lineage.knowledge_carry` | Compares the last live delivery and next opening version labels. The value contains `boundaries` and `matched`. | Boundaries with both versions recorded | `single_admission` or `no_delivered_knowledge` |
+| `lineage.publication_carry` | Confirmed final export and frozen opening SHA-256 equality on recorded Resume links, with `boundaries` and `matched` | Verified comparisons | `single_admission` or `unverified_boundary` |
 
 The unkeyed `host.large_rewrite_share` keeps the same numerator and denominator.
 In the breakout, an applied cut linked by request ID takes precedence over an

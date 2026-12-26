@@ -13,6 +13,7 @@ Lineage-wide metrics are written to every admission's record as well:
   needs; it passes when no death was read before it and the binding reports no severe need.
 - `lineage.knowledge_carry`: adjacent admissions whose opening and preceding closing
   delivered knowledge versions match.
+- `lineage.publication_carry`: confirmed export bytes compared with a linked successor's frozen opening.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ METRIC = 'lineage.continuity'
 ELAPSED_METRIC = 'lineage.elapsed'
 DAY_METRIC = 'lineage.day_check'
 KNOWLEDGE_METRIC = 'lineage.knowledge_carry'
+PUBLICATION_METRIC = 'lineage.publication_carry'
 
 
 @dataclass(frozen=True)
@@ -206,10 +208,23 @@ def knowledge_carry_metric(timelines: Sequence[Timeline]) -> MetricRow:
         matches = closing == opening if closing is not None and opening is not None else None
         items.append(dict(previous_run=before.run, run=after.run, closing_knowledge_version=closing,
             opening_knowledge_version=opening, matches=matches))
+    return _comparison_metric(KNOWLEDGE_METRIC, items, 'no_delivered_knowledge')
+
+
+def publication_carry_metric(runs: Sequence[tuple[Path, dict]], timelines: Sequence[Timeline]) -> MetricRow:
+    from .sources import publication_comparison
+
+    items = [dict(previous_run=timelines[i].run, run=timelines[i + 1].run,
+                  **publication_comparison(a, first, b, second))
+             for i, ((a, first), (b, second)) in enumerate(zip(runs, runs[1:]))]
+    return _comparison_metric(PUBLICATION_METRIC, items, 'unverified_boundary')
+
+
+def _comparison_metric(name: str, items: list[dict], incomplete: str) -> MetricRow:
     compared = sum(item['matches'] is not None for item in items)
     matched = sum(item['matches'] is True for item in items)
-    missing = 'single_admission' if not items else 'no_delivered_knowledge' if compared < len(items) else None
-    return MetricRow(KNOWLEDGE_METRIC, 1, dict(boundaries=items, matched=matched), matched, compared, missing)
+    missing = 'single_admission' if not items else incomplete if compared < len(items) else None
+    return MetricRow(name, 1, dict(boundaries=items, matched=matched), matched, compared, missing)
 
 
 def apply(records: Sequence[Path], items: Sequence[dict], extra: Sequence[MetricRow] = ()) -> None:
@@ -233,9 +248,11 @@ def stitch(run_dirs: Sequence[Path], binding: Binding, root: Path, *, memory_sto
     from .sources import read_manifest
     if len(run_dirs) < 1:
         raise EvaluationError('A lineage needs at least one run')
-    paths = []
+    paths, runs = [], []
     for run_dir in run_dirs:
-        session = (manifest_reader or read_manifest)(Path(run_dir))['session']
+        manifest = (manifest_reader or read_manifest)(Path(run_dir))
+        runs.append((Path(run_dir), manifest))
+        session = manifest['session']
         existing = record_path(root, session, binding.binding_id, binding.binding_version)
         if existing.exists() and not replace:
             paths.append(existing)
@@ -245,5 +262,6 @@ def stitch(run_dirs: Sequence[Path], binding: Binding, root: Path, *, memory_sto
     items = boundaries([summarise(path) for path in paths])
     timelines = [timeline(path) for path in paths]
     extra = [elapsed_metric(timelines), day_check_metric(timelines, binding), knowledge_carry_metric(timelines)]
+    extra.append(publication_carry_metric(runs, timelines))
     apply(paths, items, extra)
     return dict(records=[str(p) for p in paths], boundaries=items, **{row.name: row.value for row in extra})
