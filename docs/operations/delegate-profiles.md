@@ -69,8 +69,8 @@ draws on outside-repository evidence (Userspace M21, November 2026).
   settled entries, with attempts and completions distinguished.
 - **Opus and Sonnet 5.6.** Opus has a local selector smoke only at the review
   cutoff. Sonnet adds video compositor and judging experience, with incomplete
-  served-name evidence. Its public Medium result motivates a visual comparison
-  on a real checked leaf. A verified name is necessary but does not measure
+  served-name evidence. The [visual and spatial results](../acceptance/2026-12-22-claude-56-guardrails-and-routing-update-987.md)
+  motivate a checked layout comparison. A verified name is necessary but does not measure
   quality. See [attribution](coding-agents.md#starting-a-delegate-on-any-coding-agent).
 - **Fable 5.2 and Haiku 5.5.** Fable won one blind prose comparison. Interactive
   eligibility and credit limits govern use. Name Haiku explicitly for lookup.

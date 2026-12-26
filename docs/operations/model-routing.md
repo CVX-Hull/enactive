@@ -36,11 +36,11 @@ for exact starts, clean context and served-model attribution.
 | Kind of work here | Start here | When to switch or limit the claim |
 | --- | --- | --- |
 | Hard change across harness, protocol and bridge that must merge | Sol High for a delegate. An interactive lead may use Fable 5.2 High only with confirmed included eligibility. | Sol Extra-high for unresolved design. Opus 5.6 High is a provisional general alternative, Opus 5.5 High a calibrated alternative with substantial timeout risk. Keep independent cross-family review. Never delegate Fable headlessly. |
-| Bounded implementation from a written brief | Sol Low for small deterministic edits, Sol Medium for broader checked work. Sonnet 5.5 Medium for a disjoint checked slice on the Claude pool. | Sonnet 5.6 Medium is the first visual challenger with a real rendering check and verified identity. Terra Medium has outside evidence only for implementation. Without a sufficient check use Sol Extra-high or return the design to the lead. |
+| Bounded implementation from a written brief | Sol Low for small deterministic edits, Sol Medium for broader checked work. Sonnet 5.5 Medium for a disjoint checked slice on the Claude pool. | Sonnet 5.6 Medium is the first visual challenger with a real rendering check and verified identity. Terra Medium has implementation evidence from Userspace M21 only, with no local worker rows. Without a sufficient check use Sol Extra-high or return the design to the lead. |
 | Exploration that needs synthesis across files | Gemini 4 Neon Extra-high for no-shell synthesis. Terra Medium or Sonnet 5.5 Medium for a checkable inventory. | For shell-dependent judgment use Sol High, Opus 5.5 High or GPT-6.3 Astra High. Helium High or Extra-high can read a bounded no-shell brief. A partial inventory needs explicit exclusions. |
 | Locating files and mechanical sweeps | Haiku 5.5 Low or Terra Medium | Prefer either to a large reviewer. Use a synthesis start if the answer requires inference. Avoid Luna Low on complete inventories. |
-| Shell, checks and Python tooling | Sol Low or Medium when a command settles correctness | Sonnet 5.5 Medium or Terra Medium for checked work. Sol High for unresolved failures. Avoid relying on headless Antigravity shell access. |
-| Reading run ledgers, logs and tables | Opus 5.5 Medium for diagnosis, Sonnet 5.5 Medium for extraction with a direct check | GPT-6.3 Astra Medium for a conservative second reading. Distinguish observed failure, inferred cause and unobserved outcome. Recompute amounts and inspect publication boundaries. |
+| Shell, checks and Python tooling | Sol Low or Medium when a command settles correctness | Neither Sonnet 5.5 Medium nor Terra Medium has local tooling rows. Consider Terra on Userspace M21 evidence or Sonnet on bounded work only when independently checked. Sol High for unresolved failures. Avoid relying on headless Antigravity shell access. |
+| Reading run ledgers, logs and tables | Opus 5.5 Medium for [diagnosis](../acceptance/2026-11-26-run-evidence-diagnosis.md) (8/8), Sonnet 5.5 Medium for directly checkable extraction | GPT-6.3 Astra Medium for a conservative second reading. Both Claude starts [misread #445](../acceptance/2026-12-26-project-retrospective-and-engineering-routes-1565.md#where-the-averages-mislead). Recompute amounts and inspect publication boundaries. Separate observation from inferred cause. |
 | Reading retained game frames | Terra Medium or Sonnet 5.5 Medium for text and buttons | Haiku 5.5 High or Hydrogen High on the same limited task. Map, temporal and occlusion judgments require their own evidence. |
 | Standards and pull-request prose | Lead or author's family. Sol Medium for short reports, Opus 5.5 High for complex flow | Apply [reviewability guidance](../standards/documentation.md#writing-for-a-reviewer). A second author is rarely useful for a mechanical rewrite. |
 | Acceptance and design records | Lead owns interpretation, verdict and integration | Opus 5.5 High can draft from fixed evidence. A returned draft cannot decide acceptance. |
@@ -130,7 +130,8 @@ the CLI `1.5.27` headless shell-denial observation and
   slice to a large monolithic assignment.
 - **Size the time allowance to the task.** Start at `--timeout 900` for
   primary review, 1500–1800 seconds for a small or medium Claude worker and
-  2400 for hard or broad UI work. Inspect the worktree after timeout and
+  2400 for hard or broad UI work. Even 2400 seconds can expire before a reply.
+  Inspect the worktree after timeout and
   check any retained edits. The [December evidence](../acceptance/2026-12-26-project-retrospective-and-engineering-routes-1565.md#where-the-averages-mislead)
   shows why the timeout and acceptance fields must stay separate.
 - **Keep the lead's context small.** Use one session for one leaf or a batch that merges

@@ -92,7 +92,8 @@ acceptance field populated.
   97/97 with 88 passes, 5 failures, 4 unknown and 74 clean. Claude Sonnet 5.5 Medium
   returned 42/49 with 44 passes and 34 clean. Two of its seven timeouts passed.
   For hard work Sol High returned 43/44 with 31 passes and 10 unknown. Claude
-  Opus 5.5 High returned 9/20 but passed 17, with 11 timeouts. Inspect artifacts
+  Opus 5.5 High returned 9/20 but passed 17, with 11 timeouts. Five expired at 2,400–2,401 s (rows 1892, 2227, 2399,
+  2400, 2403). Four of those five passed. Inspect artifacts
   and rerun acceptance before discarding or trusting them. No randomized assignment
   separates scope and selection from model effects.
 - **Matched work.** All eight attempts passed. Fable 5.2 won the blind prose choice
@@ -109,8 +110,10 @@ acceptance field populated.
   and a Sol ledger review at 901 s (#1339, row 2240). A 900 s limit is a starting
   allowance, never a completion guarantee.
 - **Reliability.** Thirteen rows carry a false report. Six were the same retired
-  route on #993. The five after row 2214 concern batch frequency, spend, knowledge
-  carry, stale issue text and a missed phrase (2671, 2673, 2674, 2677, 2740).
+  route on #993. Of the five after row 2214, three came from #445. Sonnet 5.5
+  Medium misread batch frequency and spend (2671 and 2673). Opus 5.5 Medium
+  overstated knowledge carry (2674). Terra Medium missed stale issue text
+  (2677) and Opus 5.5 High missed a phrase (2740).
   Verify time boundaries, cited text and arithmetic even after a confident reply.
   The [diagnosis set](2026-11-26-diagnosis-and-frame-reading-across-model-tiers.md)
   measures a different skill from finding a file.
@@ -139,6 +142,32 @@ For cross-session work the highest-value brief detail is the exact object and
 time being compared, such as “last confirmed publication before sealing” versus
 “last version displayed during play.”
 
+### Playing, curating and reading evidence
+
+These roles have distinct inputs, budgets and consequences. A model name shared
+with a coding agent does not transfer its score.
+
+- **Player.** [Luna Low](2026-10-23-luna-responsiveness-seventeenth-attempt.md)
+  wielded a knife and completed six one-tile moves under an earlier interface
+  with software binding the targets. [DeepSeek V4.1 Flash through Pi](2026-10-25-pi-configuration-pilot.md)
+  passed four compatibility requests, then exhausted a 20-request pilot with
+  sequencing and runtime recovery failures. Neither ranks today's players.
+  The [Terra check](2026-11-25-player-host-12-model-check-950.md) retained a
+  failed fixture and two synthetic passes. Use the [player host](../operations/player-host.md)
+  for the pinned Medium route. The [December alternatives](2026-12-18-post-1424-milestone-frontier-recheck-1456.md)
+  are a dated screen. A comparison after [memory and context settle](../decisions/owner-decisions.md#route-changes-wait-for-memory-and-context)
+  would keep curation fixed and measure safe, useful play per dollar and hour.
+- **Curator.** The [arm definitions](../../data/curator/arms.json) distinguish
+  Terra and Opus 5.5. The [Flex probe](2026-11-27-flex-tier-probe-1047.md)
+  verified 20 of 20 Terra requests on two windows at half the corresponding
+  default rates. The larger historical cost drop included a different workspace
+  and token mix. A successor needs [shadow parity](../decisions/owner-decisions.md#smaller-models-tried-in-narrower-roles-first)
+  on corrections and timely publication as well as a joint cost comparison.
+- **Evidence reader.** The [six-surface assessment](2026-12-15-decision-models-six-surface-assessment-1429.md)
+  found no positive deaths among 240 validation examples. Disagreement can
+  identify cases for human inspection. It cannot establish sensitivity without
+  positive labels or justify moving a classifier into live control.
+
 ## Catalog and public comparison
 
 Read 26 December 2026. These are account-visible choices at inspection time.
@@ -162,7 +191,7 @@ insufficient when the host can fall back. The new inspection used no paid API tr
 [Artificial Analysis Coding Agent Index v2.1](https://artificialanalysis.ai/agents/coding-agents)
 combines patch, terminal and codebase questions. The following is a grouped
 calculation from its embedded data, restricted to 49 matching configurations
-on 18 visible model families on their own hosts. Efforts, scores and mean minutes
+on 18 visible models on their own hosts. Efforts, scores and mean minutes
 per task correspond left to right. Claude rows with default fallback describe
 that complete route. Unlisted options have no matching result in this extraction.
 The underlying agent builds can differ from this checkout's installed versions.
@@ -191,8 +220,9 @@ The underlying agent builds can differ from this checkout's installed versions.
 The [Codex summary](https://artificialanalysis.ai/agents/coding-agents/codex)
 rounds Astra 6.3 Max to 55. The same snapshot puts High and Extra-high within
 rounding distance for this index. The latter takes longer. Opus 5.6 Extra-high
-and Max also nearly tie with widely different mean times. Sonnet 5.6 Medium
-deserves a checked visual comparison given the gap from 5.5 Medium. Helium's
+and Max also nearly tie with widely different mean times. The Sonnet Medium gap
+concerns coding tasks. The [earlier visual evidence](2026-12-22-claude-56-guardrails-and-routing-update-987.md)
+motivates a separate layout comparison on actual rendered output. Helium's
 Low score cautions against generalizing from successful locator probes.
 The [November snapshot](2026-11-26-coding-agent-model-evidence-reread.md)
 remains evidence about the earlier configurations only.
