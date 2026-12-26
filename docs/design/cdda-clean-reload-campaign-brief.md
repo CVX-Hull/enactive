@@ -1,7 +1,9 @@
 ---
 owner: lead
-review_trigger: Campaign assignment, provider pricing, custody, or reload assumptions change
-status: active
+status: historical
+date: '2026-12-25'
+scope: 'Planning and execution brief for the completed #1544/#1513/#1548 CDDA Wilderness clean-reload campaign'
+replacement: docs/acceptance/2026-12-25-cdda-wilderness-clean-reload-campaign-1548.md
 ---
 
 # CDDA clean-reload campaign brief
@@ -11,9 +13,9 @@ status: active
 - **Question:** Can one fresh Cataclysm: Dark Days Ahead (CDDA) Authentic Campaign exercise an expiring opening constraint, a verified normal application exit, complete curator drain, a matching clean Resume, and current spectator parity within one realistic rolling budget while leaving later goals to the player?
 - **Answer:** Yes, as a single-lineage, two-admission plan (one fresh start and one planned clean Resume) under a **$30 study allowance** and an equal **$30 rolling lineage ceiling**, using **Wilderness** as the ordinary opening constraint with open ordinary creation as the fallback. Following the [`#1513` wording review](../acceptance/2026-12-25-cdda-clean-reload-wording-review-1513.md), the [25 December adoption decision](../decisions/owner-decisions.md#adopt-wilderness-cdda-clean-reload-freeze-2026-12-25) adopted Wilderness and authorized `$0` freeze and pricing under [#1548](https://github.com/CVX-Hull/enactive/issues/1548), recorded in the [freeze and pricing measurement](../acceptance/2026-12-25-cdda-wilderness-clean-reload-freeze-and-pricing-1548.md).
 - **What is not known:** Offline planning, wording review, freeze dry-runs, and shared fixtures cannot establish whether the deciding player will reliably select Wilderness, drop the constraint after play opens, request normal application exit instead of stopping on the title screen, reload the matching survivor cleanly, or stay within the planned sitting cost on a live run.
-- **Owner decisions needed:** Choose whether to authorize the finite live-campaign spend envelope (`$30` study allowance and rolling lineage ceiling) for `#1548` or hold at `$0`. All failed [#1461](https://github.com/CVX-Hull/enactive/issues/1461) verdicts, sealed bundles, active launch claim, and revoked spending authorization remain preserved untouched.
+- **Owner decisions needed:** None — the campaign is completed and superseded by the [adjudicated campaign record](../acceptance/2026-12-25-cdda-wilderness-clean-reload-campaign-1548.md) (with the [used spend approval](../decisions/owner-decisions-archive.md#used-live-campaign-spend-1548-2026-12-25) revoked and archived). All failed [#1461](https://github.com/CVX-Hull/enactive/issues/1461) verdicts, sealed bundles, active launch claim, and revoked spending authorization stayed preserved untouched.
 
-This brief fulfills [#1544](https://github.com/CVX-Hull/enactive/issues/1544) and now serves as the active design specification for [#1548](https://github.com/CVX-Hull/enactive/issues/1548) under the [25 December adoption decision](../decisions/owner-decisions.md#adopt-wilderness-cdda-clean-reload-freeze-2026-12-25) and the [campaign admission workflow](../workflows/campaign-admission.md). Terms follow the [glossary](../glossary.md).
+This brief fulfilled [#1544](https://github.com/CVX-Hull/enactive/issues/1544) and served as the design specification for [#1548](https://github.com/CVX-Hull/enactive/issues/1548) under the [archived 25 December adoption decision](../decisions/owner-decisions-archive.md#adopt-wilderness-cdda-clean-reload-freeze-2026-12-25) and the [campaign admission workflow](../workflows/campaign-admission.md); it is now historical. Terms follow the [glossary](../glossary.md).
 
 ```mermaid
 flowchart LR
@@ -218,11 +220,9 @@ Prospective offline commands (with `<OPENING_RUN>` and `<RESUMED_RUN>` denoting 
 
 Keep human and agent adjudication free of visual PNG reads: read finalized `evaluation-record/2` SQLite rows directly once generated, preserve `missing` flags and nonpositive denominators without zero-filling, and report `tools.eviction_prefix_replay` explicitly as `unavailable` for any failed launch that has no actor trace rather than omitting that admission. Also retain eligible actor `host.jsonl` timing diagnostics (response distributions, first-tool-result intervals, prompt sizes, cache share, retries, and censoring), using receipt end minus start for active admission time while excluding inter-admission breaks and never subtracting monotonic clocks across domains ([measurement guide](../measurement-guide.md)). **Scope limit:** as in `#1461`, changed captures can reflect animations or menus, and these measures do not qualify useful decision latency, overall apparent responsiveness, or a second game (`#191`).
 
-## Status, next decision, and preservation of `#1461`
+## Status, completed campaign, and preservation of `#1461`
 
-**Current gate: Ready for owner finite live-campaign spend decision under [#1548](https://github.com/CVX-Hull/enactive/issues/1548).**
+**Completed under [#1548](https://github.com/CVX-Hull/enactive/issues/1548); superseded by the [adjudicated campaign record](../acceptance/2026-12-25-cdda-wilderness-clean-reload-campaign-1548.md).**
 
-- **Completed at `$0`:** Planning (`#1544`), cross-family wording and shared-fixture review (`#1513`, `531/531` listed fixtures passing, zero shared-surface edits), owner adoption of **Wilderness** ([25 December decision](../decisions/owner-decisions.md#adopt-wilderness-cdda-clean-reload-freeze-2026-12-25)), and the `$0` freeze-and-pricing pass ([freeze and pricing measurement](../acceptance/2026-12-25-cdda-wilderness-clean-reload-freeze-and-pricing-1548.md)).
-- **Next owner decision:** Choose whether to authorize the finite live-campaign spend envelope (`$30` study allowance and `$30` rolling lineage ceiling, `$2.50` finish reserve, `$1` minimum remaining finish reserve at Resume, `6 h` fixed UTC window, `> 7,200 s` pre-Resume margin) for `#1548`, or hold at `$0`.
-- **Pre-launch actions gated on finite spend approval:** Build the exact-`launch_sha` native adapter and run serialized `qual-native`, `qual-pipeline`, `qual-lock`, and `6/6` live-path dress rehearsal; back up `.runtime/user/` and restore the four baseline CDDA config files; snapshot provider key usage; create the approved `spend-authorization/4` envelope (`auth-1548-reload-r1`); and launch under the frozen scorecard.
-- **Preservation of `#1461`:** The failed `#1461` Reference verdicts (settlement/drain and spectator/cadence), sealed bundles, active launch claim over the first checkpoint, and revoked spending authorization stay permanently preserved and unedited; this brief authorizes no recovery, rollback, or resumption of `#1461`.
+- **Completed lifecycle:** Planning (`#1544`), wording and shared-fixture review (`#1513`, `531/531` listed fixtures passing, zero shared-surface edits), owner adoption of **Wilderness** ([archived freeze approval](../decisions/owner-decisions-archive.md#adopt-wilderness-cdda-clean-reload-freeze-2026-12-25)), `$0` freeze and pricing ([freeze record](../acceptance/2026-12-25-cdda-wilderness-clean-reload-freeze-and-pricing-1548.md)), finite spend authorization ([archived spend approval](../decisions/owner-decisions-archive.md#used-live-campaign-spend-1548-2026-12-25)), live two-admission execution at `0983be7a` (`$8.282744400` tracked, `auth-1548-reload-r1` revoked), evidence sealing, and independent adjudication (`2 Pass / 2 Fail`; `0` visual PNG reads).
+- **Preservation of `#1461`:** The failed `#1461` Reference verdicts (settlement/drain and spectator/cadence), sealed bundles, active launch claim over the first checkpoint, and revoked spending authorization stayed permanently preserved and unedited.
