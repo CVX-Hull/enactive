@@ -217,9 +217,9 @@ the CLI `1.5.27` headless shell-denial observation and
   account UI. Local `~/.claude/settings.json` sets `"outputStyle": "Explanatory"`, which
   `delegates/4` overrides to `"default"` on every delegated Claude Code role.
 - **Spend the scarcest window on the work that needs it, and weigh remaining host quota across pools.**
-  Since 1 December 2026 (excluding `#1322` calibration), observed start shares were
+  From 1 December 2026 through `3399ae4e` (excluding `#1322` calibration), observed start shares were
   `66.6%` Codex (`386/580`), `25.7%` Claude Code (`149/580`), and `7.8%` Antigravity
-  (`45/580`). Start counts do not report remaining quota; check `/status` (Codex),
+  (`45/580`); through row `2,769` (`d39b6123`), the same filter yields `1,135` starts (`740` Codex / `317` Claude Code / `78` Antigravity). Start counts do not report remaining quota; check `/status` (Codex),
   `/usage` (Claude Code), and `agy usage` (non-interactive on Antigravity CLI `1.6.1`)
   before large delegations. When Codex quota is tighter than
   Claude Code's, the lead can route `small`/`medium` check-backed disjoint slices to
@@ -240,9 +240,9 @@ the CLI `1.5.27` headless shell-denial observation and
   run-evidence diagnosis (`opus` Medium `23.4%` fewer cached tokens than High, `sonnet`
   and `gpt-6.3-astra` Medium), shared-verdict judging (`terra` and `sonnet` Medium), and
   the fixed lookup set (`haiku` Low `17 s`, `terra` Medium `18 s`). On primary reviews,
-  pass `--timeout 900`: all five December 2026 reviewer timeouts occurred at `420`–`600 s`
-  with zero December timeouts at `900 s` (earlier on 27 November, Opus High timed out once
-  at `900 s` on `#1025`). On hard or broad UI/viewer workers, pass `--timeout 2400`:
+  pass `--timeout 900`: through `3399ae4e`, all five December 2026 reviewer timeouts occurred at `420`–`600 s`
+  with zero timeouts at `900 s` (earlier on 27 November, Opus High timed out once
+  at `900 s` on `#1025`; post-`3399ae4e` row `2,240` recorded one `901 s` timeout under `--timeout 900` on broad outside research). On hard or broad UI/viewer workers, pass `--timeout 2400`:
   `claude-opus-5-5` High (`33%` hard-change timeout rate) and `claude-sonnet-5-5` Medium
   (`18.4%` bounded timeout rate) frequently leave usable worktree edits (`6` of `7`
   post-`dd06634c` Claude worker timeouts merged: `4` with `acceptance=passed`, `1` null,

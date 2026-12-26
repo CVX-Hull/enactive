@@ -164,9 +164,10 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    approval of its price ([operator permissions](../operator-permissions.md)).
 
 4. Open the exact printed gateway URL to observe play and reach Pause. The
-   supervisor starts the viewer as an unsupervised child on a free loopback port; if
-   the page shows **viewer unavailable**, play, the frame and Pause are unaffected, and
-   the cause is in the run directory's `viewer-stderr.txt`. Its exit is never a stop.
+   supervisor starts the viewer as an unsupervised child on a free loopback port; once
+   admission is released, if the page shows **viewer unavailable**, play, the frame
+   and Pause are unaffected, and the cause is in the run directory's `viewer-stderr.txt`
+   (after admission, its exit is never a stop).
    See [viewer procedures](start-observe.md#viewer-procedures) for run navigation.
 
    The supervised launch is the only launch: `tools.campaign_supervision` starts the custodian with
@@ -271,8 +272,9 @@ and waits up to 20 s (`BACKGROUND_QUIESCE_SECONDS`) on WAL read snapshots for al
 to settle so live curator streams report real provider usage instead of synthetic `missing_usage` rows;
 Emergency Pause bypasses this wait and wakes it immediately to preserve the immediate Pause fence.
 Every launched child, including the viewer and Mac `caffeinate`, is reaped as its own process group, and
-an owned group that has not been closed is a refusal. A viewer that exits early or cannot start is not a
-supervision loss, and the curator runner is treated the same way; neither fails a run. The runner gets up to
+an owned group that has not been closed is a refusal. After admission release, a viewer that exits early or cannot start is not a
+supervision loss, and the curator runner is treated the same way; neither fails a live run
+(before admission release, pre-admission readiness failures abort at `$0` as `failed_pre_actor`). The runner gets up to
 2 s to close after a terminate and then its group is closed. The supervisor removes `curator-runner/snapshots/`,
 which a killed runner can leave holding custody copies. A sandboxed curator host runs in its own process
 group: it can outlive a forced kill of the runner and cannot spend once the broker is revoked. The shared group
@@ -322,7 +324,7 @@ game's clock. Apply save/reload/exit criteria in their separately frozen lane.
 | `viewer-stdout.txt`, `viewer-stderr.txt` | The viewer's own output, created exclusively by the supervisor; diagnostics only. |
 | `supervisor-live.lock` | Held by the supervisor for its whole run; the lock file may remain after exit. While it is held, `campaign_resume recover` and `advance` refuse. |
 | `pause-requested.json` | Written when an Emergency Pause wins: `{session, reason, requested_at}`. |
-| `curator-runner/` | Only when the lineage configuration names a curator: the runner's own directory (its record, status file and output, `stdout.txt`, `stderr.txt` and, for a lineage with live knowledge updates, the exported versions under `delivered/`). The supervisor removes `curator-runner/snapshots/` at cleanup. |
+| `curator-runner/` | Only when the lineage configuration names a curator: the runner's own directory (its record, status file, poll/version journals, and, for a lineage with live knowledge updates, the exported versions under `delivered/`); the supervisor writes `curator-runner-stdout.txt` and `curator-runner-stderr.txt` at the run root and removes `curator-runner/snapshots/` at cleanup. |
 
 Supervision and the gateway refuse watch records of any other version.
 
