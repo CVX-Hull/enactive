@@ -430,6 +430,7 @@ class SpendBroker:
         self._study_lock = threading.Lock()
         self._study_crossing: CommitmentIncrease | None = None
         self._study_notifying = self._study_notified = False
+        self._study_last_notify_error: str | None = None
         self._stop_observing = None
         self.ledger, self.routes = ledger, dict(routes)
         self.host, self._port = host, port
@@ -659,7 +660,11 @@ class SpendBroker:
                 return
             self._study_crossing = event
             self._study_notifying = True
+            stop, self._stop_observing = self._stop_observing, None
             self._event('study-commitment-threshold-crossed', threshold_usd=format_usd(threshold), **asdict(event))
+        if stop is not None:
+            # First crossing is latched; stop scanning envelope holds inside SQLite write transactions.
+            stop()
         self._notify_commitment_stop(event)
 
     def retry_commitment_stop(self) -> None:
@@ -673,16 +678,20 @@ class SpendBroker:
 
     def _notify_commitment_stop(self, event: CommitmentIncrease) -> None:
         notified = False
+        error_name = None
         try:
             if not self._revoked:
                 self._study_notify(event)
                 notified = True
         except Exception as exc:
-            self._event('study-stop-notify-failed', session=event.session, error=type(exc).__name__)
+            error_name = type(exc).__name__
         finally:
             with self._study_lock:
                 self._study_notifying = False
                 self._study_notified = notified
+                if error_name is not None and error_name != self._study_last_notify_error:
+                    self._study_last_notify_error = error_name
+                    self._event('study-stop-notify-failed', session=event.session, error=error_name)
 
     # -- one request ---------------------------------------------------------------------------
     def serve_request(self, handler: '_Handler') -> None:

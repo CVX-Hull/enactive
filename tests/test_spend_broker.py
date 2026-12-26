@@ -186,6 +186,7 @@ def test_session_commitment_stop_latches_a_transient_hold_and_ignores_other_sess
     assert crossing['threshold_usd'] == '0.01'
     assert crossing['observed_at'] == event.observed_at
     assert crossing['hold_id'] == event.hold_id
+    assert SESSION not in ledger._commitment_observers
     assert post(broker, player)[0] == 200
     broker.retry_commitment_stop()
     assert seen == [event]
@@ -196,7 +197,7 @@ def test_above_hold_stop_retries_the_same_crossing_without_failing_settlement(st
 
     def notify(event):
         seen.append(event)
-        if len(seen) == 1:
+        if len(seen) <= 2:
             raise OSError('private failure detail')
 
     ledger, broker, route = stack(Upstream(cost=Decimal('0.2')), limit='1',
@@ -206,11 +207,13 @@ def test_above_hold_stop_retries_the_same_crossing_without_failing_settlement(st
     event, = seen
     assert (event.lane, event.previous_usd, event.committed_usd, event.mutation) == (
         'curator', format_usd(unit_hold(route)), '0.2', 'settle_hold')
+    assert SESSION not in ledger._commitment_observers
+    broker.retry_commitment_stop()
+    broker.retry_commitment_stop()
+    broker.retry_commitment_stop()
+    assert seen == [event, event, event]
     failure, = (row for row in broker.events if row['event'] == 'study-stop-notify-failed')
     assert failure['error'] == 'OSError' and 'private failure detail' not in repr(failure)
-    broker.retry_commitment_stop()
-    broker.retry_commitment_stop()
-    assert seen == [event, event]
 
 
 def test_revocation_blocks_stop_retries_and_shutdown_unsubscribes_from_shared_ledger(stack):

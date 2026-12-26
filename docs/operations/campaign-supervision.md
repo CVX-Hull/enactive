@@ -148,6 +148,8 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    commits, even if a transient hold has already dropped out by the next supervisor poll.
    It immediately requests finish-up with cause `operator` and the crossing's observation time.
    If publication raises an error, the supervisor retries that same crossing during active play.
+   Because retries keep the original crossing's `observed_at`, driver finish-up grace shrinks by
+   the retry delay (and is zero if failures outlast `grace_seconds`).
    An existing finish-up cause wins first, and Emergency Pause still fences the run and lineage
    even if the notification is in flight.
 
