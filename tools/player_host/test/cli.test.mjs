@@ -20,20 +20,27 @@ const runner=fileURLToPath(new URL('../run.mjs',import.meta.url));
 const fixture=fileURLToPath(new URL('./lifecycle-mcp.py',import.meta.url));
 /** The custodian's `player-source-availability/1` projection for the fixture session. */
 const availability=(indexed=[],available=[])=>({schema:'player-source-availability/1',session:'2'.repeat(32),indexed,available});
-async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraArgs = () => [], setup = () => {}) {
+async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraArgs = () => [], setup = () => {},
+  {startupTimeoutSeconds = 5, startupDelaySeconds} = {}) {
   const dir=await mkdtemp(join(tmpdir(),'pi-host-cli-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
+  let requests = 0;
+  let received;
+  const firstRequest = new Promise(resolve => {received = resolve;});
   const server=createServer((req, res) => {
     assert.match(req.url, /^\/cap\/[ab][ab]{63}\/chat\/completions$/);
     assert.equal(req.headers['x-enactive-actor-id'], 'actor-3');
     assert.match(req.headers['x-enactive-request-id'], /^request-[1-9][0-9]*$/);
     assert.equal(req.headers.authorization, undefined);
-    return handle(req, res);
+    requests++;
+    received();
+    return handle(req, res, requests);
   }); server.listen(0,'127.0.0.1'); await once(server,'listening');
   t.after(()=>{server.closeAllConnections();server.close();});
   const model={id:'fixture',name:'fixture',api:'openai-completions',provider:'fixture',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,input:['text','image'],reasoning:false,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:100};
   const route={schema:'player-host/20',endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:`http://127.0.0.1:${server.address().port}/cap/${'a'.repeat(64)}`,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
-  const mcp={command:resolve(python),args:[fixture,join(dir,'log'),join(dir,'pid')],cwd:dir,enabled:true,required:true,enabled_tools:enabledTools,startup_timeout_sec:3,tool_timeout_sec:1};
+  const mcp={command:resolve(python),args:[fixture,join(dir,'log'),join(dir,'pid')],cwd:dir,enabled:true,required:true,enabled_tools:enabledTools,startup_timeout_sec:startupTimeoutSeconds,tool_timeout_sec:1};
+  if (startupDelaySeconds !== undefined) mcp.args.push(String(startupDelaySeconds));
   const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json'),context:join(dir,'context.txt'),knowledge:join(dir,'delivered-knowledge.json'),prompt:join(dir,'prompt.txt'),opening:join(dir,'opening.txt'),final:join(dir,'final.txt'), boardIn:join(dir,'working-state.json'), boardOut:join(dir,'working-state-final.json'), availability:join(dir,'source-availability.json')};
   await Promise.all([writeFile(paths.route,JSON.stringify(route)),writeFile(paths.mcp,JSON.stringify(mcp)),writeFile(paths.context,'Frozen player guide'),writeFile(paths.prompt,'Offline mission'),writeFile(paths.opening,'Actor opening: offline fixture.'),writeFile(paths.final,'reserved'),writeFile(paths.boardIn,serializeWorkingState(emptyWorkingState())),writeFile(paths.knowledge,JSON.stringify(emptyKnowledge())),writeFile(paths.availability,JSON.stringify(availability()))]);
   await setup(paths, dir);
@@ -43,14 +50,28 @@ async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraAr
   t.after(()=>{if(child.exitCode===null) child.kill('SIGKILL');});
   let stdout='',stderr='';child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
   child.stdin.on('error',()=>{});
-  const finished=once(child,'exit');
-  return {child,finished,paths,dir,read:()=>({events:stdout.trim().split('\n').filter(Boolean).map(JSON.parse),stderr})};
+  // Read terminal telemetry after the output pipes have drained.
+  const finished=once(child,'close');
+  return {child,finished,firstRequest,paths,dir,requestCount:()=>requests,
+    read:()=>({events:stdout.trim().split('\n').filter(Boolean).map(JSON.parse),stderr})};
 }
+
+function exitStatus(events, [code, signal], requests) {
+  const connected = events.some(event => event.type === 'mcp-connected');
+  const cut = events.some(event => event.type === 'context-cut');
+  const phase = cut ? 'cut' : requests ? 'request' : connected ? 'connected' : 'preconnection';
+  const reason = events.at(-1)?.type === 'settled' ? events.at(-1).reason : 'none';
+  return `code=${code} signal=${signal} phase=${phase} requests=${requests} reason=${reason}`;
+}
+
+async function waitForFirstRequest(run) {
+  const exit = await Promise.race([run.firstRequest, run.finished]);
+  if (exit) throw new Error(`CLI exited before first request (${exitStatus(run.read().events, exit, run.requestCount())})`);
+}
+
 for(const signal of ['SIGINT','SIGTERM']) test(`CLI ${signal} exits nonzero and closes actual MCP child`,async t=>{
-  let received;
-  const request=new Promise(resolve=>received=resolve);
-  const run=await cli(t,()=>received());
-  await request;
+  const run=await cli(t,()=>{});
+  await waitForFirstRequest(run);
   const mcpPid=Number(await readFile(join(run.dir,'pid'),'utf8'));
   run.child.kill(signal);
   const [code,exitSignal]=await run.finished;
@@ -59,6 +80,22 @@ for(const signal of ['SIGINT','SIGTERM']) test(`CLI ${signal} exits nonzero and 
   assert.equal(await readFile(run.paths.final,'utf8'),'reserved');
   assert.equal(run.read().events.at(-1).reason,'cancelled');
   assert.equal(run.read().stderr,'');
+});
+
+test('CLI first-request wait fails when MCP startup times out', {timeout:10_000}, async t => {
+  // R-REGRESSION: a failed startup must release the signal tests' request wait.
+  const run = await cli(t, (_req, res) => res.end(), {}, ['observe'], undefined, undefined,
+    {startupTimeoutSeconds:1, startupDelaySeconds:4});
+  await assert.rejects(waitForFirstRequest(run), {
+    message:/^CLI exited before first request \(code=1 signal=null phase=preconnection requests=0 reason=[a-z][a-z-]*\)$/,
+  });
+  const {events} = run.read();
+  assert.ok(!events.some(event => event.type === 'mcp-connected' || event.type === 'request-start'));
+  assert.equal(run.requestCount(), 0);
+  assert.equal(events.at(-1)?.type, 'settled');
+  assert.equal(events.at(-1)?.ok, false);
+  const mcpPid = Number(await readFile(join(run.dir, 'pid'), 'utf8'));
+  assert.throws(() => process.kill(mcpPid, 0), {code:'ESRCH'});
 });
 test('CLI provider API error exits nonzero and redacts response detail',async t=>{
   const run=await cli(t,(_req,res)=>{res.writeHead(403,{'content-type':'application/json'});res.end(JSON.stringify({error:{message:'sentinel-private-key should never escape',type:'forbidden'}}));});
@@ -230,9 +267,8 @@ async function assertNoCommitStaging(run) {
 }
 
 async function cliWithCut(t, {terminal, held = false, refuseNext = false, obstruct = () => {}} = {}) {
-  let requests = 0;
-  const run = await cli(t, async (_req, res) => {
-    if (++requests <= 2) {
+  return cli(t, async (_req, res, requests) => {
+    if (requests <= 2) {
       // This test drives a heuristic cut. Report the charge without token counts.
       const usage = {cost:0};
       await serveReply(res, reply(null, [['observe', {}]], usage, undefined, `look-${requests}`));
@@ -256,13 +292,24 @@ async function cliWithCut(t, {terminal, held = false, refuseNext = false, obstru
     });
     await obstruct(paths, dir);
   });
-  return {...run, requestCount:() => requests};
+}
+
+async function assertCutExit(run, expectedCode, outcome) {
+  const exit = await run.finished;
+  const {events} = run.read();
+  const requests = run.requestCount();
+  const status = exitStatus(events, exit, requests);
+  assert.ok(events.some(event => event.type === 'mcp-connected'), status);
+  assert.ok(requests >= 2, status);
+  assert.equal(exit[0], expectedCode, status);
+  if (outcome) assert.ok(events.some(event => event.type === 'context-cut' && event.outcome === outcome), status);
+  return status;
 }
 
 for (const terminal of ['player_handoff', 'player_finish']) {
   test(`CLI persists an applied cut before the ${terminal} commit`, async t => {
     const run = await cliWithCut(t, {terminal});
-    assert.equal((await run.finished)[0], 0, JSON.stringify(run.read()));
+    await assertCutExit(run, 0, 'cut');
     const {events, commit} = await assertCommitFile(run, 'cut', advanceWorkingStateCut(privatePlan), {terminal:true});
     const cut = events.find(event => event.type === 'context-cut' && event.outcome === 'cut');
     const confirmation = events.find(event => event.type === 'working-state-commit' && event.cause === terminal.slice(7));
@@ -278,9 +325,9 @@ for (const terminal of ['player_handoff', 'player_finish']) {
 
 test('CLI leaves no intermediate artifact for a held-back cut', async t => {
   const run = await cliWithCut(t, {terminal:'player_finish', held:true});
-  assert.equal((await run.finished)[0], 0, JSON.stringify(run.read()));
+  const status = await assertCutExit(run, 0);
   const events = assertPrivateTelemetry(run);
-  assert.ok(events.some(event => event.type === 'context-cut' && event.outcome === 'held-back'));
+  assert.ok(events.some(event => event.type === 'context-cut' && event.outcome === 'held-back'), status);
   assert.deepEqual(await readdir(commitDir(run.dir)), ['v1.json']);
   assert.deepEqual(events.filter(event => event.type === 'working-state-commit').map(event => event.cause), ['finish']);
   await assertNoCommitStaging(run);
@@ -288,7 +335,7 @@ test('CLI leaves no intermediate artifact for a held-back cut', async t => {
 
 test('CLI retains an applied cut when the broker refuses the next request', async t => {
   const run = await cliWithCut(t, {refuseNext:true});
-  assert.equal((await run.finished)[0], 1);
+  await assertCutExit(run, 1, 'cut');
   const {events, commit} = await assertCommitFile(run, 'cut', advanceWorkingStateCut(privatePlan));
   const cut = events.find(event => event.type === 'context-cut' && event.outcome === 'cut');
   assert.equal(cut.working_state_revision, commit.ordinal);
@@ -421,12 +468,14 @@ for (const [name, prepare, verify] of [
       skip:name === 'nonwritable commit directory' && process.getuid() === 0,
     }, async t => {
       const run = cause === 'cut' ? await cliWithCut(t, {obstruct:prepare}) : await cliWithUpdatePlan(t, prepare);
-      assert.equal((await run.finished)[0], 1);
+      let status;
+      if (cause === 'cut') status = await assertCutExit(run, 1);
+      else assert.equal((await run.finished)[0], 1);
       const events = assertPrivateTelemetry(run);
-      assert.equal(events.at(-1).reason, 'working-state-persist-failed');
+      assert.equal(events.at(-1).reason, 'working-state-persist-failed', status);
       assert.ok(!events.some(event => event.type === 'working-state-commit'
-        || (event.type === 'context-cut' && event.outcome === 'cut')));
-      if (cause === 'cut') assert.equal(run.requestCount(), 2);
+        || (event.type === 'context-cut' && event.outcome === 'cut')), status);
+      if (cause === 'cut') assert.equal(run.requestCount(), 2, status);
       else assert.ok(!events.some(event => event.type === 'tool-result' && event.tool === 'update_plan'));
       await assert.rejects(stat(run.paths.boardOut), {code:'ENOENT'});
       await assertNoCommitStaging(run);
