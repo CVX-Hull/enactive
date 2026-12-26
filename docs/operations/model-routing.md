@@ -219,7 +219,7 @@ the CLI `1.5.27` headless shell-denial observation and
 - **Spend the scarcest window on the work that needs it, and weigh remaining host quota across pools.**
   From 1 December 2026 through `3399ae4e` (excluding `#1322` calibration), observed start shares were
   `66.6%` Codex (`386/580`), `25.7%` Claude Code (`149/580`), and `7.8%` Antigravity
-  (`45/580`); through ledger row `2,790`, the same filter yields `1,156` starts (`755` Codex / `322` Claude Code / `79` Antigravity). Start counts do not report remaining quota; check `/status` (Codex),
+  (`45/580`); through ledger row `2,791`, the same filter yields `1,157` starts (`756` Codex / `322` Claude Code / `79` Antigravity). Start counts do not report remaining quota; check `/status` (Codex),
   `/usage` (Claude Code), and `agy usage` (non-interactive on Antigravity CLI `1.6.1`)
   before large delegations. When Codex quota is tighter than
   Claude Code's, the lead can route `small`/`medium` check-backed disjoint slices to
