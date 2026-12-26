@@ -421,9 +421,10 @@ retains actual same-page admission/Pause evidence and its limits.
 
 During live play, keep elapsed/receipt checks short enough to meet the selected
 operator stop window. Note that periodic status snapshots can miss transient
-in-flight holds that settle between polls; when a frozen study rule requires
-triggering at the earliest transient commitment crossing, record any missed
-crossing as a protocol deviation (see [#1551](https://github.com/CVX-Hull/enactive/issues/1551)).
+in-flight holds that settle between polls; pass `--commitment-stop-usd` to latch
+the first committed upward crossing inside the supervisor's broker
+process (see [Spend authorization](#spend-authorization)), and record any missed
+manual polling crossing as a protocol deviation.
 Delegate extended review when it competes with runtime
 ownership. Record a missed window or late closeout observation as a deviation;
 a planned browser Pause is not evidence that the click occurred. No additional
