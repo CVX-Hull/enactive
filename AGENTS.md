@@ -87,7 +87,8 @@ Explorers/reviewers never send game inputs.
   [owner decision log](docs/decisions/owner-decisions.md), added in the change that
   acts on it or alone when nothing else changes; a dated record is only for evidence
   from a run, study, measurement or review; an issue has one description, replaced and
-  not appended to. [Operator permissions](docs/operator-permissions.md) says what may
+  not appended to. Include [occupied lead time](docs/workflows/work-items.md#occupied-lead-time)
+  in the usual issue handoff. [Operator permissions](docs/operator-permissions.md) says what may
   be done without asking.
 - A delegated agent reads its brief, the [glossary](docs/glossary.md) and the row for
   its code area in [from code to its documents](docs/documentation.md#from-code-to-its-documents),

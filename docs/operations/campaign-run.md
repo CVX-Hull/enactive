@@ -285,8 +285,9 @@ block ([Start and close](#start-and-close)). A confirmed pre-dispatch refusal co
 observed attempt with zero spend. An unreported charge leaves receipt spend incomplete.
 
 The credit limit the owner sets on the provider key is the hard cap.
-The campaign runtime does not check it. The [operator permissions](../operator-permissions.md#finite-gameplay-budget-delegation)
-assign provider billing to the owner. Preserve provider credit refusals
+The campaign runtime does not check it. Apply [best-effort cost reporting](../operator-permissions.md#finite-gameplay-budget-delegation)
+at admission and closeout. Reconcile local records only. Do not seek
+external corroboration for a missing charge. Preserve provider credit refusals
 as run evidence with the attempt's returned cost or explicit unknown.
 
 The package also requires 1–16 initial files and a host command of 1–8 entries,

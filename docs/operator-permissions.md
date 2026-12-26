@@ -36,9 +36,16 @@ share that lineage's rolling envelope. Each run has a frozen package that
 references the limit without receiving a separate allocation.
 The lead checks the scope and
 [frozen authorization](operations/campaign-run.md#spend-envelope) at each admission.
-The lead [accepts returned charges directly](decisions/owner-decisions.md#trust-returned-provider-costs)
-and tracks unpriced attempts separately. There is no routine billing audit.
 A balance left on one start does not authorize another start or a retry.
+
+**[Best-effort cost reporting](decisions/owner-decisions.md#best-effort-cost-reporting).**
+For all inference, accept the charges returned with requests. Report their
+subtotal and count attempts without a usable charge as unknown. Stop there.
+Do not query generation records, account usage or invoices, request a
+before-and-after balance comparison, or reconstruct charges from tokens. Leave billing
+to the owner. Reconcile local receipts and holds across lanes. Keep estimates
+and reserves separate from reported cost. Apply the frozen price coverage,
+limits and stop rules even when the total is unknown.
 
 **Actual-spend admission.** Within the approved scope, the lead may admit runs
 [without separate approval](decisions/owner-decisions.md#lead-admits-runs-within-study-envelope)
