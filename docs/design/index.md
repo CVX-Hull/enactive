@@ -14,6 +14,7 @@ All design proposals, active designs, living domain syntheses, and retired desig
 | --- | --- | --- | --- | --- |
 | active | [Story-First Video direction](story-first-video-direction.md) | 2026-12-24 | Standing game-general Story-First Video Storytelling Standard (offline prototype; #143 UI parked) |  |
 | active | [Prospective curator gate](prospective-curator-gate.md) | undated | Later-trace qualification for curator programs and risk classes at the parked #177 cutover |  |
+| proposed | [CDDA clean-reload verification brief (`#1558`)](cdda-clean-reload-verification-brief.md) | 2026-12-25 | Fresh CDDA Authentic Campaign clean-reload verification brief for #1558 verifying #1551, #1554, and #1557 |  |
 | proposed | [Bounded program interface brief](bounded-program-interface.md) | undated | Artifact identity, eligibility, revocation and passive execution for curator-submitted programs |  |
 | proposed | [Would assistance help the player read and act?](cdda-interface-comparison.md) | undated | Proposed CDDA comparison of player-visible observation and control assistance |  |
 | proposed | [Game-local control and optional assistance](game-local-control.md) | undated | Game-local input, player-visible observations, assistance and controller boundaries |  |
