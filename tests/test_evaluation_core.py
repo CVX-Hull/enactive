@@ -1502,7 +1502,8 @@ def day_lineage(tmp_path: Path, name: str, *, critical: bool = False, death: boo
 @pytest.mark.parametrize('case, expected', [
     ('drained', True), ('same-version-different-bytes', False), ('no-drain', True),
     ('missing-export', None), ('newer-tag', None), ('unbound-opening', None),
-    ('different-parent', None), ('wrong-operation', None), ('incomplete-drain', None),
+    ('final-hygiene', True), ('restore', None), ('wrong-session', None), ('no-start', None),
+    ('different-config', None), ('different-parent', None), ('wrong-operation', None), ('incomplete-drain', None),
 ])
 def test_publication_carry_uses_confirmed_export_and_bound_resume(tmp_path, case, expected):
     from harness.jsonio import canonical, file_sha256
@@ -1536,11 +1537,13 @@ def test_publication_carry_uses_confirmed_export_and_bound_resume(tmp_path, case
     drain = dict(state='drained', target_settled_through=3, target_last_operation=end)
     if case == 'incomplete-drain':
         drain['state'] = 'deadline'
-    save(runner / 'status.json', dict(schema='curator-runner-status/3', session=session, state='ended',
+    save(runner / 'status.json', dict(schema='curator-runner-status/3', state='ended',
+        session='1' * 32 if case == 'wrong-session' else session,
+        hygiene=dict(last_version=3 if case == 'final-hygiene' else None),
         latest_version=4 if case == 'newer-tag' else 3, drain=None if case == 'no-drain' else drain,
-        covered_prefix=dict(restore=None, end=end, settled_through=3)))
+        covered_prefix=dict(restore={} if case == 'restore' else None, end=end, settled_through=3)))
     save(exports / 'covered-prefix.json', dict(schema='curator-covered-prefix/2', session=session,
-        restored=False, version='v3', actor_id='actor-1',
+        restored=False, version='v2' if case == 'final-hygiene' else 'v3', actor_id='actor-1',
         operation_id='0' * 32 if case == 'wrong-operation' else end['operation']))
     value = dict(schema='delivered-knowledge/7', version='v3', facts=[])
     if case != 'missing-export':
@@ -1550,10 +1553,14 @@ def test_publication_carry_uses_confirmed_export_and_bound_resume(tmp_path, case
     opening = save(two / 'delivered-knowledge.json', value)
     second['files'] = {'delivered-knowledge.json': '0' * 64 if case == 'unbound-opening' else opening}
     second['lineage']['parent_checkpoint_sha256'] = '1' * 64 if case == 'different-parent' else checkpoint
+    if case == 'different-config':
+        second['lineage']['config_sha256'] = '8' * 64
     manifest = save(two / 'manifest.json', second)
     save(two / 'watch-start.json', dict(schema='campaign-watch-start/5', session=second['session'],
         claim_id=CLAIM['claim_id'], manifest_sha256=manifest, viewer_port=None, source_commit='a' * 40))
 
+    if case == 'no-start':
+        (two / 'watch-start.json').unlink()
     result = stitch([one, two], FakeBinding(), root)
     item, = result['lineage.publication_carry']['boundaries']
     assert item['matches'] is expected
@@ -1565,6 +1572,11 @@ def test_publication_carry_uses_confirmed_export_and_bound_resume(tmp_path, case
         row = metrics_of(Path(path))['lineage.publication_carry']
         assert (row.count, row.denominator) == (int(expected is True), int(expected is not None))
         assert row.value == result['lineage.publication_carry']
+    if case == 'drained':
+        stitch([one, two], FakeBinding(), root, manifest_reader=lambda d:
+               first if d == one else dict(second, schema='archived'))
+        row = metrics_of(Path(result['records'][0]))['lineage.publication_carry']
+        assert row.denominator == 0 and row.missing == 'unverified_boundary'
 
 
 def test_lineage_elapsed_day_check_and_knowledge_carry(tmp_path):

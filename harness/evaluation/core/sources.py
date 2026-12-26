@@ -7,6 +7,7 @@ import hashlib
 import os
 from pathlib import Path
 import sqlite3
+import re
 import stat
 from typing import Iterator
 
@@ -199,17 +200,24 @@ def _publication(run_dir: Path, session: str) -> tuple[str, str, str]:
     covered = status['covered_prefix']
     end = covered['end']
     number = status['latest_version']
+    # The prefix names the last confirmed ingestion. A subsequent published hygiene
+    # verdict can advance the exported snapshot without changing coverage.
+    hygiene = status['hygiene']['last_version']
+    if (not re.fullmatch(r'v[1-9][0-9]*', prefix['version'])
+            or (hygiene is not None and (type(hygiene) is not int or hygiene <= 0))
+            or max(int(prefix['version'][1:]), hygiene or 0) != number):
+        raise EvaluationError('unconfirmed export version')
     if (status['session'] != session or status['state'] != 'ended'
             or type(number) is not int or number <= 0 or covered['restore'] is not None
             or prefix['session'] != session or prefix['restored'] is not False
-            or prefix['version'] != f'v{number}' or not is_hex32(end['operation']) or not end['actor_id']
+            or not is_hex32(end['operation']) or not end['actor_id']
             or prefix['operation_id'] != end['operation'] or prefix['actor_id'] != end['actor_id']):
         raise EvaluationError('unconfirmed or ambiguous publication')
     drain = status['drain']
     if drain is not None and (drain['state'] != 'drained' or drain['target_last_operation'] != end
                               or drain['target_settled_through'] != covered['settled_through']):
         raise EvaluationError('incomplete drain')
-    version = prefix['version']
+    version = f'v{number}'
     value, raw = document(delivered, f'{version}.json', DELIVERED_KNOWLEDGE)
     if value.get('version') != version:
         raise EvaluationError('export version mismatch')
@@ -245,6 +253,8 @@ def _resume_link(previous: Path, manifest: dict, current: Path, successor: dict)
 def publication_comparison(previous: Path, manifest: dict, current: Path, successor: dict) -> dict:
     """Missing evidence for one link must not turn into a mismatch or erase the other observations."""
     result = dict(published_version=None, frozen_version=None, drain=None, matches=None)
+    if manifest['schema'] != MANIFEST_SCHEMA or successor['schema'] != MANIFEST_SCHEMA:
+        return dict(result, missing=['historical_boundary'])
     missing = []
     errors = (KeyError, TypeError, ValueError, OSError, EvaluationError)
     try:

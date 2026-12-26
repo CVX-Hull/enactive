@@ -245,7 +245,7 @@ def stitch(run_dirs: Sequence[Path], binding: Binding, root: Path, *, memory_sto
     """Evaluate each run (an existing record is reused unless `replace`), then write the lineage."""
     from .pipeline import evaluate
     from .records import record_path
-    from .sources import MANIFEST_SCHEMA, read_manifest
+    from .sources import read_manifest
     if len(run_dirs) < 1:
         raise EvaluationError('A lineage needs at least one run')
     paths, runs = [], []
@@ -262,7 +262,6 @@ def stitch(run_dirs: Sequence[Path], binding: Binding, root: Path, *, memory_sto
     items = boundaries([summarise(path) for path in paths])
     timelines = [timeline(path) for path in paths]
     extra = [elapsed_metric(timelines), day_check_metric(timelines, binding), knowledge_carry_metric(timelines)]
-    if all(manifest['schema'] == MANIFEST_SCHEMA for _, manifest in runs):
-        extra.append(publication_carry_metric(runs, timelines))
+    extra.append(publication_carry_metric(runs, timelines))
     apply(paths, items, extra)
     return dict(records=[str(p) for p in paths], boundaries=items, **{row.name: row.value for row in extra})

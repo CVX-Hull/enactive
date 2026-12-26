@@ -109,8 +109,9 @@ Its `metadata.state` is `live` or `final`.
   elsewhere is never modified.
 - **Lineage.** `evaluate-lineage` takes one lineage's admission run directories in order. It
   scores any admission without a `final` store as `evaluate-run` does, then writes
-  `continuity` events and the four `lineage.*` metrics (continuity, elapsed time, the day
-  check and knowledge carry) into every admission's store. Stitching again after re-scoring an
+  `continuity` events and the five `lineage.*` metrics (continuity, elapsed time, the day
+  check, knowledge carry and publication carry) into every admission's store. Publication
+  carry is unknown for any pair without two current manifests. Stitching again after re-scoring an
   admission restores them.
 - **Current versions.** Core 6 (`CORE_VERSION = 6`) and CDDA binding 3. Binding 3
   includes `severe_needs` and reads game screens the player works in as `ui`
@@ -282,9 +283,11 @@ This identifies the recorded link. It does not reauthorize Resume, revalidate
 saves or prove what the player used.
 
 The terminal runner status and non-restored covered prefix must agree on session,
-last covered operation and latest version. An explicit drain must have completed
+last covered operation and exported version. The latest version must be the higher of
+the confirmed ingestion prefix and any published hygiene verdict. An explicit drain must have completed
 at that target. With no drain, a confirmed final export can still be checked.
-A later unconfirmed tag, restore, incomplete drain, missing export, unverifiable
+Only publications the runner recorded are in scope. A recorded later unconfirmed
+tag, restore, incomplete drain, missing export, unverifiable
 opening or unresolved link leaves the comparison unknown. The boundary records
 the export and frozen versions, drain disposition, byte match and missing reasons.
 A verified mismatch counts in the denominator. The reader never infers equal
