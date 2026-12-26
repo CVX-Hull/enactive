@@ -109,48 +109,54 @@ def _verified_terminal_input(admission):
     return terminal if terminal and terminal['request_kind'] == 'input' else None
 
 
-def _game_metrics(campaign, explicit, sessions):
+def _game_metrics(campaign, explicit, sessions, binding):
+    """Collect one duration per admission, checking agreement across current sources."""
+    values = {}
+    versions = dict(core_version=records.CORE_VERSION, binding_id=binding.binding_id,
+                    binding_version=binding.binding_version)
+
+    def retain(session, metric, path, kind):
+        hours = metric.get('hours') if isinstance(metric, dict) else None
+        if not records.number(hours) or hours < 0:
+            return
+        if session in values and values[session][0] != hours:
+            raise ValueError(f'{path}: conflicting game-hour metrics for {session}')
+        values.setdefault(session, (hours, dict(kind=kind, file=path.name)))
+
     paths = set(explicit)
     if campaign is not None:
-        for directory in (campaign, campaign/'evaluations', campaign/'staging'):
-            paths.update(path for path in directory.glob('*run-metrics.jsonl') if path.is_file())
-        paths.update(path for path in (campaign/'evaluations').glob('*run-metrics.jsonl/*run-metrics.jsonl')
-                     if path.is_file())
-    values = {}
-    for path in sorted(paths):
-        for _, row in _rows(path):
-            if row.get('session') not in sessions:
-                continue
-            if row.get('schema') != 'run-metrics/3':
-                raise ValueError(f'{path}: expected run-metrics/3')
-            metric = row.get('metrics', {}).get('survival.game_hours')
-            if isinstance(metric, dict) and isinstance(metric.get('value'), dict):
-                metric = metric['value']
-            hours = metric.get('hours') if isinstance(metric, dict) else None
-            if type(hours) in (int, float) and hours >= 0:
-                session = row['session']
-                if session in values and values[session][0] != hours:
-                    raise ValueError(f'{path}: conflicting game-hour metrics for {session}')
-                values[session] = (hours, dict(kind='run-metrics/3', file=path.name))
-    if campaign is not None:
-        for session in sorted(sessions - values.keys()):
-            candidates = {path for directory in (campaign/'evaluations', campaign/'staging'/'evaluations')
-                          for path in (directory/session).glob('*.sqlite3')}
-            for path in sorted(candidates):
+        # A sealed evaluator bundle can contain the record root itself, or a
+        # campaign/ directory enclosing the same layout as an active campaign.
+        roots = (campaign/'evaluators', campaign/'campaign'/'evaluators',
+                 campaign/'evaluations', campaign)
+        for session in sorted(sessions):
+            for root in roots:
+                path = records.record_path(root, session, binding.binding_id, binding.binding_version)
+                if not path.is_file():
+                    continue
                 with sealed(path) as db:
                     if db.execute('PRAGMA user_version').fetchone() != (records.STORAGE_VERSION,):
                         raise ValueError(f'{path}: unsupported evaluation record storage version')
                     meta = records.read_metadata(db)
-                    if meta.get('schema') != records.SCHEMA or meta.get('session') != session:
-                        raise ValueError(f'{path}: evaluation record belongs to another schema or session')
+                    expected = dict(versions, schema=records.SCHEMA, session=session)
+                    if any(meta.get(key) != value for key, value in expected.items()):
+                        raise ValueError(f'{path}: evaluation record identity mismatch')
                     if meta.get('state') != 'final':
                         continue
                     metric = records.read_metrics(db).get(('survival.game_hours', ''))
-                hours = metric.value.get('hours') if metric and isinstance(metric.value, dict) else None
-                if type(hours) in (int, float) and hours >= 0:
-                    if session in values and values[session][0] != hours:
-                        raise ValueError(f'{path}: conflicting game-hour metrics for {session}')
-                    values[session] = (hours, dict(kind=records.SCHEMA, file=path.name))
+                    if metric and metric.missing is None:
+                        retain(session, metric.value, path, records.SCHEMA)
+        paths.update(path for path in campaign.glob('*run-metrics.jsonl') if path.is_file())
+
+    for path in sorted(paths):
+        for _, row in _rows(path):
+            session = row.get('session')
+            if session not in sessions:
+                continue
+            if row.get('schema') != 'run-metrics/3':
+                raise ValueError(f'{path}: expected run-metrics/3')
+            if all(row.get(key) == value for key, value in versions.items()):
+                retain(session, row['metrics'].get('survival.game_hours'), path, row['schema'])
     return values
 
 
@@ -1312,7 +1318,7 @@ def _observed_hours(admission, knowledge, parse_clock):
 
 def evaluate(paths, *, campaign_dir=None, knowledge_dir=None, metric_paths=(), binding_id=DEFAULT_BINDING, historical=False):
     """Score one lineage in supplied admission order from sealed packages only."""
-    parse_clock = binding_type(binding_id).parse_clock_label
+    binding = binding_type(binding_id)
     admissions = []
     input_paths = set()
     for path in paths:
@@ -1338,7 +1344,7 @@ def evaluate(paths, *, campaign_dir=None, knowledge_dir=None, metric_paths=(), b
     starts = [row.receipt['started_at'] for row in admissions if 'started_at' in row.receipt]
     if starts != sorted(starts):
         raise ValueError('Provide sessions in recorded admission order')
-    metrics = _game_metrics(campaign_dir, metric_paths, input_paths)
+    metrics = _game_metrics(campaign_dir, metric_paths, input_paths, binding)
     knowledge = Knowledge(knowledge_dir)
     for admission in admissions:
         for page in campaign_evidence.sealed_store_pages(admission.run, admission.session, admission.store_version):
@@ -1349,7 +1355,7 @@ def evaluate(paths, *, campaign_dir=None, knowledge_dir=None, metric_paths=(), b
     briefing_omissions, interrupted_goals = _knowledge_and_board(admissions, turns, knowledge)
     for admission in admissions:
         hours, provenance = (metrics[admission.session] if admission.session in metrics
-                             else _observed_hours(admission, knowledge, parse_clock))
+                             else _observed_hours(admission, knowledge, binding.parse_clock_label))
         admission.exposure.update(elapsed_game_hours=hours, game_hours_evidence=provenance)
     exposure = {key: sum(admission.exposure[key] for admission in admissions)
                 for key in admissions[0].exposure
@@ -1372,16 +1378,25 @@ def markdown(report):
     keys = ('foreground_turns', 'hands_on_decisions', 'input_actions', 'actors', 'handoffs', 'context_cuts',
             'resume_boundaries', 'wall_seconds', 'elapsed_game_hours')
 
-    def row(label, exposure):
+    def row(label, exposure, notes):
         values = [exposure[key] for key in keys]
         cells = ['unknown' if value is None else f'{value:.3f}' if isinstance(value, float) else str(value)
                  for value in values]
+        if notes and values[-1] is not None:
+            cells[-1] += ' (' + ', '.join(sorted(notes)) + ')'
         return '| ' + ' | '.join([label, *cells]) + ' |'
 
     recurrence, omissions, goals = (report[key] for key in (
         'difficulty_recurrence', 'briefing_omissions', 'interrupted_goals'))
-    rows = [row(session['session'], session['exposure']) for session in report['sessions']]
-    rows.append(row('Lineage', report['exposure']))
+    caveats = {'observed-clock-labels': 'partial clock coverage', 'run-metrics/3': 'snapshot finality unknown'}
+    rows, notes = [], set()
+    for session in report['sessions']:
+        exposure = session['exposure']
+        note = caveats.get((exposure['game_hours_evidence'] or {}).get('kind'))
+        if note:
+            notes.add(note)
+        rows.append(row(session['session'], exposure, [note] if note else []))
+    rows.append(row('Lineage', report['exposure'], notes))
     lines = ['# Endurance evaluation', '', header, *rows, '',
              f"- Difficulty recurrence found {len(recurrence['recurrence_packets'])} cross-boundary "
              f"recurrences with {recurrence['paired_negative_controls']} paired negative controls.",
