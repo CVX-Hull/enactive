@@ -1,41 +1,18 @@
 ---
 owner: lead
 status: active
-date: 2026-11-26
+date: '2026-11-26'
 scope: 'Outside evidence from 79 works on what statements player memory can hold, who writes them, and how stale entries are found and retired'
 review_trigger: 'A study tests Kinds 1–5 statement kinds, keyed inertial state, kinematic anchors, grounded when/precedence, findability/hygiene, post-cut delivery, player_agenda, non-real-time curation cadence or a separate strategist in extended play'
 ---
 
 # Research on what a player's memory should hold and who writes it
 
-The search cutoff was **26 November 2026** (America/New_York). The current curator
-schema uses `curator-fact/8` (five-value `statement_kind`: `observation`, `state`,
-`outcome`, `inference`, `synthesis`). Approved policy covers curator writing scope
-(Kinds 1–5 only, strategist deferred), player working state (`player-working-state/4`,
-evolving from earlier `player_agenda`), keyed inertial world-state retirement, kinematic anchors
-with sparse per-frame game-time labels and on-demand depictions, five-value
-`statement_kind` with grounded `when`, two-strength `depends_on` and live
-observation precedence, record findability with typed-incidence hygiene and safe
-merges, post-cut claim-level deltas with retired LLM recall and same-lineage
-source access, non-real-time curation cost/cadence with interleaved hygiene-only
-grooming sub-caps, and earlier world-memory and belief-calculus priorities;
-empirical questions on extended-play grounding, precedence, findability, delivery
-and curation cost/cadence remain open for validation in live play. [Curator contract](contracts/curator.md#facts-curator-fact8) ·
-[Kinds 1–5 decision](decisions/owner-decisions.md#curator-records-statement-kinds-one-to-five) ·
-[Player working-state decision](decisions/owner-decisions.md#player-working-state-agenda-1026) ·
-[Keyed inertial state decision](decisions/owner-decisions.md#keyed-inertial-world-state-and-live-repair-1020) ·
-[Kinematic anchors and frame clock decision](decisions/owner-decisions.md#kinematic-anchors-frame-clock-and-on-demand-depictions-1021) ·
-[Statement kinds, grounded `when` and precedence decision](decisions/owner-decisions.md#statement-kinds-grounded-when-two-strength-deps-and-precedence-1022) ·
-[Findability, typed-incidence hygiene and safe merges decision](decisions/owner-decisions.md#findability-typed-incidence-hygiene-safe-merges-and-retrieval-1023) ·
-[Post-cut deltas, retired recall and lineage source index decision](decisions/owner-decisions.md#post-cut-deltas-retire-recall-and-lineage-source-index-1025) ·
-[Curation cost, cadence and non-real-time tier decision](decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027) ·
-[World memory first](decisions/owner-decisions.md#world-memory-first)
-
-The question arose in the [three-day campaign memory review (#1019)](https://github.com/CVX-Hull/enactive/issues/1019).
-Related research covers [memory, ontology and oversight](research-curated-memory.md)
-and [belief under conflict](research-belief-under-conflict.md).
-
 ## At a glance
+
+- **Open question.** How do statement grounding, precedence, findability, delivery and curation cadence hold up in extended play?
+- **Evidence cutoff.** 26 November 2026.
+- **Current rule or evidence.** The [curator contract](contracts/curator.md#facts-curator-fact8) and [working-state contract](contracts/player-host.md#working-state) state the current rules.
 
 - **Different statements need different support.** An outcome documents an
   occasion. A causal claim needs evidence for the link. A recommendation also
@@ -53,6 +30,35 @@ and [belief under conflict](research-belief-under-conflict.md).
   Planner gains varied with training, architecture and task (S23, S38).
 - **The closest gameplay comparison ran for 24 hours** and tested bundled
   changes with an emulator-derived map (S16).
+
+## Scope and current policy
+
+The search cutoff was **26 November 2026** (America/New_York). The current curator
+schema uses `curator-fact/8` (five-value `statement_kind`: `observation`, `state`,
+`outcome`, `inference`, `synthesis`). Approved policy covers curator writing scope
+(Kinds 1–5 only, strategist deferred), [player working state](contracts/player-host.md#working-state), which has advanced
+beyond `player-working-state/4` and the earlier `player_agenda`. It also covers keyed
+inertial world-state retirement, kinematic anchors with sparse per-frame game-time labels and on-demand depictions, five-value
+`statement_kind` with grounded `when`, two-strength `depends_on` and live
+observation precedence, record findability with typed-incidence hygiene and safe
+merges, post-cut claim-level deltas with retired LLM recall and same-lineage
+source access, non-real-time curation cost/cadence with interleaved hygiene-only
+grooming sub-caps, and earlier world-memory and belief-calculus priorities;
+empirical questions on extended-play grounding, precedence, findability, delivery
+and curation cost/cadence remain open for validation in live play. [Curator contract](contracts/curator.md#facts-curator-fact8) ·
+[Kinds 1–5 decision](decisions/owner-decisions.md#curator-records-statement-kinds-one-to-five) ·
+[player working state](contracts/player-host.md#working-state) ·
+[Keyed inertial state decision](decisions/owner-decisions.md#keyed-inertial-world-state-and-live-repair-1020) ·
+[Kinematic anchors and frame clock decision](decisions/owner-decisions.md#kinematic-anchors-frame-clock-and-on-demand-depictions-1021) ·
+[Statement kinds, grounded `when` and precedence decision](decisions/owner-decisions.md#statement-kinds-grounded-when-two-strength-deps-and-precedence-1022) ·
+[Findability, typed-incidence hygiene and safe merges decision](decisions/owner-decisions.md#findability-typed-incidence-hygiene-safe-merges-and-retrieval-1023) ·
+[Post-cut deltas, retired recall and lineage source index decision](decisions/owner-decisions.md#post-cut-deltas-retire-recall-and-lineage-source-index-1025) ·
+[Curation cost, cadence and non-real-time tier decision](decisions/owner-decisions.md#curation-cost-cadence-and-non-realtime-tier-1027) ·
+[World memory first](decisions/owner-decisions.md#world-memory-first)
+
+The question arose in the [three-day campaign memory review (#1019)](https://github.com/CVX-Hull/enactive/issues/1019).
+Related research covers [memory, ontology and oversight](research-curated-memory.md)
+and [belief under conflict](research-belief-under-conflict.md).
 
 ## Brief and method
 

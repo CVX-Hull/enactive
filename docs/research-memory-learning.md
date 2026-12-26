@@ -1,8 +1,8 @@
 ---
 owner: lead
 status: historical
-date: 2026-10-29
-scope: Pre-cutover background archived on this date; not current executable policy or new research qualification
+date: '2026-10-18'
+scope: 'Initial evidence on player memory, learning and reusable procedures'
 ---
 
 # Gameplay memory and learning from experience

@@ -53,6 +53,22 @@ def test_the_repository_register_and_controls_agree():
     assert documents.check_risks(ROOT) == []
 
 
+def test_research_risk_check_skips_literature_and_generated_tables_only(tmp_path):
+    (tmp_path / "docs").mkdir()
+    for name in ("risks.md", "controls.md"):
+        (tmp_path / "docs" / name).write_text("")
+    header = "---\nstatus: active\n---\n"
+    (tmp_path / "docs/research-example.md").write_text(header + "R-CNN\n")
+    (tmp_path / documents.RESEARCH_PAGE).write_text(
+        f"{header}R-UNKNOWN\n{documents.RESEARCH_TABLES_START}\n"
+        f"| Historical paper on R-CNN |\n{documents.RESEARCH_TABLES_END}\nR-MISSING\n"
+    )
+    assert documents.check_risks(tmp_path) == [
+        "docs/research.md: R-MISSING is not in the risk register",
+        "docs/research.md: R-UNKNOWN is not in the risk register",
+    ]
+
+
 def test_local_references_cannot_escape_through_a_symlink(tmp_path):
     root, outside = tmp_path / "repo", tmp_path / "outside"
     (root / "docs").mkdir(parents=True)

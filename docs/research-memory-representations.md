@@ -1,8 +1,8 @@
 ---
 owner: lead
 status: historical
-date: 2026-10-29
-scope: Pre-cutover background archived on this date; not current executable policy or new research qualification
+date: '2026-10-18'
+scope: 'Comparison of player-memory representations and a bounded evaluation design'
 ---
 
 # Ways to represent memory and improvement

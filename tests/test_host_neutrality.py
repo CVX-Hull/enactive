@@ -20,7 +20,10 @@ import frontmatter
 from markdown_it import MarkdownIt
 import pytest
 
-from tools.documents import INDEXES, RECORD_KINDS, render_index
+from tools.documents import (
+    INDEXES, RECORD_KINDS, RESEARCH_PAGE, RESEARCH_TABLES_END, RESEARCH_TABLES_START,
+    render_index, without_research_tables,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 GIT = ("git", "-c", "core.ignorecase=false")
@@ -342,6 +345,8 @@ def page_violations(relative, source, match_paths=None):
     reproduced = set()
     if relative in INDEXES:
         reproduced = {line for line in render_index(ROOT, relative).splitlines() if line.startswith("| ")}
+    if relative == RESEARCH_PAGE:
+        source = without_research_tables(source)
     env = {}
     tokens = MARKDOWN.parse(source, env)
     lines = source.splitlines()
@@ -525,6 +530,19 @@ def test_only_reproduced_index_rows_are_exempt(tmp_path, monkeypatch):
     generated = render_index(tmp_path, relative)
     page = f"{generated}\nCodex trial\n"
     assert page_violations(relative, page) == [f"{relative}:{len(page.splitlines())}: Codex trial"]
+
+
+def test_research_landing_page_exempts_generated_titles_and_scopes_only():
+    page = current_page(
+        f"Use Codex.\n\n{RESEARCH_TABLES_START}\n"
+        "| Page | Status | Scope |\n| --- | --- | --- |\n"
+        "| Codex trial | historical | Compared Claude Code and GPT-5 |\n"
+        f"{RESEARCH_TABLES_END}\n\nUse Claude Code."
+    )
+    assert page_violations(RESEARCH_PAGE, page) == [
+        f"{RESEARCH_PAGE}:5: Use Codex.",
+        f"{RESEARCH_PAGE}:13: Use Claude Code.",
+    ]
 
 
 def test_operations_and_licence_attribution_allow_names():

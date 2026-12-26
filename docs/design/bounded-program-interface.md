@@ -2,6 +2,7 @@
 owner: lead
 status: proposed
 review_trigger: "The owner decides whether to take up the programs line, a program implementation leaf (#465-#470) begins, or the active curator, player-host, player-ports, or spectator-view contracts change."
+scope: 'Artifact identity, eligibility, revocation and passive execution for curator-submitted programs'
 ---
 
 # Bounded program interface brief
@@ -12,18 +13,18 @@ review_trigger: "The owner decides whether to take up the programs line, a progr
 - **Answer.** This brief freezes those boundaries for [ADR 009](../decisions/009-curated-player.md#interface-milestones-and-acceptance-ownership) and [programs and monitor](programs-and-monitor.md) with zero code or schema changes. Curator-submitted programs are immutable multi-file artifacts introduced by a coordinated schema migration, separated cleanly from retired `player-memory/2` hooks. Structural gate validation may store an artifact only as `stored_ineligible` (never exported or runnable in play); revocation is a monotonic gate record checked against authoritative state before every invocation (failing closed if unavailable) without silently mutating a pinned run or touching live custody.
 - **Evidence standing.** Evidence that induced programs improve screenshot-only play is weak to absent, and external coding/web benchmarks show self-generated skills harming performance or incurring large regression taxes. **This brief claims no need to build programs** and authorizes no implementation, migration, or spend.
 - **Unknown.** Whether routine-recurrence delegation beats direct actor play at a matched failure rate; which language/interpreter, semantic oracle, or belief representation (if any) would earn adoption.
-- **Decision needed.** The [29 November 2026 `#465` decision](../decisions/owner-decisions.md#program-runtime-spike-libraries-and-developer-split-465) freezes the 3-layer library policy, pinned execution closure, and Curator / async Developer / Gate ownership split, kept `main` on `campaign-run/14` through `#1084` (`main` is now on `campaign-run/19`), and authorizes the bounded `$0` offline runtime and `#1060`-fixture spike ([#1083](https://github.com/CVX-Hull/enactive/issues/1083)). Moving from a passing spike to a coordinated program-interface cutover (`#465` + `#468` + `#469`), paid Developer orchestration, the integrated study, or a practice instance requires separate owner decisions.
+- **Decision needed.** The [29 November 2026 `#465` decision](../decisions/owner-decisions.md#program-runtime-spike-libraries-and-developer-split-465) froze the 3-layer library policy, pinned execution closure and Curator / async Developer / Gate ownership split. It also authorized the bounded `$0` offline runtime and `#1060`-fixture spike ([#1083](https://github.com/CVX-Hull/enactive/issues/1083)). Moving from a passing spike to a coordinated program-interface cutover (`#465` + `#468` + `#469`), paid Developer orchestration, the integrated study, or a practice instance requires separate owner decisions.
 
 ## Scope, terms, and active-contract baseline
 
 Terms follow the [glossary](../glossary.md). This brief refines the interface handoff named in [ADR 009](../decisions/009-curated-player.md#interface-milestones-and-acceptance-ownership) and [programs and monitor](programs-and-monitor.md) against the active contracts:
 
-- [Computer-control contract](../contracts/computer-control.md) (`computer-request/4`, `computer-receipt/2`, one input sender, permanent Pause, and permanent input stop on partial or unknown delivery).
-- [Player ports contract](../contracts/player-ports.md) (`player-journal/3`, `player-hint/2`, `player-computer-result/2`, `player-knowledge/5`, `player-source-read/2`, required `intent`, optional `cites`, no hidden countdown exposure).
-- [Player host contract](../contracts/player-host.md) (`player-host/19`, `delivered-knowledge/7`, `player-working-state/4`, `player-source-index/2`, pinned immutable run packages).
-- [Curator contract](../contracts/curator.md) (`curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `curator-coverage/2`).
+- [Computer-control contract](../contracts/computer-control.md). One input sender, permanent Pause and permanent input stop on partial or unknown delivery.
+- [Player ports contract](../contracts/player-ports.md). Player journal, hints, computer results, knowledge reads and source reads.
+- [Player host contract](../contracts/player-host.md). Pinned run packages, delivered knowledge, working state and source indexes.
+- [Curator contract](../contracts/curator.md). Knowledge, facts, submissions, gate and coverage.
 
-Nothing in `curator-knowledge/7` accepts program or test files today: `harness/curator/gate.py` enforces that `programs/.keep` and `tests/.keep` are empty and refuses any other entry under `programs/` or `tests/`. The versions listed above and `campaign-run/19` are the live contracts after the Strategic Board, temporal knowledge and Continuity Cutover migrations. The program interface bumps each affected format from its then-current live version in one coordinated [cutover](prospective-curator-gate.md#coordinated-s-migration-cutover-delta-465--468--469).
+The live curator gate rejects program and test files. The gate enforces that `programs/.keep` and `tests/.keep` are empty and refuses any other entry under `programs/` or `tests/`. The contracts above and the [campaign run procedure](../operations/campaign-run.md) describe the current baseline. The program interface bumps each affected format from its then-current live version in one coordinated [cutover](prospective-curator-gate.md#coordinated-s-migration-cutover-delta-465--468--469).
 
 ## Program artifact identity, multi-file layout, manifest, and tests
 

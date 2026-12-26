@@ -3,7 +3,7 @@
 its schema ids, risk IDs, and dated-record indexes."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 import json
 from os.path import relpath
 from pathlib import Path, PurePosixPath
@@ -29,6 +29,14 @@ ROOT_DOCUMENTS = ("README.md", "AGENTS.md", "NOTICE.md", "CONTRIBUTING.md", "SEC
 COMPONENT_DOCUMENTS = ("tools/player_host/README.md",)
 MAX_ACTIVE_TABLE_CELL_WORDS = 150
 MAX_ACTIVE_TABLE_CELL_CHARS = 1000
+MAX_DECISION_SETTLES_CHARS = 2000
+DECISION_SETTLES_FROM = date(2026, 12, 26)
+OWNER_DECISIONS = "docs/decisions/owner-decisions.md"
+RESEARCH_PAGE = "docs/research.md"
+RESEARCH_TABLES_START = "<!-- BEGIN GENERATED RESEARCH TABLES -->"
+RESEARCH_TABLES_END = "<!-- END GENERATED RESEARCH TABLES -->"
+DESIGN_INDEX = "docs/design/index.md"
+NOTE_STATUSES = ("active", "proposed", "historical", "superseded")
 
 
 def _document_paths(root: Path) -> Iterator[Path]:
@@ -127,6 +135,11 @@ def check_metadata(root: Path) -> list[str]:
                 metadata["date"] = metadata["date"].isoformat()
             invalid = schema_errors(root, "document", metadata, label)
             errors.extend(invalid)
+            research = path.parent == root / "docs" and path.name.startswith("research-")
+            if research:
+                for field in ("date", "scope"):
+                    if field not in metadata:
+                        errors.append(f"{label}: research front matter needs {field}")
             if invalid:
                 if metadata.get("status") in ("historical", "superseded") and "review_trigger" in metadata:
                     errors.append(f"{label}: remove review_trigger from historical or superseded pages "
@@ -143,7 +156,8 @@ def check_metadata(root: Path) -> list[str]:
                     errors.append(f"{label}: the first section after the title must be '{AT_A_GLANCE}' ({REVIEWER_RULE})")
             elif "kind" in metadata:
                 errors.append(f"{label}: kind belongs to dated records under docs/acceptance only")
-            if (path.parent == root / "docs/design" and metadata["status"] == "proposed"
+            design = path.parent == root / "docs/design" and label != DESIGN_INDEX
+            if ((research or design) and metadata["status"] in NOTE_STATUSES[:2]
                     and not opens_at_a_glance(text)):
                 errors.append(f"{label}: the first section after the title must be '{AT_A_GLANCE}' ({REVIEWER_RULE})")
             if "replacement" in metadata:
@@ -169,7 +183,7 @@ def check_risks(root: Path) -> list[str]:
     errors += [f"docs/controls.md: {name} is listed more than once" for name in sorted(set(controls)) if controls.count(name) > 1]
     errors += [f"docs/controls.md: {name} names no risk" for name, rest in rows if not RISK_ID.search(rest)]
     for path in [*(root / name for name in ROOT_DOCUMENTS), *sorted((root / "docs").rglob("*.md"))]:
-        if not path.is_file() or path.name.startswith("research"):  # research pages cite outside terms such as R-CNN
+        if not path.is_file() or path.name.startswith("research-"):  # literature pages cite outside terms such as R-CNN
             continue
         try:
             text = path.read_text()
@@ -177,6 +191,8 @@ def check_risks(root: Path) -> list[str]:
         except (OSError, ValueError, YAMLError):
             continue  # check_metadata reports an unreadable page
         if metadata.get("status") in ("active", "proposed"):
+            if path == root / RESEARCH_PAGE:
+                text = without_research_tables(text)
             errors += [f"{path.relative_to(root)}: {name} is not in the risk register"
                        for name in sorted(set(RISK_ID.findall(text)) - set(defined))]
     return errors
@@ -202,15 +218,51 @@ def opens_at_a_glance(text: str) -> bool:
             return line.rstrip() == AT_A_GLANCE
     return False
 
-#: Generated indexes of dated records: path -> (title, directory, what the directory holds).
+#: Generated indexes: path -> (title, directory, what the directory holds).
 INDEXES = {
     "docs/acceptance/index.md": ("Acceptance and audit records", "docs/acceptance",
                                  "dated acceptance, audit and run records"),
     "docs/changes/index.md": ("Change briefs", "docs/changes", "dated change briefs"),
     "docs/decisions/index.md": ("Decision records", "docs/decisions", "numbered decision records (ADRs)"),
+    "docs/design/index.md": ("Design notes", "docs/design",
+                             "design proposals, active designs, living domain syntheses, and retired design notes"),
 }
 
-TABLE_CELL_EXEMPTIONS = {"docs/decisions/owner-decisions.md", "docs/decisions/owner-decisions-archive.md", *INDEXES}
+TABLE_CELL_EXEMPTIONS = {"docs/decisions/owner-decisions-archive.md", *INDEXES}
+
+
+def _decision_settles_errors(tokens, first_line: int) -> list[str]:
+    errors = []
+    columns = None
+    tokens = iter(tokens)
+    for token in tokens:
+        if token.type == "table_open":
+            columns = None
+        if token.type != "tr_open":
+            continue
+        cells = []
+        for row_token in tokens:
+            if row_token.type == "tr_close":
+                break
+            if row_token.type == "inline":
+                cells.append(row_token.content.strip())
+        if columns is None:
+            columns = {cell.casefold(): index for index, cell in enumerate(cells)}
+            continue
+        if not {"date", "what it settles"} <= columns.keys():
+            continue
+        stamp = re.sub(r"^(?:<a\s+[^>]*>\s*</a>\s*)+", "", cells[columns["date"]])
+        settles = cells[columns["what it settles"]]
+        try:
+            row_date = (date.fromisoformat(stamp) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", stamp)
+                        else datetime.strptime(stamp, "%d %B %Y").date())
+        except ValueError:
+            continue
+        if row_date >= DECISION_SETTLES_FROM and len(settles) > MAX_DECISION_SETTLES_CHARS:
+            errors.append(f"{OWNER_DECISIONS}:{first_line + token.map[0]}: What it settles exceeds "
+                          f"{MAX_DECISION_SETTLES_CHARS:,} characters ({len(settles):,}). "
+                          "Move detailed specifications into the owning current page and link it.")
+    return errors
 
 
 def check_structure(root: Path) -> list[str]:
@@ -235,6 +287,9 @@ def check_structure(root: Path) -> list[str]:
             continue
         first_line = text.count("\n", 0, len(text) - len(body)) + 1
         tokens = parser.parse(body)
+        if label == OWNER_DECISIONS:
+            errors.extend(_decision_settles_errors(tokens, first_line))
+            continue
         for index, token in enumerate(tokens):
             if token.type not in ("th_open", "td_open") or index + 1 >= len(tokens) or tokens[index + 1].type != "inline":
                 continue
@@ -275,12 +330,7 @@ def _replacement_link(root: Path, directory: Path, reference: object) -> str:
     return f"[{heading}]({quote(relpath(target, directory))}{fragment})"
 
 
-def render_index(root: Path, index: str) -> str:
-    """One row per dated record in the directory, newest first, from its front matter and title."""
-    title, directory, holds = INDEXES[index]
-    decisions = directory == "docs/decisions"
-    folder = root / directory
-    pattern = "[0-9][0-9][0-9]-*.md" if decisions else "*.md"
+def _index_rows(folder: Path, pattern: str) -> list[tuple]:
     rows = []
     for path in sorted(folder.glob(pattern)):
         if path.name == "index.md" or not path.is_file():
@@ -292,11 +342,37 @@ def render_index(root: Path, index: str) -> str:
         rows.append((stamp, path.name, heading, post.metadata.get("kind", ""),
                      post.metadata.get("scope", ""), post.metadata.get("status", ""),
                      post.metadata.get("replacement")))
+    return rows
+
+
+def _newest_first(row: tuple) -> tuple:
+    return row[0] != "undated", row[0]
+
+
+def render_index(root: Path, index: str) -> str:
+    """One row per indexed page, from its front matter and title."""
+    title, directory, holds = INDEXES[index]
+    decisions = directory == "docs/decisions"
+    folder = root / directory
+    rows = _index_rows(folder, "[0-9][0-9][0-9]-*.md" if decisions else "*.md")
+    if index == DESIGN_INDEX:
+        rows.sort(key=_newest_first, reverse=True)
+        status_order = {status: position for position, status in enumerate(NOTE_STATUSES)}
+        rows.sort(key=lambda row: status_order.get(row[5], len(status_order)))
+        lines = ["---", "owner: lead", "status: active",
+                 "review_trigger: Generated; a design note is added or its front matter changes", "---", "",
+                 f"# {title}", "", "<!-- Generated by python -m tools.documents --write; edit the design notes' front matter. -->",
+                 "", f"All {holds}, grouped by status and ordered newest first within each status.", "",
+                 "| Status | Design | Date | Scope | Replaced by |", "| --- | --- | --- | --- | --- |"]
+        for stamp, name, heading, _, scope, status, replacement in rows:
+            link = _replacement_link(root, folder, replacement)
+            lines.append(f"| {status} | [{_cell(heading)}]({quote(name)}) | {stamp} | {_cell(scope)} | {link} |")
+        return "\n".join(lines) + "\n"
     if directory == "docs/changes":
         rows.sort(key=lambda row: row[2])
     else:
         rows.sort(key=lambda row: row[1], reverse=True)
-    rows.sort(key=lambda row: (row[0] != "undated", row[0]), reverse=True)  # undated records last
+    rows.sort(key=_newest_first, reverse=True)
     lines = ["---", "owner: lead", "status: active",
              "review_trigger: Generated; a record is added or its front matter changes", "---", "",
              f"# {title}", "", "<!-- Generated by python -m tools.documents --write; edit the records' front matter. -->", "",
@@ -323,9 +399,68 @@ def render_index(root: Path, index: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_research_tables(root: Path) -> str:
+    folder = root / "docs"
+    rows = sorted(_index_rows(folder, "research-*.md"), key=_newest_first, reverse=True)
+    sections = []
+    for heading, statuses in (("Current: the question is open", NOTE_STATUSES[:2]),
+                              ("Historical: the question is settled", NOTE_STATUSES[2:])):
+        historical = statuses == NOTE_STATUSES[2:]
+        lines = [f"### {heading}", "",
+                 "| Cutoff | Page | Status | Scope |" + (" Replaced by |" if historical else ""),
+                 "| --- | --- | --- | --- |" + (" --- |" if historical else "")]
+        for stamp, name, title, _, scope, status, replacement in rows:
+            if status in statuses:
+                line = f"| {stamp} | [{_cell(title)}]({quote(name)}) | {status} | {_cell(scope)} |"
+                if historical:
+                    line += f" {_replacement_link(root, folder, replacement)} |"
+                lines.append(line)
+        sections.append("\n".join(lines))
+    return "\n\n".join(sections) + "\n"
+
+
+def _split_research_tables(text: str) -> tuple[str, str, str]:
+    before, start, rest = text.partition(RESEARCH_TABLES_START)
+    block, end, after = rest.partition(RESEARCH_TABLES_END)
+    if (not (start and end) or text.count(RESEARCH_TABLES_START) != 1
+            or text.count(RESEARCH_TABLES_END) != 1):
+        raise ValueError(f"{RESEARCH_PAGE}: missing or malformed generated research-table markers")
+    return before + start, block, end + after
+
+
+def without_research_tables(text: str) -> str:
+    """Blank the generated region, retaining line numbers for checks of authored prose."""
+    try:
+        before, block, after = _split_research_tables(text)
+    except ValueError:
+        return text  # check_indexes reports invalid markers.
+    return before + re.sub(r"[^\r\n]+", "", block) + after
+
+
+def _research_update(root: Path) -> str | None:
+    path = root / RESEARCH_PAGE
+    if not path.is_file():
+        return None
+    with path.open(newline="") as page:
+        text = page.read()
+    before, block, after = _split_research_tables(text)
+    newline = "\r\n" if block.startswith("\r\n") else "\n"
+    generated = ("\n\n" + render_research_tables(root) + "\n").replace("\n", newline)
+    if block != generated:
+        return before + generated + after
+    return None
+
+
 def check_indexes(root: Path) -> list[str]:
-    return [f"{index}: stale; run python -m tools.documents --write"
-            for index in INDEXES if not (root / index).is_file() or (root / index).read_text() != render_index(root, index)]
+    stale = [index for index in INDEXES
+             if not (root / index).is_file() or (root / index).read_text() != render_index(root, index)]
+    errors = [f"{index}: stale; run .venv/bin/python -m tools.documents --write" for index in stale]
+    try:
+        if _research_update(root) is not None:
+            errors.append(f"{RESEARCH_PAGE}: stale; run .venv/bin/python -m tools.documents --write")
+    except ValueError as error:
+        errors.append(str(error))
+    return errors
 
 
 def check_all(root: Path) -> list[str]:
@@ -335,9 +470,16 @@ def check_all(root: Path) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     write = (argv if argv is not None else sys.argv[1:]) == ["--write"]
     if write:
+        try:
+            research = _research_update(ROOT)
+        except ValueError as error:
+            print(f"Document index generation failed: {error}", file=sys.stderr)
+            return 1
         for index in INDEXES:
             (ROOT / index).write_text(render_index(ROOT, index))
-        print("Generated the dated-record indexes.")
+        if research is not None:
+            (ROOT / RESEARCH_PAGE).write_text(research, newline="")
+        print("Generated the document indexes and research tables.")
     errors = check_all(ROOT)
     if errors:
         print("Document checks failed:\n" + "\n".join(errors), file=sys.stderr)

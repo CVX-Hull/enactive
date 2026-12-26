@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: historical
-date: 2026-11-07
+date: '2026-10-26'
 scope: "2026-10-26 review that informed #251 (closed); its description of the player's context is pre-cutover"
 ---
 

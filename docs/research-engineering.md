@@ -1,8 +1,8 @@
 ---
 owner: maintainer
 status: historical
-date: 2026-10-25
-scope: Primary-source synthesis read from 17 to 25 October 2026 behind the engineering standards, the documentation system, the project-management and review workflows and the test-selection pilot; the standards and workflows state the current rules
+date: '2026-10-25'
+scope: 'Primary-source evidence behind the engineering standards, documentation, project workflow, review and test-selection pilot'
 ---
 
 # Engineering research and project consequences

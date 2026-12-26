@@ -2,7 +2,7 @@
 owner: lead
 status: historical
 date: '2026-11-24'
-scope: 'Empirical $0 baseline over the 12 sealed #889 and #896 runs and ten-dimension player architecture assessment (#945), settled by the 24 November 2026 owner approval of all 15 #947 RFC recommendations.'
+scope: 'Offline baseline over 12 sealed #889 and #896 runs and ten-dimension architecture assessment for the approved #947 recommendations'
 replacement: docs/design/player-architecture-contract.md
 ---
 

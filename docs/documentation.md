@@ -35,6 +35,7 @@ approval stages.
 | --- | --- | --- |
 | Purpose and constraints | [Charter](charter.md) | [Engineering standards](engineering.md) |
 | Product capability and limits | [Overview](overview.md) | [Architecture](architecture.md) |
+| Designs and standing syntheses | [design index](design/index.md) | [Research index](research.md) for external evidence |
 | Ownership, state and failures | A component linked from architecture | [Contract index](protocol.md): [computer control](contracts/computer-control.md), [player host](contracts/player-host.md), [curator](contracts/curator.md), [evaluation records](contracts/evaluation-record.md); code and assertions |
 | Operate a finite run | [Setup](setup.md), [runbook](runbook.md) | [Campaign procedure](operations/campaign-run.md) |
 | Change scope and acceptance | GitHub Issue/PR | Affected parent/component, contract, [review policy](workflows/review.md) and [design discovery](workflows/design-discovery.md) for open boundary leaves |
@@ -67,8 +68,8 @@ reader task or boundary benefits; no universal file-size quota applies.
 | `web/` | The spectator page (served by the supervised gateway) and independent user Pause. |
 | `tests/` | Scoped behavioral assertions/doubles and compiled fixtures; actual outcomes are separate evidence. |
 | `docs/components/`, `contracts/`, `standards/`, `workflows/`, `operations/` | Explanation, exact rules, mandatory qualities, decisions and supported tasks. |
-| `docs/design/` | Design notes: `proposed` while their owner decisions are open, `active` while one is the working description of something being built, and `historical` once that is built or the decisions went another way. An adopted design's current rules move into components and contracts. |
-| `docs/research*.md` | External evidence and its limits, with a dated research cutoff; [research](research.md) indexes evidence including the [sandbox](research-curator-sandbox.md), [gate gaming](research-gate-gaming.md), [curated memory](research-curated-memory.md) and [belief under conflict](research-belief-under-conflict.md), and pages whose question is closed are `historical`. |
+| `docs/design/` | [design index](design/index.md). Design notes are `proposed` while their owner decisions are open. An `active` note is the working description of something being built or a standing domain synthesis before code ships. Notes become `historical` once the design is built or the decisions went another way. An adopted design's current rules move into components and contracts. |
+| `docs/research*.md` | External evidence and its limits. A research page’s `date` is the research cutoff. Generated tables in the [research index](research.md) group pages by status. |
 | [`docs/decisions/owner-decisions.md`](decisions/owner-decisions.md), [`docs/decisions/owner-decisions-archive.md`](decisions/owner-decisions-archive.md) | The owner's decisions, including permissions and limits in force, and the archive of replaced and used decisions. |
 | `docs/acceptance/`, `changes/`, `decisions/` (ADRs) | Dated evidence/rationale under explicit status, not live commands or permission. `changes/` holds the change briefs written before ADRs and issues took that role; it receives no new briefs. |
 | `schemas/` | JSON Schemas of persisted formats and of document front matter; the code that reads each one and its contract own its meaning. |
@@ -94,7 +95,7 @@ moves a boundary it shows. A delegated agent with a bounded brief needs these an
 | `harness/viewer/`, `harness/spectator_assets.py`, `web/` | [Spectator](components/spectator.md), [viewer procedures](operations/start-observe.md#viewer-procedures) | [Spectator view API](contracts/spectator-view.md#spectator-view-api-spectator-view18), [computer control](contracts/computer-control.md#passive-spectator-reads-and-operator-pause) for Pause | `tests/test_viewer_*.py`, [browser fixture](../tests/fixtures/spectator/real_stack.py) and suites `tests/test_{viewer,investigation,investigation_session}.cjs` | [Control path and viewer](components/spectator.md#spectator-host-operations-and-delivery) |
 | `tools/eviction_prefix_replay.py` | [Development runs](development-runs.md), [measurement guide](measurement-guide.md) | [Measurement tools](contracts/measurement-tools.md), [host telemetry](contracts/player-host-telemetry.md), [coverage-gated context cuts](contracts/player-host.md#coverage-gated-context-cut), [evidence retention](operations/evidence-cleanup.md) | `tests/test_eviction_prefix_replay.py` | `none` |
 | `tools/spectator_probe.cjs` | [Supervision](operations/campaign-supervision.md) | [Spectator view API](contracts/spectator-view.md#spectator-view-api-spectator-view18), [passive reads and Pause](contracts/computer-control.md#passive-spectator-reads-and-operator-pause) | `tests/test_spectator_probe.cjs` | `none` |
-| `tools/check.py`, `ci.py`, `documents.py`, `document_anchors.mjs`, `evidence.py`, `campaign_evidence.py`, `.github/` | [Testing](testing.md), [CI profiles](workflows/ci-profiles.md), [evidence retention](operations/evidence-cleanup.md) | [Controls](controls.md), [S-DOCS](standards/documentation.md) | `tests/test_ci.py`, `test_devtools.py`, `test_documents*.py`, `test_document_*.py`, `test_record_indexes.py`, `test_evidence.py`, `test_campaign_evidence.py`, `test_host_neutrality.py` | [CI profiles and jobs](workflows/ci-profiles.md), [review hierarchy](#documentation-understand-decide-implement-verify) |
+| `tools/check.py`, `ci.py`, `documents.py`, `document_anchors.mjs`, `evidence.py`, `campaign_evidence.py`, `tools/github_audit.py`, `.github/` | [Testing](testing.md), [CI profiles](workflows/ci-profiles.md), [evidence retention](operations/evidence-cleanup.md) | [Controls](controls.md), [S-DOCS](standards/documentation.md) | `tests/test_ci.py`, `test_devtools.py`, `test_documents*.py`, `test_document_*.py`, `test_record_indexes.py`, `test_evidence.py`, `test_campaign_evidence.py`, `test_host_neutrality.py`, `tests/test_github_audit.py` | [CI profiles and jobs](workflows/ci-profiles.md), [review hierarchy](#documentation-understand-decide-implement-verify) |
 | `tools/delegate.py`, `.agents/` and each coding agent's own configuration directory | [Starting a delegate](operations/coding-agents.md#starting-a-delegate-on-any-coding-agent), [delegate profiles](operations/delegate-profiles.md) | [S-AGENT](standards/agents.md#the-leads-duties) | `tests/test_delegate.py`, `tests/test_coding_agent_attempts.py`, `tests/test_coding_agent_config.py` | `none` |
 | `schemas/` | The page that names each schema: the [run ledger](contracts/run-ledger.md) for run metrics and development runs, [model routing](operations/model-routing.md#reading-the-ledger) and [matched runs](operations/matched-runs.md) for the attempts ledger, [S-DOCS](standards/documentation.md) for front matter, and the [context-stability record](acceptance/2026-11-08-context-stability-489.md) for the evidence-only curator cache diagnosis | The schema file | The tests of the code that reads it | `none` |
 | `tools/setup.py`, `prepare_game.py`, `patch_game.py`, `build_computer.py`, `harness/prepared_app.py`, `native/` | [Setup](setup.md), [environment](environment.md) | [Native acceptance](operations/native-acceptance.md) | `tests/test_setup.py` | `none` |
@@ -149,13 +150,15 @@ rules that follow from this table.
    decision or in a change of its own when nothing else changes, and link the log from
    the page that states the resulting rule. The same change marks a design note or a
    research page the decision settles `historical` (a design note that is now the
-   working description of something being built becomes `active` instead), and moves a
-   research page to the historical table of the [research index](research.md).
+   working description of something being built becomes `active` instead). Run
+   `.venv/bin/python -m tools.documents --write` to regenerate [the design index](design/index.md)
+   and the [research index](research.md) tables after these changes.
 3. **Is it evidence from a run, a measurement, a study or a review?** Write one dated
    record, `docs/acceptance/YYYY-MM-DD-what-it-is.md`, with front matter `owner`,
    `status: historical`, `kind`, `date` and `scope`, opening with "At a glance", then
-   run `.venv/bin/python -m tools.documents --write` to regenerate the index. A change
-   whose only evidence is its diff gets no record: say it in the pull request. Where
+   run `.venv/bin/python -m tools.documents --write` to regenerate the acceptance index.
+   That command also regenerates `docs/design/index.md` and the tables in `docs/research.md`.
+   Use the pull request for a change whose only evidence is its diff. Where
    a grooming, a proposal or a reading of outside sources goes instead is in
    [S-DOCS](standards/documentation.md#current-pages-records-and-decisions).
 4. **Is it where work stands?** Replace the issue's description; do not add a section

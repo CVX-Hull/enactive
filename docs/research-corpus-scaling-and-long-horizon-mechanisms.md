@@ -2,7 +2,7 @@
 owner: lead
 status: historical
 date: '2026-12-12'
-scope: 'H2-2026 primary literature synthesis (including full-text PDF reading of 14 primary 2026 papers on 2026-12-12), multi-scale corpus architecture analysis, and Decision-API review informing #1312 and the settled #1325 Continuity Cutover owner decisions'
+scope: 'Corpus scaling, belief reconciliation, visual compaction and Decision API design evidence for the Continuity Cutover'
 replacement: docs/decisions/owner-decisions.md#continuity-cutover-and-editorial-separation-1325-2026-12-12
 ---
 

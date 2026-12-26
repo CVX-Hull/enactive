@@ -2,11 +2,17 @@
 owner: lead
 review_trigger: A decision or pre-registration for programs, monitoring or practice instances, a change to the related ADR 009 design, or new primary evidence
 status: active
-date: 2026-11-08
+date: '2026-11-08'
 scope: 'Primary-source synthesis for ADR 009 on program libraries, model slots, supervision, novelty, expectations, offline evaluation, practice environments and study design'
 ---
 
 # Programs, supervision, evaluation and study design: evidence for ADR 009
+
+## At a glance
+
+- **Open question.** Can programs and monitoring improve play, and can practice instances support valid comparisons?
+- **Evidence cutoff.** 8 November 2026.
+- **Current rule or evidence.** Programs remain parked under the [10 December decision](decisions/owner-decisions.md#settle-177-nogo-sleep-and-stage1-freeze-2026-12-10).
 
 Search and retrieval date: **2026-11-08** (all sources below were retrieved that day).
 The 18-month recency line is therefore **2025-05-08**; a conclusion whose newest

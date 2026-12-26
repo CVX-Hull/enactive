@@ -1,9 +1,9 @@
 ---
 owner: lead
-status: proposed
+status: historical
 date: '2026-11-16'
-scope: 'CDDA-only research proposal for structured recurrent memory and representation search across diverse real starts and visible-trace replay. Other games and their unforeseen generalization problems are deferred to future versions. No runtime adoption or study spending is authorized.'
-review_trigger: "A multi-day standard-build campaign (such as follow-on campaigns after #136's closed core) produces contested or retracted belief revisions or recurrence friction across starts that makes #666, #677 or #681 decision-relevant, or the comparison's claims or scope change"
+scope: 'Offline recurrence and memory representation proposal, including packet preparation'
+replacement: docs/decisions/owner-decisions.md#belief-method-replay-scoping-and-feasibility-stop-677
 ---
 
 # Structured recurrence through diverse CDDA starts

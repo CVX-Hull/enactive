@@ -1,9 +1,9 @@
 ---
 owner: lead
-status: active
+status: historical
 date: '2026-12-13'
-scope: 'H2-2026 primary literature synthesis and cross-family architectural analysis for strategic agency, bounded parallel coding foresight, and parameterized control programs (#1378, #1379, #1380, #1381, #1384)'
-review_trigger: 'Completion of #1378, #1379, #1380, #1381 or #1384, or new primary evidence changing a recommendation'
+scope: 'Late-2026 research on plan termination, campaign compasses, bounded coding analysts, parameterized controls and visual reflexes'
+replacement: docs/decisions/owner-decisions.md#post-attempt3-agency-foresight-controls-and-backlog-2026-12-13
 ---
 
 # Strategic agency, bounded coding foresight, and parameterized control programs (H2 2026)

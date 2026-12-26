@@ -1,11 +1,18 @@
 ---
 owner: lead
 status: active
-date: '2026-12-25'
+date: '2026-12-24'
 review_trigger: A selected build, change of upstream revision or decision on UI-derived observations
+scope: 'RimBridgeServer reuse, game-local input, player-visible observations and Mac session custody'
 ---
 
 # Which parts of RimBridgeServer could support ordinary play?
+
+## At a glance
+
+- **Open question.** Which game-local input and observation mechanisms preserve normal game behavior, reliable evidence and Mac coexistence?
+- **Evidence cutoff.** 24 December 2026 for the upstream review. Later Mac follow-ups are dated below.
+- **Current rule or evidence.** [Proposed design](design/game-local-control.md) and [CDDA interface evidence](acceptance/2026-12-24-player-interface-observations.md).
 
 **Study its in-game input mechanics first. Keep Enactive's own controller.**
 The most promising reuse is a narrow subset of the pointer and event work.

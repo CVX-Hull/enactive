@@ -1,12 +1,18 @@
 ---
 owner: lead
 status: active
-date: 2026-11-08
+date: '2026-11-28'
 scope: Evidence on gaming visible tests and hypotheses for prospective curator gates
 review_trigger: A prospective gate design or new evidence changes how curator submissions are evaluated
 ---
 
 # Can a curator game the submission gate?
+
+## At a glance
+
+- **Open question.** Can later traces qualify curator-submitted programs while limiting exposure and preserving live knowledge publication?
+- **Evidence cutoff.** 28 November 2026, including the targeted recheck.
+- **Current rule or evidence.** The [prospective gate](design/prospective-curator-gate.md) awaits the parked programs cutover.
 
 This research examines an open question from the [curator sandbox study](research-curator-sandbox.md).
 The studies below measure behavior on visible and hidden tests. Their transfer to a gate

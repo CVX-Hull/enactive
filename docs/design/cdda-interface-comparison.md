@@ -2,6 +2,7 @@
 owner: lead
 status: proposed
 review_trigger: A comparison is authorized, a new control or observation is proposed, or another game supplies eligible views
+scope: 'Proposed CDDA comparison of player-visible observation and control assistance'
 ---
 
 # Would assistance help the player read and act?

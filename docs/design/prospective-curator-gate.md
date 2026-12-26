@@ -1,14 +1,15 @@
 ---
 owner: lead
 status: active
-scope: 'Approved later-trace gating contract for future curator-submitted programs (#469) and risk-class verification (#468); applies at the coordinated #465/#468/#469 cutover, while knowledge remains on immediate structural publication'
-review_trigger: 'The coordinated #465/#468/#469 programs cutover begins, #465 selects a program runtime, or the active curator contract changes'
+scope: 'Later-trace qualification for curator programs and risk classes at the parked #177 cutover'
+review_trigger: 'The owner reopens #177, the coordinated programs cutover begins, or the curator contract changes'
 ---
 
 # Prospective curator gate
 
 ## At a glance
 
+- **Status.** The gate contract is settled under `#996`. Implementation is parked pending the coordinated `#177` cutover under the [10 December decision](../decisions/owner-decisions.md#settle-177-nogo-sleep-and-stage1-freeze-2026-12-10).
 - **Question.** What should the submission gate check on later traces, for which artifacts, and under what `confirm / reject / defer` contract for `#468` (risk classes and stop-only monitor) and `#469` (program fitting and probation)?
 - **Approved contract ([28 November 2026 decision](../decisions/owner-decisions.md#prospective-gate-programs-only-contract-996)).**
   1. **Programs and risk classes only; knowledge stays structural.** Facts and articles remain on immediate structural publication ([curator contract](../contracts/curator.md#gate-and-pre-validation)) via separate knowledge submissions so live `40/60` curation never deadlocks or starves coverage-gated context cuts. Later-trace gating applies solely to revision-keyed program qualification (`#469`) and syntactic risk-class verification (`#468`), and program submissions never advance `curator-coverage/2`.
@@ -17,7 +18,7 @@ review_trigger: 'The coordinated #465/#468/#469 programs cutover begins, #465 se
   4. **Contract-only scope (`$0`, zero schema bumps in `#996`).** No runtime gate code or schema bump ships inside `#996`; runtime adoption belongs to the single coordinated `#465 + #468 + #469` `S-MIGRATION` cutover.
 - **Current enforced behavior.** `harness/curator/gate.py` runs synchronous structural publication on `curator-knowledge/7` / `curator-submission/5` / `curator-gate/3`, refuses any content under `programs/` or `tests/`, and has no `probationary`, `pending`, or `defer` verdict.
 
-This contract pairs with the [bounded program interface brief](bounded-program-interface.md) (`#465`), [programs and monitor](programs-and-monitor.md) (`#177`), and [gate-gaming research](../research-gate-gaming.md) (updated 28 November 2026). [ADR 009](../decisions/009-curated-player.md#fitting-and-evaluating-the-ontology-d4) holds the historical rationale.
+This contract pairs with the [bounded program interface brief](bounded-program-interface.md) (`#465`), [programs and monitor](programs-and-monitor.md) (`#177`), and [gate-gaming research](../research-gate-gaming.md) (last evidence check 28 November 2026). [ADR 009](../decisions/009-curated-player.md#fitting-and-evaluating-the-ontology-d4) holds the historical rationale.
 
 ## Why knowledge stays immediate and programs qualify separately
 

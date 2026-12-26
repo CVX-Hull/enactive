@@ -1,7 +1,9 @@
 ---
 owner: lead
-status: proposed
-review_trigger: "The owner decides on #177 Go/No-Go, opens a coordinated #465-#469 programs cutover, modifies campaign-run, spend-authorization, operational-notes, or curator-knowledge schemas, or retires sleep-consolidation/2."
+status: historical
+date: '2026-12-09'
+scope: 'Frozen capability-slot, replay, Sleep isolation and catalog blueprint for #177'
+replacement: docs/decisions/owner-decisions.md#settle-177-nogo-sleep-and-stage1-freeze-2026-12-10
 ---
 
 # Program capability slots, replay cache, Sleep non-interference, and catalog bounds (`#1299` / `#466`)

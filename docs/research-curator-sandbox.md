@@ -2,11 +2,17 @@
 owner: lead
 review_trigger: A change to the isolation boundary, a macOS or host update, or an escape-suite failure
 status: active
-date: 2026-11-08
+date: '2026-11-08'
 scope: ADR 009 research on project-local sandbox mechanisms on this Mac, session costs and residual risks
 ---
 
 # Curator sandbox
+
+## At a glance
+
+- **Open question.** Which project-local isolation boundary supports curator work within session costs and with acceptable residual risk?
+- **Evidence cutoff.** 8 November 2026.
+- **Current rule or evidence.** The [curator contract](contracts/curator.md) defines the current boundary.
 
 This page compares mechanisms for [ADR 009's isolation boundary](decisions/009-curated-player.md#isolation)
 and records their residual risks. The open question about scoring submissions on later

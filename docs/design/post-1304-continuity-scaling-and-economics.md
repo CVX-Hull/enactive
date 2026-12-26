@@ -1,7 +1,9 @@
 ---
 owner: lead
-status: active
-review_trigger: "#1329 or trigger-gated #1321 lands on main, per-study sealed knowledge is revised (#1321), or player-host, player-working-state, delivered-knowledge, player-journal, curator-knowledge, or spectator-view schemas change."
+status: historical
+date: '2026-12-12'
+scope: 'Post-#1304 continuity, corpus scaling and foreground economics design'
+replacement: docs/contracts/player-host.md
 ---
 
 # Post-#1304 player continuity, corpus scaling, and foreground economics (`#1312`)

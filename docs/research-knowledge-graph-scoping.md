@@ -1,8 +1,8 @@
 ---
 owner: lead
 status: historical
-date: '2026-11-24'
-scope: Open-horizon primary-source research on game-neutral epistemic meta-ontologies, hierarchical scope maps, bi-temporal rollback invalidation, wiki/graph memory retrieval, and competing 2025-2026 paradigms for curator memory; settled by the 24 November 2026 owner approval of the Wave 3 design
+date: '2026-11-23'
+scope: 'Game-neutral ontology, scope maps, temporal invalidation and retrieval evidence underlying the Wave 3 design'
 replacement: docs/design/knowledge-graph-scoping-contract.md
 ---
 
