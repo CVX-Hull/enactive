@@ -18,18 +18,17 @@ first eligible project will pay off. Four hours may run out first.
 
 | Owner choice | Proposed yes | If withheld |
 | --- | --- | --- |
-| Gameplay | One supervised Benchmark start on the reviewed candidate below. One survivor, up to two 120-minute sittings, at most one clean Resume, 36 elapsed game hours as the target. Allow the selected service to receive player-visible observations and mission context. No replacement, extension or repeat. | Keep the game closed even if funds are available. |
-| Funding | One $40 provider usage ceiling for the whole study and its single lineage, **including** $9 for foreground finish-up. Fixed expiry eight hours from envelope creation. Existing credits only. No purchase, automatic recharge, account change or rollover. | No envelope, inference or play even if the scope is approved. |
+| Gameplay | One supervised Benchmark start on the reviewed candidate below. One survivor, at most two sittings and one clean Resume. Target 36 elapsed game hours. Request finish by 120 wall minutes each, then allow 600 seconds of grace, 420 seconds for drain and 20 seconds for quiescence. Allow the selected service to receive player-visible observations and mission context. No replacement, extension or repeat. | Keep the game closed even if funds are available. |
+| Funding | One $40 provider usage ceiling for the whole study and its single lineage, **including** $9 for foreground finish-up. Fixed expiry eight hours from envelope creation. Owner confirms coverage from existing credits only for the full window. No purchase, automatic recharge, account change or rollover. | No envelope, inference or play even if the scope is approved. |
 
 The lead recommends the scope for a single descriptive result. **Hold
-funding unless existing credits suffice.** At freeze and before Resume,
-check privately that both provider key headroom and available credits
-above any [automatic purchase threshold](../acceptance/2026-12-26-wilderness-workspace-fees-1595.md#which-charges-apply)
-cover the full remaining allowance, including unsettled liabilities.
-Allow for reporting lag, rounding and other account use. Isolate competing
-use or bound it independently. Reconcile across any key reset. Uncertain
-headroom blocks admission. This private check costs one account comparison
-per admission to avoid an unapproved purchase (R-STUDY-OVERRUN).
+funding unless existing credits suffice.** The [owner manages billing](../decisions/owner-decisions.md#owner-manages-billing-lead-tracks-inference).
+For a yes, the owner must allow for key limits, competing usage, reporting
+lag and any [automatic purchase threshold](../acceptance/2026-12-26-wilderness-workspace-fees-1595.md#which-charges-apply)
+over the full $40. The lead checks the approved terms and ledger at
+each admission, including reported costs and unresolved exposure.
+If coverage becomes uncertain, hold. This adds one condition to the
+funding decision to avoid unapproved purchases (R-STUDY-OVERRUN).
 A different funding basis needs its own explicit terms.
 
 Record both decisions before any live packaging, envelope creation or
@@ -61,10 +60,10 @@ one full chain plus checks of contrary cases.
 
 | Verdict | What would settle it |
 | --- | --- |
-| Gameplay | Reach 36 elapsed game hours on one survivor and show the first commitment producing a resource or skill that is used for a distinct visible consequence on a later game date after a cut or Resume. Record justified revision, abandonment, recovery, loss and repeated setup separately. Waiting alone never passes. |
-| Operations | Visible build and rating evidence, normal stop and sealed custody, verified save, same survivor and clock on the one clean Resume, confirmed drain and matching frozen publication, final evidence package and no unaccounted input. Wrong setup, failed closeout or identity mismatch fails its lane. |
+| Gameplay | Reach 36 elapsed game hours on one survivor. Show the first commitment producing a resource or skill, then a context cut or clean Resume, then use of that output for a distinct visible consequence on a later game date than production. Record justified revision, abandonment, recovery, loss and repeated setup separately. Waiting alone never passes. |
+| Operations | Visible build and any displayed rating, normal stop and sealed custody, verified save, same survivor and clock on the one clean Resume, confirmed drain and matching frozen publication, final evidence package and no unaccounted input. Wrong setup fails operations and invalidates Benchmark credit. Preserve observations. Obscured requirements stay unknown. Failed closeout or identity mismatch fails operations. |
 | Cadence | Report the [seven measures](../acceptance/2026-12-26-visible-progress-1568.md#recomputing-the-seven-measures), timings of cited effects and exclusions. Missing data stays incomplete. No useful-rate threshold. |
-| Cost | Reconcile all lanes, holds, unresolved exposure, key delta and final revocation. Report actual charges separately. Unbounded or unexplained charges block continuation. |
+| Cost | Reconcile all lanes, holds, unresolved exposure, any owner-supplied key delta and final revocation. Record missing corroboration. Report actual charges separately. Unbounded or unexplained charges block continuation. |
 | Spectator | Apply C-SPECTATOR and the frozen probe on each admission, including visible operation and independent Pause availability. A failed sample fails its lane. Sampling cannot establish continuous parity or enjoyment. |
 
 Score through the first verified game clock observation at or beyond
@@ -116,8 +115,9 @@ Keep brief setup status in situation and lifecycle summaries. If interrupted
 in creation, continue from the visible stage while authorized. At the first
 visible controllable world view this constraint expires permanently. Keep
 it out of later goals and searches. A cut or handoff never renews it.
-With an existing survivor, including on clean Resume at the title screen,
-never enter New Game. Load only the existing save on Resume. Before
+Once initial creation begins, never enter New Game again. Never create a
+replacement. Death is terminal. Stop and report it. On any clean Resume,
+load only the existing survivor. A missing or unusable save is terminal. Before
 advancing, compare the visible identity, game clock and a persistent detail
 to the carried baseline. Stop and report any mismatch or missing evidence
 without starting again.
@@ -157,7 +157,7 @@ the forecast nor the trigger caps a sitting. Missing usage can end the study
 before reload. No reserve guarantees a save or a clean stop.
 
 Use [conservative continuation](../contracts/run-ledger.md#conservative-continuation)
-with the verified study ledger, `--envelope 40 --forecast-largest 14
+with `--study 1589`, the verified `--spend-ledger` and `--envelope 40 --forecast-largest 14
 --finish-reserve 9 --min-finish-reserve 6 --min-remaining-seconds 9000`.
 The opening conservative margin is $3. For the one possible Resume,
 replace the forecast with all-lane conservative cost A. Require
@@ -177,7 +177,7 @@ the allowance under those assumptions.
   other native work. Apply [campaign admission](../workflows/campaign-admission.md)
   and [supervision](../operations/campaign-supervision.md) to the exact clean
   source and reviewed inputs. Verify unchanged prices, tiers, search exclusion,
-  account, at least 10 GiB free, [reader and image capacity](../acceptance/2026-12-26-wilderness-benchmark-feasibility-1588.md#capacity-and-price)
+  workspace routing, at least 10 GiB free, [reader and image capacity](../acceptance/2026-12-26-wilderness-benchmark-feasibility-1588.md#capacity-and-price)
   and actor isolation. Start empty after preserving prior
   data. Require matching build, browser, sandbox, lock, current evaluator
   and independent Pause evidence. Resolve reproduced production defects first.

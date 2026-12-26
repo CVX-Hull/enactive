@@ -19,7 +19,8 @@ account change or replication. No new gameplay evidence.
 The financial decision concerns the entire allowance. Even the opening
 requires $37 at the proposed settings. A projected $17 in charges cannot
 establish affordability. The lead compared key headroom and available
-credits above any automatic purchase threshold privately at 19:43 UTC.
+credits above any automatic purchase threshold privately during preparation only.
+[Billing remains with the owner](../decisions/owner-decisions.md#owner-manages-billing-lead-tracks-inference).
 No balance, billing setting or key detail is published. Keep funding on
 hold until the existing-credit condition is established for admission.
 
@@ -60,8 +61,8 @@ Context was the unmodified guide (`0970cde8`). Joined the complete
 Benchmark profile (`a61b7183`), the [assignment block](../design/multi-day-progress.md#player-assignment)
 and the four unquoted paragraphs of clause 2 with one blank line
 between parts and a final LF. The last part matched the prior exit
-text. The 6,164 UTF-8 bytes hashed to
-`4771950812e5f1732cdea3c3987f96e70afa8de8257bed339beb9133c295b9e2`.
+text. The 6,248 UTF-8 bytes hashed to
+`911e7ac23fd5ea22d3405fa3b1838f6a5ba867f1056caa3a8e77968caaa923a8`.
 
 Reused the [profile fixture](../../tools/player_host/test/llm-surfaces-matrix.test.mjs)
 in a local copy with that preview as the Benchmark input. Checked
@@ -69,7 +70,9 @@ the full trimmed assignment in the first user message on all four
 requests, including after the forced cut. The system and tool prefix
 stayed identical across requests and profiles. The stale-plan reminder
 and stop ID remained visible. The binding narrows optional traits to none,
-expires at control and excludes fallback. The inherited reference to
+expires at control and excludes fallback. The initial preview did not
+explicitly forbid a restart after death. The revised text makes death
+terminal and prohibits replacement. Both previews passed the wire check. The inherited reference to
 carried anchors requires none. No scoring, target or spending instructions
 enter the assignment. No shared prompt, tool, trust boundary or curator
 change. These checks exercise serialization. Model compliance is open.
@@ -138,7 +141,10 @@ including the broker's search exclusion. No assumption of a cache hit,
 Flex discount or successful service.
 
 Repeated the [reserve cases](2026-12-26-wilderness-price-coverage-1593.md#finish-and-one-possible-resume)
-in temporary test ledgers with a loopback stand-in. All three routes
+in temporary test ledgers with a loopback stand-in and the selected
+inputs. The $14 stop latched once at $8.50424 settled plus two full
+holds, even after release. Three full finish exposures fit. The fourth
+was refused. All three routes
 held $2.74788 each. Simulated usage settled separately. With one full
 finish exposure, $8.50 ordinary spend passed by $0.00424 and $8.51
 failed by $0.02576. Two left $3.50424 of reserve and failed. Exactly
