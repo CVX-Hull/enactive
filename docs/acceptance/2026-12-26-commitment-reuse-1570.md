@@ -63,8 +63,11 @@ The original operational failures remain.
 - **Next-day skill use.** The independent read followed this thread beyond
   the original 79–99 interval. This additional example did not decide
   feasibility. At 397 → 13314, intermediate practice shows archery 2/2
-  but lacks a suitable bow and target. v92 parks p32. By v106 the plan
-  specifies a recurve and marked bale. On day 62, 656 → 23292 shows
+  but lacks a suitable bow and target. v92 parks p32. It remains parked
+  at cuts 434, 484 and 519, then reactivates at v100. After another
+  pause in the plan, v106 specifies a recurve and marked bale.
+  652 → 22938 shows both requirements now met. This is recovery of
+  a blocked goal across cuts. On day 62, 656 → 23292 shows
   intermediate practice at 99% and 657 → 23352 confirms completion.
   659 → 23399 still shows archery 2. The recipe calls for makeshift arrows,
   so this does not establish use of the later crude batch.
@@ -79,8 +82,9 @@ The original operational failures remain.
 - **Recovery.** v79 reactivates p23. At 205 → 8322 the log connects the
   92% workpiece to ten arrows. Across the cut at 206, 208 → 8407 shows
   the arrows staged and axe back in hand. v81 turns to carrying equipment.
-  Completion preceded the second cut. This is evidence of continuation
-  across cuts, not proof that Resume restored an interrupted craft.
+  The cuts bracket the entire interruption and completion.
+  No cut or Resume intervened between darkness and renewed work.
+  Recovery of an interrupted craft across a boundary remains unverified.
 
 ### Wilderness and transfer
 

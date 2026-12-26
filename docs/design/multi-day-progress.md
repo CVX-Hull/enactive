@@ -12,8 +12,7 @@ scope: 'One default-stat start testing next-day reuse of player-chosen work (#15
 One bounded start is worth considering if the decision is whether to
 replicate a visible chain of self-directed work. The [offline cases](../acceptance/2026-12-26-commitment-reuse-1570.md)
 include selected next-day skill use. Whether the first eligible project
-will yield that result remains open. Hold
-replication until the first result. The forecast is about $17 settled with
+will yield that result remains open. Hold replication until the first result. The forecast is about $17 settled with
 a $40 ceiling for the core. This is a design only. No spend request,
 assignment change, packaging or run authorization.
 
@@ -31,8 +30,8 @@ changes or renewal at a cut, handoff or Resume. The objective leaves what to
 pursue and revise to the player. Keep scoring outside player and curator.
 
 Follow the first player-chosen commitment to acquire, make or improve
-something for later use after setup, in order
-of plan revision and item position. Include every later disposition, even
+something for later use after setup, in order of plan revision and
+item position. Include every later disposition, even
 if the player changes aim. Record other projects separately. No replacement
 of a failed first case by a better example. Apply the
 [observer rubric](../acceptance/2026-12-26-commitment-reuse-1570.md#the-test-before-pricing)
@@ -48,9 +47,13 @@ one full chain plus checks of contrary cases.
 | Cost | Reconcile all lanes, holds, unresolved exposure, key delta and final revocation. Report actual charges separately. Unbounded or unexplained charges block continuation. |
 | Spectator | Apply C-SPECTATOR and the frozen probe on each admission, including visible operation and independent Pause availability. A failed sample fails its lane. Sampling cannot establish continuous parity or enjoyment. |
 
-Death before the endpoint is gameplay failure. With adequate coverage through
+Score through the first verified game clock observation at or beyond
+36 elapsed hours, inclusive. Count no later effects. Exclude finish-up
+and any reload-only check, even if the clock advances during either.
+If a gap spans the deadline and the order of events matters, mark it
+unknown. Death before the endpoint is gameplay failure. With adequate coverage through
 36 hours, no qualifying chain is a negative result even after sensible
-abandonment. Record lack of opportunity separately. Missing essential
+abandonment or no opportunity. Tag the latter separately. Missing essential
 evidence, ambiguous linkage, or an earlier operational, time or money stop
 censors the unresolved question. Retain known failures even if another
 lane is censored. Use finalized [clock and continuity evidence](../contracts/evaluation-record.md)
@@ -71,7 +74,8 @@ at its observed prices, subject to a new freeze. These are historical-rate
 scenarios. Use a fresh opening and at most one clean Resume. Request
 finish-up at the first of 120 wall minutes per sitting, $11 session
 commitment across both lanes, 1,200 seconds before the fixed eight-hour
-expiry, storage pressure or 36 elapsed game hours as observed by the operator, regardless of outcome. Keep the existing
+expiry, storage pressure or 36 elapsed game hours as observed by the
+operator, regardless of outcome. Keep the existing
 600-second grace, 420-second drain and quiescence. A transient hold can
 trigger early and finishing can add charges. Preserve Emergency Pause.
 An early target in the opening still requires a clean reload check if
@@ -90,12 +94,13 @@ safety and spend per hour need not persist.
 For each start separately, forecast $12 as the largest admission, allowing
 room above the roughly $8.27 per sitting implied by #1558. Plan a $40 study
 and equal rolling ceiling including $3 for finish-up. Optional independent
-replication in a separate study adds about $17 expected and at most $40
-authorized, or about $34 and $80 combined. No pooling or rollover.
+replication in a separate study adds about $17 expected and a proposed $40
+ceiling, or about $34 and $80 combined. No pooling or rollover.
 
 Apply [ledger admission](../../tools/run_ledger.py) and the
 [broker rules](../operations/campaign-run.md#spend-authorization).
-The initial conservative margin is $40 − 2 × $12 − $3 = $13.
+Before any admission, the receipt-only margin is $40 − 2 × $12 = $16.
+Protecting the $3 reserve leaves $13 conservative headroom.
 After one sitting replace the forecast by actual all-lane conservative
 cost A, including receipt floors and unresolved exposure. Subtract A,
 twice A and remaining reserve R from $40. The examples assume that other entry conditions hold.
@@ -103,12 +108,14 @@ twice A and remaining reserve R from $40. The examples assume that other entry c
 | First sitting | R | Resume margin | Arithmetic decision |
 | --- | ---: | ---: | --- |
 | $8 settled including $0.10 finishing, no exposure | $2.90 | $13.10 | Fits |
-| $12 including holds still exposed, full reserve | $3 | $1 | Fits |
-| $12 settled plus $1 unresolved, full reserve | $3 | −$2 | Stop |
+| $12 including non-finish `missing_usage` exposure, full reserve | $3 | $1 | Fits |
+| $12 settled plus $1 non-finish `missing_usage` exposure | $3 | −$2 | Stop |
+| Any `held` or `dispatched` row | Any | Unavailable | Stop |
 
-Margin is a test for entry. It is neither the remaining balance nor a
-guaranteed allocation. Require both study and rolling checks, verified
-bindings, no active holds, explicit admission, more than 9,000 seconds
+The first example leaves $32 of the ceiling, of which $2.90 remains
+protected. The $13.10 entry margin does not allocate the next sitting.
+Require the study rule and explicit conservative admission, verified
+bindings, no active holds, more than 9,000 seconds
 left before Resume and reserve at least the larger of $1 and prior
 finish spend. Stop on a failed gate. The owner controls the separate
 provider hard cap.
@@ -122,7 +129,9 @@ prices, context and storage fit, retained-bundle evaluation and
 The six prior admissions project roughly 1,380–1,410 foreground attempts
 per two hours from ledger attempts and receipt seconds. At #1558's
 ratio of captures to attempts that is about 1,260 captures per sitting.
-Allow for automatic records, cuts, retries and larger images. At 250 KiB
+The six sealed session stores average 132–207 KiB per capture by
+`sum(sources.bytes) / count(*)`. Allow for automatic records, cuts,
+retries and larger images. At 250 KiB
 per frame two such sittings use about 615 MiB for one PNG copy. Budget
 multiple copies, saves, journals, evaluator stores and the finish margin.
 Keep all frames, check at least 10 GiB free and reforecast at Resume.
