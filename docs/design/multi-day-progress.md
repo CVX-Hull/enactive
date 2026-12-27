@@ -1,6 +1,7 @@
 ---
 owner: lead
 status: historical
+replacement: docs/acceptance/2026-12-27-wilderness-benchmark-1589.md
 date: '2026-12-26'
 scope: 'Approved one-start Wilderness Benchmark assignment, limits and prospective scorecard (#1589)'
 ---
@@ -12,8 +13,6 @@ scope: 'Approved one-start Wilderness Benchmark assignment, limits and prospecti
 Follow the first project in one default-stat start. The [earlier examples](../acceptance/2026-12-26-commitment-reuse-1570.md)
 show selected next-day skill use. They leave open whether the player's
 first eligible project will pay off. Four hours may run out first.
-
-The [completed run](../acceptance/2026-12-27-wilderness-benchmark-1589.md) used both approvals. No further play is authorized.
 
 ## Two decisions for #1589
 

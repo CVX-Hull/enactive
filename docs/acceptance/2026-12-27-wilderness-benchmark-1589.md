@@ -245,7 +245,23 @@ notes, gate and settlement snapshots, samples, evaluations and cadence
 joins. Full evidence verification passed. Recompute with
 `tools.evaluate evaluate-run` using each player store and CDDA binding,
 `evaluate-lineage` in opening order, `tools.endurance_eval` and
-`tools.eviction_prefix_replay`. The retained `review/cadence.py` uses
-the corresponding closed session as S and the evaluation directory as
-D with the selected first and last requests above. Paths in the local
-evaluation receipts refer to the original evaluation root.
+`tools.eviction_prefix_replay`.
+
+To reproduce the timing joins without writing to the seals, use the
+repository root as the working directory. Set `S` to the corresponding
+sealed session directory and `D` to a new writable project-local scratch
+directory. From the sealed `review/` folder copy `first-eval`,
+`second-eval`, `first-eviction` and `second-eviction` into `D`.
+In each **copied** evaluation receipt replace `record` with the absolute
+path to its sealed `review/live-eval/<session>/6-cdda-3.sqlite3`.
+Export both variables. Run the sealed `review/cadence.py` with the
+project Python and arguments `first 19 1052 18 492 516 527 528 537 985`,
+then change `S` to the Resume session and use
+`second 8 1367 7 37 38 605 636 1261`. The script writes
+`first-join.json` and `second-join.json` in `D`.
+
+A clean-context reviewer independently read the earlier candidates,
+contrary frames and five verdicts, reproduced the principal cadence
+measures and checked all four manifests. The review agreed on the first
+commitment and the limits of the evidence. It did not repeat native
+qualification or inspect private settings.
