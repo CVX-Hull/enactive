@@ -499,3 +499,29 @@ ul.plain { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; font-size: .
 
 /* Sticky bars never cover the card an anchor or focus scrolls to (the first Lineage card among them). */
 #app section, #app .panel, #app .card { scroll-margin-top: calc(var(--sticky-height) + 52px); }
+
+/* Recorded plan changes stay separate from the live stage and independent control strip. */
+#catch-up { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+#catch-up:hover { border-color: var(--accent); }
+.return-review { overflow: auto; overscroll-behavior: contain; padding: 10px 12px; display: grid; gap: 7px;
+  align-content: start; font-size: .84rem; overflow-wrap: anywhere; }
+.return-review h3 { margin: 0 0 5px; font-size: .95rem; }
+.return-review p { margin: 3px 0; }
+.return-prior { float: right; width: 25%; margin: 0 0 4px 8px; text-align: center; font-size: .76rem; }
+.return-prior img { width: 100%; display: block; background: #000; border-radius: 4px; }
+.return-outstanding { border-top: 1px solid var(--line); padding-top: 6px; }
+.return-picks { display: flex; flex-wrap: wrap; gap: 4px; }
+.return-picks button, .return-frame { color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
+  background: var(--surface); font: 600 .77rem/1.35 var(--body); padding: 5px 8px; cursor: pointer; }
+.return-picks [aria-pressed=true], .return-frame[data-selected=true] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.return-picks button:hover, .return-frame:hover { border-color: var(--accent); }
+.return-moment { display: grid; gap: 6px; }
+.return-frames { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+.return-frame { display: grid; align-content: space-between; gap: 4px; padding: 3px; }
+.return-frame img { background: #000; width: 100%; aspect-ratio: 3/2; object-fit: contain; border-radius: 3px; }
+.return-result { background: var(--sunk); border-left: 3px solid var(--accent); border-radius: 4px; padding: 9px 12px; }
+.return-next { display: grid; gap: 6px; }
+.return-next button { padding: 7px 10px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--fg); text-align: left; font-size: .83rem; }
+.return-next b { color: var(--accent); margin-right: 4px; }
+.return-next button:hover { background: var(--accent-soft); }

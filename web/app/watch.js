@@ -4,6 +4,7 @@ import {html, useEffect, useLayoutEffect, useMemo, useRef, useState, Panel, Pv, 
 import {store, set, framePath, selectedRun, setCursorIndex, setCursorSeq, cursorIndex, goLive, isLive, runStart, setFeedWide,
   recordedPage, runPath, useView, memoryHref, windowAtHead, windowHasEarlier} from './data.js';
 import {findingText, vitalBadges} from './supervise.js';
+import {CatchUp} from './catchup.js';
 import {Inspector} from './inspector.js';
 import {CommitHistory, PlanReader, BriefingText, PrintedCounts, premiseCounts, snapshotAt} from './records.js';
 import {isAlertEntry, isReadTool, isKnowledgeTool, toolLabel, cutTone, uncoveredCut, deliveryWord, deliveryTone, deltaChips,
@@ -502,6 +503,12 @@ const KLASS = e => (e.entry_kind === 'step' ? `step${isAlertEntry(e) ? ' bad' : 
   : e.finding_kind === 'handoff' ? 'handoff' : `alert ${e.finding_kind === 'death' || e.finding_kind === 'custody_stop' ? 'severe' : ''}`);
 
 function StoryFeed() {
+  // Start at the carried work instead of the quit prompt's calls. A targeted step or
+  // inspector still opens in its story. An explicit panel choice lasts for this run.
+  const [open, setOpen] = useState(null);
+  const returning = store.summary.state === 'final' && store.summary.working_state?.initial?.item_count > 0
+    && store.cursor === null && store.inspect === null;
+  const review = (open ?? returning) && hasWorkingState(store.summary);
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [extra, setExtra] = useState({newer: 0, older: 0});
@@ -529,18 +536,21 @@ function StoryFeed() {
     if (!card) { if (box && isLive()) box.scrollTop = 0; return; }
     const top = card.offsetTop, bottom = top + card.offsetHeight;
     if (top < box.scrollTop || bottom > box.scrollTop + box.clientHeight) box.scrollTop = Math.max(0, top - box.clientHeight / 3);
-  }, [seq, filter, needle, store.runId, rows.length === 0]);
+  }, [seq, filter, needle, store.runId, rows.length === 0, review]);
   const storyBox = useRef(null);
   const inspectorOpen = store.inspect !== null && store.feed.some(e => e.id === store.inspect);
   useLayoutEffect(() => {
     if (storyBox.current) storyBox.current.inert = inspectorOpen;
   }, [inspectorOpen]);
   return html`<section class="story panel interp" ref=${storyBox} aria-label="Story feed" aria-hidden=${inspectorOpen ? 'true' : null}>
-    <header class="storyhead"><h2>Continuity</h2><span class="note num" id="story-count">${needle ? `${count(rows.length)} found` : `${count(rows.length)} shown`}</span>
-      <${Segmented} label="Story filter" className="chipset" value=${filter} onChange=${v => reset(() => setFilter(v))}
+    <header class="storyhead"><h2>${review ? 'What changed' : 'Continuity'}</h2>
+      ${hasWorkingState(store.summary) ? html`<button type="button" class="btn" id="catch-up" aria-pressed=${review}
+        onClick=${() => setOpen(!review)}>${review ? 'Story feed' : 'Catch up'}</button>` : null}
+      <span class="note num" id="story-count">${review ? 'Recorded changes' : needle ? `${count(rows.length)} found` : `${count(rows.length)} shown`}</span>
+      ${review ? null : html`<${Segmented} label="Story filter" className="chipset" value=${filter} onChange=${v => reset(() => setFilter(v))}
         options=${FILTERS.map(([value, text]) => ({value, text, id: `story-${value}`, count: counts[value]}))} />
-      <input type="search" id="story-search" placeholder="Search the story" aria-label="Search the story" value=${query} onInput=${e => { const v = e.currentTarget.value; reset(() => setQuery(v)); }} /></header>
-    ${!store.feedMeta ? html`<${Waiting} store=${store} what="the story" />` : html`
+      <input type="search" id="story-search" placeholder="Search the story" aria-label="Search the story" value=${query} onInput=${e => { const v = e.currentTarget.value; reset(() => setQuery(v)); }} />`}</header>
+    ${review ? html`<${CatchUp} run=${store.runId} onStep=${seq => { setOpen(true); set({held: false}); setCursorSeq(seq); }} />` : !store.feedMeta ? html`<${Waiting} store=${store} what="the story" />` : html`
       ${store.feedMeta.source === 'host_trace' ? null : html`<p class="note" id="story-source">No host trace is available for this run, so the story has no intents, costs, context cuts or memory deliveries.</p>`}
       <ol class="storylist" ref=${list} id="story">
         ${from > 0 ? html`<li class="more"><button type="button" class="btn" onClick=${() => setExtra({...extra, newer: extra.newer + MORE})}>${count(from)} newer</button></li>` : null}
@@ -574,5 +584,5 @@ export function Watch() {
   const step = store.steps[cursorIndex()];
   return html`<section class="watchgrid" data-view="watch" data-wide=${store.feedWide ? 'yes' : 'no'} aria-label="Watch">
     <div class="watchleft"><${FeedPlayer} key=${run} run=${run} step=${step} onShown=${setShown} /><${Timeline} />${hasWorkingState(store.summary) ? html`<${WorkingStateDock} displayed=${shown} />` : null}</div>
-    <div class="watchright"><${StoryFeed} /><${Inspector} /></div></section>`;
+    <div class="watchright"><${StoryFeed} key=${run} /><${Inspector} /></div></section>`;
 }

@@ -123,6 +123,18 @@ compact row. Four run tabs organize one selected run:
   premise status, the player's `aim`, consecutive cuts with the active item unchanged, recently closed
   items and changes between verified snapshots. A Context Cut
   card opens the recorded lead and index text for its joined briefing in place.
+  **Catch up** reads the opening and a bounded page of verified plan changes
+  when displayed. It opens by default at the latest view of a finished run
+  with opening items. It checks at most one earlier final run from the
+  same world and lineage. Only an earlier player finish with the same plan
+  digest names the source of the opening plan. A cited picture from that
+  run is context, never proof of a reload. The finish list shows opening
+  IDs still present in the matching final snapshot, including rewritten
+  items. Within the selected run it matches each plan to its trace commit
+  by digest, actor, revision and time. The preceding recorded action and its
+  neighbors keep their own frame identities. Calls sharing a picture are
+  annotations. A plan change describes what the player recorded and cannot
+  establish a game effect. Only selecting a numbered picture moves the playhead.
 - **Memory** browses [exported knowledge](../contracts/spectator-view.md#delivered-knowledge),
   world-state groups with recorded replacement premises, deliveries and citations
   that can open a verified frame. The review count filters articles and facts.

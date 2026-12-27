@@ -98,6 +98,28 @@ test('Watch shows the verified flat plan with premises, recent closures and its 
   await S.shot(page, 'watch-plan-phone');
 });
 
+test('Watch catch-up distinguishes the recorded frame from the later plan without taking over live following', async () => {
+  // R-REGRESSION: an update sharing the last picture can otherwise look like the action that produced it.
+  await open({width: 390, height: 800, mobile: true});
+  await S.visible(page, '#catch-up');
+  await page.focus('#catch-up');
+  await page.keyboard.press('Enter');
+  await S.visible(page, '.return-review [data-change="1"]');
+  const review = await text('.return-review');
+  assert.match(review, /At the start · r0.*p1 · active Reach the trailhead/s);
+  assert.match(review, /#2 · r0.*Step #2.*Survey the trail.*r0 → r1.*p1 · marked done.*p2 · active.*p3 · parked/s);
+  assert.equal(await S.noOverflow(page), true);
+  assert.equal(await page.evaluate(async () => (await import('/app/data.js')).followingLive()), true);
+  await S.until(page, () => document.querySelector('.return-frame[data-step="2"] img')?.naturalWidth > 0);
+  await page.click('.return-frame[data-step="2"]');
+  await S.until(page, () => document.querySelector('#tl').getAttribute('aria-valuetext') === 'Step 2');
+  await page.click('#backlive');
+  await S.until(page, () => document.querySelector('#tl').getAttribute('aria-valuetext').includes('live'));
+  await page.click('#catch-up');
+  await S.visible(page, '#story');
+  assert.equal(await page.$('.return-review'), null);
+});
+
 test('a plan commit in the story opens its own plan, and the playhead shows the plan as of the painted frame', async () => {
   await open();
   const commit = '#story [aria-label="Open the plan of commit r1"]';
@@ -376,6 +398,11 @@ test('All runs groups the same lineage name by world and Compare and Explore req
 test('hostile run, tool, finding and knowledge bytes are rendered as inert text', async () => {
   await open();
   await S.pick(page, fx, 'hostile');
+  // Finished runs with opening work must be discoverable without opening the finish plan first.
+  await S.visible(page, '.return-review [data-change="1"]');
+  assert.ok((await text('.return-review')).includes(fx.hostile));
+  await page.click('#catch-up');
+  await S.visible(page, '#story');
   assert.ok((await page.$eval('#runpick option:checked', n => n.textContent)).includes(fx.hostile));
   await disclosure('#working-state-dock > details');
   await S.visible(page, '[data-plan-item="p1"] [data-plan-ready]');
