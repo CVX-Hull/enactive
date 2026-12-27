@@ -185,9 +185,16 @@ problem. B112 shows two clean portions plus a hot clean one in a second
 bottle. That is tangible progress. B127 again shows no successful
 examination by the salsify. v40 closes the rewritten p9 and opens p10.
 The very next request (147) sends a correction that food and shelter
-still need assessment. The hint is evidence of recognition, with no
-guarantee of correction in durable memory. The original evening reserve
-at camp remains only partly demonstrated.
+still need assessment. The hint acknowledges the gap. Its durable effect
+is unknown.
+
+The reassessment does happen. B161 lists burdock, cattail stalks and
+three clean water portions. Still chilly after waiting by the fire at
+B166, the survivor sets off for enclosed shelter at B167. v44 explains
+the change of destination. B181 shows entry and B187 shows comfortable
+status after a blanket and another wait. The player had grounds to give
+up staying at camp. The original evening reserve there remains only
+partly demonstrated.
 
 No sampled repeat clearly meets all three avoidability conditions.
 No new actionable conflict between retrieved evidence and a decision
@@ -228,7 +235,8 @@ tool time and gaps. It cannot all be assigned to loading the game.
 - **#1558.** Through the repeated bush check 7.052 / 6.501, map
   2.763 / 2.350, westward movement 4.613 / 3.793. The failed check
   itself changed position at 23.708. Travel started at 30.279. From
-  request 1 the camp appeared at B12 by 62.839, fresh water at 141.584,
+  request 1 the campsite label appeared at B9 by 35.551, the chair
+  crossing at B12 by 62.839, fresh water at 141.584,
   and the bottled gain at 629.772. From B81 through B112 recovery
   including fuel and equipment took 167.853 / 143.187.
 
