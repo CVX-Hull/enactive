@@ -142,10 +142,24 @@ is optional guidance under [C-REVIEW](../controls.md), not a mandatory CI gate
 
 ## Milestone review and controls
 
-A milestone finishes only when its outcomes and required evidence lanes pass,
-limitations are explicit and the lead verifies the candidate. Publish a concise
-outcome and evidence update; carry unresolved work forward explicitly. Merge or CI
-success alone does not establish Done.
+Use the existing outcome review. Show the original baseline beside what the
+user can now see or do under comparable conditions. State the size of the
+gain, its cost in occupied time and authorized resources, remaining limitations
+and whether the result justified the investment. Keep unknowns and adverse
+results visible. Explain what will change next.
+
+The lead verifies the integrated result and required evidence against the
+milestone description. Mark **achieved** only when the core demonstration and
+all required lanes pass. Otherwise keep it **open** while a feasible path
+remains within the appetite. At the stop, record **stopped** and the reason,
+including partial delivery or insufficient evidence. Reconcile unfinished
+leaves and their triggers before closing a stopped milestone. Keep its original
+target visible. A closed milestone or a full GitHub progress bar alone says
+nothing about achievement.
+
+State the verdict in the milestone description and link the evidence in the
+Project update. Use existing issue time entries and review evidence. This
+application of C-REVIEW limits false claims without a second report or gate.
 
 The [controls page](../controls.md) states each control's risk, cost and limits, and
 the [control rule](../standards/authority.md#control-review) says when one is

@@ -1,7 +1,9 @@
 ## Problem and result
 
 <!-- The user-visible problem and the resulting behaviour, as one reviewable outcome.
-Scope from the highest changed responsibility down; link the design if a boundary changes. -->
+Relate the result to the milestone baseline where applicable. Say what remains
+unproven. For an experiment, state which decision changed.
+Scope from the highest changed responsibility down and link the design if a boundary changes. -->
 
 ## Issue references
 

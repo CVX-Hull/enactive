@@ -133,6 +133,7 @@ last column names the wrong place a fact is often put.
 | What the owner decided | One row in the [owner decision log](decisions/owner-decisions.md) | Only a sentence in a current page, a banner on a design, or a record of its own |
 | What a run, measurement or study showed | A dated record under `docs/acceptance/` | A current page |
 | What a change did, why, and what was checked | Its pull request and commit message | A dated record |
+| Selected improvement, baseline and effort appetite | GitHub milestone ([shaping](workflows/work-items.md#outcome-focused-iterations)) | A separate roadmap or scorecard |
 | Live priorities, status, owners, blockers and exceptions | Its issue and the Project ([work items](workflows/work-items.md)) | An ADR, a design note or a current page |
 | Unadopted scope | Proposals and design notes | A current contract |
 | Dated rationale | ADRs | |
