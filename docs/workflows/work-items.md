@@ -6,10 +6,12 @@ status: active
 
 # Work items and flow
 
-GitHub Issues own scope, acceptance, the accountable owner, blockers and exceptions.
+A GitHub milestone owns the improvement selected for demonstration and its
+effort limit. Issues own the strategic outcomes and each contribution’s scope,
+acceptance, accountable owner, blockers and exceptions.
 Project `#2` owns the authoritative `Status` for leaves and `Horizon` for outcomes.
 Ignore GitHub's separate repository-level REST `issue.status` field. Pull requests own implementation,
-checks and review. There is no other tracker: the Project and the issues are the only
+checks and review. GitHub holds the only
 list of open outcomes and work, and no page in the repository lists them. The
 [tracking and dossier decision](../decisions/owner-decisions.md#tracking-research-dossier-governance-2026-12-25)
 sets this division of responsibility.
@@ -21,22 +23,53 @@ measurement or review made during one may still be a dated record of its own
 
 | Scale | Home |
 | --- | --- |
-| Outcome | An issue labelled `outcome` whose children carry execution; it owns the outcome's acceptance and limitations |
-| Leaf | One issue for one independently reviewable result |
+| Strategic outcome | An issue labelled `outcome` whose children carry execution; it owns the outcome's acceptance and limitations |
+| Milestone | One demonstrable improvement across the contributing issues, with the original baseline and target in the milestone description |
+| Leaf | One independently reviewable contribution under its primary outcome. Assign it to the milestone it serves and link other outcomes that share its work |
+| Experiment | A question inside a leaf. Give it a separate issue only for an independently useful decision with an owner and a stop |
 | Change | One pull request per leaf, or one for a coordinated S-MIGRATION batch |
 | Runtime attempt | A frozen finite run; its run record owns the evidence |
 
 ## Outcome-focused iterations
 
-Choose a valuable, inspectable outcome, not a number of cards, PRs or attempts. Shape a
-required core, explicitly optional scope and a stop or rescope condition. Include work
-only when it serves the goal, resolves a concrete risk or dependency, or shares setup
-cheaply. Fund the reuse research, design, implementation, integration, checks, evidence,
-review, current documentation and cleanup inside the outcome. Capability outcomes end
-with the promised behaviour and evidence; discovery outcomes end with the named decision
-or a stop condition. A negative investigation can complete its research goal; it never
-satisfies a failed feature acceptance. If the core cannot fit, rescope or split it;
-reduce optional scope before weakening required quality or evidence.
+**Choose the improvement.** Start with the [charter](../charter.md#purpose-and-success)
+and the gap between today's strongest demonstrated capability and what the
+user should experience next. Name the beneficiary and describe the difference
+someone could see in a before-and-after demonstration. Distinguish an isolated
+success from repeatable behavior. Link existing evidence and retain contrary
+cases. A broad strategic outcome can span multiple milestones.
+
+**Shape the milestone in GitHub.** Use the description to answer four questions.
+
+- What happens today, and under which conditions?
+- What must improve, by how much or by what observable test? Specify the
+  comparison, the required demonstration and what must stay safe and usable.
+- How much occupied lead time is the result worth, including verification
+  and cleanup? Distinguish this appetite from a forecast. Name optional scope
+  and any separate quota, funding or authorization dependency.
+- What would cause us to change course or stop? If the core cannot fit,
+  cut optional work first. Make a changed target explicit and preserve the
+  original verdict. An extension needs a deliberate new commitment.
+
+**Pull work toward the demonstration.** Select the smallest useful change
+that could deliver part of the improvement or remove a demonstrated obstacle.
+Keep strategic issues open across milestones. Put contributing leaves in the
+milestone, each under one primary parent. Link related issues for shared
+fixtures, runs and reviews. Reserve native dependency edges for prerequisites
+that actually prevent the work. Keep distinct acceptance decisions even when
+one setup exercises several of them.
+
+At the existing checkpoints, compare observed effects with the target. Keep,
+change or drop the proposed solution. Name the decision an experiment can
+change before investing in it. Fold a diagnostic into the change it informs
+when they share evidence and ownership. A study, campaign or PR does not
+automatically earn a milestone. Stop when further investigation cannot change
+the decision. Keep necessary maintenance visible without inventing a product
+gain for it.
+
+Use [occupied time](#occupied-lead-time) to compare investment with the
+appetite and allocation. Judge value separately at [milestone review](review.md#milestone-review-and-controls).
+A time allocation grants no gameplay, spending or export authority.
 
 ## Status, fields and dates
 
@@ -87,11 +120,11 @@ Describe what is built, what is decided and what comes next.
 
 ## Problem
 
-Name the problem and the intended result.
+Name the problem, who benefits and the improvement or decision this serves.
 
 ## Acceptance
 
-State the observable result and the evidence that will establish it.
+State the observable result, comparison and evidence. Link the milestone when applicable.
 
 ## Owner and paths
 
@@ -99,7 +132,7 @@ Name the accountable owner and affected paths or boundaries.
 
 ## Stop condition
 
-State when to stop or rescope.
+State when to stop or rescope and what a negative result changes.
 
 ## Owner decision needed
 
@@ -122,7 +155,11 @@ Include at most three dated acceptance records.
 - **Discovery or research leaf** names the question or decision, the evidence that can settle it and the stopping rule.
 - **Campaign or run leaf** names the frozen run inputs and limits, outcome evidence and stopping rule.
 
-A leaf is Ready when the brief is complete and required owner decisions are made.
+A leaf is Ready when the brief is complete and required owner decisions for
+its scope are made. Prefer work that advances the active milestone. Count work
+through review and validation as in progress. Finish or unblock it before
+opening another integration slice. At handoff name the next action on aging
+work or return it to Backlog with its trigger.
 Use the [approval request requirements](../operator-permissions.md#requesting-owner-approval)
 for open decisions and the [brief template](../standards/agents.md#brief-template) for
 a worker handoff.

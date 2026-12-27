@@ -6,15 +6,20 @@ status: active
 
 # S-WORK Reviewable and proportionate changes
 
-Keep one integration queue and a bounded number of active outcomes in GitHub.
-Shape [outcome-focused iterations](../workflows/work-items.md#outcome-focused-iterations)
-with a required core, optional scope, effort appetite and explicit completion or
-stop/rescope conditions. Include relevant research/reuse, design, integration,
-verification/validation, review, current docs and cleanup in the scope and forecast.
-Use small integrated changes and inexpensive feedback within the larger outcome;
-neither a task nor a runtime attempt automatically defines an iteration. Required
-quality/evidence cannot become optional scope; a successful investigation is not
-delivery of a capability it found unsuccessful. C-REVIEW checks selection and fit.
+Judge progress by a demonstrable change in what the player or operator can
+do. Follow the [owner’s decision](../decisions/owner-decisions.md#outcome-milestones)
+and [outcome-focused iterations](../workflows/work-items.md#outcome-focused-iterations).
+Keep one active product milestone and one integration queue. A milestone can
+serve several strategic outcomes. Give it a baseline, an observable improvement,
+an effort appetite and a stopping decision. Keep the result stable while adapting
+the means. Include research, integration, review, evidence, delivery and cleanup
+in that appetite.
+
+Use small, independently useful changes. An experiment can rule out a solution
+and a run can expose a failure. Close the corresponding work honestly and
+keep the capability gap visible. Neither result earns delivery credit by itself.
+Keep safety, quality and evidence requirements intact when reducing scope.
+
 For gameplay, authentic useful development play is the primary behavioral feedback
 loop. Use focused offline checks to isolate observed failures and protect changed
 boundaries; follow the [gameplay feedback policy](../workflows/development.md#gameplay-as-the-primary-feedback-loop)
@@ -56,13 +61,10 @@ and relevant checks. New boundary/guarantee/dependency changes need design revie
 changes to user constraints or substantial new commitments require user input.
 Do not invent approval gates for routine authorized work.
 
-A milestone finishes when its stated outcomes and relevant validation are met,
-known limitations are explicit and the lead verifies evidence. Fast development
-checkpoints improve reviewability and expose actual integration failures before
-full qualification; preserve unsuccessful attempts. Use the development-first
-checkpoint table rather than treating every attempt as formal acceptance. Review
-the stopping policy as well as the success criteria: finite development must allow
-useful investigation without granting deployment acceptance or erasing limits.
-Review should improve overall code health without indefinite polish or stylistic vetoes.
+At [milestone review](../workflows/review.md#milestone-review-and-controls),
+compare the delivered experience to the original promise. Only verified gains
+meeting the required criteria count as achieved. Preserve failed attempts and
+distinguish a stopped milestone from a delivered one. Use the development-first
+checkpoint table for proportionate review and avoid indefinite polish.
 
 [Standards index](../engineering.md).

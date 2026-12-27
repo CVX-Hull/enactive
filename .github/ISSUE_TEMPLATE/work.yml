@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Search existing issues and describe one reviewable outcome. Proposals are not commitments.
+        Search existing issues and the [active milestone](https://github.com/CVX-Hull/enactive/milestones). Describe one contribution. Proposals are not commitments.
         An issue has one current description: when things change, replace it instead of adding a section (docs/workflows/work-items.md). Owner decisions go in docs/decisions/owner-decisions.md.
         See the [Ready brief and execution capacity](https://github.com/CVX-Hull/enactive/blob/main/docs/workflows/work-items.md#ready-brief-and-execution-capacity) for command-line or automated creation and grooming rules for leaves and outcomes.
         Redact secrets and private data; use the security policy for suspected vulnerabilities.
@@ -20,14 +20,14 @@ body:
     id: outcome
     attributes:
       label: Problem and intended outcome
-      description: Who benefits and why? Name one capability, qualification/repair outcome or discovery/enabler decision. A proposal need not resolve every Ready decision yet.
+      description: Who benefits and what should improve over today? Link the outcome it serves. For an investigation, name the decision it can change.
     validations:
       required: true
   - type: textarea
     id: acceptance
     attributes:
       label: Acceptance
-      description: Describe what someone can observe to judge success or failure, and what evidence supports that judgment.
+      description: What could someone see or do differently? Give a comparison and the evidence for success, failure or an inconclusive result.
     validations:
       required: true
   - type: textarea

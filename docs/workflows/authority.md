@@ -59,8 +59,9 @@ for completed issues with `is:issue is:closed reason:completed updated:<@today-3
 Keep merge-to-Done disabled. Use close-to-Done only if it preserves cancelled
 and duplicate dispositions.
 
-At a meaningful checkpoint, update the Project with outcomes achieved, next
-outcome, risks/blockers, decisions needed and evidence links. Give consequences
+At a meaningful checkpoint, link the current milestone from the Project
+update. Explain progress against the baseline, the next demonstration,
+risks, blockers, decisions needed and evidence links. Give consequences
 in plain language; implementation detail belongs behind links. Routine authorized
 work continues; changed user constraints or substantial commitments need user input.
 
