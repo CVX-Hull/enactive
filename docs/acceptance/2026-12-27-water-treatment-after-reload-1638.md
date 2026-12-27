@@ -10,7 +10,7 @@ scope: 'The first independent project across one ordinary Authentic save and Res
 
 ## At a glance
 
-**Milestone 12 stopped.** Erasmo Wilkerson brought a pot into the
+**[Milestone 12](../decisions/owner-decisions-archive.md#return-to-progress) stopped.** Erasmo Wilkerson brought a pot into the
 second sitting, found water and looked for heat. He made it back
 to shelter A-23 alive. The pot satisfied a tool requirement. There
 was no verified treatment or newly safe supply. The first eligible
@@ -235,10 +235,14 @@ Outstanding requests can push exposure past it.
 | Opening | 21:35:12.939 | 22:24:35.397 | 22:26:40.372 | $11.496186050 / $11.571574000 |
 | Resume | 22:27:19.762 | 23:17:12.388 | 23:18:29.125 | $11.782831075 / $11.831820000 |
 
-| Sitting | Player subtotal | Curator subtotal | Unknown exposure |
-| --- | ---: | ---: | ---: |
-| Opening | $2.694058900 | $0.676419475 | $2.74788 |
-| Resume | $2.836266150 | $0.784560275 | $2.74788 |
+Combine [the two player subtotals](../../data/evaluation/runs.jsonl)
+for study 1638 with these additional amounts from the authorization
+ledger. Only the curator subtotal contributes to reported cost here.
+
+| Sitting | Curator subtotal | Unknown exposure across lanes |
+| --- | ---: | ---: |
+| Opening | $0.676419475 | $2.74788 |
+| Resume | $0.784560275 | $2.74788 |
 
 - Opening player requests 241–242 released before dispatch on TLS
   deadlines. A curator stream returned a 503 overload event without
@@ -252,7 +256,7 @@ Outstanding requests can push exposure past it.
   $2.74788 remained fully counted. With no active holds, $5.96119565
   protected for finish and 18,473 seconds left, headroom was
   $5.683729225. No policy or runtime change. The opening
-  [run receipt](../../data/evaluation/runs.jsonl) is complete for the
+  run receipt is complete for the
   player lane alone.
 - On Resume actor 1 request 644 met a 403 classified as moderation,
   without usage. No inference about the cause. The supervisor's
