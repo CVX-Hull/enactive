@@ -67,8 +67,9 @@ repeat or carried work could be assessed.
   Only four pinned configuration files seeded the new one. The runtime
   and adapter inputs matched #1589. Reused that verified bridge and
   native, pipeline, lock and rehearsal checks. No new native build.
-- The frozen Pi player used Terra Medium with OpenAI then Azure standard
-  via OpenRouter. The curator selected OpenAI Flex with the existing
+- The Pi player used Terra Medium via OpenRouter. The frozen standard
+  route listed OpenAI then Azure. All 14 player responses reported
+  OpenAI. The curator selected OpenAI Flex with the existing
   escalation. The browser was signed out. The [owner confirmed continuity](../decisions/owner-decisions-archive.md#shelter-workspace)
   with the [inspected workspace](2026-12-26-wilderness-workspace-fees-1595.md).
   Fresh authenticated access, catalog and endpoint comparisons matched
