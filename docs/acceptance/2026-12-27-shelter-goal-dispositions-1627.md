@@ -251,8 +251,13 @@ $2.74788 maximum holds. The opening forecast and each sitting's stop
 trigger were $11 including active commitments. Conservative headroom
 was $2 at start and $12.67825355 at Resume, with $5.9764972 finish
 reserve and 18,106.698 seconds remaining at Resume. Reconstructed peaks
-from hold timestamps were $9.140844225 and $8.681965925. Those are
-estimates. Both stops used the planned 55-minute clock.
+from hold timestamps were $9.140844225 and $8.681965925. Estimate each
+session from invocation to exit using `review/s02.settled`. Start at
+zero. Add `hold_usd` at `created_wall` and add `settled_usd` minus
+`hold_usd` at `updated_wall`. Take the maximum running total in time
+order, sorting ties by signed change. Both stops used the planned
+55-minute clock. Stop times use the request's `observed_at`, while
+invocation and exit use event wall times, rounded to milliseconds.
 
 | UTC on 27 December | Invocation | Stop requested | Exit | Curator charge |
 | --- | --- | --- | --- | ---: |
@@ -296,12 +301,15 @@ hash verification passed. Use `review/qualification` for preflight,
 settlement snapshot for holds. The frozen issue, protocol and contemporaneous
 observations are in `review/`.
 
-Copy the sealed review directory to project-local scratch under
-`.runtime/`. Set `D` to that copy and `S` to each respective sealed
-session directory. In the scratch `first-eval` and `second-eval`, point
-`record` at the matching `live-eval/<session>/6-cdda-3.sqlite3` under
-the copy. Run the following from the repository root, changing `S`
-between pairs. Compare the joins with the sealed originals.
+Copy the inner `review/` directory to a fresh direct child of
+`.runtime/` so the browser script can resolve its relative import.
+Export `D` as the absolute path to the copy. Make the copy owner-writable
+with `chmod -R u+w "$D"`. Leave the seals untouched. In the scratch
+`first-eval` and `second-eval`, point `record` at the absolute path to
+the matching `live-eval/<session>/6-cdda-3.sqlite3` under the copy.
+Export `S` as the respective sealed session directory for each pair
+below. Run from the repository root. Compare the two resulting joins
+with the sealed originals.
 
 ```sh
 .venv/bin/python "$D/timing.py" 1,19,2 2,21,3
@@ -312,8 +320,16 @@ between pairs. Compare the joins with the sealed originals.
 ```
 
 For recorded viewing use copies of the two sessions named as in the
-run ledger under a scratch runs root. Serve the recorded page on
-loopback port 8765. Run `node "$D/recorded.cjs" "$D/first.steps"` and
+run ledger under a scratch runs root. Set `RUNS` to that parent.
+Serve the [recorded page](../operations/start-observe.md#recorded-browser-entry)
+on loopback port 8765.
+
+```sh
+.venv/bin/python -m harness.viewer --recorded-page --root "$D/live-eval" --runs "$RUNS"
+```
+
+In a second shell with the same `D`, run
+`node "$D/recorded.cjs" "$D/first.steps"` and
 repeat for `second.steps`. Compare the settled fields with the two
 `.watch` files. Interim loading states may vary.
 
