@@ -794,6 +794,62 @@
       },
       "visibility": "private"
     },
+    "authentic-project-1638-cbe16199-campaign": {
+      "availability": "present",
+      "bytes": 2169,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-water-treatment-after-reload-1638.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "97eb41773f976afce46bdaee9f32e29ac5347a831853c47e89de5360d222aa34",
+      "note": "#1638 Authentic water project complete session, frame pair and trace projection receipts (cbe16199)",
+      "sources": {
+        ".": "tools.campaign_evidence package@cbe16199"
+      },
+      "visibility": "private"
+    },
+    "authentic-project-1638-cbe16199-review": {
+      "availability": "present",
+      "bytes": 12196987,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-water-treatment-after-reload-1638.md"
+      ],
+      "files": 87,
+      "manifest_sha256": "27c56488d516287d96b8edc3bb2feb5f6ff9a68c95eff555b5286a9929190d0e",
+      "note": "#1638 Frozen decision, checks, custody, authorization ledger and revocation, timing joins, evaluations, matched Watch and unaided trial",
+      "sources": {
+        "review": "cbe16199"
+      },
+      "visibility": "private"
+    },
+    "authentic-project-1638-cbe16199-s01": {
+      "availability": "present",
+      "bytes": 128317203,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-water-treatment-after-reload-1638.md"
+      ],
+      "files": 761,
+      "manifest_sha256": "b774790e94f2c41ed99564666f004c61192e480b321ed81f95dab65be348cb5f",
+      "note": "#1638 Authentic water project s01 raw closed session and runner (cbe16199)",
+      "sources": {
+        ".": "cbe16199"
+      },
+      "visibility": "private"
+    },
+    "authentic-project-1638-cbe16199-s02": {
+      "availability": "present",
+      "bytes": 126068752,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-water-treatment-after-reload-1638.md"
+      ],
+      "files": 766,
+      "manifest_sha256": "f74db6eddd8881d2ff2212c5ac7068fc46c31b4aa857cc0a0a2d49a3e90935bb",
+      "note": "#1638 Authentic water project s02 raw closed session and runner (cbe16199)",
+      "sources": {
+        ".": "cbe16199"
+      },
+      "visibility": "private"
+    },
     "authentic-shelter-1625-65165fd8-campaign": {
       "availability": "present",
       "bytes": 1408,
