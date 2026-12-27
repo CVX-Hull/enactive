@@ -3867,6 +3867,20 @@
       },
       "visibility": "private"
     },
+    "wilderness-lossless-1615": {
+      "availability": "present",
+      "bytes": 6891745,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-wilderness-lossless-requests-1615.md"
+      ],
+      "files": 9,
+      "manifest_sha256": "01770f7c85c9ec1337f905bbfffdef01f9fde9e54d5a74039475104e6d539c19",
+      "note": "Offline #1615 replay, frozen plan, baseline checks, focused host tests, one-off analysis and local timing samples at 9fb4f647. Canonical PNGs and host traces remain in the original #1589 seals.",
+      "sources": {
+        ".": ".runtime/lossless-1615@9fb4f647"
+      },
+      "visibility": "private"
+    },
     "withholding-measure-653": {
       "availability": "present",
       "bytes": 53900874,
