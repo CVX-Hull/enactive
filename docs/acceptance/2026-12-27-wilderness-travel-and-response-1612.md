@@ -131,6 +131,28 @@ first chunk rose from 3.002 to 5.209 s. The same direction held for
 cache state, task and service conditions can all vary. Nothing here
 measures a network throughput limit or justifies cutting earlier.
 
+### Repeated across requests or duplicated inside one?
+
+The [manifest reader](../../harness/evaluation/core/context.py) distinguishes
+two very different opportunities. During late travel, **96.61%** of
+image bytes matched an image in the immediately preceding request.
+Only **0.99%** were second or subsequent copies inside a single request.
+The historical view is sent again as the player takes another step.
+Removing identical pictures inside one body would touch little of this
+stretch, even if their place in the action history could be preserved.
+
+| Requests | Image bytes, MB | Also in preceding request | Extra copies within request | Median bytes per image absent from preceding request |
+| --- | ---: | ---: | ---: | ---: |
+| Opening 19–1052 | 3,512.19 | 96.91% | 1.66% | 96,184 |
+| Resume 8–911 | 2,228.31 | 97.50% | 5.53% | 72,962 |
+| Resume 912–1367 | 2,678.66 | 96.61% | 0.99% | 242,872 |
+
+The two percentages overlap. An image can recur after an absence, or
+two sources can have identical bytes. This counts neither unique game
+states nor provider cache misses. Even at the 11 late cut requests
+87.47% of image bytes matched the preceding request. A cut shortens
+the history while retaining many familiar frames.
+
 ## What two readers could reproduce
 
 Two independent clean Codex Terra Medium readers saw the same five
@@ -213,7 +235,7 @@ from Resume working-state commits. No raw media in Git.
   Sum wait arguments separately. No selected input ended in evaluator
   loading or menu mode. UI and prompt observations still include menus.
 - Within each sitting use consecutive non-null evaluator game times in
-  sequence order. For the 300 s screen, sum differences of endpoint
+  sequence order. For the 300 s threshold, sum differences of endpoint
   clocks and of corresponding tool returns. The threshold describes
   large jumps only. Exclude setup, reload, straddling and finish as in
   #1589. Count the two sittings once.
@@ -226,14 +248,24 @@ from Resume working-state commits. No raw media in Git.
   on the network. For the three-attempt timing comparisons require all
   six responses with a first chunk and no error. Varying width uses
   all attempts for total response duration.
+- Run `replay_manifests` on each actor's `read_host` events from the
+  beginning. Count sent image parts, excluding omitted indices. Check
+  both count and bytes against every selected request. Weight each
+  occurrence by its recorded bytes. Test membership of its wire SHA-256
+  in the previous attempt, including across the selection boundaries
+  within a sitting. Separately count every occurrence after the first
+  of each hash within a body. Divide summed bytes by total image bytes.
+  The last column takes the median over individual nonmatching parts.
 - Recreate each letter sequence from the table, using the immediately
   preceding operation for context and the host's computer input
   arguments in order. The strings retain both readings without a
   forced consensus. No random sampling or independent ground truth.
 
-Next, use the existing wire and context replay evidence to separate
-repeated image bytes from new observations across the warning and
-cuts. Check whether the same visible information can be carried with
-fewer bytes before proposing a live comparison. Preserve the exact
+Next, check the large late images against the
+[current lossless encoding](../contracts/player-host.md) offline.
+Measure remaining byte reduction against encode time and verify exact
+pixel equality before proposing a live comparison. If little remains,
+investigate whether the approved route can reuse an unchanged prefix
+without changing the model's view. Preserve the exact
 observations and action history for any equivalence claim. A smaller
 body alone cannot demonstrate faster or better play. Keep #1607 deferred.
