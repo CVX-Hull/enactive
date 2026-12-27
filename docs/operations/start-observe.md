@@ -90,6 +90,20 @@ See the [spectator component](../components/spectator.md#viewer) for details, an
 real-run browser review of spectator and viewer changes.
 
 
+### Returning to Watch
+
+Open **Catch up** in Continuity to see the selected run’s opening work,
+including what a Resume carried forward. The first marked closure on the
+page is selected when available. Otherwise the panel starts with the first
+matched update. Check the numbered pictures and the plan revisions under
+them. The update can come after the action and other calls can share its
+picture. A player marking work done does not verify success.
+
+Select a subsequent update to see what changed again. Open the full list
+or page forward for other changes. Selecting a picture opens that recorded
+step on the stage. Use the live control to return to following the run.
+Opening the panel alone leaves live following and Pause unchanged.
+
 ### Recorded browser entry
 
 After supervisor shutdown, start the recorded viewer from the project checkout.
