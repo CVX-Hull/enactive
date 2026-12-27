@@ -794,6 +794,48 @@
       },
       "visibility": "private"
     },
+    "authentic-shelter-1625-65165fd8-campaign": {
+      "availability": "present",
+      "bytes": 1408,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-shelter-creation-stop-1625.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "58dd0fdc7f0207c36b1d2c3174c36330ee7eb170a84027c44548350225df3628",
+      "note": "#1625 Closure, frame reconciliation and trace projection for the one setup attempt.",
+      "sources": {
+        ".": "tools.campaign_evidence package@65165fd8"
+      },
+      "visibility": "private"
+    },
+    "authentic-shelter-1625-65165fd8-review": {
+      "availability": "present",
+      "bytes": 3900142,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-shelter-creation-stop-1625.md"
+      ],
+      "files": 36,
+      "manifest_sha256": "f2be031c57d11456c4c47669721429a5bc82448e9259749c815903557ea1f19c",
+      "note": "#1625 Frozen issue, replay, price and admission checks, settled holds, both live samples, offline Watch reads, evaluation and #1626 offline assignment fixtures. Session source 65165fd8.",
+      "sources": {
+        "review": ".runtime/portfolio-after-reload/review"
+      },
+      "visibility": "private"
+    },
+    "authentic-shelter-1625-65165fd8-s01": {
+      "availability": "present",
+      "bytes": 1451763,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-shelter-creation-stop-1625.md"
+      ],
+      "files": 71,
+      "manifest_sha256": "3e4b4f929ccc56df828ab1ac77ec80ffbf2580645dcdb9294b786cbb16d998b3",
+      "note": "#1625 Closed setup attempt with no playable survivor, including the unacknowledged Quit confirmation.",
+      "sources": {
+        ".": "65165fd8"
+      },
+      "visibility": "private"
+    },
     "campaign-1060-comparative-deep-dive": {
       "availability": "present",
       "bytes": 67166,

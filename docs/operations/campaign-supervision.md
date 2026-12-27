@@ -174,7 +174,10 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    A live run with the runner needs the owner's
    approval of its price ([operator permissions](../operator-permissions.md)).
 
-4. Open the exact printed gateway URL to observe play and reach Pause. The
+4. Open the exact URL printed after `Campaign spectator:` to observe play,
+   run the spectator probe and reach Pause. The `viewer_port` in
+   `watch-start.json` serves the read-only viewer behind the gateway.
+   Its root can return 404 even while the gateway page works. The
    supervisor starts the viewer as an unsupervised child on a free loopback port; once
    admission is released, if the page shows **viewer unavailable**, play, the frame
    and Pause are unaffected, and the cause is in the run directory's `viewer-stderr.txt`
@@ -330,7 +333,7 @@ game's clock. Apply save/reload/exit criteria in their separately frozen lane.
 
 | Artifact | Current version and meaning |
 | --- | --- |
-| `watch-start.json` | `campaign-watch-start/5`, exactly `{schema, session, claim_id, manifest_sha256, viewer_port, source_commit}`: the exclusive reservation before any child, binding the session, the lineage launch claim, the manifest digest, the planned `viewer_port` (which the gateway must match) and the source commit, published as one complete file. A prior or partial marker refuses; never delete one to rearm. |
+| `watch-start.json` | `campaign-watch-start/5`, exactly `{schema, session, claim_id, manifest_sha256, viewer_port, source_commit}`: the exclusive reservation before any child, binding the session, the lineage launch claim, the manifest digest, the viewer port used by the gateway for upstream reads and the source commit, published as one complete file. A prior or partial marker refuses. Never delete one to rearm. |
 | `watch-terminal.json` | `campaign-watch-terminal/5`, exactly `{schema, session, claim_id, manifest_sha256, outcome, ended_at, receipt_sha256, receipt_ref, pause_requested, reason}`. `outcome` is `completed`, `orderly_stop`, `failed_pre_actor`, `failed_post_actor`, `paused` or `cancelled_starting`; `receipt_sha256` and `receipt_ref` bind the custodian's `campaign-receipt/11` when there is one. Only `completed` and `orderly_stop` may advance the lineage head; `paused` leaves the session permanently terminal. |
 | `viewer-stdout.txt`, `viewer-stderr.txt` | The viewer's own output, created exclusively by the supervisor; diagnostics only. |
 | `supervisor-live.lock` | Held by the supervisor for its whole run; the lock file may remain after exit. While it is held, `campaign_resume recover` and `advance` refuse. |
