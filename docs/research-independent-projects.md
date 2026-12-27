@@ -18,9 +18,9 @@ and completes something that visibly improves their situation. A returning
 observer can verify the same story in two interactions.
 [Response time](https://github.com/CVX-Hull/enactive/issues/164) is a separate result.
 
-**Recommendation.** Fix recorded step accuracy first. Test whether existing planning guidance can better
-preserve an unmet condition when changing course. Give the observer the
-numbered actions and pictures needed to challenge the player's account.
+**Recommendation.** Fix recorded step accuracy first. Test whether revised
+planning guidance can better preserve an unmet condition when changing course.
+Give the observer the numbered actions and pictures needed to challenge the player's account.
 Keep the current flat plan and retrieval system. Leave speed optimization parked.
 
 These are design proposals from [discovery](https://github.com/CVX-Hull/enactive/issues/1645).
@@ -39,7 +39,7 @@ An r number is a revision. A later citation does not date a decision to the pict
 | History | Evidence available at the time | What a good explanation must preserve |
 | --- | --- | --- |
 | [Erasmo, #1638](acceptance/2026-12-27-water-treatment-after-reload-1638.md#what-the-pot-made-possible) | A615 shows the pot pickup. At B24 the recipe recognizes a tool, with heat and water missing. B81 offers the pot. At B103 there is water, a pot and pre-existing frozen clean water. | A usable tool is progress. The origin of the bottled water is uncertain. No proof of boiling or a new safe supply. |
-| Same return under threat | r49 repurposes p6 for rocks and p8 carries the alternative heat search. By r67 p8 concerns combat and p9 parks water until safe. r68 closes combat. At r71 recovery and water are active. | The broad purpose survived a defensible diversion. The pot and missing heat are absent from p9 and the r72 summary. The search could have become infeasible. Neither permanent abandonment nor retrieval failure is established. |
+| Same return under threat | r49 repurposes p6 for rocks and p8 carries the alternative heat search. By r67 p8 concerns combat and p9 parks water until safe. r68 closes combat. At r71 one active item combines stamina recovery and water. | The broad purpose survived a defensible diversion. The pot and missing heat are absent from p9 and the r72 summary. The search could have become infeasible. Neither permanent abandonment nor retrieval failure is established. |
 | [Container failure, #1558](acceptance/2026-12-27-unfinished-goals-after-reload-1622.md) | B78 lacks a container. B81 follows a decision to pour the result away. r37 cites B81. B112 shows an additional hot clean portion in a bottle. r39 cites B112. Request 147 corrects an overbroad closure. | Credit actual storage and later reassessment. Keep the discarded portion, replacement of earlier contents and unresolved food and shelter separate. No claim that the opening investment earned this gain. |
 | [Shelter, #1627](acceptance/2026-12-27-shelter-goal-dispositions-1627.md) | r41 cites entry at B129. r43 cites the carried rations at B136. A clang interrupts the survey. The later zombie warning cannot explain the earlier retreat. | Credit supplies without completing the separate rooftop inquiry. |
 | [Pursuit, #1548](acceptance/2026-12-27-unfinished-goals-after-reload-1622.md) | B345 has a clear sidebar. The switch to water appears at B346. r47 returns to retreat under a different ID. B350 shows the soldier. | A reasonable local decision can be superseded. Do not infer lasting safety or require persistence through danger. |
@@ -53,7 +53,9 @@ working-state commit's item text, status, conditions and source refs with the
 preceding revision and lifecycle summary. Join the plan in force by session,
 step time and verified commit, separately from a subsequent explanation.
 For example r42 cites B103, while the r71 citation matches **both** B602 and
-B603. Cuts, plan edits and input steps have different clocks. No new play,
+B603. In UTC, B602 is an input at 23:16:52.917, the r71 update returns
+at 23:17:00.902 and B603 is an observation at 23:17:14.580. Only B602
+precedes that update. Cuts, plan edits and input steps have different clocks. No new play,
 unseen sample, causal estimate or change to the original scoring.
 
 ## What to change in the playing system
@@ -126,16 +128,20 @@ the observer or sending anything back to the player.
    one reveals its evidence and a short chronological choice of changes, with
    earlier and later item wording visible. Prefer direct supporting steps over
    unrelated closures. Label uncertain connections as candidates.
-2. Selecting a change shows both numbered pictures, session, exact input and
-   intent, the plan then in force, the later claim or correction and remaining
-   work together. Allow a reader to conclude that nothing was gained. Keep a
+2. Selecting a change shows both numbered pictures, sessions, available
+   inputs and intents, the plan then in force, the later claim or correction
+   and remaining work together. Allow a reader to conclude that nothing was gained. Keep a
    missing earlier receipt visible even when later evidence is strong.
 
 Require the earlier session and finish digest match and time ordering. Resolve
 each item's own citations separately. The [viewer](../harness/viewer/views.py)
 can return the minimum sequence and the [browser](../web/app/data.js) can take
-the first local match. Neither proves a unique action. Require a separately
-verified numbered step, matching source and ordered trace for action credit.
+the first local match. Neither proves a unique action. For action credit,
+require the exact numbered operation and its receipt, matching source, ordered trace and a visible result
+supporting the specific claim. The [feed](../harness/viewer/feed.py) bounds
+keys, arguments, receipts and intent. Show omissions and unknown completeness.
+If a decisive part is unavailable or several actions still fit, show the
+candidates without assigning unique credit.
 Distinguish other calls on the same picture. Preserve multiple candidates,
 stale catalog entries, page gaps, missing sources and unknowns. Use bounded
 reads around the candidate. A page-local miss cannot prove absence. If the
@@ -149,7 +155,8 @@ count every interaction including scrolling and session changes. Ask what
 changed, what supports it and what remains. Score the earlier investment,
 decisive step, numbered evidence, revision, consequence and residue separately.
 Require fewer interactions or a specific ambiguity resolved without accuracy
-loss. False payoff on #1638, missing real storage on #1558, or relabeling a
+loss. Treating p6's rock survey as the same work solely by ID, losing p9,
+claiming payoff on #1638, missing real storage on #1558 or relabeling a
 later note as an earlier intention defeats the design. Neither case establishes
 the whole outcome. An agent reading cannot establish human comprehension.
 
@@ -208,8 +215,10 @@ evidence, revisit feasibility before seeking a campaign. Do not reopen the
 
 Only a separately authorized integrated attempt could answer the open question.
 Freeze eligibility and the order of commitments, trace, item and clause for ties
-before dispatch. Lock the first independent investment before Resume and follow it across mixed work, rewrites
-and changes of ID. Require observed use, completion, a distinct material gain,
-survival, reliable control, verified exits, custody and settlement, plus the
+before dispatch. Lock the first eligible project before Resume and follow it
+across mixed work, rewrites and changes of ID. Require observed use of that
+investment to finish the project and a distinct material gain from finishing
+it. Exclude pre-existing benefits and incidental gains. Require survival,
+reliable control, verified exits, custody and settlement, plus the
 unaided reading on that same evidence. No opportunity is inconclusive. A missed
 opportunity cannot pass. Never substitute a later success or buy a retry.
