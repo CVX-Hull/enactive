@@ -23,7 +23,9 @@ resolves that conflict. Two details matter for [#1627](https://github.com/CVX-Hu
 The game supplies skills even when the profession supplies none. And a
 player can replace unfinished work while keeping the same plan ID.
 Use the visible starting selections and the meaning of each commitment
-to judge those cases. No fresh start or live validation took place.
+to judge those cases. Keep #1627 in the backlog until the next
+separately authorized fresh Authentic campaign. Share that start for
+both questions. No fresh start or live validation took place.
 
 ## Same screen, different decisions
 
@@ -79,9 +81,11 @@ has no skills field. The five Survivor summaries nevertheless show
 Vehicles at 2 and eight skills at 1.
 
 [Custom creation](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/src/newcharacter.cpp#L768-L810)
-initializes cosmetics and adds a [default group](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/data/json/profession_groups.json#L1-L15)
+initializes cosmetics and [applies](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/src/newcharacter.cpp#L5031-L5040)
+a [default group](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/data/json/profession_groups.json#L1-L15)
 unless exempt. Its [six entries](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/data/json/hobbies.json#L12-L67)
-explain the entire skill pattern. [Scenario reset](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/src/newcharacter.cpp#L5120-L5144)
+explain the entire skill pattern. The [summary](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/src/newcharacter.cpp#L4266-L4314)
+combines manual, profession and background contributions. [Scenario reset](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/src/newcharacter.cpp#L5120-L5144)
 reapplies eligible defaults and clears mutations. The Evacuee
 summaries show cosmetic traits while the Wilderness summaries show
 none. The [Bow Hunter](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/data/json/professions.json#L3172-L3199)
@@ -98,7 +102,14 @@ that comparison. Preserve uncertainty if a selection cannot be seen.
 **Shelter.** #1461 shows Evac Shelter with three locations and four
 variants at 8/184, Random at summary and an evac shelter in play.
 #1424 Reference shows the full list at 20/546, then a clipped shelter
-label at summary. The pinned [Evacuee list](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/data/json/scenarios.json#L1-L11)
+label at summary. The clipping is already in the source PNG. At the
+frozen 120 columns, the [location window](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/src/newcharacter.cpp#L4076-L4092)
+starts at column 90 (zero-based) and spans 28 cells. The
+[English label and space](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/src/newcharacter.cpp#L3970-L3984)
+use 19. All three names start with the same nine characters,
+`Shelter -`. The same calculation predicts `Campgroun` in #1424 Diverse.
+
+The pinned [Evacuee list](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/data/json/scenarios.json#L1-L11)
 and [locations](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/data/json/start_locations.json#L8-L42)
 agree with the visible alternatives. Open Floorplan and Central Pillar
 have one variant each, Compartmentalized has two. If any ordinary
@@ -181,7 +192,10 @@ source checks, without separate historical file attestations here.
    the two profiles with the binding. They omitted the full mission
    and exit instructions. Review the complete frozen wording at the
    next separately authorized start, especially any old pool exclusion
-   or invitation to change stats.
+   or invitation to change stats. The binding alone does not describe
+   exit. #1625 distinguished leaving creation without saving from
+   saving a live survivor before quitting. Preserve that distinction
+   alongside the [stopping rules](../player-guide.md#stopping-and-context).
 
 The spent authorization stays closed. All prior verdicts, including
 the five #1589 findings and #1619 no-go for the 36-hour Benchmark,
