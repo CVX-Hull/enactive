@@ -13,14 +13,16 @@ Follow the first project in one default-stat start. The [earlier examples](../ac
 show selected next-day skill use. They leave open whether the player's
 first eligible project will pay off. Four hours may run out first.
 
+The [completed run](../acceptance/2026-12-27-wilderness-benchmark-1589.md) used both approvals. No further play is authorized.
+
 ## Two decisions for #1589
 
-- [Gameplay approval](../decisions/owner-decisions.md#wilderness-benchmark-gameplay)
+- [Gameplay approval](../decisions/owner-decisions-archive.md#wilderness-benchmark-gameplay)
   covers the [reviewed candidate](../acceptance/2026-12-26-wilderness-decision-preparation-1597.md)
   and assignment below. Use the selected service for player-visible
   observations and mission context. Keep one survivor and at most
   two sittings. A clean reload verifies continuity.
-- [Funding approval](../decisions/owner-decisions.md#wilderness-benchmark-funding)
+- [Funding approval](../decisions/owner-decisions-archive.md#wilderness-benchmark-funding)
   covers provider usage under the limits below. The owner handles
   billing, including any automatic recharge and associated fees.
   A credit purchase is separate from the usage ceiling. It cannot
