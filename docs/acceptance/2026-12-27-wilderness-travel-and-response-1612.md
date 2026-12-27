@@ -86,8 +86,8 @@ answer. There is no independent upload, queue or inference clock.
 
 | Sitting | To first chunk | Rest of stream through completion | No chunk | Tool execution | Other |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Opening | 3,774.539 | 1,014.993 | 20.040 | 591.795 | 46.682 |
-| Resume | 4,942.575 | 1,310.254 | 10.027 | 845.003 | 60.197 |
+| Opening | 3,774.539 | 1,014.993 | 20.040 | 591.798 | 46.679 |
+| Resume | 4,942.575 | 1,310.254 | 10.027 | 845.017 | 60.183 |
 
 Time to first chunk alone took 69.1% of combined wall time. Keep all
 attempts. Opening 353 and 801 and Resume 603 had no chunk. Opening
@@ -227,7 +227,10 @@ Read the last working state from actor-1 and the subsequent updates
 from Resume working-state commits. No raw media in Git.
 
 - Pair request and completion by attempt ID, tool start and result by
-  call ID. Round wall endpoints to milliseconds before subtraction.
+  call ID. Include every call in opening 927 and Resume 827, 866 and
+  867. Keeping only the last call undercounted tool time by 3 and
+  14 ms respectively in the first calculation. Round wall endpoints
+  to milliseconds before subtraction.
   Intervals were disjoint. Other is the residual. For each named span
   use the first input's request start through the last input's tool
   return. A single action latency starts at its own request. A presented
