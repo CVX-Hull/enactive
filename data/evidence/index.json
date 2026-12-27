@@ -836,6 +836,62 @@
       },
       "visibility": "private"
     },
+    "authentic-shelter-1627-638df9ef-campaign": {
+      "availability": "present",
+      "bytes": 2048,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-shelter-goal-dispositions-1627.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "b7f8c302effade598798ffddeba2d85a6ccc24da447b1279910fd2ac3f05f30d",
+      "note": "#1627 two closed sessions, verification, frame pairs and projection.",
+      "sources": {
+        ".": "tools.campaign_evidence package@638df9ef"
+      },
+      "visibility": "private"
+    },
+    "authentic-shelter-1627-638df9ef-review": {
+      "availability": "present",
+      "bytes": 24974341,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-shelter-goal-dispositions-1627.md"
+      ],
+      "files": 71,
+      "manifest_sha256": "4782be8bb764afb936180c3fc5d302c1d0d335a87e4fb28af6f3bab45288deed",
+      "note": "#1627 frozen criteria, qualification, timing, route findings, gates, all-lane accounting, continuity and Watch samples. Raw account replies and credentials excluded.",
+      "sources": {
+        "review": "638df9ef"
+      },
+      "visibility": "private"
+    },
+    "authentic-shelter-1627-638df9ef-s01": {
+      "availability": "present",
+      "bytes": 151685528,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-shelter-goal-dispositions-1627.md"
+      ],
+      "files": 776,
+      "manifest_sha256": "21016663dbed2053c913552161b155d5d70f952e57efd42066076abcaf7c469d",
+      "note": "#1627 Authentic shelter, closed s01 and curator runner. Private. Saves retained separately.",
+      "sources": {
+        ".": "638df9ef"
+      },
+      "visibility": "private"
+    },
+    "authentic-shelter-1627-638df9ef-s02": {
+      "availability": "present",
+      "bytes": 159085152,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-shelter-goal-dispositions-1627.md"
+      ],
+      "files": 723,
+      "manifest_sha256": "e437279d92b6b816e6fe13428645473d3e65dbaf5fc6a906de46697a71846201",
+      "note": "#1627 Authentic shelter, closed s02 and curator runner. Private. Saves retained separately.",
+      "sources": {
+        ".": "638df9ef"
+      },
+      "visibility": "private"
+    },
     "campaign-1060-comparative-deep-dive": {
       "availability": "present",
       "bytes": 67166,
