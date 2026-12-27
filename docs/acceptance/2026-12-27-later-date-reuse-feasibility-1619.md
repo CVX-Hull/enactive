@@ -135,8 +135,8 @@ day 62, 20:00.
 | History | First specific plan and production | Boundary and disposition | Later date and last eligible clock |
 | --- | --- | --- | --- |
 | [Reference #1461](2026-12-24-reference-campaign-1461.md) | After general survey, A214 v4 p1 plank for a club (08:00:27–31). Crafted A238 (984, 08:06:02). | Cut v7 A409. Hit for 12 damage A1,910 (14577, 08:26:35). Dropped damaged club for axe A2,135 (15952, clock hidden). Reload B23 (13:05:53). | B862–867 sleep jumps from 22:00 to day 62 at 03:00 (6907). Last B4,843 at 10:19:40. No later club use established. |
-| [Wilderness #1548](2026-12-25-cdda-wilderness-clean-reload-campaign-1548.md) | Survey first. Craft already interrupted when v3 p1 commits to finishing the weapon A166 (08:00:50). Pointy stick completed A1,744 (8669, 08:14:00). | Actor succession, then actor 2 cut v18 A2,039. Reload B19 (08:31:36). Dropped to hold a can B2,657 (15918), wielded again B3,023 (17352). | Still wielded B4,516 (29090, 10:11:54). No later date. Recovery does not establish a distinct later use. |
-| [Wilderness #1558](2026-12-26-cdda-wilderness-clean-reload-campaign-1558.md) | After survey, v2 p1 A197 (08:00:31–36) specifies boiling and storage. Hot starting water A400 (2112, 08:07:37), cut v5 A436. Freshly purified water at shelter A915 (6503, 08:25:41). | Cut v10 just after the batch, then reload B19 (16:25:01). Another batch B2,077 (12101, 17:25:53). | B3,357–3,362 sleep jumps from 21:00 to day 62 at 02:00 (22596). Drink B3,379. Last B3,486 at 04:58:43 before finish. |
+| [Wilderness #1548](2026-12-25-cdda-wilderness-clean-reload-campaign-1548.md) | Survey first. Craft already interrupted when v3 p1 commits to finishing the weapon A166 (08:00:50). Pointy stick completed A1,744 (8669, 08:14:00). | Actor succession, then actor 2 cut v18 A2,039. Reload B19 (08:31:36). Dropped to hold a can B2,657 (15918), wielded again B3,023 (17352). | Still wielded B4,516 (29090, 10:11:54). No later date. Same-day window entry below. |
+| [Wilderness #1558](2026-12-26-cdda-wilderness-clean-reload-campaign-1558.md) | After survey, v2 p1 A197 (08:00:31–36) specifies boiling and storage. Hot starting water A400 (2112, 08:07:37), cut v5 A436. Freshly purified water at shelter A915 (6503, 08:25:41). | Cut v10 just after the batch, then reload B19 (16:25:01). Another batch B2,077 (12101, 17:25:53). | B3,357–3,362 sleep jumps from 21:00 to day 62 at 02:00 (22596). Drink B3,378.50. Last B3,486 at 04:58:43 before finish. |
 
 Three checks against false credit matter here.
 
@@ -148,14 +148,20 @@ Three checks against false credit matter here.
   served the practice.
 - **Loss.** #1548 shows why a drop alone cannot settle loss. Even the
   earlier soldier encounter at B1,001 (6296) leaves escape unresolved
-  at that frame. Neither survival nor holding the stick proves weapon use.
+  at that frame. After recovering the pointy stick, the player deliberately
+  cleared a shattered window with the stick wielded at B3,300 (09:07:44)
+  and entered the empty frame at B3,314 (19819, 19897, 19931, 19933).
+  That supports same-day use by type after reload. Individual identity
+  remains uncertain.
 - **Attribution.** In #1558 the player chose how to secure water. Heating
   existing stock and later boiling collected water are different actions.
-  The morning menu goes from four clean waters to three, thirst clears
+  At A2,150 the log shows a drink, the count falls from four to three
+  and thirst clears (15413–15420, clock hidden after 11:38:48).
+  Again next morning, the count falls from four to three, thirst clears
   and the log confirms drinking (22769–22772, clock hidden after 03:37:27).
   This supports use by type. Replenishment prevents assigning the drink
-  to the first batch. Even granting the broader project interpretation
-  leaves 36 hours missing. The parked burdock tea plan, repeated closures
+  to the first batch. Even the broader project interpretation lacks
+  coverage through 36 hours. The parked burdock tea plan, repeated closures
   and warming after both blanket and wait do not resolve that ambiguity.
 
 ### Where the stress cases end
@@ -172,6 +178,12 @@ historical admission only. No changed opening earns its successor.
 | #1461 | $7.136 / $7.592 | 4,918 / 4,858 | Scheduled breaks. Second exit and drain failed. Frozen spectator receipt rule failed. |
 | #1548 | $5.513 / $6.427 | 3,286 / 4,518 | Polling missed $4.50 / $5.50 crossings at 2,473 / 3,573. Its own rule would truncate both local prefixes there. Keep setup and first-pass packaging failures. |
 | #1558 | $4.518 / $5.567 | 2,759 / 3,486 | First crossings of $4.50 / $5.50, including holds. |
+
+For #1548 the last complete returns before its missed triggers were
+A2,472 (actor 2, capture 12423, 08:23:23) and B3,568 (21308, 09:25:42).
+The latter is a separate within-sitting check. Changing A removes the
+basis for assuming that B starts in the same place. Retain the observed
+later frames as history only.
 
 These are unrepriced sensitivities. #1548 also carries $0.69678875
 unresolved above settlements. For all-lane subtotals use the
@@ -237,8 +249,10 @@ guarantee request, history or reader fit. No capacity qualification.
 
 ## Evidence and limits
 
-The pre-scoring SHA-256 of the section from `## Decision rule` through
-the newline after “possible.” is
+The lead recorded the hash locally at 04:15:12 UTC on 27 December
+before scoring. Git records the completed study. To check content,
+take SHA-256 of the section from `## Decision rule` through
+the final newline of that section, excluding the blank separator. The digest was
 `b99b3e1c1b32a18f12195e4d661a446254eae2fcfe80295abdb043e54b3892d5`.
 The rule tests support for a decision on exposed data. It deliberately
 requires direct coverage rather than estimating the chance of success.
