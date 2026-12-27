@@ -44,7 +44,7 @@ Benchmark and Authentic Campaign outcomes are compared separately and never pool
   point pool with unmodified baseline stats (`8/8/8/8` in CDDA) and no extra pool
   points spent on starting skills beyond the chosen scenario and profession
   (pool points may go only to traits unless the frozen campaign brief declares
-  and justifies a non-default build variant). Freeform, overpowered or other
+  and justifies a non-default build variant). Optional unrestricted modes, overpowered or other
   non-default builds require an explicit declaration in the frozen campaign brief.
   At the first [segment-boundary review](#campaign-review-and-finding-disposition),
   record the starting build and any game-displayed rating from first observation
@@ -52,7 +52,7 @@ Benchmark and Authentic Campaign outcomes are compared separately and never pool
   ([R-FALSE-CLAIM](../risks.md#development-risks)).
 - **Authentic Campaign profile** ([template](../../data/assignments/authentic-campaign-profile.md)):
   for organic long-horizon play, the player creates the character through the game's
-  ordinary, visible, non-Freeform creation screens (profession, traits, scenario and
+  ordinary, visible creation screens (profession, traits, scenario and
   stats), and the Curator records the displayed choices as
   [creation evidence](../contracts/curator.md) (its "Creation evidence" rule). On the
   campaign's first `update_plan`, the player commits in existing prose to two or three
@@ -64,6 +64,36 @@ Benchmark and Authentic Campaign outcomes are compared separately and never pool
   truthful. Promote anchors to a dedicated bounded `compass` schema field, excluded from
   automatic retrieval ranking, only if live Authentic Campaign evidence shows anchors
   drifting across context cuts in plan prose.
+
+### Binding the ordinary starting build
+
+In either profile, distinguish the default creation screen from what the
+player may spend. When the default has no enforced budget, the frozen
+brief must name the visible option and supply explicit limits. Preserve
+the displayed choices and any uncertainty for review. The
+[owner's decision](../decisions/owner-decisions.md#ordinary-survivor)
+applies to future starts only.
+
+For the [pinned CDDA release](../../native/upstream.json), `story_teller`
+offers only [Survivor on the Points tab](https://github.com/CleverRaven/Cataclysm-DDA/blob/7b2efa5cea38e4d4d97dd0e63b28b9148623da59/src/newcharacter.cpp#L1191-L1216).
+The game implements it as Freeform. Put this binding in the fresh
+assignment alongside the scenario and profile-specific choices.
+
+> During initial creation, choose **Survivor** on **Points**. The message
+> that no point limits are enforced is expected. This choice leaves
+> profession open unless the brief specifies one. Keep the four base
+> stats at 8 each. Keep the traits and skills supplied by the scenario
+> and profession. Add no optional traits, backgrounds or skill levels.
+> Inspect the summary before starting. If the required option or build
+> cannot be verified, report what is missing and stop before starting.
+> This instruction expires at first playable control. On Resume load
+> the existing survivor and never create a replacement.
+
+If a brief permits a different allocation, replace the relevant limits
+with its explicit bounds. Apply the Benchmark variant rule above. Keep
+Authentic choices ordinary and within the stated bounds.
+
+### Choosing the opening setting
 
 For a fresh Authentic Campaign, the [chosen approach](../decisions/owner-decisions.md#expiring-campaign-setting)
 is one ordinary setting constraint outside the ongoing objective. It expires

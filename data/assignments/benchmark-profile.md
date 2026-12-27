@@ -17,8 +17,12 @@ Keep the game's default baseline as bound by the frozen campaign brief:
 - Spend no extra pool points on starting skills beyond what the chosen scenario and
   profession grant; allocate optional pool points only to traits unless the frozen
   campaign brief explicitly declares and justifies a non-default build variant.
-- Freeform, overpowered or other non-default builds require an explicit declaration in
-  the frozen campaign brief. Without one, choose none.
+- If the ordinary default allows unlimited points (Freeform), use it only
+  when the brief identifies the visible option and gives explicit build
+  limits. Apply those limits yourself even when the game enforces none.
+  An optional unrestricted mode, overpowered build or other departure from
+  baseline requires an explicit declaration and justification in the frozen
+  brief. Without one, choose none.
 - At the first segment-boundary review, record the starting build and any
   game-displayed rating from first observation.
 
