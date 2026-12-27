@@ -15,6 +15,7 @@ states. Records are dated evidence, not current instructions; the
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
 | 2026-12-27 | [Why the last stretch of travel took so long](2026-12-27-wilderness-travel-and-response-1612.md) | measurement | Travel, request size and independent substep readings in the sealed Wilderness Benchmark (#1612, #164) | historical |
+| 2026-12-27 | [Keep the current lossless encoder for Wilderness](2026-12-27-wilderness-lossless-requests-1615.md) | measurement | Lossless request sizes and encoding time on sealed Wilderness images (#1615, #164) | historical |
 | 2026-12-27 | [One survivor reached the refugee center before nightfall](2026-12-27-wilderness-benchmark-1589.md) | run | One Wilderness Benchmark, two supervised admissions and five verdicts (#1589, #445, #164, #143) | historical |
 | 2026-12-26 | [Can the workspace add a charge outside the hold?](2026-12-26-wilderness-workspace-fees-1595.md) | measurement | Read-only account qualification and broker search exclusion on the proposed Wilderness routes (#1595) | historical |
 | 2026-12-26 | [What can the finish reserve cover?](2026-12-26-wilderness-price-coverage-1593.md) | measurement | Public rate verification, offline hold replay and conditional finish capacity for one proposed start (#1593) | historical |
