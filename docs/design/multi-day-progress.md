@@ -1,6 +1,7 @@
 ---
 owner: lead
 status: historical
+replacement: docs/acceptance/2026-12-27-wilderness-benchmark-1589.md
 date: '2026-12-26'
 scope: 'Approved one-start Wilderness Benchmark assignment, limits and prospective scorecard (#1589)'
 ---
@@ -15,12 +16,12 @@ first eligible project will pay off. Four hours may run out first.
 
 ## Two decisions for #1589
 
-- [Gameplay approval](../decisions/owner-decisions.md#wilderness-benchmark-gameplay)
+- [Gameplay approval](../decisions/owner-decisions-archive.md#wilderness-benchmark-gameplay)
   covers the [reviewed candidate](../acceptance/2026-12-26-wilderness-decision-preparation-1597.md)
   and assignment below. Use the selected service for player-visible
   observations and mission context. Keep one survivor and at most
   two sittings. A clean reload verifies continuity.
-- [Funding approval](../decisions/owner-decisions.md#wilderness-benchmark-funding)
+- [Funding approval](../decisions/owner-decisions-archive.md#wilderness-benchmark-funding)
   covers provider usage under the limits below. The owner handles
   billing, including any automatic recharge and associated fees.
   A credit purchase is separate from the usage ceiling. It cannot

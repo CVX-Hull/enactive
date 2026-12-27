@@ -3790,6 +3790,62 @@
       },
       "visibility": "private"
     },
+    "wilderness-benchmark-1589-7a57aa42-campaign": {
+      "availability": "present",
+      "bytes": 2084,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-wilderness-benchmark-1589.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "3a428263b60c2237df1f89d3384c19e91589b5ec19a29b08b84a07c980d750e0",
+      "note": "#1589 Wilderness Benchmark complete session, frame pair and trace projection receipts (7a57aa42)",
+      "sources": {
+        ".": "tools.campaign_evidence package@7a57aa42"
+      },
+      "visibility": "private"
+    },
+    "wilderness-benchmark-1589-7a57aa42-review": {
+      "availability": "present",
+      "bytes": 19878369,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-wilderness-benchmark-1589.md"
+      ],
+      "files": 53,
+      "manifest_sha256": "83049a945f580f5fc1346bf648aa0be69a5ded75824deab266d51c5b08b8e2ad",
+      "note": "#1589 Qualification, gates, local holds and revocation, spectator receipts, continuity, evaluations and timing joins",
+      "sources": {
+        "review": "7a57aa42"
+      },
+      "visibility": "private"
+    },
+    "wilderness-benchmark-1589-7a57aa42-s01": {
+      "availability": "present",
+      "bytes": 210069789,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-wilderness-benchmark-1589.md"
+      ],
+      "files": 1180,
+      "manifest_sha256": "7a6f9ee58e788c20a3bfcc495d8bdd755bdf2cc1ea37eded8b138ab778ae7047",
+      "note": "#1589 Wilderness Benchmark s01 raw closed session and runner (7a57aa42)",
+      "sources": {
+        ".": "7a57aa42"
+      },
+      "visibility": "private"
+    },
+    "wilderness-benchmark-1589-7a57aa42-s02": {
+      "availability": "present",
+      "bytes": 285285363,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-wilderness-benchmark-1589.md"
+      ],
+      "files": 1489,
+      "manifest_sha256": "d765b74cb5e8739d366964804ba08f5451bb6c0e9a14f732d797e0dfeef70ed2",
+      "note": "#1589 Wilderness Benchmark s02 raw closed session and runner (7a57aa42)",
+      "sources": {
+        ".": "7a57aa42"
+      },
+      "visibility": "private"
+    },
     "wilderness-delayed-memory-762": {
       "availability": "present",
       "bytes": 105395011,
