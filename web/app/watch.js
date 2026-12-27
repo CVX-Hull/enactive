@@ -503,8 +503,12 @@ const KLASS = e => (e.entry_kind === 'step' ? `step${isAlertEntry(e) ? ' bad' : 
   : e.finding_kind === 'handoff' ? 'handoff' : `alert ${e.finding_kind === 'death' || e.finding_kind === 'custody_stop' ? 'severe' : ''}`);
 
 function StoryFeed() {
-  const [open, setOpen] = useState(false);
-  const review = open && hasWorkingState(store.summary);
+  // Start at the carried work instead of the quit prompt's calls. A targeted step or
+  // inspector still opens in its story. An explicit panel choice lasts for this run.
+  const [open, setOpen] = useState(null);
+  const returning = store.summary.state === 'final' && store.summary.working_state?.initial?.item_count > 0
+    && store.cursor === null && store.inspect === null;
+  const review = (open ?? returning) && hasWorkingState(store.summary);
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [extra, setExtra] = useState({newer: 0, older: 0});
@@ -539,14 +543,14 @@ function StoryFeed() {
     if (storyBox.current) storyBox.current.inert = inspectorOpen;
   }, [inspectorOpen]);
   return html`<section class="story panel interp" ref=${storyBox} aria-label="Story feed" aria-hidden=${inspectorOpen ? 'true' : null}>
-    <header class="storyhead"><h2>Continuity</h2>
+    <header class="storyhead"><h2>${review ? 'What changed' : 'Continuity'}</h2>
       ${hasWorkingState(store.summary) ? html`<button type="button" class="btn" id="catch-up" aria-pressed=${review}
-        onClick=${() => setOpen(!review)}>${review ? 'Back to feed' : 'Catch up'}</button>` : null}
+        onClick=${() => setOpen(!review)}>${review ? 'Story feed' : 'Catch up'}</button>` : null}
       <span class="note num" id="story-count">${review ? 'Recorded changes' : needle ? `${count(rows.length)} found` : `${count(rows.length)} shown`}</span>
       ${review ? null : html`<${Segmented} label="Story filter" className="chipset" value=${filter} onChange=${v => reset(() => setFilter(v))}
         options=${FILTERS.map(([value, text]) => ({value, text, id: `story-${value}`, count: counts[value]}))} />
       <input type="search" id="story-search" placeholder="Search the story" aria-label="Search the story" value=${query} onInput=${e => { const v = e.currentTarget.value; reset(() => setQuery(v)); }} />`}</header>
-    ${review ? html`<${CatchUp} run=${store.runId} />` : !store.feedMeta ? html`<${Waiting} store=${store} what="the story" />` : html`
+    ${review ? html`<${CatchUp} run=${store.runId} onStep=${seq => { setOpen(true); set({held: false}); setCursorSeq(seq); }} />` : !store.feedMeta ? html`<${Waiting} store=${store} what="the story" />` : html`
       ${store.feedMeta.source === 'host_trace' ? null : html`<p class="note" id="story-source">No host trace is available for this run, so the story has no intents, costs, context cuts or memory deliveries.</p>`}
       <ol class="storylist" ref=${list} id="story">
         ${from > 0 ? html`<li class="more"><button type="button" class="btn" onClick=${() => setExtra({...extra, newer: extra.newer + MORE})}>${count(from)} newer</button></li>` : null}

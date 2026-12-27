@@ -398,6 +398,11 @@ test('All runs groups the same lineage name by world and Compare and Explore req
 test('hostile run, tool, finding and knowledge bytes are rendered as inert text', async () => {
   await open();
   await S.pick(page, fx, 'hostile');
+  // Finished runs with opening work must be discoverable without opening the finish plan first.
+  await S.visible(page, '.return-review [data-change="1"]');
+  assert.ok((await text('.return-review')).includes(fx.hostile));
+  await page.click('#catch-up');
+  await S.visible(page, '#story');
   assert.ok((await page.$eval('#runpick option:checked', n => n.textContent)).includes(fx.hostile));
   await disclosure('#working-state-dock > details');
   await S.visible(page, '[data-plan-item="p1"] [data-plan-ready]');
