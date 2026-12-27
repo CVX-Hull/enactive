@@ -37,7 +37,10 @@ All three method-0 reconstructions matched. No tested projection exceeded
 `request-start.payload_bytes`. A file of *n* bytes needs
 `4 × ceil(n / 3)` base64 characters plus 22 for PNG or 23 for WebP.
 The rest of the serialized body stays fixed. We did not independently
-serialize or transmit a candidate request.
+serialize or transmit a candidate request. The host counts the serialized
+body it sends to the broker. This includes three pre-dispatch refusals
+(opening 353 and 801, Resume 603). A sent slot here means inclusion
+in that body. Its size alone says nothing about provider receipt or traffic.
 
 The [helper](../../tools/player_host/image_wire.py) compares each WebP
 with the original PNG. A fallback can therefore cost more than the
@@ -98,7 +101,11 @@ and seeding from the unscored prefix. The newest batch survives.
 This gives one miss on 2,155 attempts and none on 239, including request 1034.
 These are inferred from history. No provider cache behavior is assumed.
 There were 500 omitted slot occurrences, including 420 carried over.
-New omissions appeared at opening 629 and Resume 69, 114 and 158.
+At opening 629 and Resume 69, 114 and 158, each new omission block
+took 60 images down to 40 under the 59-image limit and 20-image stride.
+No recorded cut event in either window listed `wire_bytes` as a trigger.
+Each of the four retries kept its preceding body hash and had zero
+inferred misses.
 
 All 2,242 referenced source files matched their seals and attribution.
 Method 0 reproduced all 2,166 distinct wire hashes, file lengths and
@@ -113,7 +120,8 @@ under zero alpha.
 A different codec or evidence that clears the budgets could reopen #164's
 encoding question. A future integration would have to compare actual
 ordered observations and markers under the [dynamic cut rules](../contracts/player-host.md#coverage-gated-context-cut).
-A new byte-driven omission or reaching 85% of the ceiling arms pressure.
+A new byte-driven omission or a host projection reaching 85% of the
+body ceiling arms byte pressure.
 The byte target is at most 70% with no byte eviction. A covered cut
 resets holds. An uncovered cut keeps holds on surviving slots. Smaller
 URLs can therefore change what the player sees even with identical pixels.
