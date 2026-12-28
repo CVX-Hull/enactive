@@ -39,6 +39,20 @@ someone could see in a before-and-after demonstration. Distinguish an isolated
 success from repeatable behavior. Link existing evidence and retain contrary
 cases. A broad strategic outcome can span multiple milestones.
 
+**Decide whether a milestone is warranted.** Keep the same product objective
+through investigation, implementation and assessment. While the original
+demonstration remains feasible within its appetite, continue in that milestone.
+A blocked attempt, correction or new campaign does not reset the budget.
+When no demonstration is committed, select useful work under its strategic
+outcome and leave Milestone blank. A question that can end in a recommendation
+or no-go belongs on an issue.
+
+Open a milestone for a materially different user-visible improvement or an
+explicit owner recommitment to a stopped target. For a recommitment, link the
+original verdict and explain what changed and why another comparison is worth
+its cost. Preserve the earlier result. Use the existing [milestone review](review.md#milestone-review-and-controls)
+to settle achievement or stopping before selecting another demonstration.
+
 **Shape the milestone in GitHub.** Use the description to answer four questions.
 
 - What happens today, and under which conditions?

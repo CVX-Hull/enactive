@@ -40,9 +40,9 @@ The Project README links this contract, the overview and these four saved views:
 
 | View | User question and contents |
 | --- | --- |
-| Current iteration | What is moving? Board by Status of open leaves that are Ready or In progress (aggregates excluded), sorted by Priority; show owner, Priority, parent issue and linked pull request. GitHub views have no dependency field: an issue blocked through GitHub's issue dependencies carries a Blocked mark on its card |
-| Backlog | What is unselected? Open leaves in Backlog, sorted by Priority; show Priority, parent issue and sub-issue progress |
-| Direction | What outcome comes next and why? Open `outcome` aggregates grouped by Horizon; show milestone, Horizon, outcome and decision needed |
+| Selected work | What is moving? Board by Status of open leaves that are Ready or In progress (aggregates excluded), sorted by Priority; show owner, Priority, parent issue, Milestone and linked pull request. GitHub views have no dependency field: an issue blocked through GitHub's issue dependencies carries a Blocked mark on its card |
+| Backlog | What is unselected? Open leaves in Backlog, sorted by Priority; show Priority, parent issue, Milestone and sub-issue progress |
+| Direction | What outcome comes next and why? Open `outcome` aggregates grouped by Horizon; show title, labels, sub-issue progress and Horizon. Open the issue for pending decisions |
 | Needs attention | What needs intervention? Open items labelled blocked or decision-needed, or blocked through an issue dependency (`is:blocked`); a generic risk label alone does not qualify. The lead flags aging In progress work during checkpoint triage |
 
 Use the [filtered Project query and read-only audit](work-items.md#ready-brief-and-execution-capacity)
@@ -59,8 +59,9 @@ for completed issues with `is:issue is:closed reason:completed updated:<@today-3
 Keep merge-to-Done disabled. Use close-to-Done only if it preserves cancelled
 and duplicate dispositions.
 
-At a meaningful checkpoint, link the current milestone from the Project
-update. Explain progress against the baseline, the next demonstration,
+At a meaningful checkpoint, link the active milestone from the Project
+update if there is one. Between demonstrations, link the strategic outcomes
+and the last relevant verdict. Explain progress against the baseline,
 risks, blockers, decisions needed and evidence links. Give consequences
 in plain language; implementation detail belongs behind links. Routine authorized
 work continues; changed user constraints or substantial commitments need user input.

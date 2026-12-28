@@ -21,7 +21,7 @@ S-WORK/S-EVIDENCE/S-DOCS. The full user outcome remains the definition of Done.
 | Formal acceptance and merge | Review the exact frozen candidate and retained run evidence; require the appropriate passed exact PR `controller` profile, full regression for broad source changes, required native/graphical outcomes and finding dispositions | The lead merges through existing main protection under the [standing delegation](../operator-permissions.md#engineering-decision-and-merge-delegation), without waiting for owner approval; Done/release waits for merged-main validation (the passed controller on the tree main receives; see [CI profiles](ci-profiles.md#protected-ci-profiles)) and applicable outcome evidence |
 
 The [milestone](work-items.md#outcome-focused-iterations) sets the intended
-improvement. Each contributing issue names its next meaningful checkpoint.
+improvement when a demonstration is active. Otherwise use the strategic outcome. Each contributing issue names its next meaningful checkpoint.
 A menu failure is development evidence. Preserve it against the original
 target. Any further attempt must fit its own authorization and stop rules.
 

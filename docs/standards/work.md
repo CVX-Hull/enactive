@@ -9,7 +9,9 @@ status: active
 Judge progress by a demonstrable change in what the player or operator can
 do. Follow the [owner’s decision](../decisions/owner-decisions.md#outcome-milestones)
 and [outcome-focused iterations](../workflows/work-items.md#outcome-focused-iterations).
-Keep one active product milestone and one integration queue. A milestone can
+Keep one integration queue and at most one active product milestone.
+[Between demonstrations](../decisions/owner-decisions.md#milestone-continuity),
+work can continue directly under a strategic outcome. A milestone can
 serve several strategic outcomes. Give it a baseline, an observable improvement,
 an effort appetite and a stopping decision. Keep the result stable while adapting
 the means. Include research, integration, review, evidence, delivery and cleanup

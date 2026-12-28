@@ -8,8 +8,9 @@ status: active
 
 Every gameplay campaign is both a bounded product outcome and a source of evidence
 for future work. The lead owns this manual workflow for development rehearsals,
-deciding runs and future campaign objectives. Use the existing capability milestone,
-campaign issue and bounded segment children; an attempt does not need a new tracker
+deciding runs and future campaign objectives. Use the campaign issue, bounded
+segment children and any applicable [capability milestone](work-items.md#outcome-focused-iterations).
+An attempt does not need a new tracker
 or milestone. GitHub owns findings, the lead's dispositions of them and follow-ups;
 an owner decision is a row in the [owner decision log](../decisions/owner-decisions.md),
 even when an issue also carries the agreement; retained gameplay artifacts supply
