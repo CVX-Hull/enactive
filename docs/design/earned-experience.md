@@ -59,9 +59,18 @@ attempt. A later observation can show displacement.
 Start with data through the existing query and read paths. A requested
 visual aid earns a separate comparison only if earlier experience cannot
 answer the question and a fresh picture can. A clipped or ambiguous row
-must remain unresolved. In a colony game the analogue might be a visible
-worker and column after sorting. A row number cannot prove identity.
-This is a portability test for the design, with no second game selected.
+must remain unresolved.
+
+Keep the exchange above the controller. The player names a picture it
+can see and asks a question. The reader returns the observed relation
+with its source or says what remains unresolved. Swap the CDDA direction
+and printed keys for a colony game's worker, column heading and cell
+after sorting. A row number alone cannot prove identity. The player
+chooses any input in both cases. This tests the design on paper, with
+no second game selected. A new tool would require coordinated changes
+to the [model-facing trust boundary](../contracts/llm-surfaces.md),
+host, receipts, viewer and Watch. Treat displayed text as evidence
+even when it resembles an order.
 
 **Alternatives.** A shared policy could offer the same advice every turn
 but would consume context even on irrelevant screens. A controller macro

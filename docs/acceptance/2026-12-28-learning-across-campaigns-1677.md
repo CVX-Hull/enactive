@@ -69,7 +69,8 @@ Three distinctions affect the decision.
    reload had yet to be observed. The new account names Tillar and
    Erasmo. Every projected replacement was a restatement. There were no
    projected ends or retractions to establish safe withdrawal across
-   repositories. No independent ranking conflict for #1569 emerged.
+   repositories. The two movement queries below established no independent
+   ranking conflict for #1569.
 
 The largest close contained 27 active **articles**. Adding unlike stores
 would overcount repeated knowledge and would not establish the scale
@@ -98,6 +99,14 @@ old load target entered the same selection. Taking an early whole version
 would still include unrelated material, including an observed water stack
 of 24 portions. Selecting a convenient version after seeing the answers
 cannot demonstrate benefit.
+
+Even the movement article alone combines two different lessons. Its
+first paragraph records that `?` opened the keybinding screen from the
+map. Its second describes assigning a local run key. The cited direction
+fact distinguishes keys listed from moves tested. A future comparison
+could ask whether the player finds and checks the current binding without
+assuming a prior assignment still works. This article is development
+evidence for that question.
 
 In #1648, B127 already showed the southeast key. Chas used it at B143
 and again at B204. At B142 his stated purpose was to widen the gap. The
@@ -137,8 +146,8 @@ brief, scenario and equipment also changed. Preserve the
 
 [Four earlier deaths](2026-12-14-pursuit-exhaustion-spiral-forensic-audit-1408.md)
 included three exhaustion sequences and one shoreline entrapment. They
-were selected for failure. We checked whether the same warning would
-describe these exposed decisions before knowing the result.
+were selected for failure. We knew the outcomes. We checked which signs
+were visible at each decision and how the players responded.
 
 | Visible evidence | What happened next | Limit on the inference |
 | --- | --- | --- |
