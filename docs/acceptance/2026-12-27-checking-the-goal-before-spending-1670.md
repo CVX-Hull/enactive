@@ -53,11 +53,13 @@ Request numbers below are local to its second actor.
 | C3229–3680 | r233 mixed food gathering with another pursuit of 60 stalks. Request 920 returned completion eighth. | At r250 Morgan explicitly released the stalks from the job requirement. Food remained useful. |
 | C3921 | Request 1187 returned completion eighth again. r259 recorded 78 stalks and the day 61 completion. The briefing at 1191 included the completion identifier. | Attention shifted to a pond, then retreat from zombies. The new situation summaries at r261–262 omitted that answer. |
 | C4031 | Request 1304 read an old unsuccessful dialogue. The ten hits for “Frances bag cattail quest” included earlier shortfalls and the bag requirement, without the completion record. Request 1305 checked bag handling. | At r266 the active retreat item p33 expanded to organizing the bag and testing the job. Morgan expressed uncertainty and avoided further collection here. |
-| C4054–4084 | Morgan checked the threat, bag contents and insertion method. C4061 proposed dropping food to free space for the mission. C4064 showed drops on the pavement. | After further transfers, including moving wood, the picture showed the bag full with 60 fresh stalks. The food had a competing use. No new request from Frances was established. |
+| C4054–4084 | Morgan checked the threat, bag contents and insertion method. C4060 showed a fresh rhizome as food. **At C4061 Morgan dropped one on the pavement** to free mission bag space (request 1339). C4064 showed further drops. | After further transfers, including moving wood, the picture showed the bag full with 60 fresh stalks. No new request from Frances was established. |
 | C4085–4090 | After packing, “Frances cattail job dialogue return bag” returned completion seventh at request 1365. Morgan read it directly at 1366, then opened the log. C4086 showed no active job. C4088 showed completion on day 61. | r268 switched to recovery and withdrawal. C4090 showed pickups of three stalks and eight rhizomes. r270 recorded recovery. |
 
-There was a cheap source of information in this instance. C4084 and
-C4088 both show day 64 at 10:31:52. The earlier interval from the
+The game clock advanced ten seconds from the full bag at C4084
+(day 64, 10:31:52) through the log check and pickup at C4090 (10:32:02).
+The mission screen obscures the clock, so the check alone cannot be
+timed from those pictures. The earlier interval from the
 C4054 result through C4084 spanned 168.884 real seconds, including
 inspections and safety checks. That is no estimate of avoidable time.
 The threat displays showed a slower zombie unable to see Morgan at
@@ -68,6 +70,7 @@ packing had no other use.
 
 ### What could have affected the choice
 
+The bag queries at 1305 and 1332 omitted the completion record too.
 The delivered briefing text at requests 1238, 1277 and 1325 contained
 all four older record identifiers tracked in the private extract and
 omitted the completion identifier. That observation says nothing about
@@ -135,7 +138,7 @@ the checkout root against the original sealed sources in `.runtime/evidence`.
   `scan.py` and manual follow-up complement it.
 - `exact.py` and `screens.py` checked source hashes and compared the
   mission title at pixels (164,131) to (270,146), upper bounds excluded,
-  against #1385 attempt 2 A1004. Exact RGB gave ten hits and missed
+  against #1385 attempt 2 A1004. Exact RGB gave eleven hits and missed
   known B744 in #1304. Thresholding grayscale above 127 recovered that
   background variation. Twelve matches across eight contiguous visits
   include the three earlier #1304 attempts checking status after failure
@@ -145,5 +148,5 @@ the checkout root against the original sealed sources in `.runtime/evidence`.
   result timestamps in monotonic milliseconds and reads the two fact
   snapshots. The retired replay module was unavailable. These are direct
   event reads. Use `show.py` for action ranges and `img.py 1304-r4:3:4084:4088:4090`
-  for original picture paths. The cited pictures and neighboring actions
+  for original picture paths. Selected pictures and neighboring actions
   were checked individually. Other pictures were screened mechanically.
