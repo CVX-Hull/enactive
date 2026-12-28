@@ -18,10 +18,11 @@ choices and movement prompts. We have no demonstration that the playing
 agent would make better choices.
 
 On Watch a fresh reader finally found the lost fire and the 79% workpiece
-in two clicks. The earlier and later totals were on screen together.
+in two clicks. The earlier counts of six and eight in separate containers
+were on screen beside the later total of eighteen.
 The reader still did not report the increase. Another reader found an
 unrelated pouch. On the third return, unchanged Watch gave the stronger
-visual account. No reader recovered the missing software commitment.
+visual account. No Watch reader recovered the missing software commitment.
 
 These are offline comparisons on [previously investigated records](2026-12-27-decisions-before-harm-1656.md).
 A and B are opening and return operations within a campaign. Revisions
@@ -234,6 +235,17 @@ controlled checks. The [existing studies](../../data/evidence/index.json)
 hold the original pictures and actor-local host logs. Use the first
 #1385 attempt, #1424 Reference, #1304 attempt four and the named
 campaigns. Resolve picture IDs within each session, verify their
-digests and read plan commits in ordinal order. Probe files are study
-artifacts tied to this checkout. No new production interface, control
-or inference route follows.
+digests and read plan commits in ordinal order.
+
+Audit the samples in `choice/cards.json` and the wider check in
+`choice/cuts.py` and `choice/cuts.json`. Join `watch/groups.json` to
+`watch/routes.log` and `watch/frame-hashes` for the directed checks.
+Read `views/` against the separate answers in `watch/`. The sealed
+folders group artifacts by subject. The scripts ran from the repository
+root with the scripts together one level above the scratch `choice/`,
+`panels/`, `watch/` and `views/` directories. For example,
+`browse.cjs` imports its sibling `alternative.cjs` and writes into
+`views/` next to the driver. A reconstruction would need that separate
+writable layout and isolated session and evaluation copies. Leave the
+sealed archive read-only. No new production interface, control or
+inference route follows.
