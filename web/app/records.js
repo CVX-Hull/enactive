@@ -159,7 +159,8 @@ function PlanSnapshots({run, handoff, asOf = null, focus = null, view = null}) {
   const focusRow = focus ? (data.commits?.statuses || []).find(row => row.actor === focus.actor && row.revision === focus.revision
     && (!focus.sha || row.working_state_sha256 === focus.sha)) : null;
   const focusUnknown = !!(focus && focused < 0 && !focusRow && (data.commits?.statuses_omitted || 0) > 0);
-  const frameLabel = asOf ? (asOf.seq !== null && asOf.seq !== undefined ? `the frame at step ${asOf.seq}` : 'the live capture') : '';
+  const frameLabel = !asOf ? '' : asOf.unpainted ? `step ${asOf.seq} without a displayed picture`
+    : asOf.seq != null ? `the frame at step ${asOf.seq}` : 'the live capture';
   const covered = new Set(snapshots.map(item => item.working_state_sha256));
   const withoutBytes = (data.commits?.statuses || []).filter(row => row.status !== 'verified' && !covered.has(row.working_state_sha256));
   const counts = premiseCounts(plan);

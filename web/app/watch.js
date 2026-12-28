@@ -176,7 +176,7 @@ function FeedPlayer({run, step, onShown}) {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, []);
-  const where = !shown ? 'waiting for the first frame'
+  const where = !shown ? (src && failed === src ? 'frame could not be decoded' : 'waiting for the first frame')
     : shown.following ? `live · control path${shown.source ? ` · capture ${shown.source.capture_id} at ${clockTime(shown.source.presented_ms)}` : ''}`
     : `${recordedPage ? 'recorded step' : 'step'} ${shown.seq}${typeof shown.wall === 'number' ? ` at ${clockTime(shown.wall * 1000)}` : ''} · viewer · original frame · sha-256 checked`;
   const missing = !following && step && !step.source_id ? ` · no frame at step ${step.seq}` : '';
@@ -366,7 +366,7 @@ function WorkingStateDock({displayed}) {
   const frame = live ? null
     : paintedHistory ? {seq: displayed.seq, wall: displayed.wall}
     : paintedLive ? (liveStep ? {seq: liveStep.seq, wall: liveStep.wall} : liveWall !== null ? {seq: null, wall: liveWall} : null)
-    : framed ? {seq: framed.seq, wall: framed.wall} : null;
+    : framed ? {seq: framed.seq, wall: framed.wall, unpainted: true} : null;
   const seq = live ? null : frame?.seq ?? null;
   // Keep the latest plan page mounted so scrubbing never collapses the dock; fetch an older `before_wall` page only
   // when the plan at the focused commit or painted frame may lie before the loaded page: commits of the shown actors
@@ -398,7 +398,7 @@ function WorkingStateDock({displayed}) {
   const active = verifiedPlan?.items.find(item => item.status === 'active');
   const counts = premiseCounts(verifiedPlan);
   return html`<section class="dock panel interp" id="working-state-dock" aria-label="Working state">
-    <header><h2>Working state</h2><span class="note num">${seq !== null ? `as of step ${seq}` : live ? 'latest' : paintedLive ? 'as of live capture' : ''}</span><span class="gap"></span>
+    <header><h2>Working state</h2><span class="note num">${seq !== null ? `as of step ${seq}${frame.unpainted ? ' · picture not shown' : ''}` : live ? 'latest' : paintedLive ? 'as of live capture' : ''}</span><span class="gap"></span>
       ${version ? html`<a class="spill head" id="dock-version" href=${memoryHref(version)}>${version} → Memory</a>` : null}</header>
     <p class="num" id="watch-plan-state">${workingStateText(state)}${change ? ` · ${commitCauseText(change.cause)}` : ''}${traceNote}</p>
     ${verifiedPlan ? html`<p id="watch-plan-active">${active ? html`<span class="state clear">active</span> ${active.text}` : html`<span class="note">No active item.</span>`}
