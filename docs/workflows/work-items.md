@@ -25,7 +25,7 @@ measurement or review made during one may still be a dated record of its own
 | --- | --- |
 | Strategic outcome | An issue labelled `outcome` whose children carry execution; it owns the outcome's acceptance and limitations |
 | Milestone | One demonstrable improvement across the contributing issues, with the original baseline and target in the milestone description |
-| Leaf | One independently reviewable contribution under its primary outcome. Assign it to the milestone it serves and link other outcomes that share its work |
+| Leaf | One independently reviewable contribution under its primary outcome. Link other outcomes that share its work. Assign a milestone only when it contributes to an active demonstration |
 | Experiment | A question inside a leaf. Give it a separate issue only for an independently useful decision with an owner and a stop |
 | Change | One pull request per leaf, or one for a coordinated S-MIGRATION batch |
 | Runtime attempt | A frozen finite run; its run record owns the evidence |
@@ -67,8 +67,8 @@ to settle achievement or stopping before selecting another demonstration.
 
 **Pull work toward the demonstration.** Select the smallest useful change
 that could deliver part of the improvement or remove a demonstrated obstacle.
-Keep strategic issues open across milestones. Put contributing leaves in the
-milestone, each under one primary parent. Link related issues for shared
+Keep strategic issues open across milestones. Give each leaf one primary parent.
+Assign contributing leaves to the active demonstration. Link related issues for shared
 fixtures, runs and reviews. Reserve native dependency edges for prerequisites
 that actually prevent the work. Keep distinct acceptance decisions even when
 one setup exercises several of them.
