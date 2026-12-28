@@ -19,9 +19,10 @@ Three findings change the next investigation.
 
 - **Four deaths hid three more serious incidents.** On one copied
   checkpoint, seven continuations showed the player on fire. All seven
-  lacked a particular safety article. Two other articles also separated
-  the four deaths perfectly by absence. Only the fire article did so
-  for all seven incidents. This is exploratory and selected after seeing
+  lacked a particular safety article. Two other articles were also
+  absent in all four deaths. Only the fire article was absent in all
+  seven matched starts. Eight earlier starts without it had no match.
+  This is exploratory and selected after seeing
   the outcomes. Preserve the null primary result.
 - **Plans can keep the task while losing the comparison.** Across 21
   linked session boundaries, all 46 open item occurrences kept their ID.
@@ -89,8 +90,9 @@ and in S23 during hauling. A cooking-only explanation misses both.
 ### Checks against overinterpretation
 
 - Scan all 32 assignments at the earlier checkpoint. Auto-travel and
-  textile crafts were also absent in all four deaths. The three additional
-  injured cases break those two perfect splits. There was no prospective
+  textile crafts were also absent in all four deaths. Each was also absent
+  in eleven starts without death. Neither was absent in all seven
+  matched starts. There was no prospective
   burn endpoint, the screen pattern was chosen with outcomes known and
   the same survivor and warning source recur. No new significance test.
 - The two starts with neither article and no match were S02 and S03.
@@ -202,8 +204,8 @@ result before looking at final stock.
 | [Andres](2026-10-17-mvp.md), [Kris](2026-10-17-completion.md) and [the waypoint repair](2026-10-18-waypoint-readiness.md) | Supplies survived a reload. A zombie interrupted travel. Two three-tile paths took 14.942 and 5.386 s with order and familiarity confounded. A later repaired controller still exhausted a budget after a real step. Keep mechanical progress and autonomous judgment separate. |
 | [Player context](2026-10-29-player-context.md) and [the November readback](https://github.com/CVX-Hull/enactive/issues/164#issuecomment-6622143613) | In application001 pickup took 103.5 s from the stated intent. Full-stock confirmation took 200.5 s. Source 6418 showed five carried filled boxes. Later 8525 supports use. One connected gain can have several verification times. |
 | [Parker](2026-10-30-observed-effects.md) | Twelve east inputs, then eight more, led to identical returned pictures at 2977 and 3153. Look at 3230 contradicted the location explanation. Opening a new room at 5706 still left supplies unverified. |
-| [Water in play002](2026-10-30-spectator-investigation.md) | The 5586 result and later Load support six murky waters. No treatment or safe hydration follows. Preserve the interrupted final request. |
-| [Canceled selection](2026-10-30-visual-player.md) | The [preview](assets/visual-player-302/pickup-selection-preview.png) suggested acquisition. [Fresh inventory](assets/visual-player-302/fresh-load-inventory.png) showed neither food nor salt. This is a negative control for Chas's real gain. |
+| [Water in play002](2026-10-30-spectator-investigation.md) | Source 5586 showed the refill, 7427 the title screen and ending001 capture 207 six murky waters after loading. No treatment or safe hydration follows. Preserve the interrupted final request. |
+| [Canceled selection](2026-10-30-visual-player.md) | The [preview](assets/visual-player-302/pickup-selection-preview.png) suggested acquisition. [Fresh inventory](assets/visual-player-302/fresh-load-inventory.png) showed neither food nor salt. This is an earlier example of a pickup preview without acquisition. |
 | [Sheltered](https://github.com/CVX-Hull/enactive/issues/164#issuecomment-6648027775) and [Caruthers](https://github.com/CVX-Hull/enactive/issues/164#issuecomment-6648702283) | A new actor continued Shaun Yee's world. An attacking zombie was killed but the Watch deadline stopped the test after 3m17s on the game clock. One lineage, no verified two-day result. |
 | [Alex in Enactive Twenty Four](2026-11-05-player-test-diagnostic.md) | Accepted a dog mission and received a [whistle](assets/player-test-diagnostic-359/whistle.png). The transfer did not settle the mission. Later request 66 said northwest but submitted ten up-right keys. This gives the travel inquiry an observable direction error distinct from an ambiguous threat or slow response. The initial operator stop and replacement death are separate. |
 | [Delayed decisions](2026-11-19-retained-memory-decision-791.md) | The pond remained in both views, yet the attempted return reached a toxic waste dump. Another lookup returned a trunk picture before an extinguisher pickup. A rod location was absent but recoverable and never queried. A completed hook is a different object. |
@@ -251,8 +253,8 @@ full verifier checked every hash. It cannot verify absent studies.
   All 1,322 rows under the old evidence prefix found a digest. Of 7,518
   campaign rows across 39 directory names, just 61 found matching bytes,
   representing 23 distinct digests. Of 1,701 distinct campaign PNG
-  digests, 18 matched. Some are generic repeated screens or empty files
-  in the wider comparison. The same day-seven endpoint image matches
+  digests, 18 matched. Matches include repeated screens and, for other file types,
+  empty files. The same day-seven endpoint image matches
   five captures, 641, 643, 645, 646 and 647. A hash cannot recover order,
   provenance or the missing recording.
 - The [#164 index](2026-11-04-issue164-runs.md) includes analysis of three
