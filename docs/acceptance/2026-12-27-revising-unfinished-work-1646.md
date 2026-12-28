@@ -103,6 +103,6 @@ retained zero. The same behavior is available under the old guidance.
 Crowding can also omit refs. Different item text can change retrieval
 seeds even with unchanged ranking. Neither use nor net benefit is known.
 
-The [milestone decision](../decisions/owner-decisions.md#independent-project-execution)
+The [milestone decision](../decisions/owner-decisions-archive.md#independent-project-execution)
 permits offline delivery only. A future integrated attempt needs its own
 decision, including whether to risk spending on an unproven change.

@@ -29,7 +29,6 @@ The generated [design index](design/index.md) lists design notes and proposals.
 
 | Cutoff | Page | Status | Scope |
 | --- | --- | --- | --- |
-| 2026-12-27 | [Can a returning observer tell whether earlier work paid off?](research-independent-projects.md) | active | Self-chosen projects through interruption, time to useful effects and verification in recorded Watch |
 | 2026-12-24 | [Which parts of RimBridgeServer could support ordinary play?](research-game-local-control.md) | active | RimBridgeServer reuse, game-local input, player-visible observations and Mac session custody |
 | 2026-11-28 | [Research on belief under conflict](research-belief-under-conflict.md) | active | Evidence for comparing belief representations on matched observations |
 | 2026-11-28 | [Can a curator game the submission gate?](research-gate-gaming.md) | active | Evidence on gaming visible tests and hypotheses for prospective curator gates |
@@ -43,6 +42,7 @@ The generated [design index](design/index.md) lists design notes and proposals.
 
 | Cutoff | Page | Status | Scope | Replaced by |
 | --- | --- | --- | --- | --- |
+| 2026-12-27 | [Can a returning observer tell whether earlier work paid off?](research-independent-projects.md) | historical | Self-chosen projects through interruption, time to useful effects and verification in recorded Watch |  |
 | 2026-12-13 | [Strategic agency, bounded coding foresight, and parameterized control programs (H2 2026)](research-agency-foresight-and-nuanced-controls.md) | historical | Late-2026 research on plan termination, campaign compasses, bounded coding analysts, parameterized controls and visual reflexes | [Owner decision log](decisions/owner-decisions.md#post-attempt3-agency-foresight-controls-and-backlog-2026-12-13) |
 | 2026-12-12 | [Corpus scaling, belief revision, and long-horizon agent mechanisms (H2 2026)](research-corpus-scaling-and-long-horizon-mechanisms.md) | historical | Corpus scaling, belief reconciliation, visual compaction and Decision API design evidence for the Continuity Cutover | [Owner decision log](decisions/owner-decisions.md#continuity-cutover-and-editorial-separation-1325-2026-12-12) |
 | 2026-12-03 | [Continuous play, purposeful sessions and bounded self-improvement research](research-continuous-play-sessions-and-rsi.md) | historical | Seven-campaign boundary audit and primary-source review of continuous play, purposeful sessions and bounded self-improvement | [Owner decision log](decisions/owner-decisions.md#continuous-play-sessions-and-bounded-sleep-2026-12-03) |

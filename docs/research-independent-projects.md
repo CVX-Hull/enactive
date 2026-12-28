@@ -1,14 +1,15 @@
 ---
 owner: lead
-status: active
+status: historical
 date: '2026-12-27'
-review_trigger: An offline comparison changes the proposed design, or an independent project supplies new outcome evidence
 scope: 'Self-chosen projects through interruption, time to useful effects and verification in recorded Watch'
 ---
 
 # Can a returning observer tell whether earlier work paid off?
 
 ## At a glance
+
+**Historical.** The [integrated result](acceptance/2026-12-27-cooking-and-the-lost-commitment-1648.md) records the stopped outcome and the limits of these proposals.
 
 [Milestone 13](https://github.com/CVX-Hull/enactive/milestone/13) joins
 [autonomy](https://github.com/CVX-Hull/enactive/issues/445) and
@@ -24,7 +25,7 @@ Give the observer the numbered actions and pictures needed to challenge the play
 Keep the current flat plan and retrieval system. Leave speed optimization parked.
 
 These are design proposals from [discovery](https://github.com/CVX-Hull/enactive/issues/1645).
-The [owner decision](decisions/owner-decisions.md#independent-project-outcome)
+The [owner decision](decisions/owner-decisions-archive.md#independent-project-outcome)
 covers offline work. No new play, expenditure or change in runtime behavior follows
 from this research. The [previous attempt](acceptance/2026-12-27-water-treatment-after-reload-1638.md)
 remains unsuccessful.
