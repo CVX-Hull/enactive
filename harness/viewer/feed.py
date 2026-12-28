@@ -20,7 +20,8 @@ import re
 import sqlite3
 from typing import Any
 
-from harness.computer.protocol import GEOMETRY_KEYS, OPERATION_SCHEMA, receipt, source as validate_source, validate_actions
+from harness.computer.protocol import GEOMETRY_KEYS, receipt, source as validate_source, validate_actions
+from harness.contracts import PLAYER_COMPUTER_OPERATION
 from harness.evaluation.core.derive import READER_INPUT, describe_actions
 from harness.evaluation.core.host import ToolCall
 from harness.evaluation.core.records import loads
@@ -328,7 +329,7 @@ def _receipt_match(session: str, step: Step, kind: str, sha: str | None,
     """Verify the original input's association with this captured step, independently of other candidates."""
     value = call.result
     if (kind != 'input' or call.tool != 'computer_input' or call.actor != step.actor or shown['status'] != 'ok'
-            or not isinstance(value, dict) or value.get('schema') != OPERATION_SCHEMA
+            or not isinstance(value, dict) or value.get('schema') != PLAYER_COMPUTER_OPERATION
             or not shown['request_id'] or not shown['tool_call_id']
             or shown['arguments_omitted_characters'] or public(shown['arguments_preview']) != shown['arguments_preview']
             or type(value.get('seq')) is not int or digest(sha) is None

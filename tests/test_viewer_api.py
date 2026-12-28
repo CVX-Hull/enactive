@@ -1910,7 +1910,8 @@ def test_the_feed_tells_steps_cuts_and_updates_in_one_order(mission):
 
 
 def test_final_source_lookup_preserves_shared_steps_calls_and_plan_evidence(tmp_path):
-    from harness.computer.protocol import GEOMETRY_KEYS, OPERATION_SCHEMA
+    from harness.computer.protocol import GEOMETRY_KEYS
+    from harness.player.contracts import OPERATION_SCHEMA
 
     directory, root = tmp_path / 'runs' / 'lookup', tmp_path / 'root'
     run = Run(directory)

@@ -7,11 +7,8 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from harness.computer.protocol import source
-from harness.contracts import valid_hint_about, valid_hint_kind
+from harness.contracts import PLAYER_COMPUTER_OPERATION as OPERATION_SCHEMA, valid_hint_about, valid_hint_kind
 from harness.jsonio import canonical as _canonical, strict_loads
-
-
-OPERATION_SCHEMA = 'player-computer-operation/2'
 
 
 class PlayerError(ValueError):

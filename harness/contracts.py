@@ -20,6 +20,7 @@ COMPUTER_TARGET = 'computer-target/2'
 COMPUTER_RECEIPT = 'computer-receipt/2'
 CAMPAIGN_RUN = 'campaign-run/20'
 PLAYER_DRIVER = 'player-driver/12'
+PLAYER_COMPUTER_OPERATION = 'player-computer-operation/2'
 CAMPAIGN_RECEIPT = 'campaign-receipt/11'
 PLAYER_HOST = 'player-host/20'
 PLAYER_HOST_TELEMETRY = 20
