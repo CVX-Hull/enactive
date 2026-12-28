@@ -147,6 +147,32 @@ test('a plan commit in the story opens its own plan, and the playhead shows the 
   assert.doesNotMatch(await text('#working-state-dock'), /\b(?:undefined|NaN|null)\b/);
 });
 
+test('Watch advances the painted plan across two steps sharing a capture, including after Hold', async () => {
+  // R-REGRESSION: the real wire returns capture 2 again after two plan commits.
+  await open();
+  await S.visible(page, '#watch-plan-active');
+  await page.click('#story [data-jump="2"]');
+  await disclosure('#working-state-dock > details');
+  const check = async (seq, revision, situation) => {
+    await S.until(page, n => document.querySelector('[data-plan-asof]')?.textContent.includes('frame at step ' + n + ' ('), seq);
+    assert.equal(await page.$eval('#feed', canvas => canvas.dataset.sourceId), fx.sessions.live + '-2');
+    assert.match(await text('#feed-meta'), new RegExp('^step ' + seq + ' at '));
+    assert.match(await text('#watch-plan-state'), new RegExp('^revision ' + revision + ' '));
+    assert.equal(await text('[data-plan-situation]'), situation);
+    return text('[data-plan-sha]');
+  };
+  const opening = await check(2, 0, 'At the trailhead.');
+  await page.click('#feed-forward');
+  const changed = await check(3, 2, 'Water is east of the trail.');
+  assert.notEqual(changed, opening);
+  await page.click('#feed-hold');
+  await page.evaluate(async () => (await import('/app/data.js')).setCursorSeq(2));
+  await S.visible(page, '#feed-retained');
+  assert.equal(await text('[data-plan-sha]'), changed);
+  await page.click('#feed-hold');
+  assert.equal(await check(2, 0, 'At the trailhead.'), opening);
+});
+
 test('Step Inspector shows the real tool and its mechanical receipt and lazily loads Request Context', async () => {
   await open();
   await S.visible(page, '#story .card.step .inspect');

@@ -65,15 +65,18 @@ function FeedPlayer({run, step, onShown}) {
   const [scale, setScale] = useState(savedScale);
   const [shown, setShown] = useState(null);
   const [failed, setFailed] = useState(null);
-  useEffect(() => { onShown?.(shown); }, [shown, onShown]);
-  useEffect(() => () => { onShown?.(null); }, [onShown]);
-  useEffect(() => {
+  useLayoutEffect(() => { onShown?.(shown); }, [shown, onShown]);
+  useLayoutEffect(() => () => { onShown?.(null); }, [onShown]);
+  // Two operations can share one capture across a plan commit. Cancel the old decode
+  // on a step change even when the URL is unchanged, and publish only after paint.
+  const recordedSession = following ? null : store.summary?.session ?? run;
+  useLayoutEffect(() => {
     if (!src || held) return undefined;
     // What this frame is, fixed now: a newer frame arriving during the decode must not relabel it.
     const source = store.control.frameSource || null;
     const what = following
       ? {following: true, source, session: source && source.session, sourceId: source && source.source_id, latest: store.steps[store.steps.length - 1] || null}
-      : {following: false, seq: framed.seq, wall: framed.wall, sourceId: framed.source_id, session: store.summary?.session ?? run};
+      : {following: false, seq: framed.seq, wall: framed.wall, sourceId: framed.source_id, session: recordedSession};
     let cancelled = false;
     setFailed(null);
     const image = new Image();
@@ -106,7 +109,7 @@ function FeedPlayer({run, step, onShown}) {
       if (!cancelled) setFailed(src);   // a frame that fails to decode leaves the last good one in place, labelled as retained
     });
     return () => { cancelled = true; };
-  }, [src, held]);
+  }, [src, held, recordedSession, framed?.seq, framed?.wall, framed?.source_id]);
   // While this stage has painted the very capture the control strip shows, the strip's copy is a duplicate and steps aside
   // (main.js). While a newer capture is being decoded here, or fails to, or the status path itself is failing, the strip's is
   // the only one and stays in view.
@@ -579,7 +582,6 @@ function StoryFeed() {
 export function Watch() {
   const s = store.summary, run = store.runId;
   const [shown, setShown] = useState(null);
-  useEffect(() => { setShown(null); }, [run]);
   if (!s) return html`<section class="watchgrid" data-view="watch" aria-label="Watch"><${Panel} title="Watch" span="s12"><${Waiting} store=${store} what="the run" /><//></section>`;
   const step = store.steps[cursorIndex()];
   return html`<section class="watchgrid" data-view="watch" data-wide=${store.feedWide ? 'yes' : 'no'} aria-label="Watch">
