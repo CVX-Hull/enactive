@@ -29,6 +29,7 @@ The generated [design index](design/index.md) lists design notes and proposals.
 
 | Cutoff | Page | Status | Scope |
 | --- | --- | --- | --- |
+| 2026-12-28 | [Does earlier experience help a player make a better choice?](research-earned-experience.md) | active | Transferring experience, game expertise and user direction across long tasks |
 | 2026-12-24 | [Which parts of RimBridgeServer could support ordinary play?](research-game-local-control.md) | active | RimBridgeServer reuse, game-local input, player-visible observations and Mac session custody |
 | 2026-11-28 | [Research on belief under conflict](research-belief-under-conflict.md) | active | Evidence for comparing belief representations on matched observations |
 | 2026-11-28 | [Can a curator game the submission gate?](research-gate-gaming.md) | active | Evidence on gaming visible tests and hypotheses for prospective curator gates |
