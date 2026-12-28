@@ -134,6 +134,13 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
             curator_spend=telemetry.curator_spend(info)))
 
     def feed(request: Request, info: RunInfo, connection) -> Response:
+        query = request.query_params
+        if 'source' in query:
+            if len(query.multi_items()) != 1:
+                raise ViewError(400, 'bad_source_query')
+            if info.state != 'final' or info.session == live_session():
+                raise ViewError(409, 'source_lookup_requires_final_record')
+            return reply(story.source_lookup(info, connection, query['source']))
         after, limit = paging(request)
         return reply(story.feed(info, connection, after, limit))
 

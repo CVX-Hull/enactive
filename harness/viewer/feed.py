@@ -16,16 +16,21 @@ from bisect import bisect_right
 from collections import Counter
 import hashlib
 import json
+import re
 import sqlite3
 from typing import Any
 
+from harness.computer.protocol import GEOMETRY_KEYS, OPERATION_SCHEMA, receipt, source as validate_source, validate_actions
+from harness.evaluation.core.derive import READER_INPUT, describe_actions
 from harness.evaluation.core.host import ToolCall
 from harness.evaluation.core.records import loads
+from harness.watch_terminal import MAX_SAFE_INT
 
-from .catalog import TEXT_LIMIT, RunInfo
-from .telemetry import HostProjection, Step, Steps, count, identifier, read, usd_text
-from .views import page
+from .catalog import TEXT_LIMIT, RunInfo, ViewError, public
+from .telemetry import HostProjection, Step, Steps, count, digest, identifier, read, usd_text
+from .views import page, read_snapshot
 from .knowledge import source_read
+from .working_state import source_step_plan
 
 #: Findings that are story milestones; the summary lists the rest.
 STORY_FINDINGS = ('no_effect', 'loop', 'death', 'custody_stop', 'handoff', 'run_end')
@@ -36,6 +41,8 @@ PAYLOAD_LIMIT = 2048
 KEYS_LIMIT = 64
 KEY_LIMIT = 128
 RECEIPT_LIMIT = 20
+SOURCE_MATCH_LIMIT = 4
+SOURCE_CALL_LIMIT = 4
 #: A page ends early rather than exceed the response ceiling.
 PAGE_BYTES = 3 * 1024 * 1024
 LINE_BITS, SUB_BITS = 22, 13
@@ -314,3 +321,89 @@ def feed(info: RunInfo, connection: sqlite3.Connection, after: int, limit: int) 
     if rows and result['next'] is None and rows[-1]['order'] < items[-1]['order']:
         result['next'] = rows[-1]['order']  # the page ended at its byte bound
     return dict(result, source='host_trace' if host is not None else 'evaluation_record', total=len(items), counts=counts)
+
+
+def _receipt_match(session: str, step: Step, kind: str, sha: str | None,
+                   descriptors: list | None, call: ToolCall, shown: dict) -> bool:
+    """Verify the original input's association with this captured step, independently of other candidates."""
+    value = call.result
+    if (kind != 'input' or call.tool != 'computer_input' or call.actor != step.actor or shown['status'] != 'ok'
+            or not isinstance(value, dict) or value.get('schema') != OPERATION_SCHEMA
+            or not shown['request_id'] or not shown['tool_call_id']
+            or shown['arguments_omitted_characters'] or public(shown['arguments_preview']) != shown['arguments_preview']
+            or type(value.get('seq')) is not int or digest(sha) is None
+            or tuple(value.get(key) for key in ('session', 'actor_id', 'seq', 'kind', 'operation_id', 'status'))
+            != (session, step.actor, step.seq, kind, step.operation_id, 'completed')):
+        return False
+    source, receipts = value.get('source'), value.get('receipts')
+    try:
+        if not isinstance(source, dict) or source.get('state') not in ('retained', 'evicted', 'missing'):
+            return False
+        validate_source({k: v for k, v in source.items() if k != 'state'})
+        actions = validate_actions(call.arguments.get('actions'))
+        native_count = sum(action['type'] != 'wait' for action in actions)
+        if (describe_actions(actions) != descriptors or source['session'] != session or source['source_id'] != step.source_id or source['sha256'] != sha
+                or not isinstance(receipts, list) or not native_count or len(receipts) != native_count + 1
+                or len(receipts) > RECEIPT_LIMIT):
+            return False
+        previous = ''
+        for item in receipts:
+            identity = item.get('id') if isinstance(item, dict) else None
+            if (not isinstance(identity, str) or not re.fullmatch('[0-9a-f]{32}', identity) or identity <= previous
+                    or receipt(item, identity=identity, session=session)['disposition'] != 'delivered'):
+                return False
+            previous = identity
+        if any(item['frame'] is not None or item['emitted_events'] == 0 for item in receipts[:-1]):
+            return False
+        observed = receipts[-1]
+        frame = observed['frame']
+        return (observed['emitted_events'] == 0 and frame is not None
+                and all(frame[key] == source[key] for key in ('capture_id', 'presented_ms', *GEOMETRY_KEYS)))
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
+def source_lookup(info: RunInfo, connection: sqlite3.Connection, source_id: str) -> dict:
+    """Bounded source candidates and their exact neighbors in the final evaluation record."""
+    match = re.fullmatch(r'([0-9a-f]{32})-([1-9][0-9]{0,15})', source_id)
+    if not match or match[1] != info.session or int(match[2]) > MAX_SAFE_INT:
+        raise ViewError(400, 'bad_source_id')
+    columns = 'seq, operation_id, actor, wall, decision, game_time, mode, source_id, kind, frame_state, frame_sha256'
+    with read_snapshot(connection):
+        found = connection.execute(f'SELECT {columns} FROM steps WHERE source_id=? ORDER BY seq LIMIT ?',
+                                   (source_id, SOURCE_MATCH_LIMIT + 1)).fetchall()
+        if not found:
+            raise ViewError(404, 'unknown_frame', source_id)
+        matches = found[:SOURCE_MATCH_LIMIT]
+        neighbors = {row[0]: row for row in matches}
+        wanted = sorted({row[0] + offset for row in matches for offset in (-1, 1)} - neighbors.keys())
+        if wanted:
+            markers = ','.join('?' for _ in wanted)
+            neighbors.update((row[0], row) for row in connection.execute(
+                f'SELECT {columns} FROM steps WHERE seq IN ({markers})', wanted))
+
+        markers = ','.join('?' for _ in neighbors)
+        inputs = {seq: loads(value) for seq, value in connection.execute(
+            f'SELECT seq, value FROM readings WHERE seq IN ({markers}) AND reader=? AND value IS NOT NULL',
+            (*neighbors, READER_INPUT))}
+
+    host = read(info)
+    projected = {}
+    for seq, (*fields, kind, frame_state, sha) in neighbors.items():
+        step = Step(*fields)
+        calls = [] if host is None else host.calls_by_operation.get((step.actor, step.operation_id), [])
+        shown_calls = []
+        for call in calls[:SOURCE_CALL_LIMIT]:
+            exact = call.operation_id == step.operation_id and call.actor == step.actor
+            shown = host_call(call, host, step if exact else None, None, {})
+            shown.update(order=entry_id(trace_anchor(host.lines[call.actor], call.line)),
+                         receipt_match=_receipt_match(info.session, step, kind, sha, inputs.get(seq), call, shown))
+            shown_calls.append(shown)
+        projected[seq] = dict(seq=seq, operation_id=step.operation_id, actor=step.actor, wall=step.wall,
+                              kind=kind, source_id=step.source_id, frame_availability=frame_state, calls=shown_calls,
+                              calls_truncated=len(calls) > SOURCE_CALL_LIMIT,
+                              plan=source_step_plan(info, host, step.wall) if host is not None else None)
+
+    return dict(session=info.session, source_id=source_id, truncated=len(found) > SOURCE_MATCH_LIMIT,
+                matches=[dict(step=projected[seq], before=projected.get(seq - 1), after=projected.get(seq + 1))
+                         for seq, *_ in matches])

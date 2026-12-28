@@ -92,23 +92,22 @@ real-run browser review of spectator and viewer changes.
 
 ### Returning to Watch
 
-After a finished run with opening work, Watch shows **What changed** by
-default. Choose **Story feed** to see the individual calls. For live play
-or a specific step, open **Catch up** in Continuity to review the selected
-run’s opening work. A matching earlier finish names the run and can include
-a picture cited by the opening plan. Compare the text for items still on
-the plan at finish. The same ID can describe different work.
+At the latest view of a finished run with opening work, Watch shows
+**What changed**. On the recorded page choose an opening item, then a
+numbered picture under a change. Compare the pictures, delivered inputs
+and then-active plans with the player's later claims and the work left
+at finish. If the earlier picture is missing, the previous update on this
+page can give context from the same return. A picture can belong to multiple
+steps. A matching plan does not prove a reload. Check the visible result
+even when the player marked work done.
 
-The first item marked done or dropped on the
-page is selected when available. Otherwise the panel starts with the first
-matched update. Check the numbered pictures and the plan revisions under
-them. The update can come after the action and other calls can share its
-picture. A player marking work done does not verify success.
-
-Select a subsequent update to see what changed again. Open the full list
-or page forward for other changes. Selecting a numbered picture opens that recorded
-step on the stage. Use the live control to return to following the run.
-Opening the panel alone leaves live following and Pause unchanged.
+Close the comparison to page through changes. Use the full update list
+to open an update on the stage. Choose **Story feed** for individual calls.
+For live play or a specific step, open **Catch up** in Continuity. Outside
+the recorded comparison, the panel starts at a closure when available or
+the first matched update. Selecting a numbered picture there moves the
+playhead. Use the live control to resume following. Opening the panel
+alone leaves live following and Pause unchanged.
 
 ### Recorded browser entry
 

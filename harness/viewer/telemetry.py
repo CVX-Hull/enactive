@@ -12,7 +12,7 @@ configured-rate estimate is a separate field and never stands in for either.
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Context, Decimal
@@ -136,6 +136,7 @@ class HostProjection:
     responses: list[Response] = field(default_factory=list)
     by_request: dict[tuple[str, str], Response] = field(default_factory=dict)
     calls: list[ToolCall] = field(default_factory=list)
+    calls_by_operation: dict[tuple[str, str], list[ToolCall]] = field(default_factory=lambda: defaultdict(list))
     refusals: dict[tuple[str, str | None, str | None], str] = field(default_factory=dict)
     cuts: list[Mark] = field(default_factory=list)
     spend_reserves: list[Mark] = field(default_factory=list)
@@ -622,6 +623,13 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
         {a: index for index, (_, a, _) in enumerate(actors)}, untraced=untraced)
     facts: HostFacts = host_facts(out.actors, {a: events for _, a, events in actors})
     out.calls = facts.calls
+    for call in out.calls:
+        returned = call.operation_id
+        collected = call.arguments.get('operation_id') if call.tool == 'computer_result' else None
+        if returned is not None:
+            out.calls_by_operation[call.actor, returned].append(call)
+        if isinstance(collected, str) and collected != returned:
+            out.calls_by_operation[call.actor, collected].append(call)
     for index, (_, actor, events) in enumerate(actors):
         host_telemetry = (events[0].fields.get('telemetry_version')
             if events and events[0].type == 'host-start' and type(events[0].fields.get('telemetry_version')) is int else None)

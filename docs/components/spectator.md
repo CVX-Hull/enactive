@@ -125,16 +125,20 @@ compact row. Four run tabs organize one selected run:
   card opens the recorded lead and index text for its joined briefing in place.
   **Catch up** reads the opening and a bounded page of verified plan changes
   when displayed. It opens by default at the latest view of a finished run
-  with opening items. It checks at most one earlier final run from the
-  same world and lineage. Only an earlier player finish with the same plan
-  digest names the source of the opening plan. A cited picture from that
-  run is context, never proof of a reload. The finish list shows opening
-  IDs still present in the matching final snapshot, including rewritten
-  items. Within the selected run it matches each plan to its trace commit
-  by digest, actor, revision and time. The preceding recorded action and its
-  neighbors keep their own frame identities. Calls sharing a picture are
-  annotations. A plan change describes what the player recorded and cannot
-  establish a game effect. Only selecting a numbered picture moves the playhead.
+  with opening items. On the recorded page, each opening item offers its
+  own citations. The cited session must be final in the catalog and summary,
+  with matching world and lineage, a matching finish and opening plan digest,
+  and a step between its start and finish before this return. That supports
+  the plan association alone. The [source query](../contracts/spectator-view.md#recorded-picture-lookup)
+  keeps all candidates within its bounds. Watch shows the opening choice,
+  a page of changes, the pictures, recorded inputs, then-active plans and
+  later claims alongside all remaining work, including replacement IDs.
+  It makes no automatic project choice. Missing earlier support stays visible
+  when comparing two updates from this return.
+  A change matches the trace commit by state and commit digests, actor,
+  revision and time. Multiple exact calls leave the update's action ambiguous.
+  The separate numbered step controls still move the playhead. The comparison
+  leaves it alone and never opens over live controls.
 - **Memory** browses [exported knowledge](../contracts/spectator-view.md#delivered-knowledge),
   world-state groups with recorded replacement premises, deliveries and citations
   that can open a verified frame. The review count filters articles and facts.

@@ -104,6 +104,7 @@ The raw game clock and reader values remain available with their provenance.
 | `/api/view/runs` | One summary per known run: facts, state (`live` only for the run this viewer evaluates; `unfinished` for any other run whose store is still `live`, because its final pass never ran; otherwise `final`; `versions.state` and the summary's `state` stay the store's own `live` or `final`), outcome (hours, died, `censor_reason`), decisions, dollars, headline metrics, versions. Scans record stores read-only and caches the catalog. Skips stores with a non-current core. `skipped_non_current` counts sessions with older or otherwise non-current stores and no current Core 6 store. |
 | `/api/view/run/<run>/summary` | Facts, evaluator outcome, recorded `custodian_receipt`, Pause conditions (below), game state with provenance, findings, ladder, metrics with `source`, `count`, `denominator`, `missing`, and reader coverage with held-out validation status. [`evaluator_freshness`, `latest_step_seq`, working-state lifecycle, `host_telemetry`, and `curator_spend`](#host-telemetry-and-curator-spend) |
 | `/api/view/run/<run>/feed?after=&limit=` | The [story feed](#story-feed): steps, context cuts, coverage waits, knowledge deliveries, working-state events and findings in one order |
+| `/api/view/run/<run>/feed?source=<source_id>` | [Recorded picture lookup](#recorded-picture-lookup) for a finished run |
 | `/api/view/run/<run>/telemetry` | The [request series](#request-telemetry), context cuts, coverage waits, costly requests, recent plan commits, curator sessions, handoffs, service tiers and spend |
 | `/api/view/run/<run>/working-state` | [Verified working-state snapshots](#working-state-snapshots) in lifecycle order and differences between persisted revisions |
 | `/api/view/run/<run>/working-state/events?after=&limit=` | Paginated `update_plan`, `cut`, `handoff` and `finish` commits in actor and trace order |
@@ -366,6 +367,34 @@ delta) for the `DELTA_BUCKETS` `corrections`, `state_changes`, `flag_changes`,
 Intents are unverified player reports, at most 1,024 characters, with the omitted count.
 Arguments are bounded JSON text (2,048 characters). A run without a trace has steps, tool
 calls and findings only, with no intent, cost, cut or update.
+
+### Recorded picture lookup
+
+The [approved query](../decisions/owner-decisions.md#recorded-picture-lookup)
+accepts one session-qualified source and no other parameters. It returns
+`400` for a mixed, repeated, malformed or foreign query, `409` for a live
+or unfinished record and `404` for an unknown picture. It assumes immutable
+final records like the ordinary feed. The existing host projection indexes
+calls by actor and operation once per trace, including collections.
+
+The reply gives `session`, `source_id`, `truncated` and up to four
+`matches` in sequence order. Each gives the matching `step`, plus `before`
+and `after` for exactly one sequence number either side or null. Each step
+reports `seq`, `operation_id`, `actor`, evaluated `wall`, `kind`, `source_id`,
+`frame_availability`, `calls`, `calls_truncated` and `plan`. The plan gives
+`revision`, `working_state_sha256` and active text or null in `active`.
+Use the last distinct commit at or before the evaluated step clock. Report
+a null plan when none applies, a projected commit lacks a time, the latest
+time is tied, the revision or its parent conflicts or its bytes fail verification.
+
+Up to four matching host calls carry the story fields, trace `order` and
+`receipt_match`. This flag checks one completed original input against the
+step, actor, operation and session, source and image digest, bounded arguments,
+ordered delivered receipts for each non-wait action and matching final capture.
+A wait alone has no input receipt. The tool clock remains separate. An empty
+list means no matching trace evidence. The flag cannot distinguish competing
+origins or establish the application's response. Check omissions, alternative
+steps and the verified picture before drawing a conclusion.
 
 ### Request telemetry
 
