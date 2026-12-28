@@ -1798,6 +1798,20 @@
       },
       "visibility": "private"
     },
+    "earned-experience-1677": {
+      "availability": "present",
+      "bytes": 766471,
+      "cited_by": [
+        "docs/acceptance/2026-12-28-learning-across-campaigns-1677.md"
+      ],
+      "files": 26,
+      "manifest_sha256": "7be432c4d362afb5a0c0c45c4a13716b61de9bba9ae466664dd4c4d7aa53c777",
+      "note": "Offline scope, query and decision comparisons with pinned private histories and maintenance observations. Original admissions remain under their existing seals.",
+      "sources": {
+        "record": ".runtime/earned-experience/record"
+      },
+      "visibility": "private"
+    },
     "endurance-continuous-play-1267-88a02b71-campaign": {
       "availability": "present",
       "bytes": 6140417,
