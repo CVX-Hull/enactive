@@ -135,6 +135,11 @@ compact row. Four run tabs organize one selected run:
   later claims alongside all remaining work, including replacement IDs.
   It makes no automatic project choice. Missing earlier support stays visible
   when comparing two updates from this return.
+  Candidate buttons name the citing item and revision on either side
+  of a change, including closed work, or identify the contextual step.
+  A missing host call leaves the picture inspectable with unverified
+  attribution. A missing finish on this return leaves its final plan
+  unavailable while earlier verified updates still bound their own steps.
   A change matches the trace commit by state and commit digests, actor,
   revision and time. Multiple exact calls leave the update's action ambiguous.
   The separate numbered step controls still move the playhead. The comparison

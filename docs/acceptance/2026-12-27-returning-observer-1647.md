@@ -43,7 +43,8 @@ left. Positive scroll distances are downward. Two other baseline readings
 were excluded for engineering glossary exposure. One saw B126 and B128
 and no completed tea, the other an unnumbered map. Neither established
 payoff. These are observations from single agents, with no human usability,
-prevalence or timing claim.
+prevalence or timing claim. The [private viewport record](../../data/evidence/returning-observer-1647.sha256)
+keeps the first views, both excluded attempts and the failed replay.
 
 ## Rechecking the joins
 
@@ -89,5 +90,8 @@ replay. In a separate controlled check, delaying the A615 lookup made
 the item ignore a click. After the readings the item opens while evidence
 is loading. Both pictures appeared after release without another input.
 The comparison also labels later hint intent separately, including the
-post-closure correction at camp. Rechecked known routes only. Preserve
+post-closure correction at camp. Review added labels for citations on
+both sides of an update, including closed items, and preserved available
+pictures when a call or the final return plan was missing. Rechecked
+known routes only. Preserve
 the original miss and the earlier unsuccessful project verdict.

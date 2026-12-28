@@ -25,10 +25,14 @@ function usePicture(run, source) {
   const {data, error} = useView(path || null, 0);
   if (!path || error) return {gap: 'Picture evidence unavailable'};
   if (!data) return {gap: 'Checking picture…', pending: true};
+  // An interrupted return can still have a verified update. Only carried evidence
+  // requires a finish. ReturnStep separately checks the selected step against its update.
   const end = run.working_state?.final?.wall_time;
+  const openEnd = run.session === store.runId && end == null;
   if (data.session !== run.session || data.source_id !== source || !data.matches.length
       || !data.matches.every(({step}) => step.source_id === source && Number.isFinite(step.wall)
-        && Number.isFinite(run.started_wall) && Number.isFinite(end) && run.started_wall <= step.wall && step.wall < end)) {
+        && Number.isFinite(run.started_wall) && run.started_wall <= step.wall
+        && (openEnd || (Number.isFinite(end) && step.wall < end)))) {
     return {gap: 'Source or timing unverified'};
   }
   return {run, source, matches: data.matches, truncated: data.truncated};
@@ -61,16 +65,17 @@ function Finish({plan}) {
 
 // The key list is bounded separately from the argument and intent previews.
 // A collection, missing trace or second origin leaves attribution open.
-function Operation({step, mark}) {
+function Operation({step, mark, selected}) {
   const {plan, calls, seq} = step;
   return html`<div class="return-step">
     <b>#${seq} · ${step.kind} · ${plan ? 'plan r' + plan.revision : 'plan unverified'}</b>
     ${plan ? plan.active || 'No active item' : null}
-    ${!calls.length || step.calls_truncated ? html`<p>Calls missing or clipped</p>` : null}
+    ${!calls.length || step.calls_truncated ? html`<p>Calls missing or clipped · attribution unverified</p>` : null}
     ${calls.map(call => {
       const clipped = call.intent_omitted_characters || call.arguments_omitted_characters || call.result?.receipts_omitted
         || call.keys.some(k => k.length >= 128);
-      const linked = call.exact_step && call.operation_id && call.operation_id === step.operation_id
+      const ordered = !selected || selected.seq !== seq || selected.order === call.order;
+      const linked = ordered && call.exact_step && call.operation_id && call.operation_id === step.operation_id
         && call.seq === seq && call.actor === step.actor && call.source_id === step.source_id
         && call.result?.source_id === step.source_id && Number.isFinite(call.wall) && call.wall <= step.wall;
       const later = mark && step.wall >= mark.wall;
@@ -82,7 +87,7 @@ function Operation({step, mark}) {
   </div>`;
 }
 
-function Evidence({picture, mark}) {
+function Evidence({picture, mark, selected}) {
   const [failed, setFailed] = useState(false);
   if (picture.gap) return html`<p>${picture.gap}</p>`;
   const {run, source, matches, truncated} = picture;
@@ -94,7 +99,7 @@ function Evidence({picture, mark}) {
     ${missing ? html`<p>Picture unavailable. Effect unverified.</p>`
       : html`<img src=${framePath(run.session, source)} alt=${'Recorded picture ' + numbers(steps)} onError=${() => setFailed(true)} />`}
     ${truncated || steps.length > 1 ? html`<strong>Shared picture${truncated ? ' · list clipped' : ''} · no unique attribution</strong>` : null}
-    ${steps.map(step => html`<${Operation} key=${step.seq} step=${step} mark=${mark} />`)}
+    ${steps.map(step => html`<${Operation} key=${step.seq} step=${step} mark=${mark} selected=${selected} />`)}
     ${steps.length === 1 ? html`<p class="note">Adjacent steps · ${[only.before, only.after].map(s =>
       s ? '#' + s.seq + ' ' + s.kind : 'unavailable').join(' / ')}</p>` : null}
   </div>`;
@@ -120,25 +125,42 @@ function ReturnStep({choice}) {
   const {change, row} = choice;
   const picture = usePicture(store.summary, row?.source_id);
   const match = picture.matches?.some(({step}) => step.seq === row.seq && step.operation_id === row.operation_id
-    && step.actor === row.actor && step.calls.some(c => c.order === row.order) && step.wall < change.mark.wall);
-  return html`<section>${picture.gap || !match ? html`<p>${picture.gap || 'Step and update unverified'}</p>`
-    : html`<${Evidence} key=${picture.source} picture=${picture} mark=${change.mark} />`}
+    && step.actor === row.actor && step.wall < change.mark.wall);
+  return html`<section>${picture.gap || !match ? html`<p>${picture.gap || (picture.truncated ? 'Picture matches clipped · selected step unverified' : 'Step and update unverified')}</p>`
+    : html`<${Evidence} key=${picture.source} picture=${picture} mark=${change.mark} selected=${row} />`}
     <${Change} change=${change} /></section>`;
 }
 
 // Offer each cited action alongside the update's context. An earlier ID need not survive.
-function choices(changes) {
+export function choices(changes, feed) {
   const bySource = new Map();
-  for (const row of store.feed) {
+  for (const row of feed) {
     if (!row.exact_step || !row.source_id) continue;
     if (!bySource.has(row.source_id)) bySource.set(row.source_id, []);
-    bySource.get(row.source_id).push(row);
+    const rows = bySource.get(row.source_id);
+    if (rows.length < 5) rows.push(row); // four visible and one to signal overflow
   }
   return changes.map(change => {
-    const refs = sources(active(change.plan));
-    const rows = refs.flatMap(id => bySource.get(id) || []).filter(r => r.order < change.mark.order);
-    if (change.anchor && !rows.includes(change.anchor)) rows.push(change.anchor);
-    return {change, rows, gap: refs.some(id => !rows.some(r => r.source_id === id))};
+    const {plan, prior, closed, anchor, mark} = change;
+    const diff = prior && plan.diff_from_previous;
+    const changed = new Set(diff ? [...closed, ...diff.added, ...diff.changed].map(i => i.id) : []);
+    const candidates = new Map();
+    let gap = false;
+    for (const snapshot of [plan, prior]) {
+      for (const item of snapshot?.items || []) {
+        if (!changed.has(item.id) && !(snapshot === plan && item.status === 'active')) continue;
+        for (const id of sources(item)) {
+          const rows = (bySource.get(id) || []).filter(row => row.order < mark.order);
+          if (!rows.length || rows.length > 4) gap = true;
+          for (const row of rows.slice(0, 4)) {
+            if (!candidates.has(row)) candidates.set(row, []);
+            candidates.get(row).push(item.id + ' r' + snapshot.revision);
+          }
+        }
+      }
+    }
+    if (anchor && !candidates.has(anchor)) candidates.set(anchor, ['context']);
+    return {change, rows: [...candidates], gap};
   });
 }
 
@@ -147,7 +169,7 @@ function Compare({start, opening, finish, changes, partial, pages, close}) {
   const [choice, setChoice] = useState(null);
   useLayoutEffect(() => { dialog.current.showModal(); }, []);
   useLayoutEffect(() => { dialog.current.scrollTop = 0; }, [choice]);
-  const groups = choices(changes);
+  const groups = choices(changes, store.feed);
   const previous = choice && groups[choice.index - 1]?.change;
   const next = choice && changes[choice.index + 1];
   return html`<dialog class="return-compare" role="dialog" aria-label="Compare recorded evidence" ref=${dialog} onClose=${close}>
@@ -170,9 +192,9 @@ function Compare({start, opening, finish, changes, partial, pages, close}) {
         ${!groups.length ? 'No matched updates available.' : null}
         ${groups.map(({change, rows, gap}, index) => html`<div class="return-options" key=${change.mark.id}>
           <b>r${change.plan.revision} · ${itemText(active(change.plan)) || change.title}</b>
-          ${rows.map(row => html`<button key=${row.order} type="button" data-revision=${change.plan.revision} data-seq=${row.seq}
-            onClick=${() => setChoice({change, row, index})}>#${row.seq} · ${row.intent || row.tool}${row.intent_omitted_characters ? ' [clipped]' : ''}</button>`)}
-          ${gap || !rows.length ? 'Missing picture or action' : null}</div>`)}
+          ${rows.map(([row, labels]) => html`<button key=${row.order} type="button" data-revision=${change.plan.revision} data-seq=${row.seq}
+            onClick=${() => setChoice({change, row, index})}>#${row.seq} · ${labels.join(', ')} · ${row.intent || row.tool || 'Action unavailable'}${row.intent_omitted_characters ? ' [clipped]' : ''}</button>`)}
+          ${gap || !rows.length ? 'Some citations unavailable or clipped' : null}</div>`)}
       </div>`}
     </div>
     ${choice ? html`${next ? html`<p><b>Next recorded update on this page · r${next.plan.revision}</b> · ${next.closed.map(i => i.id + ' ' + (i.closed_as || 'removed') + ' · ')}${itemText(active(next.plan))} · ${next.update?.intent}${next.update?.intent_omitted_characters ? ' [clipped]' : ''}</p><${LaterHints} change=${next} />` : null}

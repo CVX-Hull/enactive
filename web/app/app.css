@@ -540,6 +540,6 @@ ul.plain { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; font-size: .
 .return-proof img { width: 100%; display: block; max-height: 40vh; background: var(--stage); object-fit: contain; margin: 5px 0; }
 .return-step { padding: 5px 0; }
 .return-step b { margin-right: 6px; }
-.return-options { display: grid; gap: 3px; padding: 6px 0; border-bottom: 1px solid var(--line); }
-.return-options button { padding: 4px 8px; color: var(--accent); }
+.return-options { display: grid; gap: 2px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.return-options button { padding: 3px 8px; font-size: .83rem; color: var(--accent); }
 @media (max-width: 850px) { .return-pair { grid-template-columns: minmax(0,1fr); } }
