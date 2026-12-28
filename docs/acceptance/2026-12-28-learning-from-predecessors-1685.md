@@ -14,8 +14,9 @@ scope: 'Replay of 208 searches, container failures in two lives and controlled c
 output.** Five independent histories recorded the same recipe ID.
 The records of failed and successful storage belonged to specific worlds.
 In one life the host delivered both examples immediately before a
-similar failure. The player recovered. We cannot tell whether the earlier
-lesson helped, was missed or made a cheap experiment worth trying.
+similar failure. The player then filled a bag on the bank with untreated
+water. We cannot tell whether the earlier lesson helped, was missed or
+made a cheap experiment worth trying.
 
 Keep the stores separate. The [proposed comparison](../design/earned-experience.md#how-to-compare-experience-fairly)
 needs an independently earned lesson and a fresh decision with a
