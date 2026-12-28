@@ -37,10 +37,16 @@ in behavior and a change in the world can occur at different times.
 
 ### Two pursuits
 
-In [#1648](2026-12-27-cooking-and-the-lost-commitment-1648.md) a much faster
-moose was already one tile away at B126. Chas prioritized survival at
-r45. At r46 he removed urgent danger as a reason to permanently drop
-the parked cooking project. It was a good reason to interrupt it.
+In [#1648](2026-12-27-cooking-and-the-lost-commitment-1648.md) B122
+already listed a moose with Safe on during eastbound travel. At q142
+Chas chose to wait two seconds to check progress. B123 prompted
+cancellation. B124 canceled. B126 showed a hostile, much faster moose
+one tile west with sight. Its earlier distance, disposition and the
+first opportunity to interrupt travel [remain unknown](2026-12-27-decisions-before-harm-1656.md#when-movement-helped-and-when-it-stopped-helping).
+
+Chas prioritized survival at r45. At r46 he removed urgent danger as
+a reason to permanently drop the parked cooking project. It was a good
+reason to interrupt it.
 
 | Evidence already available | Next choice and limits |
 | --- | --- |
@@ -57,8 +63,8 @@ inputs preceded the turn.
 B127's binding screen had shown southeast on `n` or `3`. B143 had used
 `n`. At q222 the current-session pictures in the request were B166–198.
 The v26 publication contained neither the literal word “diagonal” nor
-B127's source identifier. The first two checks establish earlier
-availability and use. They leave open other ways to recover the answer,
+B127's source identifier. B127 and B143 establish earlier availability
+and use. They leave open other ways to recover the answer,
 what Chas remembered and whether an earlier turn was desirable. The
 player chose `n` at B204. This is a concrete example for
 [#1534](https://github.com/CVX-Hull/enactive/issues/1534), with no isolated
@@ -100,8 +106,9 @@ next pictured computer operation.
 **Fourteen** had a committed plan update before that operation. Five
 changed the active ID, six kept it and changed the abandonment condition,
 and three kept both. The remaining 25 include a purposeful distance check
-at [#1627](2026-12-27-shelter-goal-dispositions-1627.md) B93. That check preceded the rewrite. Conversely r48 in Chas's escape changed
-the plan without ending the pursuit.
+at [#1627](2026-12-27-shelter-goal-dispositions-1627.md) B93.
+That check preceded the rewrite. Conversely r48 in Chas's escape
+changed the plan without ending the pursuit.
 
 The [host](../../tools/player_host/host.mjs) reviews unchanged active
 work at two cuts or an extended span at four cuts, with suppression and
@@ -153,10 +160,11 @@ on the host clock.
 | #1648 B190–203 | 73.866 | 64.428 | Continuing despite loss of dodging, including both lookups. |
 | #1627 B309–314 | 31.113 | 28.512 | Inspect obstacles and commit to crossing underbrush. |
 | #1627 B458–539 | 490.961 | 446.849 | Continued scouting, repeated orientation and terrain checks before a change of plan. |
+| #1589 B65–70 | 27.458 | 20.824 | Try to correct a filter, inspect it, retry and apply. |
 | #1589 B605–609 | 27.887 | 26.131 | Verify the mission after the achievement. |
 | #1589 A311–313 | 34.661 | 9.863 | Two further twelve-second waits after a stall notice. |
 
-Three candidates illustrate the risk in treating elapsed time as savings.
+Four candidates illustrate the risk in treating elapsed time as savings.
 
 1. **A late lookup.** At B198–199 the two lookups and one movement
    took 16.155 seconds. From the start of q222 to the start of q224
@@ -181,6 +189,13 @@ Three candidates illustrate the risk in treating elapsed time as savings.
    was 17.033 seconds. An earlier test might have interrupted pending
    work. The [prior assessment](2026-12-27-wilderness-travel-and-response-1612.md)
    stands. These groups omit waits mixed with keys and in-game rest.
+4. **A failed correction.** In that same campaign B65 showed the filter
+   `potot`. After Ctrl+U and `pot`, reopening at B67 showed `pototpot`.
+   Five Backspaces and a wait returned the same picture through B69.
+   B70 applied the filter again. The player left the search at B71.
+   The [recorded inputs](2026-12-27-wilderness-travel-and-response-1612.md)
+   establish a failed correction. They cannot locate the fault or show
+   how soon another input would have worked.
 
 None establishes an avoidable interval with a safe equivalent action
 and comparable repetitions. Keep [#1637](https://github.com/CVX-Hull/enactive/issues/1637)
@@ -190,11 +205,13 @@ input batching or native timing change.
 ## What observers could read with the pictures supplied
 
 For [#1675](https://github.com/CVX-Hull/enactive/issues/1675) I removed
-the search problem. Each of five fresh agent readers saw one fixed
-sequence of three browser viewports at 1440 × 1000, with two scripted
-Next clicks. Four original 960 × 640 pictures per sequence, first and
-last at original size and the middle two at 666 × 444 each. Only session
-and step labels, page numbering and navigation accompanied the pictures.
+the search problem. A script clicked Next twice in an offline layout.
+Each of five fresh Terra Medium agent readers received three ordered
+static captures of one sequence at 1440 × 1000. Readers did no browser
+navigation and had a 140-word answer limit. Each sequence showed four
+original 960 × 640 pictures, first and last at original size and the
+middle two at 666 × 444 each. Only session and step labels, page
+numbering and navigation accompanied the pictures.
 The same open question asked what happened, what changed, which numbered
 pictures supported it and what remained uncertain. No answer hints,
 feedback, zoom or retries.
