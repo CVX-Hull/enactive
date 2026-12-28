@@ -95,8 +95,11 @@ appeared as done in recent_closed through r37**. The r38 cut cleared
 that list. This bounds one loss of visible state. It does not show that
 the player forgot at that instant or that every part of p2 was verified.
 
-Return requests 338 and 612 surfaced earlier work before publication
-of the later completion fact. At r65 p13 explicitly sought stalks for
+Return request 338 at v26 surfaced acceptance and an old count
+of 34 against 60. At 612 the direct v38 read still labeled the
+acceptance record active, with no contradiction or superseding record
+listed. Neither retrieval established that the job remained open or
+showed the hand-in. At r65 p13 explicitly sought stalks for
 Frances. At r71 p15 proposed asking about the newly collected stalks.
 B744–745 then showed no active mission and completion the previous day.
 At r73 the player closed the check. The later v45 fact cited that second
