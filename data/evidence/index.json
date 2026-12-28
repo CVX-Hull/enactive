@@ -1272,6 +1272,20 @@
       },
       "visibility": "private"
     },
+    "changing-course-1672": {
+      "availability": "present",
+      "bytes": 9186611,
+      "cited_by": [
+        "docs/acceptance/2026-12-28-when-to-change-course-1672.md"
+      ],
+      "files": 39,
+      "manifest_sha256": "0ae1ec8196ad5f79e4c2f8da1c84594d94453a369d6e7b7720a7053edaad5355",
+      "note": "Offline review of approaches, notices, time to visible effects and blind readings of selected pictures. Retain private scripts, derived traces, displays, answers and limits alongside original sealed sources. No raw export.",
+      "sources": {
+        "record": ".runtime/course-check/record"
+      },
+      "visibility": "private"
+    },
     "choices-and-observation-1656": {
       "availability": "present",
       "bytes": 2723175,

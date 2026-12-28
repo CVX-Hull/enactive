@@ -14,6 +14,7 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | [When the survivor changes course](2026-12-28-when-to-change-course-1672.md) | review | Visible effects, planning notices and response time in five campaign pairs, with a separate reader exercise at 150a509d (#1672–#1675) | historical |
 | 2026-12-27 | [Why the last stretch of travel took so long](2026-12-27-wilderness-travel-and-response-1612.md) | measurement | Travel, request size and independent substep readings in the sealed Wilderness Benchmark (#1612, #164) | historical |
 | 2026-12-27 | [Keep the current lossless encoder for Wilderness](2026-12-27-wilderness-lossless-requests-1615.md) | measurement | Lossless request sizes and encoding time on sealed Wilderness images (#1615, #164) | historical |
 | 2026-12-27 | [One survivor reached the refugee center before nightfall](2026-12-27-wilderness-benchmark-1589.md) | run | One Wilderness Benchmark, two supervised admissions and five verdicts (#1589, #445, #164, #143) | historical |
