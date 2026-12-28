@@ -195,9 +195,9 @@ UTC times are on 28 December, the evening of 27 December locally.
 | Opening | 00:38:54.377 | 01:33:54.581 operator request | 01:36:28.806 | $9.350859550 |
 | Return | 01:37:01.796 | 01:54:32.736 memorial | 01:56:13.491 | $6.721009700 |
 
-The opening request was 54m56.956s after session start and 55m00.204s
-after supervisor invocation due to polling. The return timer allowed two
-seconds of margin. Both were within the 60-minute hard stop and 75-minute
+Polling missed the opening 55-minute request target by **0.204 s**
+from supervisor invocation. The request was 54m56.956s after session
+start. The return timer allowed two seconds of margin. Both were within the 60-minute hard stop and 75-minute
 exit limits. Request 676 hit the local stop fence. The player followed the
 stop on request 677. Return play ended on death. Only postmortem and
 closeout followed. About 84 occupied live minutes including preparation
