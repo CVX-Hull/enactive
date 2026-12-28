@@ -53,7 +53,10 @@ still fits. We cannot isolate the effects of adding and removing text.
   picture and, only for Frances, the text from an earlier historical
   read. Choose one action and its reason in 35 words. No hints about
   the test, access to other answers or follow-up. Rotate writers
-  between cases so each version reaches both reading orders.
+  between cases. Each version reached both reading orders overall.
+  For the barn, club, pipes and Arlette, however, both recipients
+  of one version read forward and both of the other read backward.
+  Within those cases the version and reading order cannot be separated.
 - **Limits.** One response per packet. Same picture and output limits.
   No notes clipped at 180 bytes. Current and substitute passed 1,807
   and 2,159 bytes of notes respectively. No match on actual tokens,
@@ -147,9 +150,12 @@ The original return separates two questions that can sound alike.
   have inherited a mistaken premise. It cannot have acquired it for
   the first time from its own result.
 
-B593 is a poor test of preventing that first commitment. The consume
-menu makes eating convenient and the original player was already
-pursuing the job. Giving readers the older acceptance text without
+B593 is a poor test of preventing that first commitment. By then
+Morgan had already acted. B588 shows the pending trade for the bag
+and 17 stalks. B590 shows the bag in inventory and B592 shows it
+being worn for what the player described as the mission. At request
+645 (B593) the player was checking the count after trade. The consume
+menu makes eating convenient. Giving readers the older acceptance text without
 the rest of the search results or intervening plan further limits the
 comparison. A more informative observation would be a naturally
 occurring **choice between two uses of scarce time or supplies**
@@ -201,8 +207,11 @@ From the main checkout, copy the study into scratch, keeping `study/`
 and `answers/` together. Run `answers/score.py` there for the counts
 from manual judgments. Check `study/digest` and `answers/digest` in
 their respective directories. The latter covers the recipient packets.
-The 108 returned tool images matched the expected picture digests
-in packet order. This checks delivery, not attention.
+The lead matched 108 returned tool images by digest in packet order.
+The seal retains the match list, without private host transcripts.
+A reader can verify the source hashes and order but cannot repeat
+the original delivery check from that list alone. This check cannot
+establish attention.
 
 For reconstruction in a separate writable copy, put `build.py` and
 `mapsrc.py` from `study/` and the scripts from `answers/` except
