@@ -61,7 +61,9 @@ Benchmark and Authentic Campaign outcomes are compared separately and never pool
   replacement prose and lifecycle summaries, or storing them in `aim` where they persist
   automatically and also seed briefing retrieval). Live evidence, survival and the user's
   objective keep precedence over stated preferences, and abandoned aims and failures stay
-  truthful. Promote anchors to a dedicated bounded `compass` schema field, excluded from
+  truthful. When revising unfinished work, the player leads with the purpose, available
+  means and unmet needs together in the existing item. Reassessment uses current evidence. This adds
+  no required item or extra update. Promote anchors to a dedicated bounded `compass` schema field, excluded from
   automatic retrieval ranking, only if live Authentic Campaign evidence shows anchors
   drifting across context cuts in plan prose.
 

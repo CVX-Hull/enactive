@@ -190,11 +190,12 @@ test('Benchmark and Authentic Campaign prompts preserve system prefix, cut conti
       const requests = payloads.map(payload => ({messages:payload.messages,tools:payload.tools}));
       // Assignment profile lives in user prompt (messages[1]), never system prefix (messages[0]).
       assert.ok(!text(requests[0].messages[0]).includes(marker));
-      assert.ok(text(requests[0].messages[1]).includes(marker));
       // Context cut applies and preserves the assignment profile in the post-cut user prompt.
       assert.ok(events.some(event => event.type === 'context-cut' && event.outcome === 'cut'));
-      assert.ok(text(requests.at(-1).messages[1]).includes(marker));
-      for (const request of requests) assert.deepEqual(prefix(request),prefix(requests[0]));
+      for (const request of requests) {
+        assert.deepEqual(prefix(request),prefix(requests[0]));
+        assert.ok(text(request.messages[1]).includes(profile));
+      }
       const everything = requests.flatMap(texts).join('\n');
       assert.match(everything,/active_unchanged_cuts: 2\. abandon_when: "No new capability after two cuts"/);
       assert.match(everything,/Reassess observed capability gains/);

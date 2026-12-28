@@ -51,8 +51,8 @@ Carry anchors across cuts, handoffs, recovery and Clean Resume:
 
 ## Guardrails
 
-- Live screen evidence, survival and the user's objective always keep precedence over
-  stated behavioral preferences.
-- Record abandoned aims and failures as they happened. Never relabel a failure as intent.
-- When an approach stops expanding capability, use `abandon_when` and the stale-plan
-  `strategic-review` to reassess it.
+- Evidence, survival and the user's objective override preferences.
+- Start a revised item with the goal, means and unmet need in a few
+  words. Reassess on return using what you see. Use `abandon_when`
+  and `strategic-review` when relevant.
+- Report dropped aims and failures honestly. Never relabel failure as intent.
