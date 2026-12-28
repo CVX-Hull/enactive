@@ -1272,6 +1272,23 @@
       },
       "visibility": "private"
     },
+    "choices-and-observation-1656": {
+      "availability": "present",
+      "bytes": 2723175,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-decisions-before-harm-1656.md"
+      ],
+      "files": 19,
+      "manifest_sha256": "e0f36c8ff2eb3230bef2c3acc5a7a4b2b46bb153c91117b88a8eb0aef1d2bbb6",
+      "note": "Three settled opening curator host logs and a recorded Watch comparison at 5c8c68de. Includes exclusions. Original sessions, frames and evaluations remain in their prior studies. No userdirs copied.",
+      "sources": {
+        "curator/authentic-investment-1648": ".runtime/knowledge/authentic-investment-1648/cdda.state/sessions/actor-1-1-42-1db1d6b4-7b36a4ab/host-output.log",
+        "curator/authentic-project-1638": ".runtime/knowledge/authentic-project-1638/cdda.state/sessions/actor-1-1-43-19817744-d3885d32/host-output.log",
+        "curator/authentic-shelter-1627": ".runtime/knowledge/authentic-shelter-1627/cdda.state/sessions/actor-1-1-41-2b61a643-09e48a28/host-output.log",
+        "views": ".runtime/choice-study/views@5c8c68de"
+      },
+      "visibility": "private"
+    },
     "coding-agent-lead-backlog-grooming": {
       "availability": "present",
       "bytes": 689713,
