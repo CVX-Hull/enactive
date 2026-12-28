@@ -2122,6 +2122,20 @@
       },
       "visibility": "private"
     },
+    "goal-value-1670": {
+      "availability": "present",
+      "bytes": 3422542,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-checking-the-goal-before-spending-1670.md"
+      ],
+      "files": 35,
+      "manifest_sha256": "80bdba7848f39c5f671806d24f6f717fbb07e4f3733fc8804b081e6b406e1fe2",
+      "note": "Offline historical decision review. Retain local extracts, one-off readers and initial misses with source evidence. No public raw export.",
+      "sources": {
+        "record": ".runtime/goal-value/record"
+      },
+      "visibility": "private"
+    },
     "hand-back-verification-across-model-tiers": {
       "availability": "present",
       "bytes": 5389797,
