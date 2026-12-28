@@ -1331,6 +1331,21 @@
       },
       "visibility": "private"
     },
+    "commitment-choices-1668": {
+      "availability": "present",
+      "bytes": 93469,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-when-a-note-changes-the-next-choice-1668.md"
+      ],
+      "files": 38,
+      "manifest_sha256": "bc6dec007470642676281564e86c97f647145cf01e8629539e03221fa8a59207",
+      "note": "Exposed episode choices, frozen instructions and picture references, blind reader answers, scoring and checks. Original PNGs remain in their existing seals.",
+      "sources": {
+        "answers": ".runtime/commitment-choices/answers",
+        "study": ".runtime/commitment-choices/study"
+      },
+      "visibility": "private"
+    },
     "continuous-memory-1060-admission-01": {
       "availability": "present",
       "bytes": 2108025,
