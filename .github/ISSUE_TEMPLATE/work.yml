@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Search existing issues and the [active milestone](https://github.com/CVX-Hull/enactive/milestones). Describe one contribution. Proposals are not commitments.
+        Find the strategic outcome and any [active demonstration](https://github.com/CVX-Hull/enactive/milestones). Describe one contribution. Leave Milestone blank between demonstrations. Investigations and trials can finish without closing the product gap.
         An issue has one current description: when things change, replace it instead of adding a section (docs/workflows/work-items.md). Owner decisions go in docs/decisions/owner-decisions.md.
         See the [Ready brief and execution capacity](https://github.com/CVX-Hull/enactive/blob/main/docs/workflows/work-items.md#ready-brief-and-execution-capacity) for command-line or automated creation and grooming rules for leaves and outcomes.
         Redact secrets and private data; use the security policy for suspected vulnerabilities.

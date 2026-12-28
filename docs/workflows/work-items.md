@@ -25,7 +25,7 @@ measurement or review made during one may still be a dated record of its own
 | --- | --- |
 | Strategic outcome | An issue labelled `outcome` whose children carry execution; it owns the outcome's acceptance and limitations |
 | Milestone | One demonstrable improvement across the contributing issues, with the original baseline and target in the milestone description |
-| Leaf | One independently reviewable contribution under its primary outcome. Assign it to the milestone it serves and link other outcomes that share its work |
+| Leaf | One independently reviewable contribution under its primary outcome. Link other outcomes that share its work. Assign a milestone only when it contributes to an active demonstration |
 | Experiment | A question inside a leaf. Give it a separate issue only for an independently useful decision with an owner and a stop |
 | Change | One pull request per leaf, or one for a coordinated S-MIGRATION batch |
 | Runtime attempt | A frozen finite run; its run record owns the evidence |
@@ -38,6 +38,20 @@ user should experience next. Name the beneficiary and describe the difference
 someone could see in a before-and-after demonstration. Distinguish an isolated
 success from repeatable behavior. Link existing evidence and retain contrary
 cases. A broad strategic outcome can span multiple milestones.
+
+**Decide whether a milestone is warranted.** Keep the same product objective
+through investigation, implementation and assessment. While the original
+demonstration remains feasible within its appetite, continue in that milestone.
+A blocked attempt, correction or new campaign does not reset the budget.
+When no demonstration is committed, select useful work under its strategic
+outcome and leave Milestone blank. A question that can end in a recommendation
+or no-go belongs on an issue.
+
+Open a milestone for a materially different user-visible improvement or an
+explicit owner recommitment to a stopped target. For a recommitment, link the
+original verdict and explain what changed and why another comparison is worth
+its cost. Preserve the earlier result. Use the existing [milestone review](review.md#milestone-review-and-controls)
+to settle achievement or stopping before selecting another demonstration.
 
 **Shape the milestone in GitHub.** Use the description to answer four questions.
 
@@ -53,8 +67,8 @@ cases. A broad strategic outcome can span multiple milestones.
 
 **Pull work toward the demonstration.** Select the smallest useful change
 that could deliver part of the improvement or remove a demonstrated obstacle.
-Keep strategic issues open across milestones. Put contributing leaves in the
-milestone, each under one primary parent. Link related issues for shared
+Keep strategic issues open across milestones. Give each leaf one primary parent.
+Assign contributing leaves to the active demonstration. Link related issues for shared
 fixtures, runs and reviews. Reserve native dependency edges for prerequisites
 that actually prevent the work. Keep distinct acceptance decisions even when
 one setup exercises several of them.

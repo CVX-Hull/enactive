@@ -1,7 +1,7 @@
 ## Problem and result
 
 <!-- The user-visible problem and the resulting behaviour, as one reviewable outcome.
-Relate the result to the milestone baseline where applicable. Say what remains
+Name the strategic outcome and relate the result to the milestone baseline if the issue serves that demonstration. Say what remains
 unproven. For an experiment, state which decision changed.
 Scope from the highest changed responsibility down and link the design if a boundary changes. -->
 
