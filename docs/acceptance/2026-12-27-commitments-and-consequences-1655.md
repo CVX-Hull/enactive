@@ -84,7 +84,7 @@ problem. Follow the first two sessions, numbering requests within actor.
 3. On day 62, r71 reported 60 stalks again. Only then did the player
    check the mission lists. Step 744/41665 showed no active mission.
    Step 745/41785 put completion on day 61 at 14:04:51, about 18 game
-   hours earlier. Request 817 corrected the plan at r73. Recipe inquiries
+   hours earlier. Request 818 corrected the plan at r73. Recipe inquiries
    at 831–834 leave open another use for the harvest.
 4. The completion fact first appeared at v45 citing the **second**
    session's completed list. The [earlier audit](2026-12-12-attempt-4-offline-baselines-1326.md)
@@ -99,7 +99,7 @@ cannot count as a new independent conflict after subsequent fixes.
 
 ## Which pictures would prove an improvement?
 
-Chas's later project is a positive control for the ability to adapt.
+Chas's later project shows how he adapted.
 At A508–510 a container could not expand and liquid spilled. A518 showed
 a retained portion after moving bags to the ground. A craft message alone
 would give a false positive. These are the comparisons a reader needs.
@@ -116,7 +116,9 @@ gave A605. The return offered B49 twice and B63. **A559, B43 and B52 were
 absent from that comparison.** A different second click could show a
 filled bag. Both totals would still be missing. This is narrower than
 claiming every route was impossible. [Known-step navigation](2026-12-27-shared-capture-watch-1643.md)
-improved from 26/27 to 27/27. Neither [unaided reader](2026-12-27-cooking-and-the-lost-commitment-1648.md#two-interactions-in-watch)
+improved from 6/9 to 9/9 on the shared-picture cases. On Chas's
+[separate comparison](2026-12-27-cooking-and-the-lost-commitment-1648.md#two-interactions-in-watch)
+it improved from 26/27 to 27/27. Neither [unaided reader](2026-12-27-cooking-and-the-lost-commitment-1648.md#two-interactions-in-watch)
 verified the gain or discovered the job.
 
 Across the 44 top-level working-state histories available in the indexed
@@ -238,6 +240,14 @@ or only a qualification. These counts do not add to the session totals.
   Reference on a different item from Bethann's. Diverse passed that
   dimension. Retention can preserve an obsolete goal just as effectively
   as a useful one.
+- **Incentives.** The [November calibration](https://github.com/CVX-Hull/enactive/issues/164#issuecomment-6637984197)
+  produced no qualifying sample in two starts. A [stocked shelter](https://github.com/CVX-Hull/enactive/issues/164#issuecomment-6638682260)
+  supplied a real food gain in 22.169 seconds. In a separate
+  [two-day diagnostic](2026-11-05-player-context-audit.md), Alex
+  survived 48h26m32s, dropped replenishment and finished dehydrated.
+  Explanations emphasized the clock and request budget. That makes
+  incentive effects plausible without isolating them. Keep evaluation
+  criteria out of the assignment.
 
 ## What to investigate next
 
