@@ -1,19 +1,31 @@
 ---
 owner: lead
-status: proposed
+status: active
+date: 2026-12-28
 review_trigger: A decision on transferring earned knowledge, a player aid, build freedom or owner direction
-scope: 'What a fresh player can learn, choose and reconsider without taking orders from another campaign'
+scope: 'Proposed continuous learning through game memory, independent player choice and the evidence needed for transfer'
 ---
 
 # Can a new survivor benefit from an earlier life?
 
 ## At a glance
 
-**Try one earned procedure in isolation.** A new player should be able to
-use a control learned previously, recognize when it no longer applies and
-leave another survivor's unfinished business alone. Our [offline comparison](../acceptance/2026-12-28-learning-across-campaigns-1677.md)
-found a useful key and a misleading load instruction in the same history.
-[External studies](../research-earned-experience.md) give mixed results.
+**Start with game-specific memory.** The [owner's direction](../decisions/owner-decisions.md#experience-as-game-expertise)
+is to find out how far that alone can take the player. This is a living
+design proposal. No independent-world transfer is enabled by this work.
+
+The [first replay](../acceptance/2026-12-28-learning-across-campaigns-1677.md)
+exposed both a useful key and the wrong save target. The [water cases](../acceptance/2026-12-28-learning-from-predecessors-1685.md)
+show why a lesson can be delivered yet leave the next decision open.
+[External comparisons](../research-earned-experience.md) favor testing
+verification and correction alongside reuse.
+
+**Where to resume.** Find an earlier, self-authored observation with
+a clear failed expectation, a repair and visible confirmation. Look for
+an independent later opportunity before seeing its outcome. Stop if the
+only usable advice comes from the investigator. The water and movement
+examples are already exposed. The [comparison below](#how-to-compare-experience-fairly)
+describes what a new decision would have to fund.
 
 This proposal for [#445](https://github.com/CVX-Hull/enactive/issues/445)
 and [#191](https://github.com/CVX-Hull/enactive/issues/191) changes no
@@ -38,6 +50,60 @@ An earlier lesson can be true, irrelevant and expensive at once. Separate
 what was learned in ordinary play from authored assistance, a mission
 constraint and a player's own revisable preference. None of those sources
 can turn a screenshot into an instruction from the owner.
+
+## How could learning continue after a character dies?
+
+The shared player still decides what to try and what would count as
+success. The [curator](../contracts/curator.md) already maintains cited
+knowledge. The proposed extension separates a particular event from a
+revisable claim about a game. It would operate between sessions, without
+adding model work to every input.
+
+**When can a lesson return?** Boxes below are proposed uses of evidence.
+Arrows show changes in eligibility, independent of process layout.
+Publication could inform a decision. Only the player can choose the action.
+
+```mermaid
+flowchart TD
+  accTitle: When an observation could become reusable experience
+  accDescr: A local event stays in its original history. A supported lesson can be offered in a compatible situation. A new observation can narrow or withdraw it without changing what an earlier player saw.
+  Local["Local attempt and visible result"] -->|Evidence| Claim["Proposed lesson with prerequisites"]
+  Claim -->|Supported and compatible| Offer["Eligible for a later player"]
+  Claim -->|Unclear scope| Hold["Keep local or suspend reuse"]
+  Offer -->|Player chooses| Check["Check current conditions and result"]
+  Check -->|Further support| Claim
+  Check -->|Contradiction or mismatch| Hold
+  Hold -->|New evidence| Claim
+```
+
+| What to learn | What would support reuse | What should remain local |
+| --- | --- | --- |
+| Procedures and mechanics | An observable prerequisite, an attempted input, its effect and how to check it again | A particular key assignment, current location, possession or unfinished job |
+| Strategies and builds | The objective, options available, tradeoff, actual use and cost | A single death as proof of a better tactic or a single successful profession as the best one |
+| Failure and recovery | The expectation, contradictory result, changed conditions and independently checked recovery | A speculative cause or the assumption that reversing a failed action works |
+| The player's own tendencies | Comparable opportunities, including successes, for the same player configuration | A permanent trait inferred from selected failures or another model's behavior |
+| Uncertainty and exceptions | Evidence for when to abstain, recheck, narrow or withdraw a claim | An owner preference disguised as learned game knowledge |
+
+For example, a recipe can establish prerequisites. An output selector
+can establish an offer. A later inventory can establish retention.
+A lesson about the gap between these observations needs its own source
+and conditions. Repeating a summary, citing its own earlier copy or
+reading the same event on Resume adds no independent support.
+
+**Who revises the lesson?** The player can report a failed prediction or
+a surprising success. A later curator could propose a narrower claim,
+linking each assertion to the underlying attempts. Preserve both the
+earlier evidence and the disputed conditions. A mismatch in one world
+can defeat a universal claim without invalidating what happened in the
+first world. Suspend the affected claim and its dependents from future
+advice until the conflict is resolved. A historical read must still
+explain why an earlier player acted. Recheck an unaffected lesson too.
+
+Keep this separate from [the earlier executable procedure work](procedure-learning.md).
+[Learning009](../acceptance/2026-10-23-discovery-learning-ninth-attempt.md)
+showed narrow movement reuse under a retired interface, with inadequate
+cadence. It established neither new-world learning nor a reason to
+restore those permissions.
 
 ## What belongs in a game-specific player module?
 
@@ -93,26 +159,72 @@ No extra model, blocking lookup on every action or second writer.
    need its own provenance and validation.
 2. **Compare matched evidence.** On a new offline set, fix the visible
    prefix, question opportunity, allowed actions, model, limits and
-   target evidence. Compare an empty earlier history with one frozen
-   history, empty working state on both, no updates in either arm.
-   Include matching controls, a changed or unbound key, unrelated work
-   and an urgent interruption. Include a later correction and a withdrawn
-   premise. Balance order with separate readers. Score the first decision
+   target evidence. Use the same initial working state with no live
+   updates in any arm. Compare correction at separate frozen checkpoints.
+   Balance order with independent readers. Score the first decision
    before showing outcomes. Preserve refusals, failed reads and timeouts.
    The already exposed examples here are development cases only.
-3. **Require a useful difference.** An accurate lookup is the first step.
-   Look for a correct next action or warranted verification, appropriate
-   abstention on mismatch, no abandoned current obligation, and less
-   rediscovery after charging briefing, tool and waiting cost. Withhold
-   promotion for any stale action, loss of current context or improvement
-   confined to prose. A picture exercise cannot establish the effect of
-   an unplayed action. Without an eligible independent comparison, stop.
-4. **Separate any later demonstration.** Only after new approval could
-   fresh play establish use and a distinct visible consequence. Compare
-   comparable opportunities, include adverse starts, and retain Watch's
-   own discovery and Pause checks. A missing opportunity is inconclusive.
-   Reuse of one lesson would still leave cumulative learning over many
-   lives unproven.
+3. **Require a useful difference.** Compare the first consequential
+   choice and the cost of reaching it. A picture exercise cannot establish
+   the effect of an unplayed action. Without an eligible independent
+   comparison, stop. A fresh demonstration needs separate approval.
+
+### What would count as a better decision?
+
+For a possible demonstration, ask **can a new survivor keep a useful
+result because of something another survivor learned?** This remains
+a question under [#445](https://github.com/CVX-Hull/enactive/issues/445).
+The examples below are scoring examples, never instructions for play.
+
+- **Decide eligibility in advance.** The source must predate the target
+  and be derived without the later answer. Select opportunities by visible
+  prerequisites before the treatment can change what the player seeks.
+  Include all assigned cases, even if the player never searches. Count
+  branches where the opportunity disappears and explain why.
+- **Use three comparisons if the evidence permits.** Keep current history
+  identical. Compare no inherited lesson, a plain account of the same
+  earlier evidence and a scoped lesson derived from it. First compare
+  against no inheritance. If a plain account works as well, prefer it.
+  Give each arm the same presentation opportunity and limits. Count real
+  context, deliberation, calls, elapsed time and distraction separately.
+- **Choose a discriminating outcome.** Agree before evaluation which
+  next actions protect the goal and which are unsafe, costly or equally
+  reasonable. A deliberate low-cost test may be valid. If alternatives
+  are indistinguishable, the case cannot show improvement. Use a blind
+  assessment of the first commitment and a separate assessment of the
+  visible consequence. Report paired wins, losses, ties and unresolved
+  cases. A better explanation alone earns no win.
+- **Check both directions.** Include matching conditions, a change
+  that invalidates the old method, an unaffected lesson and an irrelevant
+  case. After correction, check the original failure and a subsequent
+  opportunity. Reject a candidate that trades progress for stale actions,
+  lost obligations or indiscriminate checking.
+
+The [withholding study](../acceptance/2026-11-14-withholding-study.md)
+did not confirm its primary result. Counting only consulted records can
+select different opportunities in each arm. The [trunk replay](../acceptance/2026-11-20-malvern-trunk-paired-replay-829.md)
+changed proposals without showing which action was better. In the
+[note comparison](../acceptance/2026-12-27-when-a-note-changes-the-next-choice-1668.md)
+a plausible rescoring erased an apparent advantage. These are reasons
+to require genuinely different consequences.
+
+### What could someone watching verify?
+
+For any separately approved demonstration, preserve the originating
+attempt and result, the eligible publication and exactly what reached
+the new player before commitment. Look for a player-initiated check or
+choice grounded in that lesson and a later picture showing an advantage,
+such as usable output retained. An unaided observer should be able to
+identify the earlier discovery and later benefit from Watch and tell
+which claims remain uncertain. Retain the two-interaction discovery
+comparison and independent Pause. Current evidence links cannot be
+assumed to resolve across unrelated histories.
+
+If only the later success is visible, report success with attribution
+unresolved. If the comparison also succeeds at similar cost, there is
+no demonstrated advantage. One transfer still falls short of continuous
+learning. A later cycle must show correction or refinement and useful
+reuse without losing still-valid knowledge.
 
 ### Why a frozen snapshot comes first
 
@@ -140,6 +252,15 @@ plan references, telemetry, evaluation and both spectator paths together.
 Use [one current contract](../standards/migration.md), preserving
 historical evidence read-only. An additional ranking engine does not
 solve incorrect applicability.
+
+**When to reconsider memory alone.** If the needed observation was
+never published, examine what the player or curator captured. If it
+was published but absent from the relevant view, inspect selection and
+competition. If visible evidence is repeatedly misread, compare the
+requested reader above. If the player understood a lesson but an input
+failed, investigate the binding. If the player understood and acted yet
+the outcome disappointed, revisit the prediction. None of these findings
+alone warrants a second executor or an autonomous tactical policy.
 
 ## What should the owner be able to choose?
 

@@ -12,11 +12,11 @@ All design proposals, active designs, living domain syntheses, and retired desig
 
 | Status | Design | Date | Scope | Replaced by |
 | --- | --- | --- | --- | --- |
+| active | [Can a new survivor benefit from an earlier life?](earned-experience.md) | 2026-12-28 | Proposed continuous learning through game memory, independent player choice and the evidence needed for transfer |  |
 | active | [Story-First Video direction](story-first-video-direction.md) | 2026-12-24 | Standing game-general Story-First Video Storytelling Standard (offline prototype; #143 UI parked) |  |
 | active | [Prospective curator gate](prospective-curator-gate.md) | undated | Later-trace qualification for curator programs and risk classes at the parked #177 cutover |  |
 | proposed | [Bounded program interface brief](bounded-program-interface.md) | undated | Artifact identity, eligibility, revocation and passive execution for curator-submitted programs |  |
 | proposed | [Would assistance help the player read and act?](cdda-interface-comparison.md) | undated | Proposed CDDA comparison of player-visible observation and control assistance |  |
-| proposed | [Can a new survivor benefit from an earlier life?](earned-experience.md) | undated | What a fresh player can learn, choose and reconsider without taking orders from another campaign |  |
 | proposed | [Game-local control and optional assistance](game-local-control.md) | undated | Game-local input, player-visible observations, assistance and controller boundaries |  |
 | proposed | [Programs and monitor](programs-and-monitor.md) | undated | Curator program library, supervised execution and stop-only monitoring |  |
 | historical | [Can the player use yesterday's work?](multi-day-progress.md) | 2026-12-26 | Approved one-start Wilderness Benchmark assignment, limits and prospective scorecard (#1589) | [One survivor reached the refugee center before nightfall](../acceptance/2026-12-27-wilderness-benchmark-1589.md) |

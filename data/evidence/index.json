@@ -2253,6 +2253,20 @@
       },
       "visibility": "private"
     },
+    "learning-loop-1685": {
+      "availability": "present",
+      "bytes": 663970,
+      "cited_by": [
+        "docs/acceptance/2026-12-28-learning-from-predecessors-1685.md"
+      ],
+      "files": 17,
+      "manifest_sha256": "00904dde5c13daeecfff2d128210ccab798571348493f896ce94746effa2870f",
+      "note": "Private repeatable search, correction and frame diagnostics from six earlier seals. Historical originals and reader input frames stay in their existing seals.",
+      "sources": {
+        "record": ".runtime/learning-loop/record"
+      },
+      "visibility": "private"
+    },
     "live-curator-run-859": {
       "availability": "present",
       "bytes": 23237547,
