@@ -794,6 +794,62 @@
       },
       "visibility": "private"
     },
+    "authentic-investment-1648-3c887d80-campaign": {
+      "availability": "present",
+      "bytes": 2075,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-cooking-and-the-lost-commitment-1648.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "492037e72589c214a29120fe20b8b9e63e465e5326b903ce9b7d7395c78a0751",
+      "note": "#1648 Authentic pair, full session verification and frame and trace projection receipts",
+      "sources": {
+        ".": "tools.campaign_evidence package@3c887d80"
+      },
+      "visibility": "private"
+    },
+    "authentic-investment-1648-3c887d80-review": {
+      "availability": "present",
+      "bytes": 10330912,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-cooking-and-the-lost-commitment-1648.md"
+      ],
+      "files": 79,
+      "manifest_sha256": "2f6db9137c4025c500ba920e4ef2843d38dcf4360334b34154ca87d4d89d1b37",
+      "note": "#1648 selection, custody, coverage, revocation and timing. Blind Watch x at 3c887d80 and y at 89d56c60, retained private.",
+      "sources": {
+        "review": "3c887d80"
+      },
+      "visibility": "private"
+    },
+    "authentic-investment-1648-3c887d80-s01": {
+      "availability": "present",
+      "bytes": 112228214,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-cooking-and-the-lost-commitment-1648.md"
+      ],
+      "files": 781,
+      "manifest_sha256": "f8f305ec6dca29395b482e1e1a3e11f2bc4058294783416fd14d069d39969199",
+      "note": "#1648 Authentic s01 closed session including runner from 3c887d80",
+      "sources": {
+        ".": "3c887d80"
+      },
+      "visibility": "private"
+    },
+    "authentic-investment-1648-3c887d80-s02": {
+      "availability": "present",
+      "bytes": 42594396,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-cooking-and-the-lost-commitment-1648.md"
+      ],
+      "files": 303,
+      "manifest_sha256": "d996f24d13a04025467015572e388d0d18da55f72dc784729ba93248196ac994",
+      "note": "#1648 Authentic s02 closed session including runner from 3c887d80",
+      "sources": {
+        ".": "3c887d80"
+      },
+      "visibility": "private"
+    },
     "authentic-project-1638-cbe16199-campaign": {
       "availability": "present",
       "bytes": 2169,

@@ -370,7 +370,7 @@ calls and findings only, with no intent, cost, cut or update.
 
 ### Recorded picture lookup
 
-The [approved query](../decisions/owner-decisions.md#recorded-picture-lookup)
+The [approved query](../decisions/owner-decisions-archive.md#recorded-picture-lookup)
 accepts one session-qualified source and no other parameters. It returns
 `400` for a mixed, repeated, malformed or foreign query, `409` for a live
 or unfinished record and `404` for an unknown picture. It assumes immutable
