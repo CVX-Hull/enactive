@@ -1908,6 +1908,89 @@ def test_the_feed_tells_steps_cuts_and_updates_in_one_order(mission):
     assert two['request_id'] == 'request-3'     # what the knowledge route is asked for to show the difference
 
 
+
+def test_final_source_lookup_preserves_shared_steps_calls_and_plan_evidence(tmp_path):
+    from harness.computer.protocol import GEOMETRY_KEYS
+    from harness.player.contracts import OPERATION_SCHEMA
+
+    directory, root = tmp_path / 'runs' / 'lookup', tmp_path / 'root'
+    run = Run(directory)
+    previous = run.actor()
+    run.step(previous, 'observe', frame=F('in_play'), request=False)
+    first, mark = commit_record(previous, 1, plan_bytes(1, items=[plan_item(1, 'Keep the fire going.')]))
+    commits = directory / 'working-state-commits'
+    commits.mkdir()
+    (commits / 'v1.json').write_bytes(first)
+    run.host[previous].append(run.event(previous, 'working-state-commit', BASE + 15, **mark))
+
+    actor = run.actor()
+    actions = [key('j'), dict(type='wait', seconds=0.2), key('h')]
+    op = run.step(actor, 'input', actions, F('in_play', fill=1), request=False)
+    source = dict(run.records[op]['source'], state='retained')
+    frame = {key: source[key] for key in ('capture_id', 'presented_ms', *GEOMETRY_KEYS)}
+    frame['name'] = 'frame-2.png'
+
+    def receipt(number, pixels):
+        return dict(schema='computer-receipt/2', id=f'{number:032x}', session=SESSION, disposition='delivered',
+                    emitted_events=0 if pixels else 2, reason='fixture', frame=pixels)
+
+    receipts = [receipt(10, None), receipt(11, None), receipt(12, frame)]
+    result = dict(schema=OPERATION_SCHEMA, session=SESSION, actor_id=actor, seq=2,
+                  kind='input', status='completed', operation_id=op, source=source, receipts=receipts)
+    request = run.request(actor, wall=BASE + 12)
+    run.call(actor, 'computer_input', dict(actions=actions, intent='Tend the fire.'), result, key=request, wall=BASE + 14)
+    run.call(actor, 'computer_result', dict(operation_id=op), result, key=request, wall=BASE + 22)
+    run.call(actor, 'computer_input', dict(actions=actions), dict(result, receipts=receipts[::-1]), key=request, wall=BASE + 23)
+    run.call(actor, 'computer_input', dict(actions=actions), dict(result, source=dict(source, sha256='f' * 64)),
+             key=request, wall=BASE + 24)
+    run.call(actor, 'computer_input', dict(actions=actions[::-1]), result, key=request, wall=BASE + 24.5)
+    run.call(actor, 'player_knowledge_query', {}, {}, key=request, wall=BASE + 24.6)
+    _, missing = commit_record(actor, 2, plan_bytes(2), parent=mark['commit_sha256'])
+    run.host[actor].append(run.event(actor, 'working-state-commit', BASE + 25, **missing))
+
+    for _ in range(4):
+        same_picture = run.step(actor, 'observe', pending=True, request=False)
+        run.records[same_picture]['source'] = source
+        run.settle(same_picture)
+    run.finish()
+    evaluate(directory, FakeBinding(), root)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
+    route = '/api/view/run/lookup/feed'
+    response = client.get(route, params={'source': source['source_id']})
+    assert response.is_success and len(response.content) < 50_000
+    body = response.json()
+    assert (body['schema'], body['session'], body['source_id'], body['truncated']) == (
+        SPECTATOR_VIEW, SESSION, source['source_id'], True)
+    rows = body['matches']
+    assert [(row['before']['seq'], row['step']['seq'], row['after']['seq']) for row in rows] == [
+        (1, 2, 3), (2, 3, 4), (3, 4, 5), (4, 5, 6)]
+    first_match = rows[0]['step']
+    assert (first_match['operation_id'], first_match['wall'], first_match['actor'], first_match['kind']) == (op, BASE + 20, actor, 'input')
+    assert first_match['calls_truncated'] is True
+    calls = first_match['calls']
+    assert [call['tool'] for call in calls] == ['computer_input', 'computer_result', 'computer_input', 'computer_input']
+    assert [call['receipt_match'] for call in calls] == [True, False, False, False]
+    assert [call['order'] for call in calls] == sorted({call['order'] for call in calls})
+    assert all(call['exact_step'] for call in calls)
+    assert calls[0]['wall'] == BASE + 14
+    assert first_match['plan'] == dict(revision=1, working_state_sha256=mark['state_sha256'], active='Keep the fire going.')
+    assert rows[0]['before']['plan'] is None
+    assert rows[0]['after']['plan'] is None and rows[0]['after']['calls'] == []
+
+    for query, status, code in [
+        ('source=', 400, 'bad_source_id'), ('source=' + 'f' * 32 + '-2', 400, 'bad_source_id'),
+        (f'source={SESSION}-9', 404, 'unknown_frame'), (f'source={SESSION}-2&limit=1', 400, 'bad_source_query'),
+        (f'source={SESSION}-2&source={SESSION}-1', 400, 'bad_source_query'),
+    ]:
+        invalid = client.get(f'{route}?{query}')
+        assert (invalid.status_code, invalid.json()['error']) == (status, code)
+
+    live_root = tmp_path / 'live'
+    evaluate(directory, FakeBinding(), live_root, state='live')
+    live = TestClient(create_app(Catalog(live_root, (directory.parent,), data_dir=tmp_path / 'data')))
+    live_response = live.get(route, params={'source': source['source_id']})
+    assert (live_response.status_code, live_response.json()['error']) == (409, 'source_lookup_requires_final_record')
+
 def test_the_feed_pages_completely_and_its_ids_survive_growth(mission, tmp_path):
     client, directory, _, actor = mission
     route = '/api/view/run/mission/feed'

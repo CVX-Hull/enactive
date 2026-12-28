@@ -277,7 +277,7 @@ def commit_index(host):
     if host.commit_index is None:
         cuts = {(mark.actor, mark.fields['working_state_revision']): mark for mark in host.cuts
                 if mark.fields.get('working_state_revision') is not None and mark.fields['outcome'] == 'applied'}
-        terminals, earliest, parents, ordered, seen = {}, {}, {}, [], set()
+        terminals, earliest, parents, ordered, seen, conflicts = {}, {}, {}, [], set(), set()
         for mark in host.working_state_events:
             if mark.wall is not None:
                 earliest[mark.actor] = min(mark.wall, earliest.get(mark.actor, mark.wall))
@@ -286,7 +286,9 @@ def commit_index(host):
                 terminals[mark.actor] = mark
             if event != 'working-state-commit':
                 continue
-            parents.setdefault(mark.fields['ordinal'], mark.fields['commit_sha256'])
+            ordinal = mark.fields['ordinal']
+            if parents.setdefault(ordinal, mark.fields['commit_sha256']) != mark.fields['commit_sha256']:
+                conflicts.add(ordinal)
             key = (mark.actor, mark.fields['ordinal'], mark.fields['commit_sha256'])
             if key not in seen:
                 seen.add(key)
@@ -303,8 +305,29 @@ def commit_index(host):
             lifecycle.append((directory, actor, actor_id_ordinal(directory), begun))
             previous_end = terminals[actor].wall if actor in terminals else None
         host.commit_index = dict(terminals=terminals, lifecycle=lifecycle, parents=parents, ordered=ordered, cuts=cuts,
-                                 positions=positions, walls=[mark.wall for mark in ordered if mark.wall is not None])
+                                 positions=positions, conflicts=conflicts,
+                                 walls=[mark.wall for mark in ordered if mark.wall is not None])
     return host.commit_index
+
+
+def source_step_plan(info, host, wall):
+    """The plan recorded at the evaluated operation's clock, with no substitute for missing or ambiguous evidence."""
+    index = commit_index(host)
+    walls, marks = index['walls'], index['ordered']
+    if wall is None or len(walls) != len(marks):
+        return None
+    at = bisect_right(walls, wall) - 1
+    if at < 0 or (at > 0 and walls[at] == walls[at - 1]):
+        return None
+    mark = marks[at]
+    ordinal = mark.fields['ordinal']
+    if ordinal in index['conflicts'] or ordinal - 1 in index['conflicts']:
+        return None
+    state = bound_commit(info.run_dir, mark, info.session, index['parents'])
+    if state is None:
+        return None
+    return dict(revision=state['revision'], working_state_sha256=state['working_state_sha256'],
+                active=next((item['text'] for item in state['items'] if item['status'] == 'active'), None))
 
 
 def _count_through(lists, value):

@@ -120,6 +120,38 @@ test('Watch catch-up distinguishes the recorded frame from the later plan withou
   assert.equal(await page.$('.return-review'), null);
 });
 
+test('return comparisons withhold stale plans, ambiguous inputs and conflicting marks', async () => {
+  // R-REGRESSION: exercise the joins using the already loaded fixture, with no extra session.
+  await open();
+  await S.visible(page, '#catch-up');
+  await page.click('#catch-up');
+  await S.visible(page, '.return-review [data-change="1"]');
+  const checks = await page.evaluate(async () => {
+    const {store, runPath, viewerGet} = await import('/app/data.js');
+    const {changesOnPage} = await import('/app/catchup.js');
+    const {carried, choices} = await import('/app/return.js');
+    const state = await viewerGet(runPath(store.runId, 'working-state?commit_after=0'));
+    const [change] = changesOnPage(state, store.feed);
+    const {mark, anchor} = change;
+    const changed = row => changesOnPage(state, [...store.feed, row]).find(c => c.mark.id === mark.id);
+    const opening = state.snapshots.find(s => s.source === 'opening');
+    const labels = {world:'world', lineage:'lineage'};
+    const final = {event:'player-finish', wall_time:2, working_state_sha256:opening.working_state_sha256};
+    const previous = {session:'earlier', state:'final', labels, started_wall:1, working_state:{final}};
+    const current = {session:'later', state:'final', labels, started_wall:3, working_state:{initial:opening}};
+    const prior = structuredClone(change.prior);
+    const earlier = {...anchor, source_id:'earlier', seq:1, order:anchor.order - 1};
+    prior.items.find(i => i.id === change.closed[0].id).refs = [{kind:'source_id', id:earlier.source_id}];
+    const [group] = choices([{...change, prior}], [earlier, anchor]);
+    return [group.rows.some(([row]) => row === earlier), group.rows.some(([row]) => row === anchor),
+      !!anchor, !!changed({...anchor, tool:'computer_result'}).anchor, !!changed(mark),
+      !!carried(current, previous, opening), !!carried(current, {...previous, session:current.session}, opening),
+      !!carried(current, {...previous, labels:{...labels, world:'other'}}, opening),
+      !!carried({...current, started_wall:2}, previous, opening), !!carried(current, previous, {...opening, working_state_sha256:'other'})];
+  });
+  assert.deepEqual(checks, [true, true, true, false, false, true, false, false, false, false]);
+});
+
 test('a plan commit in the story opens its own plan, and the playhead shows the plan as of the painted frame', async () => {
   await open();
   const commit = '#story [aria-label="Open the plan of commit r1"]';

@@ -3062,6 +3062,20 @@
       },
       "visibility": "private"
     },
+    "returning-observer-1647": {
+      "availability": "present",
+      "bytes": 7138140,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-returning-observer-1647.md"
+      ],
+      "files": 24,
+      "manifest_sha256": "218e3b87f0b172c97a3470120ec624f60bc050bd16ab50c8eb6707693dc16abf",
+      "note": "Offline viewport readings at 1440 by 1000. Baseline 89d56c60 used a0, c1, c2. Excluded a1 and a2 are retained. Candidate cbc34f17 used b0, b1, b2. Suffixes count interactions. The helper ran under .runtime/m13-return in the main checkout. Existing session seals stay separate.",
+      "sources": {
+        "views": ".runtime/m13-return"
+      },
+      "visibility": "private"
+    },
     "reviewer-recall-current-claude-code-start": {
       "availability": "present",
       "bytes": 1395438,
