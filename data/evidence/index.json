@@ -1637,6 +1637,22 @@
       },
       "visibility": "private"
     },
+    "decision-readers-and-return-1665": {
+      "availability": "present",
+      "bytes": 18019178,
+      "cited_by": [
+        "docs/acceptance/2026-12-27-remembering-decisions-and-seeing-change-1665.md"
+      ],
+      "files": 109,
+      "manifest_sha256": "0b664e9ef98aa4b54652bfa55724a6e4c8934cef43b36b1414eaec0c07765129",
+      "note": "Private panels, selection notes, response records, study scripts, browser captures and checks at 32843389. Includes failed prototype and corrected arms separately. Original game pictures resolved by ID and digest in existing studies. Public papers linked in the report. No live data export.",
+      "sources": {
+        "choice": ".runtime/return-decisions/choice",
+        "views": ".runtime/return-decisions/views",
+        "watch": ".runtime/return-decisions/watch"
+      },
+      "visibility": "private"
+    },
     "delayed-observation-cueing-755": {
       "availability": "present",
       "bytes": 1173676,
