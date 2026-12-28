@@ -186,6 +186,7 @@ def pixel_receiver():
 
     def serve_pixels():
         capture = 0
+        previous = None
         with receiver, receiver.makefile('rb') as stream:
             try:
                 receiver.sendall(encode_packet('state', ready))
@@ -195,7 +196,11 @@ def pixel_receiver():
                     request = header['value']
                     kind, identity = request['kind'], request['id']
                     frame, png = None, b''
-                    if kind == 'observe':
+                    # An observation after the plan changes can return the same native capture.
+                    if kind == 'observe' and capture == 2:
+                        capture += 1
+                        frame, png = previous
+                    elif kind == 'observe':
                         capture += 1
                         sample = png_bytes(F('in_play', 3600 + capture * 60, fill=capture))
                         with Image.open(io.BytesIO(sample)) as image:
@@ -208,6 +213,7 @@ def pixel_receiver():
                         png = output.getvalue()
                         frame = dict(name=f'frame-{capture}.png', capture_id=capture, presented_ms=int(time.time() * 1000),
                                      width=640, height=360, window_width=640, window_height=360, viewport=[0, 0, 640, 360])
+                        previous = frame, png
                     elif kind == 'pause':
                         stopped.set()
                     elif kind != 'input':

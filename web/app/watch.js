@@ -65,15 +65,18 @@ function FeedPlayer({run, step, onShown}) {
   const [scale, setScale] = useState(savedScale);
   const [shown, setShown] = useState(null);
   const [failed, setFailed] = useState(null);
-  useEffect(() => { onShown?.(shown); }, [shown, onShown]);
-  useEffect(() => () => { onShown?.(null); }, [onShown]);
-  useEffect(() => {
+  useLayoutEffect(() => { onShown?.(shown); }, [shown, onShown]);
+  useLayoutEffect(() => () => { onShown?.(null); }, [onShown]);
+  // Two operations can share one capture across a plan commit. Cancel the old decode
+  // on a step change even when the URL is unchanged, and publish only after paint.
+  const recordedSession = following ? null : store.summary?.session ?? run;
+  useLayoutEffect(() => {
     if (!src || held) return undefined;
     // What this frame is, fixed now: a newer frame arriving during the decode must not relabel it.
     const source = store.control.frameSource || null;
     const what = following
       ? {following: true, source, session: source && source.session, sourceId: source && source.source_id, latest: store.steps[store.steps.length - 1] || null}
-      : {following: false, seq: framed.seq, wall: framed.wall, sourceId: framed.source_id, session: store.summary?.session ?? run};
+      : {following: false, seq: framed.seq, wall: framed.wall, sourceId: framed.source_id, session: recordedSession};
     let cancelled = false;
     setFailed(null);
     const image = new Image();
@@ -106,7 +109,7 @@ function FeedPlayer({run, step, onShown}) {
       if (!cancelled) setFailed(src);   // a frame that fails to decode leaves the last good one in place, labelled as retained
     });
     return () => { cancelled = true; };
-  }, [src, held]);
+  }, [src, held, recordedSession, framed?.seq, framed?.wall, framed?.source_id]);
   // While this stage has painted the very capture the control strip shows, the strip's copy is a duplicate and steps aside
   // (main.js). While a newer capture is being decoded here, or fails to, or the status path itself is failing, the strip's is
   // the only one and stays in view.
@@ -173,7 +176,7 @@ function FeedPlayer({run, step, onShown}) {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, []);
-  const where = !shown ? 'waiting for the first frame'
+  const where = !shown ? (src && failed === src ? 'frame could not be decoded' : 'waiting for the first frame')
     : shown.following ? `live · control path${shown.source ? ` · capture ${shown.source.capture_id} at ${clockTime(shown.source.presented_ms)}` : ''}`
     : `${recordedPage ? 'recorded step' : 'step'} ${shown.seq}${typeof shown.wall === 'number' ? ` at ${clockTime(shown.wall * 1000)}` : ''} · viewer · original frame · sha-256 checked`;
   const missing = !following && step && !step.source_id ? ` · no frame at step ${step.seq}` : '';
@@ -363,7 +366,7 @@ function WorkingStateDock({displayed}) {
   const frame = live ? null
     : paintedHistory ? {seq: displayed.seq, wall: displayed.wall}
     : paintedLive ? (liveStep ? {seq: liveStep.seq, wall: liveStep.wall} : liveWall !== null ? {seq: null, wall: liveWall} : null)
-    : framed ? {seq: framed.seq, wall: framed.wall} : null;
+    : framed ? {seq: framed.seq, wall: framed.wall, unpainted: true} : null;
   const seq = live ? null : frame?.seq ?? null;
   // Keep the latest plan page mounted so scrubbing never collapses the dock; fetch an older `before_wall` page only
   // when the plan at the focused commit or painted frame may lie before the loaded page: commits of the shown actors
@@ -395,7 +398,7 @@ function WorkingStateDock({displayed}) {
   const active = verifiedPlan?.items.find(item => item.status === 'active');
   const counts = premiseCounts(verifiedPlan);
   return html`<section class="dock panel interp" id="working-state-dock" aria-label="Working state">
-    <header><h2>Working state</h2><span class="note num">${seq !== null ? `as of step ${seq}` : live ? 'latest' : paintedLive ? 'as of live capture' : ''}</span><span class="gap"></span>
+    <header><h2>Working state</h2><span class="note num">${seq !== null ? `as of step ${seq}${frame.unpainted ? ' · picture not shown' : ''}` : live ? 'latest' : paintedLive ? 'as of live capture' : ''}</span><span class="gap"></span>
       ${version ? html`<a class="spill head" id="dock-version" href=${memoryHref(version)}>${version} → Memory</a>` : null}</header>
     <p class="num" id="watch-plan-state">${workingStateText(state)}${change ? ` · ${commitCauseText(change.cause)}` : ''}${traceNote}</p>
     ${verifiedPlan ? html`<p id="watch-plan-active">${active ? html`<span class="state clear">active</span> ${active.text}` : html`<span class="note">No active item.</span>`}
@@ -579,7 +582,6 @@ function StoryFeed() {
 export function Watch() {
   const s = store.summary, run = store.runId;
   const [shown, setShown] = useState(null);
-  useEffect(() => { setShown(null); }, [run]);
   if (!s) return html`<section class="watchgrid" data-view="watch" aria-label="Watch"><${Panel} title="Watch" span="s12"><${Waiting} store=${store} what="the run" /><//></section>`;
   const step = store.steps[cursorIndex()];
   return html`<section class="watchgrid" data-view="watch" data-wide=${store.feedWide ? 'yes' : 'no'} aria-label="Watch">

@@ -51,11 +51,14 @@ test('a live eviction arrives on the amendment cursor and replaces a retained hi
   await at(2);
   await S.until(page, () => /^step 2\b/.test(document.querySelector('#feed-meta')?.textContent || ''));
   const {amendments} = await windowState();
-  assert.equal((await fx.amendEviction(2)).changed, 1);
+  assert.equal((await fx.amendEviction(2)).changed, 2);  // Steps 2 and 3 share the same capture.
   // A visibility refresh starts the normal viewer poll without waiting for its timer.
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await S.visible(page, '#feed-unavailable[data-availability="evicted"]');
   assert.equal(await S.text(page, '#feed-unavailable'), 'Frame evicted');
+  await page.click('#feed-forward');
+  await at(3);
+  await S.until(page, () => document.querySelector('#feed-evicted')?.textContent.includes("step 3's pixels"));
   assert.ok(await count(path('live', `frame-amendments?after=${amendments}&limit=500`)) > 0);
   assert.ok((await windowState()).amendments > amendments);
   assert.equal(await page.$eval('#frame', n => n.naturalWidth), 640);
