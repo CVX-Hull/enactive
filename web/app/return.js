@@ -34,7 +34,9 @@ function usePicture(run, source) {
   return {run, source, matches: data.matches, truncated: data.truncated};
 }
 
-function OpeningChoice({opening, item, source, select}) {
+function OpeningChoice({item, source, comparison}) {
+  const [open, setOpen] = useState(false);
+  const {opening} = comparison;
   const {summary, runs, runId} = store;
   const session = source?.split('-')[0];
   const catalog = runs?.find(r => r.session === session && session !== runId && sameWorld(r, summary.labels));
@@ -42,12 +44,13 @@ function OpeningChoice({opening, item, source, select}) {
   const linked = catalog && data?.session === session && carried(summary, data, opening)
     && summary.session === runId && sameWorld(selectedRun(), summary.labels);
   const picture = usePicture(linked && data, source);
-  const checking = catalog && !data && !error || linked && !picture.matches && picture.pending;
+  const checking = (catalog && !data && !error) || picture.pending;
   const label = !source ? 'No earlier picture cited' : !linked ? catalog && !data && !error
     ? 'Checking earlier plan…' : 'Earlier plan unverified'
     : picture.gap || 'Earlier ' + numbers(picture.matches.map(m => m.step)) + (picture.truncated ? ' + more' : '');
-  return html`<button type="button" data-compare=${item.id} disabled=${!!checking} onClick=${() => select({item, picture, label})}>
-    <b>${item.id} · ${item.status}</b> ${item.text}<strong>${label} → Compare changes</strong></button>`;
+  return html`<button type="button" data-compare=${item.id} onClick=${() => setOpen(true)}>
+    <b>${item.id} · ${item.status}</b> ${item.text}<strong>${label} → Compare changes</strong></button>
+    ${open ? html`<${Compare} ...${comparison} start=${{item, picture, label, checking}} close=${() => setOpen(false)} />` : null}`;
 }
 
 function Finish({plan}) {
@@ -97,12 +100,19 @@ function Evidence({picture, mark}) {
   </div>`;
 }
 
+// Later hints can correct a closure. They say nothing about the input's original purpose.
+function LaterHints({change}) {
+  return change.notes.filter(n => n.tool === 'player_hint' && n.order > change.mark.order).map(n =>
+    html`<p key=${n.order}><b>Later player note on #${n.seq}</b> · ${n.intent}${n.intent_omitted_characters ? ' [clipped]' : ''}</p>`);
+}
+
 function Change({change}) {
   const {plan, prior, closed, update} = change;
   return html`<div class="return-result"><b>Player’s update · ${prior ? 'r' + prior.revision + ' → ' : ''}r${plan.revision}</b>
     ${closed.map(i => html`<p key=${i.id}>${i.id} · ${i.closed_as || 'removed'} · ${i.text}</p>`)}
     <p>${itemText(active(plan)) || 'No active item'}</p>
     ${update ? html`<p>${update.intent}${update.intent_omitted_characters ? ' [clipped]' : ''}</p>` : null}
+    <${LaterHints} change=${change} />
   </div>`;
 }
 
@@ -147,7 +157,7 @@ function Compare({start, opening, finish, changes, partial, pages, close}) {
       <button class="btn" onClick=${() => dialog.current.close()}>Close</button></header>
     <p><b>Opening plan · r${opening.revision}</b> · ${itemText(start.item)} · ${start.label}</p>
     <div class="return-pair">
-      <div>${start.picture.matches ? html`<${Evidence} picture=${start.picture} />`
+      <div>${start.checking ? html`<p>Checking earlier evidence…</p>` : start.picture.matches ? html`<${Evidence} picture=${start.picture} />`
         : html`<p>Earlier session action unverified.</p>
           ${previous ? html`<b>Previous update on this page · same return</b>
             <${ReturnStep} choice=${{change:previous, row:previous.anchor}} />` : null}`}
@@ -165,21 +175,19 @@ function Compare({start, opening, finish, changes, partial, pages, close}) {
           ${gap || !rows.length ? 'Missing picture or action' : null}</div>`)}
       </div>`}
     </div>
-    ${choice ? html`${next ? html`<p><b>Next recorded update on this page · r${next.plan.revision}</b> · ${next.closed.map(i => i.id + ' ' + (i.closed_as || 'removed') + ' · ')}${itemText(active(next.plan))} · ${next.update?.intent}${next.update?.intent_omitted_characters ? ' [clipped]' : ''}</p>` : null}
+    ${choice ? html`${next ? html`<p><b>Next recorded update on this page · r${next.plan.revision}</b> · ${next.closed.map(i => i.id + ' ' + (i.closed_as || 'removed') + ' · ')}${itemText(active(next.plan))} · ${next.update?.intent}${next.update?.intent_omitted_characters ? ' [clipped]' : ''}</p><${LaterHints} change=${next} />` : null}
       <${Finish} plan=${finish} />` : null}
   </dialog>`;
 }
 
 export function ReturnComparison(props) {
   const {opening, finish} = props;
-  const [start, select] = useState(null);
   return html`<h3>Opening plan · r${opening.revision}</h3>
     <p>Pick an item, then a change to check the player’s claims.</p>
     ${opening.items.map(item => {
       const refs = sources(item);
       return (refs.length ? refs : [null]).map(source => html`<${OpeningChoice} key=${item.id + source}
-        opening=${opening} item=${item} source=${source} select=${select} />`);
+        comparison=${props} item=${item} source=${source} />`);
     })}
-    <${Finish} plan=${finish} />
-    ${start ? html`<${Compare} ...${props} start=${start} close=${() => select(null)} />` : null}`;
+    <${Finish} plan=${finish} />`;
 }

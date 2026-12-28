@@ -535,7 +535,6 @@ ul.plain { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; font-size: .
 .return-compare::backdrop { background: #080d18bd; }
 .return-compare header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .return-compare h2 { margin: 0; font-size: 1.12rem; }
-.return-review [data-compare]:disabled { cursor: progress; }
 .return-compare header span { margin-right: auto; color: var(--muted); }
 .return-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin: 10px 0; }
 .return-proof img { width: 100%; display: block; max-height: 40vh; background: var(--stage); object-fit: contain; margin: 5px 0; }
