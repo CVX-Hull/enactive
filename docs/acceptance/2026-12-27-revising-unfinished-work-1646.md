@@ -16,7 +16,7 @@ player already had advice to reconsider a stalled approach. The revised
 says what to put first when rewriting an item. A survivor can drop a method
 and still say what they have and what they need to achieve the goal.
 
-The complete assignment shrank by 14 bytes. Twelve paired offline checks
+The complete assignment shrank by 10 bytes. Twelve paired offline checks
 kept the pictures and the same four requests per case. All sampled item
 texts fit in both versions. In a constructed crowded plan the first
 91 characters survived, enough to preserve a distinction placed first
@@ -50,9 +50,11 @@ stands. These outcomes supply controls, not scores for a new player.
 Use the [indexed seals](../../data/evidence/index.json) locally. In each
 s02 actor trace stop at the working-state commit, check its state digest
 against the corresponding `working-state-commits/v*.json`, and verify the
-last computer result's source SHA-256 against its PNG. For all five pairs
-the opening working-state bytes on return matched the earlier commit
-digest at the same revision and the two prompt files matched.
+last computer result's source SHA-256 against its PNG. Separately, hash each s02
+`working-state.json` as stored and compare it with `state_sha256` in the
+s01 commit at the opening revision. Compare the two `prompt.txt` files
+byte for byte. Both checks matched across all five histories (opening
+revisions 35, 32, 32, 35 and 67 in table order). These are the old runs.
 
 **Assembly.** Start with the #1638 prompt. It begins with the full
 `89d56c60` profile. Substitute only the profile and keep the binding
@@ -63,12 +65,12 @@ receiver double, return the indicated PNG with its dimensions for every
 observation in each paired run. Keep the fixture session and its own
 working state. No game or endpoint is involved.
 
-After trimming, assignment bytes went from 10,645 to 10,631. The host
-library's `estimateMessageTokens` on the user text gave 3,040 and 3,036.
+After trimming, assignment bytes went from 10,645 to 10,635. The host
+library's `estimateMessageTokens` on the user text gave 3,040 and 3,037.
 These are estimates. The serialized system and tool prefix matched
 (30,835 bytes). All 48 paired request comparisons preserved image blocks
 by digest, with zero, one, one and one images through cut and stop.
-Each serialized messages-and-tools object shrank by 14 bytes. This
+Each serialized messages-and-tools object shrank by 10 bytes. This
 checks payload retention without reproducing the original conversations.
 
 **Plans.** Use [working-state functions](../../tools/player_host/working-state.mjs)
@@ -78,10 +80,17 @@ water, pot held. Heat verified.” Use the other contrasts above in
 similarly short text. Check the item at entry, after `advanceWorkingStateCut`,
 after `prepareLifecycleWorkingState` replacing situation, after canonical
 serialize/parse and after another summary replacement and round trip.
-All 180 readings preserved the item under `planProjection` at 4,000
-characters. These are transport checks. Recovery and clean Resume
+All 180 readings preserved the item text under `planProjection` at 4,000
+characters at unchanged status. These are transport checks. Recovery and clean Resume
 also have separate fixture tests. A serialization round trip alone
 cannot verify a save, admission or future recall.
+
+**Switching status.** Separately park a single fixture item with
+`ready_when` set to “Check heat at the next safe opportunity.” Activate it
+with `applyUpdatePlan`, explicitly clear `abandon_when` and omit
+`ready_when`. After one cut the readiness condition was null in both
+copies. “Safe water. Pot held. Need heat.” still named the prerequisite.
+“Safe water. Pot held.” lost it. The player can still erase it in a rewrite.
 
 **Pressure control.** Use the existing plan fixture with six parked
 items of 160 ASCII characters, one fact ref named `test` each, a 320-character

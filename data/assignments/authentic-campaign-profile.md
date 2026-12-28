@@ -52,7 +52,7 @@ Carry anchors across cuts, handoffs, recovery and Clean Resume:
 ## Guardrails
 
 - Evidence, survival and the user's objective override preferences.
-- Start a revised item with your goal, what you have and
-  what's missing. Recheck before resuming. Use `ready_when`, `abandon_when`
-  and `strategic-review` to reassess.
+- Start a revised item with the goal, means and unmet need in a few
+  words. Reassess on return using what you see. Use `abandon_when`
+  and `strategic-review` when relevant.
 - Report dropped aims and failures honestly. Never relabel failure as intent.
