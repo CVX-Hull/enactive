@@ -3348,6 +3348,78 @@
       },
       "visibility": "private"
     },
+    "sequential-shelter-1695-31cbfa68-campaign": {
+      "availability": "present",
+      "bytes": 2692,
+      "cited_by": [
+        "docs/acceptance/2026-12-29-sequential-shelter-life1-1695.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "d2d0758b7f3c2f6020316ed48987e20acc26b6cc329979500724d9b68e8f6c1d",
+      "note": "#1695 Authentic Shelter Life 1 Q4 verification receipts (s01-s03)",
+      "sources": {
+        ".": "tools.campaign_evidence package@31cbfa68"
+      },
+      "visibility": "private"
+    },
+    "sequential-shelter-1695-31cbfa68-review": {
+      "availability": "present",
+      "bytes": 3603174,
+      "cited_by": [
+        "docs/acceptance/2026-12-29-sequential-shelter-life1-1695.md"
+      ],
+      "files": 54,
+      "manifest_sha256": "baa9729ed9abe080488dab3880245fecc0bfec8a1ab0a8e99f086b441355576d",
+      "note": "#1695 probes, revoked spend-authorization ledger snapshot, final knowledge repo v50, and audit extract",
+      "sources": {
+        "knowledge": "31cbfa68",
+        "review": "31cbfa68",
+        "spend-auth": "31cbfa68"
+      },
+      "visibility": "private"
+    },
+    "sequential-shelter-1695-31cbfa68-s01": {
+      "availability": "present",
+      "bytes": 93298842,
+      "cited_by": [
+        "docs/acceptance/2026-12-29-sequential-shelter-life1-1695.md"
+      ],
+      "files": 700,
+      "manifest_sha256": "94af8d2850991ac6c2f918252b5fc8113ed00163c360d66ac58e16c0272c5adf",
+      "note": "#1695 Authentic Shelter Life 1 Sitting 1 (Irvin Darby / Yorkana, orderly_stop, 564 settled ops, v18 drained)",
+      "sources": {
+        ".": "31cbfa68"
+      },
+      "visibility": "private"
+    },
+    "sequential-shelter-1695-31cbfa68-s02": {
+      "availability": "present",
+      "bytes": 84384618,
+      "cited_by": [
+        "docs/acceptance/2026-12-29-sequential-shelter-life1-1695.md"
+      ],
+      "files": 657,
+      "manifest_sha256": "9ea1558f11a3d979bf21d151f75074885095f270d6d10f6cbeb758804d6b89e6",
+      "note": "#1695 Authentic Shelter Life 1 Sitting 2 (Irvin Darby / Yorkana, orderly_stop, 518 settled ops, v36 drained)",
+      "sources": {
+        ".": "31cbfa68"
+      },
+      "visibility": "private"
+    },
+    "sequential-shelter-1695-31cbfa68-s03": {
+      "availability": "present",
+      "bytes": 111868385,
+      "cited_by": [
+        "docs/acceptance/2026-12-29-sequential-shelter-life1-1695.md"
+      ],
+      "files": 678,
+      "manifest_sha256": "e9cb6eeb2cee21fe99f64c344cde2799c81c0894938732a7e12f8b0753672bd5",
+      "note": "#1695 Authentic Shelter Life 1 Sitting 3 (Irvin Darby / Yorkana, orderly_stop, 546 settled ops, v50 drained, 1 HTTP 429 missing_usage)",
+      "sources": {
+        ".": "31cbfa68"
+      },
+      "visibility": "private"
+    },
     "seven-day-896-admission-01": {
       "availability": "present",
       "bytes": 127406061,
