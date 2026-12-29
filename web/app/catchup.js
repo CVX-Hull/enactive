@@ -306,10 +306,14 @@ export function CatchUp({run, onStep}) {
   const [after, setAfter] = useState(null);
   const [choice, setChoice] = useState(null);
   const [jump, setJump] = useState(null);
+  const actorScope = jump?.actorAfter != null ? {actorAfter: jump.actorAfter, actorLimit: 1}
+    : after?.actorAfter != null ? {actorAfter: after.actorAfter, actorLimit: after.actorLimit} : null;
   const query = jump
     ? (jump.actorAfter != null ? `?actor_after=${jump.actorAfter}&actor_limit=1&commit_after=${jump.commitAfter}`
       : jump.commitAfter != null ? '?commit_after=' + jump.commitAfter : '?before_wall=' + jump.wall)
-    : after === null ? '' : '?commit_after=' + after;
+    : after === null ? ''
+      : after.actorAfter != null ? `?actor_after=${after.actorAfter}&actor_limit=${after.actorLimit}&commit_after=${after.commitAfter}`
+        : '?commit_after=' + after.commitAfter;
   // Keep the latest page mounted so `before_wall` jumps still retain opening and final plans without weakening temporal paging.
   const latest = useView(runPath(run, 'working-state'), store.summary?.live ? 5000 : 0);
   const paged = useView(query ? runPath(run, 'working-state' + query) : null, 0);
@@ -336,7 +340,8 @@ export function CatchUp({run, onStep}) {
   const selected = selectedId != null ? changes.find(c => c.mark.id === selectedId)
     : compare ? null : changes.find(c => c.closed.some(marked)) || changes[0];
   const next = changes.indexOf(selected) + 1;
-  const turn = cursor => { setChoice(null); setJump(null); setAfter(cursor); };
+  const turn = cursor => { setChoice(null); setJump(null); setAfter(actorScope ? {commitAfter: cursor, ...actorScope} : {commitAfter: cursor}); };
+  const reset = () => { setChoice(null); setJump(null); setAfter(null); };
   const page = data.commits;
   const first = page.statuses.length ? page.statuses[0].wall_time ?? Infinity : -Infinity;
   const shownKeys = new Set(page.statuses.filter(row => row.included && row.status === 'verified')
@@ -357,11 +362,13 @@ export function CatchUp({run, onStep}) {
             // push the target or its predecessor off the `before_wall` slice.
             const latestActors = new Set((latest.data.snapshots || []).filter(s => s.actor).map(s => s.actor));
             const omittedActor = !!(latest.data.actors?.omitted && !latestActors.has(target.actor));
-            const actorMatch = omittedActor && /^actor-([1-9][0-9]*)$/.exec(target.actor);
+            const actorMatch = /^actor-([1-9][0-9]*)$/.exec(target.actor);
+            const useActorScope = !!(actorMatch && (omittedActor || store.feed.some(row => row.event === 'working-state-commit'
+              && !latestActors.has(row.actor) && row.wall === target.wall)));
             const dedup = new Map();
             for (const row of store.feed) {
               if (row.event !== 'working-state-commit') continue;
-              if (omittedActor ? row.actor !== target.actor : latest.data.actors?.omitted && !latestActors.has(row.actor)) continue;
+              if (useActorScope ? row.actor !== target.actor : latest.data.actors?.omitted && !latestActors.has(row.actor)) continue;
               const key = `${row.actor}:${row.revision}:${row.commit_sha256}`;
               const seen = dedup.get(key);
               if (!seen || row.order < seen.order) dedup.set(key, row);
@@ -371,15 +378,15 @@ export function CatchUp({run, onStep}) {
             const targetKey = `${target.actor}:${target.revision}:${target.commit_sha256}`;
             const pos = ordered.findIndex(r => `${r.actor}:${r.revision}:${r.commit_sha256}` === targetKey);
             const commitLimit = 24;
-            if (pos >= 0 && (omittedActor || ordered.length === latest.data.commits?.total)) {
-              const end = ordered.findLastIndex(r => Number.isFinite(r.wall) && r.wall <= target.wall) + 1;
-              const defaultStart = Math.max(0, end - commitLimit);
+            if (pos >= 0 && (useActorScope || ordered.length === latest.data.commits?.total)) {
               const needPos = Math.max(0, pos - 1);
-              if (needPos < defaultStart) {
-                setJump(actorMatch ? {...target, actorAfter: Number(actorMatch[1]) - 1, commitAfter: needPos}
-                  : {...target, commitAfter: needPos});
+              if (useActorScope) {
+                // Always pin actor scope when crossing omitted-actor boundaries so cross-actor ties cannot shift the window.
+                setJump({...target, actorAfter: Number(actorMatch[1]) - 1, commitAfter: needPos});
               } else {
-                setJump(target);
+                const end = ordered.findLastIndex(r => Number.isFinite(r.wall) && r.wall <= target.wall) + 1;
+                const defaultStart = Math.max(0, end - commitLimit);
+                setJump(needPos < defaultStart ? {...target, commitAfter: needPos} : target);
               }
             } else {
               const tiedBefore = page.previous != null && Number.isFinite(first) && target.wall === first;
@@ -387,7 +394,7 @@ export function CatchUp({run, onStep}) {
             }
           }
         }}><option value="">Choose update</option>${earlier.map(row => html`<option key=${row.id} value=${row.id}>r${row.revision} · ${row.actor}${row.seq === null ? '' : ' · #' + row.seq}</option>`)}</select></label>` : null}
-      ${jump || after !== null ? html`<button class="btn" onClick=${() => turn(null)}>Newest changes</button>` : null}
+      ${jump || after !== null ? html`<button class="btn" onClick=${reset}>Newest changes</button>` : null}
       ${page.previous != null ? html`<button class="btn" onClick=${() => turn(page.previous)}>Earlier changes</button>` : null}
       ${page.next != null ? html`<button class="btn" onClick=${() => turn(page.next)}>Later changes</button>` : null}
     </div>` : null;
