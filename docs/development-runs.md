@@ -101,6 +101,45 @@ and a record's generated tables are regenerated with
 `python -m tools.evaluate evaluate-table data/evaluation/run-metrics.jsonl --write RECORD`. The fast checks
 validate every ledger row and reject stale generated tables.
 
+## Prospective run sizing and sequential gating
+
+Before requesting owner spend for a new development campaign, size the run from
+empirical survival, arrival and cost distributions rather than fixed point
+estimates. The [29 December modeling study](acceptance/2026-12-29-empirical-run-modeling-and-sequential-sizing-445.md)
+holds the reference parameters, [simulation asset](acceptance/assets/empirical-run-modeling-445.json),
+and [four-run audit citations](acceptance/assets/four-long-run-audit-events-445.json).
+
+- **Separate stationary wall-clock burn from jump-dominated game clocks.** Model
+  per-wall-hour spend, request latency, cut cadence and transient hold exposure
+  separately from in-game hours, which behave as a routine active rate plus
+  heavy-tailed sleep and long-activity jumps. Never extrapolate game hours
+  linearly from a short active prefix.
+- **Count every started attempt.** Estimate death, infrastructure-abort and
+  administrative-censoring hazards across all started lives within a comparable
+  regime (never dropping early deaths or aborts). Propagate parameter
+  uncertainty through posterior draws (Gamma-Poisson counts, Beta-Binomial
+  proportions) and discount older prompt/code regimes explicitly rather than
+  pooling them silently with current `main`.
+- **Match sample size `N` to the claim class.** Independent lineages (not
+  sittings or Resumes) are the sample unit. `N = 1–2` supports existential
+  discovery and concrete failure diagnosis; `N = 2–3` checks whether a frequent
+  event appears while still leaving wide rate intervals (`0/2` occurs `25%` of
+  the time at `p = 0.50`); `N = 1–4` per arm cannot establish modest causal
+  gains (see `#383` power bounds). Pre-register a decision-flipping matrix so
+  both positive and clean non-censored negative outcomes determine a concrete
+  next action.
+- **Avoid premature hold-triggered stops.** Plan sitting endings with timed
+  operator `request-finish-up` (leaving grace/exit margin) and omit
+  `--commitment-stop-usd` unless explicitly needed, sizing the rolling envelope
+  for transient hold stacking and finish reserves under the
+  [campaign procedure](operations/campaign-run.md#spend-limit) and
+  [run-ledger continuation gate](contracts/run-ledger.md#conservative-continuation).
+- **Use contract-legal between-sitting continuation gates.** Inspect sealed
+  sitting closeout strictly *before* admitting Resume or authorizing a second
+  life (with a separate run-ledger scope for each fresh life). Never patch,
+  rescue or extend a sitting mid-flight, and retain every stopped, dead or
+  gated-out lineage in reported denominators.
+
 ## Fresh-world Wave 2 live validation (#1104)
 
 The [dated record](acceptance/2026-12-01-wave2-live-validation-1104.md) scores

@@ -1,0 +1,1547 @@
+{
+  "base_commit": "bafb55ca",
+  "source": "Four read-only $0 audits of pre-#1442 long runs (#1304 r4, #1385 r3, #1424 Ref, #1424 Div)",
+  "lineages": {
+    "1304-r4": {
+      "lineage": "1304-r4",
+      "start": "Shelter",
+      "wall_hours": 10.9,
+      "decisions": 5869,
+      "sittings": 3,
+      "clean_resumes": 2,
+      "regime_notes": "Exposed historical run on aa0683c3, before #1442/#1651; live Sleep OFF; 0 deaths; companion NPC Frances; s01 actor-1 stopped on a provider error at 41.8m (actor-2 took over); s03 actor handoff at ~318m; s03 ended on spend-reserve-reached. Curator (v45) recorded the cattail mission as completed but never briefed it, while two stale 'stalks against the 60-stalk job' facts stayed in briefings; the player re-pursued the finished mission in s02 and s03. Decision index = cumulative computer_input count (5,872 vs 5,869 settled).",
+      "E1": [
+        {
+          "name": "p2 Frances 60-cattail job",
+          "first_eligible": true,
+          "sitting": 1,
+          "arrival_wall_min": 2.4,
+          "decision_idx": 37,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "s01 v3 (a1:539); done v32 79.0m (a2:4825); facts.jsonl:264; completion forgotten across Resume 1 (s02 v62, s03 v233, v266; s03/a2:18014)"
+        },
+        {
+          "name": "p3 Frances crafts wooden spear",
+          "sitting": 1,
+          "arrival_wall_min": 23.1,
+          "decision_idx": 220,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "s01 v10 (a1:3017); v14 30.6m spear wielded"
+        },
+        {
+          "name": "p8 water/cooking/rest sustainment",
+          "sitting": 1,
+          "arrival_wall_min": 79.0,
+          "decision_idx": 725,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_payoff",
+          "cite": "s01 v32; s02 v34 active; s02 v45-v46 boiled water, 5 clean water; dropped s03 v87"
+        },
+        {
+          "name": "p10 mall scouting for headwear and supplies",
+          "sitting": 2,
+          "arrival_wall_min": 48.2,
+          "decision_idx": 1211,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "justified_abandonment",
+          "cite": "s02 v52/v56; knit hat worn v62; parked v62; dropped s03 v87"
+        },
+        {
+          "name": "p13 re-gather 60 stalks (false premise)",
+          "sitting": 2,
+          "arrival_wall_min": 67.5,
+          "decision_idx": 1355,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "justified_abandonment",
+          "cite": "s02 v62; dropped v71 89.2m; s02/a1:10741"
+        },
+        {
+          "name": "p17 spear handle repair",
+          "sitting": 2,
+          "arrival_wall_min": 96.5,
+          "decision_idx": 1590,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_payoff",
+          "cite": "s02 v75-v76; s03 v77 active; s03 v78 1.8m handle installed day 62 12:01:06 PM"
+        },
+        {
+          "name": "p18 private resort survey",
+          "sitting": 3,
+          "arrival_wall_min": 8.8,
+          "decision_idx": 1702,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "justified_abandonment",
+          "cite": "s03 v83; parked v84; dropped as stale v131 122.7m"
+        },
+        {
+          "name": "p24 trailhead map board (lockpick)",
+          "sitting": 3,
+          "arrival_wall_min": 69.1,
+          "decision_idx": 2258,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "justified_abandonment",
+          "cite": "s03 v108 parked; dropped v131"
+        },
+        {
+          "name": "p25 southwest house survey",
+          "sitting": 3,
+          "arrival_wall_min": 83.6,
+          "decision_idx": 2374,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "justified_abandonment",
+          "cite": "s03 v114; parked v120; dropped v147"
+        },
+        {
+          "name": "p27 clean Frances's torso bite",
+          "sitting": 3,
+          "arrival_wall_min": 120.5,
+          "decision_idx": 2689,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "s03 v130 to v131; s03/a1:15964 'The wound is cleaned.'"
+        },
+        {
+          "name": "p28 clean Morgan's torso bite",
+          "sitting": 3,
+          "arrival_wall_min": 129.7,
+          "decision_idx": 2768,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "censored",
+          "cite": "s03 v135 to v136; facts: morgan-cattail-jelly-torso-application (log did not report bite cleaned)"
+        },
+        {
+          "name": "p29 patchwork sheet and bandages",
+          "sitting": 3,
+          "arrival_wall_min": 302.0,
+          "decision_idx": 4322,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "s03 v204; s03/a2:420 sheet + 3 bandages crafted"
+        },
+        {
+          "name": "p30/p33 cattail job again (false premise)",
+          "sitting": 3,
+          "arrival_wall_min": 362.9,
+          "decision_idx": 4824,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "justified_abandonment",
+          "cite": "s03 v233, v266; resolved s03/a2:18014 450.1m"
+        },
+        {
+          "name": "p36 return to shelter",
+          "sitting": 3,
+          "arrival_wall_min": 465.3,
+          "decision_idx": 5828,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "censored",
+          "cite": "s03 v277-v278 (run ended)"
+        }
+      ],
+      "E2": {
+        "count": 9,
+        "mechanical_control": 6,
+        "world_resource": 3,
+        "items": [
+          {
+            "class": "mechanical_control",
+            "fact_id": "morgan-wooden-spear-crafting-blocked",
+            "failure_wall_min": "s01+5.6",
+            "pub_version": "v2",
+            "delivery_wall_min": "s01+9.2",
+            "later_decision_wall_min": "s01+23.1",
+            "apparent_effect": "used",
+            "cite": "s01/a1:1076,1534,2401; v10,v13"
+          },
+          {
+            "class": "mechanical_control",
+            "fact_id": "morgan-cattail-jelly-torso-application",
+            "failure_wall_min": "s03+130.0",
+            "pub_version": "v86",
+            "delivery_wall_min": "s03+150.9",
+            "later_decision_wall_min": "s03+284.1",
+            "apparent_effect": "checked",
+            "cite": "s03/a1:16872,18973,36529,36542"
+          },
+          {
+            "class": "mechanical_control",
+            "fact_id": "frances-shelter-bandage-applications-and-status",
+            "failure_wall_min": "s03+230.3",
+            "pub_version": "v114",
+            "delivery_wall_min": "s03+247.0",
+            "later_decision_wall_min": "s03+320.9",
+            "apparent_effect": "checked",
+            "cite": "s03/a1:29783,31927; s03/a2:433,485"
+          },
+          {
+            "class": "mechanical_control",
+            "fact_id": "shelter-clean-water-fire-loss-and-resume",
+            "failure_wall_min": "s03+234.9",
+            "pub_version": "v117",
+            "delivery_wall_min": "s03+252.1",
+            "later_decision_wall_min": "s03+343.4",
+            "apparent_effect": "used",
+            "cite": "s03/a1:30469,32635; s03/a2:3521,3534"
+          },
+          {
+            "class": "mechanical_control",
+            "fact_id": "shelter-roast-completed-after-wielding",
+            "failure_wall_min": "s03+238.2",
+            "pub_version": "v118",
+            "delivery_wall_min": "s03+248.8",
+            "later_decision_wall_min": "s03+248.9",
+            "apparent_effect": "used",
+            "cite": "s03/a1:30904,32163,32188,32240"
+          },
+          {
+            "class": "mechanical_control",
+            "fact_id": "frances-roast-crafter-access-after-floor-drop",
+            "failure_wall_min": "s03+270.8",
+            "pub_version": "v132",
+            "delivery_wall_min": "s03+292.1",
+            "later_decision_wall_min": "s03+356.2",
+            "apparent_effect": "used",
+            "cite": "s03/a1:34941,37331; s03/a2:5081,5121"
+          },
+          {
+            "class": "world_resource",
+            "fact_id": "frances-cattail-bag-and-survival-reminder",
+            "failure_wall_min": "s01+43.6",
+            "pub_version": "v14",
+            "delivery_wall_min": "s01+48.5",
+            "later_decision_wall_min": "s01+76.9",
+            "apparent_effect": "unknown",
+            "cite": "s01/a2:295,831; refused again a2:4167 74.0m; v30"
+          },
+          {
+            "class": "world_resource",
+            "fact_id": "frances-job-dialogue-after-seventy-three-stalks",
+            "failure_wall_min": "s01+74.0",
+            "pub_version": "v20",
+            "delivery_wall_min": "s01+78.4",
+            "later_decision_wall_min": "s02+89.6",
+            "apparent_effect": "checked",
+            "cite": "s01/a2:4167,4732; s02/a1:10660,10689,10741"
+          },
+          {
+            "class": "world_resource",
+            "fact_id": "frances-cattail-jelly-job-completed",
+            "failure_wall_min": "s02+89.8",
+            "pub_version": "v45",
+            "delivery_wall_min": "s03+1.7",
+            "later_decision_wall_min": "s03+63.2",
+            "apparent_effect": "ignored",
+            "cite": "s02/a1:10703; never briefed; s03/a1:358,8589-8590,11210; v233; s03/a2:15604,17936,18014"
+          }
+        ]
+      },
+      "E3": {
+        "strict_self_authored_triads": {
+          "count": 0,
+          "list": []
+        },
+        "partial_investigator_triads": 6
+      },
+      "E4": {
+        "watch_contrasts": 2
+      },
+      "s1_60m_gate": {
+        "alive": true,
+        "had_locked_unfinished_commitment": true,
+        "had_documented_lesson": true,
+        "would_pass_s1_gate": true
+      }
+    },
+    "1385-r3": {
+      "lineage": "1385-r3",
+      "start": "Shelter",
+      "wall_hours": 5.6673529773950575,
+      "decisions": 3094,
+      "sittings": 3,
+      "clean_resumes": 2,
+      "regime_notes": [
+        "Exposed historical lineage, pre-#1442/#1651. Use only for organic CDDA arrival calibration.",
+        "Three admissions of one survivor with live legacy curator delivery, Sleep off, and one S03 actor recovery. S03 opened on v24 after the S02 tail drain.",
+        "Receipt-wall minutes are cumulative across sittings with gaps removed. Receipt durations were 45.354255, 52.335395 and 242.351529 minutes. Decisions are completed input calls, including setup.",
+        "A false survived_reload value includes commitments with no subsequent clean reload while open. Apparent E2 effects are observational."
+      ],
+      "E1": [
+        {
+          "name": "Recover Inell's patient list",
+          "sitting": "s01",
+          "arrival_wall_min": 1.972,
+          "decision_idx": 29,
+          "first_eligible": true,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "censored",
+          "cite": "S01/H1:407; S01/H1:472; S01/W2:1 p2; S02/W22:1; S03/W46:1; S03/W183:1; F:4"
+        },
+        {
+          "name": "Secure immediate drinkable water and an improvised defensive tool",
+          "sitting": "s01",
+          "arrival_wall_min": 6.23,
+          "decision_idx": 76,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S01/H1:1047; S01/W3:1 p1; F:25-28"
+        },
+        {
+          "name": "Make a hammer from accessible salvage",
+          "sitting": "s01",
+          "arrival_wall_min": 18.839,
+          "decision_idx": 196,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_failure",
+          "cite": "S01/H1:2696; S01/W10:1 p1; S01/H1:3688; F:46; S01/H1:5972 records replacement hammers"
+        },
+        {
+          "name": "Reassess the pump station for tools or water",
+          "sitting": "s01",
+          "arrival_wall_min": 22.714,
+          "decision_idx": 234,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "justified_abandonment",
+          "cite": "S01/H1:3206; S01/W11:1 p3; S02/W22:1; S03/W46:1; S03/W177:1; F:521"
+        },
+        {
+          "name": "Harvest a long stick and craft a reach weapon",
+          "sitting": "s01",
+          "arrival_wall_min": 27.872,
+          "decision_idx": 277,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S01/H1:3799; S01/W13:1 p1; S01/W16:1; F:52-55"
+        },
+        {
+          "name": "Find cookware and practical tools through a safe house search",
+          "sitting": "s01",
+          "arrival_wall_min": 35.354,
+          "decision_idx": 342,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_payoff",
+          "cite": "S01/H1:4705; S01/W16:1 p1; S01/W21:1; S02/W22:1; S02/W25:1; S01/H1:5972; F:72"
+        },
+        {
+          "name": "Deliver an inhaler to Jay",
+          "sitting": "s01",
+          "arrival_wall_min": 37.85,
+          "decision_idx": 362,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_payoff",
+          "cite": "S01/H1:4970 request-378; S01/W18:1 p4; S02/W22:1; S03/W46:1; S03/H1:13662; F:281"
+        },
+        {
+          "name": "Scout the pharmacy approach for an inhaler",
+          "sitting": "s02",
+          "arrival_wall_min": 54.94,
+          "decision_idx": 513,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "justified_abandonment",
+          "cite": "S02/H1:1258; S02/W26:1 p1; S02/H1:1571; S02/W27:1; F:77-78"
+        },
+        {
+          "name": "Build a renewable cleaner-water setup with a funnel and contained heat",
+          "sitting": "s02",
+          "arrival_wall_min": 59.25,
+          "decision_idx": 548,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_payoff",
+          "cite": "S02/H1:1761; S02/W29:1 p1; S02/W30:1 p5; S03/W46:1; S03/W115:1; F:174; F:336; F:521"
+        },
+        {
+          "name": "Escape the armed cabin pursuers and recover stamina",
+          "sitting": "s02",
+          "arrival_wall_min": 69.754,
+          "decision_idx": 655,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S02/H1:3235; S02/W34:1 p1; S02/W42:1; F:124-126"
+        },
+        {
+          "name": "Attempt a twenty-rock fire ring",
+          "sitting": "s03",
+          "arrival_wall_min": 104.023,
+          "decision_idx": 954,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_failure",
+          "cite": "S03/H1:941; S03/W48:1 p6; S03/H1:1756; F:160-163"
+        },
+        {
+          "name": "Free the kettle and establish a larger rain collection vessel",
+          "sitting": "s03",
+          "arrival_wall_min": 116.076,
+          "decision_idx": 1080,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H1:2736; S03/W55:1 p9; S03/H2:2400; S03/H2:5835; F:470; F:514"
+        },
+        {
+          "name": "Try to assemble a portable soda-can stove",
+          "sitting": "s03",
+          "arrival_wall_min": 184.527,
+          "decision_idx": 1752,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "justified_abandonment",
+          "cite": "S03/H1:12738; S03/W97:1 p21; S03/H1:12973; S03/W107:1; S03/W108:1; F:133; F:298"
+        },
+        {
+          "name": "Salvage the sand-pit machinery",
+          "sitting": "s03",
+          "arrival_wall_min": 195.536,
+          "decision_idx": 1859,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "justified_abandonment",
+          "cite": "S03/H1:14307; S03/W103:1 p21; S03/H1:14334; S03/W107:1; F:294"
+        },
+        {
+          "name": "Recover the A-23 rain collector and deploy it at B-19",
+          "sitting": "s03",
+          "arrival_wall_min": 231.908,
+          "decision_idx": 2174,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H1:19403; S03/W124:1 p23; S03/W127:1; F:372; F:374-375"
+        },
+        {
+          "name": "Make and boil wound dressings",
+          "sitting": "s03",
+          "arrival_wall_min": 238.419,
+          "decision_idx": 2228,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H1:20272; S03/W128:1 p24; S03/W130:1 p25; S03/H1:20944; F:386"
+        },
+        {
+          "name": "Upgrade the reach weapon to a wooden spear",
+          "sitting": "s03",
+          "arrival_wall_min": 244.021,
+          "decision_idx": 2276,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H1:20974; S03/W131:1 p26; S03/W145:1; S03/H2:1327; F:446"
+        },
+        {
+          "name": "Establish local contained boiling at A-23",
+          "sitting": "s03",
+          "arrival_wall_min": 263.544,
+          "decision_idx": 2424,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H1:23441; S03/W140:1 p28; S03/W141:1; S03/W142:1; F:429; F:434"
+        },
+        {
+          "name": "Bring the B-19 rain collector back to A-23 and put it to use",
+          "sitting": "s03",
+          "arrival_wall_min": 277.164,
+          "decision_idx": 2518,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H2:1500; S03/W147:1 p30; S03/W149:1 p29; F:462; F:466; F:521"
+        },
+        {
+          "name": "Treat accessible murky water with a slow-sand filter",
+          "sitting": "s03",
+          "arrival_wall_min": 287.71,
+          "decision_idx": 2621,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "censored",
+          "cite": "S03/H2:3135; S03/W154:1 p29; S03/W161:1; S03/W163:1 p34; S03/W183:1; F:483; F:501; F:505-507"
+        },
+        {
+          "name": "Craft a digging stick and train Survival to unlock water options",
+          "sitting": "s03",
+          "arrival_wall_min": 293.714,
+          "decision_idx": 2679,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H2:4068; S03/W157:1 p32; S03/W159:1 p33; S03/W160:1; F:492; F:501"
+        },
+        {
+          "name": "Find and use a safe local forage food",
+          "sitting": "s03",
+          "arrival_wall_min": 310.157,
+          "decision_idx": 2842,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H2:6471; S03/W165:1 p35; S03/W166:1 p36; S03/W168:1; F:531; F:539"
+        },
+        {
+          "name": "Revisit the marked cherry tree for fruit",
+          "sitting": "s03",
+          "arrival_wall_min": 316.43,
+          "decision_idx": 2890,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "censored",
+          "cite": "S03/H2:7122; S03/W166:1 p37; S03/W183:1; F:526-527"
+        },
+        {
+          "name": "Establish a burdock planting",
+          "sitting": "s03",
+          "arrival_wall_min": 320.056,
+          "decision_idx": 2913,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H2:7468; S03/W168:1 p38; S03/W170:1; F:541"
+        },
+        {
+          "name": "Make a wooden needle and check its sewing capability",
+          "sitting": "s03",
+          "arrival_wall_min": 324.257,
+          "decision_idx": 2956,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H2:8129; S03/W171:1 p41; S03/W173:1; F:544"
+        },
+        {
+          "name": "Improve mobility through beginner Athletics",
+          "sitting": "s03",
+          "arrival_wall_min": 329.53,
+          "decision_idx": 3001,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H2:8892; S03/W174:1 p43; S03/W175:1; F:545"
+        },
+        {
+          "name": "Train beginner melee and obtain Brawling",
+          "sitting": "s03",
+          "arrival_wall_min": 330.888,
+          "decision_idx": 3012,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H2:9062; S03/W175:1 p44; S03/W176:1; F:550"
+        },
+        {
+          "name": "Survey northern forest for a sustainable food source when weather permits",
+          "sitting": "s03",
+          "arrival_wall_min": 333.683,
+          "decision_idx": 3034,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "censored",
+          "cite": "S03/H2:9415; S03/W177:1 p46; S03/W183:1 p46/p48"
+        },
+        {
+          "name": "Practice bandaging and gain Wound Care",
+          "sitting": "s03",
+          "arrival_wall_min": 334.711,
+          "decision_idx": 3041,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "S03/H2:9551; S03/W179:1 p47; S03/W180:1; S03/H2:10474; F:551"
+        }
+      ],
+      "E2": {
+        "count": 18,
+        "mechanical_control": {
+          "count": 4,
+          "opportunities": [
+            {
+              "failure_wall_min": 7.72,
+              "pub_version": "v2",
+              "fact_id": "pickup-menu-wield-oversize-stick",
+              "delivery_wall_min": 15.218,
+              "later_decision_wall_min": 19.711,
+              "apparent_effect": "used",
+              "cite": "S01/H1:1287; F:15; S01/V:4; S01/H1:2231,2841"
+            },
+            {
+              "failure_wall_min": 10.03,
+              "pub_version": "v2",
+              "fact_id": "safe-mode-ignore-spotted-monster",
+              "delivery_wall_min": 15.218,
+              "later_decision_wall_min": 22.458,
+              "apparent_effect": "used",
+              "cite": "S01/H1:1589-1615; F:19; S01/V:4; S01/H1:2231,3192"
+            },
+            {
+              "failure_wall_min": 14.515,
+              "pub_version": "v3",
+              "fact_id": "pickup-stack-plus-selects-bottles",
+              "delivery_wall_min": 18.838,
+              "later_decision_wall_min": 59.405,
+              "apparent_effect": "used",
+              "cite": "S01/H1:2149-2188; F:29; S01/V:6; S01/H1:2694; S02/H1:1787-1801"
+            },
+            {
+              "failure_wall_min": 75.769,
+              "pub_version": "v19",
+              "fact_id": "forest-underbrush-movement-slow",
+              "delivery_wall_min": 80.819,
+              "later_decision_wall_min": 82.437,
+              "apparent_effect": "used",
+              "cite": "S02/H1:4136,4149; F:108; S02/V:25; S02/H1:4609,4805"
+            }
+          ]
+        },
+        "world_resource": {
+          "count": 14,
+          "opportunities": [
+            {
+              "failure_wall_min": 11.852,
+              "pub_version": "v4",
+              "fact_id": "carried-water-frozen-after-field-excursion",
+              "delivery_wall_min": 18.838,
+              "later_decision_wall_min": 58.665,
+              "apparent_effect": "checked",
+              "cite": "S01/H1:1824; F:31; S01/V:7; S01/H1:2694; S02/H1:1688-1801"
+            },
+            {
+              "failure_wall_min": 22.235,
+              "pub_version": "v7",
+              "fact_id": "pump-station-approach-zombie-technician",
+              "delivery_wall_min": 29.848,
+              "later_decision_wall_min": 333.683,
+              "apparent_effect": "unknown",
+              "cite": "S01/H1:3141-3167; F:39; S01/V:12; S01/H1:4076; S03/H2:9415; S03/W177:1 p3 dropped"
+            },
+            {
+              "failure_wall_min": 26.97,
+              "pub_version": "v7",
+              "fact_id": "a23-hammer-metal-gap-after-locker-salvage",
+              "delivery_wall_min": 29.848,
+              "later_decision_wall_min": 35.354,
+              "apparent_effect": "unknown",
+              "cite": "S01/H1:3688; F:46; S01/V:12; S01/H1:4076,4705; S01/W16:1 switches to scouting for cookware or a chunk"
+            },
+            {
+              "failure_wall_min": 54.157,
+              "pub_version": "v12",
+              "fact_id": "b19-boiled-water-crafting-gaps",
+              "delivery_wall_min": 61.929,
+              "later_decision_wall_min": 210.493,
+              "apparent_effect": "checked",
+              "cite": "S02/H1:1180; F:75; S02/V:14; S02/H1:2131; S03/H1:16460; S03/W114:1; F:327,336"
+            },
+            {
+              "failure_wall_min": 60.6,
+              "pub_version": "v13",
+              "fact_id": "a23-fire-ring-construction-material-gap",
+              "delivery_wall_min": 69.594,
+              "later_decision_wall_min": 99.656,
+              "apparent_effect": "used",
+              "cite": "S02/H1:1958; F:89; S02/V:16; S02/H1:3218; S03/H1:347,1756"
+            },
+            {
+              "failure_wall_min": 66.797,
+              "pub_version": "v15",
+              "fact_id": "northeast-cabin-feral-prepper-sighting",
+              "delivery_wall_min": 71.527,
+              "later_decision_wall_min": 71.527,
+              "apparent_effect": "unknown",
+              "cite": "S02/H1:2838,3189; F:96; S02/V:19; S02/H1:3499 then 3500, same rounded minute"
+            },
+            {
+              "failure_wall_min": 92.462,
+              "pub_version": "v23",
+              "fact_id": "forest-brazier-sheet-metal-gap",
+              "delivery_wall_min": 136.417,
+              "later_decision_wall_min": 198.311,
+              "apparent_effect": "checked",
+              "cite": "S02/H1:5930; F:129; S02/V:32; S03/H1:5634,14750; F:297-298"
+            },
+            {
+              "failure_wall_min": 94.181,
+              "pub_version": "v24",
+              "fact_id": "a23-stove-search-and-can-gap",
+              "delivery_wall_min": 97.765,
+              "later_decision_wall_min": 186.3,
+              "apparent_effect": "used",
+              "cite": "S02/H1:6088; F:133; S02/V:34; S03/H1:14,3479,12973"
+            },
+            {
+              "failure_wall_min": 100.695,
+              "pub_version": "v25",
+              "fact_id": "forest-slow-sand-crafting-search-empty",
+              "delivery_wall_min": 103.709,
+              "later_decision_wall_min": 162.616,
+              "apparent_effect": "checked",
+              "cite": "S03/H1:517; F:149; S03/V:26; S03/H1:887,9556-9557; F:251"
+            },
+            {
+              "failure_wall_min": 131.038,
+              "pub_version": "v37",
+              "fact_id": "trailhead-north-field-zombie-wasp-warnings",
+              "delivery_wall_min": 132.3,
+              "later_decision_wall_min": 165.825,
+              "apparent_effect": "unknown",
+              "cite": "S03/H1:4747,4865; F:201; S03/V:45; S03/H1:5027,10042"
+            },
+            {
+              "failure_wall_min": 216.318,
+              "pub_version": "v73",
+              "fact_id": "b19-eastern-floor-two-empty-pickup-checks",
+              "delivery_wall_min": 223.803,
+              "later_decision_wall_min": 224.669,
+              "apparent_effect": "checked",
+              "cite": "S03/H1:17262,17275,17287; F:340; S03/V:101; S03/H1:18219,18363"
+            },
+            {
+              "failure_wall_min": 230.903,
+              "pub_version": "v81",
+              "fact_id": "b19-funnel-recipe-bottles-red-despite-count",
+              "delivery_wall_min": 242.147,
+              "later_decision_wall_min": 268.518,
+              "apparent_effect": "checked",
+              "cite": "S03/H1:19312; F:367; S03/V:112; S03/H1:20679; S03/H2:552-566; F:435"
+            },
+            {
+              "failure_wall_min": 247.767,
+              "pub_version": "v85",
+              "fact_id": "a23-short-string-search-no-match",
+              "delivery_wall_min": 254.953,
+              "later_decision_wall_min": 327.809,
+              "apparent_effect": "checked",
+              "cite": "S03/H1:21492,21544,21556; F:392; S03/V:119; S03/H1:22402; S03/H2:8670"
+            },
+            {
+              "failure_wall_min": 256.123,
+              "pub_version": "v87",
+              "fact_id": "large-rock-young-tree-splintered-wood",
+              "delivery_wall_min": 265.717,
+              "later_decision_wall_min": 273.113,
+              "apparent_effect": "used",
+              "cite": "S03/H1:22586; F:406; S03/V:123; S03/H2:14,1129; S03/W145:1; F:446"
+            }
+          ]
+        }
+      },
+      "E3": {
+        "strict_self_authored_triads": {
+          "count": 0,
+          "list": []
+        },
+        "partial_investigator_triads": 14,
+        "partial_cites": [
+          {
+            "name": "Water stack over-selection, clear and increment",
+            "cite": "S01/H1:2149-2188; F:29"
+          },
+          {
+            "name": "Weak rock fails to break locker, heavier rock yields salvage",
+            "cite": "S01/H1:2828,3401,3636,3649; F:43"
+          },
+          {
+            "name": "Pointy stick fails on sapling, large rock yields long stick",
+            "cite": "S01/H1:4300-4353,4379,4549; S01/W15:1; F:52"
+          },
+          {
+            "name": "Locked windows, alternate rear-door entry",
+            "cite": "S01/H1:5377,5592,5972; S01/W20:1"
+          },
+          {
+            "name": "Missing overmap preview, refresh and reach A-23",
+            "cite": "S02/H1:1650,1662,1688,1761; S02/W29:1"
+          },
+          {
+            "name": "Slow forest terrain, inspect and choose faster grass",
+            "cite": "S02/H1:4136,4149,4318,4805; F:107-109"
+          },
+          {
+            "name": "Nearby-item filter leaves list unchanged, select bottle directly",
+            "cite": "S03/H1:701,714,728,741; F:151,158-159"
+          },
+          {
+            "name": "Multidrop selects both hammers, deselect and retain them",
+            "cite": "S03/H1:9846,9859; F:257"
+          },
+          {
+            "name": "Pry and first smash fail, second smash opens frame",
+            "cite": "S03/H1:17025,18073,18099,18112,18233; F:338,350,354"
+          },
+          {
+            "name": "Remembered short strings absent, recover fresh long string",
+            "cite": "S03/H1:21492,21544,21622; F:392-394"
+          },
+          {
+            "name": "New sapling yields no long stick, convert current reach weapon",
+            "cite": "S03/H1:22586; S03/H2:1129,1327; F:406,446"
+          },
+          {
+            "name": "Cooked burdock recipe unavailable, eat the forage raw",
+            "cite": "S03/H2:7363,7468; S03/W168:1; F:539"
+          },
+          {
+            "name": "Rain check closed too early, correct and re-inspect",
+            "cite": "S03/H2:8064,8129,8142,8407,8487,9415; F:543"
+          },
+          {
+            "name": "Boil blocked by storage, empty two vessels and bottle the batch",
+            "cite": "S03/H2:10118,10157,10236,10302,10315,10474"
+          }
+        ]
+      },
+      "E4": {
+        "watch_contrasts": 2,
+        "list": [
+          {
+            "resume": "s01->s02",
+            "change": "Six unfrozen carried water portions at the resumed B-19 inventory check, then twelve after taking three two-portion bottles from A-23. One frozen bottle was separate.",
+            "cite": "S01/receipt.json:1; S02/expected-save-manifest.jsonl; S02/W22:1; S02/W26:1; S02/H1:1801,6641; F:81"
+          },
+          {
+            "resume": "s02->s03",
+            "change": "Unfinished renewable water setup at reload, then a completed B-19 batch of two hot clean-water portions.",
+            "cite": "S02/H1:6641; S02/receipt.json:1; S03/expected-save-manifest.jsonl; S03/W46:1; S03/H1:16840; F:336"
+          }
+        ]
+      },
+      "s1_60m_gate": {
+        "alive": true,
+        "had_locked_unfinished_commitment": true,
+        "had_documented_lesson": true,
+        "would_pass_s1_gate": true,
+        "cite": "S01/receipt.json:1; S01/H1:407,472,4366,4705,5972; S01/W21:1 p2; F:52-55; S02/W22:1"
+      }
+    },
+    "1424-ref": {
+      "lineage": "1424-ref",
+      "start": "Shelter",
+      "wall_hours": 4.25442058,
+      "decisions": 2028,
+      "sittings": 3,
+      "clean_resumes": 2,
+      "regime_notes": [
+        "Exposed historical Reference lineage, source 984932c4, pre-#1442 and pre-#1651. Organic arrival calibration only.",
+        "Receipt-active wall time excludes admission gaps. Decisions count completed computer_input calls, 731 + 658 + 639.",
+        "Retrospective substantive commitment classification. Historical durable working-plan entries proxy a locked commitment.",
+        "E2 opportunities are distinct delivered obstacle-recurrence chains. Apparent effects do not establish causality.",
+        "Text-log and curator-citation audit without independent PNG inspection."
+      ],
+      "E1": [
+        {
+          "name": "Retrieve Bethann's software on USB",
+          "first_eligible": true,
+          "sitting": 1,
+          "arrival_wall_min": 2.143,
+          "decision_idx": 34,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "censored",
+          "cite": "H1:485-486,525; F4-5; W1.3 p2; W2.40 p2; W3.123 p2"
+        },
+        {
+          "name": "Locate the refugee center and assess its route",
+          "sitting": 1,
+          "arrival_wall_min": 4.266,
+          "decision_idx": 58,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_failure",
+          "cite": "H1:832; F17; W1.5 p3; H2:6391,8437-8490; F230; W3.123 p3"
+        },
+        {
+          "name": "Scout southwest beyond the roadblock for useful destinations",
+          "sitting": 1,
+          "arrival_wall_min": 32.329,
+          "decision_idx": 327,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "H1:4576,5221,8536,9343,10053; W1.19 p4; F139-140"
+        },
+        {
+          "name": "Recover the excavator for transport or storage",
+          "sitting": 1,
+          "arrival_wall_min": 32.329,
+          "decision_idx": 327,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "justified_abandonment",
+          "cite": "F73-74; W1.19 p5; W2.84 p5; H3:4639-4640; W3.101 recent_closed p5"
+        },
+        {
+          "name": "Obtain reusable ignition in place of finite matches",
+          "sitting": 1,
+          "arrival_wall_min": 52.415,
+          "decision_idx": 496,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_payoff",
+          "cite": "H1:6977-7017,8326,8536; W1.39 p8; W2.40 p8; H2:445-459; F154"
+        },
+        {
+          "name": "Finish the final two-portion shelter water craft",
+          "sitting": 1,
+          "arrival_wall_min": 63.325,
+          "decision_idx": 587,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "censored",
+          "cite": "H1:8253-8267,8326,8536; F125; W1.39 p8; W2.40-41 p8"
+        },
+        {
+          "name": "Scout the rural house while preserving a route back to the coupe",
+          "sitting": 1,
+          "arrival_wall_min": 78.161,
+          "decision_idx": 707,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_payoff",
+          "cite": "H1:10053,10459; W1.38-39 p4; W2.40-41 p4; H2:159,446; F149-154"
+        },
+        {
+          "name": "Return to the advanced tailoring book after reaching the prerequisite",
+          "sitting": 2,
+          "arrival_wall_min": 88.734,
+          "decision_idx": 809,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "H2:1053-1091; F164-165,261; W3.93 p25; H3:2382-2395; F292"
+        },
+        {
+          "name": "Resume interrupted tailoring study to reach theory 1",
+          "sitting": 2,
+          "arrival_wall_min": 91.139,
+          "decision_idx": 832,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "H2:1379-1406,6460,6512-6591; W2.67 p15; F171,231"
+        },
+        {
+          "name": "Establish a reusable contained cooking fire using a brazier or fire ring",
+          "sitting": 2,
+          "arrival_wall_min": 98.697,
+          "decision_idx": 889,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "censored",
+          "cite": "W2.48 p8; F184; H2:3365,4193; W3.87 p23; W3.96 p26; W3.123 p23"
+        },
+        {
+          "name": "Reassess the second rural house for salvage after the hostile encounter",
+          "sitting": 2,
+          "arrival_wall_min": 111.802,
+          "decision_idx": 986,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "censored",
+          "cite": "W2.55,57 p8; F208; W2.84 p8; H3:3915,6094,6447; W3.123 p8"
+        },
+        {
+          "name": "Investigate Dawn of Man as a survival-training resource",
+          "sitting": 2,
+          "arrival_wall_min": 154.583,
+          "decision_idx": 1287,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_failure",
+          "cite": "W2.74-75 p18; H2:8609,8621,8635; F248"
+        },
+        {
+          "name": "Continue tailoring to theory 2 and test a carrying upgrade",
+          "sitting": 2,
+          "arrival_wall_min": 156.966,
+          "decision_idx": 1299,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "W2.76,78,80,82 p19; H2:9479,9693,9797; F253,261,264-265"
+        },
+        {
+          "name": "Find a safe alternative food source after the health warning",
+          "sitting": 2,
+          "arrival_wall_min": 162.214,
+          "decision_idx": 1331,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_payoff",
+          "cite": "W2.79-80,83-84 p21; W3.85-86; H3:276-355; F268-270"
+        },
+        {
+          "name": "Evaluate repeated underbrush foraging for varied food",
+          "sitting": 3,
+          "arrival_wall_min": 173.451,
+          "decision_idx": 1415,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "justified_abandonment",
+          "cite": "W3.86-87 p22; H3:420-472,824,1155; W3.89 recent_closed p22"
+        },
+        {
+          "name": "Obtain a long stick and craft a simple knife spear",
+          "sitting": 3,
+          "arrival_wall_min": 210.0,
+          "decision_idx": 1702,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "W3.101,104,119 p29; H3:4855,8779,9144; F311-312,352,360"
+        },
+        {
+          "name": "Acquire metal-sawing and workshop tools",
+          "sitting": 3,
+          "arrival_wall_min": 241.34,
+          "decision_idx": 1944,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "censored",
+          "cite": "W3.117,119,123 p36; H3:8368,8394; F347"
+        },
+        {
+          "name": "Complete purification of ten water using tablets",
+          "sitting": 3,
+          "arrival_wall_min": 252.097,
+          "decision_idx": 2007,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "censored",
+          "cite": "W3.122-123 p37; H3:9424-9462; F363"
+        }
+      ],
+      "E2": {
+        "count": 26,
+        "mechanical_control": {
+          "count": 7,
+          "opportunities": [
+            {
+              "failure_wall_min": 17.331,
+              "pub_version": "v8",
+              "fact_id": "plank-pickup-wield-drops-wooden-club",
+              "delivery_wall_min": 20.73,
+              "later_decision_wall_min": 58.547,
+              "apparent_effect": "checked",
+              "cite": "H1:2717-2756; F52; U1:9; H1:3152,7576-7577,7628"
+            },
+            {
+              "failure_wall_min": 18.229,
+              "pub_version": "v11",
+              "fact_id": "interrupted-water-batch-relit-and-completed",
+              "delivery_wall_min": 24.608,
+              "later_decision_wall_min": 61.496,
+              "apparent_effect": "used",
+              "cite": "H1:2849; F60; U1:11; H1:3639,7856-7857,7986,8123"
+            },
+            {
+              "failure_wall_min": 25.986,
+              "pub_version": "v13",
+              "fact_id": "safe-mode-ignore-enemy-and-move",
+              "delivery_wall_min": 29.337,
+              "later_decision_wall_min": 112.6,
+              "apparent_effect": "used",
+              "cite": "H1:3824; F70; U1:13; H1:4181; H2:3784-3797"
+            },
+            {
+              "failure_wall_min": 60.176,
+              "pub_version": "v23",
+              "fact_id": "five-water-ground-batch-interrupted-resumed",
+              "delivery_wall_min": 66.574,
+              "later_decision_wall_min": 102.019,
+              "apparent_effect": "used",
+              "cite": "H1:7844; F122; U1:27; H1:8670; H2:2592-2593,2638-2677"
+            },
+            {
+              "failure_wall_min": 79.024,
+              "pub_version": "v28",
+              "fact_id": "coupe-unsafe-south-exit-and-east-door",
+              "delivery_wall_min": 135.086,
+              "later_decision_wall_min": 228.629,
+              "apparent_effect": "unknown",
+              "cite": "H1:10172; F141; U2:17; H2:6406; H3:6804"
+            },
+            {
+              "failure_wall_min": 112.03,
+              "pub_version": "v40",
+              "fact_id": "zombie-spotted-cancel-automatic-travel",
+              "delivery_wall_min": 120.139,
+              "later_decision_wall_min": 181.982,
+              "apparent_effect": "unknown",
+              "cite": "H2:3746-3759; F209; U2:13; H2:4603; H3:1402"
+            },
+            {
+              "failure_wall_min": 127.359,
+              "pub_version": "v44",
+              "fact_id": "outdoor-oven-wood-cargo-fails-ground-fire-lights",
+              "delivery_wall_min": 130.534,
+              "later_decision_wall_min": 131.892,
+              "apparent_effect": "used",
+              "cite": "H2:5519; F221; U2:17; H2:5838,5982-5983,6008-6021"
+            }
+          ]
+        },
+        "world_resource": {
+          "count": 19,
+          "opportunities": [
+            {
+              "failure_wall_min": 5.372,
+              "pub_version": "v3",
+              "fact_id": "morgan-quarterstaff-stick-shown-red",
+              "delivery_wall_min": 8.614,
+              "later_decision_wall_min": 20.294,
+              "apparent_effect": "unknown",
+              "cite": "H1:1054; F26; U1:3; H1:1501,3096"
+            },
+            {
+              "failure_wall_min": 15.737,
+              "pub_version": "v8",
+              "fact_id": "boiling-water-no-output-container-warning",
+              "delivery_wall_min": 20.73,
+              "later_decision_wall_min": 131.089,
+              "apparent_effect": "unknown",
+              "cite": "H1:2502; F50; U1:9; H1:3152; H2:5917,6047"
+            },
+            {
+              "failure_wall_min": 52.193,
+              "pub_version": "v20",
+              "fact_id": "evac-a23-cupboard-rations-thawed",
+              "delivery_wall_min": 63.605,
+              "later_decision_wall_min": 65.301,
+              "apparent_effect": "used",
+              "cite": "H1:6951; F99; U1:25; H1:8294,8313,8496-8522"
+            },
+            {
+              "failure_wall_min": 52.613,
+              "pub_version": "v20",
+              "fact_id": "shelter-firestarter-wire-requirements-unmet",
+              "delivery_wall_min": 66.574,
+              "later_decision_wall_min": 242.409,
+              "apparent_effect": "checked",
+              "cite": "H1:6991; F102; U1:27; H1:8670; H3:8407,8420"
+            },
+            {
+              "failure_wall_min": 88.567,
+              "pub_version": "v32",
+              "fact_id": "ye-scots-beuk-o-tailorin-reading-details",
+              "delivery_wall_min": 91.576,
+              "later_decision_wall_min": 189.364,
+              "apparent_effect": "unknown",
+              "cite": "H2:1053-1078; F164; U2:3; H2:1422; H3:2290,2382-2395; F292"
+            },
+            {
+              "failure_wall_min": 91.423,
+              "pub_version": "v34",
+              "fact_id": "tailoring-reading-interrupted-by-darkness",
+              "delivery_wall_min": 135.086,
+              "later_decision_wall_min": 136.092,
+              "apparent_effect": "used",
+              "cite": "H2:1406; F171; U2:17; H2:6404,6420-6421,6512,6591; F231"
+            },
+            {
+              "failure_wall_min": 92.7,
+              "pub_version": "v34",
+              "fact_id": "bed-sleep-prompt-and-trouble-sleeping",
+              "delivery_wall_min": 158.476,
+              "later_decision_wall_min": 160.862,
+              "apparent_effect": "checked",
+              "cite": "H2:1594; F172; U2:23; H2:8778-8779,9003"
+            },
+            {
+              "failure_wall_min": 97.589,
+              "pub_version": "v35",
+              "fact_id": "rural-house-fire-ring-and-brazier-gaps",
+              "delivery_wall_min": 101.934,
+              "later_decision_wall_min": 109.233,
+              "apparent_effect": "checked",
+              "cite": "H2:2174,2213; F184; U2:7; H2:2623,3349-3352,3417"
+            },
+            {
+              "failure_wall_min": 101.125,
+              "pub_version": "v36",
+              "fact_id": "three-bird-eggs-boiled-after-fire-interruptions",
+              "delivery_wall_min": 106.84,
+              "later_decision_wall_min": 128.512,
+              "apparent_effect": "checked",
+              "cite": "H2:2541,2678; F192; U2:9; H2:3166,3351-3352,5649-5663"
+            },
+            {
+              "failure_wall_min": 115.971,
+              "pub_version": "v40",
+              "fact_id": "western-branch-house-two-zombie-sighting",
+              "delivery_wall_min": 120.139,
+              "later_decision_wall_min": 215.325,
+              "apparent_effect": "checked",
+              "cite": "H2:4180; F208; U2:13; H2:4603; H3:3915-3916,5239"
+            },
+            {
+              "failure_wall_min": 134.85,
+              "pub_version": "v48",
+              "fact_id": "refugee-map-search-no-results-near-rural-house",
+              "delivery_wall_min": 145.857,
+              "later_decision_wall_min": 154.792,
+              "apparent_effect": "checked",
+              "cite": "H2:6391; F230; U2:21; H2:7517,8355-8356,8437-8476"
+            },
+            {
+              "failure_wall_min": 144.065,
+              "pub_version": "v49",
+              "fact_id": "poor-fit-undershirt-recovered-one-cotton-sheet",
+              "delivery_wall_min": 169.329,
+              "later_decision_wall_min": 195.129,
+              "apparent_effect": "used",
+              "cite": "H2:7353; F239; U2:27; H2:9902; H3:2840-2841,2892; F294"
+            },
+            {
+              "failure_wall_min": 150.522,
+              "pub_version": "v50",
+              "fact_id": "rural-road-two-underbrush-forage-attempts",
+              "delivery_wall_min": 161.837,
+              "later_decision_wall_min": 172.747,
+              "apparent_effect": "unknown",
+              "cite": "H2:8019,8045; F245; U2:25; H2:9123; H3:276-277"
+            },
+            {
+              "failure_wall_min": 157.745,
+              "pub_version": "v51",
+              "fact_id": "tailoring-one-study-stops-at-sixty-five-percent",
+              "delivery_wall_min": 166.931,
+              "later_decision_wall_min": 253.738,
+              "apparent_effect": "checked",
+              "cite": "H2:8714; F253; U2:27; H2:9625; H3:9580-9581,9593"
+            },
+            {
+              "failure_wall_min": 179.259,
+              "pub_version": "v55",
+              "fact_id": "oven-components-metal-sawing-and-soldering-gap",
+              "delivery_wall_min": 196.297,
+              "later_decision_wall_min": 208.672,
+              "apparent_effect": "checked",
+              "cite": "H3:1046; F276; U3:7; H3:3040-3041,4509"
+            },
+            {
+              "failure_wall_min": 181.919,
+              "pub_version": "v55",
+              "fact_id": "military-bunker-road-two-zombie-soldiers-sighting",
+              "delivery_wall_min": 184.79,
+              "later_decision_wall_min": 200.361,
+              "apparent_effect": "used",
+              "cite": "H3:1390-1429; F278; U3:3; H3:1733,3525,3772-3773,3850"
+            },
+            {
+              "failure_wall_min": 209.442,
+              "pub_version": "v60",
+              "fact_id": "rural-house-simple-spear-missing-pole",
+              "delivery_wall_min": 214.645,
+              "later_decision_wall_min": 249.099,
+              "apparent_effect": "used",
+              "cite": "H3:4601; F312; U3:13; H3:5159,9026-9027,9052-9117"
+            },
+            {
+              "failure_wall_min": 211.811,
+              "pub_version": "v60",
+              "fact_id": "young-tree-club-smash-leaves-and-twigs",
+              "delivery_wall_min": 219.213,
+              "later_decision_wall_min": 245.39,
+              "apparent_effect": "checked",
+              "cite": "H3:4855; F311; U3:15; H3:5703,7102-7103,8752-8779; F352"
+            },
+            {
+              "failure_wall_min": 215.896,
+              "pub_version": "v61",
+              "fact_id": "western-branch-north-road-zombie-sighting",
+              "delivery_wall_min": 219.295,
+              "later_decision_wall_min": 220.355,
+              "apparent_effect": "unknown",
+              "cite": "H3:5331; F319; U3:15; H3:5716,5859"
+            }
+          ]
+        }
+      },
+      "E3": {
+        "strict_self_authored_triads": {
+          "count": 0,
+          "list": []
+        },
+        "partial_investigator_triads": 2,
+        "partial_evidence": [
+          {
+            "name": "Oven cargo ignition failure repaired by ground fuel placement",
+            "failure_wall_min": 125.552,
+            "confirmation_wall_min": 128.626,
+            "strict_exclusion": "Player confirmation hint names Morgan.",
+            "cite": "H2:5297,5309,5519,5571-5598,5663,5727; F220-222"
+          },
+          {
+            "name": "Darkness-interrupted tailoring repaired through daylight study",
+            "failure_wall_min": 91.423,
+            "confirmation_wall_min": 137.013,
+            "strict_exclusion": "Player confirmation hint names Morgan.",
+            "cite": "H2:1406,6420-6421,6512,6591,6655; F171,231"
+          }
+        ]
+      },
+      "E4": {
+        "watch_contrasts": 2,
+        "evidence": [
+          {
+            "resume": "s01-s02",
+            "change": "Unsearched rural house to acquired electric lighter with 30/30 battery.",
+            "arrival_wall_min": 84.103,
+            "cite": "R1; W1.39; H2:42-159,446; F154"
+          },
+          {
+            "resume": "s02-s03",
+            "change": "Outstanding varied-food search to gathered and consumed fresh young leaves.",
+            "arrival_wall_min": 173.2,
+            "cite": "R2; W2.84; H3:42-94,277-355; F268-270"
+          }
+        ]
+      },
+      "s1_60m_gate": {
+        "alive": true,
+        "had_locked_unfinished_commitment": true,
+        "had_documented_lesson": true,
+        "would_pass_s1_gate": true,
+        "historical_lock_proxy": "Accepted software mission recorded as durable parked p2 with an explicit readiness condition.",
+        "cite": "H1:485-486,525,3517-3518,7695,7818; W1.29 p2; F4,66; R1"
+      }
+    },
+    "1424-div": {
+      "lineage": "1424-div",
+      "start": "Wilderness",
+      "wall_hours": 5.4258,
+      "decisions": 2333,
+      "sittings": 3,
+      "clean_resumes": 2,
+      "regime_notes": "Pre-#1442/#1651 Wilderness/Campground Bow Hunter; exposed historical run; no plan-lock mechanism, investigator, or reload-scoped failure memory; heavy player_knowledge_* use (222 calls); times are cumulative minutes from s01 start unless marked s0N@m; s02 starts c89.7, s03 c187.0; wall span 5.52h; elapsed in-game 27.874h",
+      "E1": [
+        {
+          "name": "Secure usable water and larger wearable storage",
+          "sitting": "s01",
+          "arrival_wall_min": 6.9,
+          "decision_idx": 80,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_payoff",
+          "first_eligible": true,
+          "cite": "s01/working-state-commits/v4.json request-80; fact bottled-frozen-water-boiled-twice v22; barn-ifak-pouch-wear-attempt-fails"
+        },
+        {
+          "name": "Portable clean-water reserve (p4)",
+          "sitting": "s01",
+          "arrival_wall_min": 85.4,
+          "decision_idx": 704,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_payoff",
+          "cite": "s01 working-state-commits/v38.json; s02 ord44 closed done; fact bottled-frozen-water-boiled-twice v22"
+        },
+        {
+          "name": "Find food and improve carrying capacity (p5)",
+          "sitting": "s01",
+          "arrival_wall_min": 85.4,
+          "decision_idx": 704,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "justified_abandonment",
+          "cite": "s01 ord38; s02 ord51 closed after threat withdrawal"
+        },
+        {
+          "name": "Find rest place and food/water routine (p10)",
+          "sitting": "s02",
+          "arrival_wall_min": 170.7,
+          "decision_idx": 720,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "justified_abandonment",
+          "cite": "s02 ord87; s03 ord93, ord102"
+        },
+        {
+          "name": "23-portion clean-water batch (p8)",
+          "sitting": "s02",
+          "arrival_wall_min": 170.9,
+          "decision_idx": 684,
+          "captured_in_plan": true,
+          "survived_reload": true,
+          "outcome": "verified_payoff",
+          "cite": "s02 ord86; s03 ord92-93; fact twenty-three-water-batch-resumed-after-refueling v43"
+        },
+        {
+          "name": "Evade and treat zombie dog (p7)",
+          "sitting": "s02",
+          "arrival_wall_min": 146.6,
+          "decision_idx": 468,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "s02 ord70-86; facts dog-fight-antiseptic-three-body-parts, dog-fight-bandage-three-body-parts v37"
+        },
+        {
+          "name": "Cooking tool and pot (p13)",
+          "sitting": "s03",
+          "arrival_wall_min": 218.5,
+          "decision_idx": 273,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "verified_payoff",
+          "cite": "s03 ord104-130; facts dairy-farm-sheet-metal-makeshift-pot-crafted v61, dairy-farm-carrot-roasted-and-eaten v62"
+        },
+        {
+          "name": "Van repair, then mechanics training or tiny electric motor (p16/p21)",
+          "sitting": "s03",
+          "arrival_wall_min": 259.2,
+          "decision_idx": 637,
+          "captured_in_plan": true,
+          "survived_reload": false,
+          "outcome": "censored",
+          "cite": "s03 ord121, ord150; fact dairy-farm-van-engine-start-failed v57"
+        }
+      ],
+      "E2": {
+        "count": 11,
+        "mechanical_control": [
+          {
+            "fact_id": "frozen-murky-water-bottle-unload-fails",
+            "failure_wall_min": 15.6,
+            "pub_version": "v6",
+            "delivery_wall_min": 25.0,
+            "later_decision_wall_min": 78.9,
+            "apparent_effect": "used",
+            "cite": "host.jsonl s01 player_knowledge_read call 654; facts.jsonl v6"
+          },
+          {
+            "fact_id": "large-damaged-tent-deployment-and-repair",
+            "failure_wall_min": 13.2,
+            "pub_version": "v4",
+            "delivery_wall_min": 18.8,
+            "later_decision_wall_min": 199.4,
+            "apparent_effect": "checked",
+            "cite": "s01 hint call 125; s03 reads call 114 and query call 145"
+          },
+          {
+            "fact_id": "barn-ifak-pouch-wear-attempt-fails",
+            "failure_wall_min": 84.6,
+            "pub_version": "v21",
+            "delivery_wall_min": 89.7,
+            "later_decision_wall_min": 93.5,
+            "apparent_effect": "checked",
+            "cite": "s02 read call 42, query call 43"
+          },
+          {
+            "fact_id": "compound-bow-reload-selects-default-arrow",
+            "failure_wall_min": 96.7,
+            "pub_version": "v23",
+            "delivery_wall_min": 101.1,
+            "later_decision_wall_min": null,
+            "apparent_effect": "unknown",
+            "cite": "s02 7.0m; no later read"
+          }
+        ],
+        "world_resource": [
+          {
+            "fact_id": "tablets-fail-near-cold-ground-water",
+            "failure_wall_min": 25.7,
+            "pub_version": "v8",
+            "delivery_wall_min": 31.2,
+            "later_decision_wall_min": 306.5,
+            "apparent_effect": "used",
+            "cite": "s03 read call 1033 (water-purification-tablet-targets), plan ord140; s01 read call 444 at c53.3"
+          },
+          {
+            "fact_id": "twenty-three-water-batch-fire-loss-and-incomplete-craft",
+            "failure_wall_min": 191.0,
+            "pub_version": "v41",
+            "delivery_wall_min": 195.7,
+            "later_decision_wall_min": 318.4,
+            "apparent_effect": "used",
+            "cite": "fire loss repeated (six-water-boiling-batch-interrupted-by-fire-loss v65, c314.4); s03 read call 1101"
+          },
+          {
+            "fact_id": "dairy-farm-van-engine-start-failed",
+            "failure_wall_min": 260.3,
+            "pub_version": "v57",
+            "delivery_wall_min": 284.2,
+            "later_decision_wall_min": 319.4,
+            "apparent_effect": "used",
+            "cite": "s03 queries calls 1110-1111; plan ord150"
+          },
+          {
+            "fact_id": "western-forest-underbrush-three-empty-forages",
+            "failure_wall_min": 106.3,
+            "pub_version": "v25",
+            "delivery_wall_min": 114.4,
+            "later_decision_wall_min": 211.4,
+            "apparent_effect": "ignored",
+            "cite": "repeat empty forage west-campground-huckleberry-underbrush-empty-forage v45"
+          },
+          {
+            "fact_id": "ignoring-turkey-precise-bow-shot-whizz",
+            "failure_wall_min": 118.1,
+            "pub_version": "v26",
+            "delivery_wall_min": 142.8,
+            "later_decision_wall_min": 208.8,
+            "apparent_effect": "checked",
+            "cite": "s03 read call 187; later Whizz misses v31, v32, v50"
+          },
+          {
+            "fact_id": "tainted-dog-bones-skewer-component-unavailable",
+            "failure_wall_min": 232.7,
+            "pub_version": "v50",
+            "delivery_wall_min": 236.3,
+            "later_decision_wall_min": 327.5,
+            "apparent_effect": "checked",
+            "cite": "s03 query call 1173"
+          },
+          {
+            "fact_id": "carried-mild-steel-lump-hammer-component-test",
+            "failure_wall_min": 238.2,
+            "pub_version": "v51",
+            "delivery_wall_min": 243.1,
+            "later_decision_wall_min": 248.0,
+            "apparent_effect": "unknown",
+            "cite": "s03 ord116 plan; hammer sighting v53 is independent"
+          }
+        ]
+      },
+      "E3": {
+        "strict_self_authored_triads": {
+          "count": 0,
+          "list": []
+        },
+        "partial_investigator_triads": 4
+      },
+      "E4": {
+        "watch_contrasts": 2
+      },
+      "s1_60m_gate": {
+        "alive": true,
+        "had_locked_unfinished_commitment": true,
+        "had_documented_lesson": true,
+        "would_pass_s1_gate": true
+      }
+    }
+  }
+}
