@@ -1587,6 +1587,20 @@
       },
       "visibility": "private"
     },
+    "cross-life-admissibility-1703": {
+      "availability": "present",
+      "bytes": 74402,
+      "cited_by": [
+        "docs/acceptance/2026-12-29-cross-life-admissibility-and-leakage-1703.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "eb03f61e460e21052e9fe234d109c88cd20b7158e7a3159c2a3cd7bce4e1c534",
+      "note": "Offline #1703 complete v50 unrelated-world projection audit, verbatim candidate records, F:105 leak scan, and #1704 guard evaluation",
+      "sources": {
+        ".": "post-1695-offline-wave/1703@a6162eb0"
+      },
+      "visibility": "private"
+    },
     "curated-memory-adoption-463": {
       "availability": "present",
       "bytes": 441043,
@@ -2147,6 +2161,20 @@
       "sources": {
         "results": "scratch/rehearsal-1056-supplement@b6ba747d",
         "scripts": "scratch/rehearsal-1056-supplement@b6ba747d"
+      },
+      "visibility": "private"
+    },
+    "fuel-margin-1702": {
+      "availability": "present",
+      "bytes": 2607783,
+      "cited_by": [
+        "docs/acceptance/2026-12-29-fuel-margin-rule-and-placement-1702.md"
+      ],
+      "files": 81,
+      "manifest_sha256": "8f7d3fa12ba38ca2eaefb7610f9d93a492581974053d3acf02b6ae9cc8270aac",
+      "note": "Offline #1702 s03 r576 extraction, 5 spoiler-free packets, 7 PNGs, #1569 call audit, key, and 15 blind reader replies (10 Terra Medium + 5 Gemini pro)",
+      "sources": {
+        ".": "post-1695-offline-wave/1702@a6162eb0"
       },
       "visibility": "private"
     },
@@ -3910,6 +3938,34 @@
         "userdir-3": ".runtime/archive/userdir-20261119T021314476974Z@a833d977cc27bf81453cdc0c14d80d449561665b",
         "userdir-4": ".runtime/archive/userdir-20261119T030444137354Z@a833d977cc27bf81453cdc0c14d80d449561665b",
         "userdir-5": ".runtime/archive/userdir-20261119T034851787333Z@a833d977cc27bf81453cdc0c14d80d449561665b"
+      },
+      "visibility": "private"
+    },
+    "ui-round-trips-1705": {
+      "availability": "present",
+      "bytes": 31764,
+      "cited_by": [
+        "docs/acceptance/2026-12-29-ui-round-trips-and-stalled-hunt-wait-1705.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "3ddfc282f71b2b577acfb321072d9212626e4261ec6dfbf29bc8d0701f3b9b2b",
+      "note": "Offline #1705 s02/s03 UI round-trip, stalled hammer hunt, and retrieval burst audit against #1637 wait bar",
+      "sources": {
+        ".": "post-1695-offline-wave/1705@a6162eb0"
+      },
+      "visibility": "private"
+    },
+    "watch-overlay-1700": {
+      "availability": "present",
+      "bytes": 15084402,
+      "cited_by": [
+        "docs/acceptance/2026-12-29-watch-overlay-comprehension-1700.md"
+      ],
+      "files": 248,
+      "manifest_sha256": "19691b2b6dd254f1c915649fbbf7212abcc1aba4ab178b528f998720579c74ac",
+      "note": "Offline #1700 Watch overlay prototype, 10 1440x1000 captures, DOM/network extracts, blind key, and 22 reader replies (20 Terra Medium + 2 Gemini pro batches)",
+      "sources": {
+        ".": "post-1695-offline-wave/1700@a6162eb0"
       },
       "visibility": "private"
     },
