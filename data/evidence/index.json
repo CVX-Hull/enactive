@@ -3362,6 +3362,20 @@
       },
       "visibility": "private"
     },
+    "route-refresh-1709": {
+      "availability": "present",
+      "bytes": 347015,
+      "cited_by": [
+        "docs/acceptance/2026-12-29-player-route-frontier-and-flex-refresh-1709.md"
+      ],
+      "files": 5,
+      "manifest_sha256": "3fb1efa8c0164d57f696abc2a2e451ffd40b89dde2004d7c6022330adfcc3591",
+      "note": "Read-only sanitized public and authenticated OpenRouter endpoint/pricing/perf metadata and Price.reservation ceilings on 2026-12-29 (#1709, $0 API spend; zero keys/account IDs).",
+      "sources": {
+        "openrouter-api": "openrouter-api-2026-12-29"
+      },
+      "visibility": "private"
+    },
     "run-evidence-diagnosis": {
       "availability": "present",
       "bytes": 8242071,
