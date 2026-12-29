@@ -79,6 +79,10 @@ Merge only the commit named in review, once
 including a passed required [`controller` check](workflows/ci-profiles.md#jobs-of-the-check).
 When only that check is pending, the lead may queue
 `gh pr merge --auto --squash --match-head-commit SHA` using the commit named in review.
+Once the required check passes, the pinned REST squash merge in the
+[merge and wait procedure](workflows/development.md#minimum-checks-and-escalation)
+is an equivalent option under the
+[GitHub REST decision](decisions/owner-decisions.md#github-rest-always-an-option).
 Follow the [merge and wait procedure](workflows/development.md#minimum-checks-and-escalation)
 and the [host's CI wait instructions](operations/coding-agents.md#waiting-on-ci).
 Agent review is evidence, not human approval; say so in the pull request rather

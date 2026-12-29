@@ -105,7 +105,13 @@ under the [standing delegation](../operator-permissions.md#engineering-decision-
 Use one `gh run watch <RUN> --exit-status`. A superseding push requires the new
 head's run. A failure returns to repair.
 
-Confirm the merge once with `gh pr view <PR> --json state,mergeCommit`.
+If GraphQL-backed `gh pr merge` is rate-limited after required checks pass, merge via
+REST with the same pinned head commit under the
+[standing delegation](../operator-permissions.md#engineering-decision-and-merge-delegation)
+([REST option decision](../decisions/owner-decisions.md#github-rest-always-an-option)):
+`gh api -X PUT "/repos/CVX-Hull/enactive/pulls/${PR}/merge" -f merge_method=squash -f "sha=${HEAD_SHA}"`.
+Confirm the merge once with `gh pr view "$PR" --json state,mergeCommit` (or REST:
+`gh api "/repos/CVX-Hull/enactive/pulls/${PR}" --jq '{state, merged, merge_commit_sha}'`).
 Fetch main and compare `git rev-parse <merge-sha>^{tree}` with
 `git rev-parse <reviewed-head>^{tree}` before Done. Investigate any mismatch.
 This comparison replaces post-merge CI.

@@ -179,15 +179,26 @@ for open decisions and the [brief template](../standards/agents.md#brief-templat
 a worker handoff.
 
 For fresh-session orientation, start with the filtered Project query and use the
-read-only audit when grooming calls for checking the issue hierarchy.
+read-only audit when grooming calls for checking the issue hierarchy. Keep GitHub
+REST available alongside GraphQL-backed `gh` subcommands so GraphQL rate limits do
+not block orientation, issue updates, or Project reconciliation
+([decision](../decisions/owner-decisions.md#github-rest-always-an-option)).
 
 ```sh
 gh project item-list 2 --owner CVX-Hull --query 'repo:CVX-Hull/enactive is:issue is:open' --limit 100
 .venv/bin/python tools/github_audit.py
+# REST equivalents (when GraphQL is rate-limited or unavailable):
+gh api --paginate --slurp '/users/CVX-Hull/projectsV2/2/items?per_page=100&q=repo%3ACVX-Hull%2Fenactive%20is%3Aissue%20is%3Aopen'
+.venv/bin/python tools/github_audit.py --api rest
 ```
 
 The filter and limit avoid the default 30-item Project listing. The audit fetches up
-to 100 sub-issues per parent and warns on truncation.
+to 100 sub-issues per parent on GraphQL and warns on truncation; `--api auto` (the
+default) falls back to REST automatically when GraphQL fails, and `--api rest` uses
+REST directly (issues, `sub_issues_summary`, `issue_dependencies_summary`, and
+Projects v2 REST endpoints). Issue reads and edits also work over REST via
+`gh api /repos/CVX-Hull/enactive/issues/<N>` (`GET` / `PATCH`) and Project v2 item
+updates via `PATCH /users/CVX-Hull/projectsV2/2/items/<ITEM_ID>`.
 
 Keep one active integration slice and at most two implementation workers, each in its own
 project-local worktree (`.runtime/worktrees/<leaf>`, or where the host's worktree
