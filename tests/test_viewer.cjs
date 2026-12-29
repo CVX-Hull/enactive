@@ -170,28 +170,101 @@ test('planEpisode recovers contiguous active refs, reads, and pre-cut inputs wit
     const m102 = mk(102, 'update_plan', 120, 120, 's102', 'c102', [{id: 'p14', status: 'active', refs: [{kind: 'source_id', id: 'src-1'}]}]);
     const m103 = mk(103, 'cut', 130, 130, 's103', 'c103', [{id: 'p14', status: 'active', refs: [{kind: 'source_id', id: 'src-1'}]}]);
     const m104 = mk(104, 'update_plan', 140, 140, 's104', 'c104', [{id: 'p7', status: 'active', refs: []}]);
-    const readPre = {id: 1, entry_kind: 'step', actor, tool: 'player_knowledge_read', wall: 95, order: 95, seq: 490, exact_step: false, request_id: 'req-pre', arguments_preview: '{"id_or_title":"pre-p14"}'};
-    const readIn = {id: 2, entry_kind: 'step', actor, tool: 'player_knowledge_read', wall: 115, order: 115, seq: 495, exact_step: false, request_id: 'req-541', arguments_preview: '{"id_or_title":"F:125"}'};
+    const readPre = {id: 1, entry_kind: 'step', actor, tool: 'player_knowledge_read', status: 'ok', wall: 95, order: 95, seq: 490, exact_step: false, request_id: 'req-pre', arguments_preview: '{"id_or_title":"pre-p14"}'};
+    const readIn = {id: 2, entry_kind: 'step', actor, tool: 'player_knowledge_read', status: 'refused', wall: 115, order: 115, seq: 495, exact_step: false, request_id: 'req-541', arguments_preview: '{"id_or_title":"F:125"}'};
     const input500 = {id: 3, entry_kind: 'step', actor, tool: 'computer_input', wall: 125, order: 125, seq: 500, exact_step: true, keys: ['ENTER']};
     const input501 = {id: 4, entry_kind: 'step', actor, tool: 'computer_input', wall: 135, order: 135, seq: 501, exact_step: true, keys: ['j']};
     const all = [m99, m100, m101, m102, m103, m104];
     const feed = [...all.map(m => m.mark), readPre, readIn, input500, input501].sort((a, b) => a.order - b.order);
     const ep = planEpisode({prior: m103.snap, mark: m104.mark, plan: m104.snap}, all.map(m => m.snap), all.map(m => m.status), feed, true);
+    // Non-contiguous fact_id citation at r100 and r102 (absent at r101) must remain [100, 102], not merge to r100-r102.
+    const gap101 = {...m101, snap: {...m101.snap, items: [{id: 'p14', status: 'active', refs: []}]}};
+    const gap102 = {...m102, snap: {...m102.snap, items: [{id: 'p14', status: 'active', refs: [{kind: 'fact_id', id: 'F:125'}]}]}};
+    const gapAll = [m99, m100, gap101, gap102, m103, m104];
+    const epGap = planEpisode({prior: m103.snap, mark: m104.mark, plan: m104.snap}, gapAll.map(m => m.snap), gapAll.map(m => m.status), feed, true);
+    // Conflicting digest mark on r101 must stop backward walk and mark boundaryKnown false.
+    const conflict101 = {id: 999, event: 'working-state-commit', actor, revision: 101, wall: 110, order: 111, working_state_sha256: 'bad-sha', commit_sha256: 'bad-csha'};
+    const epConflict = planEpisode({prior: m103.snap, mark: m104.mark, plan: m104.snap}, all.map(m => m.snap), all.map(m => m.status), [...feed, conflict101].sort((a, b) => a.order - b.order), true);
+    // Late duplicate of prior mark after an input must not hide input500; knowledgeTarget must not cut placeholders.
+    const {knowledgeTarget} = await import('/app/return.js');
+    const clippedTarget = knowledgeTarget({tool: 'player_knowledge_read', arguments_preview: JSON.stringify({id_or_title: 'x'.repeat(115) + ' [path withheld]'})});
     return {
       start: ep.episodeStartRev,
       refs: ep.earlierRefs,
-      reads: ep.earlierReads.map(r => r.row.request_id + '@' + r.range),
+      reads: ep.earlierReads.map(r => r.row.request_id + '@' + r.range + ':' + r.row.status),
       preCut: ep.preCutInputs.map(r => r.row.seq),
       boundaryKnown: ep.boundaryKnown,
+      gapRevs: epGap.earlierRefs.find(r => r.id === 'F:125')?.revs,
+      conflictKnown: epConflict.boundaryKnown,
+      conflictReads: epConflict.earlierReads.length,
+      clippedTarget,
     };
   });
   assert.deepEqual(result, {
     start: 100,
-    refs: [{kind: 'fact_id', id: 'F:125', firstRev: 100, lastRev: 101}],
-    reads: ['req-541@r101→r102'],
+    refs: [{kind: 'fact_id', id: 'F:125', revs: [100, 101]}],
+    reads: ['req-541@r101→r102:refused'],
     preCut: [500],
     boundaryKnown: true,
+    gapRevs: [100, 102],
+    conflictKnown: false,
+    conflictReads: 0,
+    clippedTarget: 'x'.repeat(115) + '…',
   });
+});
+
+test('RecordedInput cancels queued obsolete work on unmount and retries after viewer recovery', async () => {
+  await open();
+  const seen = await page.evaluate(async () => {
+    const origFetch = window.fetch;
+    let started = [], failNext = true, holdDown = false;
+    const {SPECTATOR_VIEW} = await import('/app/contracts.js');
+    window.fetch = async (url, opts) => {
+      const s = String(url);
+      if (s.includes('feed?source=')) {
+        started.push(new URL(s, location.origin).searchParams.get('source'));
+        await new Promise(r => setTimeout(r, 40));
+        if (failNext) {
+          failNext = false;
+          return new Response('{}', {status: 503, headers: {'Content-Type': 'application/json'}});
+        }
+        return new Response(JSON.stringify({schema: SPECTATOR_VIEW, session: 's', source_id: 's-9', matches: [], truncated: false}), {status: 200, headers: {'Content-Type': 'application/json'}});
+      }
+      if (holdDown && s.includes('/api/view/')) {
+        return new Response('{}', {status: 503, headers: {'Content-Type': 'application/json'}});
+      }
+      return origFetch(url, opts);
+    };
+    const {store, set} = await import('/app/data.js');
+    const prev = store.summary;
+    store.summary = {...prev, session: 's', state: 'final', evaluator_freshness: null};
+    const {render, html} = await import('/app/ui.js');
+    const {RecordedInputs} = await import('/app/return.js');
+    const host = document.createElement('div');
+    document.body.append(host);
+    // Let Preact effects start 2 slots and queue 2 more, then unmount before the queued slots can launch.
+    render(html`<${RecordedInputs} inputs=${[1, 2, 3, 4].map(n => ({id: n, seq: n, actor: 'a1', operation_id: 'op' + n, source_id: `s-${n}`, request_id: 'r' + n, tool_call_id: 'c' + n, keys: ['j'], intent: 'test'}))} startKnown=${true} />`, host);
+    await new Promise(r => setTimeout(r, 15));
+    render(null, host);
+    await new Promise(r => setTimeout(r, 140));
+    const afterUnmount = started.slice();
+    // Mount 1 failing row while viewer stays down, then flip viewerOk false -> true and verify automatic retry succeeds.
+    started = []; failNext = true; holdDown = true;
+    render(html`<${RecordedInputs} inputs=${[{id: 9, seq: 9, actor: 'a1', operation_id: 'op9', source_id: 's-9', request_id: 'r9', tool_call_id: 'c9', keys: ['j'], intent: 'retry'}]} startKnown=${true} />`, host);
+    await new Promise(r => setTimeout(r, 100));
+    const firstTries = started.length;
+    holdDown = false;
+    set({viewerOk: true});
+    await new Promise(r => setTimeout(r, 120));
+    const secondTries = started.length;
+    host.remove();
+    store.summary = prev;
+    window.fetch = origFetch;
+    return {afterUnmount, firstTries, secondTries};
+  });
+  assert.equal(seen.afterUnmount.length, 2, JSON.stringify(seen));
+  assert.equal(seen.firstTries, 1, JSON.stringify(seen));
+  assert.equal(seen.secondTries, 2, JSON.stringify(seen));
 });
 
 test('RecordedInput bounds concurrent feed?source= fetches to two in flight', async () => {

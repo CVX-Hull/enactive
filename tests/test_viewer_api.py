@@ -4569,7 +4569,48 @@ def test_clip_public_and_host_path_scrub_uri_and_prefixed_paths():
     assert public('file:///Users/alice/run/state.json') == '[path withheld]'
     assert public('path:/Users/alice/run/state.json') == 'path:[path withheld]'
     assert public('//Users/alice/run/state.json') == '[path withheld]'
+    assert public(r'\\server\share\dir\file.json') == '[path withheld]'
+    assert public('/tmp/team,alpha/state.json, ok') == '[path withheld], ok'
+    assert public('https://home/example') == 'https://home/example'
     assert public('ratio 1/2 and https://example.com/api') == 'ratio 1/2 and https://example.com/api'
     assert clip_public('a' * 505 + ' /Users/alice/secret', 512) == 'a' * 505
+    assert clip_public('See /Users/alice/x and keep trailing prose ' + 'z' * 500, 512).startswith('See [path withheld] and keep trailing prose ')
     assert clip_public('Array starts [', 512) == 'Array starts ['
     assert clip_public('See /Users/alice/x', 512) == 'See [path withheld]'
+
+
+def test_feed_does_not_attach_another_actors_step_by_operation_id():
+    import sqlite3
+    from types import SimpleNamespace
+    from harness.viewer.feed import Steps, from_host
+
+    conn = sqlite3.connect(':memory:')
+    conn.execute('CREATE TABLE steps (seq INTEGER, operation_id TEXT, actor TEXT, wall REAL, decision INTEGER, game_time INTEGER, mode TEXT, source_id TEXT)')
+    conn.execute('INSERT INTO steps VALUES (1, "op-shared", "actor-1", 10.0, 1, 100, "in_play", "s-1")')
+    from harness.viewer.telemetry import HostProjection
+    call = SimpleNamespace(
+        actor='actor-2', request_id='r1', tool_call_id='c1', tool='computer_input',
+        arguments={'actions': []}, result={'status': 'ok'}, error=False, refused=False, finished=True,
+        start_ms=0, end_ms=10, wall=11.0, operation_id='op-shared', line=1, decision=1, history=None, result_bytes=16,
+    )
+    host = HostProjection(calls=[call], lines={'actor-2': 10},
+                          directories={'actor-1': 'actor-1', 'actor-2': 'actor-2'})
+    items, _ = from_host(host, Steps(conn), {1: ['j']})
+    actor2 = next(row for row in items if row.get('tool') == 'computer_input')
+    assert actor2['exact_step'] is False and actor2['keys'] == []
+    assert actor2['actor'] == 'actor-2'
+
+
+def test_working_state_summary_abstains_on_contradictory_earlier_finish(tmp_path):
+    from harness.viewer.telemetry import working_state_summary
+    from harness.viewer.catalog import RunInfo
+    from types import SimpleNamespace
+
+    run_dir = tmp_path / 'contra'
+    run_dir.mkdir()
+    (run_dir / 'manifest.json').write_text(json.dumps(dict(schema=CAMPAIGN_RUN, session=SESSION, context={}, files={})))
+    fin = SimpleNamespace(actor='actor-1', wall=10.0, fields=dict(event='player-finish', working_state_sha256='a' * 64, request_id='r1'))
+    later = SimpleNamespace(actor='actor-2', wall=20.0, fields=dict(event='working-state-commit', cause='update_plan', ordinal=2, revision=2, working_state_sha256='b' * 64, commit_sha256='c' * 64))
+    host = SimpleNamespace(working_state_events=[fin, later], directories={'actor-1': 'actor-1', 'actor-2': 'actor-2'})
+    info = RunInfo(SESSION, 'contra', tmp_path / 'e.sqlite3', run_dir, {}, {}, {}, 0, 0.0)
+    assert working_state_summary(info, host)['final'] is None

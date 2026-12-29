@@ -169,7 +169,8 @@ def from_host(host: HostProjection, steps: Steps, keys: dict[int, list[str]]) ->
     """Entries with their IDs, and each call's (wall, anchor) for what is attached by time."""
     items, anchors, shown = [], [], set()
     for call in host.calls:
-        step = steps.by_operation.get(call.operation_id) if call.operation_id else None
+        matched = steps.by_operation.get(call.operation_id) if call.operation_id else None
+        step = matched if matched is not None and matched.actor == call.actor else None
         anchor = trace_anchor(host.lines[call.actor], call.line)
         if step is not None:
             shown.add(step.seq)

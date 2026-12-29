@@ -230,9 +230,10 @@ while earlier actors were left out or any loaded snapshot is timed (untimed open
 snapshots place nothing in time). Watch's recorded-changes view keeps the latest page
 mounted alongside any `before_wall` or `commit_after` page so jumping earlier retains
 the run's `opening` and `actor-final` plans without weakening `before_wall`'s temporal
-filtering, bounds concurrent `feed?source=` lookups to two in flight (leaving six of
-the gateway's eight forwarding slots free for polling), collapses identical duplicate
-commit marks, and surfaces earlier non-`source_id` plan refs, knowledge reads, and
+filtering, bounds concurrent `feed?source=` lookups to two in flight per browser page (limiting pressure on
+the gateway's eight forwarding slots, cancelling queued obsolete lookups on unmount, and retrying failures
+on viewer recovery), collapses identical duplicate
+commit marks (using the canonical earliest mark for interval bounds and stopping on conflicts), and surfaces earlier non-`source_id` plan refs (exact revisions or contiguous ranges), knowledge reads (labelling non-`ok` reads as attempts), and
 pre-cut inputs only across contiguous verified commits where the same item ID stayed
 active. The commit index is built once per host projection,
 and a page selects its commits from it without sorting the run's history. An invalid
@@ -359,7 +360,7 @@ request number; neither replaces the other.
 | `coverage_wait` | A span opens on a held-back cut. A repeated reason and covered-operation edge extends the same wait. A different edge, an applied cut, actor settlement, a handoff to a successor actor or the end of the last actor's trace closes the observed span (`ended_by` is `superseded`, `cut`, `settled`, `handoff` or `trace_end`). It remains `active` only at `trace_end`. Fields include `start_request_id`, `end_request_id`, `duration_seconds`, `requests` and `peak_tokens`. |
 | `knowledge_coverage` | A bounded [host milestone](player-host-telemetry.md#telemetry), with stage, actor, version, endpoint, milestone wall, and the adoption request and uncovered-operation count or refusal reason when present. |
 | `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, typed `printed_counts` (`world`, `world_compact`, `leads`, `index`, `article_fact_ids`, `read_ids_world`, `read_ids_tactical`, `handbook`, `stale_premises`, `stale_dependents`) on briefings, and recorded delta counts and preview. |
-| `working_state` | `event` identifies a plan commit (`update_plan`, `cut`, `handoff` or `finish` cause), tail notice, handoff or finish. A commit includes its `ordinal` and digests. A tail notice includes `lines`, up to eight `{kind, text}` rows whose kind appears in the projected plan notice kinds. Text passes through `HOST_PATH` withholding (`file://`, known `//<root>/`, `[:=]/path`, POSIX and Windows paths; space-containing path tails remain a documented limitation because host-generated notices are structured telemetry and broader matching would truncate prose) and placeholder-safe clipping to 512 characters. |
+| `working_state` | `event` identifies a plan commit (`update_plan`, `cut`, `handoff` or `finish` cause), tail notice, handoff or finish. A commit includes its `ordinal` and digests. A tail notice includes `lines`, up to eight `{kind, text}` rows whose kind appears in the projected plan notice kinds. Text passes through `HOST_PATH` withholding (`file://`, known `//<root>/`, UNC `\\server\share\...`, `[:=]/path`, POSIX including interior commas, and Windows drive paths; space-containing path tails remain a documented limitation because host-generated notices are structured telemetry and broader matching would truncate prose) and placeholder-safe clipping to 512 characters (preserving complete `[path withheld]` placeholders). |
 | `finding` | `finding_kind` (`no_effect`, `loop`, `death`, `custody_stop`, `handoff` or `run_end`), `seq_end`, `source`, `payload` |
 
 An applied cut joins a delivered post-cut briefing using the cut's request ID and

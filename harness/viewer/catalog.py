@@ -26,13 +26,15 @@ LIST_LIMIT = 100
 DATA_DIR = Path(__file__).resolve().parents[2] / 'data' / 'evaluation'
 
 # Withhold absolute filesystem paths in producer diagnostics and free-text fields.
-# Covers file:// URIs, known double-slash roots, key-prefixed `: /path` or `=/path`, POSIX and Windows paths.
-# Space-containing path tails are a documented regex limitation to avoid swallowing ordinary prose.
+# Covers file:// URIs, known double-slash roots (not URL schemes like https://home/...),
+# UNC paths (\\server\share\...), key-prefixed `:/path` or `=/path`, POSIX (including interior commas),
+# and Windows drive paths. Space-containing path tails remain a documented limitation to avoid swallowing prose.
 HOST_PATH = re.compile(
-    r"""(?:file://[^\s'"\x60,;)}\]<>]+"""
-    r"""|//(?:Users|home|private|var|tmp|opt|Volumes|Library|System|etc|usr)/[^\s'"\x60,;)}\]<>]*"""
-    r"""|(?<![\w/])(?:(?<=[:=])/|(?<!:)/)(?![/\s])[^\s'"\x60,;)}\]<>]+"""
-    r"""|(?<![\w:/])[A-Za-z]:[\\/][^\s'"\x60,;)}\]<>]+)"""
+    r"""(?:file://(?:[^\s'"\x60;)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
+    r"""|(?<![\w:/])//(?:Users|home|private|var|tmp|opt|Volumes|Library|System|etc|usr)/(?:[^\s'"\x60;)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
+    r"""|(?<!\\)\\\\[A-Za-z0-9._-]+\\[^\s'"\x60;)}\]<>]*[^\s'"\x60,;)}\]<>]"""
+    r"""|(?<![\w/])(?:(?<=[:=])/|(?<!:)/)(?![/\s])(?:[^\s'"\x60;)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
+    r"""|(?<![\w:/])[A-Za-z]:[\\/](?:[^\s'"\x60;)}\]<>]*[^\s'"\x60,;)}\]<>])?)"""
 )
 PATH_PLACEHOLDER = '[path withheld]'
 
@@ -56,7 +58,7 @@ def clip_public(value: str, limit: int) -> str:
         return scrubbed
     clipped = scrubbed[:limit]
     tail = clipped.rfind('[')
-    if tail != -1 and scrubbed.startswith(PATH_PLACEHOLDER, tail):
+    if tail != -1 and tail + len(PATH_PLACEHOLDER) > len(clipped) and scrubbed.startswith(PATH_PLACEHOLDER, tail):
         return clipped[:tail].rstrip()
     return clipped
 

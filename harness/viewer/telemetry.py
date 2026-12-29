@@ -554,12 +554,18 @@ def working_state_summary(info, host):
         return None
     events = host.working_state_events if host else []
     commits = [mark for mark in events if mark.fields['event'] == 'working-state-commit']
-    terminal = next((mark for mark in reversed(events) if mark.fields['event'] == 'player-finish'), None)
+    lifecycle = [mark for mark in events if mark.fields['event'] in ('working-state-commit', 'handoff', 'player-finish')]
+    last_actor = next(reversed(host.directories.values()), None) if host and host.directories else None
+    final_mark = None
+    if lifecycle and lifecycle[-1].fields['event'] == 'player-finish':
+        candidate = lifecycle[-1]
+        if last_actor is None or candidate.actor == last_actor:
+            final_mark = candidate
     causes = Counter(mark.fields['cause'] for mark in commits)
     initial = state_metadata(working_state_input(info.run_dir, (), manifest.get('files')))
     return dict(schema=PLAYER_WORKING_STATE, initial=initial,
         latest=None if not commits else dict(**commits[-1].fields, actor=commits[-1].actor, wall_time=commits[-1].wall),
-        final=None if terminal is None else dict(**terminal.fields, actor=terminal.actor, wall_time=terminal.wall),
+        final=None if final_mark is None else dict(**final_mark.fields, actor=final_mark.actor, wall_time=final_mark.wall),
         commits_count=len(commits), commits_by_cause={cause: causes[cause] for cause in COMMIT_CAUSES},
         plan_notices=sum(mark.fields['event'] == 'tail-notice' for mark in events))
 

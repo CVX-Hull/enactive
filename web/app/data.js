@@ -44,6 +44,10 @@ export function set(patch) {
   Object.assign(store, patch);
   for (const f of subscribers) f();
 }
+export function subscribeStore(listener) {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
+}
 export function useStore() {
   const [, force] = useState(0);
   useEffect(() => {

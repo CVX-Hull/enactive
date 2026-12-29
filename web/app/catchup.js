@@ -104,15 +104,19 @@ function Items({items}) {
 
 function changeInterval(change, snapshots, statuses, feed, complete) {
   const {mark, anchor, prior} = change;
+  const bySha = indexCommitMarks(feed);
   const before = row => row.actor === mark.actor && row.order < mark.order;
-  const previous = feed.findLast(row => before(row) && row.event === 'working-state-commit' && !sameCommitMark(row, mark));
+  const lastRawPrev = feed.findLast(row => before(row) && row.event === 'working-state-commit' && !sameCommitMark(row, mark));
+  // Use the canonical earliest mark of the preceding commit so late duplicate copies never hide inputs.
+  const prevConflict = !!(lastRawPrev && bySha.get(lastRawPrev.working_state_sha256) === null);
+  const previous = lastRawPrev && !prevConflict ? bySha.get(lastRawPrev.working_state_sha256) : null;
   // A trace mark can delimit the interval only when the immediately preceding plan was verified.
   const opening = snapshots.find(s => s.source === 'actor-opening' && s.actor === mark.actor);
-  const startKnown = !!(complete && prior && (previous
+  const startKnown = !!(complete && prior && !prevConflict && (previous
     ? prior.source === 'commit' && prior.actor === previous.actor && prior.revision === previous.revision
       && prior.working_state_sha256 === previous.working_state_sha256 && prior.wall_time === previous.wall
       && Number.isFinite(previous.wall) && previous.wall < mark.wall && verifiedMark(statuses, previous)
-    : opening?.working_state_sha256 === prior.working_state_sha256));
+    : !lastRawPrev && opening?.working_state_sha256 === prior.working_state_sha256));
   const wall = previous?.wall ?? opening?.wall_time ?? -Infinity;
   const rows = startKnown ? feed.filter(row => before(row) && row.entry_kind === 'step'
     && (!previous || row.order > previous.order) && Number.isFinite(row.wall) && wall <= row.wall && row.wall < mark.wall) : [];
@@ -136,6 +140,15 @@ export function planEpisode(change, snapshots, statuses, feed, complete) {
   const unit = change.prior.items.find(i => i.status === 'active');
   if (!unit) return empty;
   const bySha = indexCommitMarks(feed);
+  const marksByActorRev = new Map();
+  for (const row of feed) {
+    if (row.event !== 'working-state-commit') continue;
+    const key = `${row.actor}:${row.revision}`;
+    if (!marksByActorRev.has(key)) marksByActorRev.set(key, []);
+    marksByActorRev.get(key).push(row);
+  }
+  const hasRevConflict = (actor, rev, canonical) => (marksByActorRev.get(`${actor}:${rev}`) || [])
+    .some(r => !sameCommitMark(r, canonical));
   const globalSeen = globalExactSteps(feed);
   const commitsByRev = new Map();
   for (const snap of snapshots) {
@@ -154,7 +167,8 @@ export function planEpisode(change, snapshots, statuses, feed, complete) {
   while (cur && cur.source === 'commit') {
     const curMark = bySha.get(cur.working_state_sha256);
     if (!curMark || !verifiedMark(statuses, curMark) || curMark.actor !== cur.actor
-        || curMark.revision !== cur.revision || curMark.wall !== cur.wall_time || !Number.isFinite(curMark.wall)) {
+        || curMark.revision !== cur.revision || curMark.wall !== cur.wall_time || !Number.isFinite(curMark.wall)
+        || hasRevConflict(cur.actor, cur.revision, curMark)) {
       boundaryKnown = false;
       break;
     }
@@ -170,7 +184,8 @@ export function planEpisode(change, snapshots, statuses, feed, complete) {
     const prevMark = bySha.get(prevSnap.working_state_sha256);
     if (!prevMark || !verifiedMark(statuses, prevMark) || prevMark.actor !== prevSnap.actor
         || prevMark.revision !== prevSnap.revision || prevMark.wall !== prevSnap.wall_time
-        || !Number.isFinite(prevMark.wall) || !(prevMark.wall < curMark.wall)) {
+        || !Number.isFinite(prevMark.wall) || !(prevMark.wall < curMark.wall)
+        || hasRevConflict(prevSnap.actor, prevRev, prevMark)) {
       boundaryKnown = false;
       break;
     }
@@ -180,8 +195,8 @@ export function planEpisode(change, snapshots, statuses, feed, complete) {
       const key = `${ref.kind}:${ref.id}`;
       if (currentRefKeys.has(key)) continue;
       const existing = refMap.get(key);
-      if (existing) existing.firstRev = Math.min(existing.firstRev, prevRev);
-      else refMap.set(key, {kind: ref.kind, id: ref.id, firstRev: prevRev, lastRev: prevRev});
+      if (existing) existing.revs.push(prevRev);
+      else refMap.set(key, {kind: ref.kind, id: ref.id, revs: [prevRev]});
     }
     const segRows = feed.filter(row => row.actor === curMark.actor && row.entry_kind === 'step'
       && row.order > prevMark.order && row.order < curMark.order
@@ -200,7 +215,8 @@ export function planEpisode(change, snapshots, statuses, feed, complete) {
   const bySeqAsc = (a, b) => a.row.seq - b.row.seq;
   return {
     episodeStartRev,
-    earlierRefs: [...refMap.values()].sort((a, b) => a.firstRev - b.firstRev || a.id.localeCompare(b.id)),
+    earlierRefs: [...refMap.values()].map(r => ({...r, revs: [...new Set(r.revs)].sort((a, b) => a - b)}))
+      .sort((a, b) => a.revs[0] - b.revs[0] || a.id.localeCompare(b.id)),
     earlierReads: earlierReads.reverse(),
     preCutInputs: preCutInputs.sort(bySeqAsc),
     olderInputs: olderInputs.sort(bySeqAsc),
@@ -259,7 +275,7 @@ export function CatchUp({run, onStep}) {
   const [after, setAfter] = useState(null);
   const [choice, setChoice] = useState(null);
   const [jump, setJump] = useState(null);
-  const query = jump ? '?before_wall=' + jump.wall : after === null ? '' : '?commit_after=' + after;
+  const query = jump ? (jump.commitAfter != null ? '?commit_after=' + jump.commitAfter : '?before_wall=' + jump.wall) : after === null ? '' : '?commit_after=' + after;
   // Keep the latest page mounted so `before_wall` jumps still retain opening and final plans without weakening temporal paging.
   const latest = useView(runPath(run, 'working-state'), store.summary?.live ? 5000 : 0);
   const paged = useView(query ? runPath(run, 'working-state' + query) : null, 0);
@@ -297,7 +313,12 @@ export function CatchUp({run, onStep}) {
       ${earlier.length ? html`<label>Jump to an earlier recorded update
         <select aria-label="Earlier recorded update" value="" onChange=${e => {
           const target = earlier.find(row => String(row.id) === e.currentTarget.value);
-          if (target) { setChoice(null); setJump(target); }
+          if (target) {
+            setChoice(null);
+            // If the target shares the page boundary's wall clock, step commit_after back so >24 tied commits remain reachable.
+            const tiedBefore = page.previous != null && Number.isFinite(first) && target.wall === first;
+            setJump(tiedBefore ? {...target, commitAfter: page.previous} : target);
+          }
         }}><option value="">Choose update</option>${earlier.map(row => html`<option key=${row.id} value=${row.id}>r${row.revision} · ${row.actor}${row.seq === null ? '' : ' · #' + row.seq}</option>`)}</select></label>` : null}
       ${jump || after !== null ? html`<button class="btn" onClick=${() => turn(null)}>Newest changes</button>` : null}
       ${page.previous != null ? html`<button class="btn" onClick=${() => turn(page.previous)}>Earlier changes</button>` : null}
