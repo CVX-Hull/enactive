@@ -306,8 +306,9 @@ export function CatchUp({run, onStep}) {
   const [after, setAfter] = useState(null);
   const [choice, setChoice] = useState(null);
   const [jump, setJump] = useState(null);
-  const actorScope = jump?.actorAfter != null ? {actorAfter: jump.actorAfter, actorLimit: 1}
-    : after?.actorAfter != null ? {actorAfter: after.actorAfter, actorLimit: after.actorLimit} : null;
+  const actorScope = jump
+    ? (jump.actorAfter != null ? {actorAfter: jump.actorAfter, actorLimit: 1} : null)
+    : (after?.actorAfter != null ? {actorAfter: after.actorAfter, actorLimit: after.actorLimit} : null);
   const query = jump
     ? (jump.actorAfter != null ? `?actor_after=${jump.actorAfter}&actor_limit=1&commit_after=${jump.commitAfter}`
       : jump.commitAfter != null ? '?commit_after=' + jump.commitAfter : '?before_wall=' + jump.wall)
