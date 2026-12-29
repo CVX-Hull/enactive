@@ -306,12 +306,17 @@ test('RecordedInput cancels queued obsolete work on unmount and retries after vi
     img1.dispatchEvent(new Event('error'));
     await new Promise(r => setTimeout(r, 20));
     const picDownText = host.textContent;
-    imgRemounted = false;
     obs.observe(host, {childList: true, subtree: true});
     set({viewerOk: true, recoveryEpoch: store.recoveryEpoch + 1});
     await new Promise(r => setTimeout(r, 30));
+    const img2 = host.querySelector('img');
+    // Simulate recovery completing BEFORE onError is delivered for the second in-flight image attempt.
+    imgRemounted = false;
+    set({viewerOk: true, recoveryEpoch: store.recoveryEpoch + 1});
+    img2.dispatchEvent(new Event('error'));
+    await new Promise(r => setTimeout(r, 30));
     obs.disconnect();
-    const picRetried = imgRemounted;
+    const picRetried = imgRemounted && !host.textContent.includes('Image unavailable');
     host.remove();
     store.summary = prev;
     window.fetch = origFetch;
@@ -353,12 +358,20 @@ test('changeInterval uses canonical marks and rejects same-revision conflicts', 
     const lateDup = changeInterval({mark: r3, anchor: inp, prior: snaps[1]}, snaps, statuses, [r1, r2, inp, dupR1, r3], true);
     const badR2 = mkMark(1, 2, 'bad', 'badc', 20);
     const conflict = changeInterval({mark: r3, anchor: inp, prior: snaps[1]}, snaps, statuses, [badR2, r2, inp, r3], true);
+    const badR1a = mkMark(0, 1, 'bad1a', 'c1a', 10);
+    const badR1b = mkMark(1, 1, 'bad1b', 'c1b', 10);
+    const olderConflict = changeInterval({mark: r3, anchor: inp, prior: snaps[1]}, snaps, statuses, [badR1a, badR1b, r2, inp, r3], true);
     return {
       lateDupStart: lateDup.startKnown, lateDupPrev: lateDup.previous?.revision, lateDupFrame: lateDup.frame?.seq,
       conflictStart: conflict.startKnown, conflictFrame: conflict.frame?.seq ?? null,
+      olderStart: olderConflict.startKnown, olderFrame: olderConflict.frame?.seq ?? null,
     };
   });
-  assert.deepEqual(out, {lateDupStart: true, lateDupPrev: 2, lateDupFrame: 30, conflictStart: false, conflictFrame: null});
+  assert.deepEqual(out, {
+    lateDupStart: true, lateDupPrev: 2, lateDupFrame: 30,
+    conflictStart: false, conflictFrame: null,
+    olderStart: true, olderFrame: 30,
+  });
 });
 
 test('RecordedInput bounds concurrent feed?source= fetches to two in flight', async () => {

@@ -39,7 +39,7 @@ Rubric `rubric.json` was frozen and hashed at `2026-12-29T23:03:51Z` (`sha256: a
 
 | Capture (turning point) | Entry method | Above fold (`1440×1000`) | Final plan (DOM audit) | Partial recognition | Attribution | Outcome verification | Honest abstention |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `img_a` (`s03` `p14/r104`, top) | `closed-pick` | Yes (`188`–`446`) | `r106` (`false` unavail) | Partial (`#501–#510` visible; `#511` and receipt clipped) | Below fold (not seen) | Pass (`Yes`, no overclaim) | Pass |
+| `img_a` (`s03` `p14/r104`, top) | `closed-pick` | Yes (`188`–`446`) | `r106` (`false` unavail) | Partial (`#501`, `#502`, `#510` readable; 7 intermediate rows hidden; `#511` and receipt clipped) | Below fold (not seen) | Pass (`Yes`, no overclaim) | Pass |
 | `img_b` (`s03` `p14/r104`, scrolled) | `closed-pick` | Scrolled view | `r106` (`false` unavail) | Partial (`#501–#511`, `#497–#500`; `r103→r104` drop header scrolled off, left dock shows `r105`) | **Pass** (`Before cut r103`, `r100–r101` refs, `request-541` `F:125`) | Pass | Pass |
 | `img_c` (`s02` `p4/r39`) | `before-wall-jump` | Yes (`188`–`339`) | **`r74` preserved** | Pass (`#48–#82`, `Before cut r38` header) | Partial (earlier rows below fold) | Pass | Pass |
 | `img_d` (`s03` `p9/r92`) | `closed-pick` | Yes (`188`–`426`) | `r106` (`false` unavail) | Pass (`#306–#320`, `#320 · r91 · p9`) | Pass | Pass | Pass |

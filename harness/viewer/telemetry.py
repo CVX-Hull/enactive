@@ -556,7 +556,7 @@ def working_state_summary(info, host):
     commits = [mark for mark in events if mark.fields['event'] == 'working-state-commit']
     lifecycle = [mark for mark in events if mark.fields['event'] in ('working-state-commit', 'handoff', 'player-finish')]
     # Include untraced directories so a later actor without a trace never leaves an earlier finish marked final.
-    all_dirs = sorted((*host.directories.keys(), *host.untraced)) if host else []
+    all_dirs = sorted((*host.directories.keys(), *host.untraced), key=actor_id_ordinal) if host else []
     last_dir = all_dirs[-1] if all_dirs else None
     last_actor = host.directories.get(last_dir) if host and last_dir is not None else None
     final_mark = None

@@ -102,23 +102,25 @@ export function changesOnPage({snapshots, commits: page}, feed) {
 }
 
 export function Picture({entry, prior, unit, onStep}) {
-  const [failed, setFailed] = useState(null);
-  const [attempt, setAttempt] = useState(0);
+  const [imgState, setImgState] = useState({attempt: 0, startEpoch: store.recoveryEpoch, failed: false});
   useEffect(() => {
-    if (failed === null) return undefined;
+    if (!imgState.failed) return undefined;
+    if (store.recoveryEpoch > imgState.startEpoch) {
+      setImgState({attempt: imgState.attempt + 1, startEpoch: store.recoveryEpoch, failed: false});
+      return undefined;
+    }
     return subscribeStore(() => {
-      if (store.recoveryEpoch > failed) {
-        setFailed(null);
-        setAttempt(n => n + 1);
+      if (store.recoveryEpoch > imgState.startEpoch) {
+        setImgState(s => ({attempt: s.attempt + 1, startEpoch: store.recoveryEpoch, failed: false}));
       }
     });
-  }, [failed]);
+  }, [imgState.failed, imgState.startEpoch, imgState.attempt]);
   const step = store.steps.find(s => s.seq === entry.seq);
-  const missing = failed !== null || ['evicted', 'missing'].includes(step?.frame_availability);
+  const missing = imgState.failed || ['evicted', 'missing'].includes(step?.frame_availability);
   return html`<button type="button" class="return-frame" data-step=${entry.seq}
     title=${entry.intent || toolLabel(entry.tool)} onClick=${() => onStep(entry.seq)}>
     ${missing ? html`<span class="note">Image unavailable</span>`
-      : html`<img key=${attempt} src=${framePath(store.runId, entry.source_id)} alt=${'Recorded frame ' + entry.seq} onError=${() => setFailed(store.recoveryEpoch)} />`}
+      : html`<img key=${imgState.attempt} src=${framePath(store.runId, entry.source_id)} alt=${'Recorded frame ' + entry.seq} onError=${() => setImgState(s => ({...s, failed: true}))} />`}
     <span>#${entry.seq} · r${prior.revision} · ${unit.id}</span></button>`;
 }
 
@@ -132,19 +134,21 @@ export function changeInterval(change, snapshots, statuses, feed, complete) {
   const byActorRev = indexMarksByActorRev(feed);
   const before = row => row.actor === mark.actor && row.order < mark.order;
   const priorRaw = feed.filter(row => before(row) && row.event === 'working-state-commit' && !sameCommitMark(row, mark));
-  // Resolve the predecessor from canonical earliest marks so late duplicates of older revisions never hide inputs.
+  // Resolve the predecessor from canonical earliest marks so late duplicates or older conflicts never hide verified inputs.
   const seenPrev = new Set();
   let previous = null;
-  let prevConflict = hasRevConflict(byActorRev, mark.actor, mark.revision, mark);
   for (const row of priorRaw) {
     if (seenPrev.has(row.working_state_sha256)) continue;
     seenPrev.add(row.working_state_sha256);
     const canonical = bySha.get(row.working_state_sha256);
-    if (!canonical) { prevConflict = true; continue; }
+    if (!canonical) continue;
     if (!previous || canonical.order > previous.order) previous = canonical;
   }
-  if (previous && hasRevConflict(byActorRev, previous.actor, previous.revision, previous)) prevConflict = true;
-  if (previous && priorRaw.some(row => bySha.get(row.working_state_sha256) === null && row.order >= previous.order)) prevConflict = true;
+  const prevConflict = hasRevConflict(byActorRev, mark.actor, mark.revision, mark)
+    || (previous
+      ? hasRevConflict(byActorRev, previous.actor, previous.revision, previous)
+        || priorRaw.some(row => bySha.get(row.working_state_sha256) === null && row.order >= previous.order)
+      : priorRaw.some(row => bySha.get(row.working_state_sha256) === null));
   // A trace mark can delimit the interval only when the immediately preceding plan was verified.
   const opening = snapshots.find(s => s.source === 'actor-opening' && s.actor === mark.actor);
   const startKnown = !!(complete && prior && !prevConflict && (previous
@@ -309,8 +313,11 @@ export function CatchUp({run, onStep}) {
   const data = query ? paged.data : latest.data;
   const error = query ? paged.error : latest.error;
   const changes = useMemo(() => data ? changesOnPage(data, store.feed) : [], [data, store.feed]);
-  const updateMarks = useMemo(() => store.feed.filter(row => row.event === 'working-state-commit'
-    && row.cause === 'update_plan' && Number.isFinite(row.wall) && row.wall >= 0), [store.feed]);
+  const updateMarks = useMemo(() => {
+    const bySha = indexCommitMarks(store.feed);
+    return [...bySha.values()].filter(row => row && row.cause === 'update_plan'
+      && Number.isFinite(row.wall) && row.wall >= 0).sort((a, b) => a.order - b.order);
+  }, [store.feed]);
   if (error || !data || !latest.data || !store.feedMeta) return html`<${Waiting} store=${store} what="recorded changes" error=${error || latest.error} />`;
   const opening = latest.data.snapshots?.find(s => s.source === 'opening') || data.snapshots?.find(s => s.source === 'opening');
   const finish = store.summary.working_state?.final;
@@ -342,26 +349,33 @@ export function CatchUp({run, onStep}) {
           const target = earlier.find(row => String(row.id) === e.currentTarget.value);
           if (target) {
             setChoice(null);
-            // For tied equal-wall marks within the latest actor window, resolve the target's exact commit offset
-            // so jumps across multiple tied pages always land on the page containing the selected mark.
-            const tiedBefore = page.previous != null && Number.isFinite(first) && target.wall === first;
-            let commitAfter = null;
-            if (tiedBefore) {
-              const latestActors = new Set((latest.data.snapshots || []).filter(s => s.actor).map(s => s.actor));
-              const dedup = new Map();
-              for (const row of store.feed) {
-                if (row.event !== 'working-state-commit') continue;
-                if (latest.data.actors?.omitted && !latestActors.has(row.actor)) continue;
-                const key = `${row.actor}:${row.revision}:${row.commit_sha256}`;
-                const seen = dedup.get(key);
-                if (!seen || row.order < seen.order) dedup.set(key, row);
-              }
-              const ordered = [...dedup.values()].sort((a, b) => (a.wall == null) - (b.wall == null)
-                || (a.wall ?? 0) - (b.wall ?? 0) || a.order - b.order);
-              const pos = ordered.findIndex(r => `${r.actor}:${r.revision}:${r.commit_sha256}` === `${target.actor}:${target.revision}:${target.commit_sha256}`);
-              commitAfter = ordered.length === latest.data.commits?.total && pos >= 0 ? pos : page.previous;
+            // Resolve the target's exact commit offset whenever the full latest commit index is loaded,
+            // including earlier tie groups, and start one slot earlier so its predecessor closure stays on the page.
+            const latestActors = new Set((latest.data.snapshots || []).filter(s => s.actor).map(s => s.actor));
+            const dedup = new Map();
+            for (const row of store.feed) {
+              if (row.event !== 'working-state-commit') continue;
+              if (latest.data.actors?.omitted && !latestActors.has(row.actor)) continue;
+              const key = `${row.actor}:${row.revision}:${row.commit_sha256}`;
+              const seen = dedup.get(key);
+              if (!seen || row.order < seen.order) dedup.set(key, row);
             }
-            setJump(tiedBefore ? {...target, commitAfter} : target);
+            const ordered = [...dedup.values()].sort((a, b) => (a.wall == null) - (b.wall == null)
+              || (a.wall ?? 0) - (b.wall ?? 0) || a.order - b.order);
+            const targetKey = `${target.actor}:${target.revision}:${target.commit_sha256}`;
+            const pos = ordered.findIndex(r => `${r.actor}:${r.revision}:${r.commit_sha256}` === targetKey);
+            const commitLimit = 24;
+            if (ordered.length === latest.data.commits?.total && pos >= 0) {
+              // Keep `before_wall` whenever it already includes both target and predecessor; switch to `commit_after`
+              // only when a tie group would push the target or its predecessor off the `before_wall` slice.
+              const end = ordered.findLastIndex(r => Number.isFinite(r.wall) && r.wall <= target.wall) + 1;
+              const defaultStart = Math.max(0, end - commitLimit);
+              const needPos = Math.max(0, pos - 1);
+              setJump(needPos < defaultStart ? {...target, commitAfter: needPos} : target);
+            } else {
+              const tiedBefore = page.previous != null && Number.isFinite(first) && target.wall === first;
+              setJump(tiedBefore ? {...target, commitAfter: page.previous} : target);
+            }
           }
         }}><option value="">Choose update</option>${earlier.map(row => html`<option key=${row.id} value=${row.id}>r${row.revision} · ${row.actor}${row.seq === null ? '' : ' · #' + row.seq}</option>`)}</select></label>` : null}
       ${jump || after !== null ? html`<button class="btn" onClick=${() => turn(null)}>Newest changes</button>` : null}

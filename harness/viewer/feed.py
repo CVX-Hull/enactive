@@ -330,10 +330,11 @@ def _receipt_match(session: str, step: Step, kind: str, sha: str | None,
                    descriptors: list | None, call: ToolCall, shown: dict) -> bool:
     """Verify the original input's association with this captured step, independently of other candidates."""
     value = call.result
+    shown_args = {k: v for k, v in call.arguments.items() if k != 'intent'}
     if (kind != 'input' or call.tool != 'computer_input' or call.actor != step.actor or shown['status'] != 'ok'
             or not isinstance(value, dict) or value.get('schema') != PLAYER_COMPUTER_OPERATION
             or not shown['request_id'] or not shown['tool_call_id']
-            or shown['arguments_omitted_characters'] or public(shown['arguments_preview']) != shown['arguments_preview']
+            or shown['arguments_omitted_characters'] or public(shown_args) != shown_args
             or type(value.get('seq')) is not int or digest(sha) is None
             or tuple(value.get(key) for key in ('session', 'actor_id', 'seq', 'kind', 'operation_id', 'status'))
             != (session, step.actor, step.seq, kind, step.operation_id, 'completed')):
