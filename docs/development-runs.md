@@ -103,20 +103,28 @@ validate every ledger row and reject stale generated tables.
 
 ## Prospective run sizing and sequential gating
 
-Before requesting owner spend for a new development campaign, size the run from
-empirical survival, arrival and cost distributions rather than fixed point
-estimates. The [29 December modeling study](acceptance/2026-12-29-empirical-run-modeling-and-sequential-sizing-445.md)
-holds the reference parameters, [simulation asset](acceptance/assets/empirical-run-modeling-445.json),
-and [four-run audit citations](acceptance/assets/four-long-run-audit-events-445.json).
+When sizing a finite development campaign to reduce the risk of uninformative
+spend, the lead may model empirical survival, arrival and cost distributions
+rather than relying on fixed point estimates. The
+[29 December modeling study](acceptance/2026-12-29-empirical-run-modeling-and-sequential-sizing-445.md)
+holds one reference calibration, with its
+[simulation asset](acceptance/assets/empirical-run-modeling-445.json) and
+[four-run audit asset](acceptance/assets/four-long-run-audit-events-445.json)
+(which itemizes all `64` `E2` entries and `E1` commitment lists across the four
+audited long runs, plus itemized citations for `16/26` partial `E3` triads,
+`4/8` `E4` contrasts and `2/4` first-sitting gate checks alongside summary
+counts for the rest). These practices are study-design tools rather than new
+mandatory gates; existing admission, approved stop and continuation rules stay
+authoritative.
 
 - **Separate stationary wall-clock burn from jump-dominated game clocks.** Model
   per-wall-hour spend, request latency, cut cadence and transient hold exposure
   separately from in-game hours, which behave as a routine active rate plus
-  heavy-tailed sleep and long-activity jumps. Never extrapolate game hours
+  heavy-tailed sleep and long-activity jumps. Avoid extrapolating game hours
   linearly from a short active prefix.
 - **Count every started attempt.** Estimate death, infrastructure-abort and
   administrative-censoring hazards across all started lives within a comparable
-  regime (never dropping early deaths or aborts). Propagate parameter
+  regime (without dropping early deaths or aborts). Propagate parameter
   uncertainty through posterior draws (Gamma-Poisson counts, Beta-Binomial
   proportions) and discount older prompt/code regimes explicitly rather than
   pooling them silently with current `main`.
@@ -125,20 +133,20 @@ and [four-run audit citations](acceptance/assets/four-long-run-audit-events-445.
   discovery and concrete failure diagnosis; `N = 2–3` checks whether a frequent
   event appears while still leaving wide rate intervals (`0/2` occurs `25%` of
   the time at `p = 0.50`); `N = 1–4` per arm cannot establish modest causal
-  gains (see `#383` power bounds). Pre-register a decision-flipping matrix so
-  both positive and clean non-censored negative outcomes determine a concrete
-  next action.
-- **Avoid premature hold-triggered stops.** Plan sitting endings with timed
-  operator `request-finish-up` (leaving grace/exit margin) and omit
-  `--commitment-stop-usd` unless explicitly needed, sizing the rolling envelope
-  for transient hold stacking and finish reserves under the
-  [campaign procedure](operations/campaign-run.md#spend-limit) and
-  [run-ledger continuation gate](contracts/run-ledger.md#conservative-continuation).
-- **Use contract-legal between-sitting continuation gates.** Inspect sealed
-  sitting closeout strictly *before* admitting Resume or authorizing a second
-  life (with a separate run-ledger scope for each fresh life). Never patch,
-  rescue or extend a sitting mid-flight, and retain every stopped, dead or
-  gated-out lineage in reported denominators.
+  gains (see `#383` power bounds). Pre-registering a decision-flipping matrix
+  helps verify that both positive and clean non-censored negative outcomes
+  inform the next action.
+- **Account for transient holds when choosing stop controls.** Where an owner
+  approval uses timed operator `request-finish-up` (leaving grace/exit margin)
+  in place of `--commitment-stop-usd`, or sets an approved commitment threshold
+  with hold headroom, size the rolling envelope for transient hold stacking and
+  finish reserves under the [campaign procedure](operations/campaign-run.md#spend-limit)
+  and [run-ledger continuation gate](contracts/run-ledger.md#conservative-continuation).
+- **Use contract-legal between-sitting continuation gates when staged.** Inspect
+  sealed sitting closeout strictly *before* admitting Resume or requesting
+  owner authorization for a second life (with a separate run-ledger scope for
+  each fresh life). Never patch, rescue or extend a sitting mid-flight, and
+  retain every stopped, dead or gated-out lineage in reported denominators.
 
 ## Fresh-world Wave 2 live validation (#1104)
 
