@@ -88,7 +88,7 @@ function changeInterval(change, snapshots, statuses, feed, complete) {
   // Match changesOnPage's global exact-step dedup so a collision elsewhere in the feed cannot slip into inputs.
   const globalSeen = new Map();
   for (const row of feed) {
-    if (!row.exact_step || row.seq === null) continue;
+    if (row.entry_kind !== 'step' || !row.exact_step || row.seq === null) continue;
     globalSeen.set(row.seq, globalSeen.has(row.seq) ? null : row);
   }
   const exact = rows.filter(row => row.exact_step && globalSeen.get(row.seq) === row);
