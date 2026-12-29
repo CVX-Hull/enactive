@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import re
+import subprocess
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
@@ -173,19 +175,22 @@ def test_all_drift_findings_and_truncation_warnings():
 def test_cli_default_strict_and_json(monkeypatch, capsys):
     data = snapshot()
     add(data, 42)
+    seen_apis = []
 
-    def fetch(repo, owner, project, count):
+    def fetch(repo, owner, project, count, *, api="auto"):
         assert (repo, owner, project, count) == ("org/repo", "owner", 7, 3)
+        seen_apis.append(api)
         return data
 
     monkeypatch.setattr(audit, "fetch_snapshot", fetch)
     args = ["--repo", "org/repo", "--owner", "owner", "--project", "7", "--recent-closed", "3"]
     assert audit.main(args) == 0
     assert "open issue missing from Project #7" in capsys.readouterr().out
-    assert audit.main([*args, "--json", "--strict"]) == 1
+    assert audit.main([*args, "--api", "rest", "--json", "--strict"]) == 1
     assert json.loads(capsys.readouterr().out)["findings"][0] == "#42: open issue missing from Project #7."
     data["opened"].clear()
-    assert audit.main([*args, "--strict"]) == 0
+    assert audit.main([*args, "--api", "graphql", "--strict"]) == 0
+    assert seen_apis == ["auto", "rest", "graphql"]
 
 
 def test_fetch_paginates_open_issues_and_bounds_closed_issue_sampling(monkeypatch):
@@ -220,6 +225,132 @@ def test_fetch_paginates_open_issues_and_bounds_closed_issue_sampling(monkeypatc
 
     monkeypatch.setattr(audit, "_gh_json", gh_json)
     data = audit.fetch_snapshot("org/repo", "org", 7, 1)
+    assert data["api"] == "graphql"
     assert [issue["number"] for issue in data["opened"]] == list(range(1, 102))
     assert [issue["number"] for issue in data["closed"]] == [104]
     assert queried == list(data["details"]) == [*range(1, 102), 104]
+
+
+def _rest_item(number, *, status=None, priority=None, horizon=None, repo="org/repo", content_type="Issue"):
+    fields = []
+    for name, value in (("Status", status), ("Priority", priority), ("Horizon", horizon)):
+        fields.append({"name": name, "value": {"name": {"raw": value}} if value else None})
+    return {
+        "content_type": content_type,
+        "content": {"number": number, "repository_url": f"https://api.github.com/repos/{repo}"},
+        "fields": fields,
+    }
+
+
+@pytest.mark.parametrize(("owner_type", "expected_prefix"), [("User", "users/lead"), ("Organization", "orgs/lead")])
+def test_fetch_rest_maps_project_items_and_audits_cleanly(monkeypatch, owner_type, expected_prefix):
+    calls = []
+
+    def gh_json(*args):
+        calls.append(args)
+        if args == ("api", "--paginate", "--slurp", "repos/org/repo/issues?state=open&per_page=100"):
+            return [[
+                {
+                    "number": 10,
+                    "labels": [{"name": "outcome"}],
+                    "body": BRIEF,
+                    "assignees": [{"login": "lead"}],
+                    "sub_issues_summary": {"total": 1},
+                    "issue_dependencies_summary": {"blocked_by": 0, "blocking": 0},
+                },
+                {
+                    "number": 11,
+                    "labels": [],
+                    "body": BRIEF,
+                    "assignees": [{"login": "lead"}],
+                    "sub_issues_summary": {"total": 0},
+                    "issue_dependencies_summary": {"blocked_by": 1, "blocking": 0},
+                },
+            ]]
+        if args == ("api", "repos/org/repo/issues?state=closed&sort=updated&direction=desc&per_page=100"):
+            return [{
+                "number": 12,
+                "closed_at": "2026-12-29T00:00:00Z",
+                "state_reason": "completed",
+                "labels": [],
+                "body": BRIEF,
+                "assignees": [{"login": "lead"}],
+                "sub_issues_summary": {"total": 0},
+                "issue_dependencies_summary": {"blocked_by": 0, "blocking": 0},
+            }]
+        if args == ("api", "users/lead"):
+            return {"login": "lead", "type": owner_type}
+        if args == ("api", "--paginate", "--slurp", f"{expected_prefix}/projectsV2/7/fields?per_page=100"):
+            return [[{"id": 101, "name": "Status"}, {"id": 102, "name": "Priority"},
+                     {"id": 103, "name": "Horizon"}, {"id": 104, "name": "Title"}]]
+        assert args[:3] == ("api", "--paginate", "--slurp")
+        parsed = urlsplit(args[3])
+        assert parsed.path == f"{expected_prefix}/projectsV2/7/items"
+        params = parse_qs(parsed.query)
+        assert params["fields[]"] == ["101", "102", "103"]
+        if params["q"] == ["repo:org/repo is:issue is:open"]:
+            return [
+                [_rest_item(10, horizon="Now"), _rest_item(99, status="Ready", priority="Urgent", repo="org/other")],
+                [_rest_item(11, status="Ready", priority="Urgent"),
+                 _rest_item(11, status="Ready", priority="Urgent", content_type="PullRequest")],
+            ]
+        if params["q"] == ["repo:org/repo is:issue #12"]:
+            return [[
+                _rest_item(11, status="Ready", priority="Urgent"),
+                _rest_item(12, status="Done", priority="Important"),
+            ]]
+        raise AssertionError(f"Unexpected call: {args}")
+
+    monkeypatch.setattr(audit, "_gh_json", gh_json)
+    data = audit.fetch_snapshot("org/repo", "lead", 7, 1, api="rest")
+    assert data["api"] == "rest"
+    report = audit.audit_snapshot(data, owner="lead", project=7)
+    assert report["leaf_counts"] == {"Ready": 1, "In progress": 0, "Backlog": 0}
+    assert report["outcomes"] == {"Now": [10], "Next": [], "Later": [], "Other or missing": []}
+    assert report["blocked"] == [11]
+    assert report["attention_dependency_only"] == [11]
+    assert report["findings"] == []
+    assert all("GraphQL" not in warning for warning in report["warnings"])
+    assert not any(call[0] == "project" or call[:2] == ("api", "graphql") for call in calls)
+
+
+@pytest.mark.parametrize("failure", [
+    subprocess.CalledProcessError(1, ["gh"], stderr="API rate limit already exceeded"),
+    ValueError("GraphQL errors: [{'type': 'RATE_LIMITED'}]"),
+])
+def test_fetch_auto_falls_back_to_rest_when_graphql_fails(monkeypatch, failure):
+    def gh_json(*args):
+        if args == ("api", "--paginate", "--slurp", "repos/org/repo/issues?state=open&per_page=100"):
+            return [[{"number": 5, "labels": [], "body": BRIEF, "assignees": [{"login": "lead"}],
+                      "sub_issues_summary": {"total": 0},
+                      "issue_dependencies_summary": {"blocked_by": 0, "blocking": 0}}]]
+        if args[0] == "project":
+            raise failure
+        if args == ("api", "users/lead"):
+            return {"login": "lead", "type": "User"}
+        if args == ("api", "--paginate", "--slurp", "users/lead/projectsV2/7/fields?per_page=100"):
+            return [[{"id": 1, "name": "Status"}, {"id": 2, "name": "Priority"}]]
+        if args[:3] == ("api", "--paginate", "--slurp") and args[3].startswith("users/lead/projectsV2/7/items?"):
+            return [[_rest_item(5, status="Backlog", priority="Follow-up")]]
+        raise AssertionError(f"Unexpected call: {args}")
+
+    monkeypatch.setattr(audit, "_gh_json", gh_json)
+    data = audit.fetch_snapshot("org/repo", "lead", 7, 0, api="auto")
+    assert data["api"] == "rest"
+    report = audit.audit_snapshot(data, owner="lead", project=7)
+    assert report["leaf_counts"] == {"Ready": 0, "In progress": 0, "Backlog": 1}
+    assert report["findings"] == []
+    assert report["warnings"] == []
+
+
+def test_fetch_graphql_mode_does_not_fall_back(monkeypatch):
+    def gh_json(*args):
+        if args == ("api", "--paginate", "--slurp", "repos/org/repo/issues?state=open&per_page=100"):
+            return [[{"number": 5, "labels": [], "body": BRIEF, "assignees": []}]]
+        if args[0] == "project":
+            raise subprocess.CalledProcessError(1, ["gh"], stderr="API rate limit already exceeded")
+        raise AssertionError(f"Unexpected call: {args}")
+
+    monkeypatch.setattr(audit, "_gh_json", gh_json)
+    with pytest.raises(subprocess.CalledProcessError):
+        audit.fetch_snapshot("org/repo", "lead", 7, 0, api="graphql")
