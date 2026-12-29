@@ -40,7 +40,7 @@ from harness.jsonio import canonical, strict_loads
 from harness.money import format_usd, is_canonical_usd, parse_usd
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
-from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo, public
+from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo, clip_public, public
 from .curator import FILE, component, opened_directory, read_file, read_rooted, rooted_entries, rooted_status
 
 #: Sums are exact: no provider amount here approaches this many digits.
@@ -446,7 +446,7 @@ def working_state_event(kind, f):
             for line in raw if isinstance(raw, list) else ():
                 if (isinstance(line, dict) and line.get('kind') in plan
                         and isinstance(line.get('text'), str) and line['text'].strip()):
-                    lines.append(dict(kind=line['kind'], text=public(line['text'])[:PLAN_NOTICE_TEXT_LIMIT]))
+                    lines.append(dict(kind=line['kind'], text=clip_public(line['text'], PLAN_NOTICE_TEXT_LIMIT)))
                     if len(lines) == PLAN_NOTICE_LINE_LIMIT:
                         break
             return dict(common, kinds=plan, tokens=count(f.get('tokens')), lines=lines)

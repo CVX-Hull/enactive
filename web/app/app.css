@@ -521,10 +521,13 @@ ul.plain { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; font-size: .
 .return-navigation p { flex-basis: 100%; }
 .return-navigation select { max-width: 100%; }
 .watch-evidence { display: grid; gap: 6px; min-width: 0; }
+.watch-earlier-inputs { border-top: 1px dashed var(--line); padding-top: 5px; }
+.watch-closed-picks { align-items: center; }
 .watch-evidence .return-frame { max-width: 160px; }
 .watch-inputs { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .78rem; }
 .watch-inputs th, .watch-inputs td { text-align: left; vertical-align: top; padding: 3px 4px; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
-.watch-inputs thead th:first-child, .watch-inputs thead th:last-child { width: 6ch; }
+.watch-inputs thead th:first-child { width: 6ch; }
+.watch-inputs thead th:last-child { width: 8ch; }
 .watch-inputs thead th:nth-child(2) { width: 24%; }
 .watch-ref { display: inline-block; max-width: 100%; margin: 2px 4px 2px 0; white-space: normal; overflow-wrap: anywhere; }
 .watch-notice { overflow-wrap: anywhere; }

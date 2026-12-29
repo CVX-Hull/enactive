@@ -3735,7 +3735,7 @@ def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission
     assert notice['kinds'] == ['premise-degraded'] and notice['tokens'] == 10 and 'working_state_sha256' not in notice
     assert notice['lines'] == [
         dict(kind='premise-degraded', text='Recheck [path withheld] before heading out.'),
-        dict(kind='premise-degraded', text='m' * 510 + ' ['),
+        dict(kind='premise-degraded', text='m' * 510),
         *[dict(kind='premise-degraded', text=f'Line {n}') for n in range(6)],
     ]
     assert finish['working_state_sha256'] == digest
@@ -4561,3 +4561,15 @@ def test_working_state_route_marks_pre_cutover_v3_plan_unavailable(tmp_path):
     result = snapshots(info)
     assert result['available'] is False
     assert result['snapshots'] == []
+
+
+def test_clip_public_and_host_path_scrub_uri_and_prefixed_paths():
+    from harness.viewer.catalog import clip_public, public
+
+    assert public('file:///Users/alice/run/state.json') == '[path withheld]'
+    assert public('path:/Users/alice/run/state.json') == 'path:[path withheld]'
+    assert public('//Users/alice/run/state.json') == '[path withheld]'
+    assert public('ratio 1/2 and https://example.com/api') == 'ratio 1/2 and https://example.com/api'
+    assert clip_public('a' * 505 + ' /Users/alice/secret', 512) == 'a' * 505
+    assert clip_public('Array starts [', 512) == 'Array starts ['
+    assert clip_public('See /Users/alice/x', 512) == 'See [path withheld]'

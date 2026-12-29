@@ -2,24 +2,55 @@
 import {html, useMemo, useState, Waiting, keyText, Pv} from './ui.js';
 import {store, recordedPage, runPath, framePath, useView} from './data.js';
 import {toolLabel} from './continuity.js';
-import {PlanRefs, ReadRefs, RecordedInputs, ReturnComparison} from './return.js';
+import {PlanRefs, EarlierPlanRefs, EarlierReadRefs, ReadRefs, RecordedInputs, ReturnComparison} from './return.js';
 
 const marked = item => ['done', 'dropped'].includes(item.closed_as);
 const removal = item => marked(item) ? 'marked ' + item.closed_as
   : item.closed_as === 'omitted' ? 'omitted' : 'removed · reason unknown';
 
+const commitMarkKey = mark => [mark.actor, mark.revision, mark.working_state_sha256, mark.commit_sha256].join(':');
+
 const verifiedMark = (statuses, mark) => statuses.some(s => s.included && s.status === 'verified'
   && s.actor === mark.actor && s.revision === mark.revision && s.wall_time === mark.wall
   && s.working_state_sha256 === mark.working_state_sha256 && s.commit_sha256 === mark.commit_sha256);
+
+// Collapse identical duplicate marks sharing identity and wall (keeping earliest order);
+// reject conflicting digests or walls for the same working_state_sha256.
+function indexCommitMarks(feed) {
+  const bySha = new Map();
+  for (const row of feed) {
+    if (row.event !== 'working-state-commit') continue;
+    const prev = bySha.get(row.working_state_sha256);
+    if (prev === undefined) {
+      bySha.set(row.working_state_sha256, row);
+    } else if (prev === null || commitMarkKey(prev) !== commitMarkKey(row) || prev.wall !== row.wall) {
+      bySha.set(row.working_state_sha256, null);
+    } else if (row.order < prev.order) {
+      bySha.set(row.working_state_sha256, row);
+    }
+  }
+  return bySha;
+}
+
+const sameCommitMark = (a, b) => commitMarkKey(a) === commitMarkKey(b) && a.wall === b.wall;
+
+function globalExactSteps(feed) {
+  const globalSeen = new Map();
+  for (const row of feed) {
+    if (row.entry_kind !== 'step' || !row.exact_step || row.seq === null) continue;
+    globalSeen.set(row.seq, globalSeen.has(row.seq) ? null : row);
+  }
+  return globalSeen;
+}
 
 // Match a verified plan to its own trace mark, never to a nearby revision or the most recent card
 // sharing its frame. The step predates the update. The player can issue other calls on that picture.
 export function changesOnPage({snapshots, commits: page}, feed) {
   // A collection or another origin cannot replace the input, even on identical pixels.
   const unique = (map, key, row) => map.set(key, map.has(key) ? null : row);
-  const commits = new Map(), actions = new Map(), notes = new Map();
+  const commits = indexCommitMarks(feed);
+  const actions = new Map(), notes = new Map();
   for (const row of feed) {
-    if (row.event === 'working-state-commit') unique(commits, row.working_state_sha256, row);
     if (row.entry_kind !== 'step' || row.seq === null) continue;
     if (row.exact_step) unique(actions, row.seq, row);
     else if (row.intent) {
@@ -74,7 +105,7 @@ function Items({items}) {
 function changeInterval(change, snapshots, statuses, feed, complete) {
   const {mark, anchor, prior} = change;
   const before = row => row.actor === mark.actor && row.order < mark.order;
-  const previous = feed.findLast(row => before(row) && row.event === 'working-state-commit');
+  const previous = feed.findLast(row => before(row) && row.event === 'working-state-commit' && !sameCommitMark(row, mark));
   // A trace mark can delimit the interval only when the immediately preceding plan was verified.
   const opening = snapshots.find(s => s.source === 'actor-opening' && s.actor === mark.actor);
   const startKnown = !!(complete && prior && (previous
@@ -86,11 +117,7 @@ function changeInterval(change, snapshots, statuses, feed, complete) {
   const rows = startKnown ? feed.filter(row => before(row) && row.entry_kind === 'step'
     && (!previous || row.order > previous.order) && Number.isFinite(row.wall) && wall <= row.wall && row.wall < mark.wall) : [];
   // Match changesOnPage's global exact-step dedup so a collision elsewhere in the feed cannot slip into inputs.
-  const globalSeen = new Map();
-  for (const row of feed) {
-    if (row.entry_kind !== 'step' || !row.exact_step || row.seq === null) continue;
-    globalSeen.set(row.seq, globalSeen.has(row.seq) ? null : row);
-  }
+  const globalSeen = globalExactSteps(feed);
   const exact = rows.filter(row => row.exact_step && globalSeen.get(row.seq) === row);
   const inputSet = new Set((startKnown ? exact : []).filter(row => row.tool === 'computer_input'));
   if (anchor && anchor.tool === 'computer_input' && globalSeen.get(anchor.seq) === anchor) inputSet.add(anchor);
@@ -98,13 +125,94 @@ function changeInterval(change, snapshots, statuses, feed, complete) {
   const unit = prior?.items.find(i => i.status === 'active');
   const frame = unit && anchor && exact.includes(anchor) && anchor.operation_id ? anchor : null;
   const frameCited = !!(unit && frame && (unit.refs || []).some(r => r.kind === 'source_id' && r.id === frame.source_id));
-  return {startKnown, inputs, unit, frame, frameCited, rows};
+  return {startKnown, inputs, unit, frame, frameCited, rows, previous};
+}
+
+// Non-heuristically walk backward across contiguous verified commits of the same actor while the exact same
+// active item ID remained active, surfacing earlier fact/state refs, reads, and pre-cut inputs without guessing.
+export function planEpisode(change, snapshots, statuses, feed, complete) {
+  const empty = {episodeStartRev: null, earlierRefs: [], earlierReads: [], preCutInputs: [], olderInputs: [], boundaryKnown: true};
+  if (!complete || !change.prior) return {...empty, boundaryKnown: false};
+  const unit = change.prior.items.find(i => i.status === 'active');
+  if (!unit) return empty;
+  const bySha = indexCommitMarks(feed);
+  const globalSeen = globalExactSteps(feed);
+  const commitsByRev = new Map();
+  for (const snap of snapshots) {
+    if (snap.source === 'commit' && snap.actor === change.mark.actor) commitsByRev.set(snap.revision, snap);
+  }
+  const currentRefKeys = new Set((unit.refs || []).filter(r => r.kind !== 'source_id').map(r => `${r.kind}:${r.id}`));
+  const refMap = new Map();
+  const earlierReads = [];
+  const preCutInputs = [];
+  const olderInputs = [];
+  let episodeStartRev = change.prior.revision;
+  let boundaryKnown = true;
+  let cur = change.prior;
+  let stepBack = 0;
+
+  while (cur && cur.source === 'commit') {
+    const curMark = bySha.get(cur.working_state_sha256);
+    if (!curMark || !verifiedMark(statuses, curMark) || curMark.actor !== cur.actor
+        || curMark.revision !== cur.revision || curMark.wall !== cur.wall_time || !Number.isFinite(curMark.wall)) {
+      boundaryKnown = false;
+      break;
+    }
+    const prevRev = cur.revision - 1;
+    const prevSnap = commitsByRev.get(prevRev);
+    if (!prevSnap) {
+      // Stop cleanly if the immediately preceding commit is off-page or absent.
+      if (prevRev >= 1) boundaryKnown = false;
+      break;
+    }
+    const prevItem = prevSnap.items.find(i => i.id === unit.id && i.status === 'active');
+    if (!prevItem) break;
+    const prevMark = bySha.get(prevSnap.working_state_sha256);
+    if (!prevMark || !verifiedMark(statuses, prevMark) || prevMark.actor !== prevSnap.actor
+        || prevMark.revision !== prevSnap.revision || prevMark.wall !== prevSnap.wall_time
+        || !Number.isFinite(prevMark.wall) || !(prevMark.wall < curMark.wall)) {
+      boundaryKnown = false;
+      break;
+    }
+    episodeStartRev = prevRev;
+    for (const ref of prevItem.refs || []) {
+      if (ref.kind === 'source_id') continue;
+      const key = `${ref.kind}:${ref.id}`;
+      if (currentRefKeys.has(key)) continue;
+      const existing = refMap.get(key);
+      if (existing) existing.firstRev = Math.min(existing.firstRev, prevRev);
+      else refMap.set(key, {kind: ref.kind, id: ref.id, firstRev: prevRev, lastRev: prevRev});
+    }
+    const segRows = feed.filter(row => row.actor === curMark.actor && row.entry_kind === 'step'
+      && row.order > prevMark.order && row.order < curMark.order
+      && Number.isFinite(row.wall) && prevMark.wall <= row.wall && row.wall < curMark.wall);
+    const range = `r${prevRev}→r${cur.revision}`;
+    for (const row of segRows) {
+      if (row.tool === 'player_knowledge_read') earlierReads.push({row, range});
+      if (row.tool === 'computer_input' && row.exact_step && globalSeen.get(row.seq) === row) {
+        if (stepBack === 0 && cur.commit?.cause === 'cut') preCutInputs.push({row, range});
+        else olderInputs.push({row, range});
+      }
+    }
+    stepBack++;
+    cur = prevSnap;
+  }
+  const bySeqAsc = (a, b) => a.row.seq - b.row.seq;
+  return {
+    episodeStartRev,
+    earlierRefs: [...refMap.values()].sort((a, b) => a.firstRev - b.firstRev || a.id.localeCompare(b.id)),
+    earlierReads: earlierReads.reverse(),
+    preCutInputs: preCutInputs.sort(bySeqAsc),
+    olderInputs: olderInputs.sort(bySeqAsc),
+    boundaryKnown,
+  };
 }
 
 function ChangeEvidence({change, snapshots, statuses, onStep}) {
   const {mark, prior, plan} = change;
   const complete = store.feed.length >= store.feedMeta.total;
-  const {startKnown, inputs, unit, frame, frameCited, rows} = changeInterval(change, snapshots, statuses, store.feed, complete);
+  const {startKnown, inputs, unit, frame, frameCited, rows, previous} = changeInterval(change, snapshots, statuses, store.feed, complete);
+  const episode = planEpisode(change, snapshots, statuses, store.feed, complete);
   return html`<div class="watch-evidence">
     <section aria-label="Unit frame slot">
       <h3>Unit frame · ${unit?.id || change.topic?.id || plan.items.find(i => i.status === 'active')?.id || 'plan update'}</h3>
@@ -113,7 +221,15 @@ function ChangeEvidence({change, snapshots, statuses, onStep}) {
         : html`<p class="note">No verified frame link to this item at the recorded step.</p>`}
     </section>
     <${RecordedInputs} key=${mark.id} inputs=${inputs} startKnown=${startKnown} />
+    ${episode.preCutInputs.length ? html`<section class="watch-evidence watch-earlier-inputs" aria-label="Pre-cut active-plan inputs">
+      <h3>Before cut r${previous?.revision} (${episode.preCutInputs[0].range}) · #${episode.preCutInputs[0].row.seq}${episode.preCutInputs.length > 1 ? '–#' + episode.preCutInputs.at(-1).row.seq : ''}</h3>
+      <${RecordedInputs} key=${mark.id + ':precut'} inputs=${episode.preCutInputs.slice(-4).map(x => x.row)} startKnown=${episode.boundaryKnown} />
+      ${episode.preCutInputs.length > 4 ? html`<details><summary>All ${episode.preCutInputs.length} inputs in ${episode.preCutInputs[0].range}</summary>
+        <${RecordedInputs} key=${mark.id + ':precut-all'} inputs=${episode.preCutInputs.map(x => x.row)} startKnown=${episode.boundaryKnown} /></details>` : null}
+    </section>` : null}
     <${ReadRefs} rows=${rows} />
+    <${EarlierPlanRefs} refs=${episode.earlierRefs} />
+    <${EarlierReadRefs} reads=${episode.earlierReads} />
   </div>`;
 }
 
@@ -144,15 +260,21 @@ export function CatchUp({run, onStep}) {
   const [choice, setChoice] = useState(null);
   const [jump, setJump] = useState(null);
   const query = jump ? '?before_wall=' + jump.wall : after === null ? '' : '?commit_after=' + after;
-  const {data, error} = useView(runPath(run, 'working-state' + query), store.summary?.live ? 5000 : 0);
+  // Keep the latest page mounted so `before_wall` jumps still retain opening and final plans without weakening temporal paging.
+  const latest = useView(runPath(run, 'working-state'), store.summary?.live ? 5000 : 0);
+  const paged = useView(query ? runPath(run, 'working-state' + query) : null, 0);
+  const data = query ? paged.data : latest.data;
+  const error = query ? paged.error : latest.error;
   const changes = useMemo(() => data ? changesOnPage(data, store.feed) : [], [data, store.feed]);
   const updateMarks = useMemo(() => store.feed.filter(row => row.event === 'working-state-commit'
     && row.cause === 'update_plan' && Number.isFinite(row.wall) && row.wall >= 0), [store.feed]);
-  if (error || !data || !store.feedMeta) return html`<${Waiting} store=${store} what="recorded changes" error=${error} />`;
-  const opening = data.snapshots?.find(s => s.source === 'opening');
+  if (error || !data || !latest.data || !store.feedMeta) return html`<${Waiting} store=${store} what="recorded changes" error=${error || latest.error} />`;
+  const opening = latest.data.snapshots?.find(s => s.source === 'opening') || data.snapshots?.find(s => s.source === 'opening');
   const finish = store.summary.working_state?.final;
-  const finalPlan = store.summary.state === 'final' && finish?.event === 'player-finish' ? data.snapshots.find(s => s.source === 'actor-final'
-    && s.actor === finish.actor && s.working_state_sha256 === finish.working_state_sha256) : null;
+  const finalPlan = store.summary.state === 'final' && finish?.event === 'player-finish'
+    ? (latest.data.snapshots?.find(s => s.source === 'actor-final' && s.actor === finish.actor && s.working_state_sha256 === finish.working_state_sha256)
+      || data.snapshots?.find(s => s.source === 'actor-final' && s.actor === finish.actor && s.working_state_sha256 === finish.working_state_sha256))
+    : null;
   const compare = recordedPage && store.summary.state === 'final' && opening?.items.length > 0;
   const complete = store.feed.length >= store.feedMeta.total;
   const partial = data.actors?.omitted || data.intermediate_commits_without_bytes || data.snapshots_omitted
@@ -164,7 +286,10 @@ export function CatchUp({run, onStep}) {
   const turn = cursor => { setChoice(null); setJump(null); setAfter(cursor); };
   const page = data.commits;
   const first = page.statuses.length ? page.statuses[0].wall_time ?? Infinity : -Infinity;
-  const earlier = updateMarks.filter(row => row.wall < first);
+  const shownKeys = new Set(page.statuses.filter(row => row.included && row.status === 'verified')
+    .map(row => [row.actor, row.revision, row.working_state_sha256, row.commit_sha256].join(':')));
+  const earlier = updateMarks.filter(row => !shownKeys.has(commitMarkKey(row)) && row.wall <= first);
+  const otherClosed = changes.filter(c => c !== selected && c.closed.some(marked));
   const evidence = change => html`<${ChangeEvidence} change=${change} snapshots=${data.snapshots} statuses=${page.statuses} onStep=${onStep} />`;
   const navigation = page.total ? html`<div class="return-navigation">
       <p class="note">Showing ${page.shown} of ${page.total} commit snapshots · ${page.omitted} omitted${page.start ? ` · ${page.start} earlier commit marks` : ''}.</p>
@@ -178,12 +303,13 @@ export function CatchUp({run, onStep}) {
       ${page.previous != null ? html`<button class="btn" onClick=${() => turn(page.previous)}>Earlier changes</button>` : null}
       ${page.next != null ? html`<button class="btn" onClick=${() => turn(page.next)}>Later changes</button>` : null}
     </div>` : null;
+  const openingBlock = opening?.items.length ? html`<div><${Items} items=${opening.items} /></div>` : html`<p>No opening items available.</p>`;
   return html`<div class="return-review" aria-label="Recorded changes" role="region" tabindex="0">
     ${compare ? html`<${ReturnComparison} key=${query} opening=${opening} finish=${finalPlan} changes=${complete ? changes : []}
       partial=${!!partial} pages=${page} evidence=${evidence} compact=${!!selected} />` : html`
       <p class="note">Player claims · Select a picture to inspect the recorded step and plan.</p>
-      <h3>At the start${opening ? ' · r' + opening.revision : ''}</h3>
-      ${opening?.items.length ? html`<div><${Items} items=${opening.items} /></div>` : html`<p>No opening items available.</p>`}
+      ${selected ? html`<details><summary>At the start${opening ? ' · r' + opening.revision : ''}${opening?.items.length ? ` (${opening.items.length} ${opening.items.length === 1 ? 'item' : 'items'})` : ''}</summary>${openingBlock}</details>`
+        : html`<h3>At the start${opening ? ' · r' + opening.revision : ''}</h3>${openingBlock}`}
     `}
     ${!complete ? html`<p class="note">Waiting for the full story.</p>` : null}
     ${selected ? html`<${Moment} change=${selected} evidence=${evidence} navigation=${navigation} />`
@@ -191,6 +317,11 @@ export function CatchUp({run, onStep}) {
     ${!selected ? navigation : null}
     ${!compare && finalPlan?.items.length ? html`<div class="return-outstanding"><b>Still on the plan at finish · r${finalPlan.revision}</b>
       <${Items} items=${finalPlan.items} /></div>` : null}
+    ${otherClosed.length ? html`<div class="return-picks watch-closed-picks" aria-label="Other closed or dropped updates">
+      <span class="note">Other closed/dropped:</span>
+      ${otherClosed.map(c => html`<button type="button" key=${c.mark.id} data-closed-pick=${c.plan.revision} onClick=${() => setChoice(c.mark.id)}>
+        ${c.closed.map(i => `${i.id} ${i.closed_as}`).join(', ')} · r${c.plan.revision}</button>`)}
+    </div>` : null}
     ${selected ? html`<div class="return-next">
       ${changes.slice(next, next + 2).map(c => html`
         <button type="button" key=${c.mark.id} data-next-change=${c.plan.revision} onClick=${() => setChoice(c.mark.id)}>

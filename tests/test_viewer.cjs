@@ -106,8 +106,8 @@ test('Watch catch-up distinguishes the recorded frame from the later plan withou
   await page.keyboard.press('Enter');
   await S.visible(page, '.return-review [data-change="1"]');
   const review = await text('.return-review');
-  assert.match(review, /At the start · r0.*p1 · active Reach the trailhead/s);
-  assert.match(review, /r0 → r1.*p1 · marked done.*p2 · active.*Plan claim · Fact · fact-water.*p3 · parked.*#2 · r0.*Recorded inputs · #2.*Survey the trail/s);
+  assert.match(review, /At the start · r0 \(1 item\).*r0 → r1.*p1 · marked done.*p2 · active.*Plan claim · Fact · fact-water.*p3 · parked.*#2 · r0.*Recorded inputs · #2.*Survey the trail/s);
+  assert.match(await page.$eval('.return-review > details', n => n.textContent), /p1 · active Reach the trailhead/);
   assert.equal(await S.noOverflow(page), true);
   assert.equal(await page.evaluate(async () => (await import('/app/data.js')).followingLive()), true);
   await S.until(page, () => document.querySelector('.return-frame[data-step="2"] img')?.naturalWidth > 0);
@@ -143,13 +143,90 @@ test('return comparisons withhold stale plans, ambiguous inputs and conflicting 
     const earlier = {...anchor, source_id:'earlier', seq:1, order:anchor.order - 1};
     prior.items.find(i => i.id === change.closed[0].id).refs = [{kind:'source_id', id:earlier.source_id}];
     const [group] = choices([{...change, prior}], [earlier, anchor]);
+    const dup = {...mark, id: mark.id + 999999, order: mark.order + 1};
+    const conflict = {...mark, id: mark.id + 999998, order: mark.order + 1, commit_sha256: 'f'.repeat(64)};
     return [group.rows.some(([row]) => row === earlier), group.rows.some(([row]) => row === anchor),
-      !!anchor, !!changed({...anchor, tool:'computer_result'}).anchor, !!changed(mark),
+      !!anchor, !!changed({...anchor, tool:'computer_result'}).anchor, !!changed(conflict), !!changed(dup),
       !!carried(current, previous, opening), !!carried(current, {...previous, session:current.session}, opening),
       !!carried(current, {...previous, labels:{...labels, world:'other'}}, opening),
       !!carried({...current, started_wall:2}, previous, opening), !!carried(current, previous, {...opening, working_state_sha256:'other'})];
   });
-  assert.deepEqual(checks, [true, true, true, false, false, true, false, false, false, false]);
+  assert.deepEqual(checks, [true, true, true, false, false, true, true, false, false, false, false]);
+});
+
+test('planEpisode recovers contiguous active refs, reads, and pre-cut inputs without leaking pre-activation reads', async () => {
+  await open();
+  const result = await page.evaluate(async () => {
+    const {planEpisode} = await import('/app/catchup.js');
+    const actor = 'actor-1';
+    const mk = (rev, cause, wall, order, sha, csha, items) => ({
+      snap: {source: 'commit', actor, revision: rev, wall_time: wall, working_state_sha256: sha, commit: {cause}, items},
+      status: {included: true, status: 'verified', actor, revision: rev, wall_time: wall, working_state_sha256: sha, commit_sha256: csha},
+      mark: {id: rev, event: 'working-state-commit', actor, revision: rev, wall, order, working_state_sha256: sha, commit_sha256: csha},
+    });
+    const m99 = mk(99, 'cut', 90, 90, 's99', 'c99', [{id: 'p7', status: 'active', refs: []}]);
+    const m100 = mk(100, 'update_plan', 100, 100, 's100', 'c100', [{id: 'p14', status: 'active', refs: [{kind: 'fact_id', id: 'F:125'}]}]);
+    const m101 = mk(101, 'cut', 110, 110, 's101', 'c101', [{id: 'p14', status: 'active', refs: [{kind: 'fact_id', id: 'F:125'}]}]);
+    const m102 = mk(102, 'update_plan', 120, 120, 's102', 'c102', [{id: 'p14', status: 'active', refs: [{kind: 'source_id', id: 'src-1'}]}]);
+    const m103 = mk(103, 'cut', 130, 130, 's103', 'c103', [{id: 'p14', status: 'active', refs: [{kind: 'source_id', id: 'src-1'}]}]);
+    const m104 = mk(104, 'update_plan', 140, 140, 's104', 'c104', [{id: 'p7', status: 'active', refs: []}]);
+    const readPre = {id: 1, entry_kind: 'step', actor, tool: 'player_knowledge_read', wall: 95, order: 95, seq: 490, exact_step: false, request_id: 'req-pre', arguments_preview: '{"id_or_title":"pre-p14"}'};
+    const readIn = {id: 2, entry_kind: 'step', actor, tool: 'player_knowledge_read', wall: 115, order: 115, seq: 495, exact_step: false, request_id: 'req-541', arguments_preview: '{"id_or_title":"F:125"}'};
+    const input500 = {id: 3, entry_kind: 'step', actor, tool: 'computer_input', wall: 125, order: 125, seq: 500, exact_step: true, keys: ['ENTER']};
+    const input501 = {id: 4, entry_kind: 'step', actor, tool: 'computer_input', wall: 135, order: 135, seq: 501, exact_step: true, keys: ['j']};
+    const all = [m99, m100, m101, m102, m103, m104];
+    const feed = [...all.map(m => m.mark), readPre, readIn, input500, input501].sort((a, b) => a.order - b.order);
+    const ep = planEpisode({prior: m103.snap, mark: m104.mark, plan: m104.snap}, all.map(m => m.snap), all.map(m => m.status), feed, true);
+    return {
+      start: ep.episodeStartRev,
+      refs: ep.earlierRefs,
+      reads: ep.earlierReads.map(r => r.row.request_id + '@' + r.range),
+      preCut: ep.preCutInputs.map(r => r.row.seq),
+      boundaryKnown: ep.boundaryKnown,
+    };
+  });
+  assert.deepEqual(result, {
+    start: 100,
+    refs: [{kind: 'fact_id', id: 'F:125', firstRev: 100, lastRev: 101}],
+    reads: ['req-541@r101→r102'],
+    preCut: [500],
+    boundaryKnown: true,
+  });
+});
+
+test('RecordedInput bounds concurrent feed?source= fetches to two in flight', async () => {
+  await open();
+  const seen = await page.evaluate(async () => {
+    const origFetch = window.fetch;
+    let inFlight = 0, maxInFlight = 0, total = 0;
+    window.fetch = async (url, opts) => {
+      if (String(url).includes('feed?source=')) {
+        inFlight++;
+        total++;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        await new Promise(r => setTimeout(r, 40));
+        inFlight--;
+        return new Response(JSON.stringify({schema: (await import('/app/contracts.js')).SPECTATOR_VIEW, session: 's', source_id: 's-1', matches: [], truncated: false}), {status: 200, headers: {'Content-Type': 'application/json'}});
+      }
+      return origFetch(url, opts);
+    };
+    const {store} = await import('/app/data.js');
+    const prev = store.summary;
+    store.summary = {...prev, session: 's', state: 'final', evaluator_freshness: null};
+    const {render, html} = await import('/app/ui.js');
+    const {RecordedInputs} = await import('/app/return.js');
+    const host = document.createElement('div');
+    document.body.append(host);
+    const rows = [1, 2, 3, 4].map(n => ({id: n, seq: n, actor: 'a1', operation_id: 'op' + n, source_id: `s-${n}`, request_id: 'r' + n, tool_call_id: 'c' + n, keys: ['j'], intent: 'test'}));
+    render(html`<${RecordedInputs} inputs=${rows} startKnown=${true} />`, host);
+    await new Promise(r => setTimeout(r, 260));
+    host.remove();
+    store.summary = prev;
+    window.fetch = origFetch;
+    return {maxInFlight, total};
+  });
+  assert.ok(seen.total >= 4, JSON.stringify(seen));
+  assert.ok(seen.maxInFlight <= 2, JSON.stringify(seen));
 });
 
 test('recorded Watch keeps an earlier disposition above the fold and retains both input endpoints', {timeout: 30000}, async t => {
@@ -189,6 +266,7 @@ test('recorded Watch keeps an earlier disposition above the fold and retains bot
   const disposition = '[data-change="25"] [data-disposition]';
   await S.visible(page, disposition);
   assert.match(await text(disposition), /r24 → r25.*marked done.*Plan claim · Fact · trail-water-fact/s);
+  assert.match(await page.$eval('.return-outstanding', n => n.textContent), /r49.*Plan claim · Fact · trail-water-fact/s);
   const fit = await page.evaluate(selector => {
     const card = document.querySelector(selector).getBoundingClientRect();
     const review = document.querySelector('.return-review').getBoundingClientRect();
