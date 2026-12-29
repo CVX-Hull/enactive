@@ -89,7 +89,7 @@ route returns PNG on success. The 4 MiB cap applies to both formats. Use the ses
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 This version is the single current contract shared by producer and browser, migrated together
 with no pre-`#1701` fallback path (`S-MIGRATION`): `#1701` added `commits.start` (zero-based
-integer, `0` on an empty page) and `tail-notice` `lines` (array of up to eight `{kind, text}`
+integer; `0` or `total` on an empty page, matching the route specification below) and `tail-notice` `lines` (array of up to eight `{kind, text}`
 rows, `[]` when none are recorded), both always emitted by current producers. Any incompatible
 rename, removal, or meaning change increments the schema literal and fails the browser's version
 check cleanly.

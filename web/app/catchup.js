@@ -306,7 +306,10 @@ export function CatchUp({run, onStep}) {
   const [after, setAfter] = useState(null);
   const [choice, setChoice] = useState(null);
   const [jump, setJump] = useState(null);
-  const query = jump ? (jump.commitAfter != null ? '?commit_after=' + jump.commitAfter : '?before_wall=' + jump.wall) : after === null ? '' : '?commit_after=' + after;
+  const query = jump
+    ? (jump.actorAfter != null ? `?actor_after=${jump.actorAfter}&actor_limit=1&commit_after=${jump.commitAfter}`
+      : jump.commitAfter != null ? '?commit_after=' + jump.commitAfter : '?before_wall=' + jump.wall)
+    : after === null ? '' : '?commit_after=' + after;
   // Keep the latest page mounted so `before_wall` jumps still retain opening and final plans without weakening temporal paging.
   const latest = useView(runPath(run, 'working-state'), store.summary?.live ? 5000 : 0);
   const paged = useView(query ? runPath(run, 'working-state' + query) : null, 0);
@@ -349,13 +352,16 @@ export function CatchUp({run, onStep}) {
           const target = earlier.find(row => String(row.id) === e.currentTarget.value);
           if (target) {
             setChoice(null);
-            // Resolve the target's exact commit offset whenever the full latest commit index is loaded,
-            // including earlier tie groups, and start one slot earlier so its predecessor closure stays on the page.
+            // Resolve the target's exact commit offset in its own actor window when outside the newest window,
+            // or across the newest actor window otherwise, switching to `commit_after` only when a tie group would
+            // push the target or its predecessor off the `before_wall` slice.
             const latestActors = new Set((latest.data.snapshots || []).filter(s => s.actor).map(s => s.actor));
+            const omittedActor = !!(latest.data.actors?.omitted && !latestActors.has(target.actor));
+            const actorMatch = omittedActor && /^actor-([1-9][0-9]*)$/.exec(target.actor);
             const dedup = new Map();
             for (const row of store.feed) {
               if (row.event !== 'working-state-commit') continue;
-              if (latest.data.actors?.omitted && !latestActors.has(row.actor)) continue;
+              if (omittedActor ? row.actor !== target.actor : latest.data.actors?.omitted && !latestActors.has(row.actor)) continue;
               const key = `${row.actor}:${row.revision}:${row.commit_sha256}`;
               const seen = dedup.get(key);
               if (!seen || row.order < seen.order) dedup.set(key, row);
@@ -365,13 +371,16 @@ export function CatchUp({run, onStep}) {
             const targetKey = `${target.actor}:${target.revision}:${target.commit_sha256}`;
             const pos = ordered.findIndex(r => `${r.actor}:${r.revision}:${r.commit_sha256}` === targetKey);
             const commitLimit = 24;
-            if (ordered.length === latest.data.commits?.total && pos >= 0) {
-              // Keep `before_wall` whenever it already includes both target and predecessor; switch to `commit_after`
-              // only when a tie group would push the target or its predecessor off the `before_wall` slice.
+            if (pos >= 0 && (omittedActor || ordered.length === latest.data.commits?.total)) {
               const end = ordered.findLastIndex(r => Number.isFinite(r.wall) && r.wall <= target.wall) + 1;
               const defaultStart = Math.max(0, end - commitLimit);
               const needPos = Math.max(0, pos - 1);
-              setJump(needPos < defaultStart ? {...target, commitAfter: needPos} : target);
+              if (needPos < defaultStart) {
+                setJump(actorMatch ? {...target, actorAfter: Number(actorMatch[1]) - 1, commitAfter: needPos}
+                  : {...target, commitAfter: needPos});
+              } else {
+                setJump(target);
+              }
             } else {
               const tiedBefore = page.previous != null && Number.isFinite(first) && target.wall === first;
               setJump(tiedBefore ? {...target, commitAfter: page.previous} : target);

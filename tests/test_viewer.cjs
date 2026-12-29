@@ -358,8 +358,8 @@ test('changeInterval uses canonical marks and rejects same-revision conflicts', 
     const lateDup = changeInterval({mark: r3, anchor: inp, prior: snaps[1]}, snaps, statuses, [r1, r2, inp, dupR1, r3], true);
     const badR2 = mkMark(1, 2, 'bad', 'badc', 20);
     const conflict = changeInterval({mark: r3, anchor: inp, prior: snaps[1]}, snaps, statuses, [badR2, r2, inp, r3], true);
-    const badR1a = mkMark(0, 1, 'bad1a', 'c1a', 10);
-    const badR1b = mkMark(1, 1, 'bad1b', 'c1b', 10);
+    const badR1a = mkMark(0, 1, 'bad1', 'c1a', 10);
+    const badR1b = mkMark(1, 1, 'bad1', 'c1b', 10);
     const olderConflict = changeInterval({mark: r3, anchor: inp, prior: snaps[1]}, snaps, statuses, [badR1a, badR1b, r2, inp, r3], true);
     return {
       lateDupStart: lateDup.startKnown, lateDupPrev: lateDup.previous?.revision, lateDupFrame: lateDup.frame?.seq,

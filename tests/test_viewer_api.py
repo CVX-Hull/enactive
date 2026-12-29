@@ -4615,17 +4615,20 @@ def test_working_state_summary_abstains_on_contradictory_earlier_finish(tmp_path
     info = RunInfo(SESSION, 'contra', tmp_path / 'e.sqlite3', run_dir, {}, {}, {}, 0, 0.0)
     assert working_state_summary(info, host)['final'] is None
     # A later untraced actor directory (ordered numerically, not lexically) prevents an earlier finish from being final.
-    untraced_host = HostProjection(working_state_events=[fin], directories={'actor-9': 'actor-9'}, untraced=('actor-10',))
-    assert working_state_summary(info, untraced_host)['final'] is None
     fin9 = SimpleNamespace(actor='actor-9', wall=10.0, fields=dict(event='player-finish', working_state_sha256='a' * 64, request_id='r1'))
     fin10 = SimpleNamespace(actor='actor-10', wall=20.0, fields=dict(event='player-finish', working_state_sha256='b' * 64, request_id='r2'))
+    untraced_host = HostProjection(working_state_events=[fin9], directories={'actor-9': 'actor-9'}, untraced=('actor-10',))
+    assert working_state_summary(info, untraced_host)['final'] is None
     traced_host = HostProjection(working_state_events=[fin9, fin10], directories={'actor-9': 'actor-9', 'actor-10': 'actor-10'})
     assert working_state_summary(info, traced_host)['final']['actor'] == 'actor-10'
 
 
-def test_feed_preview_withholds_unc_and_semicolon_paths_and_record_checks_actor():
+def test_feed_preview_withholds_unc_and_semicolon_paths_and_record_checks_actor(tmp_path):
     import sqlite3
     from types import SimpleNamespace
+    from harness.computer.protocol import GEOMETRY_KEYS
+    from harness.evaluation.core.derive import describe_actions
+    from harness.player.contracts import OPERATION_SCHEMA
     from harness.viewer.catalog import public
     from harness.viewer.feed import Steps, _receipt_match, from_record, preview
 
@@ -4634,15 +4637,32 @@ def test_feed_preview_withholds_unc_and_semicolon_paths_and_record_checks_actor(
     assert public(rendered) == rendered
     assert public('/tmp/alpha;secret/state.json') == '[path withheld]'
     assert public('a=/tmp/foo; b=2') == 'a=[path withheld]; b=2'
-    # Pre-serialization redaction must still trigger receipt abstention on raw redacted arguments.
-    step = SimpleNamespace(actor='actor-1', seq=1, operation_id='op1', source_id='s-1')
-    call = SimpleNamespace(
-        tool='computer_input', actor='actor-1', arguments={'actions': [{'type': 'type', 'text': '/tmp/example'}]},
-        result={'schema': 'player-computer-operation/1', 'seq': 1},
-    )
-    shown = {'status': 'ok', 'request_id': 'r1', 'tool_call_id': 'c1', 'arguments_omitted_characters': 0,
-             'arguments_preview': '{"actions":[{"type":"type","text":"[path withheld]"}]}'}
-    assert _receipt_match('sess', step, 'input', 'a' * 64, [], call, shown) is False
+    # Plain-text control passes _receipt_match, while pre- and post-serialization redaction both abstain.
+    run = Run(tmp_path / 'rmatch')
+    actor = run.actor()
+    op = run.step(actor, 'input', [{'type': 'text', 'text': 'hello world'}], F('in_play', fill=1), request=False)
+    source = dict(run.records[op]['source'], state='retained')
+    sha = source['sha256']
+    frame = {k: source[k] for k in ('capture_id', 'presented_ms', *GEOMETRY_KEYS)}
+    frame['name'] = 'frame-1.png'
+    receipts = [
+        dict(schema='computer-receipt/2', id=f'{1:032x}', session=SESSION, disposition='delivered', emitted_events=1, reason='fixture', frame=None),
+        dict(schema='computer-receipt/2', id=f'{2:032x}', session=SESSION, disposition='delivered', emitted_events=0, reason='fixture', frame=frame),
+    ]
+    step = SimpleNamespace(actor=actor, seq=1, operation_id=op, source_id=source['source_id'])
+    def check(text_val):
+        actions = [{'type': 'text', 'text': text_val}]
+        args = {'actions': actions}
+        pv, omitted = preview(args)
+        call = SimpleNamespace(tool='computer_input', actor=actor, arguments=args,
+                               result=dict(schema=OPERATION_SCHEMA, session=SESSION, actor_id=actor, seq=1,
+                                           kind='input', status='completed', operation_id=op, source=source, receipts=receipts))
+        shown = {'status': 'ok', 'request_id': 'r1', 'tool_call_id': 'c1', 'arguments_omitted_characters': omitted,
+                 'arguments_preview': pv}
+        return _receipt_match(SESSION, step, 'input', sha, describe_actions(actions), call, shown)
+    assert check('hello world') is True
+    assert check('/tmp/example') is False
+    assert check(r'\server\dir') is False
 
     conn = sqlite3.connect(':memory:')
     conn.execute('CREATE TABLE steps (seq INTEGER, operation_id TEXT, actor TEXT, wall REAL, decision INTEGER, game_time INTEGER, mode TEXT, source_id TEXT)')
