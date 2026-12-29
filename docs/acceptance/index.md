@@ -14,6 +14,7 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2026-12-29 | [How to model run length and avoid wasted live spend after #1691?](2026-12-29-empirical-run-modeling-and-sequential-sizing-445.md) | study | 20-attempt census, 4-long-run $0 audit, Hierarchical Bayesian Monte Carlo run-sizing model, EVSI sequential protocol, and ready-to-price Life 1 Shelter parameters at bafb55ca (#445, #1690, #143) | historical |
 | 2026-12-28 | [When the survivor changes course](2026-12-28-when-to-change-course-1672.md) | review | Visible effects, planning notices and response time in five campaign pairs, with a separate reader exercise at 150a509d (#1672–#1675) | historical |
 | 2026-12-28 | [How long must runs be to move forward after #1691?](2026-12-28-run-sizing-and-next-steps-assessment-445.md) | review | Cross-campaign run-length sizing, player-route economics, and next-step assessment after #1548–#1691 at 1d07a338 (#445, #164, #143) | historical |
 | 2026-12-28 | [What could an earlier survivor teach about keeping the water?](2026-12-28-learning-from-predecessors-1685.md) | review | Replay of 208 searches, container failures in two lives and controlled corrections at 346f1e35 (#1685–#1689) | historical |
