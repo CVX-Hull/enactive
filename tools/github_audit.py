@@ -54,6 +54,10 @@ _REST_STATE_REASONS = {
 _PROJECT_FIELD_NAMES = ("Status", "Priority", "Horizon")
 
 
+class GraphQLFetchError(ValueError):
+    """Raised when the GraphQL transport returns an error or invalid payload."""
+
+
 def _gh_json(*args: str):
     result = subprocess.run(["gh", *args], capture_output=True, text=True, check=True)
     return json.loads(result.stdout)
@@ -93,10 +97,17 @@ def _rest_project_item(raw_item: dict, *, owner: str, project: int) -> dict:
 
 def _fetch_details_graphql(repo: str, owner: str, project: int,
                            opened: list[dict], closed: list[dict]) -> tuple[dict, dict]:
-    project_listing = _gh_json(
-        "project", "item-list", str(project), "--owner", owner,
-        "--query", f"repo:{repo} is:issue is:open", "--limit", "100", "--format", "json"
-    )
+    try:
+        project_listing = _gh_json(
+            "project", "item-list", str(project), "--owner", owner,
+            "--query", f"repo:{repo} is:issue is:open", "--limit", "100", "--format", "json"
+        )
+    except json.JSONDecodeError as error:
+        raise GraphQLFetchError(f"Invalid JSON from gh project item-list: {error}") from error
+    if (not isinstance(project_listing, dict)
+            or not isinstance(project_listing.get("items"), list)
+            or not isinstance(project_listing.get("totalCount"), int)):
+        raise GraphQLFetchError("GraphQL project listing returned an unexpected payload.")
     repo_owner, repo_name = repo.split("/")
     numbers = sorted({issue["number"] for issue in opened + closed})
     details = {}
@@ -105,14 +116,22 @@ def _fetch_details_graphql(repo: str, owner: str, project: int,
         batch = numbers[start:start + 20]
         fields = "\n".join(f"issue{number}: issue(number: {number}) {{ {ISSUE_FIELDS} }}" for number in batch)
         query = "query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) {" + fields + "} }"
-        result = _gh_json("api", "graphql", "-f", f"query={query}", "-f", f"owner={repo_owner}", "-f", f"repo={repo_name}")
+        try:
+            result = _gh_json("api", "graphql", "-f", f"query={query}", "-f", f"owner={repo_owner}", "-f", f"repo={repo_name}")
+        except json.JSONDecodeError as error:
+            raise GraphQLFetchError(f"Invalid JSON from GraphQL response: {error}") from error
+        if not isinstance(result, dict):
+            raise GraphQLFetchError("GraphQL returned a non-object payload.")
         if result.get("errors"):
-            raise ValueError(f"GraphQL errors: {result['errors']}")
-        issues = result["data"]["repository"]
+            raise GraphQLFetchError(f"GraphQL errors: {result['errors']}")
+        data = result.get("data")
+        issues = data.get("repository") if isinstance(data, dict) else None
+        if not isinstance(issues, dict):
+            raise GraphQLFetchError("GraphQL omitted data.repository.")
         for number in batch:
-            issue = issues[f"issue{number}"]
+            issue = issues.get(f"issue{number}")
             if issue is None:
-                raise ValueError(f"GraphQL omitted issue #{number}.")
+                raise GraphQLFetchError(f"GraphQL omitted issue #{number}.")
             details[number] = issue
     return details, project_listing
 
@@ -168,16 +187,31 @@ def _fetch_details_rest(repo: str, owner: str, project: int,
     details = {}
     for issue in opened + closed:
         number = issue["number"]
-        sub_total = (issue.get("sub_issues_summary") or {}).get("total", 0)
-        blocked_by = (issue.get("issue_dependencies_summary") or {}).get("blocked_by", 0)
+        sub_summary = issue.get("sub_issues_summary")
+        sub_total = sub_summary.get("total") if isinstance(sub_summary, dict) else None
+        if not isinstance(sub_total, int) or isinstance(sub_total, bool):
+            sub_total = None
+        dep_summary = issue.get("issue_dependencies_summary")
+        blocked_by = dep_summary.get("blocked_by") if isinstance(dep_summary, dict) else None
+        if not isinstance(blocked_by, int) or isinstance(blocked_by, bool):
+            blocked_by = None
+        blocking = dep_summary.get("blocking") if isinstance(dep_summary, dict) else None
+        if not isinstance(blocking, int) or isinstance(blocking, bool):
+            blocking = None
+        has_state_reason = "state_reason" in issue
+        raw_state_reason = issue.get("state_reason")
+        state_reason_unknown = not has_state_reason or (
+            raw_state_reason is not None and raw_state_reason not in _REST_STATE_REASONS
+        )
         project_nodes = items_by_number.get(number, [])
         details[number] = {
             "number": number,
-            "stateReason": _REST_STATE_REASONS.get(issue.get("state_reason")),
+            "stateReason": _REST_STATE_REASONS.get(raw_state_reason),
+            "stateReasonUnknown": state_reason_unknown,
             "parent": None,
             "subIssues": {"totalCount": sub_total, "nodes": None},
             "blockedBy": {"totalCount": blocked_by, "nodes": None},
-            "blocking": {"totalCount": (issue.get("issue_dependencies_summary") or {}).get("blocking", 0), "nodes": None},
+            "blocking": {"totalCount": blocking, "nodes": None},
             "issueDependenciesSummary": {"blockedBy": blocked_by},
             "projectItems": {
                 "totalCount": len(project_nodes),
@@ -202,7 +236,7 @@ def fetch_snapshot(repo: str, owner: str, project: int, recent_closed: int, *, a
     try:
         details, project_listing = _fetch_details_graphql(repo, owner, project, opened, closed)
         return dict(opened=opened, closed=closed, details=details, project_listing=project_listing, api="graphql")
-    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+    except (subprocess.CalledProcessError, GraphQLFetchError):
         details, project_listing = _fetch_details_rest(repo, owner, project, opened, closed)
         return dict(opened=opened, closed=closed, details=details, project_listing=project_listing, api="rest")
 
@@ -275,9 +309,14 @@ def audit_snapshot(snapshot: dict, *, owner: str = "CVX-Hull", project: int = 2)
 
             labels = {label["name"].casefold() for label in issue["labels"]}
             is_outcome = "outcome" in labels
-            is_leaf = not is_outcome and info["subIssues"]["totalCount"] == 0
+            sub_count = info["subIssues"]["totalCount"]
+            if not is_outcome and sub_count is None:
+                warnings.append(f"#{number}: REST response omitted sub_issues_summary; leaf classification skipped.")
+            is_leaf = not is_outcome and sub_count == 0
             if not opened:
-                if is_leaf and not project_truncated and info["stateReason"] == "COMPLETED" and "Done" not in statuses:
+                if is_leaf and info.get("stateReasonUnknown"):
+                    warnings.append(f"#{number}: REST response omitted or returned unknown state_reason; completed-issue check skipped.")
+                elif is_leaf and not project_truncated and info["stateReason"] == "COMPLETED" and "Done" not in statuses:
                     findings.append(f"#{number}: closed as completed and missing Project #{project} Done status.")
                 continue
 
@@ -292,13 +331,19 @@ def audit_snapshot(snapshot: dict, *, owner: str = "CVX-Hull", project: int = 2)
             status, priority, horizon = ((item.get(field) or {}).get("name")
                                          for field in ("status", "priority", "horizon"))
             by_label = bool(labels & ATTENTION_LABELS)
-            by_dependency = info["issueDependenciesSummary"]["blockedBy"] > 0
-            if "blocked" in labels or by_dependency:
-                blocked.append(number)
-            if by_label and not by_dependency:
-                label_only.append(number)
-            if by_dependency and not by_label:
-                dependency_only.append(number)
+            blocked_by_count = info["issueDependenciesSummary"]["blockedBy"]
+            if blocked_by_count is None:
+                warnings.append(f"#{number}: REST response omitted issue_dependencies_summary; dependency classification skipped.")
+                if "blocked" in labels:
+                    blocked.append(number)
+            else:
+                by_dependency = blocked_by_count > 0
+                if "blocked" in labels or by_dependency:
+                    blocked.append(number)
+                if by_label and not by_dependency:
+                    label_only.append(number)
+                if by_dependency and not by_label:
+                    dependency_only.append(number)
 
             if is_outcome:
                 outcomes[horizon if horizon in HORIZONS else "Other or missing"].append(number)

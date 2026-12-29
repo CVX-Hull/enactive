@@ -314,18 +314,19 @@ def test_fetch_rest_maps_project_items_and_audits_cleanly(monkeypatch, owner_typ
     assert not any(call[0] == "project" or call[:2] == ("api", "graphql") for call in calls)
 
 
-@pytest.mark.parametrize("failure", [
-    subprocess.CalledProcessError(1, ["gh"], stderr="API rate limit already exceeded"),
-    ValueError("GraphQL errors: [{'type': 'RATE_LIMITED'}]"),
-])
-def test_fetch_auto_falls_back_to_rest_when_graphql_fails(monkeypatch, failure):
+@pytest.mark.parametrize("failure_mode", ["subprocess", "graphql_errors"])
+def test_fetch_auto_falls_back_to_rest_when_graphql_fails(monkeypatch, failure_mode):
     def gh_json(*args):
         if args == ("api", "--paginate", "--slurp", "repos/org/repo/issues?state=open&per_page=100"):
             return [[{"number": 5, "labels": [], "body": BRIEF, "assignees": [{"login": "lead"}],
                       "sub_issues_summary": {"total": 0},
                       "issue_dependencies_summary": {"blocked_by": 0, "blocking": 0}}]]
         if args[0] == "project":
-            raise failure
+            if failure_mode == "subprocess":
+                raise subprocess.CalledProcessError(1, ["gh"], stderr="API rate limit already exceeded")
+            return {"items": [], "totalCount": 0}
+        if args[:2] == ("api", "graphql"):
+            return {"errors": [{"type": "RATE_LIMITED"}]}
         if args == ("api", "users/lead"):
             return {"login": "lead", "type": "User"}
         if args == ("api", "--paginate", "--slurp", "users/lead/projectsV2/7/fields?per_page=100"):
@@ -341,6 +342,62 @@ def test_fetch_auto_falls_back_to_rest_when_graphql_fails(monkeypatch, failure):
     assert report["leaf_counts"] == {"Ready": 0, "In progress": 0, "Backlog": 1}
     assert report["findings"] == []
     assert report["warnings"] == []
+
+
+def test_fetch_auto_surfaces_programmer_errors_from_graphql_path(monkeypatch):
+    monkeypatch.setattr(audit, "_fetch_issues_rest", lambda repo, recent: ([], []))
+
+    def broken_graphql(*args):
+        raise TypeError("unexpected programmer bug")
+
+    monkeypatch.setattr(audit, "_fetch_details_graphql", broken_graphql)
+    with pytest.raises(TypeError, match="unexpected programmer bug"):
+        audit.fetch_snapshot("org/repo", "lead", 7, 0, api="auto")
+
+
+def test_fetch_rest_warns_and_skips_incomplete_checks_when_optional_fields_omitted(monkeypatch):
+    def gh_json(*args):
+        if args == ("api", "--paginate", "--slurp", "repos/org/repo/issues?state=open&per_page=100"):
+            return [[{
+                "number": 20,
+                "labels": [{"name": "blocked"}],
+                "body": BRIEF,
+                "assignees": [{"login": "lead"}],
+            }]]
+        if args == ("api", "repos/org/repo/issues?state=closed&sort=updated&direction=desc&per_page=100"):
+            return [{
+                "number": 21,
+                "closed_at": "2026-12-29T00:00:00Z",
+                "labels": [],
+                "body": BRIEF,
+                "assignees": [{"login": "lead"}],
+                "sub_issues_summary": {"total": 0},
+            }]
+        if args == ("api", "users/lead"):
+            return {"login": "lead", "type": "User"}
+        if args == ("api", "--paginate", "--slurp", "users/lead/projectsV2/7/fields?per_page=100"):
+            return [[{"id": 1, "name": "Status"}, {"id": 2, "name": "Priority"}]]
+        if args[:3] == ("api", "--paginate", "--slurp") and args[3].startswith("users/lead/projectsV2/7/items?"):
+            parsed = urlsplit(args[3])
+            params = parse_qs(parsed.query)
+            if params["q"] == ["repo:org/repo is:issue is:open"]:
+                return [[_rest_item(20)]]
+            if params["q"] == ["repo:org/repo is:issue #21"]:
+                return [[_rest_item(21, status="Backlog")]]
+        raise AssertionError(f"Unexpected call: {args}")
+
+    monkeypatch.setattr(audit, "_gh_json", gh_json)
+    data = audit.fetch_snapshot("org/repo", "lead", 7, 1, api="rest")
+    report = audit.audit_snapshot(data, owner="lead", project=7)
+    assert report["findings"] == []
+    assert report["blocked"] == [20]
+    assert report["attention_label_only"] == []
+    assert report["attention_dependency_only"] == []
+    assert report["warnings"] == [
+        "#20: REST response omitted sub_issues_summary; leaf classification skipped.",
+        "#20: REST response omitted issue_dependencies_summary; dependency classification skipped.",
+        "#21: REST response omitted or returned unknown state_reason; completed-issue check skipped.",
+    ]
 
 
 def test_fetch_graphql_mode_does_not_fall_back(monkeypatch):
