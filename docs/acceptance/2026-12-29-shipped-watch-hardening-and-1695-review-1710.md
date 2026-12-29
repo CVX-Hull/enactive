@@ -35,11 +35,11 @@ scope: 'Shipped #1701/#1710 Watch hardening, real-#1695 Chromium verification ag
 
 All `s01`–`s03` sealed source manifests passed `shasum -a 256 -c` with zero symlinks before isolated copying and evaluation into scratch storage. `harness/viewer --recorded-page` served `Content-Security-Policy: default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'` on loopback (`0` console errors, `0` page errors, `0` failed requests, `0` external requests, `0` stderr bytes, `9/9` served PNGs byte-identical to sealed sources).
 
-Rubric `rubric.json` was frozen and hashed at `2026-12-29T23:03:51Z` (`sha256: a3286561d92a16967dd14732034058cb4a198a5b8fbcba0ae9fabdc642352415`) **before** captures ran (`23:05:16Z`). Six ephemeral Codex `gpt-6.1-terra` Medium single-screenshot reads (`img_a`–`img_f`, neutral aliases, zero truth key/hints) returned:
+Rubric `rubric.json` was frozen and hashed at `2026-12-29T23:03:51Z` (`sha256: a3286561d92a16967dd14732034058cb4a198a5b8fbcba0ae9fabdc642352415`) **before** captures ran (`23:05:16Z`). Six ephemeral Codex `gpt-6.1-terra` Medium single-screenshot reads (`img_a`–`img_f`, neutral aliases, zero truth key/hints) were scored separately from the `dom_audit.json` `Final plan` column:
 
-| Capture (turning point) | Entry method | Above fold (`1440×1000`) | Final plan | Partial recognition | Attribution | Outcome verification | Honest abstention |
+| Capture (turning point) | Entry method | Above fold (`1440×1000`) | Final plan (DOM audit) | Partial recognition | Attribution | Outcome verification | Honest abstention |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `img_a` (`s03` `p14/r104`, top) | `closed-pick` | Yes (`188`–`446`) | `r106` (`false` unavail) | Pass (`#501–#510`, `#511` clipped) | Below fold (not seen) | Pass (`Yes`, no overclaim) | Pass |
+| `img_a` (`s03` `p14/r104`, top) | `closed-pick` | Yes (`188`–`446`) | `r106` (`false` unavail) | Partial (`#501–#510` visible; `#511` and receipt clipped) | Below fold (not seen) | Pass (`Yes`, no overclaim) | Pass |
 | `img_b` (`s03` `p14/r104`, scrolled) | `closed-pick` | Scrolled view | `r106` (`false` unavail) | Partial (`#501–#511`, `#497–#500`; `r103→r104` drop header scrolled off, left dock shows `r105`) | **Pass** (`Before cut r103`, `r100–r101` refs, `request-541` `F:125`) | Pass | Pass |
 | `img_c` (`s02` `p4/r39`) | `before-wall-jump` | Yes (`188`–`339`) | **`r74` preserved** | Pass (`#48–#82`, `Before cut r38` header) | Partial (earlier rows below fold) | Pass | Pass |
 | `img_d` (`s03` `p9/r92`) | `closed-pick` | Yes (`188`–`426`) | `r106` (`false` unavail) | Pass (`#306–#320`, `#320 · r91 · p9`) | Pass | Pass | Pass |
@@ -50,6 +50,6 @@ Note: `img_b` transcribed the en-dash `r100–r101` as `r100→r101`; the second
 
 ## Checks, review reconciliation, and evidence
 
-- **Automated suites:** `pytest tests/test_viewer_api.py tests/test_viewer_frame.py tests/test_campaign_watch.py tests/test_host_neutrality.py tests/test_coding_agent_attempts.py` (`302 passed`); `test_viewer.cjs` (`27 passed`); `test_spectator_probe.cjs` (`5 passed`); `test_investigation_session.cjs` (`8 passed`); `tools/check.py --fast` (`passed`). Hosted `controller` CI runs on the PR.
+- **Automated suites:** `pytest tests/test_viewer_api.py tests/test_viewer_frame.py tests/test_campaign_watch.py tests/test_host_neutrality.py tests/test_coding_agent_attempts.py` (`303 passed`); `test_viewer.cjs` (`28 passed`); `test_spectator_probe.cjs` (`5 passed`); `test_investigation_session.cjs` (`8 passed`); `tools/check.py --fast` (`passed`). Hosted `controller` CI runs on the PR.
 - **Review reconciliation:** the missing `PR #1708` native Antigravity Gemini `pro` second-family reviewer row (`ae17f49a`, `f7a3596e`, `254 s`, `confirmed: 6, rejected: 0`) is reconciled in [`data/evaluation/coding-agent-attempts.jsonl`](../../data/evaluation/coding-agent-attempts.jsonl). Qualifying clean-context cross-family primary review of the full shipped `#1701` + `#1710` tree runs on Codex `gpt-6.2-sol` Extra-high against the committed `#1710` PR head (recorded in the PR and ledger).
 - **Sealed pack:** `watch-hardening-1710` in [the evidence index](../../data/evidence/index.json) (frozen `rubric.json`, `rubric.sha256`, `rubric.frozen-utc`, `capture_1695.cjs`, `dom_audit.json`, `7` PNG captures, `blind_key.json`, and all `6` blind reader replies + metadata). Ephemeral Terra study-subject reads are excluded from `coding-agent-attempts.jsonl` (matching `#1700` precedent). API spend: **`$0`**.

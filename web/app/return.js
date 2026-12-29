@@ -1,6 +1,6 @@
 // Watch evidence and recorded returns. A picture citation identifies a frame. Attribution is a separate check.
 import {html, useEffect, useLayoutEffect, useRef, useState, keyText} from './ui.js';
-import {store, selectedRun, framePath, runPath, viewerGet, useView, subscribeStore} from './data.js';
+import {store, selectedRun, framePath, runPath, viewerGet, useView, subscribeStore, RouteError} from './data.js';
 
 // Bound concurrent immutable `feed?source=` lookups per page so Watch limits pressure on the gateway's 8 forwarding slots.
 const MAX_SOURCE_FETCHES = 2;
@@ -23,10 +23,15 @@ function pumpSourceQueue() {
     viewerGet(job.path).then(data => {
       if (sourceCache.size >= SOURCE_CACHE_LIMIT) sourceCache.delete(sourceCache.keys().next().value);
       sourceCache.set(job.path, data);
-      job.resolve(data);
-    }, job.reject).finally(() => {
-      activeSourceFetches--;
       sourceInflight.delete(job.path);
+      job.resolve(data);
+    }, error => {
+      // Retire the failed job before notifying waiters so an immediate recovery retry never re-attaches to it.
+      if (sourceInflight.get(job.path) === job) sourceInflight.delete(job.path);
+      job.reject(error);
+    }).finally(() => {
+      activeSourceFetches--;
+      if (sourceInflight.get(job.path) === job) sourceInflight.delete(job.path);
       pumpSourceQueue();
     });
   }
@@ -67,24 +72,33 @@ function useQueuedSourceView(path) {
   const [state, setState] = useState({path: null, data: null, error: null});
   useEffect(() => {
     if (!path) return undefined;
-    let dead = false, failed = false, ok = store.viewerOk, active = null;
+    let dead = false, failed = false, failedEpoch = store.recoveryEpoch, active = null;
     const start = () => {
       if (sourceCache.has(path)) {
         failed = false;
         setState({path, data: sourceCache.get(path), error: null});
         return;
       }
+      const startEpoch = store.recoveryEpoch;
       failed = false;
       active = acquireSourceQueued(path);
       active.promise.then(
         data => { if (!dead) { failed = false; setState({path, data, error: null}); } },
-        error => { if (!dead) { failed = true; setState({path, data: null, error}); } },
+        error => {
+          if (!dead) {
+            failed = true;
+            failedEpoch = startEpoch;
+            if (!(error instanceof RouteError) && store.recoveryEpoch > startEpoch) {
+              start();
+              return;
+            }
+            setState({path, data: null, error});
+          }
+        },
       );
     };
     const unsubscribe = subscribeStore(() => {
-      const returned = store.viewerOk && !ok;
-      ok = store.viewerOk;
-      if (returned && failed && !dead) start();
+      if (failed && !dead && store.recoveryEpoch > failedEpoch) start();
     });
     start();
     return () => {

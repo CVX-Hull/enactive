@@ -100,7 +100,8 @@ def preview(arguments: dict) -> tuple[str | None, int]:
     shown = {k: v for k, v in arguments.items() if k != 'intent'}
     if not shown:
         return None, 0
-    text = json.dumps(shown, ensure_ascii=False, separators=(',', ':'), default=str)
+    # Withhold host paths on decoded values before JSON serialization so escaped UNC backslashes are scrubbed whole.
+    text = json.dumps(public(shown), ensure_ascii=False, separators=(',', ':'), default=str)
     return text[:PREVIEW_LIMIT], max(0, len(text) - PREVIEW_LIMIT)
 
 
@@ -233,11 +234,11 @@ def from_record(connection: sqlite3.Connection, steps: Steps, keys: dict[int, li
             'SELECT c.operation_id, c.wall, c.decision, c.actor, c.request_id, c.tool_call_id, c.tool, c.status, c.latency_ms, '
             'r.input_tokens, r.cache_read, r.cache_write, r.output_tokens FROM tool_calls c '
             'LEFT JOIN requests r ON r.actor = c.actor AND r.request_id = c.request_id ORDER BY c.wall, c.rowid'):
-        if operation is not None and operation in steps.by_operation:
-            calls.setdefault(operation, (decision, *call))
+        if operation is not None and (matched := steps.by_operation.get(operation)) is not None and matched.actor == actor:
+            calls.setdefault((actor, operation), (decision, *call))
         else:
             loose.append((wall, decision, actor, tuple(call)))
-    items = [dict(id=entry_id(s.seq), **recorded_step(s, keys, calls.get(s.operation_id))) for s in steps.rows]
+    items = [dict(id=entry_id(s.seq), **recorded_step(s, keys, calls.get((s.actor, s.operation_id)))) for s in steps.rows]
     anchors = sorted((s.wall, s.seq) for s in steps.rows if s.wall is not None)
     attached: dict[int, int] = {}
     for wall, decision, actor, call in loose:  # a call that made no step (a knowledge read, a refusal)

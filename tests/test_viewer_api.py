@@ -4602,7 +4602,7 @@ def test_feed_does_not_attach_another_actors_step_by_operation_id():
 
 
 def test_working_state_summary_abstains_on_contradictory_earlier_finish(tmp_path):
-    from harness.viewer.telemetry import working_state_summary
+    from harness.viewer.telemetry import HostProjection, working_state_summary
     from harness.viewer.catalog import RunInfo
     from types import SimpleNamespace
 
@@ -4611,6 +4611,31 @@ def test_working_state_summary_abstains_on_contradictory_earlier_finish(tmp_path
     (run_dir / 'manifest.json').write_text(json.dumps(dict(schema=CAMPAIGN_RUN, session=SESSION, context={}, files={})))
     fin = SimpleNamespace(actor='actor-1', wall=10.0, fields=dict(event='player-finish', working_state_sha256='a' * 64, request_id='r1'))
     later = SimpleNamespace(actor='actor-2', wall=20.0, fields=dict(event='working-state-commit', cause='update_plan', ordinal=2, revision=2, working_state_sha256='b' * 64, commit_sha256='c' * 64))
-    host = SimpleNamespace(working_state_events=[fin, later], directories={'actor-1': 'actor-1', 'actor-2': 'actor-2'})
+    host = HostProjection(working_state_events=[fin, later], directories={'actor-1': 'actor-1', 'actor-2': 'actor-2'})
     info = RunInfo(SESSION, 'contra', tmp_path / 'e.sqlite3', run_dir, {}, {}, {}, 0, 0.0)
     assert working_state_summary(info, host)['final'] is None
+    # A later untraced actor directory also prevents an earlier finish from becoming the run's final plan.
+    untraced_host = HostProjection(working_state_events=[fin], directories={'001': 'actor-1'}, untraced=('002',))
+    assert working_state_summary(info, untraced_host)['final'] is None
+
+
+def test_feed_preview_withholds_unc_and_semicolon_paths_and_record_checks_actor():
+    import sqlite3
+    from harness.viewer.catalog import public
+    from harness.viewer.feed import Steps, from_record, preview
+
+    rendered, _ = preview({'id_or_title': r'\\server\share\dir\file.json', 'other': '/tmp/alpha;secret/state.json'})
+    assert rendered == '{"id_or_title":"[path withheld]","other":"[path withheld]"}'
+    assert public(rendered) == rendered
+    assert public('/tmp/alpha;secret/state.json') == '[path withheld]'
+    assert public('a=/tmp/foo; b=2') == 'a=[path withheld]; b=2'
+
+    conn = sqlite3.connect(':memory:')
+    conn.execute('CREATE TABLE steps (seq INTEGER, operation_id TEXT, actor TEXT, wall REAL, decision INTEGER, game_time INTEGER, mode TEXT, source_id TEXT)')
+    conn.execute('INSERT INTO steps VALUES (1, "op-shared", "actor-1", 10.0, 1, 100, "in_play", "s-1")')
+    conn.execute('CREATE TABLE tool_calls (operation_id TEXT, wall REAL, decision INTEGER, actor TEXT, request_id TEXT, tool_call_id TEXT, tool TEXT, status TEXT, latency_ms INTEGER)')
+    conn.execute('INSERT INTO tool_calls VALUES ("op-shared", 11.0, 1, "actor-2", "r2", "c2", "computer_input", "ok", 5)')
+    conn.execute('CREATE TABLE requests (actor TEXT, request_id TEXT, input_tokens INTEGER, cache_read INTEGER, cache_write INTEGER, output_tokens INTEGER)')
+    items, _ = from_record(conn, Steps(conn), {1: ['j']})
+    step1 = next(row for row in items if row.get('exact_step'))
+    assert step1['actor'] == 'actor-1' and step1['request_id'] is None and step1['tool_call_id'] is None

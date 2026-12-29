@@ -555,11 +555,14 @@ def working_state_summary(info, host):
     events = host.working_state_events if host else []
     commits = [mark for mark in events if mark.fields['event'] == 'working-state-commit']
     lifecycle = [mark for mark in events if mark.fields['event'] in ('working-state-commit', 'handoff', 'player-finish')]
-    last_actor = next(reversed(host.directories.values()), None) if host and host.directories else None
+    # Include untraced directories so a later actor without a trace never leaves an earlier finish marked final.
+    all_dirs = sorted((*host.directories.keys(), *host.untraced)) if host else []
+    last_dir = all_dirs[-1] if all_dirs else None
+    last_actor = host.directories.get(last_dir) if host and last_dir is not None else None
     final_mark = None
     if lifecycle and lifecycle[-1].fields['event'] == 'player-finish':
         candidate = lifecycle[-1]
-        if last_actor is None or candidate.actor == last_actor:
+        if last_dir is None or (last_actor is not None and candidate.actor == last_actor):
             final_mark = candidate
     causes = Counter(mark.fields['cause'] for mark in commits)
     initial = state_metadata(working_state_input(info.run_dir, (), manifest.get('files')))

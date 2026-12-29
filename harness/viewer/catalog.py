@@ -30,11 +30,11 @@ DATA_DIR = Path(__file__).resolve().parents[2] / 'data' / 'evaluation'
 # UNC paths (\\server\share\...), key-prefixed `:/path` or `=/path`, POSIX (including interior commas),
 # and Windows drive paths. Space-containing path tails remain a documented limitation to avoid swallowing prose.
 HOST_PATH = re.compile(
-    r"""(?:file://(?:[^\s'"\x60;)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
-    r"""|(?<![\w:/])//(?:Users|home|private|var|tmp|opt|Volumes|Library|System|etc|usr)/(?:[^\s'"\x60;)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
-    r"""|(?<!\\)\\\\[A-Za-z0-9._-]+\\[^\s'"\x60;)}\]<>]*[^\s'"\x60,;)}\]<>]"""
-    r"""|(?<![\w/])(?:(?<=[:=])/|(?<!:)/)(?![/\s])(?:[^\s'"\x60;)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
-    r"""|(?<![\w:/])[A-Za-z]:[\\/](?:[^\s'"\x60;)}\]<>]*[^\s'"\x60,;)}\]<>])?)"""
+    r"""(?:file://(?:[^\s'"\x60)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
+    r"""|(?<![\w:/])//(?:Users|home|private|var|tmp|opt|Volumes|Library|System|etc|usr)/(?:[^\s'"\x60)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
+    r"""|(?<!\\)\\\\[A-Za-z0-9._-]+\\[^\s'"\x60)}\]<>]*[^\s'"\x60,;)}\]<>]"""
+    r"""|(?<![\w/])(?:(?<=[:=])/|(?<!:)/)(?![/\s])(?:[^\s'"\x60)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
+    r"""|(?<![\w:/])[A-Za-z]:[\\/](?:[^\s'"\x60)}\]<>]*[^\s'"\x60,;)}\]<>])?)"""
 )
 PATH_PLACEHOLDER = '[path withheld]'
 

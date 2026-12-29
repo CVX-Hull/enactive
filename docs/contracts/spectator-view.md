@@ -87,6 +87,13 @@ All viewer routes are read-only and use `GET`. Every JSON response from the view
 under `/api/view/*`, including errors, carries `"schema": "spectator-view/18"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
+This version has one current contract shared by server and browser (updated together with no
+pre-`#1701` fallback path per `S-MIGRATION`): `#1701`'s `commits.start` slice offset and
+`tail-notice` `lines` projection were added as optional additive fields under `/18` because
+existing routes keep their required shapes and semantics while older `/18` clients ignore unknown
+fields and the current UI treats absent optional fields as omitted evidence. Any incompatible
+rename, removal, or meaning change increments the schema literal and fails the browser's version
+check cleanly.
 
 Unmatched paths under `/api/view/` return `404` with `error: "not_found"` and
 `detail: "route not found"`. Unsupported methods on a matched view route return
