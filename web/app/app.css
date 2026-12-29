@@ -511,13 +511,24 @@ ul.plain { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; font-size: .
 .return-picks { display: flex; flex-wrap: wrap; gap: 4px; }
 .return-picks button, .return-frame { color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
   background: var(--surface); font: 600 .77rem/1.35 var(--body); padding: 5px 8px; cursor: pointer; }
-.return-picks [aria-pressed=true], .return-frame[data-selected=true] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.return-picks [aria-pressed=true] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .return-picks button:hover, .return-frame:hover { border-color: var(--accent); }
 .return-moment { display: grid; gap: 6px; }
-.return-frames { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
 .return-frame { display: grid; align-content: space-between; gap: 4px; padding: 3px; }
 .return-frame img { background: #000; width: 100%; aspect-ratio: 3/2; object-fit: contain; border-radius: 3px; }
 .return-result { background: var(--sunk); border-left: 3px solid var(--accent); border-radius: 4px; padding: 9px 12px; }
+.return-navigation { display: flex; gap: 4px 8px; flex-wrap: wrap; align-items: center; }
+.return-navigation p { flex-basis: 100%; }
+.return-navigation select { max-width: 100%; }
+.watch-evidence { display: grid; gap: 6px; min-width: 0; }
+.watch-evidence .return-frame { max-width: 160px; }
+.watch-inputs { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .78rem; }
+.watch-inputs th, .watch-inputs td { text-align: left; vertical-align: top; padding: 3px 4px; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.watch-inputs thead th:first-child, .watch-inputs thead th:last-child { width: 6ch; }
+.watch-inputs thead th:nth-child(2) { width: 24%; }
+.watch-ref { display: inline-block; max-width: 100%; margin: 2px 4px 2px 0; white-space: normal; overflow-wrap: anywhere; }
+.watch-notice { overflow-wrap: anywhere; }
+.return-opening { display: grid; gap: 7px; }
 .return-next { display: grid; gap: 6px; }
 .return-next button { padding: 7px 10px; border-radius: 6px; border: 1px solid var(--line);
   background: var(--surface); color: var(--fg); text-align: left; font-size: .83rem; }

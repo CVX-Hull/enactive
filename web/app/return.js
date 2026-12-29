@@ -1,4 +1,4 @@
-// Recorded Watch only. A citation identifies a picture, never a unique cause or a successful project.
+// Watch evidence and recorded returns. A picture citation identifies a frame. Attribution is a separate check.
 import {html, useLayoutEffect, useRef, useState, keyText} from './ui.js';
 import {store, selectedRun, framePath, runPath, useView} from './data.js';
 
@@ -17,6 +17,22 @@ export function carried(current, earlier, opening) {
     && earlier.started_wall < end.wall_time && end.wall_time < current.started_wall
     && !!end.working_state_sha256 && end.working_state_sha256 === opening.working_state_sha256
     && end.working_state_sha256 === current.working_state?.initial?.working_state_sha256;
+}
+
+export function PlanRefs({item}) {
+  return (item?.refs || []).filter(ref => ref.kind !== 'source_id').map(ref =>
+    html`<span class="tag quiet watch-ref" key=${ref.kind + ':' + ref.id} data-plan-ref=${ref.kind}>Plan claim · ${ref.kind === 'fact_id' ? 'Fact' : ref.kind === 'state_key' ? 'State key' : ref.kind} · ${ref.id}</span>`);
+}
+
+export function knowledgeTarget(entry) {
+  const field = entry.tool === 'player_knowledge_read' ? 'id_or_title' : 'query';
+  try {
+    const value = JSON.parse(entry.arguments_preview)?.[field];
+    if (typeof value === 'string' && value.trim()) return value.length > 120 ? value.slice(0, 120) + '…' : value;
+  } catch {
+    // A bounded arguments preview can end inside the JSON.
+  }
+  return null;
 }
 
 function usePicture(run, source) {
@@ -53,13 +69,13 @@ function OpeningChoice({item, source, comparison}) {
     ? 'Checking earlier plan…' : 'Earlier plan unverified'
     : picture.gap || 'Earlier ' + numbers(picture.matches.map(m => m.step)) + (picture.truncated ? ' + more' : '');
   return html`<button type="button" data-compare=${item.id} onClick=${() => setOpen(true)}>
-    <b>${item.id} · ${item.status}</b> ${item.text}<strong>${label} → Compare changes</strong></button>
+    <b>${item.id} · ${item.status}</b> ${item.text}<${PlanRefs} item=${item} /><strong>${label} → Compare changes</strong></button>
     ${open ? html`<${Compare} ...${comparison} start=${{item, picture, label, checking}} close=${() => setOpen(false)} />` : null}`;
 }
 
 function Finish({plan}) {
   return html`<div class="return-outstanding"><b>At finish · player’s plan ${plan && 'r' + plan.revision}</b>
-    ${plan ? plan.items.map(i => html`<p key=${i.id}>${itemText(i)}</p>`) : html`<p>Final plan unavailable.</p>`}
+    ${plan ? plan.items.map(i => html`<p key=${i.id}>${itemText(i)} <${PlanRefs} item=${i} /></p>`) : html`<p>Final plan unavailable.</p>`}
     ${plan && !plan.items.length ? 'No outstanding items.' : null}</div>`;
 }
 
@@ -111,11 +127,73 @@ function LaterHints({change}) {
     html`<p key=${n.order}><b>Later player note on #${n.seq}</b> · ${n.intent}${n.intent_omitted_characters ? ' [clipped]' : ''}</p>`);
 }
 
+function RecordedInput({row}) {
+  const run = store.summary;
+  const final = run?.state === 'final' && !run.evaluator_freshness;
+  const path = final && row.operation_id && row.source_id?.startsWith(run.session + '-')
+    ? runPath(run.session, 'feed?source=' + encodeURIComponent(row.source_id)) : null;
+  const {data} = useView(path, 0);
+  const step = data?.session === run?.session && data?.source_id === row.source_id
+    ? data.matches.find(({step}) => step.seq === row.seq && step.actor === row.actor
+        && step.operation_id === row.operation_id)?.step : null;
+  const calls = !step?.calls_truncated && row.request_id && row.tool_call_id
+    ? step?.calls.filter(c => c.exact_step && c.actor === row.actor
+        && c.request_id === row.request_id && c.tool_call_id === row.tool_call_id)
+    : null;
+  const match = calls?.length === 1 ? calls[0].receipt_match : null;
+  return html`<tr data-recorded-input=${row.seq}><th scope="row">#${row.seq}</th>
+    <td>${row.keys.map(keyText).join(' · ') || 'Unavailable'}</td>
+    <td>${row.intent || 'Unavailable'}${row.intent_omitted_characters ? ' [clipped]' : ''}</td>
+    <td>${match === true ? 'Yes' : match === false ? 'No' : 'Unverified'}</td></tr>`;
+}
+
+const INPUT_SLICE = 2;
+
+export function RecordedInputs({inputs, startKnown}) {
+  const [offset, setOffset] = useState(null);
+  if (!inputs.length) return html`<p class="note">No recorded inputs in this selection.</p>`;
+  const more = Math.max(0, inputs.length - 2 * INPUT_SLICE);
+  const activeOffset = more && offset !== null ? Math.min(offset, Math.max(0, more - 1)) : null;
+  const hidden = more && activeOffset === null;
+  const end = activeOffset === null ? 0 : Math.min(more, activeOffset + INPUT_SLICE);
+  return html`<section class="watch-evidence" aria-label="Recorded inputs">
+    <h3>Recorded inputs · #${inputs[0].seq}${inputs.length > 1 ? '–#' + inputs.at(-1).seq : ''}</h3>
+    ${!startKnown ? html`<p class="note">Earlier interval boundary unverified.</p>` : null}
+    <table class="watch-inputs">
+      <thead><tr><th scope="col">Seq</th><th scope="col">Keys</th><th scope="col">Intent · player claim</th><th scope="col">Receipt match</th></tr></thead>
+      <tbody>
+        ${inputs.slice(0, INPUT_SLICE).map(row => html`<${RecordedInput} key=${row.id} row=${row} />`)}
+        ${more ? html`<tr><td colSpan="4">${hidden
+          ? html`<button type="button" class="btn" onClick=${() => setOffset(0)}>${more} intermediate ${more === 1 ? 'step' : 'steps'} hidden · Show</button>`
+          : html`<button type="button" class="btn" onClick=${() => setOffset(null)}>Hide intermediate steps</button>
+            <span> ${activeOffset + 1}–${end} of ${more} </span>
+            <button type="button" class="btn" disabled=${activeOffset === 0} onClick=${() => setOffset(Math.max(0, activeOffset - INPUT_SLICE))}>Previous</button>
+            <button type="button" class="btn" disabled=${end === more} onClick=${() => setOffset(end)}>Next</button>`}</td></tr>` : null}
+        ${activeOffset !== null ? inputs.slice(INPUT_SLICE + activeOffset, INPUT_SLICE + end)
+          .map(row => html`<${RecordedInput} key=${row.id} row=${row} />`) : null}
+        ${inputs.slice(Math.max(INPUT_SLICE, inputs.length - INPUT_SLICE))
+          .map(row => html`<${RecordedInput} key=${row.id} row=${row} />`)}
+      </tbody>
+    </table>
+  </section>`;
+}
+
+export function ReadRefs({rows}) {
+  const reads = rows.filter(row => row.tool === 'player_knowledge_read');
+  if (!reads.length) return null;
+  return html`<section class="watch-evidence" aria-label="Knowledge read references">
+    <h3>Knowledge read references</h3>
+    <div>${reads.slice(0, 8).map(row => html`<span class="tag quiet watch-ref" key=${row.id}>
+      Read target${row.request_id ? ' · ' + row.request_id : ''} · ${knowledgeTarget(row) || 'Unavailable in preview'}</span>`)}</div>
+    ${reads.length > 8 ? html`<p class="note">${reads.length - 8} more reads in Continuity.</p>` : null}
+  </section>`;
+}
+
 function Change({change}) {
   const {plan, prior, closed, update} = change;
-  return html`<div class="return-result"><b>Player’s update · ${prior ? 'r' + prior.revision + ' → ' : ''}r${plan.revision}</b>
-    ${closed.map(i => html`<p key=${i.id}>${i.id} · ${i.closed_as || 'removed'} · ${i.text}</p>`)}
-    <p>${itemText(active(plan)) || 'No active item'}</p>
+  return html`<div class="return-result" data-disposition><b>Player’s plan · ${prior ? 'r' + prior.revision + ' → ' : ''}r${plan.revision}</b>
+    ${closed.map(i => html`<p key=${i.id}>${i.id} · ${i.closed_as || 'removed'} · ${i.text} <${PlanRefs} item=${prior?.items.find(p => p.id === i.id)} /></p>`)}
+    ${plan.items.length ? plan.items.map(i => html`<p key=${i.id}>${itemText(i)} <${PlanRefs} item=${i} /></p>`) : html`<p>No active item</p>`}
     ${update ? html`<p>${update.intent}${update.intent_omitted_characters ? ' [clipped]' : ''}</p>` : null}
     <${LaterHints} change=${change} />
   </div>`;
@@ -127,8 +205,7 @@ function ReturnStep({choice}) {
   const match = picture.matches?.some(({step}) => step.seq === row.seq && step.operation_id === row.operation_id
     && step.actor === row.actor && step.wall < change.mark.wall);
   return html`<section>${picture.gap || !match ? html`<p>${picture.gap || (picture.truncated ? 'Picture matches clipped · selected step unverified' : 'Step and update unverified')}</p>`
-    : html`<${Evidence} key=${picture.source} picture=${picture} mark=${change.mark} selected=${row} />`}
-    <${Change} change=${change} /></section>`;
+    : html`<${Evidence} key=${picture.source} picture=${picture} mark=${change.mark} selected=${row} />`}</section>`;
 }
 
 // Offer each cited action alongside the update's context. An earlier ID need not survive.
@@ -164,7 +241,7 @@ export function choices(changes, feed) {
   });
 }
 
-function Compare({start, opening, finish, changes, partial, pages, close}) {
+function Compare({start, opening, finish, changes, partial, pages, close, evidence}) {
   const dialog = useRef(null);
   const [choice, setChoice] = useState(null);
   useLayoutEffect(() => { dialog.current.showModal(); }, []);
@@ -177,15 +254,18 @@ function Compare({start, opening, finish, changes, partial, pages, close}) {
       <span>Check the pictures. Delivery alone cannot establish an effect.</span>
       ${choice ? html`<button class="btn" onClick=${() => setChoice(null)}>Other changes</button>` : null}
       <button class="btn" onClick=${() => dialog.current.close()}>Close</button></header>
-    <p><b>Opening plan · r${opening.revision}</b> · ${itemText(start.item)} · ${start.label}</p>
+    <p><b>Opening plan · r${opening.revision}</b> · ${itemText(start.item)} · ${start.label} <${PlanRefs} item=${start.item} /></p>
+    ${choice ? html`<${Change} change=${choice.change} />` : null}
     <div class="return-pair">
-      <div>${start.checking ? html`<p>Checking earlier evidence…</p>` : start.picture.matches ? html`<${Evidence} picture=${start.picture} />`
-        : html`<p>Earlier session action unverified.</p>
-          ${previous ? html`<b>Previous update on this page · same return</b>
-            <${ReturnStep} choice=${{change:previous, row:previous.anchor}} />` : null}`}
+      <div>
+        <h3>Opening frame · ${start.item.id}</h3>
+        ${start.checking ? html`<p>Checking earlier evidence…</p>` : start.picture.matches ? html`<${Evidence} picture=${start.picture} />`
+          : html`<p>No verified frame link${start.item.refs?.length ? '.' : ' · opening refs are empty.'}</p>
+            <p>Earlier session action unverified.</p>`}
+        ${previous ? html`<p>Previous update on this page · r${previous.plan.revision}</p>` : null}
         ${!choice ? html`<${Finish} plan=${finish} />` : null}
       </div>
-      ${choice ? html`<${ReturnStep} choice=${choice} />` : html`<div>
+      ${choice ? html`<div>${choice.cited ? html`<${ReturnStep} choice=${choice} />` : null}${evidence(choice.change)}</div>` : html`<div>
         <h3>Choose a change on this return</h3>
         <p>Candidate pictures in plan order. Goals and IDs may change.</p>
         ${partial || pages.next != null || pages.previous != null ? 'Partial history · more may exist outside this page.' : null}
@@ -193,7 +273,7 @@ function Compare({start, opening, finish, changes, partial, pages, close}) {
         ${groups.map(({change, rows, gap}, index) => html`<div class="return-options" key=${change.mark.id}>
           <b>r${change.plan.revision} · ${itemText(active(change.plan)) || change.title}</b>
           ${rows.map(([row, labels]) => html`<button key=${row.order} type="button" data-revision=${change.plan.revision} data-seq=${row.seq}
-            onClick=${() => setChoice({change, row, index})}>#${row.seq} · ${labels.join(', ')} · ${row.intent || row.tool || 'Action unavailable'}${row.intent_omitted_characters ? ' [clipped]' : ''}</button>`)}
+            onClick=${() => setChoice({change, row, index, cited: labels[0] !== 'context'})}>#${row.seq} · ${labels.join(', ')} · ${row.intent || row.tool || 'Action unavailable'}${row.intent_omitted_characters ? ' [clipped]' : ''}</button>`)}
           ${gap || !rows.length ? 'Some citations unavailable or clipped' : null}</div>`)}
       </div>`}
     </div>
@@ -203,13 +283,15 @@ function Compare({start, opening, finish, changes, partial, pages, close}) {
 }
 
 export function ReturnComparison(props) {
-  const {opening, finish} = props;
-  return html`<h3>Opening plan · r${opening.revision}</h3>
+  const {opening, finish, compact} = props;
+  const items = html`<div class="return-opening">
     <p>Pick an item, then a change to check the player’s claims.</p>
     ${opening.items.map(item => {
       const refs = sources(item);
       return (refs.length ? refs : [null]).map(source => html`<${OpeningChoice} key=${item.id + source}
         comparison=${props} item=${item} source=${source} />`);
     })}
-    <${Finish} plan=${finish} />`;
+    <${Finish} plan=${finish} /></div>`;
+  return compact ? html`<details><summary>Opening plan · r${opening.revision}</summary>${items}</details>`
+    : html`<h3>Opening plan · r${opening.revision}</h3>${items}`;
 }

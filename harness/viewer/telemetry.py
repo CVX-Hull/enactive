@@ -40,7 +40,7 @@ from harness.jsonio import canonical, strict_loads
 from harness.money import format_usd, is_canonical_usd, parse_usd
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
-from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo
+from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo, public
 from .curator import FILE, component, opened_directory, read_file, read_rooted, rooted_entries, rooted_status
 
 #: Sums are exact: no provider amount here approaches this many digits.
@@ -351,6 +351,8 @@ def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requ
 COMMIT_CAUSES = ('update_plan', 'cut', 'handoff', 'finish')
 #: The tail-notice kinds about the working plan; the feed shows them beside the plan's commits.
 PLAN_NOTICE_KINDS = TAIL_NOTICE_KINDS[2:]
+PLAN_NOTICE_LINE_LIMIT = 8
+PLAN_NOTICE_TEXT_LIMIT = 512
 MAX_STATE_BYTES = 16_384
 SITUATION_MAX_BYTES = 1200
 ITEM_TEXT_MAX_BYTES = 160
@@ -425,7 +427,7 @@ def digest(value):
 
 def working_state_event(kind, f):
     """A recorded plan commit, a handoff or finish that seals the plan, or a tail notice about the plan, bounded to
-    allowlisted identifiers and counts."""
+    allowlisted fields."""
     common = dict(event=kind, request_id=identifier(f.get('request_id')))
     if kind == 'working-state-commit':
         cause = f.get('cause')
@@ -439,7 +441,15 @@ def working_state_event(kind, f):
         kinds = f.get('kinds')
         plan = [k for k in PLAN_NOTICE_KINDS if isinstance(kinds, list) and k in kinds]
         if plan:
-            return dict(common, kinds=plan, tokens=count(f.get('tokens')))
+            lines = []
+            raw = f.get('lines')
+            for line in raw if isinstance(raw, list) else ():
+                if (isinstance(line, dict) and line.get('kind') in plan
+                        and isinstance(line.get('text'), str) and line['text'].strip()):
+                    lines.append(dict(kind=line['kind'], text=public(line['text'])[:PLAN_NOTICE_TEXT_LIMIT]))
+                    if len(lines) == PLAN_NOTICE_LINE_LIMIT:
+                        break
+            return dict(common, kinds=plan, tokens=count(f.get('tokens')), lines=lines)
     elif kind in ('handoff', 'player-finish'):
         sha = digest(f.get('working_state_sha256'))
         if sha is not None:
