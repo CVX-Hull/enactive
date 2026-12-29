@@ -6,13 +6,13 @@ date: '2026-12-29'
 scope: 'Offline analysis of #1695 s02/s03 UI round trips, stalled hammer hunt, and retrieval bursts vs. #1637 wait bar (#1705, #164)'
 ---
 
-# No-Go for #1637 wait reduction: grouping is already enabled and repeat queries are 0.55% of wait
+# No-Go for #1637 wait reduction: grouping is already enabled and repeated knowledge payloads are 0.55% of wait
 
 ## At a glance
 
 **No-Go for both candidate levers; keep [`#1637`](https://github.com/CVX-Hull/enactive/issues/1637) parked in Backlog.** Auditing the sealed `#1695` `s01`–`s03` traces (`1,834` attempts, `8,947.864 s` fetch wall, `10,015 s` receipt wall) against `#1637`'s `>= 20%` median wait bar and zero-safety-regression rule found **zero additional requests safely removable by input grouping** and **at most `0.55%` of total fetch wall (`1.35%` of the hammer hunt)** in repeated knowledge payloads.
 
-1. **Input grouping is already used:** `computer_input` accepts `1–32` actions (`harness/player_tools.py:20`) and `1,115/1,625` completed inputs already grouped multiple basic actions. Preserving mandatory fresh-frame stops at dialogs, warnings, quantity prompts, hostile sightings, and dwindling fire leaves **`0%` demonstrated reduction**.
+1. **Input grouping is already used:** `computer_input` accepts `1–32` actions (`harness/player_tools.py:21–22`) and `1,115/1,625` completed inputs already grouped multiple basic actions. Preserving mandatory fresh-frame stops at dialogs, warnings, quantity prompts, hostile sightings, and dwindling fire leaves **`0%` demonstrated reduction**.
 2. **Stalled hammer hunt was exploration, not query loops:** in `s03 r99–208` (`110` requests, `530.352 s` fetch wall), knowledge calls consumed `17.75%` (`94.145 s`); the two repeated payloads (`r155 -> r197`, `r160 -> r202`) had both left context before repetition and totaled **`7.148 s` (`1.35%`)**. Dropping every burst repeat across all three sittings saves at most `150.208 s` (`1.68%` of fetch wall) at the cost of losing distinct facts.
 3. **Natural `>= 5` consecutive comparable opportunities/side is unestablished:** `#1695` yielded five single clean-water portions across varying fuel/container/interruption states and one hammer-binding hunt spanning sittings.
 
@@ -46,7 +46,7 @@ The two failed-recovery counterfactuals (immediate `ESC` after `H2 r77` saving `
 
 Across all `115` knowledge calls (`112` distinct issuing requests, `586.069 s` issuing fetch wall, `389.941 ms` local tool time, `6` empty queries):
 
-- **Exact payload repeats (`10` calls across all sittings):** every earlier payload had already left request context before the repeat; deleting all `10` repeat-only requests saves at most **`48.954 s` (`0.55%` of fetch wall / `0.49%` of receipt wall)**.
+- **Exact payload repeats (`10` calls across all sittings — `9` reads and `1` query):** every earlier payload had already left request context before the repeat; deleting all `10` repeat-only requests saves at most **`48.954 s` (`0.55%` of fetch wall / `0.49%` of receipt wall)**.
 - **Hammer hunt (`r99–208`):** `1` empty query (`r208` `willow`, `12.139 s`); `2` repeated payloads (`r155 -> r197`, `r160 -> r202`, `7.148 s`, `1.35%`); removing them keeps median request wait unchanged at **`4.446 s`**. Even keeping only `r99` drops median request wait only to **`4.436 s`** (`17.06%` total hunt fetch wall if every later retrieval were dispensable, which is false).
 - **All `20` multi-request bursts (`s01`/`s02`/`s03`: `2/4/14`):** retaining only the first request cuts modeled median burst wait from `11.268 s` to `4.999 s` (`150.208 s`, **`1.68%` of total fetch wall**), while dropping distinct facts and visible-use hits.
 
@@ -54,4 +54,4 @@ Across all `115` knowledge calls (`112` distinct issuing requests, `586.069 s` i
 
 **Verdict: `No-Go` for both levers; `#1637` stays parked in Backlog.** Revisit only when a repeated player-chosen task demonstrates dispensable intervening requests without sacrificing warning stops, or when `#445` settles memory/context enough to revisit smaller/faster player routes (`#25` / `#164`).
 
-Sealed pack: `ui-round-trips-1705` in [the evidence index](../../data/evidence/index.json) (full `audit-reply.md`, brief, and `result.json`). Explorer delegate (`codex / gpt-6.2-sol / high`, `374 s`, `used`) is logged in [`data/evaluation/coding-agent-attempts.jsonl`](../../data/evaluation/coding-agent-attempts.jsonl). API spend: `$0`.
+Sealed pack: `ui-round-trips-1705` in [the evidence index](../../data/evidence/index.json) (full `audit-reply.md`, `brief.txt`, and `audit-result.json`; private pack metadata retains local workspace paths and uses origin `post-1695-offline-wave/1705@a6162eb0`. Note: the audit's full per-row stdout dump was not persisted inside this three-file pack, so the summary tables in `audit-reply.md` rely on the sealed `s01`–`s03` traces for direct recomputation). Explorer delegate (`codex / gpt-6.2-sol / high`, `374 s`, `used`) is logged in [`data/evaluation/coding-agent-attempts.jsonl`](../../data/evaluation/coding-agent-attempts.jsonl). API spend: `$0`.
