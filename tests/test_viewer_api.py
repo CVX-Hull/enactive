@@ -1234,6 +1234,26 @@ def test_knowledge_exact_source_anchors_and_omissions(tmp_path):
     assert broken['available'] is False and broken['reason']=='frame_digest_mismatch'
 
 
+def test_knowledge_request_selects_calls_beyond_the_unfiltered_cap(tmp_path):
+    directory = tmp_path / 'runs' / 'reader'
+    run = Run(directory)
+    actor = run.actor()
+    for number in range(103):
+        request = run.request(actor)
+        run.call(actor, 'player_knowledge_read', dict(id_or_title=f'F:{number + 23}'), {}, key=request)
+    run.finish()
+    root = tmp_path / 'records'
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
+    url = f'/api/view/run/{SESSION}/knowledge'
+    unfiltered = client.get(url, params=dict(actor=actor)).json()
+    assert len(unfiltered['calls']) == 100 and unfiltered['calls_omitted'] == 3
+    assert request in unfiltered['requests'] and all(call['request_id'] != request for call in unfiltered['calls'])
+    filtered = client.get(url, params=dict(actor=actor, request=request)).json()
+    assert filtered['calls_omitted'] == 0
+    assert [(call['request_id'], call['query']) for call in filtered['calls']] == [(request, 'F:125')]
+
+
 def test_a_newer_version_during_play_is_shown_with_its_difference_and_a_refusal_with_its_reason(tmp_path):
     """The knowledge view of a live update (docs/contracts/spectator-view.md): what it added, updated and removed,
     the versions on both sides and its coverage stamp; a refused update has its reason and no delivered text."""
@@ -3581,6 +3601,75 @@ def plan_bytes(revision: int, situation: str = '', *, items=(), recent_closed=()
         aim=aim, situation=situation, active_unchanged_cuts=active_unchanged_cuts, items=list(items), recent_closed=list(recent_closed)))
 
 
+def serve_watch_history_fixture():
+    """Run the recorded browser fixture with real trace, plan, receipt and evaluation files."""
+    import socket
+    from tempfile import TemporaryDirectory
+
+    import uvicorn
+
+    from harness.computer.protocol import GEOMETRY_KEYS
+    from harness.contracts import COMPUTER_RECEIPT
+    from harness.player.contracts import OPERATION_SCHEMA
+
+    with TemporaryDirectory(prefix='watch-history-') as scratch, socket.socket() as listener:
+        root = Path(scratch)
+        directory = root / 'runs' / 'long-watch'
+        run = Run(directory)
+        actor = run.actor()
+        run.step(actor, 'observe', frame=F('in_play'))
+        start_item = plan_item(9, 'Check the trail.')
+        fact_item = plan_item(14, 'Check the water.', 'parked', refs=[dict(kind='fact_id', id='trail-water-fact')])
+        opening = plan_bytes(0, 'Opening work.', items=[start_item, fact_item])
+        opening_sha = hashlib.sha256(opening).hexdigest()
+        commits = directory / 'working-state-commits'
+        commits.mkdir()
+        parent = None
+        closed = [dict(id='p9', text=start_item['text'], closed_as='done', cut_age=0)]
+        for revision in range(1, 50):
+            if revision == 25:
+                for seq in range(2, 14):
+                    actions = [key('j')]
+                    operation = run.step(actor, 'input', actions, F('in_play', fill=seq), request=False)
+                    request = run.request(actor)
+                    source = dict(run.records[operation]['source'], state='retained')
+                    frame = {name: source[name] for name in ('capture_id', 'presented_ms', *GEOMETRY_KEYS)}
+                    frame['name'] = f'frame-{seq}.png'
+                    receipts = [dict(schema=COMPUTER_RECEIPT, id=f'{2 * seq + offset:032x}', session=SESSION,
+                        disposition='delivered', emitted_events=2 if offset == 0 else 0, reason='fixture',
+                        frame=None if offset == 0 else frame) for offset in range(2)]
+                    result = dict(schema=OPERATION_SCHEMA, session=SESSION, actor_id=actor, seq=seq, kind='input',
+                                  status='completed', operation_id=operation, source=source, receipts=receipts)
+                    run.call(actor, 'computer_input', dict(actions=actions,
+                        intent='Check the outcome.' if seq == 13 else 'Continue the attempt.'), result, key=request)
+                run.call(actor, 'player_knowledge_read', dict(id_or_title='F:125'), {}, wall=run.wall() + 1)
+                run.host[actor].append(run.event(actor, 'tail-notice', run.wall() + 1.5,
+                    kinds=['parked-recheck'], tokens=40, lines=[dict(kind='parked-recheck', text='Recheck the <trail> now.')]))
+            final_items = [start_item, fact_item] if revision < 25 else [dict(fact_item, status='active',
+                ready_when=None, parked_at_cut=None)]
+            plan = plan_bytes(revision, f'Recorded revision {revision}.', items=final_items,
+                              recent_closed=closed if revision >= 25 else [])
+            record, mark = commit_record(actor, revision, plan, parent=parent)
+            parent = mark['commit_sha256']
+            (commits / f'v{revision}.json').write_bytes(record)
+            run.host[actor].append(run.event(actor, 'working-state-commit', run.wall() + 2 + revision / 100, **mark))
+        run.host[actor].append(run.event(actor, 'player-finish', run.wall() + 4, working_state_sha256=mark['state_sha256']))
+        run.finish(files={'working-state.json': opening_sha})
+        actor_dir = directory / 'actors' / actor
+        (directory / 'working-state.json').write_bytes(opening)
+        (actor_dir / 'working-state.json').write_bytes(opening)
+        (actor_dir / 'working-state-final.json').write_bytes(plan)
+        (actor_dir / 'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, actor_id=actor,
+            session=SESSION, files={'working-state.json': opening_sha})))
+        records = root / 'records'
+        evaluate(directory, FakeBinding(), records, created_wall=1.0)
+        app = create_app(Catalog(records, (directory.parent,), data_dir=data_directory(root)), recorded_page=True)
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        print(f'http://127.0.0.1:{listener.getsockname()[1]}/recorded/', flush=True)
+        uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[listener])
+
+
 def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission):
     client, directory, _, actor = mission
     manifest_path = directory/'manifest.json'
@@ -3598,6 +3687,7 @@ def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission
     trace = actor_dir/'host.jsonl'
     rows = [json.loads(line) for line in trace.read_text().splitlines()]
     player = 'request-4'
+    host_path = '/private/working-state/notice'
     rows[-1:-1] = [
         dict(type='working-state-commit', request_id=player, cause='update_plan', ordinal=1, state_sha256=digest,
              commit_sha256='c' * 64, tool_call_id='plan', situation=private),
@@ -3605,7 +3695,11 @@ def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission
              commit_sha256='d' * 64, tool_call_id=None),
         dict(type='working-state-reflection', request_id=player, outcome='applied', triggers=['decision_interval', private]),
         dict(type='tail-notice', request_id=player, kinds=['orderly_stop', 'premise-degraded', private], tokens=10,
-             text=private),
+             text=private, lines=[None, dict(kind='orderly_stop', text='Stop line'), dict(kind=private, text='Unknown line'),
+                dict(kind='parked-recheck', text='Kind missing from this event'),
+                dict(kind='premise-degraded', text=f'Recheck {host_path} before heading out.', raw=private),
+                dict(kind='premise-degraded', text='m' * 510 + ' ' + host_path),
+                *[dict(kind='premise-degraded', text=f'Line {n}') for n in range(10)]]),
         dict(type='tail-notice', request_id=player, kinds=['context-capacity'], tokens=12),
         dict(type='player-finish', request_id=player, working_state_sha256=digest, disposition='task_complete'),
         dict(type='tool-start', request_id=player, tool_call_id='history', tool='player_knowledge_read',
@@ -3618,6 +3712,7 @@ def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission
     summary, feed, series, knowledge = [client.get(f'{url}/{route}') for route in (
         'summary', 'feed', 'telemetry', f'knowledge?actor={actor}&request={player}')]
     assert all(response.is_success and private not in response.text for response in (summary, feed, series, knowledge))
+    assert host_path not in feed.text
     about = summary.json()
     assert 'agenda' not in about and 'reflection' not in summary.text
     plan = about['working_state']
@@ -3638,6 +3733,11 @@ def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission
     commit, notice, finish = events
     assert (commit['cause'], commit['revision'], commit['tool_call_id']) == ('update_plan', 1, 'plan')
     assert notice['kinds'] == ['premise-degraded'] and notice['tokens'] == 10 and 'working_state_sha256' not in notice
+    assert notice['lines'] == [
+        dict(kind='premise-degraded', text='Recheck [path withheld] before heading out.'),
+        dict(kind='premise-degraded', text='m' * 510 + ' ['),
+        *[dict(kind='premise-degraded', text=f'Line {n}') for n in range(6)],
+    ]
     assert finish['working_state_sha256'] == digest
     detail = series.json()
     assert [row['revision'] for row in detail['working_state_events']] == [1]
@@ -4082,6 +4182,7 @@ def test_live_board_commit_response_stays_far_below_the_gateway_cap_and_pages_wi
     shown = [row for row in body['snapshots'] if row['source'] == 'commit']
     assert len(shown) == working_state.COMMIT_SNAPSHOT_LIMIT == body['commits']['shown']
     assert body['commits']['total'] == total and body['commits']['omitted'] == total - len(shown)
+    assert body['commits']['start'] == total - len(shown)
     assert [row['commit']['revision'] for row in shown] == list(range(total - len(shown) + 1, total + 1))
     assert body['intermediate_commits_without_bytes'] == 0
     # Only the newest page was read; its cursor names the page before it and there is none after it.
@@ -4092,6 +4193,7 @@ def test_live_board_commit_response_stays_far_below_the_gateway_cap_and_pages_wi
     assert verified == [11, 12, 13, 14, 15]
     assert [row['revision'] for row in page['commits']['statuses']] == [11, 12, 13, 14, 15]
     assert (page['commits']['previous'], page['commits']['next'], page['commits']['total']) == (5, 15, total)
+    assert page['commits']['start'] == 10
     assert [row['commit']['revision'] for row in page['snapshots'] if row['source'] == 'commit'] == [11, 12, 13, 14, 15]
     assert client.get('/api/view/run/long/working-state?commit_limit=0').status_code == 400
     assert client.get('/api/view/run/long/working-state?commit_after=-1').status_code == 400

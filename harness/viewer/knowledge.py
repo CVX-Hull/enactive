@@ -445,6 +445,7 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
         snapshot['history'] = history(value)
     operations = {o.operation_id: o for o in read_operations(directory)[1] if o.actor == actor}
     calls = []
+    # Apply the request filter before the response cap so a later request remains inspectable.
     selected_calls = [c for c in facts.calls if not request_id or c.request_id == request_id]
     for call in selected_calls[:100]:
         result = call.result if isinstance(call.result, dict) else {}

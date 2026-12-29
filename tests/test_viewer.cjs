@@ -107,7 +107,7 @@ test('Watch catch-up distinguishes the recorded frame from the later plan withou
   await S.visible(page, '.return-review [data-change="1"]');
   const review = await text('.return-review');
   assert.match(review, /At the start · r0.*p1 · active Reach the trailhead/s);
-  assert.match(review, /#2 · r0.*Step #2.*Survey the trail.*r0 → r1.*p1 · marked done.*p2 · active.*p3 · parked/s);
+  assert.match(review, /r0 → r1.*p1 · marked done.*p2 · active.*Plan claim · Fact · fact-water.*p3 · parked.*#2 · r0.*Recorded inputs · #2.*Survey the trail/s);
   assert.equal(await S.noOverflow(page), true);
   assert.equal(await page.evaluate(async () => (await import('/app/data.js')).followingLive()), true);
   await S.until(page, () => document.querySelector('.return-frame[data-step="2"] img')?.naturalWidth > 0);
@@ -150,6 +150,93 @@ test('return comparisons withhold stale plans, ambiguous inputs and conflicting 
       !!carried({...current, started_wall:2}, previous, opening), !!carried(current, previous, {...opening, working_state_sha256:'other'})];
   });
   assert.deepEqual(checks, [true, true, true, false, false, true, false, false, false, false]);
+});
+
+test('recorded Watch keeps an earlier disposition above the fold and retains both input endpoints', {timeout: 30000}, async t => {
+  // R-REGRESSION: a real recorded trace with more than one commit page and more inputs than fit the compact strip.
+  const {spawn} = require('node:child_process');
+  const {once} = require('node:events');
+  const readline = require('node:readline');
+  const path = require('node:path');
+  const fs = require('node:fs');
+  const localPython = path.join(__dirname, '..', '.venv', 'bin', 'python');
+  const python = process.env.ENACTIVE_TEST_PYTHON || process.env.PYTHON || (fs.existsSync(localPython) ? localPython : 'python3');
+  const child = spawn(python, ['-c', 'from tests.test_viewer_api import serve_watch_history_fixture; serve_watch_history_fixture()'],
+    {cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'inherit']});
+  const closed = once(child, 'close');
+  t.after(async () => { child.kill(); await closed; });
+  const lines = readline.createInterface({input: child.stdout});
+  const [url] = await Promise.race([once(lines, 'line'), closed.then(([code]) => {
+    throw new Error(`Watch history fixture exited before serving (${code})`);
+  })]);
+  lines.close();
+  page = await S.open(browser, url, {width: 1440, height: 1000, strictConsole: true});
+  await S.visible(page, '[data-compare="p9"]');
+  assert.match(await text('[data-compare="p14"]'), /Plan claim · Fact · trail-water-fact.*No earlier picture cited/s);
+  assert.match(await text('.return-outstanding'), /r49.*Plan claim · Fact · trail-water-fact/s);
+  await page.click('[data-compare="p9"]');
+  await S.visible(page, '.return-compare[open]');
+  assert.match(await text('.return-compare'), /No earlier picture cited.*No verified frame link · opening refs are empty\. Earlier session action unverified\./s);
+  assert.equal(await page.$('.return-compare img'), null);
+  await page.keyboard.press('Escape');
+  await S.visible(page, '[aria-label="Earlier recorded update"]');
+  assert.match(await text('.return-navigation'), /Showing 24 of 49 commit snapshots · 25 omitted · 25 earlier/);
+  const select = '[aria-label="Earlier recorded update"]';
+  const target = await page.$$eval(select + ' option', rows => rows.find(row => row.textContent.startsWith('r25 ·')).value);
+  const readPage = page.waitForResponse(r => new URL(r.url()).searchParams.has('before_wall'));
+  await page.select(select, target);
+  assert.equal((await readPage).status(), 200);
+  const disposition = '[data-change="25"] [data-disposition]';
+  await S.visible(page, disposition);
+  assert.match(await text(disposition), /r24 → r25.*marked done.*Plan claim · Fact · trail-water-fact/s);
+  const fit = await page.evaluate(selector => {
+    const card = document.querySelector(selector).getBoundingClientRect();
+    const review = document.querySelector('.return-review').getBoundingClientRect();
+    const evidence = document.querySelector('.return-moment .watch-evidence').getBoundingClientRect();
+    const heading = document.querySelector('.storyhead h2').getBoundingClientRect();
+    return heading.bottom <= card.top && card.bottom <= Math.min(review.bottom, innerHeight) && card.bottom <= evidence.top;
+  }, disposition);
+  assert.equal(fit, true);
+  await S.visible(page, '[aria-label="Unit frame slot"] .return-frame[data-step="13"] img');
+  const visibleInputs = () => page.$$eval('[data-recorded-input]', rows => rows.map(row => Number(row.dataset.recordedInput)));
+  assert.deepEqual(await visibleInputs(), [2, 3, 12, 13]);
+  await S.until(page, () => document.querySelector('[data-recorded-input="13"] td:last-child')?.textContent === 'Yes');
+  assert.match(await text('[data-recorded-input="13"]'), /#13 j Check the outcome\. Yes/);
+  assert.match(await text('[aria-label="Knowledge read references"]'), /Read target.*F:125/);
+  await page.click('.watch-inputs button');
+  assert.deepEqual(await visibleInputs(), [2, 3, 4, 5, 12, 13]);
+  await page.click('#catch-up');
+  await S.visible(page, '#story-search');
+  await page.type('#story-search', 'F:125');
+  await S.visible(page, '[data-knowledge-target]');
+  assert.equal(await text('[data-knowledge-target]'), 'Target · F:125');
+  await page.$eval('#story-search', node => {
+    node.value = 'recheck the <trail>';
+    node.dispatchEvent(new Event('input', {bubbles: true}));
+  });
+  await S.visible(page, '[data-notice-line]');
+  assert.equal(await text('[data-notice-line]'), 'Recheck the <trail> now.');
+  assert.equal(await page.$('[data-notice-line] trail'), null);
+  assert.match((await fetch(url)).headers.get('content-security-policy'), /default-src 'self'/);
+});
+
+test('the same Watch change keeps its recorded plan and input when the live run seals', async t => {
+  const pair = await S.startFixture();
+  t.after(() => pair.stop());
+  page = await S.open(browser, pair.url, {width: 1440, height: 1000});
+  await S.ready(page);
+  await page.click('#catch-up');
+  const evidence = '.return-moment[data-change="1"]';
+  await S.visible(page, evidence + ' .return-frame[data-step="2"] img');
+  const readChange = async () => Promise.all(['[data-disposition]', '[aria-label="Unit frame slot"]', '[data-recorded-input="2"]']
+    .map(selector => text(evidence + ' ' + selector)));
+  const live = await readChange();
+  page.expectClosedCustodian = true;
+  assert.deepEqual(await pair.finalize(), {state: 'final'});
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await S.until(page, async () => (await import('/app/data.js')).store.feedFinalized === 'final');
+  await S.visible(page, evidence + ' .return-frame[data-step="2"] img');
+  assert.deepEqual(await readChange(), live);
 });
 
 test('a plan commit in the story opens its own plan, and the playhead shows the plan as of the painted frame', async () => {

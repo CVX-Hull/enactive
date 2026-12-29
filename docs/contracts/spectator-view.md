@@ -199,7 +199,8 @@ story order: `opening`, then for each actor its `actor-opening`, its verified co
 by revision, and its `actor-final`. Commit snapshots
 appear before any terminal event exists, so a live run shows its plan as it changes.
 
-`commits` reports recorded plan commits with `total`, `shown`,
+`commits` reports recorded plan commits with `total`, `start` (the zero-based position
+of the first mark on this page in the selected actor window), `shown`,
 `omitted` (verified commits whose body is withheld to bound the response; at most the
 newest 24 carry a body, and the serialized response stays within its byte budget below
 the gateway's 4 MiB cap), and `statuses`, each row `{actor, actor_index, revision, cause,
@@ -351,7 +352,7 @@ request number; neither replaces the other.
 | `coverage_wait` | A span opens on a held-back cut. A repeated reason and covered-operation edge extends the same wait. A different edge, an applied cut, actor settlement, a handoff to a successor actor or the end of the last actor's trace closes the observed span (`ended_by` is `superseded`, `cut`, `settled`, `handoff` or `trace_end`). It remains `active` only at `trace_end`. Fields include `start_request_id`, `end_request_id`, `duration_seconds`, `requests` and `peak_tokens`. |
 | `knowledge_coverage` | A bounded [host milestone](player-host-telemetry.md#telemetry), with stage, actor, version, endpoint, milestone wall, and the adoption request and uncovered-operation count or refusal reason when present. |
 | `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, typed `printed_counts` (`world`, `world_compact`, `leads`, `index`, `article_fact_ids`, `read_ids_world`, `read_ids_tactical`, `handbook`, `stale_premises`, `stale_dependents`) on briefings, and recorded delta counts and preview. |
-| `working_state` | `event` identifies a plan commit (`update_plan`, `cut`, `handoff` or `finish` cause), tail notice, handoff or finish. A commit includes its `ordinal` and digests. |
+| `working_state` | `event` identifies a plan commit (`update_plan`, `cut`, `handoff` or `finish` cause), tail notice, handoff or finish. A commit includes its `ordinal` and digests. A tail notice includes `lines`, up to eight `{kind, text}` rows whose kind appears in the projected plan notice kinds. Text passes through host-path withholding before clipping to 512 characters. |
 | `finding` | `finding_kind` (`no_effect`, `loop`, `death`, `custody_stop`, `handoff` or `run_end`), `seq_end`, `source`, `payload` |
 
 An applied cut joins a delivered post-cut briefing using the cut's request ID and
@@ -604,7 +605,7 @@ false when clickable, or `null` when unrecorded), the recorded `origin` (`curren
 carried the fixed recall label). The page renders an attributed read as a recalled frame
 captured by that actor at that operation in this or an earlier session, and falls back
 to the alias only when no provenance was recorded. It labels clickability when recorded.
-Exact `tail-notice` lines stay in restricted plan audit telemetry and are not projected. The separate
+The separate
 `anchors` array resolves a real source ID against its catalog admission and
 reports whether the verified frame is available. An alias alone cannot supply a
 frame link.

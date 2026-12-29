@@ -5,6 +5,7 @@ import {store, set, framePath, selectedRun, setCursorIndex, setCursorSeq, cursor
   recordedPage, runPath, useView, memoryHref, windowAtHead, windowHasEarlier} from './data.js';
 import {findingText, vitalBadges} from './supervise.js';
 import {CatchUp} from './catchup.js';
+import {knowledgeTarget} from './return.js';
 import {Inspector} from './inspector.js';
 import {CommitHistory, PlanReader, BriefingText, PrintedCounts, premiseCounts, snapshotAt} from './records.js';
 import {isAlertEntry, isReadTool, isKnowledgeTool, toolLabel, cutTone, uncoveredCut, deliveryWord, deliveryTone, deltaChips,
@@ -416,6 +417,7 @@ function WorkingStateCard({entry}) {
     : entry.event === 'tail-notice' ? noticeKindsText(entry.kinds) : null;
   return html`<span class="mtitle">${workingStateLabel(entry)}</span>
     ${details ? html`<span class="num">${details}</span>` : null}
+    ${entry.lines?.map((line, index) => html`<span class="intent watch-notice" key=${index} data-notice-line>${line.text}</span>`)}
     ${sha ? html`<span class="meta mono wrapany" title=${sha}>SHA-256 ${sha.slice(0, 12)}</span>` : null}`;
 }
 
@@ -429,6 +431,7 @@ const WINDOW = 60, MORE = 120;
 const searchText = e => [e.intent, e.tool, e.tool && toolLabel(e.tool), e.summary, e.knowledge_version, e.reason, e.cut_result, e.cut_result && label(e.cut_result),
   e.delivery_kind && deliveryWord(e.delivery_kind), e.op,
   e.entry_kind === 'working_state' && workingStateLabel(e), e.code, e.entry_kind === 'coverage_wait' && 'coverage wait', e.entry_kind === 'context_cut' && 'context cut',
+  isKnowledgeTool(e.tool) && e.arguments_preview, e.lines?.map(line => line.text).join(' '),
   e.finding_kind && findingText({kind: e.finding_kind, payload: e.payload}), (e.keys || []).map(keyText).join(' '),
   e.seq === null ? '' : `#${e.seq}`].filter(Boolean).join(' ').toLowerCase();
 export const usd = (value, digits = 4) => (value === null || value === undefined ? null : `$${Number(value).toFixed(digits)}`);
@@ -439,9 +442,12 @@ function StepCard({entry}) {
   const meta = [entry.seq === null ? null : `#${entry.seq}${entry.exact_step ? '' : ' (on screen)'}`, entry.latency_ms === null ? null : `${Math.round(entry.latency_ms)} ms`,
     entry.reported_provider, entry.applied_service_tier && entry.applied_service_tier !== 'default' ? entry.applied_service_tier : null, usd(entry.reported_cost_usd)].filter(Boolean).join(' · ');
   const kind = isKnowledgeTool(entry.tool) ? 'knowledge' : entry.tool === 'player_source' ? 'source' : entry.tool === 'player_handoff' ? 'handoff' : null;
+  const target = kind === 'knowledge' ? knowledgeTarget(entry) : null;
   return html`${entry.intent ? html`<span class="intent">${entry.intent}</span>` : html`<span class="intent plain">${toolLabel(entry.tool)}${keys ? '' : ' · no input'}</span>`}
     <span class="cardrow">${entry.intent ? html`<${Pv} source="player_claim" />` : null}${kind ? html`<span class=${`toolchip ${kind}`}>${toolLabel(entry.tool)}</span>` : null}
       <span class="tool">${kind ? '' : toolLabel(entry.tool)}${keys ? html`${kind ? '' : ' · '}<b class="keys-sent">${keys}</b>` : null}</span>
+      ${target ? html`<span class="tag quiet watch-ref" data-knowledge-target>Target · ${target}</span>`
+        : kind === 'knowledge' && entry.arguments_omitted_characters ? html`<span class="tag quiet">Target preview clipped</span>` : null}
       ${read ? html`<span class="tag alias" data-alias=${read.player_alias || ''}>${sourceReadText(read)}</span>${read.non_clickable === true ? html`<span class="tag quiet" title="The player read this frame without click access; the operator sees the real one">non-clickable</span>` : read.non_clickable === false ? html`<span class="tag quiet" title="The player read this clickable current-session frame">clickable</span>` : null}` : null}
       ${entry.status === 'error' || entry.status === 'refused' ? html`<span class="state alert">${entry.status}</span>` : entry.status === 'pending' ? html`<span class="state clear">pending</span>` : null}</span>
     <span class="meta num">${meta}</span>`;
@@ -553,7 +559,7 @@ function StoryFeed() {
       ${review ? null : html`<${Segmented} label="Story filter" className="chipset" value=${filter} onChange=${v => reset(() => setFilter(v))}
         options=${FILTERS.map(([value, text]) => ({value, text, id: `story-${value}`, count: counts[value]}))} />
       <input type="search" id="story-search" placeholder="Search the story" aria-label="Search the story" value=${query} onInput=${e => { const v = e.currentTarget.value; reset(() => setQuery(v)); }} />`}</header>
-    ${review ? html`<${CatchUp} run=${store.runId} onStep=${seq => { setOpen(true); set({held: false}); setCursorSeq(seq); }} />` : !store.feedMeta ? html`<${Waiting} store=${store} what="the story" />` : html`
+    ${review ? html`<${CatchUp} key=${store.runId} run=${store.runId} onStep=${seq => { setOpen(true); set({held: false}); setCursorSeq(seq); }} />` : !store.feedMeta ? html`<${Waiting} store=${store} what="the story" />` : html`
       ${store.feedMeta.source === 'host_trace' ? null : html`<p class="note" id="story-source">No host trace is available for this run, so the story has no intents, costs, context cuts or memory deliveries.</p>`}
       <ol class="storylist" ref=${list} id="story">
         ${from > 0 ? html`<li class="more"><button type="button" class="btn" onClick=${() => setExtra({...extra, newer: extra.newer + MORE})}>${count(from)} newer</button></li>` : null}

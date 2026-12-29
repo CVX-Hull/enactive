@@ -366,7 +366,7 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
     page are read and verified."""
     result = dict(available=False, snapshots=[], snapshots_omitted=0, intermediate_commits_without_bytes=None,
         actors=dict(total=0, shown=0, omitted=0, previous=None, next=None),
-        commits=dict(total=0, shown=0, omitted=0, statuses=[], statuses_omitted=0, previous=None, next=None))
+        commits=dict(total=0, start=0, shown=0, omitted=0, statuses=[], statuses_omitted=0, previous=None, next=None))
     if info.run_dir is None:
         return result
     run_dir = info.run_dir
@@ -520,7 +520,7 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
             row['included'] = id(row) in kept_ids
         return dict(result, snapshots=items, snapshots_omitted=drop_lifecycle, available=True, actors=actor_page,
             intermediate_commits_without_bytes=sum(row['status'] != 'verified' and row['working_state_sha256'] not in covered for row in statuses),
-            commits=dict(total=commit_page['total'], shown=sum(row['included'] for row in statuses),
+            commits=dict(total=commit_page['total'], start=start, shown=sum(row['included'] for row in statuses),
                 omitted=sum(row['status'] == 'verified' and not row['included'] for row in statuses) + commit_page['total'] - len(statuses),
                 statuses=statuses[-COMMIT_STATUS_LIMIT:], statuses_omitted=max(0, len(statuses) - COMMIT_STATUS_LIMIT),
                 previous=commit_page['previous'], next=commit_page['next']))
