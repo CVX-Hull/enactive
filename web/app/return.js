@@ -136,8 +136,10 @@ function RecordedInput({row}) {
   const step = data?.session === run?.session && data?.source_id === row.source_id
     ? data.matches.find(({step}) => step.seq === row.seq && step.actor === row.actor
         && step.operation_id === row.operation_id)?.step : null;
-  const calls = step?.calls.filter(c => c.exact_step && c.actor === row.actor
-    && c.request_id === row.request_id && c.tool_call_id === row.tool_call_id);
+  const calls = !step?.calls_truncated && row.request_id && row.tool_call_id
+    ? step?.calls.filter(c => c.exact_step && c.actor === row.actor
+        && c.request_id === row.request_id && c.tool_call_id === row.tool_call_id)
+    : null;
   const match = calls?.length === 1 ? calls[0].receipt_match : null;
   return html`<tr data-recorded-input=${row.seq}><th scope="row">#${row.seq}</th>
     <td>${row.keys.map(keyText).join(' · ') || 'Unavailable'}</td>
@@ -151,8 +153,9 @@ export function RecordedInputs({inputs, startKnown}) {
   const [offset, setOffset] = useState(null);
   if (!inputs.length) return html`<p class="note">No recorded inputs in this selection.</p>`;
   const more = Math.max(0, inputs.length - 2 * INPUT_SLICE);
-  const hidden = more && offset === null;
-  const end = offset === null ? 0 : Math.min(more, offset + INPUT_SLICE);
+  const activeOffset = more && offset !== null ? Math.min(offset, Math.max(0, more - 1)) : null;
+  const hidden = more && activeOffset === null;
+  const end = activeOffset === null ? 0 : Math.min(more, activeOffset + INPUT_SLICE);
   return html`<section class="watch-evidence" aria-label="Recorded inputs">
     <h3>Recorded inputs · #${inputs[0].seq}${inputs.length > 1 ? '–#' + inputs.at(-1).seq : ''}</h3>
     ${!startKnown ? html`<p class="note">Earlier interval boundary unverified.</p>` : null}
@@ -163,10 +166,10 @@ export function RecordedInputs({inputs, startKnown}) {
         ${more ? html`<tr><td colSpan="4">${hidden
           ? html`<button type="button" class="btn" onClick=${() => setOffset(0)}>${more} intermediate ${more === 1 ? 'step' : 'steps'} hidden · Show</button>`
           : html`<button type="button" class="btn" onClick=${() => setOffset(null)}>Hide intermediate steps</button>
-            <span> ${offset + 1}–${end} of ${more} </span>
-            <button type="button" class="btn" disabled=${offset === 0} onClick=${() => setOffset(offset - INPUT_SLICE)}>Previous</button>
+            <span> ${activeOffset + 1}–${end} of ${more} </span>
+            <button type="button" class="btn" disabled=${activeOffset === 0} onClick=${() => setOffset(Math.max(0, activeOffset - INPUT_SLICE))}>Previous</button>
             <button type="button" class="btn" disabled=${end === more} onClick=${() => setOffset(end)}>Next</button>`}</td></tr>` : null}
-        ${offset !== null ? inputs.slice(INPUT_SLICE + offset, INPUT_SLICE + end)
+        ${activeOffset !== null ? inputs.slice(INPUT_SLICE + activeOffset, INPUT_SLICE + end)
           .map(row => html`<${RecordedInput} key=${row.id} row=${row} />`) : null}
         ${inputs.slice(Math.max(INPUT_SLICE, inputs.length - INPUT_SLICE))
           .map(row => html`<${RecordedInput} key=${row.id} row=${row} />`)}

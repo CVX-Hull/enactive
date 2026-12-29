@@ -417,7 +417,7 @@ function WorkingStateCard({entry}) {
     : entry.event === 'tail-notice' ? noticeKindsText(entry.kinds) : null;
   return html`<span class="mtitle">${workingStateLabel(entry)}</span>
     ${details ? html`<span class="num">${details}</span>` : null}
-    ${entry.lines?.map((line, index) => html`<span class="intent watch-notice" key=${index} data-notice-line>${line.text}</span>`)}
+    ${entry.lines?.map((line, index) => html`<span class="intent watch-notice" key=${index} data-notice-line>${entry.lines.length > 1 ? `${noticeKindsText([line.kind])} · ` : ''}${line.text}</span>`)}
     ${sha ? html`<span class="meta mono wrapany" title=${sha}>SHA-256 ${sha.slice(0, 12)}</span>` : null}`;
 }
 

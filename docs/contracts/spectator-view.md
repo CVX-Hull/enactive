@@ -199,8 +199,8 @@ story order: `opening`, then for each actor its `actor-opening`, its verified co
 by revision, and its `actor-final`. Commit snapshots
 appear before any terminal event exists, so a live run shows its plan as it changes.
 
-`commits` reports recorded plan commits with `total`, `start` (the zero-based position
-of the first mark on this page in the selected actor window), `shown`,
+`commits` reports recorded plan commits with `total`, `start` (the zero-based slice offset
+for this page in the selected actor window; equals `0` or `total` on an empty page), `shown`,
 `omitted` (verified commits whose body is withheld to bound the response; at most the
 newest 24 carry a body, and the serialized response stays within its byte budget below
 the gateway's 4 MiB cap), and `statuses`, each row `{actor, actor_index, revision, cause,

@@ -85,27 +85,31 @@ function changeInterval(change, snapshots, statuses, feed, complete) {
   const wall = previous?.wall ?? opening?.wall_time ?? -Infinity;
   const rows = startKnown ? feed.filter(row => before(row) && row.entry_kind === 'step'
     && (!previous || row.order > previous.order) && Number.isFinite(row.wall) && wall <= row.wall && row.wall < mark.wall) : [];
-  const seen = new Map();
-  for (const row of rows) {
-    if (!row.exact_step) continue;
-    seen.set(row.seq, seen.has(row.seq) ? null : row);
+  // Match changesOnPage's global exact-step dedup so a collision elsewhere in the feed cannot slip into inputs.
+  const globalSeen = new Map();
+  for (const row of feed) {
+    if (!row.exact_step || row.seq === null) continue;
+    globalSeen.set(row.seq, globalSeen.has(row.seq) ? null : row);
   }
-  const exact = [...seen.values()].filter(Boolean);
-  const inputs = (startKnown ? exact : anchor ? [anchor] : []).filter(row => row.tool === 'computer_input')
-    .sort((a, b) => a.seq - b.seq);
+  const exact = rows.filter(row => row.exact_step && globalSeen.get(row.seq) === row);
+  const inputSet = new Set((startKnown ? exact : []).filter(row => row.tool === 'computer_input'));
+  if (anchor && anchor.tool === 'computer_input' && globalSeen.get(anchor.seq) === anchor) inputSet.add(anchor);
+  const inputs = [...inputSet].sort((a, b) => a.seq - b.seq);
   const unit = prior?.items.find(i => i.status === 'active');
   const frame = unit && anchor && exact.includes(anchor) && anchor.operation_id ? anchor : null;
-  return {startKnown, inputs, unit, frame, rows};
+  const frameCited = !!(unit && frame && (unit.refs || []).some(r => r.kind === 'source_id' && r.id === frame.source_id));
+  return {startKnown, inputs, unit, frame, frameCited, rows};
 }
 
 function ChangeEvidence({change, snapshots, statuses, onStep}) {
   const {mark, prior, plan} = change;
   const complete = store.feed.length >= store.feedMeta.total;
-  const {startKnown, inputs, unit, frame, rows} = changeInterval(change, snapshots, statuses, store.feed, complete);
+  const {startKnown, inputs, unit, frame, frameCited, rows} = changeInterval(change, snapshots, statuses, store.feed, complete);
   return html`<div class="watch-evidence">
     <section aria-label="Unit frame slot">
       <h3>Unit frame · ${unit?.id || change.topic?.id || plan.items.find(i => i.status === 'active')?.id || 'plan update'}</h3>
-      ${frame ? html`<${Picture} key=${frame.id} entry=${frame} prior=${prior} unit=${unit} onStep=${onStep} />`
+      ${frame ? html`<${Picture} key=${frame.id} entry=${frame} prior=${prior} unit=${unit} onStep=${onStep} />
+        ${frameCited ? null : html`<p class="note">Interval frame during active plan · not cited in item refs.</p>`}`
         : html`<p class="note">No verified frame link to this item at the recorded step.</p>`}
     </section>
     <${RecordedInputs} key=${mark.id} inputs=${inputs} startKnown=${startKnown} />
@@ -143,7 +147,7 @@ export function CatchUp({run, onStep}) {
   const {data, error} = useView(runPath(run, 'working-state' + query), store.summary?.live ? 5000 : 0);
   const changes = useMemo(() => data ? changesOnPage(data, store.feed) : [], [data, store.feed]);
   const updateMarks = useMemo(() => store.feed.filter(row => row.event === 'working-state-commit'
-    && row.cause === 'update_plan' && Number.isFinite(row.wall)), [store.feed]);
+    && row.cause === 'update_plan' && Number.isFinite(row.wall) && row.wall >= 0), [store.feed]);
   if (error || !data || !store.feedMeta) return html`<${Waiting} store=${store} what="recorded changes" error=${error} />`;
   const opening = data.snapshots?.find(s => s.source === 'opening');
   const finish = store.summary.working_state?.final;
@@ -171,8 +175,8 @@ export function CatchUp({run, onStep}) {
           if (target) { setChoice(null); setJump(target); }
         }}><option value="">Choose update</option>${earlier.map(row => html`<option key=${row.id} value=${row.id}>r${row.revision} · ${row.actor}${row.seq === null ? '' : ' · #' + row.seq}</option>`)}</select></label>` : null}
       ${jump || after !== null ? html`<button class="btn" onClick=${() => turn(null)}>Newest changes</button>` : null}
-      ${!jump && page.previous != null ? html`<button class="btn" onClick=${() => turn(page.previous)}>Earlier changes</button>` : null}
-      ${!jump && page.next != null ? html`<button class="btn" onClick=${() => turn(page.next)}>Later changes</button>` : null}
+      ${page.previous != null ? html`<button class="btn" onClick=${() => turn(page.previous)}>Earlier changes</button>` : null}
+      ${page.next != null ? html`<button class="btn" onClick=${() => turn(page.next)}>Later changes</button>` : null}
     </div>` : null;
   return html`<div class="return-review" aria-label="Recorded changes" role="region" tabindex="0">
     ${compare ? html`<${ReturnComparison} key=${query} opening=${opening} finish=${finalPlan} changes=${complete ? changes : []}
