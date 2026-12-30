@@ -2483,9 +2483,10 @@ def test_cancel_or_closing_at_fallback_boundaries_never_charges_breaker(stack, m
     assert (row['state'], row['settled_usd']) == ('released', '0')
 
 
-@pytest.mark.parametrize('boundary', ['first-dial-poll-error', 'post-tls-deadline'])
+@pytest.mark.parametrize('boundary', ['first-dial-poll-error', 'tls-poll-error', 'post-tls-deadline'])
 def test_background_close_before_dispatch_never_charges_breaker(stack, monkeypatch, tls_material, boundary):
     import select as select_mod
+    from tools.spend_broker import _Io
     upstream = Upstream(tls=tls_material, cost=Decimal('0.0001'))
     ledger, broker, _ = stack(upstream, route_kwargs=dict(
         ssl_context=ssl.create_default_context(cafile=str(tls_material[0])),
@@ -2494,6 +2495,8 @@ def test_background_close_before_dispatch_never_charges_breaker(stack, monkeypat
     ))
     real_select = select_mod.select
     original_tls = broker._tls
+    original_check = _Io.check
+    tls_done = False
 
     if boundary == 'first-dial-poll-error':
         def close_and_fail_select(rlist, wlist, xlist, timeout=None):
@@ -2503,13 +2506,36 @@ def test_background_close_before_dispatch_never_charges_breaker(stack, monkeypat
             return real_select(rlist, wlist, xlist, timeout)
 
         monkeypatch.setattr(select_mod, 'select', close_and_fail_select)
-    else:
-        def close_and_expire_tls(handle, route, io_):
-            original_tls(handle, route, io_)
-            broker.close_background_admission()
-            raise TimeoutError('post-TLS deadline')
+    elif boundary == 'tls-poll-error':
+        tls_started = False
 
-        monkeypatch.setattr(broker, '_tls', close_and_expire_tls)
+        def mark_tls_started():
+            nonlocal tls_started
+            tls_started = True
+
+        broker._during_tls_handshake_hook = mark_tls_started
+
+        def close_and_fail_tls_select(rlist, wlist, xlist, timeout=None):
+            if tls_started and not wlist and len(rlist) == 3:
+                broker.close_background_admission()
+                raise ValueError('simulated TLS poll error')
+            return real_select(rlist, wlist, xlist, timeout)
+
+        monkeypatch.setattr(select_mod, 'select', close_and_fail_tls_select)
+    else:
+        def mark_tls_done(handle, route, io_):
+            nonlocal tls_done
+            original_tls(handle, route, io_)
+            tls_done = True
+
+        def close_and_expire_post_tls(self):
+            if tls_done:
+                broker.close_background_admission()
+                raise TimeoutError('post-TLS deadline')
+            return original_check(self)
+
+        monkeypatch.setattr(broker, '_tls', mark_tls_done)
+        monkeypatch.setattr(_Io, 'check', close_and_expire_post_tls)
 
     status, headers, data = post(broker, broker.issue_token('curator', SESSION))
     assert status == 402 and refusal_code(headers, data) == 'broker-closing'
@@ -2518,6 +2544,93 @@ def test_background_close_before_dispatch_never_charges_breaker(stack, monkeypat
     assert ledger.rate_breaker_status('router:curator:default')['failures'] == 0
     row, = holds(ledger)
     assert (row['state'], row['settled_usd']) == ('released', '0')
+
+
+def test_initial_ipv4_refusal_is_preserved_on_pending_ipv6_tcp_deadline(stack, monkeypatch, tls_material):
+    import errno
+    upstream = Upstream(tls=tls_material, cost=Decimal('0.0001'))
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(
+        ssl_context=_DelegatingTlsContext(ssl.create_default_context(cafile=str(tls_material[0]))),
+        connect_timeout=0.25,
+        tls_handshake_timeout=0.12,
+        happy_eyeballs_delay=0.05,
+    ))
+    real_getaddrinfo = socket.getaddrinfo
+    real_socket = socket.socket
+
+    class _RefusedV4Socket:
+        def setblocking(self, _flag):
+            pass
+
+        def connect_ex(self, _sockaddr):
+            return errno.ECONNREFUSED
+
+        def close(self):
+            pass
+
+    class _StalledTcpV6Socket:
+        def __init__(self):
+            import os
+            self._r, self._w = os.pipe()
+            os.set_blocking(self._w, False)
+            try:
+                while True:
+                    os.write(self._w, b'x' * 4096)
+            except BlockingIOError:
+                pass
+            self._closed = False
+
+        def setblocking(self, _flag):
+            pass
+
+        def connect_ex(self, _sockaddr):
+            return errno.EINPROGRESS
+
+        def fileno(self):
+            return -1 if self._closed else self._w
+
+        def close(self):
+            import os
+            if not self._closed:
+                self._closed = True
+                os.close(self._r)
+                os.close(self._w)
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if port == upstream.server.server_port:
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('127.0.0.1', port)),
+                (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::1', port, 0, 0)),
+            ]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def fake_socket(family, socktype, proto=0, fileno=None):
+        if fileno is None and family == socket.AF_INET:
+            return _RefusedV4Socket()
+        if fileno is None and family == socket.AF_INET6:
+            return _StalledTcpV6Socket()
+        return real_socket(family, socktype, proto, fileno=fileno)
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    cap = broker.issue_token('player', SESSION)
+    connection = http.client.HTTPConnection('127.0.0.1', broker.port, timeout=15)
+    connection.connect()
+    try:
+        monkeypatch.setattr(socket, 'socket', fake_socket)
+        connection.request('POST', cap['base_url'].split(str(broker.port), 1)[1] + ROUTE_PATH,
+                           body=json.dumps(request_body()).encode(),
+                           headers={'x-enactive-request-id': f'req-{time.monotonic_ns()}',
+                                    'x-enactive-actor-id': 'actor-1'})
+        response = connection.getresponse()
+        data = response.read()
+        status, headers = response.status, {k.lower(): v for k, v in response.getheaders()}
+    finally:
+        connection.close()
+    assert status == 504 and refusal_code(headers, data) == 'upstream-stall'
+    assert not broker._active_upstreams
+    diagnostic = json.loads(holds(ledger)[0]['diagnostic_json'])
+    assert (diagnostic['phase'], diagnostic['family']) == ('tcp', 'ipv6')
+    assert diagnostic['terminal_error'] == dict(phase='tcp', family='ipv4', error='ConnectionRefusedError')
 
 
 def test_mixed_multi_address_refusal_keeps_actual_failed_family_even_on_deadline(stack, monkeypatch, tls_material):

@@ -1054,6 +1054,11 @@ class SpendBroker:
                     self._close_upstream(item)
             active.extend(kept)
 
+        def raise_timeout():
+            if attempt._last_tcp_error is not None:
+                attempt.terminal_error = dict(attempt._last_tcp_error)
+            raise TimeoutError
+
         try:
             while active or next_index < len(candidates):
                 self._check_pending(handler, job)
@@ -1061,7 +1066,7 @@ class SpendBroker:
                     raise DispatchRefused('broker-closing', 'Background admission is closed for shutdown')
                 now = time.monotonic()
                 if now >= deadline:
-                    raise TimeoutError
+                    raise_timeout()
                 if next_index < len(candidates) and (not active or now >= next_start):
                     info = candidates[next_index]
                     next_index += 1
@@ -1070,6 +1075,8 @@ class SpendBroker:
                     attempt.address_family = family
                     try:
                         handle, connected = self._start_candidate(job, info, deadline)
+                    except TimeoutError:
+                        raise_timeout()
                     except OSError as exc:
                         attempt._failed_candidates.add(key)
                         last_error = exc
@@ -1129,7 +1136,7 @@ class SpendBroker:
                     next_start = time.monotonic()
             self._check_cancel_or_closing(handler, job)
             if time.monotonic() >= deadline:
-                raise TimeoutError
+                raise_timeout()
             if last_error_family is not None:
                 attempt.address_family = last_error_family
             raise last_error or OSError('No reachable upstream address')
@@ -1332,7 +1339,14 @@ class SpendBroker:
         retry_after = None
         complete = False
         try:
-            self._exchange(handler, job, attempt)
+            try:
+                self._exchange(handler, job, attempt)
+            except (DispatchRefused, _Cancelled, _ClientGone):
+                raise
+            except (TimeoutError, OSError, http.client.HTTPException, ValueError, IndexError):
+                if not attempt.dispatched:
+                    self._check_cancel_or_closing(handler, job)
+                raise
             complete = True
         except DispatchRefused as exc:
             release = exc.code
