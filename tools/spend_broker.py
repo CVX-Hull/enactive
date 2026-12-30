@@ -1061,7 +1061,10 @@ class SpendBroker:
 
         try:
             while active or next_index < len(candidates):
-                self._check_pending(handler, job)
+                try:
+                    self._check_pending(handler, job)
+                except TimeoutError:
+                    raise_timeout()
                 if self._background_refused(job.capability):
                     raise DispatchRefused('broker-closing', 'Background admission is closed for shutdown')
                 now = time.monotonic()
@@ -1132,13 +1135,16 @@ class SpendBroker:
                     attempt._failed_candidates.add(key)
                     last_error = OSError(err, os.strerror(err))
                     last_error_family = family
-                    attempt._last_tcp_error = dict(phase='tcp', family=family, error=type(last_error).__name__)
+                    if not isinstance(last_error, TimeoutError):
+                        attempt._last_tcp_error = dict(phase='tcp', family=family, error=type(last_error).__name__)
                     next_start = time.monotonic()
             self._check_cancel_or_closing(handler, job)
             if time.monotonic() >= deadline:
                 raise_timeout()
             if last_error_family is not None:
                 attempt.address_family = last_error_family
+            if isinstance(last_error, TimeoutError) and attempt._last_tcp_error is not None:
+                attempt.terminal_error = dict(attempt._last_tcp_error)
             raise last_error or OSError('No reachable upstream address')
         except BaseException:
             close_all()
@@ -1202,6 +1208,8 @@ class SpendBroker:
             if remaining_total <= 0:
                 self._close_upstream(handle)
                 self._check_cancel_or_closing(handler, job, handle)
+                if attempt._last_tcp_error is not None:
+                    attempt.terminal_error = dict(attempt._last_tcp_error)
                 if last_timeout is not None:
                     if last_timeout_phase is not None:
                         attempt.phase = last_timeout_phase
