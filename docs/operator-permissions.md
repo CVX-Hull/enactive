@@ -26,7 +26,11 @@ The owner manages the account balance, auto-recharge and
 [provider key credit limit](decisions/owner-decisions.md#key-credit-limit-is-the-overall-cap).
 That external hard cap grants no study funding. The owner approves the
 study scope and its total dollar allowance (the study envelope).
-Unused funds expire when that scope ends.
+Unused funds expire when that scope ends. Under the
+[standing `$200` cumulative spend authorization](decisions/owner-decisions.md#standing-200-cumulative-spend-authorization-2026-12-29),
+the lead may fund authorized Milestone 14 probes, screens, and bounded campaigns without
+per-step spending re-approval while cumulative spend from that decision stays strictly below `$200`
+(keeping per-run broker envelopes, `C-SPEND` holds, and honest ledger accounting intact).
 
 For campaigns the [rolling-pool decision](decisions/owner-decisions.md#continuous-play-boundary-contracts-1193-2026-12-05)
 clarifies how the earlier [run limit](decisions/owner-decisions.md#run-limit-uses-provider-reported-cost)

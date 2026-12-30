@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
+import copy
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal, DecimalException
 import errno
@@ -743,10 +744,10 @@ class SpendBroker:
         try:
             request = json.loads(body)
             if isinstance(request, dict) and route.routing is not None:
-                if request.get('provider') is None:
-                    request['provider'] = route.routing
-                elif request['provider'] != route.routing:
+                supplied = request.get('provider')
+                if supplied is not None and not _exact_json_equal(supplied, route.routing):
                     return refuse(400, 'request-not-allowed', 'provider routing must be the pinned routing')
+                request['provider'] = copy.deepcopy(route.routing)
             reason = refusal(route.provider, request)
             if reason:
                 return refuse(400, 'request-not-allowed', reason)
@@ -1453,6 +1454,17 @@ def _peer_closed(connection: socket.socket) -> bool:
         return False
     except (OSError, ValueError):
         return True
+
+
+def _exact_json_equal(a: object, b: object) -> bool:
+    """Compare decoded JSON values strictly by type so 0/1 never match False/True."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_exact_json_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_exact_json_equal(x, y) for x, y in zip(a, b, strict=True))
+    return a == b
 
 
 class _Handler(BaseHTTPRequestHandler):

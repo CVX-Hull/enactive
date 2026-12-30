@@ -130,6 +130,17 @@ knowledge and transitions changed world state from its trace window. A `hygiene`
 follows `grooming.md` and starts from the brief's worklists. There is no hard cap on
 the store.
 
+At admission, when a window shows both a reusable mechanic and a local episode, publish the
+mechanic separately if the cited evidence supports it on its own in another compatible world.
+Use a fact without `binds`, preserve applicable ruleset and visible prerequisites, and record
+the observed inputs and result for a demonstrated procedure. Distinguish what a screen lists
+from what an attempt achieved. Use generic roles or object kinds in all game-scoped fields and
+article claims. Keep proper names of worlds, characters, and settlements, along with local
+identities, episode counts, and local readings, in a separate fact with `binds: ["world"]`
+when they are worth retaining. If the evidence supports only the episode, keep it world-bound
+or draft the unresolved claim. Cite the smallest set of frames that supports each claim. Use
+`depiction_source_id` only when the frame depicts the subject of that claim.
+
 When writing or grooming related articles, point each member article to an existing
 topical hub with a `part_of` link. Use one level of members under the hub. Keep the
 hub's own claims supported by cited facts and let the briefing derive the directory

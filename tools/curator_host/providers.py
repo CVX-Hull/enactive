@@ -59,6 +59,9 @@ TERRA = 'openai/gpt-6.1-terra'
 # Public endpoint context, including headroom above the advertised prompt maximum.
 # Recheck alongside the shared table and eligible tags at freeze (see player-host operations).
 TERRA_CONTEXT = 1_050_000
+MISTRAL_FLASH = 'mistralai/mistral-5-flash'
+MISTRAL_FLASH_CONTEXT = 1_048_576
+MISTRAL_FLASH_MAX_OUTPUT = 262_144
 
 
 def _openrouter_tool(tool: dict) -> str | None:
@@ -182,6 +185,33 @@ def _base_price(cost: dict) -> Price:
 def campaign_openrouter(model: dict, tier: str, *, curator_price: Price | None = None,
                         endpoint_costs: dict | None = None) -> tuple[Provider, Price]:
     """Bind the supervised route to the tiers that its frozen prices cover."""
+    if model['id'] == MISTRAL_FLASH:
+        from tools.curator_host.runtime import DEFAULT_PRICES, load_prices
+
+        price = load_prices(DEFAULT_PRICES)[MISTRAL_FLASH]
+        routing = model['compat']['openRouterRouting']
+        if (tier != 'default' or routing.get('only') != ['mistral/zdr'] or routing.get('order') != ['mistral/zdr']
+                or routing.get('allow_fallbacks') is not False or routing.get('require_parameters') is not True
+                or model['compat'].get('maxTokensField') != 'max_tokens'
+                or endpoint_costs is not None
+                or model['maxTokens'] > MISTRAL_FLASH_MAX_OUTPUT or model['contextWindow'] > MISTRAL_FLASH_CONTEXT):
+            raise ValueError('Unsupported campaign endpoint, service tier or token limit')
+        if _base_price(model['cost']) != price or (curator_price is not None and curator_price != price):
+            raise ValueError('Campaign rates differ from the frozen regular price')
+
+        def pinned_mistral_request(request: dict) -> str | None:
+            if request.get('service_tier') != tier:
+                return 'service tier must match the frozen route'
+            if 'max_completion_tokens' in request:
+                return 'max_completion_tokens is not allowed on a max_tokens route'
+            return _openrouter_request(request)
+
+        return replace(OPENROUTER, output_field='max_tokens',
+                       fields=(OPENROUTER.fields - {'max_completion_tokens'}) | {'max_tokens'},
+                       request_refusal=pinned_mistral_request,
+                       fixed_fields={'plugins': [{'id': 'web', 'enabled': False}]},
+                       prompt_bound=lambda *_: MISTRAL_FLASH_CONTEXT), price
+
     if model['id'] != TERRA:
         return OPENROUTER, curator_price or _base_price(model['cost'])
 

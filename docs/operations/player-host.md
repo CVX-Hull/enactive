@@ -78,8 +78,16 @@ trigger early finish-up or prevent another attempt. Reported charges and
 separate. The host's flat estimate can understate a long request.
 
 At freeze, compare every eligible variant, tier, token limit and fee against
-the [endpoint listing](https://openrouter.ai/api/v1/models/openai/gpt-6.1-terra/endpoints)
-and the exact source. Check [routing](https://openrouter.ai/docs/guides/routing/provider-selection)
+the [Terra endpoint listing](https://openrouter.ai/api/v1/models/openai/gpt-6.1-terra/endpoints)
+or, for the `mistralai/mistral-5-flash` challenger route, the
+[Mistral 5 Flash endpoint listing](https://openrouter.ai/api/v1/models/mistralai/mistral-5-flash/endpoints)
+and the exact source. Supervised `mistralai/mistral-5-flash` player requests pin `only`/`order: ["mistral/zdr"]`,
+`allow_fallbacks: false`, `require_parameters: true`, explicit `service_tier: "default"`,
+`maxTokensField: "max_tokens"` (rejecting `max_completion_tokens`), and `endpoint_costs: null`
+against frozen regular rates (`$0.21 / $0.60 / r:$0.025 / w:$0.21`, excluding promotional discounts),
+holding **1,048,576 prompt tokens** plus requested output (at most `262,144`; `$0.23003136` at `16,384`)
+and injecting `"plugins":[{"id":"web","enabled":false}]`. Check
+[routing](https://openrouter.ai/docs/guides/routing/provider-selection)
 and [tier selection](https://openrouter.ai/docs/guides/features/service-tiers).
 For each credential in use, establish the following at freeze and on Resume.
 

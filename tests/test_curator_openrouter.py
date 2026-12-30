@@ -258,6 +258,54 @@ def test_player_refuses_uncovered_endpoints_and_mismatched_base_rates():
         player_provider_spec(route)
 
 
+def mistral_route(tags=None, *, tier='default', max_tokens_field='max_tokens', endpoint_costs=None):
+    tags = ['mistral/zdr'] if tags is None else tags
+    cost = dict(input=0.21, output=0.6, cacheRead=0.025, cacheWrite=0.21)
+    routing = dict(only=tags, order=tags, allow_fallbacks=False, require_parameters=True)
+    return dict(service_tier=tier, endpoint_costs=endpoint_costs,
+                model=dict(id='mistralai/mistral-5-flash', provider='openrouter', maxTokens=16384,
+                           contextWindow=1048576, cost=cost,
+                           compat=dict(maxTokensField=max_tokens_field, openRouterRouting=routing)))
+
+
+def test_mistral_broker_pins_zdr_uses_max_tokens_and_reserves_regular_ceiling(tmp_path):
+    provider, _, _, routing, price = player_provider_spec(mistral_route())
+    assert provider.output_field == 'max_tokens'
+    assert 'max_tokens' in provider.fields and 'max_completion_tokens' not in provider.fields
+    route = ProviderRoute('player', provider, 'http://127.0.0.1:9', 'stand-in',
+                          {'mistralai/mistral-5-flash': price}, routing=routing)
+    request = body(model='mistralai/mistral-5-flash', service_tier='default', max_tokens=16384,
+                   tools=[dict(type='function', function=dict(name='look'))])
+    request.pop('max_completion_tokens', None)
+    with openrouter(tmp_path, dict(cost=0.0005), cap='1', route=route, lane='player') as (ledger, port, token, seen):
+        # Reject host plugins, wrong tier, numeric routing flags (0/1 != False/True), and max_completion_tokens.
+        assert post(port, dict(request, plugins=[dict(id='web', enabled=False)]), token)[0] == 400
+        assert post(port, dict(request, service_tier='flex'), token)[0] == 400
+        assert post(port, dict(request, provider=dict(routing, allow_fallbacks=0, require_parameters=1)), token)[0] == 400
+        assert post(port, dict(request, max_completion_tokens=16384), token)[0] == 400
+        assert not seen and not ledger.status(include_holds=True)['holds']
+        assert post(port, request, token)[0] == 200
+        (sent,) = seen
+        assert sent['body'] == dict(request, provider=routing, plugins=[dict(id='web', enabled=False)])
+        (row,) = ledger.status(include_holds=True)['holds']
+        assert row['hold_usd'] == '0.23003136' and row['settled_usd'] == '0.0005'
+
+
+def test_mistral_route_rejects_uncovered_endpoints_tier_field_and_rates():
+    for bad in (
+        mistral_route(['mistral/contributor']),
+        mistral_route(tier='flex'),
+        mistral_route(max_tokens_field='max_completion_tokens'),
+        mistral_route(endpoint_costs={'mistral/zdr': dict(input=0.21, output=0.6, cacheRead=0.025, cacheWrite=0.21)}),
+    ):
+        with pytest.raises(ValueError, match='endpoint|tier|token'):
+            player_provider_spec(bad)
+    wrong_rate = mistral_route()
+    wrong_rate['model']['cost']['input'] = 0.105  # promo rate is rejected for reservation bounds
+    with pytest.raises(ValueError, match='rates'):
+        player_provider_spec(wrong_rate)
+
+
 def test_curator_pins_both_campaign_tiers_and_rejects_a_flat_override(tmp_path):
     from tools.curator_host import live_runner, runtime
 

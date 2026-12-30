@@ -518,13 +518,16 @@ def test_the_prompt_guides_evidence_selection_and_fact_authoring():
         assert phrase in prompt, phrase
 
 
-def test_the_frozen_prices_cover_exactly_the_two_arms():
-    assert sorted(PRICES) == sorted(arm.model for arm in runtime.ARMS.values())
+def test_the_frozen_prices_cover_curator_arms_and_mistral_challenger():
+    assert {arm.model for arm in runtime.ARMS.values()} <= set(PRICES)
     terra, opus = PRICES['openai/gpt-6.1-terra'], PRICES['anthropic/claude-opus-5.5']
+    mistral = PRICES['mistralai/mistral-5-flash']
     assert (terra.input, terra.output, terra.cache_read, terra.cache_write) == (Decimal(1), Decimal(5), Decimal('0.05'), Decimal('1.25'))
     longer = terra.at(272000)
     assert (longer.input, longer.output, longer.cache_read, longer.cache_write) == (Decimal(2), Decimal('7.5'), Decimal('0.1'), Decimal('2.5'))
     assert (opus.input, opus.output, opus.cache_read, opus.cache_write) == (Decimal(4), Decimal(20), Decimal('0.2'), Decimal(8))
+    assert (mistral.input, mistral.output, mistral.cache_read, mistral.cache_write) == (
+        Decimal('0.21'), Decimal('0.6'), Decimal('0.025'), Decimal('0.21'))
     data = json.loads(runtime.DEFAULT_PRICES.read_text())
     assert data['source'] == 'https://openrouter.ai/api/v1/models' and data['fetched'] == '2026-11-08'
 
