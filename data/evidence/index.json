@@ -2596,6 +2596,93 @@
       },
       "visibility": "private"
     },
+    "m15-terra-shelter-445-602b6037-review": {
+      "availability": "present",
+      "bytes": 9208483,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-broker-tls-fallback-and-cleo-day2-shelter-1722-1723.md"
+      ],
+      "files": 270,
+      "manifest_sha256": "4e0c3257e1ea293bc4ba659fa52ffc9bed2c93f90c30d8b05c01498e6926a7d5",
+      "note": "Revoked auth-m15-terra-shelter-445 ledger, drained v95 knowledge repo, 4 spectator-probe/2 receipts, evaluate-lineage JSON, and v95 bleed heuristic audit (#1722, #1723, #445).",
+      "sources": {
+        "audit": "602b6037",
+        "auth": "602b6037",
+        "knowledge": "602b6037",
+        "probes": "602b6037"
+      },
+      "visibility": "private"
+    },
+    "m15-terra-shelter-445-602b6037-s01": {
+      "availability": "present",
+      "bytes": 122729657,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-broker-tls-fallback-and-cleo-day2-shelter-1722-1723.md"
+      ],
+      "files": 799,
+      "manifest_sha256": "bbefc7dd09ec732e263ea082eaea67ccdfda979c4498d636c7dabc97052033e2",
+      "note": "Terra Medium Authentic Shelter s01 on main 602b6037 (#1723, #445): Cleo Weller in reused reset Marksville folder (6 retained folder files; fresh Atkinson overmap, empty s01 knowledge), club crafted, 653/653 drained to v22.",
+      "sources": {
+        ".": "602b6037"
+      },
+      "visibility": "private"
+    },
+    "m15-terra-shelter-445-602b6037-s02": {
+      "availability": "present",
+      "bytes": 135921797,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-broker-tls-fallback-and-cleo-day2-shelter-1722-1723.md"
+      ],
+      "files": 956,
+      "manifest_sha256": "120992323e96bc83fcf1e45a7f8f80376cccdde3ec450a179238e99e33220c99",
+      "note": "Terra Medium Authentic Shelter s02 on main 602b6037 (#1723, #445): boiled clean water + rations (s02 viable rest site unverified), 786/786 drained to v47, 2 pre-dispatch 4-candidate TLS-fallback timeouts ($0, 0 503s).",
+      "sources": {
+        ".": "602b6037"
+      },
+      "visibility": "private"
+    },
+    "m15-terra-shelter-445-602b6037-s03": {
+      "availability": "present",
+      "bytes": 166772588,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-broker-tls-fallback-and-cleo-day2-shelter-1722-1723.md"
+      ],
+      "files": 1001,
+      "manifest_sha256": "c33c4f26e7729ff92e56f98af1be108458b460fe43774d9d30bd80e101c5099a",
+      "note": "Terra Medium Authentic Shelter s03 on main 602b6037 (#1723, #445): hunting lodge teapot boil, overnight bed sleep (woke Day 62 2:51 AM; stopped Day 62 6:18 AM, 17.96 game-h), 822/822 drained to v71, 2 pre-dispatch 4-candidate TLS-fallback timeouts ($0, 0 503s).",
+      "sources": {
+        ".": "602b6037"
+      },
+      "visibility": "private"
+    },
+    "m15-terra-shelter-445-602b6037-s04": {
+      "availability": "present",
+      "bytes": 184708843,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-broker-tls-fallback-and-cleo-day2-shelter-1722-1723.md"
+      ],
+      "files": 962,
+      "manifest_sha256": "fd1b6d66e244706807d646c8c9d412647d6e38fdc15ed3b34036e93390bedea6",
+      "note": "Terra Medium Authentic Shelter s04 on main 602b6037 (#1723, #445): Day 2 >24 h reached (25.182 game-h, Day 62 9:10:54 AM), portable stove pump boil + post-24h RV tank refill (v188), 4x4 & motorcycle, alive, 784/784 drained to v95.",
+      "sources": {
+        ".": "602b6037"
+      },
+      "visibility": "private"
+    },
+    "m15-terra-shelter-445-q4-review": {
+      "availability": "present",
+      "bytes": 3287,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-broker-tls-fallback-and-cleo-day2-shelter-1722-1723.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "6ab3cbdb5942430cba8a2ae76648aab1f007dc1e8f8a7cd122b63fe2ff1c090e",
+      "note": "Q4 campaign verification pack across all four m15-terra-shelter-445 sittings s01-s04 (#445, #1723).",
+      "sources": {
+        ".": "tools.campaign_evidence package@602b6037"
+      },
+      "visibility": "private"
+    },
     "malvern-trunk-paired-replay-829": {
       "availability": "present",
       "bytes": 36002169,
