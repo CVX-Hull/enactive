@@ -132,6 +132,12 @@ def test_direct_target_launch_must_name_the_attested_executable_and_userdir(tmp_
     assert campaign_package.verify_target(direct, initial, root=root) == direct
     assert campaign_package.verify_target(dict(direct, argv=[executable], cwd=target['userdir']),
                                           initial, root=root)
+    assert campaign_package.verify_target(
+        dict(direct, argv=[executable, '--userdir', target['userdir'], '--startup-delay-ms', '150']),
+        initial, root=root)
+    assert campaign_package.verify_target(
+        dict(direct, argv=[executable, '--hidden'], cwd=target['userdir']),
+        initial, root=root)
     (root / 'other-user').mkdir()
     for argv in ([executable], [executable, '--userdir', str(root / 'other-user')],
                  [executable, f'--userdir={root / "other-user"}'],
@@ -140,7 +146,7 @@ def test_direct_target_launch_must_name_the_attested_executable_and_userdir(tmp_
                  [executable, '--userdir'],
                  [executable, '--userdir', target['userdir'], '--userdir', str(root / 'other-user')],
                  [executable, '--savedir', str(root / 'other-user')]):
-        with pytest.raises(ControlError, match='split --userdir|attested userdir|attested_userdir'):
+        with pytest.raises(ControlError, match='split --userdir|attested_userdir|directory flag'):
             campaign_package.verify_target(
                 dict(direct, argv=argv, cwd=target['userdir'] if argv != [executable] else str(root)),
                 initial, root=root)
