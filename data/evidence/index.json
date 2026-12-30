@@ -2420,6 +2420,125 @@
       },
       "visibility": "private"
     },
+    "m14-mistral-trial-1714-ff2aac95-review": {
+      "availability": "present",
+      "bytes": 912966,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-mistral-flash-screen-and-live-comparison-1714.md",
+        "docs/acceptance/2026-12-30-scope-separation-and-authentic-shelter-445.md"
+      ],
+      "files": 105,
+      "manifest_sha256": "fcf1463e97f370f827896627a9a3396bb510445be33dec2924194494a6be3da0",
+      "note": "Drained v15 knowledge repo and revoked spend ledger for Mistral 5 Flash live trial (#1714, #1690).",
+      "sources": {
+        "auth": ".runtime/spend-authorizations/auth-m14-mistral-trial-1714@ff2aac95",
+        "knowledge": ".runtime/knowledge/m14-mistral-trial-1714/cdda@ff2aac95"
+      },
+      "visibility": "private"
+    },
+    "m14-mistral-trial-1714-ff2aac95-s01": {
+      "availability": "present",
+      "bytes": 29020269,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-mistral-flash-screen-and-live-comparison-1714.md"
+      ],
+      "files": 339,
+      "manifest_sha256": "282cfb596e23ebd563971063e6ce914fb5c70d48b51ed0978d60df436f6e4c3c",
+      "note": "Mistral 5 Flash (mistral/zdr) live trial s01 on main ff2aac95 (#1714, #164).",
+      "sources": {
+        ".": ".runtime/computer-sessions/m14-mistral-trial-1714-s01@ff2aac95"
+      },
+      "visibility": "private"
+    },
+    "m14-mistral-trial-1714-ff2aac95-s02": {
+      "availability": "present",
+      "bytes": 47083518,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-mistral-flash-screen-and-live-comparison-1714.md"
+      ],
+      "files": 327,
+      "manifest_sha256": "5a55fc3e36730094c9469bc5d5d83ff961e757b0fa272275f923e00b41243279",
+      "note": "Mistral 5 Flash (mistral/zdr) live trial s02 on main ff2aac95 (#1714, #164).",
+      "sources": {
+        ".": ".runtime/computer-sessions/m14-mistral-trial-1714-s02@ff2aac95"
+      },
+      "visibility": "private"
+    },
+    "m14-offline-screen-1714-1690": {
+      "availability": "present",
+      "bytes": 63568,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-mistral-flash-screen-and-live-comparison-1714.md",
+        "docs/acceptance/2026-12-30-scope-separation-and-authentic-shelter-445.md"
+      ],
+      "files": 10,
+      "manifest_sha256": "659c6fdcc39d978f00f0d966f1a0dbe661521ca801a5eee506f4aac432fc7015",
+      "note": "Pre-registered #1714 Mistral 5 Flash 4-request screen (stand-in + live) and #1690 v18/v13 offline curator replay submissions.",
+      "sources": {
+        ".": "m14-offline-screen-and-replay@ff2aac95"
+      },
+      "visibility": "private"
+    },
+    "m14-terra-445-ff2aac95-review": {
+      "availability": "present",
+      "bytes": 3869581,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-scope-separation-and-authentic-shelter-445.md"
+      ],
+      "files": 297,
+      "manifest_sha256": "5e4444b43ed37070dff20ab5e8a87f6b5569ceb842cae55d2dc4c73f82f5d26b",
+      "note": "Drained v55 knowledge repo and revoked spend ledger for Terra Medium authentic campaign (#445, #1690).",
+      "sources": {
+        "auth": ".runtime/spend-authorizations/auth-m14-terra-445@ff2aac95",
+        "knowledge": ".runtime/knowledge/m14-terra-445/cdda@ff2aac95"
+      },
+      "visibility": "private"
+    },
+    "m14-terra-445-ff2aac95-s01": {
+      "availability": "present",
+      "bytes": 103925745,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-mistral-flash-screen-and-live-comparison-1714.md",
+        "docs/acceptance/2026-12-30-scope-separation-and-authentic-shelter-445.md"
+      ],
+      "files": 703,
+      "manifest_sha256": "dc58cceefeda3a289c66822cc7197f7d44a351934b7f3428d4ce465a54c7af68",
+      "note": "Terra Medium live authentic campaign s01 on main ff2aac95 (#445, #164, #1690).",
+      "sources": {
+        ".": ".runtime/computer-sessions/m14-terra-445-s01@ff2aac95"
+      },
+      "visibility": "private"
+    },
+    "m14-terra-445-ff2aac95-s02": {
+      "availability": "present",
+      "bytes": 123828770,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-mistral-flash-screen-and-live-comparison-1714.md",
+        "docs/acceptance/2026-12-30-scope-separation-and-authentic-shelter-445.md"
+      ],
+      "files": 692,
+      "manifest_sha256": "bcc14740111871b13b3239dbf05e3809fc48478641e105e2488cd66ef68f07a5",
+      "note": "Terra Medium live authentic campaign s02 on main ff2aac95 (#445, #164, #1690).",
+      "sources": {
+        ".": ".runtime/computer-sessions/m14-terra-445-s02@ff2aac95"
+      },
+      "visibility": "private"
+    },
+    "m14-terra-445-ff2aac95-s03": {
+      "availability": "present",
+      "bytes": 136303716,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-mistral-flash-screen-and-live-comparison-1714.md",
+        "docs/acceptance/2026-12-30-scope-separation-and-authentic-shelter-445.md"
+      ],
+      "files": 679,
+      "manifest_sha256": "06f496872df8f14d66993d52448c28cb2ae2aeb5c016a43ecb471c50be8c1cf1",
+      "note": "Terra Medium live authentic campaign s03 on main ff2aac95 (#445, #164, #1690).",
+      "sources": {
+        ".": ".runtime/computer-sessions/m14-terra-445-s03@ff2aac95"
+      },
+      "visibility": "private"
+    },
     "malvern-trunk-paired-replay-829": {
       "availability": "present",
       "bytes": 36002169,
