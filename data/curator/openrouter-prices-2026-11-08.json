@@ -22,6 +22,14 @@
       "cache_write": "8",
       "cache_write_5m": "5",
       "cache_write_1h": "8"
+    },
+    "mistralai/mistral-5-flash": {
+      "canonical_slug": "mistralai/mistral-5-flash-20261217",
+      "input": "0.21",
+      "output": "0.6",
+      "cache_read": "0.025",
+      "cache_write": "0.21",
+      "added_note": "Added 2026-12-29 from live OpenRouter endpoints (route-refresh-1709); regular mistral/zdr rates with cache misses billed at input rate (50% promo excluded from bounds)."
     }
   }
 }
