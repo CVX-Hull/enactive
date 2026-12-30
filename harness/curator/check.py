@@ -32,6 +32,34 @@ _CONTROL_CHARS = re.compile(r'[\x00-\x1f\x7f]')
 _SESSION_FIELDS = ('name', 'world', 'lineage', 'parent_checkpoint_sha256', 'session_ordinal', 'context')
 _ROOT_BRANCH = dict(parent=None, fork_at=None, fork_version=None)
 _SCHEMA_DIR = Path(__file__).resolve().parents[2] / 'schemas'
+_UNBOUND_SCREEN_COORDS = re.compile(
+    r'(?:\b(?:click(?:ed|ing)?|tap(?:ped|ping)?|pointer|cursor|pixel(?:s)?|coord(?:inate)?s?|pos(?:ition)?'
+    r'|screen|viewport|window)\b[^.;\n]{0,40}\(\s*\d+\s*,\s*\d+\s*\)'
+    r'|\(\s*\d+\s*,\s*\d+\s*\)\s*(?:px|pixels?)\b'
+    r'|\bx\s*[:=]\s*\d+\s*[,;]?\s*y\s*[:=]\s*\d+\b)',
+    re.IGNORECASE,
+)
+_UNBOUND_TIMESTAMP = re.compile(
+    r'(?:\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?\b'
+    r'|\b(?:[01]?\d|2[0-3]):[0-5]\d:[0-5]\d(?:\s*(?:[AaPp]\.?[Mm]\.?))?\b)'
+)
+
+
+def _reject_unbound_episode_leaks(fields: list[tuple[str, str | None]], *, label: str) -> None:
+    """Refuse game-neutral mechanical local-episode literals in newly authored game-scoped prose."""
+    for field_name, value in fields:
+        if not value:
+            continue
+        if (match := _UNBOUND_SCREEN_COORDS.search(value)) is not None:
+            raise ValueError(
+                f'{label} {field_name} contains raw screen coordinate {match.group(0)!r}; '
+                'describe the UI element generically or bind the fact with binds: ["world"]'
+            )
+        if (match := _UNBOUND_TIMESTAMP.search(value)) is not None:
+            raise ValueError(
+                f'{label} {field_name} contains local timestamp {match.group(0)!r}; '
+                'omit episode clock stamps from game-scoped prose or bind the fact with binds: ["world"]'
+            )
 
 
 @lru_cache
@@ -893,7 +921,8 @@ class _Batch:
         self.candidate.admission_citations.update(new)
         return _frame_positions(citations, self.candidate.provenance)
 
-    def make_fact(self, submitted: dict, inherited=(), *, preserve_scope: bool = False) -> dict:
+    def make_fact(self, submitted: dict, inherited=(), *, preserve_scope: bool = False,
+                  skip_unbound_leak_check: bool = False) -> dict:
         identity = submitted['id']
         self.reserve(identity)
         if 'state_key' in submitted:
@@ -921,6 +950,11 @@ class _Batch:
                 raise ValueError('statement_kind "state" requires binds: ["world"]')
             if 'state_key' in row or 'anchor' in row:
                 raise ValueError('state_key and anchor require binds: ["world"]')
+            if not skip_unbound_leak_check:
+                _reject_unbound_episode_leaks(
+                    [('text', row.get('text')), ('when', row.get('when'))],
+                    label=f'game-scoped fact {identity!r}',
+                )
         row.update(self.metadata, seen=max(positions, key=_order), valid_from=min(positions, key=_order),
                    valid_to=None, lifecycle_state='active', stale_citations=[], needs_review=False)
         self.facts[identity] = row
@@ -1023,7 +1057,8 @@ class _Batch:
             was_contested = len(targets) == 1 and targets[0]['lifecycle_state'] == 'contested'
             base_stale = set(targets[0]['stale_citations']) if len(targets) == 1 else set()
             fact['citations'] = list(dict.fromkeys([*origins, *fact['citations']]))
-            new = self.make_fact(fact, origins, preserve_scope=True)
+            new = self.make_fact(fact, origins, preserve_scope=True,
+                                 skip_unbound_leak_check=any_same_statement)
             if new['scope'] != scope:
                 raise ValueError('supersession requires the same fact scope')
             if new['statement_kind'] == 'synthesis' and temporal.dated(new):
@@ -1267,6 +1302,17 @@ class _Batch:
             previous = self.base_articles.get(slug)
             fields = _article_fields(article, self.facts, self.candidate.provenance)
             if slug in self.substantive:
+                if 'world' not in fields['scope']:
+                    prev_lead = previous['lead'] if previous is not None else None
+                    prev_claims = {c['text'] for c in previous['body']} if previous is not None else set()
+                    checked = []
+                    if article['lead'] != prev_lead:
+                        checked.append(('lead', article['lead']))
+                    for idx, claim in enumerate(article['body']):
+                        if claim['text'] not in prev_claims:
+                            checked.append((f'body[{idx}].text', claim['text']))
+                    if checked:
+                        _reject_unbound_episode_leaks(checked, label=f'game-scoped article {slug!r}')
                 if previous is not None and previous['scope'] != fields['scope']:
                     self.candidate.scope_changes.append(dict(slug=slug, **{'from': previous['scope'], 'to': fields['scope']}))
                 identity = f'{slug}@{self.candidate.version}'

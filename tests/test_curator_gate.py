@@ -2825,3 +2825,92 @@ def test_unresolved_mixed_end_preserves_dependency_edge_and_blocks_cycle(tmp_pat
                                     temporal.PinnedHistory(snapshots))
     with pytest.raises(ValueError, match='depends_on cycle detected'):
         check._validate_depends_on_acyclicity(support, cycled_records)
+
+
+@pytest.mark.parametrize('text, when, pattern', [
+    ('Left click at (620, 199) on the held entry filled the bag.', None, 'raw screen coordinate'),
+    ('Tap pixel (12, 340) to open the drawer.', None, 'raw screen coordinate'),
+    ('Clicking the button at (100, 200) px confirms the menu.', None, 'raw screen coordinate'),
+    ('The pointer targets x=420, y=180 on the menu.', None, 'raw screen coordinate'),
+    ('At 9:26:14 AM the alarm stopped.', None, 'local timestamp'),
+    ('Log recorded at 2026-12-30T10:15:00Z confirmed completion.', None, 'local timestamp'),
+    ('Open the menu.', 'When the clock shows 14:05:30.', 'local timestamp'),
+])
+def test_game_scoped_facts_reject_mechanical_local_episode_leaks(tmp_path, text, when, pattern):
+    repo = Repository(tmp_path / 'knowledge', 'fixture')
+    repo.ensure()
+    extra = {'when': when} if when is not None else {}
+    rejected = publish(repo, tmp_path, [change_fact('leaked', text=text, **extra)])
+    assert rejected['status'] == 'rejected'
+    assert any(pattern in d for d in rejected['diagnostics']), rejected['diagnostics']
+    # The exact same prose passes when bound to the world.
+    bound = publish(repo, tmp_path, [change_fact('bound-ok', binds=['world'], text=text, **extra)],
+                    name='bound', session_labels={SEALED: labels()})
+    assert bound['status'] == 'published', bound['diagnostics']
+
+
+def test_game_scoped_mechanics_and_rules_still_pass_unbound_gate(tmp_path):
+    repo = Repository(tmp_path / 'knowledge', 'fixture')
+    repo.ensure()
+    clean_facts = [
+        change_fact('boiling-rule', text='Boiling requires 1 water, boiling quality 1+, and a heat source.'),
+        change_fact('range-rule', text='The displayed damage range is (2, 5) with a 5-second delay.'),
+        change_fact('shop-hours', text='The merchant window opens at 9:00 AM and closes at 5:00 PM.'),
+        change_fact('key-rule', text='From the main view, pressing Escape opens the command menu.'),
+    ]
+    result = publish(repo, tmp_path, clean_facts)
+    assert result['status'] == 'published', result['diagnostics']
+    # Game-scoped articles also reject newly authored raw screen coords or timestamps in lead/body.
+    bad_article = dict(
+        op='add_article',
+        article=dict(
+            schema='curator-fact/8', record='article', slug='bad-proc', title='Bad procedure',
+            lead='Click at (620, 199) to open the menu.',
+            body=[dict(text='From the main view, pressing Escape opens the command menu.', facts=['key-rule'])],
+            scope={}, tags=['menu'], links=[],
+        ),
+    )
+    rejected = publish(repo, tmp_path, [bad_article], base='v1')
+    assert rejected['status'] == 'rejected'
+    assert any('raw screen coordinate' in d for d in rejected['diagnostics']), rejected['diagnostics']
+
+
+def test_unbound_leak_guard_does_not_block_historical_snapshot_validation_or_verbatim_restatement(tmp_path):
+    repo = Repository(tmp_path / 'knowledge', 'fixture')
+    repo.ensure()
+    text = 'Left click at (620, 199) opened the slot at 9:26:14 AM.'
+    # Simulate a legacy pre-guard unbound record directly via validate_snapshot (read-only historical stores).
+    pos = position('s1', 1)
+    provenance = dict(
+        frames={FRAME1: pos},
+        frame_clocks={},
+        sessions={SEALED: dict(name='s1', world='w1', lineage='l1', parent_checkpoint_sha256=None,
+                               session_ordinal=1, context={})},
+        branches={'l1': dict(parent=None, fork_at=None, fork_version=None)},
+        restores=[],
+    )
+    legacy = dict(
+        schema='curator-fact/8', record='fact', id='legacy-px', statement_kind='outcome',
+        tags=[], text=text, scope={'game': 'fixture'}, links=[], citations=[FRAME1],
+        seen=pos, valid_from=pos, valid_to=None, lifecycle_state='active',
+        stale_citations=[], needs_review=False, published_in='v1', session='sess-0',
+    )
+    assert check.validate_snapshot([legacy], provenance, 'fixture', 'v1')['legacy-px']['id'] == 'legacy-px'
+    # Verbatim restated supersession (e.g. hygiene link repair) is allowed without changing prose.
+    batch = check._Batch(
+        check.Candidate('v2', [legacy], provenance, check.empty_reservations()),
+        'fixture', 'sess-1', 'hygiene', {FRAME1: pos}, {'legacy-px'}, set(), set(), [legacy],
+        check.temporal.BranchView('v1', check.temporal.Snapshot([legacy], provenance)), {},
+    )
+    batch.supersede(dict(
+        op='supersede_fact', ids=['legacy-px'], reason_kind='restated',
+        fact=dict(schema='curator-fact/8', record='fact', id='legacy-px-copy', statement_kind='outcome',
+                  tags=['ui'], text=text, links=[], citations=[]),
+    ))
+    assert 'legacy-px-copy' in batch.facts
+    # Changing the prose of an unbound fact triggers the leak check.
+    with pytest.raises(ValueError, match='raw screen coordinate'):
+        batch.make_fact(dict(
+            schema='curator-fact/8', record='fact', id='new-px', statement_kind='outcome',
+            tags=[], text=text, scope={}, links=[], citations=[FRAME1],
+        ))

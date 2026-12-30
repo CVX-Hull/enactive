@@ -36,7 +36,17 @@ sets the player guidance for key input, transition waits, stopping and plan upda
 | Open-game `player_finish` | [Player host settlement](player-host.md#settlement-and-handoff) | The guide and finish tool explain forced cleanup without saving when a finite run ends via `player_finish` with the game open (whatever the disposition), and direct the actor to attempt ordinary save and quit while input custody is usable, unless blocked. |
 | `computer_input` key grammar | [Computer control](computer-control.md#computer-operations-and-custody) | The tool schema and runtime share the grammar for single printable ASCII characters and named keys. `CTRL`, `ALT` and `SHIFT` appear only in `modifiers` as valid values. |
 | `computer_input` wait horizon | [Computer control](computer-control.md#computer-operations-and-custody) | The tool describes bounded wall-time waits that send no game input. During an expected transition the guide calls for a bounded wait and inspection of the returned frame for evidence of completion. |
-| Curator admission and hygiene | [Curator gate contract](curator.md#admission-and-hygiene) | Admission briefs describe their trace window and flat `part_of` hub cues; the shared prompt directs input-and-result `subject` labels for completed outcomes (allowing omission when `anchor`, `state_key`, and `text` suffice). Text-only hygiene omits frame viewing, caps its Store worklist at 40 rows / 12,288 UTF-8 bytes, finishes without submission when work only restates prose, adds a redundant fact-to-article `part_of` link already supplied by claim citations, or reorganizes without improving handbook navigation or discovery, and promotes from `knowledge/origins/` only for absent reusable detail (preserving stale-support repair, citation remapping, merges, and article-to-hub organization). `finish` and `validate_submission` validate proposals; unfinished replies follow [unfinished sessions](curator.md#unfinished-sessions-and-failure-diagnostics); transient churn and creation evidence follow [Curator rules](curator.md#admission-and-hygiene). |
+| Curator admission and hygiene | [Curator gate contract](curator.md#admission-and-hygiene) | Admission briefs describe their trace window and flat `part_of` hub cues; the shared prompt directs input-and-result `subject` labels for completed outcomes (see [scope separation](#curator-scope-separation)). Hygiene is text-only (40 rows / 12,288 B), finishes empty when work only restates prose, adds a redundant fact-to-article `part_of` link already supplied by claim citations, or reorganizes without discovery gain, and extracts from `knowledge/origins/` only for absent reusable detail (keeping stale repair, remaps, merges, and article-to-hub organization). `finish` and `validate_submission` validate; unfinished replies follow [unfinished sessions](curator.md#unfinished-sessions-and-failure-diagnostics). |
+
+### Curator scope separation
+
+The shared prompt keeps exact local readings, raw screen click coordinates `(x, y)`,
+menu-slot letter hotkeys, egocentric offsets, one-off snapshots, sample entered text, and
+local clock timestamps strictly on `binds: ["world"]` facts (or in cited traces/frames),
+and limits game-scoped facts and articles (without `binds`) to general mechanics, stable
+controls, operative prerequisites, and displayed ruleset/crafting/object properties. The
+gate rejects raw screen click coordinates and ISO or `HH:MM:SS` timestamps on newly
+authored game-scoped facts and articles while keeping historical snapshots readable.
 
 ## Trust boundaries
 
