@@ -265,6 +265,7 @@ class _Attempt:
     _candidates: list[tuple] = field(default_factory=list, repr=False)
     _failed_candidates: set[tuple] = field(default_factory=set, repr=False)
     _winner_key: tuple | None = field(default=None, repr=False)
+    _last_tcp_error: dict | None = field(default=None, repr=False)
 
     def transport_diagnostic(self):
         elapsed = round((time.monotonic() - self.dial_started) * 1000) if self.dial_started is not None else None
@@ -1035,10 +1036,12 @@ class SpendBroker:
                             deadline) -> _UpstreamHandle:
         attempt.phase = 'tcp'
         attempt._winner_key = None
+        attempt._last_tcp_error = None
         active: list[tuple[_UpstreamHandle, str, tuple]] = []
         next_index = 0
         next_start = time.monotonic()
         last_error: OSError | None = None
+        last_error_family: str | None = None
         delay = max(0.0, job.route.happy_eyeballs_delay)
 
         def close_all(except_handle: _UpstreamHandle | None = None) -> None:
@@ -1070,6 +1073,8 @@ class SpendBroker:
                     except OSError as exc:
                         attempt._failed_candidates.add(key)
                         last_error = exc
+                        last_error_family = family
+                        attempt._last_tcp_error = dict(phase='tcp', family=family, error=type(exc).__name__)
                         next_start = time.monotonic()
                         continue
                     if connected:
@@ -1091,6 +1096,7 @@ class SpendBroker:
                 except (OSError, ValueError):
                     if any(h.cancelled for h, _, _ in active):
                         raise _Cancelled from None
+                    self._check_cancel_or_closing(handler, job)
                     raise
                 if any(h.cancelled or h.cancel_r in ready_r for h, _, _ in active):
                     raise _Cancelled
@@ -1118,10 +1124,14 @@ class SpendBroker:
                     self._close_upstream(handle)
                     attempt._failed_candidates.add(key)
                     last_error = OSError(err, os.strerror(err))
+                    last_error_family = family
+                    attempt._last_tcp_error = dict(phase='tcp', family=family, error=type(last_error).__name__)
                     next_start = time.monotonic()
             self._check_cancel_or_closing(handler, job)
             if time.monotonic() >= deadline:
                 raise TimeoutError
+            if last_error_family is not None:
+                attempt.address_family = last_error_family
             raise last_error or OSError('No reachable upstream address')
         except BaseException:
             close_all()
@@ -1136,7 +1146,9 @@ class SpendBroker:
         last_timeout_family: str | None = None
 
         def restore_timeout(exc: OSError | TimeoutError) -> TimeoutError:
-            if not isinstance(exc, TimeoutError):
+            if attempt.phase == 'tcp' and attempt._last_tcp_error is not None:
+                attempt.terminal_error = dict(attempt._last_tcp_error)
+            elif not isinstance(exc, TimeoutError):
                 attempt.terminal_error = dict(phase=attempt.phase, family=attempt.address_family,
                                               error=type(exc).__name__)
             if last_timeout_phase is not None:
@@ -1148,7 +1160,11 @@ class SpendBroker:
         while True:
             if first:
                 first = False
-                handle = self._connect(handler, job, attempt, connect_deadline)
+                try:
+                    handle = self._connect(handler, job, attempt, connect_deadline)
+                except (OSError, TimeoutError):
+                    self._check_cancel_or_closing(handler, job)
+                    raise
             else:
                 remaining = self._remaining_candidates(attempt, failed_tls_families)
                 if not remaining:
@@ -1158,7 +1174,8 @@ class SpendBroker:
                     handle = self._connect_candidates(handler, job, attempt, remaining, connect_deadline)
                 except (OSError, TimeoutError) as exc:
                     self._check_cancel_or_closing(handler, job)
-                    if last_timeout is not None and not isinstance(exc, TimeoutError):
+                    if last_timeout is not None and (not isinstance(exc, TimeoutError)
+                                                     or attempt._last_tcp_error is not None):
                         raise restore_timeout(exc) from exc
                     raise
             try:
@@ -1244,6 +1261,7 @@ class SpendBroker:
         handle = self._establish(handler, job, attempt, connect_deadline)
         io_ = _Io(handle, handler.connection, connect_deadline)
         try:
+            self._check_cancel_or_closing(handler, job, handle)
             io_.check()
             payload = self._http_request(job)
             attempt.phase = 'send'
@@ -1272,7 +1290,11 @@ class SpendBroker:
                 attempt.phase = 'stream'
                 sse_200 = response.status == 200 and response.headers.get_content_type() == 'text/event-stream'
                 forward, truncated, capacity_candidate = self._stream(handler, job, attempt, response, io_)
-        except (OSError, ValueError):
+        except (DispatchRefused, _Cancelled, _ClientGone):
+            raise
+        except (TimeoutError, OSError, ValueError):
+            if not attempt.dispatched:
+                self._check_cancel_or_closing(handler, job, handle)
             if handle.cancelled:
                 raise _Cancelled from None
             raise
