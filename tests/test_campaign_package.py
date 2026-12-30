@@ -136,10 +136,11 @@ def test_direct_target_launch_must_name_the_attested_executable_and_userdir(tmp_
     for argv in ([executable], [executable, '--userdir', str(root / 'other-user')],
                  [executable, f'--userdir={root / "other-user"}'],
                  [executable, f'--userdir={target["userdir"]}'],
+                 [executable, '--seed', '--userdir', target['userdir']],
                  [executable, '--userdir'],
                  [executable, '--userdir', target['userdir'], '--userdir', str(root / 'other-user')],
                  [executable, '--savedir', str(root / 'other-user')]):
-        with pytest.raises(ControlError, match='split --userdir|attested userdir|dangling|conflicting'):
+        with pytest.raises(ControlError, match='split --userdir|attested userdir|attested_userdir'):
             campaign_package.verify_target(
                 dict(direct, argv=argv, cwd=target['userdir'] if argv != [executable] else str(root)),
                 initial, root=root)

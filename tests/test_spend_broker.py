@@ -310,10 +310,42 @@ def test_concurrent_hold_floor_and_broker_refusal_for_single_and_two_lanes(tmp_p
                         notify_commitment_stop=lambda _: None)
 
 
-def test_broker_refuses_requests_exceeding_max_prompt_tokens(stack):
+def test_broker_refuses_requests_exceeding_max_prompt_tokens(stack, tmp_path):
+    from dataclasses import replace
+    from tools.spend_broker import route_max_hold_usd
+
     _, broker, _ = stack(Upstream(cost=Decimal('0.001')), route_kwargs=dict(max_prompt_tokens=10, max_output_tokens=100))
     status, headers, data = post(broker, broker.issue_token('player', SESSION))
     assert status == 400 and refusal_code(headers, data) == 'prompt-limit'
+
+    # When only provider.prompt_bound_tokens is set, or when it is lower than route.max_prompt_tokens,
+    # the lower effective ceiling governs BOTH pricing and live admission.
+    upstream = Upstream(cost=Decimal('0.001'))
+    tight = replace(OPENROUTER, prompt_bound=lambda *_: 200, prompt_bound_tokens=100)
+    stamp = (datetime.now(timezone.utc) + timedelta(seconds=3600)).isoformat()
+    ledger = Ledger.create('lineage-tight', '10', '0', stamp, path=tmp_path / 'tight.sqlite3')
+    try:
+        provider_only = ProviderRoute('tight', tight, upstream.origin, REAL_KEY, {MODEL: PRICE}, max_output_tokens=100)
+        broker_provider_only = SpendBroker(ledger, provider_only)
+        broker_provider_only.start()
+        try:
+            status, headers, data = post(broker_provider_only, broker_provider_only.issue_token('player', SESSION))
+            assert status == 400 and refusal_code(headers, data) == 'prompt-limit'
+        finally:
+            broker_provider_only.shutdown()
+
+        both_route = ProviderRoute('both', tight, upstream.origin, REAL_KEY,
+                                   {MODEL: PRICE}, max_prompt_tokens=200, max_output_tokens=100)
+        assert route_max_hold_usd(both_route) == PRICE.reservation(100, 100)
+        broker_both = SpendBroker(ledger, both_route)
+        broker_both.start()
+        try:
+            status, headers, data = post(broker_both, broker_both.issue_token('player', SESSION))
+            assert status == 400 and refusal_code(headers, data) == 'prompt-limit'
+        finally:
+            broker_both.shutdown()
+    finally:
+        upstream.close()
 
 
 # -- capability URLs and pinning ---------------------------------------------------------------

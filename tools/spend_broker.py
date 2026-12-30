@@ -422,10 +422,15 @@ class _Shim:
         return io.BufferedReader(self._reader, 65536)
 
 
+def effective_prompt_ceiling(route: ProviderRoute) -> int | None:
+    """Return the enforced static prompt-token ceiling (lower value when both are declared)."""
+    ceilings = [c for c in (route.max_prompt_tokens, route.provider.prompt_bound_tokens) if c is not None]
+    return min(ceilings) if ceilings else None
+
+
 def route_max_hold_usd(route: ProviderRoute) -> Decimal:
     """Worst-case per-request hold ceiling for one pinned route."""
-    prompt_ceiling = (route.max_prompt_tokens if route.max_prompt_tokens is not None
-                      else route.provider.prompt_bound_tokens)
+    prompt_ceiling = effective_prompt_ceiling(route)
     if prompt_ceiling is None:
         raise ValueError(
             f'Commitment stop requires an explicit static prompt token ceiling on route {route.name!r}'
@@ -820,8 +825,8 @@ class SpendBroker:
         if type(limit) is not int or not 0 < limit <= route.max_output_tokens:
             return refuse(400, 'output-limit', f'output limit must be between 1 and {route.max_output_tokens}')
         tokens = (route.provider.prompt_bound or body_token_bound)(model, body, request)
-        if route.max_prompt_tokens is not None and tokens > route.max_prompt_tokens:
-            return refuse(400, 'prompt-limit', f'prompt bound must not exceed {route.max_prompt_tokens}')
+        if (prompt_ceiling := effective_prompt_ceiling(route)) is not None and tokens > prompt_ceiling:
+            return refuse(400, 'prompt-limit', f'prompt bound must not exceed {prompt_ceiling}')
         passed = FORWARD_HEADERS | route.provider.forward_headers
         headers = {k: v for k, v in handler.headers.items() if k.lower() in passed}
         provider = route.provider

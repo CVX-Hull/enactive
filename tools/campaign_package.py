@@ -140,33 +140,23 @@ def _bind_launch(target: dict, launched: Path, base: Path) -> None:
     """The launch itself must name the attested executable and userdir.
 
     Either `argv` is exactly the prepared wrapper whose bytes `harness.prepared_app` generates for
-    this root (it executes the prepared executable with the prepared userdir), or `argv[0]` is the
-    attested executable itself with at most one unambiguous `--userdir` matching `userdir` (or no
-    `--userdir` flag at all when `cwd == userdir`). Conflicting, duplicate or dangling userdir
-    arguments are always refused."""
+    this root (it executes the prepared executable with the prepared userdir), or `argv` is one of
+    two unambiguous direct forms: `[executable, '--userdir', userdir]` (with optional trailing `/`)
+    or `[executable]` when `cwd == userdir`. Any extra, conflicting, equals-form, or preceding flag
+    is refused so a preceding flag can never consume `--userdir` as its argument."""
     argv, executable, userdir = target['argv'], target['executable']['path'], target['userdir']
     if argv[0] == executable:
-        userdir_flags: list[str] = []
-        index = 1
-        while index < len(argv):
-            arg = argv[index]
-            if arg == '--userdir':
-                if index + 1 >= len(argv):
-                    raise ControlError('Direct target launch has a dangling --userdir flag')
-                userdir_flags.append(argv[index + 1])
-                index += 2
-                continue
-            if arg.startswith('--userdir='):
-                raise ControlError('Direct target launch must use split --userdir PATH, not --userdir=')
-            elif arg in ('-u', '--datadir', '--savedir') or arg.startswith(('--datadir=', '--savedir=')):
-                raise ControlError(f'Direct target launch contains conflicting directory flag {arg!r}')
-            index += 1
-        if userdir_flags:
-            if len(userdir_flags) != 1 or userdir_flags[0] not in (userdir, userdir + '/'):
-                raise ControlError('Direct target launch --userdir must unambiguously match the attested userdir')
-        elif target['cwd'] != userdir:
-            raise ControlError('Direct target launch must name the attested userdir')
-        return
+        if len(argv) == 1:
+            if target['cwd'] != userdir:
+                raise ControlError('Direct target launch must name the attested userdir')
+            return
+        if len(argv) == 3 and argv[1] == '--userdir' and argv[2] in (userdir, userdir + '/'):
+            return
+        if any(arg.startswith('--userdir=') for arg in argv[1:]):
+            raise ControlError('Direct target launch must use split --userdir PATH, not --userdir=')
+        raise ControlError(
+            'Direct target launch must be [executable, "--userdir", attested_userdir] or [executable] with cwd == userdir'
+        )
     if (len(argv) != 1 or launched.read_bytes() != wrapper_source(base).encode()
             or executable != str(prepared_executable(base)) or userdir != str(prepared_userdir(base))):
         raise ControlError('Target wrapper must be the prepared wrapper for the attested executable and userdir')
