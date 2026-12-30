@@ -2479,6 +2479,49 @@
       },
       "visibility": "private"
     },
+    "m14-terra-445-1297cd99-review": {
+      "availability": "present",
+      "bytes": 2124779,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-marksville-death-504-attribution-and-v68-bleed-1717-1718-1719.md"
+      ],
+      "files": 79,
+      "manifest_sha256": "a0fa378221f017dfb01fb78ea05d0f434313c8bcfa6c70b4d1c9851321924634",
+      "note": "Drained v68 knowledge repo and revoked auth-m14-marksville-cont-1719 spend ledger for Marksville s04-s05 (#1719, #1717, #1718).",
+      "sources": {
+        "auth": "1297cd99",
+        "knowledge": "1297cd99"
+      },
+      "visibility": "private"
+    },
+    "m14-terra-445-1297cd99-s04": {
+      "availability": "present",
+      "bytes": 11283410,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-marksville-death-504-attribution-and-v68-bleed-1717-1718-1719.md"
+      ],
+      "files": 114,
+      "manifest_sha256": "f050b1496dc933e96f1a59ea3ce55fe2124d5254df8b1d6b012a76333b246138",
+      "note": "Terra Medium Marksville Clean Resume s04 on main 1297cd99 (#1719, #445): operator --commitment-stop-usd 3.7 tripped on concurrent $5.49576 two-lane holds.",
+      "sources": {
+        ".": "1297cd99"
+      },
+      "visibility": "private"
+    },
+    "m14-terra-445-1297cd99-s05": {
+      "availability": "present",
+      "bytes": 83134512,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-marksville-death-504-attribution-and-v68-bleed-1717-1718-1719.md"
+      ],
+      "files": 404,
+      "manifest_sha256": "bd403c713f9ec6d1e171ba33b8aa4368fb08365b46f8a97e631d9c840d4806a5",
+      "note": "Terra Medium Marksville Clean Resume s05 on main 1297cd99 (#1719, #445, #1717): authentic mi-go death at 2h 41m, 305/305 drained to v68, 3 consecutive IPv6 TLS 504s + 503 breaker trip.",
+      "sources": {
+        ".": "1297cd99"
+      },
+      "visibility": "private"
+    },
     "m14-terra-445-ff2aac95-review": {
       "availability": "present",
       "bytes": 3869581,
@@ -2536,6 +2579,20 @@
       "note": "Terra Medium live authentic campaign s03 on main ff2aac95 (#445, #164, #1690).",
       "sources": {
         ".": ".runtime/computer-sessions/m14-terra-445-s03@ff2aac95"
+      },
+      "visibility": "private"
+    },
+    "m14-terra-445-q4-review": {
+      "availability": "present",
+      "bytes": 3706,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-marksville-death-504-attribution-and-v68-bleed-1717-1718-1719.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "a58c89218dcb88149c9d389cde92ec6491fe6c9d224f2a03338c8e582f70a47b",
+      "note": "Q4 campaign verification pack across all five Marksville sittings s01-s05 (#445, #1719).",
+      "sources": {
+        ".": "tools.campaign_evidence package@1297cd99"
       },
       "visibility": "private"
     },
