@@ -1027,6 +1027,7 @@ class SpendBroker:
         attempt._candidates = list(candidates)
         attempt._failed_candidates.clear()
         attempt._winner_key = None
+        attempt._last_tcp_error = None
         if self._before_connect_lock_hook is not None:
             self._before_connect_lock_hook()
         self._check_pending(handler, job)
@@ -1036,7 +1037,6 @@ class SpendBroker:
                             deadline) -> _UpstreamHandle:
         attempt.phase = 'tcp'
         attempt._winner_key = None
-        attempt._last_tcp_error = None
         active: list[tuple[_UpstreamHandle, str, tuple]] = []
         next_index = 0
         next_start = time.monotonic()
@@ -1151,6 +1151,14 @@ class SpendBroker:
             raise
 
     def _establish(self, handler, job, attempt: _Attempt, connect_deadline: float) -> _UpstreamHandle:
+        try:
+            return self._establish_candidates(handler, job, attempt, connect_deadline)
+        except TimeoutError:
+            if attempt.terminal_error is None and attempt._last_tcp_error is not None:
+                attempt.terminal_error = dict(attempt._last_tcp_error)
+            raise
+
+    def _establish_candidates(self, handler, job, attempt: _Attempt, connect_deadline: float) -> _UpstreamHandle:
         route = job.route
         first = True
         failed_tls_families: set[str] = set()
