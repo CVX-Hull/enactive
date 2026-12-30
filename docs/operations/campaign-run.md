@@ -54,8 +54,9 @@ bridge), `argv` (1–32 explicit strings whose first entry is a frozen `initial_
 (canonical project-local directories, never symlinks), `env` and `lock` (the exact shared game lock
 of the preparation/userdir). The launch itself names the attested executable and userdir: either
 `argv` is exactly the prepared wrapper whose bytes `harness/prepared_app.py` generates for the
-project root (it executes the prepared executable with the prepared userdir), or `argv[0]` is the
-attested executable and the userdir appears as an argument or is the working directory. Preflight
+project root (it executes the prepared executable with the prepared userdir), or `argv` is one
+of two exact direct forms: `[executable, "--userdir", userdir]` (with an optional trailing `/`)
+or `[executable]` with `cwd` equal to `userdir` (no extra, equals-form, or preceding flags). Preflight
 verifies it, and the custodian verifies the same descriptor again under the held game lock immediately
 before launch; that one descriptor supplies the launch and the save capture, so the launched
 executable, adapter, wrapper, working directory and userdir are the frozen ones; nothing about the
