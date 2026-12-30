@@ -2825,3 +2825,192 @@ def test_unresolved_mixed_end_preserves_dependency_edge_and_blocks_cycle(tmp_pat
                                     temporal.PinnedHistory(snapshots))
     with pytest.raises(ValueError, match='depends_on cycle detected'):
         check._validate_depends_on_acyclicity(support, cycled_records)
+
+
+@pytest.mark.parametrize('text, when, pattern', [
+    ('Left click at (620, 199) on the held entry filled the bag.', None, 'raw screen coordinate'),
+    ('Tap pixel (12, 340) to open the drawer.', None, 'raw screen coordinate'),
+    ('Clicking the button at (100, 200) px confirms the menu.', None, 'raw screen coordinate'),
+    ('The pointer targets x=420, y=180 on the menu.', None, 'raw screen coordinate'),
+    ('The captured screen coordinates (620, 199) identified the held bag.', None, 'raw screen coordinate'),
+    ('Click the screen at (620, 199) to open the panel.', None, 'raw screen coordinate'),
+    ('The clock advanced from 9:26:14 AM to 9:26:34 AM.', None, 'local timestamp'),
+    ('Log recorded at 2026-12-30T10:15:00Z confirmed completion.', None, 'local timestamp'),
+    ('Open the menu.', 'When the clock showed 2:05:30 PM.', 'local timestamp'),
+])
+def test_game_scoped_facts_reject_mechanical_local_episode_leaks(tmp_path, text, when, pattern):
+    repo = Repository(tmp_path / 'knowledge', 'fixture')
+    repo.ensure()
+    extra = {'when': when} if when is not None else {}
+    rejected = publish(repo, tmp_path, [change_fact('leaked', text=text, **extra)])
+    assert rejected['status'] == 'rejected'
+    assert any(pattern in d for d in rejected['diagnostics']), rejected['diagnostics']
+    # The exact same prose passes when bound to the world.
+    bound = publish(repo, tmp_path, [change_fact('bound-ok', binds=['world'], text=text, **extra)],
+                    name='bound', session_labels={SEALED: labels()})
+    assert bound['status'] == 'published', bound['diagnostics']
+
+
+def test_game_scoped_mechanics_and_rules_still_pass_unbound_gate(tmp_path):
+    repo = Repository(tmp_path / 'knowledge', 'fixture')
+    repo.ensure()
+    clean_facts = [
+        change_fact('boiling-rule', text='Boiling requires 1 water, boiling quality 1+, and a heat source.'),
+        change_fact('range-rule', text='The displayed damage range is (2, 5) with a 5-second delay.'),
+        change_fact('shop-hours', text='The merchant window opens at 9:00 AM and closes at 5:00 PM.'),
+        change_fact('recurring-open', text='The shop opens every day at 6:00:00 AM.'),
+        change_fact('recurring-clock', text='The shop opens daily when the clock shows 6:00:00 AM.'),
+        change_fact('map-center', text='The map screen shows tile (0, 0) at the center of every new map.'),
+        change_fact('map-tile-click', text='Click the map tile at (0, 0) to select the map origin.'),
+        change_fact('map-origin', text='The map origin is at x=0, y=0 in every new map.'),
+        change_fact('key-rule', text='From the main view, pressing Escape opens the command menu.'),
+    ]
+    result = publish(repo, tmp_path, clean_facts)
+    assert result['status'] == 'published', result['diagnostics']
+    # Game-scoped articles also reject newly authored raw screen coords or timestamps in lead/body.
+    bad_article = dict(
+        op='add_article',
+        article=dict(
+            schema='curator-fact/8', record='article', slug='bad-proc', title='Bad procedure',
+            lead='Click at (620, 199) to open the menu.',
+            body=[dict(text='From the main view, pressing Escape opens the command menu.', facts=['key-rule'])],
+            scope={}, tags=['menu'], links=[],
+        ),
+    )
+    rejected = publish(repo, tmp_path, [bad_article], base='v1')
+    assert rejected['status'] == 'rejected'
+    assert any('raw screen coordinate' in d for d in rejected['diagnostics']), rejected['diagnostics']
+
+
+def test_unbound_leak_guard_does_not_block_historical_snapshot_validation_or_verbatim_restatement(tmp_path):
+    repo = Repository(tmp_path / 'knowledge', 'fixture')
+    repo.ensure()
+    text = 'Left click at (620, 199) opened the slot at 9:26:14 AM.'
+    # Simulate a legacy pre-guard unbound record directly via validate_snapshot (read-only historical stores).
+    pos = position('s1', 1)
+    provenance = dict(
+        frames={FRAME1: pos},
+        frame_clocks={},
+        sessions={SEALED: dict(name='s1', world='w1', lineage='l1', parent_checkpoint_sha256=None,
+                               session_ordinal=1, context={})},
+        branches={'l1': dict(parent=None, fork_at=None, fork_version=None)},
+        restores=[],
+    )
+    legacy = dict(
+        schema='curator-fact/8', record='fact', id='legacy-px', statement_kind='outcome',
+        tags=[], text=text, scope={'game': 'fixture'}, links=[], citations=[FRAME1],
+        seen=pos, valid_from=pos, valid_to=None, lifecycle_state='active',
+        stale_citations=[], needs_review=False, published_in='v1', session='sess-0',
+    )
+    fresh_legacy = dict(legacy)
+    assert check.validate_snapshot([legacy], provenance, 'fixture', 'v1')['legacy-px']['id'] == 'legacy-px'
+    # Verbatim restated supersession (e.g. hygiene link repair) is allowed without changing prose.
+    batch = check._Batch(
+        check.Candidate('v2', [legacy], provenance, check.empty_reservations()),
+        'fixture', 'sess-1', 'hygiene', {FRAME1: pos}, {'legacy-px'}, set(), set(), [legacy],
+        check.temporal.BranchView('v1', check.temporal.Snapshot([legacy], provenance)), {},
+    )
+    batch.supersede(dict(
+        op='supersede_fact', ids=['legacy-px'], reason_kind='restated',
+        fact=dict(schema='curator-fact/8', record='fact', id='legacy-px-copy', statement_kind='outcome',
+                  tags=['ui'], text=text, links=[], citations=[]),
+    ))
+    assert 'legacy-px-copy' in batch.facts
+    # Changing the prose of an unbound fact triggers the leak check.
+    with pytest.raises(ValueError, match='raw screen coordinate'):
+        batch.make_fact(dict(
+            schema='curator-fact/8', record='fact', id='new-px', statement_kind='outcome',
+            tags=[], text=text, scope={}, links=[], citations=[FRAME1],
+        ))
+    # Changing `subject` alone on a restated unbound fact also triggers the leak check.
+    batch_subj = check._Batch(
+        check.Candidate('v2', [fresh_legacy], provenance, check.empty_reservations()),
+        'fixture', 'sess-2', 'hygiene', {FRAME1: pos}, {'legacy-px'}, set(), set(), [fresh_legacy],
+        check.temporal.BranchView('v1', check.temporal.Snapshot([fresh_legacy], provenance)), {},
+    )
+    with pytest.raises(ValueError, match='raw screen coordinate'):
+        batch_subj.supersede(dict(
+            op='supersede_fact', ids=['legacy-px'], reason_kind='restated',
+            fact=dict(schema='curator-fact/8', record='fact', id='legacy-px-subj', statement_kind='outcome',
+                      tags=['ui'], subject='Click at (620, 199) to open the menu.', text=text, links=[], citations=[]),
+        ))
+
+
+def test_game_scoped_subject_title_and_world_exit_are_checked_while_ambiguous_rules_pass(tmp_path):
+    repo = Repository(tmp_path / 'knowledge', 'fixture')
+    repo.ensure()
+    leak = 'Click at (620, 199) to open the menu.'
+    # Subject leak rejected across add_fact, restated, corrected, and narrow_fact.
+    rejected = publish(repo, tmp_path, [change_fact('subj-leak', subject=leak)], name='subj-add')
+    assert rejected['status'] == 'rejected' and any('subject' in d and 'raw screen coordinate' in d for d in rejected['diagnostics'])
+
+    assert publish(repo, tmp_path, [
+        change_fact('clean-game', text='Every race starts when the in-game clock reaches 06:00:00.'),
+        change_fact('clean-cursor', text='The map cursor starts at tile (0, 0) on every new map.'),
+        change_fact('world-one', binds=['world'], text=leak),
+    ], name='base', session_labels={SEALED: labels()})['status'] == 'published'
+
+    # Restated and corrected subject leaks rejected.
+    bad_restated = dict(op='supersede_fact', ids=['clean-game'], reason_kind='restated',
+                        fact=fact('clean-game-r', subject=leak, text='Every race starts when the in-game clock reaches 06:00:00.', citations=[]))
+    assert publish(repo, tmp_path, [bad_restated], base='v1', name='bad-restated')['status'] == 'rejected'
+    bad_corrected = dict(op='supersede_fact', ids=['clean-game'], reason_kind='corrected',
+                         fact=fact('clean-game-c', subject=leak, text='Every race starts at the first signal.', citations=[FRAME2]))
+    assert publish(repo, tmp_path, [bad_corrected], base='v1', name='bad-corrected')['status'] == 'rejected'
+
+    # Hygiene narrow_fact preserving a legacy `when` verbatim stays allowed.
+    legacy_when = 'When the clock shows 9:26:14 AM.'
+    assert publish(repo, tmp_path, [change_fact('w-src', binds=['world'], text='note', when=legacy_when)],
+                   base='v1', name='w-src', session_labels={SEALED: labels()})['status'] == 'published'
+    pos = position('s1', 1)
+    provenance = dict(
+        frames={FRAME1: pos}, frame_clocks={},
+        sessions={SEALED: dict(name='s1', world='w1', lineage='l1', parent_checkpoint_sha256=None,
+                               session_ordinal=1, context={'mode': 'hard'})},
+        branches={'l1': dict(parent=None, fork_at=None, fork_version=None)}, restores=[],
+    )
+    legacy = dict(
+        schema='curator-fact/8', record='fact', id='legacy-when', statement_kind='outcome',
+        tags=[], text='Open menu.', when=legacy_when, scope={'game': 'fixture'}, links=[], citations=[FRAME1],
+        seen=pos, valid_from=pos, valid_to=None, lifecycle_state='active',
+        stale_citations=[], needs_review=False, published_in='v1', session='sess-0',
+    )
+    batch = check._Batch(
+        check.Candidate('v2', [legacy], provenance, check.empty_reservations()),
+        'fixture', 'sess-1', 'hygiene', {FRAME1: pos}, {'legacy-when'}, set(), {'mode'}, [legacy],
+        check.temporal.BranchView('v1', check.temporal.Snapshot([legacy], provenance)), {},
+    )
+    batch.narrow(dict(op='narrow_fact', id='legacy-when', facts=[
+        fact('nw-a', scope={'mode': 'hard'}, text='Open menu in hard mode.', when=legacy_when, citations=[FRAME1]),
+        fact('nw-b', scope={'mode': 'easy'}, text='Open menu in easy mode.', when=legacy_when, citations=[FRAME1]),
+    ]))
+    assert 'nw-a' in batch.facts and 'nw-b' in batch.facts
+
+    # Article title leak rejected on add_article, edit_article, revise_article.
+    art = dict(schema='curator-fact/8', record='article', slug='proc', title=leak,
+               lead='Open the menu.', body=[dict(text='Every race starts at 06:00:00.', facts=['clean-game'])],
+               scope={}, tags=[], links=[])
+    assert publish(repo, tmp_path, [dict(op='add_article', article=art)], base='v2', name='bad-art-add')['status'] == 'rejected'
+    good_art = dict(art, title='Race start')
+    assert publish(repo, tmp_path, [dict(op='add_article', article=good_art)], base='v2', name='good-art')['status'] == 'published'
+    assert publish(repo, tmp_path, [dict(op='edit_article', slug='proc', set_title=leak)], base='v3', name='bad-art-edit')['status'] == 'rejected'
+    rev = dict(op='revise_article', slug='proc', title=leak, lead='Open the menu.',
+               body=[dict(text='Every race starts at 06:00:00.', facts=['clean-game'])], scope={}, tags=[], links=[])
+    assert publish(repo, tmp_path, [rev], base='v3', name='bad-art-rev')['status'] == 'rejected'
+
+    # Article transitioning from world scope into game scope cannot carry raw click coordinates.
+    world_art = dict(schema='curator-fact/8', record='article', slug='w-art', title='Local note',
+                     lead=leak, body=[dict(text=leak, facts=['world-one'])], scope={}, tags=[], links=[])
+    world_home = dict(schema='curator-fact/8', record='article', slug='w-home', title='Local home',
+                      lead='Local home.', body=[dict(text='Local fact.', facts=['world-one'])], scope={}, tags=[], links=[])
+    assert publish(repo, tmp_path, [dict(op='add_article', article=world_art), dict(op='add_article', article=world_home)],
+                   base='v3', name='world-arts', session_labels={SEALED: labels()})['status'] == 'published'
+    exit_edit = dict(op='edit_article', slug='w-art',
+                     replace_claims=[dict(index=0, old_text=leak, old_facts=['world-one'],
+                                          text='Every race starts at 06:00:00.', facts=['clean-game'])])
+    res_exit = publish(repo, tmp_path, [exit_edit], base='v4', name='world-exit-edit')
+    assert res_exit['status'] == 'rejected' and any('lead' in d and 'raw screen coordinate' in d for d in res_exit['diagnostics'])
+    exit_rev = dict(op='revise_article', slug='w-art', title='Local note', lead=leak,
+                    body=[dict(text='Every race starts at 06:00:00.', facts=['clean-game'])], scope={}, tags=[], links=[])
+    res_rev = publish(repo, tmp_path, [exit_rev], base='v4', name='world-exit-rev')
+    assert res_rev['status'] == 'rejected' and any('lead' in d and 'raw screen coordinate' in d for d in res_rev['diagnostics'])
