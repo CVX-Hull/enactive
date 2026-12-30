@@ -161,7 +161,8 @@ def _bind_launch(target: dict, launched: Path, base: Path) -> None:
                 'or set cwd == userdir'
             )
         for arg in tail:
-            if arg in ('--userdir', '-u', '--datadir', '--savedir') or arg.startswith(('--datadir=', '--savedir=')):
+            if (arg in ('--userdir', '-u', '--datadir', '--savedir', '--basepath', '--configdir', '--memorialdir')
+                    or arg.startswith(('--datadir=', '--savedir=', '--basepath=', '--configdir=', '--memorialdir='))):
                 raise ControlError(f'Direct target launch contains extra or conflicting directory flag {arg!r}')
         return
     if (len(argv) != 1 or launched.read_bytes() != wrapper_source(base).encode()

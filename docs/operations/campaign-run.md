@@ -50,7 +50,7 @@ governs which journals the package can reopen.
 
 The manifest's `target` is one bound prepared-target descriptor with the closed fields
 `executable` and `adapter` (each `{path, sha256}`: the installed game binary and the qualified
-bridge), `argv` (1–32 explicit strings whose first entry is a frozen `initial_files` wrapper), `cwd` and `userdir`
+bridge), `argv` (1–32 explicit strings whose first entry is a frozen `initial_files` entry), `cwd` and `userdir`
 (canonical project-local directories, never symlinks), `env` and `lock` (the exact shared game lock
 of the preparation/userdir). The launch itself names the attested executable and userdir: either
 `argv` is exactly the prepared wrapper whose bytes `harness/prepared_app.py` generates for the
