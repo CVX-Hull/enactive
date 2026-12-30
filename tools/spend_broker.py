@@ -274,6 +274,8 @@ class _Attempt:
             result['tls_fallbacks'] = [dict(item) for item in self.tls_fallbacks]
         if self.terminal_error is not None:
             result['terminal_error'] = dict(self.terminal_error)
+        if self._last_tcp_error is not None and self.terminal_error != self._last_tcp_error:
+            result['last_tcp_error'] = dict(self._last_tcp_error)
         return result
 
 
@@ -1611,6 +1613,8 @@ class SpendBroker:
         if attempt.tls_fallbacks:
             diagnostic.setdefault('family', attempt.address_family)
             diagnostic.setdefault('tls_fallbacks', [dict(item) for item in attempt.tls_fallbacks])
+        if attempt._last_tcp_error is not None and attempt.terminal_error != attempt._last_tcp_error:
+            diagnostic.setdefault('last_tcp_error', dict(attempt._last_tcp_error))
         if attempt.provider_error is not None:
             diagnostic['response_error'] = attempt.provider_error
         fields = dict(operation='settle-hold', hold_id=attempt.hold_id, request_id=job.request_id)
