@@ -29,9 +29,7 @@ study scope and its total dollar allowance (the study envelope).
 Unused funds expire when that scope ends. Under the
 [standing `$200` cumulative spend authorization](decisions/owner-decisions.md#standing-200-cumulative-spend-authorization-2026-12-29)
 (starting 29 December 2026, after `#1695`),
-the lead may fund authorized probes, screens, and bounded campaigns — currently the
-[30 December 2026 broker TLS fallback and fresh Day 2 shelter milestone](decisions/owner-decisions.md#broker-tls-fallback-and-fresh-day2-shelter-milestone-15-2026-12-30) —
-without per-step spending re-approval while cumulative spend from that 29 December authorization stays strictly below `$200`
+the lead may fund authorized probes, screens, and bounded campaigns without per-step spending re-approval while cumulative spend from that 29 December authorization stays strictly below `$200`
 (keeping per-run broker envelopes, `C-SPEND` holds, `C-STUDY` stop rules, and honest ledger accounting intact).
 
 For campaigns the [rolling-pool decision](decisions/owner-decisions.md#continuous-play-boundary-contracts-1193-2026-12-05)
