@@ -2833,6 +2833,7 @@ def test_unresolved_mixed_end_preserves_dependency_edge_and_blocks_cycle(tmp_pat
     ('Clicking the button at (100, 200) px confirms the menu.', None, 'raw screen coordinate'),
     ('The pointer targets x=420, y=180 on the menu.', None, 'raw screen coordinate'),
     ('The captured screen coordinates (620, 199) identified the held bag.', None, 'raw screen coordinate'),
+    ('Click the screen at (620, 199) to open the panel.', None, 'raw screen coordinate'),
     ('The clock advanced from 9:26:14 AM to 9:26:34 AM.', None, 'local timestamp'),
     ('Log recorded at 2026-12-30T10:15:00Z confirmed completion.', None, 'local timestamp'),
     ('Open the menu.', 'When the clock showed 2:05:30 PM.', 'local timestamp'),

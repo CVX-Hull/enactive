@@ -33,7 +33,8 @@ _SESSION_FIELDS = ('name', 'world', 'lineage', 'parent_checkpoint_sha256', 'sess
 _ROOT_BRANCH = dict(parent=None, fork_at=None, fork_version=None)
 _SCHEMA_DIR = Path(__file__).resolve().parents[2] / 'schemas'
 _UNBOUND_SCREEN_COORDS = re.compile(
-    r'(?:\b(?:click(?:ed|ing)?|tap(?:ped|ping)?|pointer)\s+(?:at\s+|on\s+|to\s+)?(?:pixel\s+)?\(\s*\d+\s*,\s*\d+\s*\)'
+    r'(?:\b(?:click(?:ed|ing)?|tap(?:ped|ping)?|pointer)\s+(?:the\s+(?:screen|viewport)\s+)?'
+    r'(?:at\s+|on\s+|to\s+)?(?:pixel\s+)?\(\s*\d+\s*,\s*\d+\s*\)'
     r'|\bpixels?\s*\(\s*\d+\s*,\s*\d+\s*\)'
     r'|\(\s*\d+\s*,\s*\d+\s*\)\s*(?:px|pixels?)\b'
     r'|\bscreen\s+(?:coord(?:inate)?s?|pos(?:ition)?)\s*(?:of|at|is|was|:)?\s*\(\s*\d+\s*,\s*\d+\s*\)'
