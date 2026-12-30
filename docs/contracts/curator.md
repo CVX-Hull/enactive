@@ -31,10 +31,10 @@ names a kind of thing in a game, under the [charter's](../charter.md) portabilit
 constraint.
 
 The gate reads references, scopes and shapes, plus a narrow game-neutral check that
-refuses raw screen click coordinates and ISO datetimes or `HH:MM:SS AM/PM` timestamps in
-newly authored game-scoped prose (`text`, `when`, `subject`, `title`, `lead`, `body[*].text`,
-including articles leaving world scope) while leaving historical snapshots readable and
-individually unchanged same-scope repairs unblocked. It never judges whether a claim
+refuses raw screen click coordinates and ISO datetimes or episode-stamped `HH:MM:SS AM/PM`
+timestamps in newly authored game-scoped prose (`text`, `when`, `subject`, `title`, `lead`,
+`body[*].text`, including articles leaving world scope) while leaving historical snapshots
+readable and individually unchanged same-scope repairs unblocked. It never judges whether a claim
 is true, whether an unbound fact holds in every world, or whether free-form article prose
 repeats one world's detail. Facts are hypotheses that an actor is told to check cheaply
 before relying on them.

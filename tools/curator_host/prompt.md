@@ -174,7 +174,8 @@ Write facts so they read accurately many turns later without the ingestion windo
      targets, or local clock timestamps). State the visible starting mode or screen, the generic
      reusable input or named element interaction, and the observed result class; keep a finding
      that lacks one of the three in a draft. The gate rejects raw screen click coordinates and
-     ISO datetimes or `HH:MM:SS AM/PM` timestamps on newly authored game-scoped facts and articles.
+     ISO datetimes or episode-stamped `HH:MM:SS AM/PM` timestamps on newly authored game-scoped
+     facts and articles.
    - On either scope, a key listing shown on screen is recorded as what that screen lists, not as
      an observed result.
 3. **Preserve ongoing aspect and view-scoped absence:** report what a view showed (including local
@@ -281,7 +282,7 @@ fluent). An article keeps its slug across revisions (`<slug>@<version>`).
 - `when`: optional nonblank string stating a situational condition (omitted when unconditional).
   Put conditions for rules and observations in `when`.
   General facts reference generic kinds, stable UI modes, or visible rule states only (no local
-  tile/compass offsets, slot letters, one-off snapshot counts, or instance names; numeric ruleset
+  tile/compass offsets, menu-slot letter hotkeys, one-off snapshot counts, or instance names; numeric ruleset
   thresholds and prerequisites are allowed); world-bound facts name roster entities.
 - `tags`: 0 to 8 distinct kebab-case words (`[a-z0-9]+(-[a-z0-9]+)*`, at most 32 characters each).
 - `citations`: distinct, non-empty frame source ids (`<32 hex>-<n>`) inside this session's trace window.

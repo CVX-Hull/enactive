@@ -33,15 +33,20 @@ _SESSION_FIELDS = ('name', 'world', 'lineage', 'parent_checkpoint_sha256', 'sess
 _ROOT_BRANCH = dict(parent=None, fork_at=None, fork_version=None)
 _SCHEMA_DIR = Path(__file__).resolve().parents[2] / 'schemas'
 _UNBOUND_SCREEN_COORDS = re.compile(
-    r'(?:\b(?:click(?:ed|ing)?|tap(?:ped|ping)?|pointer|pixel(?:s)?|screen|viewport)\b'
-    r'[^.;\n]{0,40}\(\s*\d+\s*,\s*\d+\s*\)'
+    r'(?:\b(?:click(?:ed|ing)?|tap(?:ped|ping)?|pointer)\s+(?:at\s+|on\s+|to\s+)?(?:pixel\s+)?\(\s*\d+\s*,\s*\d+\s*\)'
+    r'|\b(?:click(?:ed|ing)?|tap(?:ped|ping)?|pointer)\b[^.;\n]{0,30}\bat\s*\(\s*\d+\s*,\s*\d+\s*\)'
+    r'|\bpixels?\s*\(\s*\d+\s*,\s*\d+\s*\)'
     r'|\(\s*\d+\s*,\s*\d+\s*\)\s*(?:px|pixels?)\b'
-    r'|\bx\s*[:=]\s*\d+\s*[,;]?\s*y\s*[:=]\s*\d+\b)',
+    r'|\b(?:click(?:ed|ing)?|tap(?:ped|ping)?|pointer|pixel(?:s)?)\b[^.;\n]{0,30}'
+    r'\bx\s*[:=]\s*\d+\s*[,;]?\s*y\s*[:=]\s*\d+\b)',
     re.IGNORECASE,
 )
 _UNBOUND_TIMESTAMP = re.compile(
     r'(?:\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?\b'
-    r'|\b(?:0?[1-9]|1[0-2]):[0-5]\d:[0-5]\d\s*(?:[AaPp]\.?[Mm]\.?)\b)'
+    r'|\b(?:clock\s+(?:advanced\s+from|moved\s+from|reads?|shows?|showed|jumped\s+to)'
+    r'|timestamp(?:\s+(?:of|at|is|was))?|recorded\s+at|logged\s+at)\s+'
+    r'(?:0?[1-9]|1[0-2]):[0-5]\d:[0-5]\d\s*(?:[AaPp]\.?[Mm]\.?)\b)',
+    re.IGNORECASE,
 )
 
 
