@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
+import copy
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal, DecimalException
 import errno
@@ -746,7 +747,7 @@ class SpendBroker:
                 supplied = request.get('provider')
                 if supplied is not None and not _exact_json_equal(supplied, route.routing):
                     return refuse(400, 'request-not-allowed', 'provider routing must be the pinned routing')
-                request['provider'] = route.routing
+                request['provider'] = copy.deepcopy(route.routing)
             reason = refusal(route.provider, request)
             if reason:
                 return refuse(400, 'request-not-allowed', reason)
