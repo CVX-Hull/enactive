@@ -653,7 +653,8 @@ of their reserved and booked amounts. Released and capacity-deferred holds contr
 The threshold lives only in the supervisor process, outside the package, player context,
 and spend ledger schema. Preflight and broker construction refuse any threshold at or
 below the sum of configured active lanes' worst-case per-request hold ceilings (player
-plus curator when configured), quoting the computed floor.
+plus curator when configured), quoting the computed floor, and refuse routes that lack
+an explicit static prompt token ceiling (`prompt_bound_tokens` or `max_prompt_tokens`).
 
 Inspect exposure with `python -m tools.spend_authorization [--runtime-root DIR] status AUTHORIZATION`.
 Append `--include-holds` to include per-request rows from the same read-only WAL snapshot.

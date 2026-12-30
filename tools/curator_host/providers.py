@@ -210,7 +210,8 @@ def campaign_openrouter(model: dict, tier: str, *, curator_price: Price | None =
                        fields=(OPENROUTER.fields - {'max_completion_tokens'}) | {'max_tokens'},
                        request_refusal=pinned_mistral_request,
                        fixed_fields={'plugins': [{'id': 'web', 'enabled': False}]},
-                       prompt_bound=lambda *_: MISTRAL_FLASH_CONTEXT), price
+                       prompt_bound=lambda *_: MISTRAL_FLASH_CONTEXT,
+                       prompt_bound_tokens=MISTRAL_FLASH_CONTEXT), price
 
     if model['id'] != TERRA:
         return OPENROUTER, curator_price or _base_price(model['cost'])
@@ -240,7 +241,8 @@ def campaign_openrouter(model: dict, tier: str, *, curator_price: Price | None =
     # verify that the workspace permits this request-level override.
     return replace(OPENROUTER, request_refusal=pinned_request,
                    fixed_fields={'plugins': [{'id': 'web', 'enabled': False}]},
-                   prompt_bound=lambda *_: TERRA_CONTEXT), price
+                   prompt_bound=lambda *_: TERRA_CONTEXT,
+                   prompt_bound_tokens=TERRA_CONTEXT), price
 
 
 def player_provider_spec(route: dict) -> tuple[Provider, str, str, dict | None, Price]:

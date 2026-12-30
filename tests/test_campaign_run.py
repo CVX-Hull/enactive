@@ -193,6 +193,40 @@ def test_require_launch_refuses_non_empty_fresh_save_root_under_lock(tmp_path):
         campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, token)
 
 
+def test_require_launch_resume_verifies_non_empty_save_manifest_under_lock(tmp_path):
+    from tools.lineage_head import SUPERVISOR_LAUNCH_SCHEMA, hold_supervisor_live
+
+    directory, profile = package(tmp_path)
+    save_file = tmp_path / 'user' / 'save' / 'existing-world' / 'world.sav'
+    save_file.parent.mkdir(parents=True)
+    save_file.write_bytes(b'original-save-bytes')
+    rows = b''.join(campaign_run._save_rows(tmp_path / 'user'))
+    expected_manifest = directory / campaign_run.EXPECTED_SAVE_MANIFEST
+    expected_manifest.write_bytes(rows)
+    save_sha = hashlib.sha256(rows).hexdigest()
+    profile['initial_files'][str(expected_manifest)] = file_sha256(expected_manifest)
+    lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    head, _ = lineage.read()
+    checkpoint = dict(session='d' * 32, parent_checkpoint_sha256=None, closeout_sha256='e' * 64,
+                      save_manifest_sha256=save_sha, board_tip=None)
+    parent_sha = hashlib.sha256(canonical(checkpoint, sort_keys=True).encode()).hexdigest()
+    lineage._write_head(dict(head, checkpoint=checkpoint, checkpoint_sha256=parent_sha))
+    profile['lineage']['parent_checkpoint_sha256'] = parent_sha
+    write_manifest(directory, profile)
+    manifest_sha = file_sha256(directory / 'manifest.json')
+    token = 'a' * 64
+    lineage.launch_start_two_phase(directory, session=SESSION, claim_id=CLAIM,
+                                   manifest_sha256=manifest_sha, viewer_port=None, source_commit=COMMIT)
+    with hold_supervisor_live(directory) as bind_launch:
+        bind_launch(dict(schema=SUPERVISOR_LAUNCH_SCHEMA, session=SESSION, claim_id=CLAIM,
+                         manifest_sha256=manifest_sha,
+                         admission_token_sha256=hashlib.sha256(token.encode()).hexdigest()))
+        campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, token)
+        save_file.write_bytes(b'tampered-save-bytes')
+        with pytest.raises(ValueError, match='Prepared saves differ from the frozen parent checkpoint'):
+            campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, token)
+
+
 def test_resumed_driver_and_closeout_keep_the_tip_without_local_commits(tmp_path, monkeypatch):
     from tools import campaign_player
 

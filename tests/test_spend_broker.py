@@ -170,20 +170,26 @@ def stack(tmp_path):
 
 def test_session_commitment_stop_latches_a_transient_hold_and_ignores_other_sessions(stack):
     seen = []
-    ledger, broker, route = stack(Upstream(cost=Decimal('0.001')), route_kwargs=dict(max_output_tokens=100),
-                                  session_commitment_stop=(SESSION, '0.015'), notify_commitment_stop=seen.append)
+    ledger, broker, route = stack(Upstream(cost=Decimal('0.001')),
+                                  route_kwargs=dict(max_prompt_tokens=200, max_output_tokens=100),
+                                  session_commitment_stop=(SESSION, '0.035'), notify_commitment_stop=seen.append)
+    # Seed prior settled spend so one valid hold crosses the threshold (above the $0.03 route floor)
+    # transiently before settling back below it.
+    prior = ledger.place_hold(ledger.envelope_id, SESSION, 'curator', '0.02', broker.instance_id, time.time() + 30)
+    assert prior.admitted
+    ledger.settle_hold(prior.hold_id, Decimal('0.02'))
     other = broker.issue_token('curator', 'b' * 32)
     player = broker.issue_token('player', SESSION)
     assert post(broker, other)[0] == 200
     assert seen == []
 
     assert post(broker, player)[0] == 200
-    assert ledger.session_commitment(SESSION) == '0.001'
+    assert ledger.session_commitment(SESSION) == '0.021'
     event, = seen
     assert (event.session, event.lane, event.previous_usd, event.committed_usd, event.mutation) == (
-        SESSION, 'player', '0', format_usd(unit_hold(route)), 'place_hold')
+        SESSION, 'player', '0.02', format_usd(Decimal('0.02') + unit_hold(route)), 'place_hold')
     crossing, = (row for row in broker.events if row['event'] == 'study-commitment-threshold-crossed')
-    assert crossing['threshold_usd'] == '0.015'
+    assert crossing['threshold_usd'] == '0.035'
     assert crossing['observed_at'] == event.observed_at
     assert crossing['hold_id'] == event.hold_id
     assert SESSION not in ledger._commitment_observers
@@ -200,7 +206,8 @@ def test_above_hold_stop_retries_the_same_crossing_without_failing_settlement(st
         if len(seen) <= 2:
             raise OSError('private failure detail')
 
-    ledger, broker, route = stack(Upstream(cost=Decimal('0.2')), limit='1', route_kwargs=dict(max_output_tokens=100),
+    ledger, broker, route = stack(Upstream(cost=Decimal('0.2')), limit='1',
+                                  route_kwargs=dict(max_prompt_tokens=200, max_output_tokens=100),
                                   session_commitment_stop=(SESSION, '0.1'), notify_commitment_stop=notify)
     assert post(broker, broker.issue_token('curator', SESSION))[0] == 200
     assert ledger.session_commitment(SESSION) == '0.2'
@@ -223,8 +230,12 @@ def test_revocation_blocks_stop_retries_and_shutdown_unsubscribes_from_shared_le
         seen.append(event)
         raise ValueError('failed')
 
-    ledger, broker, _ = stack(Upstream(cost=Decimal('0')), route_kwargs=dict(max_output_tokens=100),
-                              session_commitment_stop=(SESSION, '0.015'), notify_commitment_stop=notify)
+    ledger, broker, _ = stack(Upstream(cost=Decimal('0')),
+                              route_kwargs=dict(max_prompt_tokens=200, max_output_tokens=100),
+                              session_commitment_stop=(SESSION, '0.035'), notify_commitment_stop=notify)
+    prior = ledger.place_hold(ledger.envelope_id, SESSION, 'curator', '0.02', broker.instance_id, time.time() + 30)
+    assert prior.admitted
+    ledger.settle_hold(prior.hold_id, Decimal('0.02'))
     assert post(broker, broker.issue_token('player', SESSION))[0] == 200
     broker.revoke_all()
     broker.retry_commitment_stop()
@@ -239,7 +250,8 @@ def test_revocation_blocks_stop_retries_and_shutdown_unsubscribes_from_shared_le
 
 def test_commitment_threshold_stays_out_of_capability_status_and_refusals(stack):
     threshold = '123.456789'
-    _, broker, _ = stack(Upstream(), session_commitment_stop=(SESSION, threshold), notify_commitment_stop=lambda _: None)
+    _, broker, _ = stack(Upstream(), route_kwargs=dict(max_prompt_tokens=200, max_output_tokens=100),
+                         session_commitment_stop=(SESSION, threshold), notify_commitment_stop=lambda _: None)
     cap = broker.issue_token('player', SESSION)
     connection = http.client.HTTPConnection('127.0.0.1', broker.port, timeout=5)
     try:
@@ -261,7 +273,7 @@ def test_concurrent_hold_floor_and_broker_refusal_for_single_and_two_lanes(tmp_p
     from tools.spend_broker import concurrent_hold_floor_usd, parse_commitment_stop_usd
 
     terra_price = load_prices(DEFAULT_PRICES)[TERRA]
-    terra_provider = replace(OPENROUTER, prompt_bound=lambda *_: TERRA_CONTEXT)
+    terra_provider = replace(OPENROUTER, prompt_bound=lambda *_: TERRA_CONTEXT, prompt_bound_tokens=TERRA_CONTEXT)
     player = ProviderRoute('player', terra_provider, 'http://127.0.0.1:9', REAL_KEY,
                            {TERRA: terra_price}, max_output_tokens=16_384)
     curator = ProviderRoute('curator', terra_provider, 'http://127.0.0.1:9', REAL_KEY,
@@ -286,6 +298,22 @@ def test_concurrent_hold_floor_and_broker_refusal_for_single_and_two_lanes(tmp_p
     broker = SpendBroker(ledger, two_lane_routes, session_commitment_stop=(SESSION, '5.49577'),
                          notify_commitment_stop=lambda _: None)
     broker.shutdown()
+
+    # Routes without a static prompt ceiling fail closed (never treat prompt cost as 0 or call prompt_bound({})).
+    dynamic = ProviderRoute('dynamic', replace(OPENROUTER, prompt_bound=lambda _m, _b, req: len(req['messages'])),
+                            'http://127.0.0.1:9', REAL_KEY, {MODEL: PRICE}, max_output_tokens=100)
+    unbounded = ProviderRoute('unbounded', OPENROUTER, 'http://127.0.0.1:9', REAL_KEY,
+                              {MODEL: PRICE}, max_output_tokens=100)
+    for bad_route in (dynamic, unbounded):
+        with pytest.raises(ValueError, match='static prompt token ceiling'):
+            SpendBroker(ledger, {bad_route.name: bad_route}, session_commitment_stop=(SESSION, '10'),
+                        notify_commitment_stop=lambda _: None)
+
+
+def test_broker_refuses_requests_exceeding_max_prompt_tokens(stack):
+    _, broker, _ = stack(Upstream(cost=Decimal('0.001')), route_kwargs=dict(max_prompt_tokens=10, max_output_tokens=100))
+    status, headers, data = post(broker, broker.issue_token('player', SESSION))
+    assert status == 400 and refusal_code(headers, data) == 'prompt-limit'
 
 
 # -- capability URLs and pinning ---------------------------------------------------------------

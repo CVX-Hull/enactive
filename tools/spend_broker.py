@@ -159,6 +159,7 @@ class ProviderRoute:
     prices: dict[str, Price]
     ssl_context: ssl.SSLContext | None = None
     max_output_tokens: int = 64_000
+    max_prompt_tokens: int | None = None
     betas: frozenset[str] = frozenset()
     routing: dict | None = None
     connect_timeout: float = 10.0
@@ -176,6 +177,8 @@ class ProviderRoute:
             raise ValueError('A broker route needs a key and frozen prices')
         if not (self.tls_handshake_timeout > 0):
             raise ValueError('tls_handshake_timeout must be positive')
+        if self.max_prompt_tokens is not None and (type(self.max_prompt_tokens) is not int or self.max_prompt_tokens <= 0):
+            raise ValueError('max_prompt_tokens must be a positive integer')
 
     @property
     def parts(self):
@@ -421,10 +424,14 @@ class _Shim:
 
 def route_max_hold_usd(route: ProviderRoute) -> Decimal:
     """Worst-case per-request hold ceiling for one pinned route."""
-    bound_fn = route.provider.prompt_bound
-    prompt_bound = bound_fn('', b'', {}) if bound_fn is not None else 0
+    prompt_ceiling = (route.max_prompt_tokens if route.max_prompt_tokens is not None
+                      else route.provider.prompt_bound_tokens)
+    if prompt_ceiling is None:
+        raise ValueError(
+            f'Commitment stop requires an explicit static prompt token ceiling on route {route.name!r}'
+        )
     return max(
-        (price.reservation(prompt_bound, route.max_output_tokens) for price in route.prices.values()),
+        (price.reservation(prompt_ceiling, route.max_output_tokens) for price in route.prices.values()),
         default=Decimal(0),
     )
 
@@ -813,6 +820,8 @@ class SpendBroker:
         if type(limit) is not int or not 0 < limit <= route.max_output_tokens:
             return refuse(400, 'output-limit', f'output limit must be between 1 and {route.max_output_tokens}')
         tokens = (route.provider.prompt_bound or body_token_bound)(model, body, request)
+        if route.max_prompt_tokens is not None and tokens > route.max_prompt_tokens:
+            return refuse(400, 'prompt-limit', f'prompt bound must not exceed {route.max_prompt_tokens}')
         passed = FORWARD_HEADERS | route.provider.forward_headers
         headers = {k: v for k, v in handler.headers.items() if k.lower() in passed}
         provider = route.provider

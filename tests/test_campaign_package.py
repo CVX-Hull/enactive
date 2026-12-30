@@ -135,10 +135,11 @@ def test_direct_target_launch_must_name_the_attested_executable_and_userdir(tmp_
     (root / 'other-user').mkdir()
     for argv in ([executable], [executable, '--userdir', str(root / 'other-user')],
                  [executable, f'--userdir={root / "other-user"}'],
+                 [executable, f'--userdir={target["userdir"]}'],
                  [executable, '--userdir'],
                  [executable, '--userdir', target['userdir'], '--userdir', str(root / 'other-user')],
                  [executable, '--savedir', str(root / 'other-user')]):
-        with pytest.raises(ControlError, match='attested userdir|dangling|conflicting'):
+        with pytest.raises(ControlError, match='split --userdir|attested userdir|dangling|conflicting'):
             campaign_package.verify_target(
                 dict(direct, argv=argv, cwd=target['userdir'] if argv != [executable] else str(root)),
                 initial, root=root)
@@ -178,7 +179,7 @@ def test_fresh_lineage_refuses_non_empty_save_root_and_resume_is_unaffected(tmp_
     with pytest.raises(ControlError, match=r'empty save root.*prior-world.*stray-file'):
         validate(directory, tmp_path)
 
-    # A resumed lineage bypasses the fresh-save check (it uses expected-save-manifest.jsonl).
+    # A resumed lineage bypasses the fresh-save check (launch-time hashing is tested in test_campaign_run.py).
     manifest_path = directory / campaign_package.EXPECTED_SAVE_MANIFEST
     manifest_path.write_text('')
     profile['initial_files'][str(manifest_path)] = file_sha256(manifest_path)

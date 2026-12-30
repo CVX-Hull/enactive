@@ -157,7 +157,7 @@ def _bind_launch(target: dict, launched: Path, base: Path) -> None:
                 index += 2
                 continue
             if arg.startswith('--userdir='):
-                userdir_flags.append(arg.split('=', 1)[1])
+                raise ControlError('Direct target launch must use split --userdir PATH, not --userdir=')
             elif arg in ('-u', '--datadir', '--savedir') or arg.startswith(('--datadir=', '--savedir=')):
                 raise ControlError(f'Direct target launch contains conflicting directory flag {arg!r}')
             index += 1
