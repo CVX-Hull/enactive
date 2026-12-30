@@ -2832,9 +2832,10 @@ def test_unresolved_mixed_end_preserves_dependency_edge_and_blocks_cycle(tmp_pat
     ('Tap pixel (12, 340) to open the drawer.', None, 'raw screen coordinate'),
     ('Clicking the button at (100, 200) px confirms the menu.', None, 'raw screen coordinate'),
     ('The pointer targets x=420, y=180 on the menu.', None, 'raw screen coordinate'),
+    ('The captured screen coordinates (620, 199) identified the held bag.', None, 'raw screen coordinate'),
     ('The clock advanced from 9:26:14 AM to 9:26:34 AM.', None, 'local timestamp'),
     ('Log recorded at 2026-12-30T10:15:00Z confirmed completion.', None, 'local timestamp'),
-    ('Open the menu.', 'When the clock shows 2:05:30 PM.', 'local timestamp'),
+    ('Open the menu.', 'When the clock showed 2:05:30 PM.', 'local timestamp'),
 ])
 def test_game_scoped_facts_reject_mechanical_local_episode_leaks(tmp_path, text, when, pattern):
     repo = Repository(tmp_path / 'knowledge', 'fixture')
@@ -2857,7 +2858,9 @@ def test_game_scoped_mechanics_and_rules_still_pass_unbound_gate(tmp_path):
         change_fact('range-rule', text='The displayed damage range is (2, 5) with a 5-second delay.'),
         change_fact('shop-hours', text='The merchant window opens at 9:00 AM and closes at 5:00 PM.'),
         change_fact('recurring-open', text='The shop opens every day at 6:00:00 AM.'),
+        change_fact('recurring-clock', text='The shop opens daily when the clock shows 6:00:00 AM.'),
         change_fact('map-center', text='The map screen shows tile (0, 0) at the center of every new map.'),
+        change_fact('map-tile-click', text='Click the map tile at (0, 0) to select the map origin.'),
         change_fact('map-origin', text='The map origin is at x=0, y=0 in every new map.'),
         change_fact('key-rule', text='From the main view, pressing Escape opens the command menu.'),
     ]
