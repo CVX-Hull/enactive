@@ -261,6 +261,7 @@ class _Attempt:
     address_family: str | None = None
     dial_started: float | None = None
     tls_fallbacks: list[dict] = field(default_factory=list)
+    terminal_error: dict | None = None
     _candidates: list[tuple] = field(default_factory=list, repr=False)
     _failed_candidates: set[tuple] = field(default_factory=set, repr=False)
     _winner_key: tuple | None = field(default=None, repr=False)
@@ -270,6 +271,8 @@ class _Attempt:
         result = dict(phase=self.phase, family=self.address_family, elapsed_ms=elapsed)
         if self.tls_fallbacks:
             result['tls_fallbacks'] = [dict(item) for item in self.tls_fallbacks]
+        if self.terminal_error is not None:
+            result['terminal_error'] = dict(self.terminal_error)
         return result
 
 
@@ -1000,6 +1003,14 @@ class SpendBroker:
             self._active_upstreams.add(handle)
             return handle, error == 0
 
+    def _check_cancel_or_closing(self, handler, job, handle: _UpstreamHandle | None = None) -> None:
+        if (handle is not None and handle.cancelled) or self._is_revoked(job.capability):
+            raise _Cancelled from None
+        if _peer_closed(handler.connection):
+            raise _ClientGone from None
+        if self._background_refused(job.capability):
+            raise DispatchRefused('broker-closing', 'Background admission is closed for shutdown')
+
     @staticmethod
     def _remaining_candidates(attempt: _Attempt, failed_tls_families: set[str]) -> list[tuple]:
         untried = [info for info in attempt._candidates
@@ -1108,6 +1119,7 @@ class SpendBroker:
                     attempt._failed_candidates.add(key)
                     last_error = OSError(err, os.strerror(err))
                     next_start = time.monotonic()
+            self._check_cancel_or_closing(handler, job)
             if time.monotonic() >= deadline:
                 raise TimeoutError
             raise last_error or OSError('No reachable upstream address')
@@ -1120,6 +1132,19 @@ class SpendBroker:
         first = True
         failed_tls_families: set[str] = set()
         last_timeout: TimeoutError | None = None
+        last_timeout_phase: str | None = None
+        last_timeout_family: str | None = None
+
+        def restore_timeout(exc: OSError | TimeoutError) -> TimeoutError:
+            if not isinstance(exc, TimeoutError):
+                attempt.terminal_error = dict(phase=attempt.phase, family=attempt.address_family,
+                                              error=type(exc).__name__)
+            if last_timeout_phase is not None:
+                attempt.phase = last_timeout_phase
+            if last_timeout_family is not None:
+                attempt.address_family = last_timeout_family
+            return last_timeout
+
         while True:
             if first:
                 first = False
@@ -1127,13 +1152,20 @@ class SpendBroker:
             else:
                 remaining = self._remaining_candidates(attempt, failed_tls_families)
                 if not remaining:
+                    self._check_cancel_or_closing(handler, job)
                     raise last_timeout or OSError('No reachable upstream address')
                 try:
                     handle = self._connect_candidates(handler, job, attempt, remaining, connect_deadline)
                 except (OSError, TimeoutError) as exc:
-                    if last_timeout is not None:
-                        raise last_timeout from exc
+                    self._check_cancel_or_closing(handler, job)
+                    if last_timeout is not None and not isinstance(exc, TimeoutError):
+                        raise restore_timeout(exc) from exc
                     raise
+            try:
+                self._check_cancel_or_closing(handler, job, handle)
+            except BaseException:
+                self._close_upstream(handle)
+                raise
             if not route.tls:
                 return handle
             family = attempt.address_family
@@ -1145,7 +1177,14 @@ class SpendBroker:
             remaining_total = connect_deadline - tls_started
             if remaining_total <= 0:
                 self._close_upstream(handle)
-                raise last_timeout or TimeoutError()
+                self._check_cancel_or_closing(handler, job, handle)
+                if last_timeout is not None:
+                    if last_timeout_phase is not None:
+                        attempt.phase = last_timeout_phase
+                    if last_timeout_family is not None:
+                        attempt.address_family = last_timeout_family
+                    raise last_timeout
+                raise TimeoutError()
             if remaining:
                 tls_budget = min(route.tls_handshake_timeout, remaining_total / 2.0)
                 tls_deadline = tls_started + tls_budget
@@ -1155,24 +1194,30 @@ class SpendBroker:
             try:
                 attempt.phase = 'tls'
                 self._tls(handle, route, io_)
+                if attempt.tls_fallbacks:
+                    elapsed_ms = (round((time.monotonic() - attempt.dial_started) * 1000)
+                                  if attempt.dial_started is not None else None)
+                    self._event('tls-fallback-succeeded', hold_id=attempt.hold_id, request_id=job.request_id,
+                                family=attempt.address_family, elapsed_ms=elapsed_ms,
+                                tls_fallbacks=[dict(item) for item in attempt.tls_fallbacks])
                 return handle
             except (_Cancelled, _ClientGone):
                 self._close_upstream(handle)
                 raise
             except ssl.SSLCertVerificationError:
                 self._close_upstream(handle)
-                if handle.cancelled or self._is_revoked(job.capability):
-                    raise _Cancelled from None
+                self._check_cancel_or_closing(handler, job, handle)
                 raise
             except (TimeoutError, OSError) as exc:
                 self._close_upstream(handle)
-                if handle.cancelled or self._is_revoked(job.capability):
-                    raise _Cancelled from None
-                if _peer_closed(handler.connection):
-                    raise _ClientGone from None
+                self._check_cancel_or_closing(handler, job, handle)
                 if isinstance(exc, TimeoutError):
                     last_timeout = exc
+                    last_timeout_phase = attempt.phase
+                    last_timeout_family = family
                 if not remaining or time.monotonic() >= connect_deadline:
+                    if last_timeout is not None and not isinstance(exc, TimeoutError):
+                        raise restore_timeout(exc) from exc
                     raise (last_timeout or exc)
                 elapsed_ms = round((time.monotonic() - tls_started) * 1000)
                 if family is not None:
