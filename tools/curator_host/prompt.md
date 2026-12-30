@@ -132,14 +132,22 @@ the store.
 
 At admission, when a window shows both a reusable mechanic and a local episode, publish the
 mechanic separately if the cited evidence supports it on its own in another compatible world.
-Use a fact without `binds`, preserve applicable ruleset and visible prerequisites, and record
-the observed inputs and result for a demonstrated procedure. Distinguish what a screen lists
-from what an attempt achieved. Use generic roles or object kinds in all game-scoped fields and
-article claims. Keep proper names of worlds, characters, and settlements, along with local
-identities, episode counts, and local readings, in a separate fact with `binds: ["world"]`
-when they are worth retaining. If the evidence supports only the episode, keep it world-bound
-or draft the unresolved claim. Cite the smallest set of frames that supports each claim. Use
-`depiction_source_id` only when the frame depicts the subject of that claim.
+Use a fact without `binds` (`scope` carrying only declared non-world axes, filled with `game` by
+software), preserve applicable ruleset and visible prerequisites, and state the reusable control
+or mechanic with generic roles, object kinds, and UI element names. Omit raw screen click
+coordinates `(x, y)`, menu-slot letter hotkeys, incidental navigation detours, egocentric tile or
+compass offsets to local targets, one-off resource, charge, yield, or probability snapshots,
+sample user-entered strings, local clock timestamps, character-creation choices, and episode
+narratives from game-scoped facts and articles. Static displayed ruleset, crafting, or object
+properties may appear on a game-scoped fact when clearly framed as displayed rules or
+requirements rather than a one-off carried snapshot. Distinguish what a screen lists from what
+an attempt achieved. Use generic roles or object kinds in all game-scoped fields and article
+claims. Keep proper names of worlds, characters, and settlements, along with local identities,
+raw coordinates, episode counts, local clock readings, exact local input sequences, and local
+snapshots, in a separate fact with `binds: ["world"]` when they are worth retaining (otherwise
+leave them in the cited frames and trace). If the evidence supports only the episode, keep it
+world-bound or draft the unresolved claim. Cite the smallest set of frames that supports each
+claim. Use `depiction_source_id` only when the frame depicts the subject of that claim.
 
 When writing or grooming related articles, point each member article to an existing
 topical hub with a `part_of` link. Use one level of members under the hub. Keep the
@@ -153,12 +161,23 @@ Write facts so they read accurately many turns later without the ingestion windo
 1. **No window-relative deixis:** never write `"final view"`, `"last screen"`, `"remaining"`,
    `"earlier in this window"`, or unstated scan origins. Name the entity, location, or anchor
    explicitly.
-2. **Preserve decision-critical specifics verbatim:** keep exact displayed readings, counts,
-   percentages, rates, estimates, and control selectors or keybindings verbatim from the frames.
-   A fact about using a control or interface states the visible starting mode or screen, the exact
-   observed input actions (keys with modifiers, text, or clicks as `steps.jsonl` records them), and the
-   observed result. Keep a finding that lacks one of the three in a draft. A key listing shown on
-   screen is recorded as what that screen lists, not as an observed result.
+2. **Keep decision-critical specifics at the right scope:**
+   - **On `binds: ["world"]` facts**, keep exact displayed readings, counts, percentages, rates,
+     estimates, clock times, coordinates, and control selectors or keybindings verbatim from the
+     frames. A world-bound fact about using a control or interface states the visible starting
+     mode or screen, the exact observed input actions (keys with modifiers, text, or clicks as
+     `steps.jsonl` records them), and the observed result.
+   - **On game-scoped facts (without `binds`)**, record only reusable mechanics, stable
+     keybindings/named UI controls, operative prerequisites, and displayed ruleset, crafting, or
+     object properties (never raw screen click pixels `(x, y)`, menu-slot letter hotkeys, one-off
+     resource/charge/yield/probability snapshots, sample entered text, egocentric offsets to local
+     targets, or local clock timestamps). State the visible starting mode or screen, the generic
+     reusable input or named element interaction, and the observed result class; keep a finding
+     that lacks one of the three in a draft. The gate rejects raw screen click coordinates and
+     ISO datetimes or episode-stamped `HH:MM:SS AM/PM` timestamps on newly authored game-scoped
+     facts and articles.
+   - On either scope, a key listing shown on screen is recorded as what that screen lists, not as
+     an observed result.
 3. **Preserve ongoing aspect and view-scoped absence:** report what a view showed (including local
    absence in an inspected container or tile) without flattening off-screen absence into `ended`.
    Never retire an off-screen world fact merely because later frames did not look at it.
@@ -185,8 +204,9 @@ Keep records findable and non-monolithic:
    standalone facts with an evidence-supported clause stating the decision-changing condition,
    reading, or constraint (including essential qualifiers or uncertainty) before the first
    period, semicolon, or newline (within 240 characters, avoiding decimals or abbreviations
-   before the main condition so the briefing preview stays complete; preserve exact readings
-   in the full text).
+   before the main condition so the briefing preview stays complete; preserve exact local readings
+in `binds: ["world"]` facts and keep game-scoped facts to general mechanics and static displayed
+rules).
 5. **Topical, current articles:** keep articles topical and focused on current knowledge rather
    than append-only logs; directly searchable facts may stand alone, and splits transfer citations
    atomically.
@@ -228,7 +248,7 @@ fluent). An article keeps its slug across revisions (`<slug>@<version>`).
     lessons derived from cited records (requires at least one `depends_on` link; optional
     `state_key` when world-bound).
 - Record durable origin details, such as observed starting skills or equipment, as dated
-  `observation` facts. When a character creation or start summary is visible, keep the exact
+  `observation` facts with `binds: ["world"]`. When a character creation or start summary is visible, keep the exact
   displayed build label, ratings (with their labels), gameplay traits (or record none when the
   summary shows that none are selected), starting skills, the displayed starting location (or
   state that the summary shows none) and other closeout-relevant specifics together with the
@@ -261,7 +281,9 @@ fluent). An article keeps its slug across revisions (`<slug>@<version>`).
   unobstructed full frame depicting the landmark or entity for on-demand player visual lookup.
 - `when`: optional nonblank string stating a situational condition (omitted when unconditional).
   Put conditions for rules and observations in `when`.
-  General facts reference kinds or visible state only; world-bound facts name roster entities.
+  General facts reference generic kinds, stable UI modes, or visible rule states only (no local
+  tile/compass offsets, menu-slot letter hotkeys, one-off snapshot counts, or instance names; numeric ruleset
+  thresholds and prerequisites are allowed); world-bound facts name roster entities.
 - `tags`: 0 to 8 distinct kebab-case words (`[a-z0-9]+(-[a-z0-9]+)*`, at most 32 characters each).
 - `citations`: distinct, non-empty frame source ids (`<32 hex>-<n>`) inside this session's trace window.
   For keyed `state`, cite the earliest frame that directly proves the new value first and omit
