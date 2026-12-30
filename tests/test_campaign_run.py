@@ -170,6 +170,29 @@ def test_save_stream_is_ordered_and_exactly_hash_bound(tmp_path):
     assert json.loads(path.read_bytes().splitlines()[0])['sha256'] == hashlib.sha256(b'x').hexdigest()
 
 
+def test_require_launch_refuses_non_empty_fresh_save_root_under_lock(tmp_path):
+    from tools.lineage_head import SUPERVISOR_LAUNCH_SCHEMA, hold_supervisor_live
+
+    directory, profile = package(tmp_path)
+    save_root = tmp_path / 'user' / 'save'
+    (save_root / 'retained-world').mkdir(parents=True)
+    lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    manifest_sha = file_sha256(directory / 'manifest.json')
+    token = 'a' * 64
+    lineage.launch_start_two_phase(directory, session=SESSION, claim_id=CLAIM,
+                                   manifest_sha256=manifest_sha, viewer_port=None, source_commit=COMMIT)
+    with hold_supervisor_live(directory) as bind_launch:
+        bind_launch(dict(schema=SUPERVISOR_LAUNCH_SCHEMA, session=SESSION, claim_id=CLAIM,
+                         manifest_sha256=manifest_sha,
+                         admission_token_sha256=hashlib.sha256(token.encode()).hexdigest()))
+        with pytest.raises(ControlError, match=r'empty save root.*retained-world'):
+            campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, token)
+        # Once cleared (or only regular .DS_Store present), fresh launch passes.
+        (save_root / 'retained-world').rmdir()
+        (save_root / '.DS_Store').write_bytes(b'finder')
+        campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, token)
+
+
 def test_resumed_driver_and_closeout_keep_the_tip_without_local_commits(tmp_path, monkeypatch):
     from tools import campaign_player
 

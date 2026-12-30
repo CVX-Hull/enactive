@@ -26,7 +26,7 @@ from harness.trace.stores import DRAIN_REQUEST, drain_request, sealed
 from harness.watch_terminal import ADVANCE_ELIGIBLE_OUTCOMES, RECEIPT_SCHEMA, is_hex64, read_watch_start
 from tools.campaign_package import (
     DELIVERED_DIRECTORY, EXPECTED_SAVE_MANIFEST, ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config,
-    verify_target,
+    verify_fresh_save_root, verify_target,
 )
 from tools.campaign_player import run_hosts
 from tools.campaign_resume import (
@@ -111,6 +111,8 @@ def _require_launch(directory, profile, target, manifest_sha, lineage, root, adm
                 raise ValueError('Frozen Board differs from the parent commit')
         elif board != empty_working_state():
             raise ValueError('Parent checkpoint without a Board tip requires an empty working state')
+    else:
+        verify_fresh_save_root(target)
 
 
 def _drain(directory, session, watermark, deadline):

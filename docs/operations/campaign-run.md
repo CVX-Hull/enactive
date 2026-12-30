@@ -95,9 +95,11 @@ readability, memory registration or input authority from inclusion in the packet
 current observations and actual tool availability govern the new player. This
 does not replace canonical actor handoff or import a memory record.
 
-The validator rejects unsupported/partial/used packages and selected old player
-stores before native effects. It does not create a new allocation or discover a
-credential. Preserve the frozen package and exact binary bytes before rebuilding.
+The validator rejects unsupported/partial/used packages, non-empty `<userdir>/save/`
+directories on fresh lineages (`parent_checkpoint_sha256` null, ignoring regular
+`.DS_Store` files), and selected old player stores before native effects. It does not
+create a new allocation or discover a credential. Preserve the frozen package and exact
+binary bytes before rebuilding.
 
 ### Construct a package
 
@@ -649,7 +651,9 @@ threshold covers only the selected session across both lanes. It counts active h
 reserved amounts, settled holds at their booked amounts, and missing-usage holds at the higher
 of their reserved and booked amounts. Released and capacity-deferred holds contribute zero.
 The threshold lives only in the supervisor process, outside the package, player context,
-and spend ledger schema.
+and spend ledger schema. Preflight and broker construction refuse any threshold at or
+below the sum of configured active lanes' worst-case per-request hold ceilings (player
+plus curator when configured), quoting the computed floor.
 
 Inspect exposure with `python -m tools.spend_authorization [--runtime-root DIR] status AUTHORIZATION`.
 Append `--include-holds` to include per-request rows from the same read-only WAL snapshot.

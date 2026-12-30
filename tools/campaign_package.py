@@ -172,6 +172,25 @@ def _bind_launch(target: dict, launched: Path, base: Path) -> None:
         raise ControlError('Target wrapper must be the prepared wrapper for the attested executable and userdir')
 
 
+def verify_fresh_save_root(target: dict) -> None:
+    """Refuse non-empty `<userdir>/save/` when starting a fresh lineage (`parent_checkpoint_sha256 is None`)."""
+    save_root = Path(target['userdir']) / 'save'
+    if save_root.is_symlink() or (save_root.exists() and not save_root.is_dir()):
+        raise ControlError(f'Fresh lineage save root must be a directory or absent: {save_root}')
+    if not save_root.exists():
+        return
+    with os.scandir(save_root) as it:
+        entries = sorted(
+            entry.name for entry in it
+            if entry.name != '.DS_Store' or entry.is_symlink() or not entry.is_file(follow_symlinks=False)
+        )
+    if entries:
+        listed = ', '.join(entries[:20]) + (f', ... (+{len(entries) - 20} more)' if len(entries) > 20 else '')
+        raise ControlError(
+            f'Fresh lineage requires empty save root {save_root}; archive or move existing entries before launch: {listed}'
+        )
+
+
 def verify_target(target: object, initial_files: dict, *, root: Path | None = None) -> dict:
     """Verify the bound prepared-target descriptor against the bytes and paths it names.
 
@@ -339,6 +358,8 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
     if any((directory/name).exists() for name in ('started.json','session.sqlite3','native-process.json','actors','contexts')):
         raise ControlError('Selected package has prior/partial application; never reopen it')
     target = verify_target(profile['target'], initial, root=base)
+    if profile['lineage']['parent_checkpoint_sha256'] is None:
+        verify_fresh_save_root(target)
     player = Path(profile['player_store'])
     if not player.is_absolute() or player != player.resolve() or not player.is_relative_to(base) or player.is_symlink():
         raise ControlError('Selected mutable store must be canonical and project-local')
