@@ -174,7 +174,7 @@ Write facts so they read accurately many turns later without the ingestion windo
      targets, or local clock timestamps). State the visible starting mode or screen, the generic
      reusable input or named element interaction, and the observed result class; keep a finding
      that lacks one of the three in a draft. The gate rejects raw screen click coordinates and
-     ISO/`HH:MM:SS` timestamps on newly authored game-scoped facts and articles.
+     ISO datetimes or `HH:MM:SS AM/PM` timestamps on newly authored game-scoped facts and articles.
    - On either scope, a key listing shown on screen is recorded as what that screen lists, not as
      an observed result.
 3. **Preserve ongoing aspect and view-scoped absence:** report what a view showed (including local
@@ -203,8 +203,9 @@ Keep records findable and non-monolithic:
    standalone facts with an evidence-supported clause stating the decision-changing condition,
    reading, or constraint (including essential qualifiers or uncertainty) before the first
    period, semicolon, or newline (within 240 characters, avoiding decimals or abbreviations
-   before the main condition so the briefing preview stays complete; preserve exact readings
-   in the full text).
+   before the main condition so the briefing preview stays complete; preserve exact local readings
+in `binds: ["world"]` facts and keep game-scoped facts to general mechanics and static displayed
+rules).
 5. **Topical, current articles:** keep articles topical and focused on current knowledge rather
    than append-only logs; directly searchable facts may stand alone, and splits transfer citations
    atomically.
@@ -246,7 +247,7 @@ fluent). An article keeps its slug across revisions (`<slug>@<version>`).
     lessons derived from cited records (requires at least one `depends_on` link; optional
     `state_key` when world-bound).
 - Record durable origin details, such as observed starting skills or equipment, as dated
-  `observation` facts. When a character creation or start summary is visible, keep the exact
+  `observation` facts with `binds: ["world"]`. When a character creation or start summary is visible, keep the exact
   displayed build label, ratings (with their labels), gameplay traits (or record none when the
   summary shows that none are selected), starting skills, the displayed starting location (or
   state that the summary shows none) and other closeout-relevant specifics together with the
@@ -280,8 +281,8 @@ fluent). An article keeps its slug across revisions (`<slug>@<version>`).
 - `when`: optional nonblank string stating a situational condition (omitted when unconditional).
   Put conditions for rules and observations in `when`.
   General facts reference generic kinds, stable UI modes, or visible rule states only (no local
-  tile/compass offsets, slot letters, counts, or instance names); world-bound facts name roster
-  entities.
+  tile/compass offsets, slot letters, one-off snapshot counts, or instance names; numeric ruleset
+  thresholds and prerequisites are allowed); world-bound facts name roster entities.
 - `tags`: 0 to 8 distinct kebab-case words (`[a-z0-9]+(-[a-z0-9]+)*`, at most 32 characters each).
 - `citations`: distinct, non-empty frame source ids (`<32 hex>-<n>`) inside this session's trace window.
   For keyed `state`, cite the earliest frame that directly proves the new value first and omit

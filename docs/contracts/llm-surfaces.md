@@ -45,8 +45,10 @@ menu-slot letter hotkeys, egocentric offsets, one-off snapshots, sample entered 
 local clock timestamps strictly on `binds: ["world"]` facts (or in cited traces/frames),
 and limits game-scoped facts and articles (without `binds`) to general mechanics, stable
 controls, operative prerequisites, and displayed ruleset/crafting/object properties. The
-gate rejects raw screen click coordinates and ISO or `HH:MM:SS` timestamps on newly
-authored game-scoped facts and articles while keeping historical snapshots readable.
+gate rejects raw screen click coordinates and ISO datetimes or `HH:MM:SS AM/PM` timestamps on
+newly authored game-scoped facts and articles (checking `title`, `lead`, `body[*].text`, `subject`,
+`when`, and `text`, including when an article transitions out of world scope) while keeping
+historical snapshots readable and individually unchanged same-scope repairs unblocked.
 
 ## Trust boundaries
 
