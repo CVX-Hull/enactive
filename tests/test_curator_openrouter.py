@@ -278,9 +278,10 @@ def test_mistral_broker_pins_zdr_uses_max_tokens_and_reserves_regular_ceiling(tm
                    tools=[dict(type='function', function=dict(name='look'))])
     request.pop('max_completion_tokens', None)
     with openrouter(tmp_path, dict(cost=0.0005), cap='1', route=route, lane='player') as (ledger, port, token, seen):
-        # Reject host plugins, wrong tier, and dual/legacy max_completion_tokens.
+        # Reject host plugins, wrong tier, numeric routing flags (0/1 != False/True), and max_completion_tokens.
         assert post(port, dict(request, plugins=[dict(id='web', enabled=False)]), token)[0] == 400
         assert post(port, dict(request, service_tier='flex'), token)[0] == 400
+        assert post(port, dict(request, provider=dict(routing, allow_fallbacks=0, require_parameters=1)), token)[0] == 400
         assert post(port, dict(request, max_completion_tokens=16384), token)[0] == 400
         assert not seen and not ledger.status(include_holds=True)['holds']
         assert post(port, request, token)[0] == 200
