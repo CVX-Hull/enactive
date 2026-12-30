@@ -53,6 +53,7 @@ DISPATCHED_HEADER = 'X-Enactive-Broker-Dispatched'
 BROKER_MAX_BODY = 24 << 20
 REFUSAL_DRAIN_SECONDS = 0.25
 HAPPY_EYEBALLS_DELAY = 0.25
+TLS_HANDSHAKE_TIMEOUT = 3.0
 MAX_INFLIGHT_RESOLVES = 4
 CONCURRENCY_RETRY_AFTER_SECONDS = 2
 MAINTENANCE_SECONDS = 0.5
@@ -161,6 +162,7 @@ class ProviderRoute:
     betas: frozenset[str] = frozenset()
     routing: dict | None = None
     connect_timeout: float = 10.0
+    tls_handshake_timeout: float = TLS_HANDSHAKE_TIMEOUT
     header_timeout: float = 60.0
     semantic_idle_timeout: float = 120.0
     absolute_timeout: float = 960.0
@@ -172,6 +174,8 @@ class ProviderRoute:
             raise ValueError('Upstream must be an http(s) origin with an optional base path')
         if not self.key or not self.prices:
             raise ValueError('A broker route needs a key and frozen prices')
+        if not (self.tls_handshake_timeout > 0):
+            raise ValueError('tls_handshake_timeout must be positive')
 
     @property
     def parts(self):
@@ -256,11 +260,17 @@ class _Attempt:
     phase: str = 'admit'
     address_family: str | None = None
     dial_started: float | None = None
-
+    tls_fallbacks: list[dict] = field(default_factory=list)
+    _candidates: list[tuple] = field(default_factory=list, repr=False)
+    _failed_candidates: set[tuple] = field(default_factory=set, repr=False)
+    _winner_key: tuple | None = field(default=None, repr=False)
 
     def transport_diagnostic(self):
         elapsed = round((time.monotonic() - self.dial_started) * 1000) if self.dial_started is not None else None
-        return dict(phase=self.phase, family=self.address_family, elapsed_ms=elapsed)
+        result = dict(phase=self.phase, family=self.address_family, elapsed_ms=elapsed)
+        if self.tls_fallbacks:
+            result['tls_fallbacks'] = [dict(item) for item in self.tls_fallbacks]
+        return result
 
 
 class _Io:
@@ -990,26 +1000,42 @@ class SpendBroker:
             self._active_upstreams.add(handle)
             return handle, error == 0
 
+    @staticmethod
+    def _remaining_candidates(attempt: _Attempt, failed_tls_families: set[str]) -> list[tuple]:
+        untried = [info for info in attempt._candidates
+                   if (info[0], info[4]) not in attempt._failed_candidates]
+        if not failed_tls_families:
+            return untried
+        return sorted(untried, key=lambda info: SpendBroker._family_label(info[0]) in failed_tls_families)
+
     def _connect(self, handler, job, attempt: _Attempt, deadline) -> _UpstreamHandle:
         attempt.phase = 'dns'
         attempt.dial_started = time.monotonic()
         candidates = self._resolve(handler, job, deadline)
-        attempt.phase = 'tcp'
+        attempt._candidates = list(candidates)
+        attempt._failed_candidates.clear()
+        attempt._winner_key = None
         if self._before_connect_lock_hook is not None:
             self._before_connect_lock_hook()
         self._check_pending(handler, job)
-        active: list[tuple[_UpstreamHandle, str]] = []
+        return self._connect_candidates(handler, job, attempt, candidates, deadline)
+
+    def _connect_candidates(self, handler, job, attempt: _Attempt, candidates: list[tuple],
+                            deadline) -> _UpstreamHandle:
+        attempt.phase = 'tcp'
+        attempt._winner_key = None
+        active: list[tuple[_UpstreamHandle, str, tuple]] = []
         next_index = 0
         next_start = time.monotonic()
         last_error: OSError | None = None
         delay = max(0.0, job.route.happy_eyeballs_delay)
 
         def close_all(except_handle: _UpstreamHandle | None = None) -> None:
-            kept: list[tuple[_UpstreamHandle, str]] = []
+            kept: list[tuple[_UpstreamHandle, str, tuple]] = []
             while active:
-                item, fam = active.pop()
+                item, fam, key = active.pop()
                 if item is except_handle:
-                    kept.append((item, fam))
+                    kept.append((item, fam, key))
                 else:
                     self._close_upstream(item)
             active.extend(kept)
@@ -1026,40 +1052,43 @@ class SpendBroker:
                     info = candidates[next_index]
                     next_index += 1
                     family = self._family_label(info[0])
+                    key = (info[0], info[4])
                     attempt.address_family = family
                     try:
                         handle, connected = self._start_candidate(job, info, deadline)
                     except OSError as exc:
+                        attempt._failed_candidates.add(key)
                         last_error = exc
                         next_start = time.monotonic()
                         continue
                     if connected:
                         close_all()
                         attempt.address_family = family
+                        attempt._winner_key = key
                         return handle
-                    active.append((handle, family))
+                    active.append((handle, family, key))
                     next_start = time.monotonic() + delay
                     continue
                 wait_until = min(deadline, next_start) if next_index < len(candidates) else deadline
                 remaining = wait_until - time.monotonic()
                 if remaining <= 0:
                     continue
-                read_fds = [handler.connection, *(h.cancel_r for h, _ in active)]
-                write_fds = [h.sock for h, _ in active]
+                read_fds = [handler.connection, *(h.cancel_r for h, _, _ in active)]
+                write_fds = [h.sock for h, _, _ in active]
                 try:
                     ready_r, ready_w, _ = select.select(read_fds, write_fds, [], min(0.05, remaining))
                 except (OSError, ValueError):
-                    if any(h.cancelled for h, _ in active):
+                    if any(h.cancelled for h, _, _ in active):
                         raise _Cancelled from None
                     raise
-                if any(h.cancelled or h.cancel_r in ready_r for h, _ in active):
+                if any(h.cancelled or h.cancel_r in ready_r for h, _, _ in active):
                     raise _Cancelled
                 if handler.connection in ready_r and _peer_closed(handler.connection):
                     raise _ClientGone
                 if not ready_w:
                     continue
                 for item in list(active):
-                    handle, family = item
+                    handle, family, key = item
                     if handle.sock not in ready_w:
                         continue
                     try:
@@ -1072,9 +1101,11 @@ class SpendBroker:
                         active.remove(item)
                         close_all()
                         attempt.address_family = family
+                        attempt._winner_key = key
                         return handle
                     active.remove(item)
                     self._close_upstream(handle)
+                    attempt._failed_candidates.add(key)
                     last_error = OSError(err, os.strerror(err))
                     next_start = time.monotonic()
             if time.monotonic() >= deadline:
@@ -1083,6 +1114,77 @@ class SpendBroker:
         except BaseException:
             close_all()
             raise
+
+    def _establish(self, handler, job, attempt: _Attempt, connect_deadline: float) -> _UpstreamHandle:
+        route = job.route
+        first = True
+        failed_tls_families: set[str] = set()
+        last_timeout: TimeoutError | None = None
+        while True:
+            if first:
+                first = False
+                handle = self._connect(handler, job, attempt, connect_deadline)
+            else:
+                remaining = self._remaining_candidates(attempt, failed_tls_families)
+                if not remaining:
+                    raise last_timeout or OSError('No reachable upstream address')
+                try:
+                    handle = self._connect_candidates(handler, job, attempt, remaining, connect_deadline)
+                except (OSError, TimeoutError) as exc:
+                    if last_timeout is not None:
+                        raise last_timeout from exc
+                    raise
+            if not route.tls:
+                return handle
+            family = attempt.address_family
+            winner_key = attempt._winner_key
+            if winner_key is not None:
+                attempt._failed_candidates.add(winner_key)
+            remaining = self._remaining_candidates(attempt, failed_tls_families)
+            tls_started = time.monotonic()
+            remaining_total = connect_deadline - tls_started
+            if remaining_total <= 0:
+                self._close_upstream(handle)
+                raise last_timeout or TimeoutError()
+            if remaining:
+                tls_budget = min(route.tls_handshake_timeout, remaining_total / 2.0)
+                tls_deadline = tls_started + tls_budget
+            else:
+                tls_deadline = connect_deadline
+            io_ = _Io(handle, handler.connection, tls_deadline)
+            try:
+                attempt.phase = 'tls'
+                self._tls(handle, route, io_)
+                return handle
+            except (_Cancelled, _ClientGone):
+                self._close_upstream(handle)
+                raise
+            except ssl.SSLCertVerificationError:
+                self._close_upstream(handle)
+                if handle.cancelled or self._is_revoked(job.capability):
+                    raise _Cancelled from None
+                raise
+            except (TimeoutError, OSError) as exc:
+                self._close_upstream(handle)
+                if handle.cancelled or self._is_revoked(job.capability):
+                    raise _Cancelled from None
+                if _peer_closed(handler.connection):
+                    raise _ClientGone from None
+                if isinstance(exc, TimeoutError):
+                    last_timeout = exc
+                if not remaining or time.monotonic() >= connect_deadline:
+                    raise (last_timeout or exc)
+                elapsed_ms = round((time.monotonic() - tls_started) * 1000)
+                if family is not None:
+                    failed_tls_families.add(family)
+                attempt.tls_fallbacks.append(
+                    dict(family=family, phase='tls', error=type(exc).__name__, elapsed_ms=elapsed_ms))
+                self._event('tls-fallback', hold_id=attempt.hold_id, request_id=job.request_id,
+                            failed_family=family, error=type(exc).__name__, elapsed_ms=elapsed_ms,
+                            remaining_candidates=len(remaining))
+            except BaseException:
+                self._close_upstream(handle)
+                raise
 
     def _close_upstream(self, handle):
         with self._revoke_lock:
@@ -1094,12 +1196,9 @@ class SpendBroker:
     def _exchange(self, handler, job, attempt):
         route = job.route
         connect_deadline = min(time.monotonic() + route.connect_timeout, job.deadline)
-        handle = self._connect(handler, job, attempt, connect_deadline)
+        handle = self._establish(handler, job, attempt, connect_deadline)
         io_ = _Io(handle, handler.connection, connect_deadline)
         try:
-            if route.tls:
-                attempt.phase = 'tls'
-                self._tls(handle, route, io_)
             io_.check()
             payload = self._http_request(job)
             attempt.phase = 'send'
@@ -1412,6 +1511,9 @@ class SpendBroker:
         job.upstream_dispatched |= attempt.request_started
         route = job.route
         diagnostic = dict(diagnostic or {}, request_id=job.request_id, actor_id=job.actor_id, status=attempt.status)
+        if attempt.tls_fallbacks:
+            diagnostic.setdefault('family', attempt.address_family)
+            diagnostic.setdefault('tls_fallbacks', [dict(item) for item in attempt.tls_fallbacks])
         if attempt.provider_error is not None:
             diagnostic['response_error'] = attempt.provider_error
         fields = dict(operation='settle-hold', hold_id=attempt.hold_id, request_id=job.request_id)

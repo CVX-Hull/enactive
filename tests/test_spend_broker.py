@@ -1861,3 +1861,387 @@ def test_released_hold_preserves_transport_diagnostics(stack, monkeypatch):
     diagnostic = json.loads(row['diagnostic_json'])
     assert (diagnostic['phase'], diagnostic['family']) == ('tcp', 'ipv6')
     assert diagnostic['elapsed_ms'] >= 99
+
+
+class _FakeTlsSocketPair:
+    """Loopback socketpair double with explicit close tracking and scriptable TLS handshake behavior."""
+
+    def __init__(self, family: int, on_handshake):
+        self.family = family
+        self._inner, self._peer = socket.socketpair()
+        self._on_handshake = on_handshake
+        self.closed = False
+        self.handshake_calls = 0
+
+    def setblocking(self, flag):
+        self._inner.setblocking(flag)
+
+    def settimeout(self, timeout):
+        self._inner.settimeout(timeout)
+
+    def connect_ex(self, _sockaddr):
+        return 0
+
+    def fileno(self):
+        return -1 if self.closed else self._inner.fileno()
+
+    def dup(self):
+        return self._inner.dup()
+
+    def shutdown(self, how):
+        if not self.closed:
+            self._inner.shutdown(how)
+
+    def getsockopt(self, _level, _optname):
+        return 0
+
+    def do_handshake(self):
+        self.handshake_calls += 1
+        self._on_handshake(self)
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            self._inner.close()
+            self._peer.close()
+
+
+class _DelegatingTlsContext:
+    def __init__(self, real_context: ssl.SSLContext):
+        self._real = real_context
+
+    def wrap_socket(self, raw, **kwargs):
+        if isinstance(raw, _FakeTlsSocketPair):
+            return raw
+        return self._real.wrap_socket(raw, **kwargs)
+
+
+def test_tls_handshake_stall_falls_back_from_ipv6_to_ipv4_without_504_or_breaker_penalty(
+        stack, monkeypatch, tls_material):
+    upstream = Upstream(tls=tls_material, cost=Decimal('0.0001'))
+    real_context = ssl.create_default_context(cafile=str(tls_material[0]))
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(
+        ssl_context=_DelegatingTlsContext(real_context),
+        connect_timeout=2.0,
+        tls_handshake_timeout=0.15,
+        happy_eyeballs_delay=0.05,
+        header_timeout=3,
+    ))
+    real_getaddrinfo = socket.getaddrinfo
+    real_socket = socket.socket
+    created_v6: list[_FakeTlsSocketPair] = []
+
+    def stall_handshake(_sock):
+        raise ssl.SSLWantReadError()
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if port == upstream.server.server_port:
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::1', port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('127.0.0.1', port)),
+            ]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def fake_socket(family, socktype, proto=0, fileno=None):
+        if fileno is None and family == socket.AF_INET6:
+            sock = _FakeTlsSocketPair(family, stall_handshake)
+            created_v6.append(sock)
+            return sock
+        return real_socket(family, socktype, proto, fileno=fileno)
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    monkeypatch.setattr(socket, 'socket', fake_socket)
+    started = time.monotonic()
+    status, headers, data = post(broker, broker.issue_token('player', SESSION))
+    elapsed = time.monotonic() - started
+    assert status == 200 and b'[DONE]' in data
+    assert elapsed < 1.2
+    assert len(created_v6) == 1 and created_v6[0].closed and created_v6[0].handshake_calls >= 1
+    assert not broker._active_upstreams
+    assert len(upstream.seen) == 1
+    assert ledger.rate_breaker_status('router:player:default')['failures'] == 0
+    fallback_events = [event for event in broker.events if event['event'] == 'tls-fallback']
+    assert len(fallback_events) == 1
+    assert fallback_events[0]['failed_family'] == 'ipv6'
+    assert fallback_events[0]['error'] == 'TimeoutError'
+    row, = holds(ledger)
+    assert (row['state'], row['settled_usd']) == ('settled', '0.0001')
+    diagnostic = json.loads(row['diagnostic_json'])
+    assert diagnostic['family'] == 'ipv4'
+    assert len(diagnostic['tls_fallbacks']) == 1
+    assert diagnostic['tls_fallbacks'][0]['family'] == 'ipv6'
+    assert diagnostic['tls_fallbacks'][0]['phase'] == 'tls'
+    assert diagnostic['tls_fallbacks'][0]['error'] == 'TimeoutError'
+
+
+def test_tls_socket_error_falls_back_even_when_ipv4_lost_tcp_race(stack, monkeypatch, tls_material):
+    upstream = Upstream(tls=tls_material, cost=Decimal('0.0001'))
+    real_context = ssl.create_default_context(cafile=str(tls_material[0]))
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(
+        ssl_context=_DelegatingTlsContext(real_context),
+        connect_timeout=2.0,
+        tls_handshake_timeout=0.3,
+        happy_eyeballs_delay=0.0,
+        header_timeout=3,
+    ))
+    real_getaddrinfo = socket.getaddrinfo
+    real_socket = socket.socket
+    created_v6: list[_FakeTlsSocketPair] = []
+    v4_dials = 0
+    first_v6_tcp = threading.Event()
+
+    class _DelayedV6Socket(_FakeTlsSocketPair):
+        def connect_ex(self, _sockaddr):
+            import errno
+            first_v6_tcp.set()
+            return errno.EINPROGRESS
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if port == upstream.server.server_port:
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::1', port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('127.0.0.1', port)),
+            ]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def reset_handshake(_sock):
+        raise ConnectionResetError('simulated IPv6 TLS reset')
+
+    def fake_socket(family, socktype, proto=0, fileno=None):
+        nonlocal v4_dials
+        if fileno is None and family == socket.AF_INET6:
+            sock = _DelayedV6Socket(family, reset_handshake)
+            created_v6.append(sock)
+            return sock
+        if fileno is None and family == socket.AF_INET:
+            v4_dials += 1
+        return real_socket(family, socktype, proto, fileno=fileno)
+
+    import select as select_mod
+    real_select = select_mod.select
+    forced_race = False
+
+    def fake_select(rlist, wlist, xlist, timeout=None):
+        nonlocal forced_race
+        if not forced_race and len(wlist) == 2:
+            forced_race = True
+            return [], [wlist[0]], []
+        return real_select(rlist, wlist, xlist, timeout)
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    monkeypatch.setattr(select_mod, 'select', fake_select)
+    cap = broker.issue_token('player', SESSION)
+    connection = http.client.HTTPConnection('127.0.0.1', broker.port, timeout=15)
+    connection.connect()
+    try:
+        monkeypatch.setattr(socket, 'socket', fake_socket)
+        connection.request('POST', cap['base_url'].split(str(broker.port), 1)[1] + ROUTE_PATH,
+                           body=json.dumps(request_body()).encode(),
+                           headers={'x-enactive-request-id': f'req-{time.monotonic_ns()}',
+                                    'x-enactive-actor-id': 'actor-1'})
+        response = connection.getresponse()
+        data = response.read()
+        status = response.status
+    finally:
+        connection.close()
+    assert status == 200 and b'[DONE]' in data
+    assert first_v6_tcp.is_set() and forced_race and v4_dials == 2
+    assert len(created_v6) == 1 and created_v6[0].closed
+    assert not broker._active_upstreams
+    assert ledger.rate_breaker_status('router:player:default')['failures'] == 0
+    diagnostic = json.loads(holds(ledger)[0]['diagnostic_json'])
+    assert diagnostic['family'] == 'ipv4'
+    assert diagnostic['tls_fallbacks'][0]['error'] == 'ConnectionResetError'
+
+
+def test_tls_fallback_prioritizes_untried_family_ahead_of_failed_family():
+    from tools.spend_broker import _Attempt
+    attempt = _Attempt('a', 'h', False)
+    v6_a = (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::1', 443, 0, 0))
+    v6_b = (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::2', 443, 0, 0))
+    v4_a = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('127.0.0.1', 443))
+    attempt._candidates = [v6_a, v6_b, v4_a]
+    attempt._failed_candidates = {(v6_a[0], v6_a[4])}
+    assert SpendBroker._remaining_candidates(attempt, {'ipv6'}) == [v4_a, v6_b]
+
+
+def test_pause_during_tls_fallback_cancels_immediately_with_zero_leaked_sockets(
+        stack, monkeypatch, tls_material):
+    upstream = Upstream(tls=tls_material, cost=Decimal('0.0001'))
+    real_context = ssl.create_default_context(cafile=str(tls_material[0]))
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(
+        ssl_context=_DelegatingTlsContext(real_context),
+        connect_timeout=3.0,
+        tls_handshake_timeout=0.15,
+        happy_eyeballs_delay=0.05,
+        header_timeout=3,
+    ))
+    real_getaddrinfo = socket.getaddrinfo
+    real_socket = socket.socket
+    created_v6: list[_FakeTlsSocketPair] = []
+    handshake_count = 0
+
+    def revoke_on_fallback():
+        nonlocal handshake_count
+        handshake_count += 1
+        if handshake_count == 2:
+            broker.revoke_all()
+
+    broker._during_tls_handshake_hook = revoke_on_fallback
+
+    def stall_handshake(_sock):
+        raise ssl.SSLWantReadError()
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if port == upstream.server.server_port:
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::1', port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('127.0.0.1', port)),
+            ]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def fake_socket(family, socktype, proto=0, fileno=None):
+        if fileno is None and family == socket.AF_INET6:
+            sock = _FakeTlsSocketPair(family, stall_handshake)
+            created_v6.append(sock)
+            return sock
+        return real_socket(family, socktype, proto, fileno=fileno)
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    monkeypatch.setattr(socket, 'socket', fake_socket)
+    status, headers, data = post(broker, broker.issue_token('player', SESSION))
+    assert status == 402 and refusal_code(headers, data) == 'broker-revoked'
+    assert headers[DISPATCHED_HEADER.lower()] == '0'
+    assert handshake_count == 2
+    assert len(created_v6) == 1 and created_v6[0].closed
+    assert not broker._active_upstreams
+    assert upstream.seen == []
+    row, = holds(ledger)
+    assert (row['state'], row['settled_usd']) == ('released', '0')
+    assert json.loads(row['diagnostic_json'])['release'] == 'revoked-before-dispatch'
+
+
+def test_both_ipv6_and_ipv4_tls_stalls_return_504_and_release_hold_at_zero(stack, monkeypatch, tls_material):
+    upstream = Upstream(tls=tls_material, cost=Decimal('0.0001'))
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(
+        ssl_context=_DelegatingTlsContext(ssl.create_default_context(cafile=str(tls_material[0]))),
+        connect_timeout=0.4,
+        tls_handshake_timeout=0.15,
+        happy_eyeballs_delay=0.05,
+        header_timeout=3,
+    ))
+    real_getaddrinfo = socket.getaddrinfo
+    real_socket = socket.socket
+    created: list[_FakeTlsSocketPair] = []
+
+    def stall_handshake(_sock):
+        raise ssl.SSLWantReadError()
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if port == upstream.server.server_port:
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::1', port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('127.0.0.1', port)),
+            ]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def fake_socket(family, socktype, proto=0, fileno=None):
+        if fileno is None and family in (socket.AF_INET6, socket.AF_INET):
+            sock = _FakeTlsSocketPair(family, stall_handshake)
+            created.append(sock)
+            return sock
+        return real_socket(family, socktype, proto, fileno=fileno)
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    cap = broker.issue_token('player', SESSION)
+    connection = http.client.HTTPConnection('127.0.0.1', broker.port, timeout=15)
+    connection.connect()
+    try:
+        monkeypatch.setattr(socket, 'socket', fake_socket)
+        connection.request('POST', cap['base_url'].split(str(broker.port), 1)[1] + ROUTE_PATH,
+                           body=json.dumps(request_body()).encode(),
+                           headers={'x-enactive-request-id': f'req-{time.monotonic_ns()}',
+                                    'x-enactive-actor-id': 'actor-1'})
+        response = connection.getresponse()
+        data = response.read()
+        status, headers = response.status, {k.lower(): v for k, v in response.getheaders()}
+    finally:
+        connection.close()
+    assert status == 504 and refusal_code(headers, data) == 'upstream-stall'
+    assert headers[DISPATCHED_HEADER.lower()] == '0'
+    assert [s.family for s in created] == [socket.AF_INET6, socket.AF_INET]
+    assert all(s.closed for s in created)
+    assert not broker._active_upstreams
+    assert upstream.seen == []
+    assert ledger.rate_breaker_status('router:player:default')['failures'] == 1
+    row, = holds(ledger)
+    assert (row['state'], row['settled_usd']) == ('released', '0')
+    diagnostic = json.loads(row['diagnostic_json'])
+    assert diagnostic['release'] == 'deadline-before-dispatch'
+    assert (diagnostic['phase'], diagnostic['family']) == ('tls', 'ipv4')
+    assert len(diagnostic['tls_fallbacks']) == 1 and diagnostic['tls_fallbacks'][0]['family'] == 'ipv6'
+
+
+def test_cert_verification_error_does_not_fall_back_across_families(stack, monkeypatch, tls_material):
+    upstream = Upstream(tls=tls_material, cost=Decimal('0.0001'))
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(
+        ssl_context=_DelegatingTlsContext(ssl.create_default_context(cafile=str(tls_material[0]))),
+        connect_timeout=2.0,
+        tls_handshake_timeout=0.3,
+        happy_eyeballs_delay=0.05,
+    ))
+    real_getaddrinfo = socket.getaddrinfo
+    real_socket = socket.socket
+    created_v6: list[_FakeTlsSocketPair] = []
+    v4_dials = 0
+
+    def bad_cert(_sock):
+        raise ssl.SSLCertVerificationError('certificate verify failed')
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if port == upstream.server.server_port:
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::1', port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('127.0.0.1', port)),
+            ]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def fake_socket(family, socktype, proto=0, fileno=None):
+        nonlocal v4_dials
+        if fileno is None and family == socket.AF_INET6:
+            sock = _FakeTlsSocketPair(family, bad_cert)
+            created_v6.append(sock)
+            return sock
+        if fileno is None and family == socket.AF_INET:
+            v4_dials += 1
+        return real_socket(family, socktype, proto, fileno=fileno)
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    cap = broker.issue_token('player', SESSION)
+    connection = http.client.HTTPConnection('127.0.0.1', broker.port, timeout=15)
+    connection.connect()
+    try:
+        monkeypatch.setattr(socket, 'socket', fake_socket)
+        connection.request('POST', cap['base_url'].split(str(broker.port), 1)[1] + ROUTE_PATH,
+                           body=json.dumps(request_body()).encode(),
+                           headers={'x-enactive-request-id': f'req-{time.monotonic_ns()}',
+                                    'x-enactive-actor-id': 'actor-1'})
+        response = connection.getresponse()
+        data = response.read()
+        status, headers = response.status, {k.lower(): v for k, v in response.getheaders()}
+    finally:
+        connection.close()
+    assert status == 502 and refusal_code(headers, data) == 'upstream-failed'
+    assert headers[DISPATCHED_HEADER.lower()] == '0'
+    assert v4_dials == 0
+    assert len(created_v6) == 1 and created_v6[0].closed
+    assert not broker._active_upstreams
+    row, = holds(ledger)
+    assert (row['state'], row['settled_usd']) == ('released', '0')
+    assert 'tls_fallbacks' not in json.loads(row['diagnostic_json'])
+
+
+def test_provider_route_rejects_nonpositive_tls_handshake_timeout():
+    with pytest.raises(ValueError, match='tls_handshake_timeout must be positive'):
+        ProviderRoute('r', OPENROUTER, 'https://127.0.0.1:443', REAL_KEY, {MODEL: PRICE},
+                      tls_handshake_timeout=0.0)
