@@ -141,35 +141,52 @@ def _bind_launch(target: dict, launched: Path, base: Path) -> None:
 
     Either `argv` is exactly the prepared wrapper whose bytes `harness.prepared_app` generates for
     this root (it executes the prepared executable with the prepared userdir), or `argv[0]` is the
-    attested executable itself with at most one unambiguous `--userdir` matching `userdir` (or no
-    `--userdir` flag at all when `cwd == userdir`). Conflicting, duplicate or dangling userdir
-    arguments are always refused."""
+    attested executable either leading with `[executable, '--userdir', userdir]` (optional trailing
+    `/`) or running with `cwd == userdir`, with no equals-form, duplicate, preceding, or conflicting
+    directory flag anywhere in the remaining arguments."""
     argv, executable, userdir = target['argv'], target['executable']['path'], target['userdir']
     if argv[0] == executable:
-        userdir_flags: list[str] = []
-        index = 1
-        while index < len(argv):
-            arg = argv[index]
-            if arg == '--userdir':
-                if index + 1 >= len(argv):
-                    raise ControlError('Direct target launch has a dangling --userdir flag')
-                userdir_flags.append(argv[index + 1])
-                index += 2
-                continue
-            if arg.startswith('--userdir='):
-                userdir_flags.append(arg.split('=', 1)[1])
-            elif arg in ('-u', '--datadir', '--savedir') or arg.startswith(('--datadir=', '--savedir=')):
-                raise ControlError(f'Direct target launch contains conflicting directory flag {arg!r}')
-            index += 1
-        if userdir_flags:
-            if len(userdir_flags) != 1 or userdir_flags[0] not in (userdir, userdir + '/'):
-                raise ControlError('Direct target launch --userdir must unambiguously match the attested userdir')
-        elif target['cwd'] != userdir:
-            raise ControlError('Direct target launch must name the attested userdir')
+        rest = argv[1:]
+        if any(arg.startswith('--userdir=') for arg in rest):
+            raise ControlError('Direct target launch must use split --userdir PATH, not --userdir=')
+        has_leading_userdir = (len(rest) >= 2 and rest[0] == '--userdir'
+                               and rest[1] in (userdir, userdir + '/'))
+        if has_leading_userdir:
+            tail = rest[2:]
+        elif target['cwd'] == userdir:
+            tail = rest
+        else:
+            raise ControlError(
+                'Direct target launch must lead with [executable, "--userdir", attested_userdir] '
+                'or set cwd == userdir'
+            )
+        for arg in tail:
+            if (arg in ('--userdir', '-u', '--datadir', '--savedir', '--basepath', '--configdir', '--memorialdir')
+                    or arg.startswith(('--datadir=', '--savedir=', '--basepath=', '--configdir=', '--memorialdir='))):
+                raise ControlError(f'Direct target launch contains extra or conflicting directory flag {arg!r}')
         return
     if (len(argv) != 1 or launched.read_bytes() != wrapper_source(base).encode()
             or executable != str(prepared_executable(base)) or userdir != str(prepared_userdir(base))):
         raise ControlError('Target wrapper must be the prepared wrapper for the attested executable and userdir')
+
+
+def verify_fresh_save_root(target: dict) -> None:
+    """Refuse non-empty `<userdir>/save/` when starting a fresh lineage (`parent_checkpoint_sha256 is None`)."""
+    save_root = Path(target['userdir']) / 'save'
+    if save_root.is_symlink() or (save_root.exists() and not save_root.is_dir()):
+        raise ControlError(f'Fresh lineage save root must be a directory or absent: {save_root}')
+    if not save_root.exists():
+        return
+    with os.scandir(save_root) as it:
+        entries = sorted(
+            entry.name for entry in it
+            if entry.name != '.DS_Store' or entry.is_symlink() or not entry.is_file(follow_symlinks=False)
+        )
+    if entries:
+        listed = ', '.join(entries[:20]) + (f', ... (+{len(entries) - 20} more)' if len(entries) > 20 else '')
+        raise ControlError(
+            f'Fresh lineage requires empty save root {save_root}; archive or move existing entries before launch: {listed}'
+        )
 
 
 def verify_target(target: object, initial_files: dict, *, root: Path | None = None) -> dict:
@@ -339,6 +356,8 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
     if any((directory/name).exists() for name in ('started.json','session.sqlite3','native-process.json','actors','contexts')):
         raise ControlError('Selected package has prior/partial application; never reopen it')
     target = verify_target(profile['target'], initial, root=base)
+    if profile['lineage']['parent_checkpoint_sha256'] is None:
+        verify_fresh_save_root(target)
     player = Path(profile['player_store'])
     if not player.is_absolute() or player != player.resolve() or not player.is_relative_to(base) or player.is_symlink():
         raise ControlError('Selected mutable store must be canonical and project-local')

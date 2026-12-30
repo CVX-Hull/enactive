@@ -50,12 +50,14 @@ governs which journals the package can reopen.
 
 The manifest's `target` is one bound prepared-target descriptor with the closed fields
 `executable` and `adapter` (each `{path, sha256}`: the installed game binary and the qualified
-bridge), `argv` (1–32 explicit strings whose first entry is a frozen `initial_files` wrapper), `cwd` and `userdir`
+bridge), `argv` (1–32 explicit strings whose first entry is a frozen `initial_files` entry), `cwd` and `userdir`
 (canonical project-local directories, never symlinks), `env` and `lock` (the exact shared game lock
 of the preparation/userdir). The launch itself names the attested executable and userdir: either
 `argv` is exactly the prepared wrapper whose bytes `harness/prepared_app.py` generates for the
-project root (it executes the prepared executable with the prepared userdir), or `argv[0]` is the
-attested executable and the userdir appears as an argument or is the working directory. Preflight
+project root (it executes the prepared executable with the prepared userdir), or `argv[0]` is
+the attested executable either leading with `[executable, "--userdir", userdir]` (optional
+trailing `/`) or running with `cwd` equal to `userdir`, with no equals-form, duplicate,
+preceding, or conflicting directory flag in the remaining arguments. Preflight
 verifies it, and the custodian verifies the same descriptor again under the held game lock immediately
 before launch; that one descriptor supplies the launch and the save capture, so the launched
 executable, adapter, wrapper, working directory and userdir are the frozen ones; nothing about the
@@ -95,9 +97,11 @@ readability, memory registration or input authority from inclusion in the packet
 current observations and actual tool availability govern the new player. This
 does not replace canonical actor handoff or import a memory record.
 
-The validator rejects unsupported/partial/used packages and selected old player
-stores before native effects. It does not create a new allocation or discover a
-credential. Preserve the frozen package and exact binary bytes before rebuilding.
+The validator rejects unsupported/partial/used packages, non-empty `<userdir>/save/`
+directories on fresh lineages (`parent_checkpoint_sha256` null, ignoring regular
+`.DS_Store` files), and selected old player stores before native effects. It does not
+create a new allocation or discover a credential. Preserve the frozen package and exact
+binary bytes before rebuilding.
 
 ### Construct a package
 
@@ -649,7 +653,10 @@ threshold covers only the selected session across both lanes. It counts active h
 reserved amounts, settled holds at their booked amounts, and missing-usage holds at the higher
 of their reserved and booked amounts. Released and capacity-deferred holds contribute zero.
 The threshold lives only in the supervisor process, outside the package, player context,
-and spend ledger schema.
+and spend ledger schema. Preflight and broker construction refuse any threshold at or
+below the sum of configured active lanes' worst-case per-request hold ceilings (player
+plus curator when configured), quoting the computed floor, and refuse routes that lack
+an explicit static prompt token ceiling (`prompt_bound_tokens` or `max_prompt_tokens`).
 
 Inspect exposure with `python -m tools.spend_authorization [--runtime-root DIR] status AUTHORIZATION`.
 Append `--include-holds` to include per-request rows from the same read-only WAL snapshot.

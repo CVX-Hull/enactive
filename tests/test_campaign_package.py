@@ -132,13 +132,24 @@ def test_direct_target_launch_must_name_the_attested_executable_and_userdir(tmp_
     assert campaign_package.verify_target(direct, initial, root=root) == direct
     assert campaign_package.verify_target(dict(direct, argv=[executable], cwd=target['userdir']),
                                           initial, root=root)
+    assert campaign_package.verify_target(
+        dict(direct, argv=[executable, '--userdir', target['userdir'], '--startup-delay-ms', '150']),
+        initial, root=root)
+    assert campaign_package.verify_target(
+        dict(direct, argv=[executable, '--hidden'], cwd=target['userdir']),
+        initial, root=root)
     (root / 'other-user').mkdir()
     for argv in ([executable], [executable, '--userdir', str(root / 'other-user')],
                  [executable, f'--userdir={root / "other-user"}'],
+                 [executable, f'--userdir={target["userdir"]}'],
+                 [executable, '--seed', '--userdir', target['userdir']],
                  [executable, '--userdir'],
                  [executable, '--userdir', target['userdir'], '--userdir', str(root / 'other-user')],
-                 [executable, '--savedir', str(root / 'other-user')]):
-        with pytest.raises(ControlError, match='attested userdir|dangling|conflicting'):
+                 [executable, '--savedir', str(root / 'other-user')],
+                 [executable, '--userdir', target['userdir'], '--basepath', str(root / 'other-user')],
+                 [executable, '--userdir', target['userdir'], f'--configdir={root / "other-user"}'],
+                 [executable, '--userdir', target['userdir'], '--memorialdir', str(root / 'other-user')]):
+        with pytest.raises(ControlError, match='split --userdir|attested_userdir|directory flag'):
             campaign_package.verify_target(
                 dict(direct, argv=argv, cwd=target['userdir'] if argv != [executable] else str(root)),
                 initial, root=root)
@@ -162,6 +173,52 @@ def test_preflight_and_launch_reverification_refuse_unbound_target(tmp_path):
     substituted = dict(profile['target'], userdir=str(tmp_path))
     with pytest.raises(ValueError, match='launch target changed'):
         campaign_run._require_launch(directory, profile, substituted, manifest_sha, lineage, tmp_path, 'a' * 64)
+
+
+def test_fresh_lineage_refuses_non_empty_save_root_and_resume_is_unaffected(tmp_path):
+    directory, profile = package(tmp_path)
+    save_root = tmp_path / 'user' / 'save'
+    save_root.mkdir(parents=True)
+    # Regular .DS_Store alone is treated as empty.
+    (save_root / '.DS_Store').write_bytes(b'finder')
+    assert validate(directory, tmp_path)[0] == profile
+
+    # Any world folder or file refuses and names the existing entries.
+    (save_root / 'prior-world').mkdir()
+    (save_root / 'stray-file').write_bytes(b'data')
+    with pytest.raises(ControlError, match=r'empty save root.*prior-world.*stray-file'):
+        validate(directory, tmp_path)
+
+    # A resumed lineage bypasses the fresh-save check (launch-time hashing is tested in test_campaign_run.py).
+    manifest_path = directory / campaign_package.EXPECTED_SAVE_MANIFEST
+    manifest_path.write_text('')
+    profile['initial_files'][str(manifest_path)] = file_sha256(manifest_path)
+    from hashlib import sha256
+    from harness.jsonio import canonical
+    head, _ = Lineage(tmp_path / '.runtime', profile['lineage']['key']).read()
+    checkpoint = dict(
+        session='d' * 32, parent_checkpoint_sha256=None, closeout_sha256='e' * 64,
+        save_manifest_sha256='0' * 64, board_tip=None)
+    parent_sha = sha256(canonical(checkpoint, sort_keys=True).encode()).hexdigest()
+    Lineage(tmp_path / '.runtime', profile['lineage']['key'])._write_head(
+        dict(head, checkpoint_sha256=parent_sha, checkpoint=checkpoint))
+    profile['lineage']['parent_checkpoint_sha256'] = parent_sha
+    write_manifest(directory, profile)
+    assert validate(directory, tmp_path)[0]['lineage']['parent_checkpoint_sha256'] == parent_sha
+
+
+def test_fresh_lineage_refuses_symlink_save_root_and_ds_store_directory(tmp_path):
+    directory, profile = package(tmp_path)
+    save_root = tmp_path / 'user' / 'save'
+    elsewhere = tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    save_root.symlink_to(elsewhere)
+    with pytest.raises(ControlError, match='directory or absent'):
+        validate(directory, tmp_path)
+    save_root.unlink()
+    (save_root / '.DS_Store').mkdir(parents=True)
+    with pytest.raises(ControlError, match=r'empty save root.*\.DS_Store'):
+        validate(directory, tmp_path)
 
 
 def test_freeze_manifest_and_read_manifest_reject_a_retired_experiment_overlay(tmp_path):

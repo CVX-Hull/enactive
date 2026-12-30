@@ -46,7 +46,7 @@ from harness.curator.proxy import (FORWARD_HEADERS, MAX_RESPONSE, READ_TIMEOUT, 
                                    token_usage, usage_events)
 from harness.finish_up import CAUSE_SPEND_RESERVE, read_finish_up_request, request_finish_up
 from harness.money import format_usd, parse_usd
-from tools.spend_authorization import LANES, CommitmentIncrease, DispatchRefused, Ledger
+from tools.spend_authorization import LANES, CommitmentIncrease, DispatchRefused, Ledger, _usd_context
 
 REFUSAL_HEADER = 'X-Enactive-Broker-Refusal'
 DISPATCHED_HEADER = 'X-Enactive-Broker-Dispatched'
@@ -159,6 +159,7 @@ class ProviderRoute:
     prices: dict[str, Price]
     ssl_context: ssl.SSLContext | None = None
     max_output_tokens: int = 64_000
+    max_prompt_tokens: int | None = None
     betas: frozenset[str] = frozenset()
     routing: dict | None = None
     connect_timeout: float = 10.0
@@ -176,6 +177,8 @@ class ProviderRoute:
             raise ValueError('A broker route needs a key and frozen prices')
         if not (self.tls_handshake_timeout > 0):
             raise ValueError('tls_handshake_timeout must be positive')
+        if self.max_prompt_tokens is not None and (type(self.max_prompt_tokens) is not int or self.max_prompt_tokens <= 0):
+            raise ValueError('max_prompt_tokens must be a positive integer')
 
     @property
     def parts(self):
@@ -419,10 +422,52 @@ class _Shim:
         return io.BufferedReader(self._reader, 65536)
 
 
-def parse_commitment_stop_usd(value: str) -> Decimal:
+def effective_prompt_ceiling(route: ProviderRoute) -> int | None:
+    """Return the enforced static prompt-token ceiling (lower value when both are declared)."""
+    ceilings = [c for c in (route.max_prompt_tokens, route.provider.prompt_bound_tokens) if c is not None]
+    return min(ceilings) if ceilings else None
+
+
+def route_max_hold_usd(route: ProviderRoute) -> Decimal:
+    """Worst-case per-request hold ceiling for one pinned route."""
+    prompt_ceiling = effective_prompt_ceiling(route)
+    if prompt_ceiling is None:
+        raise ValueError(
+            f'Commitment stop requires an explicit static prompt token ceiling on route {route.name!r}'
+        )
+    return max(
+        (price.reservation(prompt_ceiling, route.max_output_tokens) for price in route.prices.values()),
+        default=Decimal(0),
+    )
+
+
+def _route_lane(name: str) -> str:
+    # Escalation routes such as 'curator-default' share the single sequential 'curator' lane.
+    return 'curator' if name.startswith('curator-') else name
+
+
+def concurrent_hold_floor_usd(routes: dict[str, ProviderRoute]) -> Decimal:
+    """Sum of worst-case per-request hold ceilings across configured active lanes."""
+    by_lane: dict[str, Decimal] = {}
+    for name, route in routes.items():
+        lane = _route_lane(name)
+        hold = route_max_hold_usd(route)
+        by_lane[lane] = max(by_lane.get(lane, Decimal(0)), hold)
+    total = Decimal(0)
+    for hold in by_lane.values():
+        total = _usd_context(total, hold).add(total, hold)
+    return total
+
+
+def parse_commitment_stop_usd(value: str, *, min_exclusive_usd: Decimal | None = None) -> Decimal:
     threshold = parse_usd(value)
     if threshold <= 0:
         raise ValueError('Commitment stop requires positive USD')
+    if min_exclusive_usd is not None and threshold <= min_exclusive_usd:
+        raise ValueError(
+            f'Commitment stop {format_usd(threshold)} USD must exceed concurrent active-lane '
+            f'hold floor {format_usd(min_exclusive_usd)} USD'
+        )
     return threshold
 
 
@@ -439,17 +484,18 @@ class SpendBroker:
             raise ValueError('The spend broker binds loopback 127.0.0.1 only')
         if (session_commitment_stop is None) != (notify_commitment_stop is None):
             raise ValueError('A session commitment stop requires a threshold and a notifier')
+        self.ledger, self.routes = ledger, dict(routes)
         self._study_session, self._study_threshold = None, None
         if session_commitment_stop is not None:
             self._study_session, usd = session_commitment_stop
-            self._study_threshold = parse_commitment_stop_usd(usd)
+            self._study_threshold = parse_commitment_stop_usd(
+                usd, min_exclusive_usd=concurrent_hold_floor_usd(self.routes))
         self._study_notify = notify_commitment_stop
         self._study_lock = threading.Lock()
         self._study_crossing: CommitmentIncrease | None = None
         self._study_notifying = self._study_notified = False
         self._study_last_notify_error: str | None = None
         self._stop_observing = None
-        self.ledger, self.routes = ledger, dict(routes)
         self.host, self._port = host, port
         self.instance_id = instance_id or 'broker-' + secrets.token_hex(8)
         self.events: deque[dict] = deque(maxlen=max_events)
@@ -779,6 +825,8 @@ class SpendBroker:
         if type(limit) is not int or not 0 < limit <= route.max_output_tokens:
             return refuse(400, 'output-limit', f'output limit must be between 1 and {route.max_output_tokens}')
         tokens = (route.provider.prompt_bound or body_token_bound)(model, body, request)
+        if (prompt_ceiling := effective_prompt_ceiling(route)) is not None and tokens > prompt_ceiling:
+            return refuse(400, 'prompt-limit', f'prompt bound must not exceed {prompt_ceiling}')
         passed = FORWARD_HEADERS | route.provider.forward_headers
         headers = {k: v for k, v in handler.headers.items() if k.lower() in passed}
         provider = route.provider

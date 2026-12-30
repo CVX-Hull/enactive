@@ -776,16 +776,22 @@ def _never_admitted(run, *, released=False):
 @pytest.mark.parametrize('scenario', ['transient', 'disk-pressure', 'spend-reserve-reached', 'envelope-expiring',
                                      'retry', 'pause-before', 'pause-during'])
 def test_supervised_session_commitment_stop(tmp_path, monkeypatch, scenario):
+    from tools.curator_host.providers import TERRA
     real_broker = guard._broker
     run, profile, lineage, _, ports = _handshake(tmp_path, monkeypatch)
     route = json.loads((run / 'route.json').read_bytes())
+    route['model'].update(
+        id=TERRA, contextWindow=1_050_000, maxTokens=16_384,
+        cost=dict(input=1, output=5, cacheRead=0.05, cacheWrite=1.25),
+        compat=dict(openRouterRouting=dict(only=['openai'], allow_fallbacks=False)),
+    )
     manifest_before = (run / 'manifest.json').read_bytes()
     Ledger.create(profile['lineage']['key'], '10', '1', '2099-01-01T00:00:00Z',
                   path=Ledger.path_for(tmp_path / '.runtime', profile['authorization']['id']),
                   policy_sha256=profile['authorization']['policy_sha256'])
     # Use the real broker wiring and a ledger-only workload. All spawned children are stand-ins.
     brokers = []
-    threshold = '1.23456789'
+    threshold = '3.23456789'
     observed_at = time.time()
     calls = []
     notify_entered, release_notify = threading.Event(), threading.Event()
@@ -807,6 +813,7 @@ def test_supervised_session_commitment_stop(tmp_path, monkeypatch, scenario):
                 assert release_notify.wait(5)
         return request_finish_up(directory, session, cause, observed, hard_deadline, **options)
 
+    monkeypatch.setattr(guard, 'preflight', lambda *_, **__: (profile, route, {}))
     monkeypatch.setattr(guard, '_broker', build_broker)
     monkeypatch.setattr(guard, 'request_finish_up', publish)
 
@@ -839,7 +846,7 @@ while not (_run / 'fixture-done').exists():
                 assert _pause_http(ports[0])[0] == 200
 
             def cross():
-                decision = ledger.place_hold(ledger.envelope_id, SESSION, 'curator', '2', broker.instance_id,
+                decision = ledger.place_hold(ledger.envelope_id, SESSION, 'curator', '4', broker.instance_id,
                                              time.time() + 30, now=observed_at)
                 assert decision.admitted
                 ledger.settle_hold(decision.hold_id, Decimal('0.01'))
@@ -895,6 +902,50 @@ def test_supervision_rejects_invalid_commitment_stop_before_launch(tmp_path, mon
     with pytest.raises(ValueError, match='(canonical USD|positive USD)'):
         guard.main(['--run', str(tmp_path), '--commitment-stop-usd', threshold])
     preflight.assert_not_called()
+
+
+def test_supervision_rejects_commitment_stop_at_or_below_concurrent_hold_floor_before_claim(tmp_path, monkeypatch):
+    from tools.curator_host import live_runner
+    from tools.curator_host.providers import TERRA
+
+    runtime = live_runner.host_runtime
+    arm = next(name for name, spec in runtime.ARMS.items() if spec.model == TERRA and spec.flex_provider)
+    curator_cfg = dict(
+        schema=live_runner.CONFIG_SCHEMA, knowledge_root=str(tmp_path / '.runtime/knowledge/fixture'),
+        arm=arm, service_tier='flex', flex_escalation={}, upstream='http://127.0.0.1:9',
+        host={**runtime.HOST_DEFAULTS, 'max_output_tokens': 16_384},
+    )
+    run, profile = package(tmp_path, curator=curator_cfg)
+    route_path = run / 'route.json'
+    route = json.loads(route_path.read_bytes())
+    route['model'].update(
+        id=TERRA, contextWindow=1_050_000, maxTokens=16_384,
+        cost=dict(input=1, output=5, cacheRead=0.05, cacheWrite=1.25),
+        compat=dict(openRouterRouting=dict(only=['openai'], allow_fallbacks=False)),
+    )
+    route_path.write_text(json.dumps(route))
+    profile['files']['route.json'] = file_sha256(route_path)
+    (run / 'manifest.json').write_text(json.dumps(profile))
+    lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    monkeypatch.setattr(guard, 'ROOT', tmp_path)
+    monkeypatch.setattr(guard, 'preflight', lambda *_, **__: (profile, route, {}))
+    monkeypatch.setattr(guard, 'credential', Mock(side_effect=AssertionError('credential read')))
+    for bad in ('3.7', '5.49576'):
+        with pytest.raises(ValueError, match=r'must exceed concurrent active-lane hold floor 5\.49576 USD'):
+            guard.run_supervised(run, root=tmp_path, upstream_override='http://127.0.0.1:9',
+                                 commitment_stop_usd=bad)
+        # Claim must never be acquired when the floor check refuses.
+        assert lineage.read()[0]['claim'] is None
+    # Single-lane check computes $2.74788 and refuses equal/below without reading credentials.
+    assert guard._commitment_stop_floor(route, None) == Decimal('2.74788')
+    # Generic route without static prompt_bound_tokens fails closed before acquiring a launch claim.
+    unbounded_route = json.loads(json.dumps(route))
+    unbounded_route['model']['id'] = 'fixture/unbounded'
+    monkeypatch.setattr(guard, 'preflight', lambda *_, **__: (profile, unbounded_route, {}))
+    with pytest.raises(ValueError, match='static prompt token ceiling'):
+        guard.run_supervised(run, root=tmp_path, upstream_override='http://127.0.0.1:9',
+                             commitment_stop_usd='10.5')
+    assert lineage.read()[0]['claim'] is None
 
 
 @pytest.mark.parametrize('failure', ['viewer', 'custodian-timeout', 'curator'])

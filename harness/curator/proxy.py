@@ -75,6 +75,7 @@ class Provider:
     affinity_header: str | None = None  # session-affinity header the broker sets, if the provider has one
     response_error: Callable[[bytes], dict | None] = no_response_error  # safe provider-specific classifications only
     prompt_bound: Callable[[str, bytes, object], int] | None = None
+    prompt_bound_tokens: int | None = None
     # Adapter-owned additions to the upstream body, never accepted from a host.
     fixed_fields: dict = field(default_factory=dict, hash=False)
 
