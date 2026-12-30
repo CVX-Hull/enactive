@@ -2781,6 +2781,76 @@
       },
       "visibility": "private"
     },
+    "m16-terra-shelter-445-4ce0e9de-review": {
+      "availability": "present",
+      "bytes": 8225040,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-guardrails-curator-bleed-fix-and-willowdale-70h-1727-1728-1729.md"
+      ],
+      "files": 480,
+      "manifest_sha256": "945af477c14198c4b92774f9b8bce444861b46ecfa48c88b182744aafa77ef09",
+      "note": "Milestone #16 review pack: revoked spend ledger, drained v81 knowledge repo, unrelated-world export, s01-s03 spectator probes, evaluate-lineage output, regex screen, and full manual v81 bleed audit.",
+      "sources": {
+        ".": ".runtime/evaluations/m16-terra-shelter-445-review@4ce0e9de"
+      },
+      "visibility": "private"
+    },
+    "m16-terra-shelter-445-4ce0e9de-s01": {
+      "availability": "present",
+      "bytes": 155071983,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-guardrails-curator-bleed-fix-and-willowdale-70h-1727-1728-1729.md"
+      ],
+      "files": 993,
+      "manifest_sha256": "185069370ace9cede1774719ee3bcd258b966ec3139ee09a396967cc4cd9282b",
+      "note": "Milestone #16 clean Authentic Shelter repeat sitting 1 (Willowdale / Gustavo Mueller, empty save root, empty opening knowledge, v32 drained, orderly_stop).",
+      "sources": {
+        ".": ".runtime/computer-sessions/m16-terra-shelter-445-s01@4ce0e9de"
+      },
+      "visibility": "private"
+    },
+    "m16-terra-shelter-445-4ce0e9de-s02": {
+      "availability": "present",
+      "bytes": 120113778,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-guardrails-curator-bleed-fix-and-willowdale-70h-1727-1728-1729.md"
+      ],
+      "files": 874,
+      "manifest_sha256": "6eb95337308283566c1c6c13a0fe47819986b820fc017cee5a4a882b198f2032",
+      "note": "Milestone #16 clean Authentic Shelter repeat sitting 2 (Resume carrying v32 + v51, rural house base + electric-blanket sleep, Gate 1 pass, v53 drained, orderly_stop).",
+      "sources": {
+        ".": ".runtime/computer-sessions/m16-terra-shelter-445-s02@4ce0e9de"
+      },
+      "visibility": "private"
+    },
+    "m16-terra-shelter-445-4ce0e9de-s03": {
+      "availability": "present",
+      "bytes": 129194991,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-guardrails-curator-bleed-fix-and-willowdale-70h-1727-1728-1729.md"
+      ],
+      "files": 864,
+      "manifest_sha256": "0569b224af3577590665e1948c315279bc1bdea7edc3bee55c5831f4129ab030",
+      "note": "Milestone #16 clean Authentic Shelter repeat sitting 3 (Resume carrying v53 + v108, Day 62-64 70.004 game-h survival, 60 boiled portions, rain funnel, v81 drained, orderly_stop).",
+      "sources": {
+        ".": ".runtime/computer-sessions/m16-terra-shelter-445-s03@4ce0e9de"
+      },
+      "visibility": "private"
+    },
+    "m16-terra-shelter-445-q4-review": {
+      "availability": "present",
+      "bytes": 2662,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-guardrails-curator-bleed-fix-and-willowdale-70h-1727-1728-1729.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "983e0d3d56a01212768c0959cdb24b039ea57b08c5cb8e02987c0349b16e0d11",
+      "note": "Milestone #16 Q4 verification pack for m16-terra-shelter-445 s01-s03.",
+      "sources": {
+        ".": "tools.campaign_evidence package@4ce0e9de"
+      },
+      "visibility": "private"
+    },
     "malvern-trunk-paired-replay-829": {
       "availability": "removed",
       "bytes": 36002169,
