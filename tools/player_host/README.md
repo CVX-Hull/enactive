@@ -11,7 +11,7 @@ This private package is the Pi-based adapter that implements the host-neutral
 the campaign driver selects it only through the package's frozen `host.argv`.
 The [player interface component](../../docs/components/player-interface.md) describes
 the adapter's place in the run.
-It uses Pi agent-core, AI serialization and MCP 1.4.0 directly. It loads no coding
+It uses Pi agent-core 1.4.0, AI serialization 1.4.0 and MCP 1.12.0 directly. It loads no coding
 agent application, personal settings, sessions, shell/file tools or resources.
 The campaign driver invokes the frozen `host.argv` followed by a mode word with
 frozen provider/MCP/context inputs; no coding-agent launch or resumed-host fallback
