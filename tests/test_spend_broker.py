@@ -2507,6 +2507,27 @@ def test_background_close_before_dispatch_never_charges_breaker(stack, monkeypat
 
         monkeypatch.setattr(select_mod, 'select', close_and_fail_select)
     elif boundary == 'tls-poll-error':
+        class _WantReadWrapper:
+            def __init__(self, raw):
+                self._raw = raw
+
+            def fileno(self):
+                return self._raw.fileno()
+
+            def do_handshake(self):
+                raise ssl.SSLWantReadError()
+
+            def close(self):
+                self._raw.close()
+
+        class _WantReadContext:
+            def wrap_socket(self, raw, **_kwargs):
+                return _WantReadWrapper(raw)
+
+        broker.routes['router'] = ProviderRoute(
+            'router', OPENROUTER, upstream.origin, REAL_KEY, {MODEL: PRICE},
+            ssl_context=_WantReadContext(), connect_timeout=1.0, tls_handshake_timeout=0.3,
+        )
         tls_started = False
 
         def mark_tls_started():
