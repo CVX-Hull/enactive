@@ -44,11 +44,12 @@ The shared prompt keeps exact local readings, raw screen click coordinates `(x, 
 menu-slot letter hotkeys, egocentric offsets, one-off snapshots, sample entered text, and
 local clock timestamps strictly on `binds: ["world"]` facts (or in cited traces/frames),
 and limits game-scoped facts and articles (without `binds`) to general mechanics, stable
-controls, operative prerequisites, and displayed ruleset/crafting/object properties. The
-gate rejects raw screen click coordinates and ISO datetimes or episode-stamped `HH:MM:SS AM/PM`
+controls, operative prerequisites, and displayed ruleset/crafting/object properties. The gate rejects raw screen click coordinates and ISO datetimes or episode-stamped `HH:MM:SS AM/PM`
 timestamps on newly authored game-scoped facts and articles (checking `title`, `lead`, `body[*].text`,
 `subject`, `when`, and `text`, including when an article transitions out of world scope) while keeping
-historical snapshots readable and individually unchanged same-scope repairs unblocked.
+historical snapshots readable and exempting unchanged fields on same-scope restated fact repairs,
+unchanged `when` during strict fact narrowing, and unchanged article prose across game-scoped revisions
+(including axis changes that remain outside world scope).
 
 ## Trust boundaries
 
