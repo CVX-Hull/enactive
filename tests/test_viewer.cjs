@@ -106,8 +106,8 @@ test('Watch catch-up distinguishes the recorded frame from the later plan withou
   await page.keyboard.press('Enter');
   await S.visible(page, '.return-review [data-change="1"]');
   const review = await text('.return-review');
-  assert.match(review, /At the start · r0.*p1 · active Reach the trailhead/s);
-  assert.match(review, /r0 → r1.*p1 · marked done.*p2 · active.*Plan claim · Fact · fact-water.*p3 · parked.*#2 · r0.*Recorded inputs · #2.*Survey the trail/s);
+  assert.match(review, /At the start · r0 \(1 item\).*r0 → r1.*p1 · marked done.*p2 · active.*Plan claim · Fact · fact-water.*p3 · parked.*#2 · r0.*Recorded inputs · #2.*Survey the trail/s);
+  assert.match(await page.$eval('.return-review > details', n => n.textContent), /p1 · active Reach the trailhead/);
   assert.equal(await S.noOverflow(page), true);
   assert.equal(await page.evaluate(async () => (await import('/app/data.js')).followingLive()), true);
   await S.until(page, () => document.querySelector('.return-frame[data-step="2"] img')?.naturalWidth > 0);
@@ -143,13 +143,270 @@ test('return comparisons withhold stale plans, ambiguous inputs and conflicting 
     const earlier = {...anchor, source_id:'earlier', seq:1, order:anchor.order - 1};
     prior.items.find(i => i.id === change.closed[0].id).refs = [{kind:'source_id', id:earlier.source_id}];
     const [group] = choices([{...change, prior}], [earlier, anchor]);
+    const dup = {...mark, id: mark.id + 999999, order: mark.order + 1};
+    const conflict = {...mark, id: mark.id + 999998, order: mark.order + 1, commit_sha256: 'f'.repeat(64)};
     return [group.rows.some(([row]) => row === earlier), group.rows.some(([row]) => row === anchor),
-      !!anchor, !!changed({...anchor, tool:'computer_result'}).anchor, !!changed(mark),
+      !!anchor, !!changed({...anchor, tool:'computer_result'}).anchor, !!changed(conflict), !!changed(dup),
       !!carried(current, previous, opening), !!carried(current, {...previous, session:current.session}, opening),
       !!carried(current, {...previous, labels:{...labels, world:'other'}}, opening),
       !!carried({...current, started_wall:2}, previous, opening), !!carried(current, previous, {...opening, working_state_sha256:'other'})];
   });
-  assert.deepEqual(checks, [true, true, true, false, false, true, false, false, false, false]);
+  assert.deepEqual(checks, [true, true, true, false, false, true, true, false, false, false, false]);
+});
+
+test('planEpisode recovers contiguous active refs, reads, and pre-cut inputs without leaking pre-activation reads', async () => {
+  await open();
+  const result = await page.evaluate(async () => {
+    const {planEpisode} = await import('/app/catchup.js');
+    const actor = 'actor-1';
+    const mk = (rev, cause, wall, order, sha, csha, items) => ({
+      snap: {source: 'commit', actor, revision: rev, wall_time: wall, working_state_sha256: sha, commit: {cause}, items},
+      status: {included: true, status: 'verified', actor, revision: rev, wall_time: wall, working_state_sha256: sha, commit_sha256: csha},
+      mark: {id: rev, event: 'working-state-commit', actor, revision: rev, wall, order, working_state_sha256: sha, commit_sha256: csha},
+    });
+    const m99 = mk(99, 'cut', 90, 90, 's99', 'c99', [{id: 'p7', status: 'active', refs: []}]);
+    const m100 = mk(100, 'update_plan', 100, 100, 's100', 'c100', [{id: 'p14', status: 'active', refs: [{kind: 'fact_id', id: 'F:125'}]}]);
+    const m101 = mk(101, 'cut', 110, 110, 's101', 'c101', [{id: 'p14', status: 'active', refs: [{kind: 'fact_id', id: 'F:125'}]}]);
+    const m102 = mk(102, 'update_plan', 120, 120, 's102', 'c102', [{id: 'p14', status: 'active', refs: [{kind: 'source_id', id: 'src-1'}]}]);
+    const m103 = mk(103, 'cut', 130, 130, 's103', 'c103', [{id: 'p14', status: 'active', refs: [{kind: 'source_id', id: 'src-1'}]}]);
+    const m104 = mk(104, 'update_plan', 140, 140, 's104', 'c104', [{id: 'p7', status: 'active', refs: []}]);
+    const readPre = {id: 1, entry_kind: 'step', actor, tool: 'player_knowledge_read', status: 'ok', wall: 95, order: 95, seq: 490, exact_step: false, request_id: 'req-pre', arguments_preview: '{"id_or_title":"pre-p14"}'};
+    const readIn = {id: 2, entry_kind: 'step', actor, tool: 'player_knowledge_read', status: 'refused', wall: 115, order: 115, seq: 495, exact_step: false, request_id: 'req-541', arguments_preview: '{"id_or_title":"F:125"}'};
+    const input500 = {id: 3, entry_kind: 'step', actor, tool: 'computer_input', wall: 125, order: 125, seq: 500, exact_step: true, keys: ['ENTER']};
+    const input501 = {id: 4, entry_kind: 'step', actor, tool: 'computer_input', wall: 135, order: 135, seq: 501, exact_step: true, keys: ['j']};
+    const all = [m99, m100, m101, m102, m103, m104];
+    const feed = [...all.map(m => m.mark), readPre, readIn, input500, input501].sort((a, b) => a.order - b.order);
+    const ep = planEpisode({prior: m103.snap, mark: m104.mark, plan: m104.snap}, all.map(m => m.snap), all.map(m => m.status), feed, true);
+    // Non-contiguous fact_id citation at r100 and r102 (absent at r101) must remain [100, 102], not merge to r100-r102.
+    const gap101 = {...m101, snap: {...m101.snap, items: [{id: 'p14', status: 'active', refs: []}]}};
+    const gap102 = {...m102, snap: {...m102.snap, items: [{id: 'p14', status: 'active', refs: [{kind: 'fact_id', id: 'F:125'}]}]}};
+    const gapAll = [m99, m100, gap101, gap102, m103, m104];
+    const epGap = planEpisode({prior: m103.snap, mark: m104.mark, plan: m104.snap}, gapAll.map(m => m.snap), gapAll.map(m => m.status), feed, true);
+    // Conflicting digest mark on r101 must stop backward walk and mark boundaryKnown false.
+    const conflict101 = {id: 999, event: 'working-state-commit', actor, revision: 101, wall: 110, order: 111, working_state_sha256: 'bad-sha', commit_sha256: 'bad-csha'};
+    const epConflict = planEpisode({prior: m103.snap, mark: m104.mark, plan: m104.snap}, all.map(m => m.snap), all.map(m => m.status), [...feed, conflict101].sort((a, b) => a.order - b.order), true);
+    // Late duplicate of prior mark after an input must not hide input500; knowledgeTarget must not cut placeholders.
+    const {knowledgeTarget} = await import('/app/return.js');
+    const clippedTarget = knowledgeTarget({tool: 'player_knowledge_read', arguments_preview: JSON.stringify({id_or_title: 'x'.repeat(115) + ' [path withheld]'})});
+    return {
+      start: ep.episodeStartRev,
+      refs: ep.earlierRefs,
+      reads: ep.earlierReads.map(r => r.row.request_id + '@' + r.range + ':' + r.row.status),
+      preCut: ep.preCutInputs.map(r => r.row.seq),
+      boundaryKnown: ep.boundaryKnown,
+      gapRevs: epGap.earlierRefs.find(r => r.id === 'F:125')?.revs,
+      conflictKnown: epConflict.boundaryKnown,
+      conflictReads: epConflict.earlierReads.length,
+      clippedTarget,
+    };
+  });
+  assert.deepEqual(result, {
+    start: 100,
+    refs: [{kind: 'fact_id', id: 'F:125', revs: [100, 101]}],
+    reads: ['req-541@r101→r102:refused'],
+    preCut: [500],
+    boundaryKnown: true,
+    gapRevs: [100, 102],
+    conflictKnown: false,
+    conflictReads: 0,
+    clippedTarget: 'x'.repeat(115) + '…',
+  });
+});
+
+test('RecordedInput cancels queued obsolete work on unmount and retries after viewer recovery', async () => {
+  await open();
+  const seen = await page.evaluate(async () => {
+    const origFetch = window.fetch;
+    let started = [], failNext = true, holdDown = false, releaseBarriers = [];
+    let bothStartedResolve;
+    const bothStarted = new Promise(r => { bothStartedResolve = r; });
+    const {SPECTATOR_VIEW} = await import('/app/contracts.js');
+    const {store, set} = await import('/app/data.js');
+    const prev = store.summary;
+    const sid = prev.session;
+    const matchBody = (src, seq, op, req, call) => JSON.stringify({
+      schema: SPECTATOR_VIEW, session: sid, source_id: src, truncated: false,
+      matches: [{step: {seq, actor: 'a1', operation_id: op, calls_truncated: false,
+        calls: [{exact_step: true, actor: 'a1', request_id: req, tool_call_id: call, receipt_match: true}]}}],
+    });
+    window.fetch = async (url, opts) => {
+      const s = String(url);
+      if (s.includes('feed?source=')) {
+        const src = new URL(s, location.origin).searchParams.get('source');
+        started.push(src);
+        if (releaseBarriers) {
+          if (started.length === 2) bothStartedResolve();
+          await new Promise(r => releaseBarriers.push(r));
+          return new Response(matchBody(src, 1, 'op1', 'r1', 'c1'), {status: 200, headers: {'Content-Type': 'application/json'}});
+        }
+        if (failNext) {
+          failNext = false;
+          return new Response('{}', {status: 503, headers: {'Content-Type': 'application/json'}});
+        }
+        return new Response(matchBody(src, 9, 'op9', 'r9', 'c9'), {status: 200, headers: {'Content-Type': 'application/json'}});
+      }
+      if (holdDown && s.includes('/api/view/')) {
+        return new Response('{}', {status: 503, headers: {'Content-Type': 'application/json'}});
+      }
+      return origFetch(url, opts);
+    };
+    store.summary = {...prev, state: 'final', evaluator_freshness: null};
+    const {render, html} = await import('/app/ui.js');
+    const {RecordedInputs} = await import('/app/return.js');
+    const host = document.createElement('div');
+    document.body.append(host);
+    // Hold the first two requests on explicit barriers, observe that they started, unmount, then release them.
+    render(html`<${RecordedInputs} inputs=${[1, 2, 3, 4].map(n => ({id: n, seq: n, actor: 'a1', operation_id: 'op' + n, source_id: `${sid}-${n}`, request_id: 'r' + n, tool_call_id: 'c' + n, keys: ['j'], intent: 'test'}))} startKnown=${true} />`, host);
+    await bothStarted;
+    render(null, host);
+    // Flush Preact's passive useEffect unmount cleanup before releasing the in-flight barriers.
+    await new Promise(r => setTimeout(r, 50));
+    for (const fn of releaseBarriers) fn();
+    releaseBarriers = null;
+    await new Promise(r => setTimeout(r, 80));
+    const afterUnmount = started.map(s => s.slice(sid.length + 1));
+    // Mount 1 failing row while viewer stays down, assert Unverified text, then recover and assert receipt flips to Yes.
+    started = []; failNext = true; holdDown = true;
+    render(html`<${RecordedInputs} inputs=${[{id: 9, seq: 9, actor: 'a1', operation_id: 'op9', source_id: `${sid}-9`, request_id: 'r9', tool_call_id: 'c9', keys: ['j'], intent: 'retry'}]} startKnown=${true} />`, host);
+    await new Promise(r => setTimeout(r, 80));
+    const firstTries = started.length;
+    const beforeText = host.textContent;
+    holdDown = false;
+    set({viewerOk: true, recoveryEpoch: store.recoveryEpoch + 1});
+    await new Promise(r => setTimeout(r, 80));
+    const secondTries = started.length;
+    const afterText = host.textContent;
+    // Also verify overlapping recovery: 503 followed immediately by recoveryEpoch++ before rejection handler settles.
+    started = []; failNext = true; holdDown = false;
+    const prevFetch = window.fetch;
+    window.fetch = async (url, opts) => {
+      if (String(url).includes(`feed?source=${encodeURIComponent(`${sid}-10`)}`)) {
+        started.push(`${sid}-10`);
+        if (failNext) {
+          failNext = false;
+          queueMicrotask(() => set({viewerOk: true, recoveryEpoch: store.recoveryEpoch + 1}));
+          return new Response('{}', {status: 503, headers: {'Content-Type': 'application/json'}});
+        }
+        return new Response(matchBody(`${sid}-10`, 10, 'op10', 'r10', 'c10'), {status: 200, headers: {'Content-Type': 'application/json'}});
+      }
+      return prevFetch(url, opts);
+    };
+    render(html`<${RecordedInputs} inputs=${[{id: 10, seq: 10, actor: 'a1', operation_id: 'op10', source_id: `${sid}-10`, request_id: 'r10', tool_call_id: 'c10', keys: ['j'], intent: 'overlap'}]} startKnown=${true} />`, host);
+    await new Promise(r => setTimeout(r, 100));
+    const overlapTries = started.length;
+    const overlapText = host.textContent;
+    // Also verify Picture retries after a transient onError when recoveryEpoch advances (reusing a real served frame).
+    const {Picture} = await import('/app/catchup.js');
+    const realStep = store.steps.find(s => s.source_id && s.frame_availability === 'retained');
+    let imgRemounted = false;
+    const obs = new MutationObserver(() => { if (host.querySelector('img')) imgRemounted = true; });
+    render(html`<${Picture} entry=${{seq: realStep.seq, source_id: realStep.source_id, intent: 'look', tool: 'observe'}} prior=${{revision: 1}} unit=${{id: 'p1'}} onStep=${() => {}} />`, host);
+    await new Promise(r => setTimeout(r, 30));
+    const img1 = host.querySelector('img');
+    img1.dispatchEvent(new Event('error'));
+    await new Promise(r => setTimeout(r, 20));
+    const picDownText = host.textContent;
+    obs.observe(host, {childList: true, subtree: true});
+    set({viewerOk: true, recoveryEpoch: store.recoveryEpoch + 1});
+    await new Promise(r => setTimeout(r, 30));
+    const img2 = host.querySelector('img');
+    // Simulate recovery completing BEFORE onError is delivered for the second in-flight image attempt.
+    imgRemounted = false;
+    set({viewerOk: true, recoveryEpoch: store.recoveryEpoch + 1});
+    img2.dispatchEvent(new Event('error'));
+    await new Promise(r => setTimeout(r, 30));
+    obs.disconnect();
+    const picRetried = imgRemounted && !host.textContent.includes('Image unavailable');
+    host.remove();
+    store.summary = prev;
+    window.fetch = origFetch;
+    return {afterUnmount, firstTries, secondTries, beforeText, afterText, overlapTries, overlapText, picDownText, picRetried};
+  });
+  assert.deepEqual(seen.afterUnmount, ['1', '2'], JSON.stringify(seen));
+  assert.equal(seen.firstTries, 1, JSON.stringify(seen));
+  assert.equal(seen.secondTries, 2, JSON.stringify(seen));
+  assert.match(seen.beforeText, /Unverified/, JSON.stringify(seen));
+  assert.match(seen.afterText, /Yes/, JSON.stringify(seen));
+  assert.equal(seen.overlapTries, 2, JSON.stringify(seen));
+  assert.match(seen.overlapText, /Yes/, JSON.stringify(seen));
+  assert.match(seen.picDownText, /Image unavailable/, JSON.stringify(seen));
+  assert.equal(seen.picRetried, true, JSON.stringify(seen));
+});
+
+test('changeInterval uses canonical marks and rejects same-revision conflicts', async () => {
+  await open();
+  const out = await page.evaluate(async () => {
+    const {changeInterval} = await import('/app/catchup.js');
+    const mkMark = (order, rev, sha, csha, wall, actor = 'a1') => ({
+      id: order, order, event: 'working-state-commit', entry_kind: 'working_state',
+      actor, revision: rev, working_state_sha256: sha, commit_sha256: csha, wall, cause: 'update_plan',
+    });
+    const mkSnap = (rev, sha, wall) => ({
+      source: 'commit', actor: 'a1', revision: rev, working_state_sha256: sha, wall_time: wall,
+      items: [{id: 'p1', status: 'active', text: 'do work', refs: []}],
+    });
+    const mkStatus = (rev, sha, csha, wall) => ({
+      included: true, status: 'verified', actor: 'a1', revision: rev, working_state_sha256: sha, commit_sha256: csha, wall_time: wall,
+    });
+    const r1 = mkMark(1, 1, 's1', 'c1', 10);
+    const r2 = mkMark(2, 2, 's2', 'c2', 20);
+    const inp = {id: 3, order: 3, entry_kind: 'step', exact_step: true, seq: 30, actor: 'a1', tool: 'computer_input', wall: 25, source_id: 'f-30', operation_id: 'op30'};
+    const dupR1 = mkMark(4, 1, 's1', 'c1', 10);
+    const r3 = mkMark(5, 3, 's3', 'c3', 30);
+    const statuses = [mkStatus(1, 's1', 'c1', 10), mkStatus(2, 's2', 'c2', 20), mkStatus(3, 's3', 'c3', 30)];
+    const snaps = [mkSnap(1, 's1', 10), mkSnap(2, 's2', 20), mkSnap(3, 's3', 30)];
+    const lateDup = changeInterval({mark: r3, anchor: inp, prior: snaps[1]}, snaps, statuses, [r1, r2, inp, dupR1, r3], true);
+    const badR2 = mkMark(1, 2, 'bad', 'badc', 20);
+    const conflict = changeInterval({mark: r3, anchor: inp, prior: snaps[1]}, snaps, statuses, [badR2, r2, inp, r3], true);
+    const badR1a = mkMark(0, 1, 'bad1', 'c1a', 10);
+    const badR1b = mkMark(1, 1, 'bad1', 'c1b', 10);
+    const olderConflict = changeInterval({mark: r3, anchor: inp, prior: snaps[1]}, snaps, statuses, [badR1a, badR1b, r2, inp, r3], true);
+    return {
+      lateDupStart: lateDup.startKnown, lateDupPrev: lateDup.previous?.revision, lateDupFrame: lateDup.frame?.seq,
+      conflictStart: conflict.startKnown, conflictFrame: conflict.frame?.seq ?? null,
+      olderStart: olderConflict.startKnown, olderFrame: olderConflict.frame?.seq ?? null,
+    };
+  });
+  assert.deepEqual(out, {
+    lateDupStart: true, lateDupPrev: 2, lateDupFrame: 30,
+    conflictStart: false, conflictFrame: null,
+    olderStart: true, olderFrame: 30,
+  });
+});
+
+test('RecordedInput bounds concurrent feed?source= fetches to two in flight', async () => {
+  await open();
+  const seen = await page.evaluate(async () => {
+    const origFetch = window.fetch;
+    let inFlight = 0, maxInFlight = 0, total = 0;
+    window.fetch = async (url, opts) => {
+      if (String(url).includes('feed?source=')) {
+        inFlight++;
+        total++;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        await new Promise(r => setTimeout(r, 40));
+        inFlight--;
+        return new Response(JSON.stringify({schema: (await import('/app/contracts.js')).SPECTATOR_VIEW, session: 's', source_id: 's-1', matches: [], truncated: false}), {status: 200, headers: {'Content-Type': 'application/json'}});
+      }
+      return origFetch(url, opts);
+    };
+    const {store} = await import('/app/data.js');
+    const prev = store.summary;
+    store.summary = {...prev, session: 's', state: 'final', evaluator_freshness: null};
+    const {render, html} = await import('/app/ui.js');
+    const {RecordedInputs} = await import('/app/return.js');
+    const host = document.createElement('div');
+    document.body.append(host);
+    const rows = [1, 2, 3, 4].map(n => ({id: n, seq: n, actor: 'a1', operation_id: 'op' + n, source_id: `s-${n}`, request_id: 'r' + n, tool_call_id: 'c' + n, keys: ['j'], intent: 'test'}));
+    render(html`<${RecordedInputs} inputs=${rows} startKnown=${true} />`, host);
+    await new Promise(r => setTimeout(r, 260));
+    host.remove();
+    store.summary = prev;
+    window.fetch = origFetch;
+    return {maxInFlight, total};
+  });
+  assert.ok(seen.total >= 4, JSON.stringify(seen));
+  assert.ok(seen.maxInFlight <= 2, JSON.stringify(seen));
 });
 
 test('recorded Watch keeps an earlier disposition above the fold and retains both input endpoints', {timeout: 30000}, async t => {
@@ -189,6 +446,7 @@ test('recorded Watch keeps an earlier disposition above the fold and retains bot
   const disposition = '[data-change="25"] [data-disposition]';
   await S.visible(page, disposition);
   assert.match(await text(disposition), /r24 → r25.*marked done.*Plan claim · Fact · trail-water-fact/s);
+  assert.match(await page.$eval('.return-outstanding', n => n.textContent), /r49.*Plan claim · Fact · trail-water-fact/s);
   const fit = await page.evaluate(selector => {
     const card = document.querySelector(selector).getBoundingClientRect();
     const review = document.querySelector('.return-review').getBoundingClientRect();

@@ -1,6 +1,114 @@
 // Watch evidence and recorded returns. A picture citation identifies a frame. Attribution is a separate check.
-import {html, useLayoutEffect, useRef, useState, keyText} from './ui.js';
-import {store, selectedRun, framePath, runPath, useView} from './data.js';
+import {html, useEffect, useLayoutEffect, useRef, useState, keyText} from './ui.js';
+import {store, selectedRun, framePath, runPath, viewerGet, useView, subscribeStore, RouteError} from './data.js';
+
+// Bound concurrent immutable `feed?source=` lookups per page so Watch limits pressure on the gateway's 8 forwarding slots.
+const MAX_SOURCE_FETCHES = 2;
+const SOURCE_CACHE_LIMIT = 200;
+const PATH_PLACEHOLDER = '[path withheld]';
+const sourceCache = new Map();
+const sourceInflight = new Map();
+const sourceQueue = [];
+let activeSourceFetches = 0;
+
+function pumpSourceQueue() {
+  while (activeSourceFetches < MAX_SOURCE_FETCHES && sourceQueue.length) {
+    const job = sourceQueue.shift();
+    if (!job.waiters) {
+      sourceInflight.delete(job.path);
+      continue;
+    }
+    job.started = true;
+    activeSourceFetches++;
+    viewerGet(job.path).then(data => {
+      if (sourceCache.size >= SOURCE_CACHE_LIMIT) sourceCache.delete(sourceCache.keys().next().value);
+      sourceCache.set(job.path, data);
+      sourceInflight.delete(job.path);
+      job.resolve(data);
+    }, error => {
+      // Retire the failed job before notifying waiters so an immediate recovery retry never re-attaches to it.
+      if (sourceInflight.get(job.path) === job) sourceInflight.delete(job.path);
+      job.reject(error);
+    }).finally(() => {
+      activeSourceFetches--;
+      if (sourceInflight.get(job.path) === job) sourceInflight.delete(job.path);
+      pumpSourceQueue();
+    });
+  }
+}
+
+function acquireSourceQueued(path) {
+  if (sourceCache.has(path)) {
+    const hit = sourceCache.get(path);
+    sourceCache.delete(path);
+    sourceCache.set(path, hit);
+    return {promise: Promise.resolve(hit), cancel: () => {}};
+  }
+  let job = sourceInflight.get(path);
+  if (!job) {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    job = {path, promise, resolve, reject, waiters: 0, started: false};
+    sourceInflight.set(path, job);
+    sourceQueue.push(job);
+  }
+  job.waiters++;
+  let released = false;
+  pumpSourceQueue();
+  const cancel = () => {
+    if (released) return;
+    released = true;
+    job.waiters--;
+    if (!job.started && job.waiters === 0) {
+      const idx = sourceQueue.indexOf(job);
+      if (idx !== -1) sourceQueue.splice(idx, 1);
+      sourceInflight.delete(path);
+    }
+  };
+  return {promise: job.promise, cancel};
+}
+
+function useQueuedSourceView(path) {
+  const [state, setState] = useState({path: null, data: null, error: null});
+  useEffect(() => {
+    if (!path) return undefined;
+    let dead = false, failed = false, failedEpoch = store.recoveryEpoch, active = null;
+    const start = () => {
+      if (sourceCache.has(path)) {
+        failed = false;
+        setState({path, data: sourceCache.get(path), error: null});
+        return;
+      }
+      const startEpoch = store.recoveryEpoch;
+      failed = false;
+      active = acquireSourceQueued(path);
+      active.promise.then(
+        data => { if (!dead) { failed = false; setState({path, data, error: null}); } },
+        error => {
+          if (!dead) {
+            failed = true;
+            failedEpoch = startEpoch;
+            if (!(error instanceof RouteError) && store.recoveryEpoch > startEpoch) {
+              start();
+              return;
+            }
+            setState({path, data: null, error});
+          }
+        },
+      );
+    };
+    const unsubscribe = subscribeStore(() => {
+      if (failed && !dead && store.recoveryEpoch > failedEpoch) start();
+    });
+    start();
+    return () => {
+      dead = true;
+      active?.cancel();
+      unsubscribe();
+    };
+  }, [path]);
+  return state.path === path ? state : {path, data: null, error: null};
+}
 
 const sources = item => [...new Set((item?.refs || []).filter(r => r.kind === 'source_id').map(r => r.id))];
 const active = plan => plan.items.find(i => i.status === 'active');
@@ -24,11 +132,21 @@ export function PlanRefs({item}) {
     html`<span class="tag quiet watch-ref" key=${ref.kind + ':' + ref.id} data-plan-ref=${ref.kind}>Plan claim · ${ref.kind === 'fact_id' ? 'Fact' : ref.kind === 'state_key' ? 'State key' : ref.kind} · ${ref.id}</span>`);
 }
 
+function clipTarget(value, limit = 120) {
+  if (value.length <= limit) return value;
+  const clipped = value.slice(0, limit);
+  const tail = clipped.lastIndexOf('[');
+  if (tail !== -1 && tail + PATH_PLACEHOLDER.length > clipped.length && value.startsWith(PATH_PLACEHOLDER, tail)) {
+    return clipped.slice(0, tail).trimEnd() + '…';
+  }
+  return clipped + '…';
+}
+
 export function knowledgeTarget(entry) {
   const field = entry.tool === 'player_knowledge_read' ? 'id_or_title' : 'query';
   try {
     const value = JSON.parse(entry.arguments_preview)?.[field];
-    if (typeof value === 'string' && value.trim()) return value.length > 120 ? value.slice(0, 120) + '…' : value;
+    if (typeof value === 'string' && value.trim()) return clipTarget(value, 120);
   } catch {
     // A bounded arguments preview can end inside the JSON.
   }
@@ -38,7 +156,7 @@ export function knowledgeTarget(entry) {
 function usePicture(run, source) {
   const path = run && source?.startsWith(run.session + '-') &&
     runPath(run.session, 'feed?source=' + encodeURIComponent(source));
-  const {data, error} = useView(path || null, 0);
+  const {data, error} = useQueuedSourceView(path || null);
   if (!path || error) return {gap: 'Picture evidence unavailable'};
   if (!data) return {gap: 'Checking picture…', pending: true};
   // An interrupted return can still have a verified update. Only carried evidence
@@ -132,7 +250,7 @@ function RecordedInput({row}) {
   const final = run?.state === 'final' && !run.evaluator_freshness;
   const path = final && row.operation_id && row.source_id?.startsWith(run.session + '-')
     ? runPath(run.session, 'feed?source=' + encodeURIComponent(row.source_id)) : null;
-  const {data} = useView(path, 0);
+  const {data} = useQueuedSourceView(path);
   const step = data?.session === run?.session && data?.source_id === row.source_id
     ? data.matches.find(({step}) => step.seq === row.seq && step.actor === row.actor
         && step.operation_id === row.operation_id)?.step : null;
@@ -175,6 +293,36 @@ export function RecordedInputs({inputs, startKnown}) {
           .map(row => html`<${RecordedInput} key=${row.id} row=${row} />`)}
       </tbody>
     </table>
+  </section>`;
+}
+
+export function EarlierReadRefs({reads}) {
+  if (!reads.length) return null;
+  return html`<section class="watch-evidence" aria-label="Earlier active-plan reads">
+    <h3>Earlier reads in active plan</h3>
+    <div>${reads.slice(0, 8).map(({row, range}) => html`<span class="tag quiet watch-ref" key=${row.id} data-earlier-read=${range}>
+      ${range}${row.request_id ? ' · ' + row.request_id : ''}${row.status && row.status !== 'ok' ? ' · attempt (' + row.status + ')' : ''} · ${knowledgeTarget(row) || 'Unavailable in preview'}</span>`)}</div>
+    ${reads.length > 8 ? html`<p class="note">${reads.length - 8} more earlier reads in Continuity.</p>` : null}
+  </section>`;
+}
+
+function formatRevRanges(revs) {
+  const sorted = [...new Set(revs)].sort((a, b) => a - b);
+  const ranges = [];
+  for (const rev of sorted) {
+    const last = ranges.at(-1);
+    if (last && rev === last[1] + 1) last[1] = rev;
+    else ranges.push([rev, rev]);
+  }
+  return ranges.map(([a, b]) => (a === b ? 'r' + a : `r${a}–r${b}`)).join(', ');
+}
+
+export function EarlierPlanRefs({refs}) {
+  if (!refs.length) return null;
+  return html`<section class="watch-evidence" aria-label="Earlier active-plan refs">
+    <h3>Earlier active-plan refs</h3>
+    <div>${refs.slice(0, 8).map(ref => html`<span class="tag quiet watch-ref" key=${ref.kind + ':' + ref.id} data-earlier-plan-ref=${ref.kind}>
+      ${formatRevRanges(ref.revs)} · Plan claim · ${ref.kind === 'fact_id' ? 'Fact' : ref.kind === 'state_key' ? 'State key' : ref.kind} · ${ref.id}</span>`)}</div>
   </section>`;
 }
 

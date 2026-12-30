@@ -26,19 +26,41 @@ LIST_LIMIT = 100
 DATA_DIR = Path(__file__).resolve().parents[2] / 'data' / 'evaluation'
 
 # Withhold absolute filesystem paths in producer diagnostics and free-text fields.
-HOST_PATH = re.compile(r"""(?<![\w:/])(?:/(?![/\s])|[A-Za-z]:[\\/])[^\s'"\x60,;)}\]<>]+""")
+# Covers file:// URIs, known double-slash roots (not URL schemes like https://home/...),
+# UNC paths (\\server\share\...), key-prefixed `:/path` or `=/path`, POSIX (including interior commas),
+# and Windows drive paths. Space-containing path tails remain a documented limitation to avoid swallowing prose.
+HOST_PATH = re.compile(
+    r"""(?:file://(?:[^\s'"\x60)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
+    r"""|(?<![\w:/])//(?:Users|home|private|var|tmp|opt|Volumes|Library|System|etc|usr)/(?:[^\s'"\x60)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
+    r"""|(?<!\\)\\\\[A-Za-z0-9._-]+\\[^\s'"\x60)}\]<>]*[^\s'"\x60,;)}\]<>]"""
+    r"""|(?<![\w/])(?:(?<=[:=])/|(?<!:)/)(?![/\s])(?:[^\s'"\x60)}\]<>]*[^\s'"\x60,;)}\]<>])?"""
+    r"""|(?<![\w:/])[A-Za-z]:[\\/](?:[^\s'"\x60)}\]<>]*[^\s'"\x60,;)}\]<>])?)"""
+)
+PATH_PLACEHOLDER = '[path withheld]'
 
 
 def public(value):
     if isinstance(value, dict):
-        return {HOST_PATH.sub('[path withheld]', key) if isinstance(key, str) else key: public(item)
+        return {HOST_PATH.sub(PATH_PLACEHOLDER, key) if isinstance(key, str) else key: public(item)
                 for key, item in value.items()
                 if key != 'record' or not isinstance(item, str) or not any(c in item for c in ('/', chr(92)))}
     if isinstance(value, (list, tuple)):
         return [public(item) for item in value]
     if isinstance(value, str):
-        return HOST_PATH.sub('[path withheld]', value)
+        return HOST_PATH.sub(PATH_PLACEHOLDER, value)
     return value
+
+
+def clip_public(value: str, limit: int) -> str:
+    """Scrub host paths and clip to `limit` without emitting a truncated placeholder."""
+    scrubbed = public(value)
+    if len(scrubbed) <= limit:
+        return scrubbed
+    clipped = scrubbed[:limit]
+    tail = clipped.rfind('[')
+    if tail != -1 and tail + len(PATH_PLACEHOLDER) > len(clipped) and scrubbed.startswith(PATH_PLACEHOLDER, tail):
+        return clipped[:tail].rstrip()
+    return clipped
 
 
 class ViewError(Exception):

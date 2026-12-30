@@ -24,7 +24,7 @@ const subscribers = new Set();
  *  live had its whole feed read; null while it is live, so the last passes' findings are read once more when it ends. */
 const EMPTY_RUN = {summary: null, steps: [], stepsExtent: null, amendedThrough: 0, feed: [], feedMeta: null, feedFinalized: null, feedFinalCursor: null, cursor: null, inspect: null, held: false, planFocus: null};
 export const store = {
-  viewerOk: true, viewerSeen: false, lastOk: null,
+  viewerOk: true, viewerSeen: false, lastOk: null, recoveryEpoch: 0,
   runs: null, runId: null, // runId: the selected run's session, the only name two runs never share
   runsTotal: 0, skippedNonCurrent: 0,   // older-core stores the viewer did not list
   ...EMPTY_RUN,            // cursor: null = following live; otherwise a step seq. inspect: a feed entry ID. held: the view is frozen
@@ -43,6 +43,10 @@ export function setFeedWide(wide) {
 export function set(patch) {
   Object.assign(store, patch);
   for (const f of subscribers) f();
+}
+export function subscribeStore(listener) {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
 }
 export function useStore() {
   const [, force] = useState(0);
@@ -90,7 +94,11 @@ export async function viewerGet(path, schema = API) {
 }
 function markViewer(ok) {
   if (ok) {
-    if (!store.viewerOk || !store.viewerSeen) { set({viewerOk: true, viewerSeen: true, lastOk: Date.now()}); announce(); } else store.lastOk = Date.now();
+    if (!store.viewerOk || !store.viewerSeen) {
+      const recovered = !store.viewerOk;
+      set({viewerOk: true, viewerSeen: true, lastOk: Date.now(), recoveryEpoch: recovered ? store.recoveryEpoch + 1 : store.recoveryEpoch});
+      announce();
+    } else store.lastOk = Date.now();
   } else {
     outageSinceSettle = true;
     if (store.viewerOk || !store.viewerSeen) { set({viewerOk: false, viewerSeen: true}); announce(); }
@@ -107,22 +115,28 @@ export function useView(path, every = 5000, schema = API, refresh = 0) {
   const [state, setState] = useState({path: null, data: null, error: null});
   useEffect(() => {
     if (!path) return undefined;
-    let dead = false, timer, failed = false, ok = store.viewerOk;
+    let dead = false, timer, failed = false, failedEpoch = store.recoveryEpoch;
     const run = async () => {
+      const startEpoch = store.recoveryEpoch;
       failed = false;
       try {
         const data = await viewerGet(path, schema);
         if (!dead) setState({path, data, error: null});
       } catch (error) {
-        failed = true;
-        if (!dead) setState(s => ({path, data: s.path === path && !(error instanceof RouteError) ? s.data : null, error}));
+        if (!dead) {
+          failed = true;
+          failedEpoch = startEpoch;
+          if (!every && !(error instanceof RouteError) && store.recoveryEpoch > startEpoch) {
+            void run();
+            return;
+          }
+          setState(s => ({path, data: s.path === path && !(error instanceof RouteError) ? s.data : null, error}));
+        }
       }
       if (!dead && every) timer = setTimeout(run, every);
     };
     const onChange = () => {
-      const returned = store.viewerOk && !ok;
-      ok = store.viewerOk;
-      if (returned && failed && !every && !dead) void run();
+      if (failed && !every && !dead && store.recoveryEpoch > failedEpoch) void run();
     };
     subscribers.add(onChange);
     void run();

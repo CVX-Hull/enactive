@@ -3735,7 +3735,7 @@ def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission
     assert notice['kinds'] == ['premise-degraded'] and notice['tokens'] == 10 and 'working_state_sha256' not in notice
     assert notice['lines'] == [
         dict(kind='premise-degraded', text='Recheck [path withheld] before heading out.'),
-        dict(kind='premise-degraded', text='m' * 510 + ' ['),
+        dict(kind='premise-degraded', text='m' * 510),
         *[dict(kind='premise-degraded', text=f'Line {n}') for n in range(6)],
     ]
     assert finish['working_state_sha256'] == digest
@@ -4561,3 +4561,115 @@ def test_working_state_route_marks_pre_cutover_v3_plan_unavailable(tmp_path):
     result = snapshots(info)
     assert result['available'] is False
     assert result['snapshots'] == []
+
+
+def test_clip_public_and_host_path_scrub_uri_and_prefixed_paths():
+    from harness.viewer.catalog import clip_public, public
+
+    assert public('file:///Users/alice/run/state.json') == '[path withheld]'
+    assert public('path:/Users/alice/run/state.json') == 'path:[path withheld]'
+    assert public('//Users/alice/run/state.json') == '[path withheld]'
+    assert public(r'\\server\share\dir\file.json') == '[path withheld]'
+    assert public('/tmp/team,alpha/state.json, ok') == '[path withheld], ok'
+    assert public('https://home/example') == 'https://home/example'
+    assert public('ratio 1/2 and https://example.com/api') == 'ratio 1/2 and https://example.com/api'
+    assert clip_public('a' * 505 + ' /Users/alice/secret', 512) == 'a' * 505
+    assert clip_public('See /Users/alice/x and keep trailing prose ' + 'z' * 500, 512).startswith('See [path withheld] and keep trailing prose ')
+    assert clip_public('Array starts [', 512) == 'Array starts ['
+    assert clip_public('See /Users/alice/x', 512) == 'See [path withheld]'
+
+
+def test_feed_does_not_attach_another_actors_step_by_operation_id():
+    import sqlite3
+    from types import SimpleNamespace
+    from harness.viewer.feed import Steps, from_host
+
+    conn = sqlite3.connect(':memory:')
+    conn.execute('CREATE TABLE steps (seq INTEGER, operation_id TEXT, actor TEXT, wall REAL, decision INTEGER, game_time INTEGER, mode TEXT, source_id TEXT)')
+    conn.execute('INSERT INTO steps VALUES (1, "op-shared", "actor-1", 10.0, 1, 100, "in_play", "s-1")')
+    from harness.viewer.telemetry import HostProjection
+    call = SimpleNamespace(
+        actor='actor-2', request_id='r1', tool_call_id='c1', tool='computer_input',
+        arguments={'actions': []}, result={'status': 'ok'}, error=False, refused=False, finished=True,
+        start_ms=0, end_ms=10, wall=11.0, operation_id='op-shared', line=1, decision=1, history=None, result_bytes=16,
+    )
+    host = HostProjection(calls=[call], lines={'actor-2': 10},
+                          directories={'actor-1': 'actor-1', 'actor-2': 'actor-2'})
+    items, _ = from_host(host, Steps(conn), {1: ['j']})
+    actor2 = next(row for row in items if row.get('tool') == 'computer_input')
+    assert actor2['exact_step'] is False and actor2['keys'] == []
+    assert actor2['actor'] == 'actor-2'
+
+
+def test_working_state_summary_abstains_on_contradictory_earlier_finish(tmp_path):
+    from harness.viewer.telemetry import HostProjection, working_state_summary
+    from harness.viewer.catalog import RunInfo
+    from types import SimpleNamespace
+
+    run_dir = tmp_path / 'contra'
+    run_dir.mkdir()
+    (run_dir / 'manifest.json').write_text(json.dumps(dict(schema=CAMPAIGN_RUN, session=SESSION, context={}, files={})))
+    fin = SimpleNamespace(actor='actor-1', wall=10.0, fields=dict(event='player-finish', working_state_sha256='a' * 64, request_id='r1'))
+    later = SimpleNamespace(actor='actor-2', wall=20.0, fields=dict(event='working-state-commit', cause='update_plan', ordinal=2, revision=2, working_state_sha256='b' * 64, commit_sha256='c' * 64))
+    host = HostProjection(working_state_events=[fin, later], directories={'actor-1': 'actor-1', 'actor-2': 'actor-2'})
+    info = RunInfo(SESSION, 'contra', tmp_path / 'e.sqlite3', run_dir, {}, {}, {}, 0, 0.0)
+    assert working_state_summary(info, host)['final'] is None
+    # A later untraced actor directory (ordered numerically, not lexically) prevents an earlier finish from being final.
+    fin9 = SimpleNamespace(actor='actor-9', wall=10.0, fields=dict(event='player-finish', working_state_sha256='a' * 64, request_id='r1'))
+    fin10 = SimpleNamespace(actor='actor-10', wall=20.0, fields=dict(event='player-finish', working_state_sha256='b' * 64, request_id='r2'))
+    untraced_host = HostProjection(working_state_events=[fin9], directories={'actor-9': 'actor-9'}, untraced=('actor-10',))
+    assert working_state_summary(info, untraced_host)['final'] is None
+    traced_host = HostProjection(working_state_events=[fin9, fin10], directories={'actor-9': 'actor-9', 'actor-10': 'actor-10'})
+    assert working_state_summary(info, traced_host)['final']['actor'] == 'actor-10'
+
+
+def test_feed_preview_withholds_unc_and_semicolon_paths_and_record_checks_actor(tmp_path):
+    import sqlite3
+    from types import SimpleNamespace
+    from harness.computer.protocol import GEOMETRY_KEYS
+    from harness.evaluation.core.derive import describe_actions
+    from harness.player.contracts import OPERATION_SCHEMA
+    from harness.viewer.catalog import public
+    from harness.viewer.feed import Steps, _receipt_match, from_record, preview
+
+    rendered, _ = preview({'id_or_title': r'\\server\share\dir\file.json', 'other': '/tmp/alpha;secret/state.json'})
+    assert rendered == '{"id_or_title":"[path withheld]","other":"[path withheld]"}'
+    assert public(rendered) == rendered
+    assert public('/tmp/alpha;secret/state.json') == '[path withheld]'
+    assert public('a=/tmp/foo; b=2') == 'a=[path withheld]; b=2'
+    # Plain-text control passes _receipt_match, while pre- and post-serialization redaction both abstain.
+    run = Run(tmp_path / 'rmatch')
+    actor = run.actor()
+    op = run.step(actor, 'input', [{'type': 'text', 'text': 'hello world'}], F('in_play', fill=1), request=False)
+    source = dict(run.records[op]['source'], state='retained')
+    sha = source['sha256']
+    frame = {k: source[k] for k in ('capture_id', 'presented_ms', *GEOMETRY_KEYS)}
+    frame['name'] = 'frame-1.png'
+    receipts = [
+        dict(schema='computer-receipt/2', id=f'{1:032x}', session=SESSION, disposition='delivered', emitted_events=1, reason='fixture', frame=None),
+        dict(schema='computer-receipt/2', id=f'{2:032x}', session=SESSION, disposition='delivered', emitted_events=0, reason='fixture', frame=frame),
+    ]
+    step = SimpleNamespace(actor=actor, seq=1, operation_id=op, source_id=source['source_id'])
+    def check(text_val):
+        actions = [{'type': 'text', 'text': text_val}]
+        args = {'actions': actions}
+        pv, omitted = preview(args)
+        call = SimpleNamespace(tool='computer_input', actor=actor, arguments=args,
+                               result=dict(schema=OPERATION_SCHEMA, session=SESSION, actor_id=actor, seq=1,
+                                           kind='input', status='completed', operation_id=op, source=source, receipts=receipts))
+        shown = {'status': 'ok', 'request_id': 'r1', 'tool_call_id': 'c1', 'arguments_omitted_characters': omitted,
+                 'arguments_preview': pv}
+        return _receipt_match(SESSION, step, 'input', sha, describe_actions(actions), call, shown)
+    assert check('hello world') is True
+    assert check('/tmp/example') is False
+    assert check(r'\server\dir') is False
+
+    conn = sqlite3.connect(':memory:')
+    conn.execute('CREATE TABLE steps (seq INTEGER, operation_id TEXT, actor TEXT, wall REAL, decision INTEGER, game_time INTEGER, mode TEXT, source_id TEXT)')
+    conn.execute('INSERT INTO steps VALUES (1, "op-shared", "actor-1", 10.0, 1, 100, "in_play", "s-1")')
+    conn.execute('CREATE TABLE tool_calls (operation_id TEXT, wall REAL, decision INTEGER, actor TEXT, request_id TEXT, tool_call_id TEXT, tool TEXT, status TEXT, latency_ms INTEGER)')
+    conn.execute('INSERT INTO tool_calls VALUES ("op-shared", 11.0, 1, "actor-2", "r2", "c2", "computer_input", "ok", 5)')
+    conn.execute('CREATE TABLE requests (actor TEXT, request_id TEXT, input_tokens INTEGER, cache_read INTEGER, cache_write INTEGER, output_tokens INTEGER)')
+    items, _ = from_record(conn, Steps(conn), {1: ['j']})
+    step1 = next(row for row in items if row.get('exact_step'))
+    assert step1['actor'] == 'actor-1' and step1['request_id'] is None and step1['tool_call_id'] is None

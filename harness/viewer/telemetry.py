@@ -40,7 +40,7 @@ from harness.jsonio import canonical, strict_loads
 from harness.money import format_usd, is_canonical_usd, parse_usd
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
-from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo, public
+from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo, clip_public, public
 from .curator import FILE, component, opened_directory, read_file, read_rooted, rooted_entries, rooted_status
 
 #: Sums are exact: no provider amount here approaches this many digits.
@@ -446,7 +446,7 @@ def working_state_event(kind, f):
             for line in raw if isinstance(raw, list) else ():
                 if (isinstance(line, dict) and line.get('kind') in plan
                         and isinstance(line.get('text'), str) and line['text'].strip()):
-                    lines.append(dict(kind=line['kind'], text=public(line['text'])[:PLAN_NOTICE_TEXT_LIMIT]))
+                    lines.append(dict(kind=line['kind'], text=clip_public(line['text'], PLAN_NOTICE_TEXT_LIMIT)))
                     if len(lines) == PLAN_NOTICE_LINE_LIMIT:
                         break
             return dict(common, kinds=plan, tokens=count(f.get('tokens')), lines=lines)
@@ -554,12 +554,21 @@ def working_state_summary(info, host):
         return None
     events = host.working_state_events if host else []
     commits = [mark for mark in events if mark.fields['event'] == 'working-state-commit']
-    terminal = next((mark for mark in reversed(events) if mark.fields['event'] == 'player-finish'), None)
+    lifecycle = [mark for mark in events if mark.fields['event'] in ('working-state-commit', 'handoff', 'player-finish')]
+    # Include untraced directories so a later actor without a trace never leaves an earlier finish marked final.
+    all_dirs = sorted((*host.directories.keys(), *host.untraced), key=actor_id_ordinal) if host else []
+    last_dir = all_dirs[-1] if all_dirs else None
+    last_actor = host.directories.get(last_dir) if host and last_dir is not None else None
+    final_mark = None
+    if lifecycle and lifecycle[-1].fields['event'] == 'player-finish':
+        candidate = lifecycle[-1]
+        if last_dir is None or (last_actor is not None and candidate.actor == last_actor):
+            final_mark = candidate
     causes = Counter(mark.fields['cause'] for mark in commits)
     initial = state_metadata(working_state_input(info.run_dir, (), manifest.get('files')))
     return dict(schema=PLAYER_WORKING_STATE, initial=initial,
         latest=None if not commits else dict(**commits[-1].fields, actor=commits[-1].actor, wall_time=commits[-1].wall),
-        final=None if terminal is None else dict(**terminal.fields, actor=terminal.actor, wall_time=terminal.wall),
+        final=None if final_mark is None else dict(**final_mark.fields, actor=final_mark.actor, wall_time=final_mark.wall),
         commits_count=len(commits), commits_by_cause={cause: causes[cause] for cause in COMMIT_CAUSES},
         plan_notices=sum(mark.fields['event'] == 'tail-notice' for mark in events))
 

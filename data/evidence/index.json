@@ -3969,6 +3969,20 @@
       },
       "visibility": "private"
     },
+    "watch-hardening-1710": {
+      "availability": "present",
+      "bytes": 1730141,
+      "cited_by": [
+        "docs/acceptance/2026-12-29-shipped-watch-hardening-and-1695-review-1710.md"
+      ],
+      "files": 25,
+      "manifest_sha256": "da764b267e22ac47a4bf107397f5f65cd5cb70cc20cbbaab01ce3545ee66a14f",
+      "note": "Pre-registered hashed rubric, real-#1695 shipped Watch Chromium captures, DOM/network/CSP audit, and 6 blind Terra Medium replies (#1710, $0 API spend).",
+      "sources": {
+        "watch-review": "watch-hardening-1710-1695"
+      },
+      "visibility": "private"
+    },
     "watch-overlay-1700": {
       "availability": "present",
       "bytes": 15084402,
