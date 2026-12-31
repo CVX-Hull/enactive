@@ -296,17 +296,25 @@ def compile_editorial_plan(
         )
     all_session_receipts: dict[str, dict[str, str]] = {}
     verified_by_path: dict[str, tuple[str, dict[str, str]]] = {}
-    verified_op_refs: set[str] = set()
+    verified_op_receipts: dict[str, dict[str, str]] = {}
     for session_label, session_map in session_receipts.items():
         for ref, row in session_map.items():
             require(ref not in all_session_receipts or all_session_receipts[ref] == row,
                     f"inconsistent historical session receipt {ref}")
             all_session_receipts[ref] = row
             verified_by_path[row["path"]] = (ref, row)
-            verified_op_refs.add(f"op:{row['operation_id']}")
-            verified_op_refs.add(f"op:{session_label}:{row['operation_id']}")
-            if "seq" in row:
-                verified_op_refs.add(f"op:{session_label}:{row['seq']}")
+            op_receipt = {"path": row["path"], "sha256": row["sha256"]}
+            for op_key in (
+                f"op:{row['operation_id']}",
+                f"op:{session_label}:{row['operation_id']}",
+                *((f"op:{session_label}:{row['seq']}",) if "seq" in row else ()),
+            ):
+                require(
+                    op_key not in verified_op_receipts or verified_op_receipts[op_key] == op_receipt,
+                    f"inconsistent historical operation receipt {op_key}",
+                )
+                verified_op_receipts[op_key] = op_receipt
+    verified_op_refs = set(verified_op_receipts)
     capture_inodes: set[tuple[int, int]] = set()
     if source_mode == "historical":
         for cap_path in verified_by_path:
@@ -319,6 +327,8 @@ def compile_editorial_plan(
     def assert_not_capture_alias(candidate: Path, label: str) -> None:
         try:
             cand_stat = os.stat(candidate)
+            with open(candidate, "rb") as _probe:
+                _probe.read(1)
         except OSError as exc:
             raise ContractError(f"{label}: file missing or unreadable: {candidate}: {exc}") from exc
         require(
@@ -383,9 +393,16 @@ def compile_editorial_plan(
                 f"ref_index mismatch for historical capture ({session}, {capture_str})",
             )
             if source_mode == "historical":
+                allowed_for_row = {
+                    f"op:{verified_row['operation_id']}",
+                    f"op:{session}:{verified_row['operation_id']}",
+                }
+                if "seq" in verified_row:
+                    allowed_for_row.add(f"op:{session}:{verified_row['seq']}")
                 require(
-                    op_ref in verified_op_refs,
-                    f"ref_index operation {op_ref} is not verified by historical_sessions for ({session}, {capture_str})",
+                    op_ref in allowed_for_row,
+                    f"ref_index operation {op_ref} does not match capture ({session}, {capture_str}) "
+                    f"operation {verified_row['operation_id']}",
                 )
             ref = op_ref
             game_time = record.get("game_time")
@@ -1081,7 +1098,9 @@ def compile_editorial_plan(
             elif kind == "full_bleed_panel":
                 brief = payload.get("panel_brief")
                 evidence = brief.get("event_evidence") if isinstance(brief, dict) else None
-                assert_not_capture_alias(_resolve_plan_path(payload["image_path"], root), shot_id)
+                resolved_art = _resolve_plan_path(payload["image_path"], root)
+                assert_not_capture_alias(resolved_art, shot_id)
+                payload["image_path"] = str(resolved_art)
                 if isinstance(evidence, dict):
                     for key, val in evidence.items():
                         if key.endswith("_capture") and nonempty(val):
@@ -1107,9 +1126,15 @@ def compile_editorial_plan(
             if isinstance(evidence, dict):
                 for ref in evidence.get("op_refs", ()):
                     require(
-                        ref.startswith("op:") and ref in verified_op_refs,
+                        ref.startswith("op:") and ref in verified_op_receipts,
                         f"{shot['shot_id']}: unknown panel operation {ref}",
                     )
+                    op_verified = verified_op_receipts[ref]
+                    require(ref not in receipts or receipts[ref] == op_verified,
+                            f"inconsistent receipt {ref}")
+                    receipts[ref] = op_verified
+                    if ref not in shot["receipt_refs"]:
+                        shot["receipt_refs"].append(ref)
     elif references:
         for shot in shots_out:
             brief = shot["payload"].get("panel_brief")

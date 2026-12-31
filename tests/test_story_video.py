@@ -1902,7 +1902,7 @@ def test_r5_hardening_op_identity_contestant_quotes_and_panel_hardlinks(tmp_path
         "shot_id": "spot_forged", "kind": "gameplay_spotlight", "start": {"turn": "t1"},
         "session": "s01", "capture": capture_suffix, "roi": [1, 1, 10, 10], "callout": "Check",
     }]
-    with pytest.raises(ContractError, match="not verified by historical_sessions"):
+    with pytest.raises(ContractError, match="does not match capture"):
         compile_editorial_plan(forged_op, asset_root=tmp_path, archive_index=archive_index)
 
     # 2. Historical mode rejects self-attested speech_sources and unverified contestant turns.
@@ -1948,3 +1948,101 @@ def test_r5_hardening_op_identity_contestant_quotes_and_panel_hardlinks(tmp_path
     }]
     with pytest.raises(ContractError, match="cannot reference or alias a capture"):
         compile_editorial_plan(panel_shot, asset_root=tmp_path, archive_index=archive_index)
+
+
+def test_r6_hardening_op_capture_binding_resolved_art_receipts_and_read_error(tmp_path, monkeypatch):
+    from tests.test_evaluation_core import F, Run, write_terminal
+    from tools.story_video.evidence_adapter import verify_receipt_file
+
+    # Build a sealed campaign-run/20 session with TWO distinct operations/captures.
+    run = Run(tmp_path / "runs" / "two-ops")
+    actor = run.actor()
+    run.step(actor, "observe", [], F("in_play", 100))
+    run.step(actor, "observe", [], F("in_play", 105))
+    run_dir = run.finish()
+    seal = run.store.seal_and_close()
+    lock_file = run_dir / "store-read.lock"
+    if lock_file.exists():
+        lock_file.unlink()
+    write_terminal(run_dir, "completed", session=run.session, store_seal=seal)
+
+    rows = sorted(historical_source_receipts(run_dir).values(), key=lambda r: int(r["seq"]))
+    assert len(rows) == 2
+    row1, row2 = rows
+    cap1_suffix = row1["source_id"].rsplit("-", 1)[-1]
+    _tone(tmp_path / "t1.wav", 3.0, 400, 0.1)
+    write_json(tmp_path / "t1.json", {"words": [{"word": "Start", "start_s": 0.1, "end_s": 0.6}]})
+    art_dir = tmp_path / "art"
+    art_dir.mkdir()
+    art_file = art_dir / "panel.png"
+    Image.new("RGB", (320, 180), "#223344").save(art_file)
+
+    base = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "historical",
+        "historical_sessions": {"s01": str(run_dir.relative_to(tmp_path))},
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Start", "verbatim": False, "source_ref": None,
+             "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100},
+        ],
+    }
+
+    # 1. Cross-operation binding rejected: op:s01:<seq2> cannot certify capture 1's source_id/sha256.
+    cross_op = copy.deepcopy(base)
+    cross_op["ref_index"] = {"references": {
+        f"op:s01:{row2['seq']}": {
+            "observed_source_id": row1["source_id"],
+            "text": json.dumps({"source": {"source_id": row1["source_id"], "sha256": row1["sha256"]}}),
+            "game_time": 100,
+        },
+    }}
+    cross_op["shots"] = [{
+        "shot_id": "cross", "kind": "gameplay_spotlight", "start": {"turn": "t1"},
+        "session": "s01", "capture": cap1_suffix, "roi": [1, 1, 10, 10], "callout": "Check",
+    }]
+    with pytest.raises(ContractError, match="does not match capture"):
+        compile_editorial_plan(cross_op, asset_root=tmp_path)
+
+    # 2. full_bleed_panel stores resolved image_path AND 3. attaches cited panel op_ref receipt.
+    valid_panel = copy.deepcopy(base)
+    valid_panel["extra_receipts"] = [{"ref": "panel:p1", "path": "art/panel.png"}]
+    op1_ref = f"op:s01:{row1['seq']}"
+    valid_panel["shots"] = [{
+        "shot_id": "p1", "kind": "full_bleed_panel", "start": {"turn": "t1"},
+        "payload": {"image_path": "art/panel.png", "panel_brief": {
+            "schema": "panel_brief/1", "verdict": "APPROVED",
+            "event_evidence": {"op_refs": [op1_ref]},
+            "observed_state": "s", "spatial_relations": "r", "game_mechanic": "m",
+            "physical_interpretation": "p", "permitted_vs_forbidden": "f",
+        }},
+    }]
+    direction, _, _ = compile_editorial_plan(valid_panel, asset_root=tmp_path)
+    shot = direction["shots"][0]
+    assert Path(shot["payload"]["image_path"]) == art_file.resolve()
+    assert op1_ref in shot["receipt_refs"]
+    assert direction["receipts"][op1_ref]["path"] == row1["path"]
+    assert direction["receipts"][op1_ref]["sha256"] == row1["sha256"]
+
+    # 4. Read denial after successful stat translates to ContractError in both adapter and editorial.
+    import tools.story_video.evidence_adapter as adapter_mod
+
+    monkeypatch.setattr(adapter_mod, "sha256", lambda _p: (_ for _ in ()).throw(PermissionError("simulated read denial")))
+    with pytest.raises(ContractError, match="cannot read receipt file"):
+        verify_receipt_file(art_file, tmp_path)
+
+    monkeypatch.undo()
+    real_open = open
+
+    def deny_open(path, *args, **kwargs):
+        if Path(path) == art_file.resolve():
+            raise PermissionError("simulated read denial")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", deny_open)
+    with pytest.raises(ContractError, match="missing or unreadable"):
+        compile_editorial_plan(valid_panel, asset_root=tmp_path)

@@ -40,7 +40,10 @@ def verify_receipt_file(
             isinstance(expected_sha256, str) and bool(_SHA256.fullmatch(expected_sha256)),
             f"invalid SHA-256 digest for {resolved}",
         )
-    actual = sha256(resolved)
+    try:
+        actual = sha256(resolved)
+    except OSError as exc:
+        raise ContractError(f"cannot read receipt file {resolved}: {exc}") from exc
     if expected_sha256 is not None:
         require(actual == expected_sha256, f"SHA-256 mismatch for {resolved}")
     return {"path": str(resolved), "sha256": actual}
