@@ -2921,6 +2921,104 @@
       },
       "visibility": "private"
     },
+    "m19-offline-screen-1742": {
+      "availability": "present",
+      "bytes": 31147,
+      "cited_by": [
+        "docs/acceptance/2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md"
+      ],
+      "files": 7,
+      "manifest_sha256": "c1a8759b17dc3b76220e4fafeaa089a7508b32d7dc3303e86e6177db82622ad9",
+      "note": "Milestone #19 (#1742) openai/gpt-6-luna 4-request offline modal-batching screen (No-Go, $0.018720655 settled, revoked)",
+      "sources": {
+        ".": "scratch/seal-1742"
+      },
+      "visibility": "private"
+    },
+    "m19-uptake-1690-s01": {
+      "availability": "present",
+      "bytes": 62350402,
+      "cited_by": [
+        "docs/acceptance/2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md"
+      ],
+      "files": 486,
+      "manifest_sha256": "510321b2bc7a6be7dad611f63c7ace52a9233743d8b9857988a1e16b5c2c030f",
+      "note": "Milestone #19 (#1690) single-sitting uptake pilot (clean v1 delivery, unexercised uptake, live #1741 bridge smoke test, revoked $3.0106377)",
+      "sources": {
+        "run": ".runtime/computer-sessions/m19-uptake-1690-s01@678d4765"
+      },
+      "visibility": "private"
+    },
+    "m19-wilderness-1743-678d4765-review": {
+      "availability": "present",
+      "bytes": 11907189,
+      "cited_by": [
+        "docs/acceptance/2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md"
+      ],
+      "files": 12,
+      "manifest_sha256": "a07d3ee70ebfe9f37f1dd08888001f38778e8c0ff609208d64deed6cfa2a7358",
+      "note": "Milestone #19 review pack: revoked spend ledgers, v93 knowledge bundle, evaluate-lineage audit, spectator probes, and #1741 bridge logs",
+      "sources": {
+        ".": "review-pack-1743@678d4765"
+      },
+      "visibility": "private"
+    },
+    "m19-wilderness-1743-678d4765-s01": {
+      "availability": "present",
+      "bytes": 177407217,
+      "cited_by": [
+        "docs/acceptance/2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md"
+      ],
+      "files": 993,
+      "manifest_sha256": "cadae85498cdcf76c35b014ef8a49eda103cb440899e6e68809eef5a07dce407",
+      "note": "Milestone #19 (#1743) fresh #1519 Wilderness default-stat lineage Literberry s01",
+      "sources": {
+        "run": ".runtime/computer-sessions/m19-wilderness-1743-s01@678d4765"
+      },
+      "visibility": "private"
+    },
+    "m19-wilderness-1743-678d4765-s02": {
+      "availability": "present",
+      "bytes": 364695246,
+      "cited_by": [
+        "docs/acceptance/2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md"
+      ],
+      "files": 1831,
+      "manifest_sha256": "1e746bdf337822f8d12443e6b229c0513a02ee0eaae00c26d15ce50d8c13b950",
+      "note": "Milestone #19 (#1743) fresh #1519 Wilderness default-stat lineage Literberry s02",
+      "sources": {
+        "run": ".runtime/computer-sessions/m19-wilderness-1743-s02@678d4765"
+      },
+      "visibility": "private"
+    },
+    "m19-wilderness-1743-678d4765-s03": {
+      "availability": "present",
+      "bytes": 59806413,
+      "cited_by": [
+        "docs/acceptance/2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md"
+      ],
+      "files": 256,
+      "manifest_sha256": "82580b08baa23d3b50e0b1d2d353bc10bcb9607b4e6eb0ba879ce553127c2ad1",
+      "note": "Milestone #19 (#1743) fresh #1519 Wilderness default-stat lineage Literberry s03",
+      "sources": {
+        "run": ".runtime/computer-sessions/m19-wilderness-1743-s03@678d4765"
+      },
+      "visibility": "private"
+    },
+    "m19-wilderness-1743-q4-review": {
+      "availability": "present",
+      "bytes": 2637,
+      "cited_by": [
+        "docs/acceptance/2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "cb471537af303906d7a71ba7cfa8b87ce6ed6999f0ddd2428d35c45f96afa64d",
+      "note": "Milestone #19 (#1743) Q4 evidence receipts across s01-s03 (Literberry)",
+      "sources": {
+        ".": "tools.campaign_evidence package@678d4765"
+      },
+      "visibility": "private"
+    },
     "malvern-trunk-paired-replay-829": {
       "availability": "removed",
       "bytes": 36002169,
