@@ -1802,7 +1802,7 @@ def test_r3_hardening_fixes(tmp_path: Path, monkeypatch):
         assert primer_res['arm_summaries']['cap-20']['sent_images_total'] == 0
         assert primer_res['arm_summaries']['cap-20']['payload_bytes_mean'] is None
         assert primer_res['completed_requests'] == 2
-        assert primer_res['schedule_balance']['incomplete_cycle'] is False
+        assert primer_res['schedule_balance']['incomplete_cycle'] is None
 
     # 7. Live caller passing stop_on_above_hold=False still stops unconditionally on above_hold.
     live_manifest = _build_memory_pair_manifest(
@@ -1893,3 +1893,72 @@ def test_r3_hardening_fixes(tmp_path: Path, monkeypatch):
     with pytest.raises(Exception, match='already exists'):
         run_replay(partial_manifest, pre_out, dry_run=True, runtime_root=tmp_path / 'rt-pre')
     assert pre_ledger.status()['revoked'] is False
+
+
+def test_r5_hardening_sse_primer_lock_lifetime_and_cap_major_balance(tmp_path: Path, monkeypatch):
+    import tools.offline_replay as mod
+
+    # 1. Malformed or unfinished SSE HTTP 200 primer skips its warm follow-up.
+    warm_path, _, _ = _build_image_cap_manifest(
+        tmp_path / 'sse-primer',
+        caps=[20],
+        context_image_block=10,
+        cache_groups=['warm'],
+    )
+    malformed_sse = (
+        b'data: {"id":"p1","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
+        b'data: {broken-json\n\n'
+        b'data: [DONE]\n\n'
+    )
+    unfinished_sse = (
+        b'data: {"id":"p1","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
+    )
+    for tag, body in (('malformed', malformed_sse), ('unfinished', unfinished_sse)):
+        calls = {'n': 0}
+
+        def _resp(payload: dict, _h: dict[str, str], _p: str, _b=body, _c=calls):
+            _c['n'] += 1
+            return 200, {'Content-Type': 'text/event-stream'}, _b
+
+        out_dir = tmp_path / f'out-sse-{tag}'
+        run_replay(warm_path, out_dir, dry_run=True, standin_responder=_resp, stop_on_broker_refusal=False)
+        assert calls['n'] == 1
+        out_rows = [
+            json.loads(line)
+            for line in (out_dir / 'private' / 'requests.jsonl').read_text(encoding='utf-8').splitlines()
+        ]
+        assert out_rows[1]['broker_refusal'] == 'primer-failed'
+        assert out_rows[1]['upstream_dispatched'] is False
+
+    # 2. Output lock stays held during final artifact writes (until after results.json is written).
+    lock_seen_during_write: list[bool] = []
+    orig_write_json = mod._write_json
+
+    def spy_write_json(path: Path, payload: object) -> None:
+        if path.name == 'results.json':
+            lock_seen_during_write.append((path.parent.parent / '.offline-replay.lock').is_file())
+        orig_write_json(path, payload)
+
+    monkeypatch.setattr(mod, '_write_json', spy_write_json)
+    out_lock_check = tmp_path / 'out-lock-lifetime'
+    run_replay(warm_path, out_lock_check, dry_run=True)
+    assert lock_seen_during_write == [True]
+    assert not (out_lock_check / '.offline-replay.lock').exists()
+
+    # 3. cap_major reports cycle fields as None (never claiming a balanced cycle).
+    cm_path, _, _ = _build_image_cap_manifest(
+        tmp_path / 'cm-balance',
+        caps=[59, 20],
+        context_image_block=10,
+        cache_groups=['cold', 'warm'],
+    )
+    cm_data = strict_loads(cm_path.read_text(encoding='utf-8'))
+    cm_data['schedule'] = 'cap_major'
+    base_m = cm_data['moments'][0]
+    cm_data['moments'] = [{**base_m, 'id': f'moment-{i:02d}'} for i in range(1, 5)]
+    _write_json(cm_path, cm_data)
+    cm_res = run_replay(cm_path, tmp_path / 'out-cm', dry_run=True)
+    assert cm_res['schedule_balance']['cycle_length'] is None
+    assert cm_res['schedule_balance']['complete_cycles'] is None
+    assert cm_res['schedule_balance']['incomplete_cycle'] is None
+    assert cm_res['schedule_balance']['slot_order_counts']

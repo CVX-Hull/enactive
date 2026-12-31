@@ -1275,6 +1275,36 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
     error_obj: dict | None = None
 
     decode_errors: list[str] = []
+    sse_done = False
+    sse_malformed_frames = 0
+    if is_sse and body:
+        try:
+            text_body = body.decode('utf-8')
+        except UnicodeDecodeError:
+            sse_malformed_frames += 1
+            text_body = ''
+        if text_body:
+            # Split SSE frames on blank lines after normalizing CRLF/CR line endings.
+            normalized_sse = text_body.replace('\r\n', '\n').replace('\r', '\n')
+            for frame in normalized_sse.split('\n\n'):
+                data_lines = [
+                    line[5:].lstrip(' ')
+                    for line in frame.split('\n')
+                    if line.startswith('data:')
+                ]
+                if not data_lines:
+                    continue
+                payload_str = '\n'.join(data_lines)
+                if payload_str == '[DONE]':
+                    sse_done = True
+                    continue
+                try:
+                    parsed = strict_loads(payload_str, error=ValueError)
+                except ValueError:
+                    sse_malformed_frames += 1
+                    continue
+                if not isinstance(parsed, dict):
+                    sse_malformed_frames += 1
     events = list(response_events(body)) if body else []
     for event in events:
         if isinstance(event.get('id'), str) and response_id is None:
@@ -1431,6 +1461,9 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
         'cached_tokens': cached_tokens,
         'completion_tokens': completion_tokens,
         'reported_cost_usd': None if reported_cost is None else format_usd(reported_cost),
+        'is_sse': is_sse,
+        'sse_done': sse_done,
+        'sse_malformed_frames': sse_malformed_frames,
         'decode_errors': decode_errors,
         'error': (
             str(error_obj.get('code') or error_obj.get('type') or 'provider-error')
@@ -2455,306 +2488,307 @@ def run_replay(
             raise ReplayError(f'output directory is locked by another invocation: {out_path}') from exc
         os.close(lock_fd)
         owns_out_lock = True
+        _check_out_dir_empty(out_path)
         ledger_existed_before = ledger_path.exists()
-        ledger, resolved_auth_id, created_ledger = _open_or_create_ledger(
-            dry_run=dry_run,
-            auth_id=auth_id,
-            ceiling_usd=ceiling_usd,
-            finish_reserve_usd=finish_reserve_usd,
-            expires_minutes=expires_minutes,
-            runtime_root=runtime,
-            out_dir=out_path,
-            manifest=manifest,
-            revoke_on_exit=revoke_on_exit,
-            ledger_path=ledger_path,
-            created_id=planned_auth_id,
-            ledger_holder=ledger_holder,
-        )
-        upstream_override = None
-        if dry_run:
-            standin = StandInUpstream(responder=standin_responder)
-            upstream_override = standin.start()
-        provider, upstream, routing, price, key = _resolve_route_spec(
-            manifest['route'],
-            dry_run=dry_run,
-            upstream_override=upstream_override,
-            provider_override=provider_override,
-            credential_loader=credential_loader,
-        )
-        model_cfg = manifest['route']['model']
-        route = ProviderRoute(
-            'player',
-            provider,
-            upstream,
-            key,
-            {model_cfg['id']: price},
-            routing=routing,
-            max_output_tokens=model_cfg['maxTokens'],
-            absolute_timeout=float(manifest['route'].get('request_timeout_seconds', 120.0)),
-        )
-        broker = SpendBroker(ledger, {'player': route})
-        broker.start()
-        route_path = next(iter(sorted(provider.routes)))
-        timeout_seconds = float(manifest['route'].get('request_timeout_seconds', 120.0))
+        try:
+            ledger, resolved_auth_id, created_ledger = _open_or_create_ledger(
+                dry_run=dry_run,
+                auth_id=auth_id,
+                ceiling_usd=ceiling_usd,
+                finish_reserve_usd=finish_reserve_usd,
+                expires_minutes=expires_minutes,
+                runtime_root=runtime,
+                out_dir=out_path,
+                manifest=manifest,
+                revoke_on_exit=revoke_on_exit,
+                ledger_path=ledger_path,
+                created_id=planned_auth_id,
+                ledger_holder=ledger_holder,
+            )
+            upstream_override = None
+            if dry_run:
+                standin = StandInUpstream(responder=standin_responder)
+                upstream_override = standin.start()
+            provider, upstream, routing, price, key = _resolve_route_spec(
+                manifest['route'],
+                dry_run=dry_run,
+                upstream_override=upstream_override,
+                provider_override=provider_override,
+                credential_loader=credential_loader,
+            )
+            model_cfg = manifest['route']['model']
+            route = ProviderRoute(
+                'player',
+                provider,
+                upstream,
+                key,
+                {model_cfg['id']: price},
+                routing=routing,
+                max_output_tokens=model_cfg['maxTokens'],
+                absolute_timeout=float(manifest['route'].get('request_timeout_seconds', 120.0)),
+            )
+            broker = SpendBroker(ledger, {'player': route})
+            broker.start()
+            route_path = next(iter(sorted(provider.routes)))
+            timeout_seconds = float(manifest['route'].get('request_timeout_seconds', 120.0))
 
-        for index, item in enumerate(prepared_plan, 1):
-            suffix = 'primer' if item['is_primer'] else 'meas'
-            request_id = f'{manifest["id"]}-{index:03d}-{item["moment_id"]}-{item["arm"]}-{item["cache_group"]}-{suffix}'
-            if _CORRELATION.fullmatch(request_id) is None:
-                request_id = f'replay-{index:04d}-{secrets.token_hex(4)}'
-            item['request_id'] = request_id
+            for index, item in enumerate(prepared_plan, 1):
+                suffix = 'primer' if item['is_primer'] else 'meas'
+                request_id = f'{manifest["id"]}-{index:03d}-{item["moment_id"]}-{item["arm"]}-{item["cache_group"]}-{suffix}'
+                if _CORRELATION.fullmatch(request_id) is None:
+                    request_id = f'replay-{index:04d}-{secrets.token_hex(4)}'
+                item['request_id'] = request_id
 
-            session_group = item['session_group']
-            cap = capabilities_by_group.get(session_group)
-            if cap is None:
-                session = secrets.token_hex(16)
-                cap = broker.issue_token('player', session, actor_id='actor-1', route='player')
-                capabilities_by_group[session_group] = cap
-                tokens_issued.append(cap['token'])
-            session = cap['session']
-            broker_url = cap['base_url']
+                session_group = item['session_group']
+                cap = capabilities_by_group.get(session_group)
+                if cap is None:
+                    session = secrets.token_hex(16)
+                    cap = broker.issue_token('player', session, actor_id='actor-1', route='player')
+                    capabilities_by_group[session_group] = cap
+                    tokens_issued.append(cap['token'])
+                session = cap['session']
+                broker_url = cap['base_url']
 
-            img_stats = item['img_stats']
-            body = item['body']
-            payload_bytes = len(body)
-            pre_wire_sha256 = item['pre_wire_sha256']
-            expected_post_bytes = item['expected_post_bytes']
-            expected_post_sha256 = item['expected_post_sha256']
+                img_stats = item['img_stats']
+                body = item['body']
+                payload_bytes = len(body)
+                pre_wire_sha256 = item['pre_wire_sha256']
+                expected_post_bytes = item['expected_post_bytes']
+                expected_post_sha256 = item['expected_post_sha256']
 
-            if not item['is_primer'] and session_group in failed_primer_sessions:
-                skipped_row: dict[str, Any] = {
+                if not item['is_primer'] and session_group in failed_primer_sessions:
+                    skipped_row: dict[str, Any] = {
+                        'request_id': request_id,
+                        'session': session,
+                        'moment_id': item['moment_id'],
+                        'arm': item['arm'],
+                        'cache_group': item['cache_group'],
+                        'is_primer': False,
+                        'continuation_mode': item['continuation_mode'],
+                        'first_turn_only': True,
+                        'executed_tool_calls': 0,
+                        'model': item['payload_model'],
+                        'service_tier': item['payload_service_tier'],
+                        'payload_bytes': None,
+                        'wire_sha256': pre_wire_sha256,
+                        'pre_broker_payload_bytes': None,
+                        'pre_broker_wire_sha256': pre_wire_sha256,
+                        'expected_post_broker_payload_bytes': None,
+                        'expected_post_broker_wire_sha256': expected_post_sha256,
+                        'post_broker_payload_bytes': None,
+                        'post_broker_wire_sha256': None,
+                        'post_broker_source': None,
+                        'sent_images': 0,
+                        'omitted_images': 0,
+                        'webp_images': 0,
+                        'png_images': 0,
+                        'other_images': 0,
+                        'transcoded_webp_images': 0,
+                        'http_status': None,
+                        'broker_refusal': 'primer-failed',
+                        'transport_error': None,
+                        'upstream_dispatched': False,
+                        'headers_ms': None,
+                        'ttft_ms': None,
+                        'total_ms': None,
+                        'backend_model': None,
+                        'reported_provider': None,
+                        'applied_service_tier': None,
+                        'provider_response_id': None,
+                        'stop_reason': None,
+                        'tool_calls': [],
+                        'text_parts': [],
+                        'thinking_chars': 0,
+                        'raw_usage': None,
+                        'prompt_tokens': None,
+                        'cached_tokens': None,
+                        'completion_tokens': None,
+                        'reported_cost_usd': None,
+                        'schema_valid': False,
+                        'schema_errors': ['primer-failed'],
+                        'error': 'primer-failed',
+                        'hold_id': None,
+                        'hold_state': None,
+                        'hold_usd': None,
+                        'settled_usd': None,
+                        'above_hold': False,
+                    }
+                    if manifest['mode'] == 'image-cap':
+                        skipped_row['max_context_images'] = item['cap']
+                        skipped_row['eviction_policy'] = img_stats['eviction_policy']
+                        skipped_row['context_image_block'] = img_stats['context_image_block']
+                        skipped_row['protected_images'] = img_stats['protected_images']
+                        skipped_row['input_images'] = img_stats['input_images']
+                        skipped_row['omission_marker_count'] = len(img_stats['markers'])
+                    rows.append(skipped_row)
+                    rows_by_request[request_id] = skipped_row
+                    continue
+
+                before_capture = standin.capture_count() if standin is not None else 0
+                wire_result = _send_via_broker(
+                    broker_url,
+                    route_path,
+                    body,
+                    actor_id='actor-1',
+                    request_id=request_id,
+                    timeout_seconds=timeout_seconds,
+                )
+                observed_post = standin.latest_capture_since(before_capture) if standin is not None else None
+                # Decode body even on non-200 / truncated responses when upstream was dispatched so reported charges stay visible.
+                should_decode = bool(wire_result['body']) and wire_result['upstream_dispatched'] is not False
+                if should_decode:
+                    decoded = _decode_response(wire_result['content_type'], wire_result['body'], provider)
+                else:
+                    decoded = {
+                        'backend_model': None,
+                        'reported_provider': None,
+                        'applied_service_tier': None,
+                        'provider_response_id': None,
+                        'stop_reason': None,
+                        'tool_calls': [],
+                        'text_parts': [],
+                        'thinking_chars': 0,
+                        'raw_usage': None,
+                        'prompt_tokens': None,
+                        'cached_tokens': None,
+                        'completion_tokens': None,
+                        'reported_cost_usd': None,
+                        'decode_errors': [],
+                        'error': None,
+                    }
+                if wire_result['http_status'] == 200 and wire_result['transport_error'] is None:
+                    schema_valid, schema_errors = validate_tool_calls(
+                        decoded['tool_calls'],
+                        manifest['tool_schemas'],
+                        require_tool_call=item['require_tool_call'],
+                    )
+                    if decoded['decode_errors']:
+                        schema_valid = False
+                        schema_errors.extend(decoded['decode_errors'])
+                else:
+                    schema_valid = False
+                    err_label = (
+                        wire_result['broker_refusal']
+                        or wire_result['transport_error']
+                        or decoded['error']
+                        or f'http-{wire_result["http_status"]}'
+                    )
+                    decoded['error'] = err_label
+                    schema_errors = [err_label]
+
+                hold = _reconcile_hold(ledger, session, request_id)
+                row: dict[str, Any] = {
                     'request_id': request_id,
                     'session': session,
                     'moment_id': item['moment_id'],
                     'arm': item['arm'],
                     'cache_group': item['cache_group'],
-                    'is_primer': False,
+                    'is_primer': bool(item['is_primer']),
                     'continuation_mode': item['continuation_mode'],
                     'first_turn_only': True,
                     'executed_tool_calls': 0,
                     'model': item['payload_model'],
                     'service_tier': item['payload_service_tier'],
-                    'payload_bytes': None,
+                    'payload_bytes': payload_bytes,
                     'wire_sha256': pre_wire_sha256,
-                    'pre_broker_payload_bytes': None,
+                    'pre_broker_payload_bytes': payload_bytes,
                     'pre_broker_wire_sha256': pre_wire_sha256,
-                    'expected_post_broker_payload_bytes': None,
+                    'expected_post_broker_payload_bytes': expected_post_bytes,
                     'expected_post_broker_wire_sha256': expected_post_sha256,
-                    'post_broker_payload_bytes': None,
-                    'post_broker_wire_sha256': None,
-                    'post_broker_source': None,
-                    'sent_images': 0,
-                    'omitted_images': 0,
-                    'webp_images': 0,
-                    'png_images': 0,
-                    'other_images': 0,
-                    'transcoded_webp_images': 0,
-                    'http_status': None,
-                    'broker_refusal': 'primer-failed',
-                    'transport_error': None,
-                    'upstream_dispatched': False,
-                    'headers_ms': None,
-                    'ttft_ms': None,
-                    'total_ms': None,
-                    'backend_model': None,
-                    'reported_provider': None,
-                    'applied_service_tier': None,
-                    'provider_response_id': None,
-                    'stop_reason': None,
-                    'tool_calls': [],
-                    'text_parts': [],
-                    'thinking_chars': 0,
-                    'raw_usage': None,
-                    'prompt_tokens': None,
-                    'cached_tokens': None,
-                    'completion_tokens': None,
-                    'reported_cost_usd': None,
-                    'schema_valid': False,
-                    'schema_errors': ['primer-failed'],
-                    'error': 'primer-failed',
-                    'hold_id': None,
-                    'hold_state': None,
-                    'hold_usd': None,
-                    'settled_usd': None,
-                    'above_hold': False,
+                    'post_broker_payload_bytes': observed_post['body_bytes'] if observed_post else None,
+                    'post_broker_wire_sha256': observed_post['body_sha256'] if observed_post else None,
+                    'post_broker_source': 'standin-observed' if observed_post else None,
+                    'sent_images': img_stats['sent_images'],
+                    'omitted_images': img_stats['omitted_images'],
+                    'webp_images': img_stats['webp_images'],
+                    'png_images': img_stats['png_images'],
+                    'other_images': img_stats['other_images'],
+                    'transcoded_webp_images': img_stats['transcoded_webp_images'],
+                    'http_status': wire_result['http_status'],
+                    'broker_refusal': wire_result['broker_refusal'],
+                    'transport_error': wire_result['transport_error'],
+                    'upstream_dispatched': wire_result['upstream_dispatched'],
+                    'headers_ms': wire_result['headers_ms'],
+                    'ttft_ms': wire_result['ttft_ms'],
+                    'total_ms': wire_result['total_ms'],
+                    'backend_model': decoded['backend_model'],
+                    'reported_provider': decoded['reported_provider'],
+                    'applied_service_tier': decoded['applied_service_tier'],
+                    'provider_response_id': decoded['provider_response_id'],
+                    'stop_reason': decoded['stop_reason'],
+                    'tool_calls': [
+                        {
+                            'id': call['id'],
+                            'name': call['name'],
+                            'arguments': call['arguments'],
+                            'parse_error': call['parse_error'],
+                        }
+                        for call in decoded['tool_calls']
+                    ],
+                    'text_parts': decoded['text_parts'],
+                    'thinking_chars': decoded['thinking_chars'],
+                    'raw_usage': decoded['raw_usage'],
+                    'prompt_tokens': decoded['prompt_tokens'],
+                    'cached_tokens': decoded['cached_tokens'],
+                    'completion_tokens': decoded['completion_tokens'],
+                    'reported_cost_usd': decoded['reported_cost_usd'],
+                    'schema_valid': schema_valid,
+                    'schema_errors': schema_errors,
+                    'error': decoded['error'],
+                    'hold_id': hold['hold_id'] if hold else None,
+                    'hold_state': hold['hold_state'] if hold else None,
+                    'hold_usd': hold['hold_usd'] if hold else None,
+                    'settled_usd': hold['settled_usd'] if hold else None,
+                    'above_hold': hold['above_hold'] if hold else False,
                 }
+                if item['exposure'] is not None:
+                    row['exposure'] = item['exposure']
                 if manifest['mode'] == 'image-cap':
-                    skipped_row['max_context_images'] = item['cap']
-                    skipped_row['eviction_policy'] = img_stats['eviction_policy']
-                    skipped_row['context_image_block'] = img_stats['context_image_block']
-                    skipped_row['protected_images'] = img_stats['protected_images']
-                    skipped_row['input_images'] = img_stats['input_images']
-                    skipped_row['omission_marker_count'] = len(img_stats['markers'])
-                rows.append(skipped_row)
-                rows_by_request[request_id] = skipped_row
-                continue
-
-            before_capture = standin.capture_count() if standin is not None else 0
-            wire_result = _send_via_broker(
-                broker_url,
-                route_path,
-                body,
-                actor_id='actor-1',
-                request_id=request_id,
-                timeout_seconds=timeout_seconds,
-            )
-            observed_post = standin.latest_capture_since(before_capture) if standin is not None else None
-            # Decode body even on non-200 / truncated responses when upstream was dispatched so reported charges stay visible.
-            should_decode = bool(wire_result['body']) and wire_result['upstream_dispatched'] is not False
-            if should_decode:
-                decoded = _decode_response(wire_result['content_type'], wire_result['body'], provider)
-            else:
-                decoded = {
-                    'backend_model': None,
-                    'reported_provider': None,
-                    'applied_service_tier': None,
-                    'provider_response_id': None,
-                    'stop_reason': None,
-                    'tool_calls': [],
-                    'text_parts': [],
-                    'thinking_chars': 0,
-                    'raw_usage': None,
-                    'prompt_tokens': None,
-                    'cached_tokens': None,
-                    'completion_tokens': None,
-                    'reported_cost_usd': None,
-                    'decode_errors': [],
-                    'error': None,
-                }
-            if wire_result['http_status'] == 200 and wire_result['transport_error'] is None:
-                schema_valid, schema_errors = validate_tool_calls(
-                    decoded['tool_calls'],
-                    manifest['tool_schemas'],
-                    require_tool_call=item['require_tool_call'],
+                    row['max_context_images'] = item['cap']
+                    row['eviction_policy'] = img_stats['eviction_policy']
+                    row['context_image_block'] = img_stats['context_image_block']
+                    row['protected_images'] = img_stats['protected_images']
+                    row['input_images'] = img_stats['input_images']
+                    row['omission_marker_count'] = len(img_stats['markers'])
+                rows.append(row)
+                rows_by_request[request_id] = row
+                primer_completed = (
+                    wire_result['http_status'] == 200
+                    and wire_result['transport_error'] is None
+                    and wire_result['broker_refusal'] is None
+                    and decoded['error'] is None
+                    and not decoded['decode_errors']
+                    and decoded['stop_reason'] is not None
+                    and (
+                        not decoded['is_sse']
+                        or (decoded['sse_done'] is True and decoded['sse_malformed_frames'] == 0)
+                    )
                 )
-                if decoded['decode_errors']:
-                    schema_valid = False
-                    schema_errors.extend(decoded['decode_errors'])
-            else:
-                schema_valid = False
-                err_label = (
-                    wire_result['broker_refusal']
-                    or wire_result['transport_error']
-                    or decoded['error']
-                    or f'http-{wire_result["http_status"]}'
-                )
-                decoded['error'] = err_label
-                schema_errors = [err_label]
+                if item['is_primer'] and not primer_completed:
+                    failed_primer_sessions.add(session_group)
 
-            hold = _reconcile_hold(ledger, session, request_id)
-            row: dict[str, Any] = {
-                'request_id': request_id,
-                'session': session,
-                'moment_id': item['moment_id'],
-                'arm': item['arm'],
-                'cache_group': item['cache_group'],
-                'is_primer': bool(item['is_primer']),
-                'continuation_mode': item['continuation_mode'],
-                'first_turn_only': True,
-                'executed_tool_calls': 0,
-                'model': item['payload_model'],
-                'service_tier': item['payload_service_tier'],
-                'payload_bytes': payload_bytes,
-                'wire_sha256': pre_wire_sha256,
-                'pre_broker_payload_bytes': payload_bytes,
-                'pre_broker_wire_sha256': pre_wire_sha256,
-                'expected_post_broker_payload_bytes': expected_post_bytes,
-                'expected_post_broker_wire_sha256': expected_post_sha256,
-                'post_broker_payload_bytes': observed_post['body_bytes'] if observed_post else None,
-                'post_broker_wire_sha256': observed_post['body_sha256'] if observed_post else None,
-                'post_broker_source': 'standin-observed' if observed_post else None,
-                'sent_images': img_stats['sent_images'],
-                'omitted_images': img_stats['omitted_images'],
-                'webp_images': img_stats['webp_images'],
-                'png_images': img_stats['png_images'],
-                'other_images': img_stats['other_images'],
-                'transcoded_webp_images': img_stats['transcoded_webp_images'],
-                'http_status': wire_result['http_status'],
-                'broker_refusal': wire_result['broker_refusal'],
-                'transport_error': wire_result['transport_error'],
-                'upstream_dispatched': wire_result['upstream_dispatched'],
-                'headers_ms': wire_result['headers_ms'],
-                'ttft_ms': wire_result['ttft_ms'],
-                'total_ms': wire_result['total_ms'],
-                'backend_model': decoded['backend_model'],
-                'reported_provider': decoded['reported_provider'],
-                'applied_service_tier': decoded['applied_service_tier'],
-                'provider_response_id': decoded['provider_response_id'],
-                'stop_reason': decoded['stop_reason'],
-                'tool_calls': [
-                    {
-                        'id': call['id'],
-                        'name': call['name'],
-                        'arguments': call['arguments'],
-                        'parse_error': call['parse_error'],
-                    }
-                    for call in decoded['tool_calls']
-                ],
-                'text_parts': decoded['text_parts'],
-                'thinking_chars': decoded['thinking_chars'],
-                'raw_usage': decoded['raw_usage'],
-                'prompt_tokens': decoded['prompt_tokens'],
-                'cached_tokens': decoded['cached_tokens'],
-                'completion_tokens': decoded['completion_tokens'],
-                'reported_cost_usd': decoded['reported_cost_usd'],
-                'schema_valid': schema_valid,
-                'schema_errors': schema_errors,
-                'error': decoded['error'],
-                'hold_id': hold['hold_id'] if hold else None,
-                'hold_state': hold['hold_state'] if hold else None,
-                'hold_usd': hold['hold_usd'] if hold else None,
-                'settled_usd': hold['settled_usd'] if hold else None,
-                'above_hold': hold['above_hold'] if hold else False,
-            }
-            if item['exposure'] is not None:
-                row['exposure'] = item['exposure']
-            if manifest['mode'] == 'image-cap':
-                row['max_context_images'] = item['cap']
-                row['eviction_policy'] = img_stats['eviction_policy']
-                row['context_image_block'] = img_stats['context_image_block']
-                row['protected_images'] = img_stats['protected_images']
-                row['input_images'] = img_stats['input_images']
-                row['omission_marker_count'] = len(img_stats['markers'])
-            rows.append(row)
-            rows_by_request[request_id] = row
-            primer_completed = (
-                wire_result['http_status'] == 200
-                and wire_result['transport_error'] is None
-                and wire_result['broker_refusal'] is None
-                and decoded['error'] is None
-                and not decoded['decode_errors']
-                and (
-                    decoded['stop_reason'] is not None
-                    or bool(decoded['tool_calls'])
-                    or bool(decoded['text_parts'])
-                )
-            )
-            if item['is_primer'] and not primer_completed:
-                failed_primer_sessions.add(session_group)
-
-            # Fail closed before the next paid dispatch if a dispatched hold did not reach a terminal state.
-            if wire_result['upstream_dispatched'] is not False and (
-                hold is None or hold['hold_state'] not in _TERMINAL_HOLD_STATES
-            ):
-                stopped_reason = f'non-terminal-hold:{request_id}'
-                break
-            if hold is not None and hold['hold_state'] not in _TERMINAL_HOLD_STATES:
-                stopped_reason = f'non-terminal-hold:{request_id}'
-                break
-            if (not dry_run or stop_on_above_hold) and row['above_hold']:
-                stopped_reason = f'above-hold:{request_id}'
-                break
-            if stop_on_broker_refusal and wire_result['broker_refusal'] in (
-                'envelope-exhausted',
-                'spend-reserve-reached',
-                'broker-revoked',
-                'envelope-revoked',
-                'envelope-expired',
-            ):
-                stopped_reason = f'broker-refusal:{wire_result["broker_refusal"]}'
-                break
-    finally:
-        try:
+                # Fail closed before the next paid dispatch if a dispatched hold did not reach a terminal state.
+                if wire_result['upstream_dispatched'] is not False and (
+                    hold is None or hold['hold_state'] not in _TERMINAL_HOLD_STATES
+                ):
+                    stopped_reason = f'non-terminal-hold:{request_id}'
+                    break
+                if hold is not None and hold['hold_state'] not in _TERMINAL_HOLD_STATES:
+                    stopped_reason = f'non-terminal-hold:{request_id}'
+                    break
+                if (not dry_run or stop_on_above_hold) and row['above_hold']:
+                    stopped_reason = f'above-hold:{request_id}'
+                    break
+                if stop_on_broker_refusal and wire_result['broker_refusal'] in (
+                    'envelope-exhausted',
+                    'spend-reserve-reached',
+                    'broker-revoked',
+                    'envelope-revoked',
+                    'envelope-expired',
+                ):
+                    stopped_reason = f'broker-refusal:{wire_result["broker_refusal"]}'
+                    break
+        finally:
             active_ledger = ledger if ledger is not None else (ledger_holder[0] if ledger_holder else None)
             if (
                 active_ledger is None
@@ -2780,104 +2814,112 @@ def run_replay(
                     or (active_ledger is not None and auth_id is None and owns_out_lock and not ledger_existed_before)
                 ),
             )
-        finally:
-            if owns_out_lock:
-                try:
-                    out_lock_path.unlink()
-                except FileNotFoundError:
-                    pass
 
-    assert ledger is not None
-    ledger_status = ledger.status(include_holds=True)
-    holds_by_key = {
-        (hold['session'], hold['request_id']): hold
-        for hold in ledger_status.get('holds', [])
-        if hold.get('session') and hold.get('request_id')
-    }
-    for row in rows:
-        hold = holds_by_key.get((row['session'], row['request_id']))
-        if hold is None:
-            continue
-        diag = strict_loads(hold['diagnostic_json']) if hold.get('diagnostic_json') else {}
-        row['hold_id'] = hold['hold_id']
-        row['hold_state'] = hold['state']
-        row['hold_usd'] = hold['hold_usd']
-        row['settled_usd'] = hold['settled_usd']
-        row['above_hold'] = bool(diag.get('above_hold')) if isinstance(diag, dict) else False
-
-    arms_order = manifest['arms'] if manifest['mode'] == 'memory-pair' else [f'cap-{cap}' for cap in manifest['caps']]
-    summaries = {
-        arm: _summarize_arm(
-            [row for row in rows if row['arm'] == arm],
-            include_image_metrics=(manifest['mode'] == 'image-cap'),
-        )
-        for arm in arms_order
-    }
-    measured_count = sum(1 for row in rows if not row['is_primer'])
-    primer_count = sum(1 for row in rows if row['is_primer'])
-    results = {
-        'schema': RESULTS_SCHEMA,
-        'mode': manifest['mode'],
-        'execution_mode': 'dry-run' if dry_run else 'run',
-        'manifest_id': manifest['id'],
-        'manifest_sha256': manifest['manifest_sha256'],
-        'tools_sha256': manifest['tools_sha256'],
-        'rubric_sha256': manifest['rubric_sha256'],
-        'freezes': manifest['freezes'],
-        'seed': manifest['seed'],
-        'authorization_id': resolved_auth_id,
-        'revoked_on_exit': bool(ledger_status['revoked']),
-        'stopped_reason': stopped_reason,
-        'planned_requests': len(prepared_plan),
-        'completed_requests': len(rows),
-        'measured_requests': measured_count,
-        'primer_requests': primer_count,
-        'arm_summaries': summaries,
-        'results': rows,
-    }
-    if manifest['mode'] == 'memory-pair':
-        results['length_match'] = {
-            moment['id']: moment['length_match']
-            for moment in manifest['moments']
+        assert ledger is not None
+        ledger_status = ledger.status(include_holds=True)
+        holds_by_key = {
+            (hold['session'], hold['request_id']): hold
+            for hold in ledger_status.get('holds', [])
+            if hold.get('session') and hold.get('request_id')
         }
-    else:
-        results['schedule'] = manifest['schedule']
-        results['cache_groups'] = manifest['cache_groups']
-        results['eviction_policy'] = manifest['eviction_policy']
-        results['context_image_block'] = manifest['context_image_block']
-        caps_n = len(manifest['caps'])
-        order_cycles = 2 if len(manifest['cache_groups']) > 1 else 1
-        cycle_len = caps_n * order_cycles
-        slot_order_counts: dict[str, int] = defaultdict(int)
-        by_m: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for entry in prepared_plan:
-            if not entry['is_primer']:
-                by_m[entry['moment_id']].append(entry)
-        for m_entries in by_m.values():
-            cap_order = list(dict.fromkeys(e['cap'] for e in m_entries))
-            for slot_idx, cap_val in enumerate(cap_order):
-                first_group = next(e['cache_group'] for e in m_entries if e['cap'] == cap_val)
-                slot_order_counts[f'cap-{cap_val}:slot-{slot_idx}:first-{first_group}'] += 1
-        n_moments = len(manifest['moments'])
-        results['schedule_balance'] = {
-            'cycle_length': cycle_len,
-            'complete_cycles': n_moments // cycle_len,
-            'incomplete_cycle': (n_moments % cycle_len) != 0,
-            'slot_order_counts': dict(sorted(slot_order_counts.items())),
+        for row in rows:
+            hold = holds_by_key.get((row['session'], row['request_id']))
+            if hold is None:
+                continue
+            diag = strict_loads(hold['diagnostic_json']) if hold.get('diagnostic_json') else {}
+            row['hold_id'] = hold['hold_id']
+            row['hold_state'] = hold['state']
+            row['hold_usd'] = hold['hold_usd']
+            row['settled_usd'] = hold['settled_usd']
+            row['above_hold'] = bool(diag.get('above_hold')) if isinstance(diag, dict) else False
+
+        arms_order = manifest['arms'] if manifest['mode'] == 'memory-pair' else [f'cap-{cap}' for cap in manifest['caps']]
+        summaries = {
+            arm: _summarize_arm(
+                [row for row in rows if row['arm'] == arm],
+                include_image_metrics=(manifest['mode'] == 'image-cap'),
+            )
+            for arm in arms_order
         }
+        measured_count = sum(1 for row in rows if not row['is_primer'])
+        primer_count = sum(1 for row in rows if row['is_primer'])
+        results = {
+            'schema': RESULTS_SCHEMA,
+            'mode': manifest['mode'],
+            'execution_mode': 'dry-run' if dry_run else 'run',
+            'manifest_id': manifest['id'],
+            'manifest_sha256': manifest['manifest_sha256'],
+            'tools_sha256': manifest['tools_sha256'],
+            'rubric_sha256': manifest['rubric_sha256'],
+            'freezes': manifest['freezes'],
+            'seed': manifest['seed'],
+            'authorization_id': resolved_auth_id,
+            'revoked_on_exit': bool(ledger_status['revoked']),
+            'stopped_reason': stopped_reason,
+            'planned_requests': len(prepared_plan),
+            'completed_requests': len(rows),
+            'measured_requests': measured_count,
+            'primer_requests': primer_count,
+            'arm_summaries': summaries,
+            'results': rows,
+        }
+        if manifest['mode'] == 'memory-pair':
+            results['length_match'] = {
+                moment['id']: moment['length_match']
+                for moment in manifest['moments']
+            }
+        else:
+            results['schedule'] = manifest['schedule']
+            results['cache_groups'] = manifest['cache_groups']
+            results['eviction_policy'] = manifest['eviction_policy']
+            results['context_image_block'] = manifest['context_image_block']
+            slot_order_counts: dict[str, int] = defaultdict(int)
+            by_m: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for entry in prepared_plan:
+                if not entry['is_primer']:
+                    by_m[entry['moment_id']].append(entry)
+            for m_entries in by_m.values():
+                cap_order = list(dict.fromkeys(e['cap'] for e in m_entries))
+                for slot_idx, cap_val in enumerate(cap_order):
+                    first_group = next(e['cache_group'] for e in m_entries if e['cap'] == cap_val)
+                    slot_order_counts[f'cap-{cap_val}:slot-{slot_idx}:first-{first_group}'] += 1
+            if manifest['schedule'] == 'balanced':
+                caps_n = len(manifest['caps'])
+                order_cycles = 2 if len(manifest['cache_groups']) > 1 else 1
+                cycle_len = caps_n * order_cycles
+                n_moments = len(manifest['moments'])
+                results['schedule_balance'] = {
+                    'cycle_length': cycle_len,
+                    'complete_cycles': n_moments // cycle_len,
+                    'incomplete_cycle': (n_moments % cycle_len) != 0,
+                    'slot_order_counts': dict(sorted(slot_order_counts.items())),
+                }
+            else:
+                results['schedule_balance'] = {
+                    'cycle_length': None,
+                    'complete_cycles': None,
+                    'incomplete_cycle': None,
+                    'slot_order_counts': dict(sorted(slot_order_counts.items())),
+                }
 
-    _write_json(out_path / 'private' / 'results.json', results)
-    _write_jsonl(out_path / 'private' / 'requests.jsonl', rows)
-    _write_json(out_path / 'private' / 'ledger-status.json', ledger_status)
+        _write_json(out_path / 'private' / 'results.json', results)
+        _write_jsonl(out_path / 'private' / 'requests.jsonl', rows)
+        _write_json(out_path / 'private' / 'ledger-status.json', ledger_status)
 
-    if manifest['mode'] == 'memory-pair' and stopped_reason is None and len(rows) == len(prepared_plan):
-        _blind_packet, blind_text, blind_key = _build_blind_artifacts(manifest, prepared_plan, rows_by_request)
-        blind_path = out_path / 'blind' / 'packets.json'
-        blind_path.parent.mkdir(parents=True, exist_ok=True)
-        blind_path.write_text(blind_text, encoding='utf-8')
-        _write_json(out_path / 'private' / 'blind-key.json', blind_key)
+        if manifest['mode'] == 'memory-pair' and stopped_reason is None and len(rows) == len(prepared_plan):
+            _blind_packet, blind_text, blind_key = _build_blind_artifacts(manifest, prepared_plan, rows_by_request)
+            blind_path = out_path / 'blind' / 'packets.json'
+            blind_path.parent.mkdir(parents=True, exist_ok=True)
+            blind_path.write_text(blind_text, encoding='utf-8')
+            _write_json(out_path / 'private' / 'blind-key.json', blind_key)
 
-    return results
+        return results
+    finally:
+        if owns_out_lock:
+            try:
+                out_lock_path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def _parse_caps(raw: str | None) -> list[int] | None:
