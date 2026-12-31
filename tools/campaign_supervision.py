@@ -44,7 +44,14 @@ from tools.credentials import credential
 from tools.lineage_head import SUPERVISOR_LAUNCH_SCHEMA, Lineage, hold_supervisor_live
 from tools.spend_authorization import LIVE_STATES, CommitmentIncrease, Ledger, _usd_context
 from tools.curator_host.providers import player_provider_spec
-from tools.spend_broker import ProviderRoute, SpendBroker, concurrent_hold_floor_usd, parse_commitment_stop_usd
+from tools.spend_broker import (
+    ProviderRoute,
+    SpendBroker,
+    concurrent_hold_floor_usd,
+    effective_prompt_ceiling,
+    parse_commitment_stop_usd,
+    validate_finish_reserve_usd,
+)
 
 PAUSE_REPLY_SECONDS = 1.5
 REAP_GRACE_SECONDS = 15.0
@@ -290,29 +297,52 @@ def _no_credential(name: str) -> str:
     raise ValueError(f'A loopback upstream override never reads the {name} credential')
 
 
-def _commitment_stop_floor(route: dict, config: dict | None) -> Decimal:
-    """Compute the concurrent active-lane hold floor without reading any credential."""
+def _stand_in_player_route(route: dict) -> ProviderRoute:
+    """Build the pinned foreground player route with a sentinel key (zero credential reads)."""
     model = route['model']
     provider, _key_name, upstream, routing, price = player_provider_spec(route)
-    routes = {
-        'player': ProviderRoute('player', provider, upstream, STAND_IN_KEY,
-                                {model['id']: price}, routing=routing, max_output_tokens=model['maxTokens'],
-                                absolute_timeout=route['request_timeout_seconds'])
-    }
+    return ProviderRoute('player', provider, upstream, STAND_IN_KEY,
+                         {model['id']: price}, routing=routing, max_output_tokens=model['maxTokens'],
+                         absolute_timeout=route['request_timeout_seconds'])
+
+
+def _commitment_stop_floor(route: dict, config: dict | None) -> Decimal:
+    """Compute the concurrent active-lane hold floor without reading any credential."""
+    routes = {'player': _stand_in_player_route(route)}
     if config is not None:
         from tools.curator_host.live_runner import broker_routes
         routes.update(broker_routes(config, lambda _name: STAND_IN_KEY))
     return concurrent_hold_floor_usd(routes)
 
 
-def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_override: str | None = None,
-            commitment_stop_usd: str | None = None, notify_commitment_stop=None):
+def _active_envelope(profile: dict, *, root: Path) -> tuple[Ledger, dict]:
+    """Load and verify the active authorized envelope bound to this campaign package."""
     ref = profile['authorization']
-    ledger = Ledger(Ledger.path_for(root / '.runtime', ref['id']))
+    ledger_path = Ledger.path_for(root / '.runtime', ref['id'])
+    if not ledger_path.is_file():
+        raise ValueError('Campaign does not bind an active authorized envelope')
+    ledger = Ledger(ledger_path)
     envelope = ledger.status()
     if (envelope['policy_sha256'], envelope['lineage_key']) != (
             ref['policy_sha256'], profile['lineage']['key']) or envelope['revoked'] or envelope['expired']:
         raise ValueError('Campaign does not bind an active authorized envelope')
+    return ledger, envelope
+
+
+def _validate_finish_reserve(profile: dict, route: dict, *, root: Path) -> None:
+    """Validate active envelope binding and finish-up reserve floor before acquiring a launch claim."""
+    if not route or 'model' not in route:
+        return
+    _ledger, envelope = _active_envelope(profile, root=root)
+    player = _stand_in_player_route(route)
+    if effective_prompt_ceiling(player) is None:
+        return
+    validate_finish_reserve_usd(envelope['finish_reserve_usd'], player)
+
+
+def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_override: str | None = None,
+            commitment_stop_usd: str | None = None, notify_commitment_stop=None):
+    ledger, envelope = _active_envelope(profile, root=root)
     model = route['model']
     provider, key_name, upstream, routing, price = player_provider_spec(route)
     secret = credential
@@ -326,6 +356,7 @@ def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_ov
     player = ProviderRoute('player', provider, upstream, key,
                            {model['id']: price}, routing=routing, max_output_tokens=model['maxTokens'],
                            absolute_timeout=route['request_timeout_seconds'])
+    validate_finish_reserve_usd(envelope['finish_reserve_usd'], player)
     routes = {'player': player}
     if config is not None:
         from tools.curator_host.live_runner import broker_routes
@@ -596,6 +627,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         raise ValueError('Lineage has no frozen curator configuration')
     if commitment_stop_usd is not None:
         parse_commitment_stop_usd(commitment_stop_usd, min_exclusive_usd=_commitment_stop_floor(route, config))
+    _validate_finish_reserve(profile, route, root=effective_root)
     digest = file_sha256(directory / 'manifest.json')
     port = viewer_port()
     with lineage.game_locked():

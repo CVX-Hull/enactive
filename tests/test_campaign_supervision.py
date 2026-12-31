@@ -786,7 +786,7 @@ def test_supervised_session_commitment_stop(tmp_path, monkeypatch, scenario):
         compat=dict(openRouterRouting=dict(only=['openai'], allow_fallbacks=False)),
     )
     manifest_before = (run / 'manifest.json').read_bytes()
-    Ledger.create(profile['lineage']['key'], '10', '1', '2099-01-01T00:00:00Z',
+    Ledger.create(profile['lineage']['key'], '10', '3', '2099-01-01T00:00:00Z',
                   path=Ledger.path_for(tmp_path / '.runtime', profile['authorization']['id']),
                   policy_sha256=profile['authorization']['policy_sha256'])
     # Use the real broker wiring and a ledger-only workload. All spawned children are stand-ins.
@@ -945,6 +945,77 @@ def test_supervision_rejects_commitment_stop_at_or_below_concurrent_hold_floor_b
     with pytest.raises(ValueError, match='static prompt token ceiling'):
         guard.run_supervised(run, root=tmp_path, upstream_override='http://127.0.0.1:9',
                              commitment_stop_usd='10.5')
+    assert lineage.read()[0]['claim'] is None
+
+
+def test_supervision_rejects_finish_reserve_below_foreground_hold_before_claim(tmp_path, monkeypatch):
+    from tools.curator_host.providers import TERRA
+
+    run, profile = package(tmp_path)
+    route_path = run / 'route.json'
+    route = json.loads(route_path.read_bytes())
+    route['model'].update(
+        id=TERRA, contextWindow=1_050_000, maxTokens=16_384,
+        cost=dict(input=1, output=5, cacheRead=0.05, cacheWrite=1.25),
+        compat=dict(openRouterRouting=dict(only=['openai'], allow_fallbacks=False)),
+    )
+    route_path.write_text(json.dumps(route))
+    profile['files']['route.json'] = file_sha256(route_path)
+    (run / 'manifest.json').write_text(json.dumps(profile))
+    lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    ledger_path = Ledger.path_for(tmp_path / '.runtime', profile['authorization']['id'])
+    monkeypatch.setattr(guard, 'ROOT', tmp_path)
+    monkeypatch.setattr(guard, 'preflight', lambda *_, **__: (profile, route, {}))
+    monkeypatch.setattr(guard, 'credential', Mock(side_effect=AssertionError('credential read')))
+    # Missing ledger or inactive/mismatched envelopes report envelope binding failure (not reserve error) before claim.
+    if ledger_path.exists():
+        ledger_path.unlink()
+    with pytest.raises(ValueError, match='active authorized envelope'):
+        guard.run_supervised(run, root=tmp_path, upstream_override='http://127.0.0.1:9')
+    assert lineage.read()[0]['claim'] is None
+
+    for bad_env in ('revoked', 'expired', 'wrong-lineage', 'wrong-policy'):
+        if ledger_path.exists():
+            ledger_path.unlink()
+        key = 'other-lineage' if bad_env == 'wrong-lineage' else profile['lineage']['key']
+        policy = ('f' * 64) if bad_env == 'wrong-policy' else profile['authorization']['policy_sha256']
+        expires = '2020-01-01T00:00:00Z' if bad_env == 'expired' else '2099-01-01T00:00:00Z'
+        created = Ledger.create(key, '10', '0', expires, path=ledger_path, policy_sha256=policy,
+                                now=(1_500_000_000.0 if bad_env == 'expired' else None))
+        if bad_env == 'revoked':
+            created.revoke()
+        with pytest.raises(ValueError, match='active authorized envelope'):
+            guard.run_supervised(run, root=tmp_path, upstream_override='http://127.0.0.1:9')
+        assert lineage.read()[0]['claim'] is None
+
+    for bad in ('0', '2', '2.74787'):
+        if ledger_path.exists():
+            ledger_path.unlink()
+        Ledger.create(profile['lineage']['key'], '10', bad, '2099-01-01T00:00:00Z',
+                      path=ledger_path, policy_sha256=profile['authorization']['policy_sha256'])
+        with pytest.raises(ValueError, match=r'at least one foreground player hold \(2\.74788 USD\)'):
+            guard.run_supervised(run, root=tmp_path, upstream_override='http://127.0.0.1:9')
+        assert lineage.read()[0]['claim'] is None
+    # Exact floor passes _broker validation with loopback override without reading credentials.
+    ledger_path.unlink()
+    Ledger.create(profile['lineage']['key'], '10', '2.74788', '2099-01-01T00:00:00Z',
+                  path=ledger_path, policy_sha256=profile['authorization']['policy_sha256'])
+    broker, caps, _ = guard._broker(profile, route, None, run, root=tmp_path, upstream_override='http://127.0.0.1:9')
+    try:
+        assert set(caps) == {'player'}
+    finally:
+        broker.shutdown()
+
+    # Unbounded routes still reject an invalid/missing envelope before acquiring a launch claim.
+    unbounded_route = json.loads(json.dumps(route))
+    unbounded_route['model']['id'] = 'fixture/unbounded'
+    monkeypatch.setattr(guard, 'preflight', lambda *_, **__: (profile, unbounded_route, {}))
+    launch_spy = Mock(side_effect=AssertionError('launch claim acquired despite invalid envelope'))
+    monkeypatch.setattr(Lineage, 'launch_start_two_phase', launch_spy)
+    ledger_path.unlink()
+    with pytest.raises(ValueError, match='active authorized envelope'):
+        guard.run_supervised(run, root=tmp_path, upstream_override='http://127.0.0.1:9')
+    launch_spy.assert_not_called()
     assert lineage.read()[0]['claim'] is None
 
 

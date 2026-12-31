@@ -644,8 +644,11 @@ decimal text.
 
 Construct the unstarted `campaign-run/20` package with explicit world and lineage labels. The
 package's `authorization` reference pins the envelope ID and its `policy_sha256`; the supervisor
-refuses a launch whose envelope is revoked, expired or bound to another lineage key or policy
-digest. The envelope's `expires_at` is also a finish-up trigger: within `finish_up.grace_seconds` of
+refuses a launch whose envelope is missing, revoked, expired or bound to another lineage key or policy
+digest. On statically bounded foreground routes, supervised preflight also refuses a launch before
+acquiring a launch claim when `finish_reserve_usd` is below one worst-case foreground player hold
+(`route_max_hold_usd`, e.g. `$2.74788` for Terra; that is the minimum for admission, and multi-turn
+finish-up sequences still need a larger operator reserve budget). The envelope's `expires_at` is also a finish-up trigger: within `finish_up.grace_seconds` of
 it the supervisor requests an orderly stop.
 
 For an approved study commitment stop, pass `--commitment-stop-usd USD` to supervision. The

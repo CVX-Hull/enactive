@@ -310,6 +310,27 @@ def test_concurrent_hold_floor_and_broker_refusal_for_single_and_two_lanes(tmp_p
                         notify_commitment_stop=lambda _: None)
 
 
+def test_validate_finish_reserve_usd():
+    from dataclasses import replace
+    from decimal import Decimal
+    from tools.curator_host.providers import OPENROUTER, TERRA, TERRA_CONTEXT
+    from tools.curator_host.runtime import DEFAULT_PRICES, load_prices
+    from tools.spend_broker import ProviderRoute, validate_finish_reserve_usd
+
+    terra_price = load_prices(DEFAULT_PRICES)[TERRA]
+    terra_provider = replace(OPENROUTER, prompt_bound=lambda *_: TERRA_CONTEXT, prompt_bound_tokens=TERRA_CONTEXT)
+    player = ProviderRoute('player', terra_provider, 'http://127.0.0.1:9', REAL_KEY,
+                           {TERRA: terra_price}, max_output_tokens=16_384)
+    for bad in ('0', '2', '2.74787'):
+        with pytest.raises(ValueError, match=r'at least one foreground player hold \(2\.74788 USD\)'):
+            validate_finish_reserve_usd(bad, player)
+    assert validate_finish_reserve_usd('2.74788', player) == Decimal('2.74788')
+    assert validate_finish_reserve_usd('10', player) == Decimal('10')
+    unbounded = ProviderRoute('player', OPENROUTER, 'http://127.0.0.1:9', REAL_KEY,
+                              {MODEL: PRICE}, max_output_tokens=100)
+    assert validate_finish_reserve_usd('0', unbounded) == Decimal('0')
+
+
 def test_broker_refuses_requests_exceeding_max_prompt_tokens(stack, tmp_path):
     from dataclasses import replace
     from tools.spend_broker import route_max_hold_usd
