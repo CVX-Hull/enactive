@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw
 
 from .audio_mixer import validate_speech_gains
 from .evidence_adapter import (
+    historical_quote_sources,
     index_operations,
     load_ref_index,
     lookup_session_capture,
@@ -39,8 +40,10 @@ from .schema import (
     records,
     require,
     sha256,
+    validate_contestant,
     validate_entity_registry,
     validate_episode_direction,
+    validate_exposition_policy,
     validate_panel_brief,
     write_json,
 )
@@ -83,6 +86,15 @@ def _resolve_clock(value):
 
 def _make_anchor(turn_id: str, edge: str = "turn_start", offset_s: float = 0, **extra) -> dict:
     return {"turn_id": turn_id, "edge": edge, "offset_s": offset_s, **extra}
+
+
+def _find_word_bounded(haystack: str, needle: str) -> int:
+    if not needle:
+        return -1
+    prefix = r"(?<!\w)" if needle[0].isalnum() else ""
+    suffix = r"(?!\w)" if needle[-1].isalnum() else ""
+    match = re.search(prefix + re.escape(needle) + suffix, haystack)
+    return match.start() if match else -1
 
 
 def _find_word_index(words: list[dict], phrase: str, turn_id: str) -> int:
@@ -146,13 +158,8 @@ def validate_editorial_plan(plan: Mapping[str, object]) -> None:
     profile = plan["format_profile"]
     require((profile.get("kind") if isinstance(profile, dict) else profile) in FORMATS,
             "invalid format profile")
-    require(isinstance(plan["exposition_policy"], dict) or nonempty(plan["exposition_policy"]),
-            "missing exposition policy")
-    fields(plan["contestant"], ("id", "display_name"), "contestant")
-    contestant_id = plan["contestant"]["id"]
-    require(nonempty(contestant_id) and ENTITY_ID.fullmatch(contestant_id)
-            and contestant_id.startswith("contestant:") and nonempty(plan["contestant"]["display_name"]),
-            "invalid contestant")
+    validate_exposition_policy(plan["exposition_policy"])
+    validate_contestant(plan["contestant"])
     speakers = plan["speakers"]
     fields(speakers, (), "speakers")
     for speaker_id, speaker in speakers.items():
@@ -286,6 +293,8 @@ def compile_editorial_plan(
 
     session_receipts: dict[str, dict[str, dict[str, str]]] = {}
     session_dirs: list[Path] = []
+    historical_quotes: dict[str, str] = {}
+    ambiguous_hist_quotes: set[str] = set()
     if data.get("historical_sessions"):
         require(isinstance(data["historical_sessions"], Mapping), "historical_sessions must be an object")
         for raw_dir in data["historical_sessions"].values():
@@ -294,6 +303,20 @@ def compile_editorial_plan(
         session_receipts = resolve_historical_sessions(
             data["historical_sessions"], root=root, index=archive_index,
         )
+        if source_mode == "historical":
+            for sess_label, raw_dir in data["historical_sessions"].items():
+                cand = Path(raw_dir)
+                target = cand.resolve() if cand.is_absolute() else (root / cand).resolve()
+                for q_ref, q_text in historical_quote_sources(
+                    target, session_label=sess_label, index=archive_index,
+                ).items():
+                    if q_ref in ambiguous_hist_quotes:
+                        continue
+                    if q_ref in historical_quotes and historical_quotes[q_ref] != q_text:
+                        ambiguous_hist_quotes.add(q_ref)
+                        del historical_quotes[q_ref]
+                    else:
+                        historical_quotes[q_ref] = q_text
     all_session_receipts: dict[str, dict[str, str]] = {}
     verified_by_path: dict[str, tuple[str, dict[str, str]]] = {}
     session_labels_by_path: dict[str, set[str]] = {}
@@ -391,10 +414,22 @@ def compile_editorial_plan(
                 f"{label}: excluded capture ({sess_label}, {cap_suffix})",
             )
 
-    def lock(ref: str, path: str | Path, digest: str | None = None, *, base: Path | None = None) -> str:
+    def lock(ref: str, path: str | Path, digest: str | None = None, *, base: Path | None = None,
+             kind: str | None = None) -> str:
         verified = verify_receipt_file(path, base or root, digest)
-        require(ref not in receipts or receipts[ref] == verified, f"inconsistent receipt {ref}")
-        receipts[ref] = verified
+        if kind is not None:
+            verified = {**verified, "kind": kind}
+        existing = receipts.get(ref)
+        if existing is not None:
+            require(
+                existing["path"] == verified["path"] and existing["sha256"] == verified["sha256"]
+                and (kind is None or existing.get("kind") in (None, kind)),
+                f"inconsistent receipt {ref}",
+            )
+            if kind is not None and "kind" not in existing:
+                existing["kind"] = kind
+        else:
+            receipts[ref] = verified
         return ref
 
     def capture_receipt(session: str, capture: str | int) -> tuple[str, str, object]:
@@ -586,16 +621,26 @@ def compile_editorial_plan(
             if "model_id" in freeze:
                 require(frozen["model_id"] == freeze["model_id"], f"{turn_id}: frozen model differs")
             if speakers[speaker]["role"] == "contestant":
-                require(
-                    source_mode != "historical",
-                    f"{turn_id}: historical contestant quote cannot be verified from inline plan/ref_index",
-                )
-                ref = turn["source_ref"]
-                if ref not in speech_sources:
-                    sealed = references[ref.split("@")[0]]["text"]
-                    pos = sealed.find(turn["text"])
-                    require(turn["verbatim"] and pos >= 0, f"{turn_id}: sealed quote differs")
-                    speech_sources[ref] = sealed[pos:pos + len(turn["text"])]
+                if source_mode == "historical":
+                    ref = turn.get("source_ref")
+                    require(
+                        turn.get("verbatim") is True and nonempty(ref) and ref in historical_quotes,
+                        f"{turn_id}: historical contestant quote cannot be verified from inline plan/ref_index",
+                    )
+                    sealed = historical_quotes[ref]
+                    pos = _find_word_bounded(sealed, turn["text"])
+                    require(pos >= 0, f"{turn_id}: historical contestant quote differs from verified source {ref}")
+                    matched = sealed[pos:pos + len(turn["text"])]
+                    require(ref not in speech_sources or speech_sources[ref] == matched,
+                            f"{turn_id}: conflicting quote text for {ref}")
+                    speech_sources[ref] = matched
+                else:
+                    ref = turn["source_ref"]
+                    if ref not in speech_sources:
+                        sealed = references[ref.split("@")[0]]["text"]
+                        pos = _find_word_bounded(sealed, turn["text"])
+                        require(turn["verbatim"] and pos >= 0, f"{turn_id}: sealed quote differs")
+                        speech_sources[ref] = sealed[pos:pos + len(turn["text"])]
             wav = _resolve_plan_path(frozen["wav_path"], freeze_root)
             timing = _resolve_plan_path(frozen["words_path"], freeze_root)
             measured = read_document(timing)
@@ -658,15 +703,24 @@ def compile_editorial_plan(
                 "hud_weather": turn.get("hud_weather", "Editorial setup"),
             }
             if speakers[speaker]["role"] == "contestant":
-                require(
-                    source_mode != "historical",
-                    f"{turn_id}: historical contestant quote cannot be verified from inline plan/ref_index",
-                )
-                if turn.get("source_ref"):
+                if source_mode == "historical":
+                    ref = turn.get("source_ref")
+                    require(
+                        turn.get("verbatim") is True and nonempty(ref) and ref in historical_quotes,
+                        f"{turn_id}: historical contestant quote cannot be verified from inline plan/ref_index",
+                    )
+                    sealed = historical_quotes[ref]
+                    pos = _find_word_bounded(sealed, turn["text"])
+                    require(pos >= 0, f"{turn_id}: historical contestant quote differs from verified source {ref}")
+                    matched = sealed[pos:pos + len(turn["text"])]
+                    require(ref not in speech_sources or speech_sources[ref] == matched,
+                            f"{turn_id}: conflicting quote text for {ref}")
+                    speech_sources[ref] = matched
+                elif turn.get("source_ref"):
                     ref = turn["source_ref"]
                     if ref not in speech_sources and ref.split("@")[0] in references:
                         sealed = references[ref.split("@")[0]]["text"]
-                        pos = sealed.find(turn["text"])
+                        pos = _find_word_bounded(sealed, turn["text"])
                         require(turn["verbatim"] and pos >= 0, f"{turn_id}: sealed quote differs")
                         speech_sources[ref] = sealed[pos:pos + len(turn["text"])]
             register_turn(turn_id, entry, scene_info, words, duration, tag=turn.get("tag"))
@@ -906,6 +960,68 @@ def compile_editorial_plan(
             )
             attestation = attestation or "raw_capture"
 
+        elif kind == "gameplay_clip" and "frame_span" in raw_shot:
+            span = raw_shot["frame_span"]
+            fields(span, ("session", "start_capture", "end_capture"), f"{raw_shot['shot_id']} frame_span")
+            sess_label = span["session"]
+            require(sess_label in session_receipts,
+                    f"{raw_shot['shot_id']}: unloaded historical session {sess_label!r}")
+
+            def _capture_num(value):
+                require(not isinstance(value, bool),
+                        f"{raw_shot['shot_id']}: boolean is not a valid capture identifier")
+                if isinstance(value, int):
+                    require(value >= 0, f"{raw_shot['shot_id']}: negative capture identifier {value!r}")
+                    return value
+                require(isinstance(value, str),
+                        f"{raw_shot['shot_id']}: non-numeric capture identifier {value!r}")
+                text = value.strip()
+                require(bool(text) and not text.startswith("-"),
+                        f"{raw_shot['shot_id']}: invalid capture identifier {value!r}")
+                match = re.fullmatch(r"(?:[^\s-]+-)*([0-9]+)", text)
+                require(match is not None,
+                        f"{raw_shot['shot_id']}: non-numeric capture identifier {value!r}")
+                return int(match.group(1))
+
+            lo = _capture_num(span["start_capture"])
+            hi = _capture_num(span["end_capture"])
+            require(lo <= hi, f"{raw_shot['shot_id']}: frame_span start_capture exceeds end_capture")
+            candidates = []
+            for src_ref, row in session_receipts[sess_label].items():
+                cap_suffix = row["source_id"].rsplit("-", 1)[-1]
+                if not re.fullmatch(r"[0-9]+", cap_suffix):
+                    continue
+                cap_num = int(cap_suffix)
+                if not (lo <= cap_num <= hi):
+                    continue
+                if ((sess_label, row["source_id"]) in excluded
+                        or (sess_label, cap_suffix) in excluded):
+                    continue
+                candidates.append((cap_num, row["source_id"], src_ref, row))
+            candidates.sort(key=lambda item: (item[0], item[1]))
+            dedup = bool(span.get("deduplicate", False))
+            frames_out = []
+            prev_sha = None
+            for _, _, src_ref, row in candidates:
+                if dedup and row["sha256"] == prev_sha:
+                    continue
+                prev_sha = row["sha256"]
+                verified = {"path": row["path"], "sha256": row["sha256"]}
+                require(src_ref not in receipts or receipts[src_ref] == verified,
+                        f"inconsistent receipt {src_ref}")
+                receipts[src_ref] = verified
+                refs.append(src_ref)
+                frames_out.append({"image_path": verified["path"]})
+            require(len(frames_out) >= 2,
+                    f"{raw_shot['shot_id']}: frame_span yielded fewer than two verified captures")
+            payload["frames"] = frames_out
+            if "playback_fps" in raw_shot:
+                payload["playback_fps"] = raw_shot["playback_fps"]
+            crop = raw_shot.get("source_crop", default_crop)
+            if crop is not None:
+                payload["source_crop"] = list(crop)
+            attestation = attestation or "raw_capture"
+
         elif kind == "gameplay_clip" and "clip_key" in raw_shot:
             clip_key = raw_shot["clip_key"]
             require(clip_key in raw_clips, f"{raw_shot['shot_id']}: unknown clip_key {clip_key!r}")
@@ -929,6 +1045,8 @@ def compile_editorial_plan(
                 refs.append(ref)
                 frames_out.append({"image_path": verified["path"]})
             payload["frames"] = frames_out
+            if "playback_fps" in raw_shot:
+                payload["playback_fps"] = raw_shot["playback_fps"]
             crop = raw_shot.get("source_crop", default_crop)
             if crop is not None:
                 payload["source_crop"] = list(crop)
@@ -959,6 +1077,8 @@ def compile_editorial_plan(
                     "position": map_helper.point(node["position"] if "position" in node else node["point"]),
                     "label": node.get("label"),
                 }
+                if node.get("entity_id") is not None:
+                    entry["entity_id"] = node["entity_id"]
                 if "discovery" in node:
                     entry["discovery_anchor"] = resolve_anchor(node["discovery"])
                 nodes_out.append(entry)
@@ -975,7 +1095,7 @@ def compile_editorial_plan(
                         "points": map_helper.resolve_path(seg["points"]),
                         "mode": seg.get("mode", "foot"),
                         "entity_id": seg.get("entity_id", map_helper.spec.get("actor_id")),
-                        "follow": bool(seg.get("follow", False)),
+                        "follow": bool(seg.get("follow", True)),
                         "start_anchor": resolve_anchor(seg["start"]),
                     }
                     if "end" in seg and seg["end"] is not None:
@@ -985,7 +1105,11 @@ def compile_editorial_plan(
                     segments_out.append(s_out)
             cam = dict(raw_shot.get("camera") or {})
             cx, cy = (map_helper.point(cam["center"]) if "center" in cam else (cam.get("cx"), cam.get("cy")))
-            cam_spec = {"cx": cx, "cy": cy, "zoom": cam.get("zoom", 1.0), "follow": "follow_zoom" in cam}
+            any_follow = any(seg.get("follow") for seg in segments_out if seg.get("kind") != "threat")
+            cam_follow = bool(cam["follow"]) if "follow" in cam else any_follow
+            cam_spec = {"cx": cx, "cy": cy, "zoom": cam.get("zoom", 1.0), "follow": cam_follow}
+            if "auto_fit" in cam:
+                cam_spec["auto_fit"] = bool(cam["auto_fit"])
             if "follow_zoom" in cam:
                 cam_spec["follow_zoom"] = cam["follow_zoom"]
             payload = {
@@ -1012,6 +1136,37 @@ def compile_editorial_plan(
                         entry["step_anchor"] = resolve_anchor(entry.pop("step"))
                     resolved_items.append(entry)
                 payload[key] = resolved_items
+
+        if kind == "full_bleed_panel" and payload.get("layers") is not None:
+            layer_items = payload["layers"]
+            require(isinstance(layer_items, list), f"{raw_shot['shot_id']}: panel layers must be an array")
+            owner_key = raw_shot.get("panel") or raw_shot["shot_id"]
+            locked_layers = []
+            for idx, layer_entry in enumerate(layer_items):
+                if isinstance(layer_entry, str):
+                    layer_raw = layer_entry
+                    layer_meta = {}
+                else:
+                    fields(layer_entry, ("image_path",), f"{raw_shot['shot_id']} panel layer {idx}")
+                    layer_raw = layer_entry["image_path"]
+                    layer_meta = dict(layer_entry)
+                layer_path = _resolve_plan_path(layer_raw, root)
+                if source_mode == "historical":
+                    assert_not_capture_alias(layer_path, f"{raw_shot['shot_id']} layer {idx}")
+                layer_ref = layer_meta.get("receipt_ref") or f"panel:{owner_key}:layer:{idx}"
+                if source_mode == "historical":
+                    require(
+                        layer_ref.startswith("panel:")
+                        or (not layer_ref.startswith(("source:", "op:"))
+                            and receipts.get(layer_ref, {}).get("kind") == "artwork"),
+                        f"{raw_shot['shot_id']} layer {idx}: receipt_ref must be designated artwork",
+                    )
+                lock(layer_ref, layer_path, kind="artwork")
+                layer_meta.update(image_path=str(layer_path), receipt_ref=layer_ref)
+                locked_layers.append(layer_meta)
+                if layer_ref not in refs:
+                    refs.append(layer_ref)
+            payload["layers"] = locked_layers
 
         shot_out = {
             "shot_id": raw_shot["shot_id"],
@@ -1160,7 +1315,7 @@ def compile_editorial_plan(
         known_hist_refs = set(all_session_receipts) | verified_op_refs
         if registry is not None:
             for entity_id, entity in registry["entities"].items():
-                for variant_id, variant in entity["variants"].items():
+                for variant_id, variant in entity.get("variants", {}).items():
                     for key in ("event_evidence_refs", "appearance_refs"):
                         for ref in variant[key]:
                             if ref.startswith(("source:", "op:")):

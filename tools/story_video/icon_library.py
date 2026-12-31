@@ -59,7 +59,7 @@ def _visible(items, frame):
     return [item for item in items if frame >= item.get("onset_frame", 0)]
 
 
-def render_icon_chain(image, layout, items, corner, theme, frame):
+def render_icon_chain(image, layout, items, corner, theme, frame, *, top_y=None):
     visible = _visible(items, frame)
     if not visible:
         return
@@ -68,16 +68,35 @@ def render_icon_chain(image, layout, items, corner, theme, frame):
     width = stride * len(items) - (20 if not has_labels else 0) + 18
     require(width <= 1148, "icon chain exceeds Title-Safe")
     x = 66 if corner in {"tl", "bl"} else 1214-width
-    y = 446 if corner == "bl" else 42
+    y = top_y if top_y is not None else (446 if corner == "bl" else 42)
     translucent(image, (x, y, x+width, y+68))
     for i, item in enumerate(visible):
+        alpha = min(1.0, (frame - item.get("onset_frame", 0) + 1) / 8.0)
         left = x+11+i*stride
-        translucent(image, (left-2, y+9, left+46, y+57), (34, 45, 47, 210), (225, 200, 148, 85), radius=7)
-        place_icon(image, layout, theme, item["icon_id"], (left+1, y+12, left+43, y+54))
-        if item.get("label"):
-            label(image, layout, item["label"], (left+50, y+13), 18, width=79, role="icon_label")
-        elif i+1 < len(visible):
-            label(image, layout, "→", (left+54, y+19), 22, role="icon_label")
+        if alpha >= 1.0:
+            translucent(image, (left-2, y+9, left+46, y+57), (34, 45, 47, 210), (225, 200, 148, 85), radius=7)
+            place_icon(image, layout, theme, item["icon_id"], (left+1, y+12, left+43, y+54))
+            if item.get("label"):
+                label(image, layout, item["label"], (left+50, y+13), 18, width=79, role="icon_label")
+            elif i+1 < len(visible):
+                label(image, layout, "→", (left+54, y+19), 22, role="icon_label")
+        else:
+            dy = round(8 * (1.0 - alpha))
+            layer = image.copy()
+            before_len = len(layout)
+            translucent(layer, (left-2, y+9+dy, left+46, y+57+dy), (34, 45, 47, 210),
+                        (225, 200, 148, 85), radius=7)
+            place_icon(layer, layout, theme, item["icon_id"], (left+1, y+12+dy, left+43, y+54+dy))
+            if item.get("label"):
+                label(layer, layout, item["label"], (left+50, y+13+dy), 18, width=79, role="icon_label")
+            elif i+1 < len(visible):
+                label(layer, layout, "→", (left+54, y+19+dy), 22, role="icon_label")
+            rendered_bottom = max((el["rect"][3] for el in layout[before_len:]), default=y + 64 + dy)
+            rendered_right = max((el["rect"][2] for el in layout[before_len:]), default=left + stride)
+            box = (max(0, left - 4), max(0, y + 6 + dy),
+                   min(image.width, max(left + stride, rendered_right + 4)),
+                   min(image.height, max(y + 64 + dy, rendered_bottom + 4)))
+            image.paste(Image.blend(image.crop(box), layer.crop(box), alpha), box[:2])
 
 
 def _slot(image, layout, item, box, theme):
@@ -110,7 +129,19 @@ def render_workbench(image, layout, shot, frame, theme, colors):
     for index, entry in enumerate(slots):
         if entry["onset_frame"] <= frame:
             x = 146 + index*stride
-            _slot(image, layout, entry, (x, 254, x + min(stride-14, 215), 475), theme)
+            box = (x, 254, x + min(stride-14, 215), 475)
+            alpha = min(1.0, (frame - entry["onset_frame"] + 1) / 8.0)
+            if alpha >= 1.0:
+                _slot(image, layout, entry, box, theme)
+            else:
+                dy = round(12 * (1.0 - alpha))
+                slid = (box[0], box[1] + dy, box[2], box[3] + dy)
+                layer = image.copy()
+                _slot(layer, layout, entry, slid, theme)
+                blend_box = (max(0, slid[0] - 4), max(0, slid[1] - 4),
+                             min(image.width, slid[2] + 4), min(image.height, slid[3] + 4))
+                image.paste(Image.blend(image.crop(blend_box), layer.crop(blend_box), alpha),
+                            blend_box[:2])
 
 
 def render_tile_layer_diagram(image, layout, shot, frame, theme, colors):
