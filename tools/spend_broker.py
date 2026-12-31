@@ -433,12 +433,26 @@ def route_max_hold_usd(route: ProviderRoute) -> Decimal:
     prompt_ceiling = effective_prompt_ceiling(route)
     if prompt_ceiling is None:
         raise ValueError(
-            f'Commitment stop requires an explicit static prompt token ceiling on route {route.name!r}'
+            f'Route hold floor requires an explicit static prompt token ceiling on route {route.name!r}'
         )
     return max(
         (price.reservation(prompt_ceiling, route.max_output_tokens) for price in route.prices.values()),
         default=Decimal(0),
     )
+
+
+def validate_finish_reserve_usd(reserve_usd: str, player_route: ProviderRoute) -> Decimal:
+    """Ensure a statically bounded foreground route's finish-up reserve covers at least one hold."""
+    reserve = parse_usd(reserve_usd)
+    if effective_prompt_ceiling(player_route) is None:
+        return reserve
+    floor = route_max_hold_usd(player_route)
+    if reserve < floor:
+        raise ValueError(
+            f'Finish-up reserve {format_usd(reserve)} USD must cover at least one foreground '
+            f'player hold ({format_usd(floor)} USD)'
+        )
+    return reserve
 
 
 def _route_lane(name: str) -> str:
