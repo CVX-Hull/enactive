@@ -98,7 +98,7 @@ a development gate; a discovered applicable failure stops affected new inputs fo
 repair. Preserve all prior evidence and costs. Never suppress a failed gate or use
 `--no-verify` as the workflow.
 
-**Streamlined milestone ceremony (`R-CONTROL-BLOAT`).** Avoid standalone milestone
+**Streamlined milestone ceremony (`R-CONTROL-BLOAT`).** No standalone milestone
 kickoff PRs: fold a new owner-decision row into the first code PR or the milestone
 closeout PR. Run local checks (and hosted CI where practical) **before** requesting
 the final approving review, so review covers the CI-green candidate once rather than
