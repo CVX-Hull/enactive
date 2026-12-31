@@ -3245,3 +3245,72 @@ def test_review_regressions_layers_timeline_audits_and_geometry(tmp_path, pure_b
     assert reuse_dir["receipts"]["panel:fg"]["kind"] == "artwork"
     assert "panel:fg" in reuse_dir["shots"][0]["receipt_refs"]
     assert "panel:fg" in reuse_dir["shots"][1]["receipt_refs"]
+
+
+@requires_ffmpeg
+def test_sliding_motion_window_distinguishes_ken_burns_from_static_hold(tmp_path, theme_pack):
+    """8-frame sliding motion window registers gentle Ken Burns while still flagging frozen HOLD."""
+    art = tmp_path / "textured.png"
+    rng = np.random.default_rng(7)
+    arr = rng.integers(30, 220, (360, 640, 3), dtype=np.uint8)
+    Image.fromarray(arr).save(art)
+    _tone(tmp_path / "sp.wav", 3.0, 420, 0.1)
+    _tone(tmp_path / "amb.wav", 3.0, 180, 0.02)
+    write_json(tmp_path / "sp.json", {"words": [{"word": "Move", "start_s": 0.1, "end_s": 0.8}]})
+    brief = {"schema": "panel_brief/1", "verdict": "APPROVED", **{f: "ok" for f in PANEL_FIELDS}}
+
+    def _run(verb: str, tag: str) -> dict:
+        plan = {
+            "schema": EDITORIAL_PLAN_SCHEMA, "source_mode": "synthetic_fixture",
+            "format_profile": "short_highlight", "exposition_policy": {},
+            "contestant": {"id": "contestant:player", "display_name": "Player"},
+            "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+            "assets": {"panel_map": {"p": "textured.png"}},
+            "speech_turns": [{"id": "t1", "speaker": "host", "text": "Move", "verbatim": False,
+                              "source_ref": None, "audio_path": "sp.wav", "word_timestamps_path": "sp.json",
+                              "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 1}],
+            "locations": [{"loc_id": "loc:room", "ambience_path": "amb.wav", "start": {"turn": "t1"}}],
+            "shots": [{"shot_id": "s1", "kind": "full_bleed_panel", "start": {"turn": "t1"},
+                       "camera_verb": verb, "panel": "p", "panel_brief": copy.deepcopy(brief)}],
+        }
+        direction, meas, _ = compile_editorial_plan(plan, asset_root=tmp_path)
+        tl = compile_timeline(direction, tmp_path / f"{tag}_tl.json", asset_root=tmp_path, measurements=meas)
+        wav = tmp_path / f"{tag}.wav"
+        tel = mix_audio(tl, wav)
+        return compose_video(tl, wav, theme_pack, tmp_path / f"{tag}_out", audio_telemetry=tel)
+
+    moving_m = _run("PUSH_IN", "move")
+    static_m = _run("HOLD", "hold")
+    assert moving_m["cinema_metrics"]["moving_frame_pct"] > 0.70
+    assert static_m["cinema_metrics"]["moving_frame_pct"] == 0.0
+    assert static_m["cinema_metrics"]["max_static_hold_s"] >= 2.5
+
+    # Also verify a stepped 3 fps gameplay_clip burst passes moving_frame_pct > 0.70.
+    import hashlib
+    burst_frames = []
+    for idx in range(9):
+        fp = tmp_path / f"burst_{idx:02d}.png"
+        frame_arr = np.roll(arr, shift=idx * 24, axis=1)
+        Image.fromarray(frame_arr).save(fp)
+        burst_frames.append({"source_id": fp.stem, "rel_path": fp.name,
+                             "sha256": hashlib.sha256(fp.read_bytes()).hexdigest()})
+    clip_plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA, "source_mode": "synthetic_fixture",
+        "format_profile": "short_highlight", "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "assets": {},
+        "clip_manifest": {"clips": {"c1": {"frame_count": len(burst_frames), "frames": burst_frames}}},
+        "speech_turns": [{"id": "t1", "speaker": "host", "text": "Move", "verbatim": False,
+                          "source_ref": None, "audio_path": "sp.wav", "word_timestamps_path": "sp.json",
+                          "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 1}],
+        "locations": [{"loc_id": "loc:room", "ambience_path": "amb.wav", "start": {"turn": "t1"}}],
+        "shots": [{"shot_id": "s1", "kind": "gameplay_clip", "start": {"turn": "t1"},
+                   "camera_verb": "HOLD", "clip_key": "c1", "playback_fps": 3.0}],
+    }
+    c_dir, c_meas, _ = compile_editorial_plan(clip_plan, asset_root=tmp_path)
+    c_tl = compile_timeline(c_dir, tmp_path / "burst_tl.json", asset_root=tmp_path, measurements=c_meas)
+    c_wav = tmp_path / "burst.wav"
+    c_tel = mix_audio(c_tl, c_wav)
+    burst_m = compose_video(c_tl, c_wav, theme_pack, tmp_path / "burst_out", audio_telemetry=c_tel)
+    assert burst_m["cinema_metrics"]["moving_frame_pct"] > 0.70
