@@ -74,6 +74,7 @@ from tools.replay_helpers import IMAGE_CHARS, chars, tokens  # noqa: E402
 from tools.spend_authorization import Ledger, SCHEMA as SPEND_SCHEMA  # noqa: E402
 from tools.spend_broker import (  # noqa: E402
     ACTOR_HEADER,
+    BROKER_MAX_BODY,
     DISPATCHED_HEADER,
     REFUSAL_HEADER,
     REQUEST_HEADER,
@@ -569,14 +570,18 @@ def load_manifest(
                 raise ReplayError(f'moments[{idx}].shared_prefix_len must be a positive integer')
 
             has_suffix_sha = 'shared_suffix_sha256' in entry
-            has_suffix_len = 'shared_suffix_len' in entry
-            if has_suffix_sha != has_suffix_len:
-                raise ReplayError(f'moments[{idx}] must specify both shared_suffix_len and shared_suffix_sha256 together')
-            suffix_len = 0
-            if has_suffix_sha:
-                suffix_len = entry['shared_suffix_len']
-                if not isinstance(suffix_len, int) or isinstance(suffix_len, bool) or suffix_len <= 0:
-                    raise ReplayError(f'moments[{idx}].shared_suffix_len must be a positive integer')
+            if 'shared_suffix_len' not in entry:
+                raise ReplayError(
+                    f'moments[{idx}] must explicitly specify shared_suffix_len '
+                    '(use 0 if the treatment runs to the end of the conversation)'
+                )
+            suffix_len = entry['shared_suffix_len']
+            if not isinstance(suffix_len, int) or isinstance(suffix_len, bool) or suffix_len < 0:
+                raise ReplayError(f'moments[{idx}].shared_suffix_len must be a non-negative integer')
+            if (suffix_len > 0) != has_suffix_sha:
+                raise ReplayError(
+                    f'moments[{idx}] must specify shared_suffix_sha256 iff shared_suffix_len > 0'
+                )
 
             arm_messages: dict[str, list[dict]] = {}
             arm_digests: dict[str, str] = {}
@@ -1170,6 +1175,8 @@ def _apply_reasoning_defaults(
         if not isinstance(level_map, dict) or effort not in level_map or level_map[effort] is None:
             raise ReplayError(f'effort {effort!r} is not supported by route thinkingLevelMap')
         mapped = level_map[effort]
+        if not isinstance(mapped, str) or not mapped.strip():
+            raise ReplayError(f'effort {effort!r} maps to invalid non-string or blank value {mapped!r}')
         if 'reasoning' in provider.fields:
             payload['reasoning'] = {'effort': mapped}
         elif 'reasoning_effort' in provider.fields:
@@ -1244,6 +1251,10 @@ def _build_request_payload(
     if len(post_body) > max_payload_bytes:
         raise ReplayError(
             f'expected post-broker request ({len(post_body)} bytes) exceeds max_payload_bytes ({max_payload_bytes})'
+        )
+    if len(body) > BROKER_MAX_BODY or len(post_body) > BROKER_MAX_BODY:
+        raise ReplayError(
+            f'request ({max(len(body), len(post_body))} bytes) exceeds broker ingress limit ({BROKER_MAX_BODY})'
         )
     return payload, body, _sha256_bytes(body), len(post_body), _sha256_bytes(post_body)
 
@@ -1921,7 +1932,10 @@ def _iter_decoded_strings(value: Any):
 
 
 def _normalize_unicode(text: str) -> str:
-    return unicodedata.normalize('NFC', text).casefold()
+    folded = unicodedata.normalize('NFKC', text)
+    return ''.join(
+        ch for ch in unicodedata.normalize('NFKD', folded) if not unicodedata.combining(ch)
+    ).casefold()
 
 
 def _assert_blind_packet_clean(
@@ -1947,7 +1961,13 @@ def _assert_blind_packet_clean(
         for kind, term in forbidden
     ]
     hits = set()
-    for raw_text in _iter_decoded_strings(blind_packet):
+    scan_texts = list(_iter_decoded_strings(blind_packet))
+    for pkt in blind_packet.get('packets', ()):
+        for item in pkt.get('items', ()):
+            parts = item.get('text_parts', ())
+            if isinstance(parts, list) and parts:
+                scan_texts.append(''.join(part for part in parts if isinstance(part, str)))
+    for raw_text in scan_texts:
         haystack = _normalize_unicode(raw_text)
         for kind, term, norm, pattern in normalized_terms:
             if pattern.search(haystack) or (
@@ -2073,10 +2093,12 @@ def _plan_dispatches(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     # cold/warm group order across slots; each warm measured call is preceded by a
     # paired primer sharing the exact same session affinity group.
     for m_idx, moment in enumerate(manifest['moments']):
-        shift = m_idx % len(caps)
+        # Rotate cap slots every two moments and alternate cold/warm every moment so
+        # cap, slot position, and cache order stay orthogonal across even two-cap studies.
+        shift = (m_idx // 2) % len(caps)
         rotated_caps = caps[shift:] + caps[:shift]
-        for c_idx, cap in enumerate(rotated_caps):
-            group_order = groups if ((m_idx + c_idx) % 2 == 0) else list(reversed(groups))
+        group_order = groups if (m_idx % 2 == 0) else list(reversed(groups))
+        for cap in rotated_caps:
             for group in group_order:
                 if group == 'warm':
                     plan.append(_emit_image_entry(moment, cap, 'warm', is_primer=True))
@@ -2413,6 +2435,7 @@ def run_replay(
     broker: SpendBroker | None = None
     tokens_issued: list[str] = []
     capabilities_by_group: dict[str, dict[str, Any]] = {}
+    failed_primer_sessions: set[str] = set()
     stopped_reason: str | None = None
     rows: list[dict[str, Any]] = []
     rows_by_request: dict[str, dict[str, Any]] = {}
@@ -2482,6 +2505,74 @@ def run_replay(
             pre_wire_sha256 = item['pre_wire_sha256']
             expected_post_bytes = item['expected_post_bytes']
             expected_post_sha256 = item['expected_post_sha256']
+
+            if not item['is_primer'] and session_group in failed_primer_sessions:
+                skipped_row: dict[str, Any] = {
+                    'request_id': request_id,
+                    'session': session,
+                    'moment_id': item['moment_id'],
+                    'arm': item['arm'],
+                    'cache_group': item['cache_group'],
+                    'is_primer': False,
+                    'continuation_mode': item['continuation_mode'],
+                    'first_turn_only': True,
+                    'executed_tool_calls': 0,
+                    'model': item['payload_model'],
+                    'service_tier': item['payload_service_tier'],
+                    'payload_bytes': payload_bytes,
+                    'wire_sha256': pre_wire_sha256,
+                    'pre_broker_payload_bytes': payload_bytes,
+                    'pre_broker_wire_sha256': pre_wire_sha256,
+                    'expected_post_broker_payload_bytes': expected_post_bytes,
+                    'expected_post_broker_wire_sha256': expected_post_sha256,
+                    'post_broker_payload_bytes': None,
+                    'post_broker_wire_sha256': None,
+                    'post_broker_source': None,
+                    'sent_images': img_stats['sent_images'],
+                    'omitted_images': img_stats['omitted_images'],
+                    'webp_images': img_stats['webp_images'],
+                    'png_images': img_stats['png_images'],
+                    'other_images': img_stats['other_images'],
+                    'transcoded_webp_images': img_stats['transcoded_webp_images'],
+                    'http_status': None,
+                    'broker_refusal': 'primer-failed',
+                    'transport_error': None,
+                    'upstream_dispatched': False,
+                    'headers_ms': None,
+                    'ttft_ms': None,
+                    'total_ms': None,
+                    'backend_model': None,
+                    'reported_provider': None,
+                    'applied_service_tier': None,
+                    'provider_response_id': None,
+                    'stop_reason': None,
+                    'tool_calls': [],
+                    'text_parts': [],
+                    'thinking_chars': 0,
+                    'raw_usage': None,
+                    'prompt_tokens': None,
+                    'cached_tokens': None,
+                    'completion_tokens': None,
+                    'reported_cost_usd': None,
+                    'schema_valid': False,
+                    'schema_errors': ['primer-failed'],
+                    'error': 'primer-failed',
+                    'hold_id': None,
+                    'hold_state': None,
+                    'hold_usd': None,
+                    'settled_usd': None,
+                    'above_hold': False,
+                }
+                if manifest['mode'] == 'image-cap':
+                    skipped_row['max_context_images'] = item['cap']
+                    skipped_row['eviction_policy'] = img_stats['eviction_policy']
+                    skipped_row['context_image_block'] = img_stats['context_image_block']
+                    skipped_row['protected_images'] = img_stats['protected_images']
+                    skipped_row['input_images'] = img_stats['input_images']
+                    skipped_row['omission_marker_count'] = len(img_stats['markers'])
+                rows.append(skipped_row)
+                rows_by_request[request_id] = skipped_row
+                continue
 
             before_capture = standin.capture_count() if standin is not None else 0
             wire_result = _send_via_broker(
@@ -2611,6 +2702,13 @@ def run_replay(
                 row['omission_marker_count'] = len(img_stats['markers'])
             rows.append(row)
             rows_by_request[request_id] = row
+            if item['is_primer'] and (
+                wire_result['http_status'] != 200
+                or wire_result['transport_error'] is not None
+                or wire_result['broker_refusal'] is not None
+                or decoded['error'] is not None
+            ):
+                failed_primer_sessions.add(session_group)
 
             # Fail closed before the next paid dispatch if a dispatched hold did not reach a terminal state.
             if wire_result['upstream_dispatched'] is not False and (
@@ -2621,7 +2719,7 @@ def run_replay(
             if hold is not None and hold['hold_state'] not in _TERMINAL_HOLD_STATES:
                 stopped_reason = f'non-terminal-hold:{request_id}'
                 break
-            if stop_on_above_hold and row['above_hold']:
+            if (not dry_run or stop_on_above_hold) and row['above_hold']:
                 stopped_reason = f'above-hold:{request_id}'
                 break
             if stop_on_broker_refusal and wire_result['broker_refusal'] in (
@@ -2637,7 +2735,9 @@ def run_replay(
         active_ledger = ledger if ledger is not None else (ledger_holder[0] if ledger_holder else None)
         if active_ledger is None and auth_id is None and ledger_path.is_file():
             try:
-                active_ledger = Ledger(ledger_path)
+                candidate = Ledger(ledger_path)
+                candidate.status()
+                active_ledger = candidate
             except (OSError, ValueError, sqlite3.Error):
                 active_ledger = None
         _finalize_cleanup(

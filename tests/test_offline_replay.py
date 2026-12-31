@@ -276,6 +276,8 @@ def _build_memory_pair_manifest(
         if include_shared_suffix:
             moment_obj['shared_suffix_len'] = 1
             moment_obj['shared_suffix_sha256'] = suffix_sha
+        else:
+            moment_obj['shared_suffix_len'] = 0
         moments.append(moment_obj)
 
     manifest: dict = {
@@ -1660,3 +1662,193 @@ def test_r2_cr_only_sse_framing_and_invalid_tool_call_index():
         assert res['total_ms'] - res['ttft_ms'] >= 40.0
     finally:
         srv.stop()
+
+
+def test_r3_hardening_fixes(tmp_path: Path, monkeypatch):
+    import copy
+    import sqlite3
+    import tools.offline_replay as mod
+    from tools.spend_broker import BROKER_MAX_BODY
+
+    # 1. Omitted shared_suffix_len fails closed (must declare 0 explicitly if no suffix).
+    omitted_path = _build_memory_pair_manifest(tmp_path / 'omit-suffix')
+    omitted = strict_loads(omitted_path.read_text(encoding='utf-8'))
+    del omitted['moments'][0]['shared_suffix_len']
+    _write_json(omitted_path, omitted)
+    with pytest.raises(ReplayError, match='shared_suffix_len'):
+        load_manifest(omitted_path)
+
+    # 2. Mapped thinkingLevelMap non-string/boolean effort fails closed.
+    bool_provider, _bool_price = _synthetic_live_provider()
+    bool_route = copy.deepcopy(_synthetic_route())
+    bool_route['model']['thinkingLevelMap'] = {'medium': False}
+    with pytest.raises(ReplayError, match='non-string or blank'):
+        _build_request_payload(
+            bool_route,
+            bool_provider,
+            None,
+            _sample_tools(),
+            [{'role': 'user', 'content': 'hi'}],
+            {'effort': 'medium'},
+            max_payload_bytes=1 << 20,
+        )
+
+    # 3. BROKER_MAX_BODY enforced during preflight alongside max_payload_bytes.
+    oversized_text = 'a' * (BROKER_MAX_BODY + 128)
+    with pytest.raises(ReplayError, match='broker ingress limit'):
+        _build_request_payload(
+            _synthetic_route(),
+            bool_provider,
+            None,
+            _sample_tools(),
+            [{'role': 'user', 'content': oversized_text}],
+            {'reasoning_effort': 'medium'},
+            max_payload_bytes=BROKER_MAX_BODY + (1 << 20),
+        )
+
+    # 4. Arm label split across SSE text_parts deltas is caught by blind leak scan.
+    split_manifest = load_manifest(_build_memory_pair_manifest(tmp_path / 'split-leak'))
+    split_packet = {
+        'packets': [{
+            'pair_id': 'pair-01',
+            'items': [{
+                'label': 'item-a',
+                'tool_calls': [],
+                'text_parts': ['m', 'e', '\u0301mory'],
+                'schema_valid': True,
+            }],
+        }],
+    }
+    with pytest.raises(ReplayError, match='blind packet leak check failed'):
+        mod._assert_blind_packet_clean(split_packet, split_manifest, ['req-1'])
+
+    # 5. Two-cap schedule (4 moments, [59, 20]) balances BOTH cold-first/warm-first AND slot per cap.
+    four_path, _, _ = _build_image_cap_manifest(
+        tmp_path / 'four-moments',
+        caps=[59, 20],
+        context_image_block=10,
+        cache_groups=['cold', 'warm'],
+    )
+    four_data = strict_loads(four_path.read_text(encoding='utf-8'))
+    four_data['schedule'] = 'balanced'
+    base_moment = copy.deepcopy(four_data['moments'][0])
+    four_data['moments'] = [{**copy.deepcopy(base_moment), 'id': f'moment-{i:02d}'} for i in range(1, 5)]
+    _write_json(four_path, four_data)
+    plan = mod._plan_dispatches(load_manifest(four_path))
+    by_moment: dict[str, list[tuple[int, str]]] = {}
+    for entry in plan:
+        if entry['is_primer']:
+            continue
+        by_moment.setdefault(entry['moment_id'], []).append((entry['cap'], entry['cache_group']))
+    seen_cap_order: dict[int, set[str]] = {59: set(), 20: set()}
+    seen_cap_slot: dict[int, set[int]] = {59: set(), 20: set()}
+    for seq in by_moment.values():
+        caps_in_order = list(dict.fromkeys(c for c, _g in seq))
+        for slot, cap in enumerate(caps_in_order):
+            first_group = next(g for c, g in seq if c == cap)
+            seen_cap_order[cap].add(first_group)
+            seen_cap_slot[cap].add(slot)
+    assert seen_cap_order == {59: {'cold', 'warm'}, 20: {'cold', 'warm'}}
+    assert seen_cap_slot == {59: {0, 1}, 20: {0, 1}}
+
+    # 6. Failed primer skips its measured warm follow-up without dispatching it.
+    warm_path, _, _ = _build_image_cap_manifest(
+        tmp_path / 'failed-primer',
+        caps=[20],
+        context_image_block=10,
+        cache_groups=['warm'],
+    )
+    primer_calls = {'n': 0}
+
+    def failing_primer(payload: dict, _h: dict[str, str], _path: str):
+        primer_calls['n'] += 1
+        return 503, {'Content-Type': 'application/json'}, b'{"error":{"message":"down"}}'
+
+    primer_res = run_replay(
+        warm_path,
+        tmp_path / 'out-failed-primer',
+        dry_run=True,
+        standin_responder=failing_primer,
+        stop_on_broker_refusal=False,
+    )
+    assert primer_calls['n'] == 1
+    out_rows = [
+        json.loads(line)
+        for line in (tmp_path / 'out-failed-primer' / 'private' / 'requests.jsonl').read_text(encoding='utf-8').splitlines()
+    ]
+    assert len(out_rows) == 2
+    assert out_rows[0]['is_primer'] is True and out_rows[0]['http_status'] == 503
+    assert out_rows[1]['is_primer'] is False
+    assert out_rows[1]['broker_refusal'] == 'primer-failed'
+    assert out_rows[1]['upstream_dispatched'] is False
+    assert primer_res['completed_requests'] == 2
+
+    # 7. Live caller passing stop_on_above_hold=False still stops unconditionally on above_hold.
+    live_manifest = _build_memory_pair_manifest(
+        tmp_path / 'live-above-hold',
+        request_defaults={'reasoning_effort': 'medium'},
+    )
+    live_srv = StandInUpstream(
+        responder=lambda payload, _h, _p: _sse_tool_call(
+            'computer_observe',
+            {'intent': 'step'},
+            usage={'prompt_tokens': 50, 'completion_tokens': 5, 'total_tokens': 55, 'cost': 0},
+            model=payload['model'],
+        )
+    )
+    live_origin = live_srv.start()
+    try:
+        orig_resolve = mod._resolve_route_spec
+
+        def fake_resolve(route_cfg, *, dry_run, upstream_override=None, provider_override=None, credential_loader=None):
+            prov, _up, routing, price, key = orig_resolve(
+                route_cfg,
+                dry_run=False,
+                upstream_override=live_origin,
+                provider_override=_synthetic_live_provider(),
+                credential_loader=lambda _n: 'synthetic-key',
+            )
+            return prov, live_origin, routing, price, key
+
+        monkeypatch.setattr(mod, '_resolve_route_spec', fake_resolve)
+        monkeypatch.setattr(
+            mod,
+            '_reconcile_hold',
+            lambda _ledger, _session, _req, **_kw: {
+                'hold_id': 'ah-1',
+                'hold_state': 'settled',
+                'hold_usd': '0.01',
+                'settled_usd': '0.02',
+                'above_hold': True,
+            },
+        )
+        live_res = run_replay(
+            live_manifest,
+            tmp_path / 'out-live-ah',
+            dry_run=False,
+            ceiling_usd='5',
+            runtime_root=tmp_path / 'rt-live-ah',
+            provider_override=_synthetic_live_provider(),
+            credential_loader=lambda _n: 'synthetic-key',
+            stop_on_above_hold=False,
+        )
+        assert live_res['completed_requests'] == 1
+        assert live_res['stopped_reason'] is not None and live_res['stopped_reason'].startswith('above-hold:')
+    finally:
+        live_srv.stop()
+
+    # 8. Partial/uncommitted SQLite file at ledger_path does not mask KeyboardInterrupt.
+    partial_manifest = _build_memory_pair_manifest(tmp_path / 'partial-sqlite')
+    partial_rt = tmp_path / 'rt-partial'
+    partial_out = tmp_path / 'out-partial'
+
+    def interrupt_after_empty_db(*, ledger_path: Path, **_kw):
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(ledger_path)
+        conn.execute('CREATE TABLE incomplete(x INT)')
+        conn.close()
+        raise KeyboardInterrupt('simulated interrupt')
+
+    monkeypatch.setattr(mod, '_open_or_create_ledger', interrupt_after_empty_db)
+    with pytest.raises(KeyboardInterrupt, match='simulated interrupt'):
+        run_replay(partial_manifest, partial_out, dry_run=True, runtime_root=partial_rt)
