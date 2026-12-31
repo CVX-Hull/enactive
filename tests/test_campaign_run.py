@@ -498,6 +498,12 @@ def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path,
     request = read_drain_request(directory / 'curator-runner' / DRAIN_REQUEST, SESSION)
     assert request['schema'] == 'curator-drain-request/2' and request['settled_through'] == 0
     assert request['last_operation'] is None and request['drain_deadline_wall'] > receipt['ended_at']
+    assert set(receipt['custody']) == set(campaign_run.CLEAN_CUSTODY)
+    diag = json.loads((directory / 'native-diagnostics.json').read_bytes())
+    assert diag['schema'] == 'native-diagnostics/1' and diag['session'] == SESSION
+    assert diag['native_cleanup']['native_returncode'] == 0
+    assert diag['native_cleanup']['native_signals'] == []
+    assert diag['first_fence'] is None
 
 
 def _ownership(token=RELEASE_TOKEN):
@@ -702,3 +708,29 @@ def test_custodian_refuses_independent_pipe_when_supervisor_lock_binds_different
     assert receipt['outcome'] == 'incomplete' and receipt['driver_ref'] is None
     assert 'No supervisor holds the launch transaction' in receipt['custody']['error']
     assert not (directory / 'ready.json').exists()
+
+
+def test_native_diagnostics_write_failure_preserves_clean_closeout(tmp_path, monkeypatch):
+    real_atomic_sidecar = campaign_run.atomic_sidecar
+
+    def fail_diagnostics(path, value, **kwargs):
+        if Path(path).name == 'native-diagnostics.json':
+            raise FileExistsError('injected sidecar fault')
+        return real_atomic_sidecar(path, value, **kwargs)
+
+    class BrokenStderr:
+        def write(self, _):
+            raise OSError('stderr unavailable')
+
+        def flush(self):
+            raise OSError('stderr unavailable')
+
+    monkeypatch.setattr(campaign_run, 'atomic_sidecar', fail_diagnostics)
+    monkeypatch.setattr(campaign_run.sys, 'stderr', BrokenStderr())
+    directory, receipt, driver = custodian(tmp_path, monkeypatch)
+    assert receipt['outcome'] == driver['outcome'] == 'orderly_stop'
+    assert set(receipt['custody']) == set(campaign_run.CLEAN_CUSTODY)
+    assert all(receipt['custody'][key] is True for key in campaign_run.CLEAN_CUSTODY)
+    assert settled_closeout(driver, receipt) is True
+    assert planned(directory, receipt) is True
+    assert not (directory / 'native-diagnostics.json').exists()
