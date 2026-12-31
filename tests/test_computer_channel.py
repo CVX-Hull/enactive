@@ -361,3 +361,25 @@ def test_pause_half_closes_even_when_no_pause_bytes_are_written(fault, monkeypat
             channel._send_lock.release()
         channel.close()
         right.close()
+
+
+def test_first_fence_reports_cause_and_chronology_without_widening_stop_origin():
+    left, right = socket.socketpair()
+    channel = NativeChannel(left, 'a' * 32, 123)
+    try:
+        assert channel.first_fence() is None
+        right.close()
+        assert channel.stopped.wait(2)
+        fence = channel.first_fence()
+        origin = channel.stop_origin()
+        assert fence is not None
+        assert fence['cause'] == 'native_eof'
+        assert fence['reason'] == origin['reason'] == NATIVE_EOF_REASON
+        assert fence['requested_wall'] == origin['requested_wall']
+        assert fence['requested_monotonic'] == origin['requested_monotonic']
+        assert set(origin) == {'requested_wall', 'requested_monotonic', 'reason'}
+        channel.stop('Custodian closeout')
+        assert channel.first_fence() == fence
+    finally:
+        channel.close()
+        right.close()

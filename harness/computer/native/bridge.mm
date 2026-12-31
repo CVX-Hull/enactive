@@ -120,6 +120,9 @@ struct Bridge {
     bool initialized=false, enabled=false, paused=false, lost=false, yieldEmpty=false, pointer=false, human=false;
     int channel=-1; NSString *session=nil, *error=@"";
     bool channelFailed=false, sendFailed=false, receiveDrained=false, dirty=true, terminalTx=false, cleaning=false;
+    bool stageLogEnabled=false, stageLogCapped=false; size_t stageLogBytes=0;
+    std::string activeReceiptId;
+    static constexpr size_t MaxStageLogBytes = 4 * 1024 * 1024;
     std::vector<Uint8> tx, rx; size_t txOffset=0, rxNeed=4;
     NSDictionary *deferredPause=nil; std::string last_seen;
     // Start bound for the first command event; continuation bound once one is emitted (#396).
@@ -143,6 +146,28 @@ struct Bridge {
         if(inherited().socket<3 || inherited().lock<3) return;
         channel=inherited().socket;
         session=[NSString stringWithUTF8String:inherited().session.c_str()]; enabled=true;
+        struct stat st={};
+        stageLogEnabled=(fstat(STDERR_FILENO,&st)==0 && S_ISREG(st.st_mode));
+    }
+    void writeStageLine(const char *line, int n) noexcept {
+        if(!stageLogEnabled || stageLogCapped || n<=0) return;
+        size_t len=(size_t)n;
+        if(stageLogBytes+len>MaxStageLogBytes) {
+            static constexpr char trunc[]="enactive-bridge-stage {\"ev\":\"truncated\",\"cap_bytes\":4194304}\n";
+            (void)::write(STDERR_FILENO,trunc,sizeof(trunc)-1);
+            stageLogCapped=true;
+            return;
+        }
+        ssize_t written=::write(STDERR_FILENO,line,len);
+        if(written>0) stageLogBytes+=(size_t)written;
+    }
+    void logStage(const char *ev, const char *reqId, const char *extra="") noexcept {
+        if(!stageLogEnabled || stageLogCapped) return;
+        char line[256];
+        int n=std::snprintf(line,sizeof(line),
+            "enactive-bridge-stage {\"ev\":\"%s\",\"id\":\"%s\"%s,\"mono_ms\":%lld,\"wall_ms\":%lld}\n",
+            ev,reqId?reqId:"",extra?extra:"",monotonicMS(),nowMS());
+        if(n>0 && (size_t)n<sizeof(line)) writeStageLine(line,n);
     }
     void state() { dirty=true; }
     void fence() {
@@ -159,6 +184,18 @@ struct Bridge {
         const Uint8 *bytes=(const Uint8 *)data.bytes; pending.insert(pending.end(),bytes,bytes+data.length);
         pending.insert(pending.end(),png.begin(),png.end());
         tx.swap(pending); txOffset=0; terminalTx=[kind isEqual:@"receipt"];
+        if(terminalTx) {
+            NSString *rid=value[@"id"];
+            NSString *disp=value[@"disposition"];
+            NSNumber *em=value[@"emitted_events"];
+            activeReceiptId=rid?[rid UTF8String]:"";
+            char extra[96];
+            std::snprintf(extra,sizeof(extra),",\"disp\":\"%s\",\"em\":%u,\"bytes\":%zu",
+                disp?[disp UTF8String]:"",em?[em unsignedIntValue]:0,tx.size());
+            logStage("receipt_queued",activeReceiptId.c_str(),extra);
+        } else {
+            activeReceiptId.clear();
+        }
     }
     void schedule() {
         if(!tx.empty() || sendFailed || request) return;
@@ -169,6 +206,14 @@ struct Bridge {
         }
     }
     void channelFault(NSString *why, bool sending=false) {
+        if(stageLogEnabled && (terminalTx || request)) {
+            const char *rid=!activeReceiptId.empty()?activeReceiptId.c_str()
+                :(request && request[@"id"]?[request[@"id"] UTF8String]:"");
+            char extra[96];
+            std::snprintf(extra,sizeof(extra),",\"sending\":%d,\"tx_off\":%zu,\"tx_len\":%zu",
+                sending?1:0,txOffset,tx.size());
+            logStage("fault",rid,extra);
+        }
         channelFailed=true; if(sending) sendFailed=true; pause(why);
         if(request && !failure) failure=why;
         // Retain any exact unsent terminal packet; only owned releases may follow.
@@ -180,7 +225,15 @@ struct Bridge {
             if(n<0 && errno==EINTR) { --budget; continue; }
             if(n<=0) { channelFault(@"Native channel send failed",true); return; }
             txOffset+=(size_t)n; budget-=(size_t)n;
-            if(txOffset==tx.size()) { tx.clear(); txOffset=0; terminalTx=false; }
+            if(txOffset==tx.size()) {
+                if(terminalTx) {
+                    char extra[64];
+                    std::snprintf(extra,sizeof(extra),",\"bytes\":%zu",tx.size());
+                    logStage("receipt_flushed",activeReceiptId.c_str(),extra);
+                    activeReceiptId.clear();
+                }
+                tx.clear(); txOffset=0; terminalTx=false;
+            }
         }
     }
     void receive(size_t &budget) {
@@ -340,6 +393,9 @@ struct Bridge {
         require(remaining>0 || ![value[@"kind"] isEqual:@"pause"],"Pause request already expired");
         if([value[@"kind"] isEqual:@"pause"]) {
             require(value[@"input"]==[NSNull null],"Pause input must be null");
+            char extra[96];
+            std::snprintf(extra,sizeof(extra),",\"kind\":\"pause\",\"rem_ms\":%lld,\"cont_ms\":%lld",remaining,continuing);
+            logStage("claim",id.c_str(),extra);
             pause(@"External Pause"); if(request && next<stages.size() && !failure) failure=error;
             require(!deferredPause,"Pause receipt already pending");
             deferredPause=receipt(value[@"id"],@"delivered",0,@"Permanent Pause latched"); return;
@@ -347,6 +403,12 @@ struct Bridge {
         require(!request && !terminalTx && !deferredPause,"Normal request while original receipt pending");
         long long claimed=monotonicMS();
         request=value; emitted=0; expiresMonotonic=claimed+remaining; continueMonotonic=claimed+continuing;
+        {
+            char extra[128];
+            std::snprintf(extra,sizeof(extra),",\"kind\":\"%s\",\"rem_ms\":%lld,\"cont_ms\":%lld%s",
+                [value[@"kind"] UTF8String],remaining,continuing,remaining<=0?",\"stale\":true":"");
+            logStage("claim",id.c_str(),extra);
+        }
         // The game read this request only after its start bound (it was busy before
         // polling). Nothing was emitted, so it is truthfully rejected, not fenced.
         if(remaining<=0) { stale=true; failure=@"Request expired before claim"; return; }
@@ -407,7 +469,14 @@ struct Bridge {
                 catch(const std::exception &e) { failure=[NSString stringWithUTF8String:e.what()]; if(emitted) pause(failure); cleanup(); return 0; }
             }
             SDL_Event e=stages[next++]; require(emitted<8,"Event bound exceeded");
-            e.common.timestamp=SDL_GetTicks(); ownership(e); ++emitted; *out=e; yieldEmpty=true; return 1;
+            e.common.timestamp=SDL_GetTicks(); ownership(e); ++emitted;
+            {
+                char extra[112];
+                std::snprintf(extra,sizeof(extra),",\"i\":%zu,\"n\":%zu,\"em\":%u,\"type\":%u,\"clean\":%d",
+                    next-1,stages.size(),emitted,(unsigned)e.type,cleaning?1:0);
+                logStage("emit",[request[@"id"] UTF8String],extra);
+            }
+            *out=e; yieldEmpty=true; return 1;
         }
         if(next==stages.size() && tx.empty() && !sendFailed) {
             if(failure) finish(emitted?@"partial":@"rejected",failure);

@@ -181,6 +181,15 @@ class NativeChannel:
         with self._stop_origin_lock:
             return dict(requested_wall=self.stop_started_wall,requested_monotonic=self._stop_started_monotonic,reason=self.stop_reason)
 
+    def first_fence(self) -> dict[str, Any] | None:
+        """Operator-only first fence cause and chronology; None until input is fenced."""
+        with self._stop_origin_lock:
+            if self._stop_started_monotonic is None:
+                return None
+            return dict(cause=self._stop_cause, reason=self.stop_reason,
+                        requested_wall=self.stop_started_wall,
+                        requested_monotonic=self._stop_started_monotonic)
+
     def _fail(self, reason: str, *, cause: str = 'fault') -> None:
         with self._condition:
             if self._fault is None:

@@ -41,8 +41,14 @@ socket type; retain the locked reference for the native lifetime. Set both FDs
 close-on-exec before application main, the socket nonblocking and `SO_NOSIGPIPE`.
 Never `LOCK_UN` a shared inherited reference. The parent closes its child socket
 copy after spawn. The host/MCP inherits no native FD. Only the player host receives its selected provider credential; MCP and the game do not.
-After startup, no bridge filesystem checks, environment polling or file writes
-occur in SDL callbacks. EOF/protocol failure permanently fences automation.
+After startup, no bridge filesystem checks, environment polling or file opens
+occur in SDL callbacks. When `STDERR_FILENO` is an already-open regular file
+(checked once via `fstat` at startup, such as `native-console.log`), the bridge
+writes bounded operator-only `enactive-bridge-stage` JSON lines (capped at 4 MiB,
+errors ignored, never pausing input) on request claim, SDL event emission,
+receipt queueing, receipt flush completion, and channel fault, keyed by native
+request ID with monotonic and wall milliseconds. EOF/protocol failure
+permanently fences automation.
 
 Environment: `ENACTIVE_COMPUTER_FD`, `ENACTIVE_COMPUTER_SESSION`,
 `ENACTIVE_COMPUTER_LOCK_FD`, `ENACTIVE_COMPUTER_LOCK_FILE`.
@@ -124,6 +130,12 @@ publication. DB/PNG failure pauses and leaves the original uncertain operation;
 no replay or authority reconstruction after restart. User Pause bypasses executor
 and DB waits. Cleanup closes the channel and terminates/reaps exact owned children.
 Normal native exit 0 is sampled **before** forced cleanup, separately from Save claims.
+The custodian writes an operator-only `native-diagnostics.json`
+(`native-diagnostics/1`: `schema`, `session`, `first_fence`, `native_cleanup`)
+alongside `receipt.json` capturing the first input-fence cause and chronology
+(`cause`, `reason`, `requested_wall`, `requested_monotonic`) and native cleanup
+return code and signals without widening `campaign-receipt/11`'s closed
+`custody` flags or reaching LLM-visible surfaces.
 
 Public input is 1..32 key/text/click/wait actions. The public `key` schema and runtime
 validation use the same [grammar](../../harness/computer/protocol.py), which accepts one

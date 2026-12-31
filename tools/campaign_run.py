@@ -277,9 +277,20 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
         if cleanup is None:
             return False
         native = cleanup.get('native', {})
+        signals = list(native.get('signals') or ())
         normal = (cleanup['normal_native_exit_zero'] is True and native.get('returncode') == 0
-                  and not native.get('signals'))
-        custody.update(native_absence_verified=cleanup['native_absence_verified'], normal_native_exit_zero=normal)
+                  and not signals)
+        custody.update(native_absence_verified=cleanup['native_absence_verified'],
+                       normal_native_exit_zero=normal)
+        diagnostics['native_cleanup'] = dict(
+            native_returncode=native.get('returncode'),
+            native_signals=signals,
+            normal_exit_zero_before_forced_signal=native.get('normal_exit_zero_before_forced_signal'),
+            process_absent=native.get('process_absent'),
+            group_absent=native.get('group_absent'),
+            channel_cleanup_error=cleanup.get('channel_cleanup_error'),
+            before_unlock_error=cleanup.get('before_unlock_error'),
+        )
         if 'before_unlock_error' in cleanup:
             custody['save_evidence_error'] = cleanup['before_unlock_error']
         return normal and not stopped.is_set()
@@ -383,6 +394,15 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
                 custody=custody, pause=stopped.is_set(), driver_ref=driver_ref, store_seal=store_seal,
                 save_evidence_ref=save_ref, spend=diagnostics.get('spend'))
             if reserved:
+                first_fence = owner.channel.first_fence() if owner.channel is not None and hasattr(owner.channel, 'first_fence') else None
+                native_diagnostics = dict(
+                    schema='native-diagnostics/1',
+                    session=session,
+                    first_fence=first_fence,
+                    native_cleanup=diagnostics.get('native_cleanup'),
+                )
+                attempt('native_diagnostics', lambda: atomic_sidecar(
+                    directory / 'native-diagnostics.json', native_diagnostics, durable=True))
                 atomic_sidecar(directory / 'receipt.json', receipt, durable=True)
         finally:
             stopped.close()

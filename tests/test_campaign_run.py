@@ -498,6 +498,12 @@ def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path,
     request = read_drain_request(directory / 'curator-runner' / DRAIN_REQUEST, SESSION)
     assert request['schema'] == 'curator-drain-request/2' and request['settled_through'] == 0
     assert request['last_operation'] is None and request['drain_deadline_wall'] > receipt['ended_at']
+    assert set(receipt['custody']) == set(campaign_run.CLEAN_CUSTODY)
+    diag = json.loads((directory / 'native-diagnostics.json').read_bytes())
+    assert diag['schema'] == 'native-diagnostics/1' and diag['session'] == SESSION
+    assert diag['native_cleanup']['native_returncode'] == 0
+    assert diag['native_cleanup']['native_signals'] == []
+    assert diag['first_fence'] is None
 
 
 def _ownership(token=RELEASE_TOKEN):
