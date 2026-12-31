@@ -44,10 +44,12 @@ copy after spawn. The host/MCP inherits no native FD. Only the player host recei
 After startup, no bridge filesystem checks, environment polling or file opens
 occur in SDL callbacks. When `STDERR_FILENO` is an already-open regular file
 (checked once via `fstat` at startup, such as `native-console.log`), the bridge
-writes bounded operator-only `enactive-bridge-stage` JSON lines (capped at 4 MiB,
-errors ignored, never pausing input) on request claim, SDL event emission,
-receipt queueing, receipt flush completion, and channel fault, keyed by native
-request ID with monotonic and wall milliseconds. EOF/protocol failure
+queues bounded operator-only `enactive-bridge-stage` JSON lines through a fixed
+in-memory ring drained off SDL callbacks by a background writer (capped at 4 MiB
+including the truncation marker; complete lines, best-effort drop and error
+handling, never pausing input or stalling callbacks) on request claim, SDL event
+emission, receipt queueing, receipt flush completion, and channel fault (null ID
+when idle), keyed by native request ID with monotonic and wall milliseconds. EOF/protocol failure
 permanently fences automation.
 
 Environment: `ENACTIVE_COMPUTER_FD`, `ENACTIVE_COMPUTER_SESSION`,
@@ -135,7 +137,7 @@ The custodian writes an operator-only `native-diagnostics.json`
 alongside `receipt.json` capturing the first input-fence cause and chronology
 (`cause`, `reason`, `requested_wall`, `requested_monotonic`) and native cleanup
 return code and signals without widening `campaign-receipt/11`'s closed
-`custody` flags or reaching LLM-visible surfaces.
+`custody` flags, mutating custody on sidecar write failure, or reaching LLM-visible surfaces.
 
 Public input is 1..32 key/text/click/wait actions. The public `key` schema and runtime
 validation use the same [grammar](../../harness/computer/protocol.py), which accepts one

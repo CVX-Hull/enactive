@@ -9,15 +9,18 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <climits>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 #include <chrono>
 // The SDK may omit dyld-interposing.h. This is the two-pointer dyld ABI,
@@ -115,14 +118,112 @@ std::pair<SDL_Keycode,bool> keycode(NSString *key) {
     if(const char *match=std::strchr(SHIFTED_SYMBOLS,c)) return {BASE_SYMBOLS[match-SHIFTED_SYMBOLS],true};
     return {c,false};
 }
+void copyAscii(char *dst, size_t cap, NSString *value) noexcept {
+    if(!dst || cap==0) return;
+    dst[0]='\0';
+    if(!value || CFGetTypeID((__bridge CFTypeRef)value)!=CFStringGetTypeID()) return;
+    if(!CFStringGetCString((__bridge CFStringRef)value,dst,(CFIndex)cap,kCFStringEncodingASCII)) dst[0]='\0';
+}
+// Fixed-size best-effort ring drained off SDL callbacks. File I/O never runs under
+// the bridge mutex or on an input/Pause callback; enqueue uses try_lock and drops on contention/overflow.
+struct StageLogger {
+    static constexpr size_t SlotCount = 256;
+    static constexpr size_t SlotSize = 256;
+    static constexpr size_t MaxBytes = 4 * 1024 * 1024;
+    std::atomic<bool> active{false};
+    std::mutex lock;
+    std::condition_variable cv;
+    std::thread worker;
+    char slots[SlotCount][SlotSize]{};
+    size_t lengths[SlotCount]{};
+    size_t head=0, count=0;
+    bool started=false, stopping=false;
+    // Owned exclusively by the writer thread.
+    size_t bytesWritten=0;
+    bool capped=false, failed=false;
+    ~StageLogger() { stop(); }
+    bool enabled() const noexcept { return active.load(std::memory_order_relaxed); }
+    void start() noexcept {
+        if(started) return;
+        struct stat st={};
+        if(fstat(STDERR_FILENO,&st)!=0 || !S_ISREG(st.st_mode)) return;
+        try {
+            started=true;
+            active.store(true,std::memory_order_relaxed);
+            worker=std::thread([this] { drain(); });
+        } catch(...) {
+            active.store(false,std::memory_order_relaxed);
+            started=false;
+        }
+    }
+    void stop() noexcept {
+        if(!started) return;
+        active.store(false,std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            stopping=true;
+        }
+        cv.notify_all();
+        if(worker.joinable()) worker.join();
+        started=false;
+    }
+    void enqueue(const char *line, size_t len) noexcept {
+        if(!enabled() || len==0 || len>SlotSize) return;
+        std::unique_lock<std::mutex> guard(lock,std::try_to_lock);
+        if(!guard.owns_lock() || stopping || count==SlotCount) return;
+        size_t idx=(head+count)%SlotCount;
+        std::memcpy(slots[idx],line,len);
+        lengths[idx]=len;
+        ++count;
+        guard.unlock();
+        cv.notify_one();
+    }
+    bool writeAll(const char *data, size_t len) noexcept {
+        size_t off=0;
+        while(off<len) {
+            ssize_t w=::write(STDERR_FILENO,data+off,len-off);
+            if(w>0) { off+=(size_t)w; bytesWritten+=(size_t)w; }
+            else if(w<0 && errno==EINTR) continue;
+            else return false;
+        }
+        return true;
+    }
+    void drain() noexcept {
+        static constexpr char trunc[]="enactive-bridge-stage {\"ev\":\"truncated\",\"cap_bytes\":4194304}\n";
+        static constexpr size_t truncLen=sizeof(trunc)-1;
+        char local[SlotSize];
+        for(;;) {
+            size_t len=0;
+            {
+                std::unique_lock<std::mutex> guard(lock);
+                cv.wait(guard,[&] { return count>0 || stopping; });
+                if(count==0 && stopping) return;
+                len=lengths[head];
+                std::memcpy(local,slots[head],len);
+                head=(head+1)%SlotCount;
+                --count;
+            }
+            if(failed || capped) continue;
+            if(bytesWritten+len+truncLen>MaxBytes) {
+                if(!writeAll(trunc,truncLen)) failed=true;
+                capped=true;
+                active.store(false,std::memory_order_relaxed);
+                continue;
+            }
+            if(!writeAll(local,len)) {
+                failed=true;
+                active.store(false,std::memory_order_relaxed);
+            }
+        }
+    }
+};
 struct Bridge {
     std::recursive_mutex mutex;
     bool initialized=false, enabled=false, paused=false, lost=false, yieldEmpty=false, pointer=false, human=false;
     int channel=-1; NSString *session=nil, *error=@"";
     bool channelFailed=false, sendFailed=false, receiveDrained=false, dirty=true, terminalTx=false, cleaning=false;
-    bool stageLogEnabled=false, stageLogCapped=false; size_t stageLogBytes=0;
-    std::string activeReceiptId;
-    static constexpr size_t MaxStageLogBytes = 4 * 1024 * 1024;
+    StageLogger stageLog;
+    char activeReceiptId[33]{};
     std::vector<Uint8> tx, rx; size_t txOffset=0, rxNeed=4;
     NSDictionary *deferredPause=nil; std::string last_seen;
     // Start bound for the first command event; continuation bound once one is emitted (#396).
@@ -146,28 +247,19 @@ struct Bridge {
         if(inherited().socket<3 || inherited().lock<3) return;
         channel=inherited().socket;
         session=[NSString stringWithUTF8String:inherited().session.c_str()]; enabled=true;
-        struct stat st={};
-        stageLogEnabled=(fstat(STDERR_FILENO,&st)==0 && S_ISREG(st.st_mode));
-    }
-    void writeStageLine(const char *line, int n) noexcept {
-        if(!stageLogEnabled || stageLogCapped || n<=0) return;
-        size_t len=(size_t)n;
-        if(stageLogBytes+len>MaxStageLogBytes) {
-            static constexpr char trunc[]="enactive-bridge-stage {\"ev\":\"truncated\",\"cap_bytes\":4194304}\n";
-            (void)::write(STDERR_FILENO,trunc,sizeof(trunc)-1);
-            stageLogCapped=true;
-            return;
-        }
-        ssize_t written=::write(STDERR_FILENO,line,len);
-        if(written>0) stageLogBytes+=(size_t)written;
+        stageLog.start();
     }
     void logStage(const char *ev, const char *reqId, const char *extra="") noexcept {
-        if(!stageLogEnabled || stageLogCapped) return;
-        char line[256];
-        int n=std::snprintf(line,sizeof(line),
-            "enactive-bridge-stage {\"ev\":\"%s\",\"id\":\"%s\"%s,\"mono_ms\":%lld,\"wall_ms\":%lld}\n",
-            ev,reqId?reqId:"",extra?extra:"",monotonicMS(),nowMS());
-        if(n>0 && (size_t)n<sizeof(line)) writeStageLine(line,n);
+        if(!stageLog.enabled()) return;
+        char line[StageLogger::SlotSize];
+        int n=(reqId && reqId[0])
+            ? std::snprintf(line,sizeof(line),
+                "enactive-bridge-stage {\"ev\":\"%s\",\"id\":\"%s\"%s,\"mono_ms\":%lld,\"wall_ms\":%lld}\n",
+                ev,reqId,extra?extra:"",monotonicMS(),nowMS())
+            : std::snprintf(line,sizeof(line),
+                "enactive-bridge-stage {\"ev\":\"%s\",\"id\":null%s,\"mono_ms\":%lld,\"wall_ms\":%lld}\n",
+                ev,extra?extra:"",monotonicMS(),nowMS());
+        if(n>0 && (size_t)n<sizeof(line)) stageLog.enqueue(line,(size_t)n);
     }
     void state() { dirty=true; }
     void fence() {
@@ -185,16 +277,16 @@ struct Bridge {
         pending.insert(pending.end(),png.begin(),png.end());
         tx.swap(pending); txOffset=0; terminalTx=[kind isEqual:@"receipt"];
         if(terminalTx) {
-            NSString *rid=value[@"id"];
-            NSString *disp=value[@"disposition"];
+            copyAscii(activeReceiptId,sizeof(activeReceiptId),value[@"id"]);
+            char dispBuf[16];
+            copyAscii(dispBuf,sizeof(dispBuf),value[@"disposition"]);
             NSNumber *em=value[@"emitted_events"];
-            activeReceiptId=rid?[rid UTF8String]:"";
             char extra[96];
             std::snprintf(extra,sizeof(extra),",\"disp\":\"%s\",\"em\":%u,\"bytes\":%zu",
-                disp?[disp UTF8String]:"",em?[em unsignedIntValue]:0,tx.size());
-            logStage("receipt_queued",activeReceiptId.c_str(),extra);
+                dispBuf,em?[em unsignedIntValue]:0,tx.size());
+            logStage("receipt_queued",activeReceiptId,extra);
         } else {
-            activeReceiptId.clear();
+            activeReceiptId[0]='\0';
         }
     }
     void schedule() {
@@ -206,9 +298,10 @@ struct Bridge {
         }
     }
     void channelFault(NSString *why, bool sending=false) {
-        if(stageLogEnabled && (terminalTx || request)) {
-            const char *rid=!activeReceiptId.empty()?activeReceiptId.c_str()
-                :(request && request[@"id"]?[request[@"id"] UTF8String]:"");
+        if(stageLog.enabled()) {
+            char idBuf[33]{};
+            const char *rid=activeReceiptId[0]?activeReceiptId:nullptr;
+            if(!rid && request) { copyAscii(idBuf,sizeof(idBuf),request[@"id"]); if(idBuf[0]) rid=idBuf; }
             char extra[96];
             std::snprintf(extra,sizeof(extra),",\"sending\":%d,\"tx_off\":%zu,\"tx_len\":%zu",
                 sending?1:0,txOffset,tx.size());
@@ -229,8 +322,8 @@ struct Bridge {
                 if(terminalTx) {
                     char extra[64];
                     std::snprintf(extra,sizeof(extra),",\"bytes\":%zu",tx.size());
-                    logStage("receipt_flushed",activeReceiptId.c_str(),extra);
-                    activeReceiptId.clear();
+                    logStage("receipt_flushed",activeReceiptId,extra);
+                    activeReceiptId[0]='\0';
                 }
                 tx.clear(); txOffset=0; terminalTx=false;
             }
@@ -393,21 +486,27 @@ struct Bridge {
         require(remaining>0 || ![value[@"kind"] isEqual:@"pause"],"Pause request already expired");
         if([value[@"kind"] isEqual:@"pause"]) {
             require(value[@"input"]==[NSNull null],"Pause input must be null");
-            char extra[96];
-            std::snprintf(extra,sizeof(extra),",\"kind\":\"pause\",\"rem_ms\":%lld,\"cont_ms\":%lld",remaining,continuing);
-            logStage("claim",id.c_str(),extra);
             pause(@"External Pause"); if(request && next<stages.size() && !failure) failure=error;
             require(!deferredPause,"Pause receipt already pending");
-            deferredPause=receipt(value[@"id"],@"delivered",0,@"Permanent Pause latched"); return;
+            deferredPause=receipt(value[@"id"],@"delivered",0,@"Permanent Pause latched");
+            if(stageLog.enabled()) {
+                char idBuf[33], extra[96];
+                copyAscii(idBuf,sizeof(idBuf),value[@"id"]);
+                std::snprintf(extra,sizeof(extra),",\"kind\":\"pause\",\"rem_ms\":%lld,\"cont_ms\":%lld",remaining,continuing);
+                logStage("claim",idBuf,extra);
+            }
+            return;
         }
         require(!request && !terminalTx && !deferredPause,"Normal request while original receipt pending");
         long long claimed=monotonicMS();
         request=value; emitted=0; expiresMonotonic=claimed+remaining; continueMonotonic=claimed+continuing;
-        {
-            char extra[128];
+        if(stageLog.enabled()) {
+            char idBuf[33], kindBuf[16], extra[128];
+            copyAscii(idBuf,sizeof(idBuf),value[@"id"]);
+            copyAscii(kindBuf,sizeof(kindBuf),value[@"kind"]);
             std::snprintf(extra,sizeof(extra),",\"kind\":\"%s\",\"rem_ms\":%lld,\"cont_ms\":%lld%s",
-                [value[@"kind"] UTF8String],remaining,continuing,remaining<=0?",\"stale\":true":"");
-            logStage("claim",id.c_str(),extra);
+                kindBuf,remaining,continuing,remaining<=0?",\"stale\":true":"");
+            logStage("claim",idBuf,extra);
         }
         // The game read this request only after its start bound (it was busy before
         // polling). Nothing was emitted, so it is truthfully rejected, not fenced.
@@ -470,13 +569,15 @@ struct Bridge {
             }
             SDL_Event e=stages[next++]; require(emitted<8,"Event bound exceeded");
             e.common.timestamp=SDL_GetTicks(); ownership(e); ++emitted;
-            {
-                char extra[112];
+            *out=e; yieldEmpty=true;
+            if(stageLog.enabled()) {
+                char idBuf[33], extra[112];
+                copyAscii(idBuf,sizeof(idBuf),request[@"id"]);
                 std::snprintf(extra,sizeof(extra),",\"i\":%zu,\"n\":%zu,\"em\":%u,\"type\":%u,\"clean\":%d",
                     next-1,stages.size(),emitted,(unsigned)e.type,cleaning?1:0);
-                logStage("emit",[request[@"id"] UTF8String],extra);
+                logStage("emit",idBuf,extra);
             }
-            *out=e; yieldEmpty=true; return 1;
+            return 1;
         }
         if(next==stages.size() && tx.empty() && !sendFailed) {
             if(failure) finish(emitted?@"partial":@"rejected",failure);

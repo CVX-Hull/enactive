@@ -708,3 +708,22 @@ def test_custodian_refuses_independent_pipe_when_supervisor_lock_binds_different
     assert receipt['outcome'] == 'incomplete' and receipt['driver_ref'] is None
     assert 'No supervisor holds the launch transaction' in receipt['custody']['error']
     assert not (directory / 'ready.json').exists()
+
+
+def test_native_diagnostics_write_failure_preserves_clean_closeout(tmp_path, monkeypatch, capsys):
+    real_atomic_sidecar = campaign_run.atomic_sidecar
+
+    def fail_diagnostics(path, value, **kwargs):
+        if Path(path).name == 'native-diagnostics.json':
+            raise FileExistsError('injected sidecar fault')
+        return real_atomic_sidecar(path, value, **kwargs)
+
+    monkeypatch.setattr(campaign_run, 'atomic_sidecar', fail_diagnostics)
+    directory, receipt, driver = custodian(tmp_path, monkeypatch)
+    assert receipt['outcome'] == driver['outcome'] == 'orderly_stop'
+    assert set(receipt['custody']) == set(campaign_run.CLEAN_CUSTODY)
+    assert all(receipt['custody'][key] is True for key in campaign_run.CLEAN_CUSTODY)
+    assert settled_closeout(driver, receipt) is True
+    assert planned(directory, receipt) is True
+    assert not (directory / 'native-diagnostics.json').exists()
+    assert 'native_diagnostics: FileExistsError: injected sidecar fault' in capsys.readouterr().err
