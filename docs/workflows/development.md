@@ -98,6 +98,15 @@ a development gate; a discovered applicable failure stops affected new inputs fo
 repair. Preserve all prior evidence and costs. Never suppress a failed gate or use
 `--no-verify` as the workflow.
 
+**Streamlined milestone ceremony (`R-CONTROL-BLOAT`).** Avoid standalone milestone
+kickoff PRs: fold a new owner-decision row into the first code PR or the milestone
+closeout PR. Run local checks (and hosted CI where practical) **before** requesting
+the final approving review, so review covers the CI-green candidate once rather than
+iterating across multiple rounds. Auto-generate factual counts and rollups from
+tracked ledgers/JSON instead of hand-typing duplicate tallies. Treat frozen `C-STUDY`
+stop rules as strictly binary: stop immediately on any trigger with zero unapproved
+departures ([Milestone `#19` decision](../decisions/owner-decisions.md#milestone-19-governance-bridge-challenger-uptake-7day-2026-12-30)).
+
 **Waiting for PR validation.** Select [local publication or hosted execution](ci-profiles.md#jobs-of-the-check)
 once for the integrated candidate. Use `gh run list --workflow check.yml --commit <HEAD-SHA>`
 to identify the run. When only the controller is pending, queue pinned auto-merge

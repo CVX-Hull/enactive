@@ -275,10 +275,12 @@ The rule does not reach:
   specify.
 
 The owner decision log quotes the owner's words with a bracketed description in place
-of a name: "[the coding agent tried on 19 November]". `tests/test_host_neutrality.py`
-refuses the names in its vocabulary on current pages within the limits above.
-Review (C-REVIEW) applies the rule where the check cannot. The test also checks
-scoped harness and tools source for host, agent, provider and model names.
+of a name when helpful: "[the coding agent tried on 19 November]". `tests/test_host_neutrality.py`
+enforces neutrality automatically on scoped `harness/` and `tools/` code (outside host
+adapters) and on live executable prompts (`docs/player-guide.md`, curator prompts, and
+assignment templates under `C-LLM-SURFACES`); general Markdown prose and filenames are
+not regex-gated (`#1740`, keeping `C-BOUNDARY` focused on code, import and prompt
+boundaries). Review (C-REVIEW) handles prose neutrality lightly when it affects clarity.
 
 ## Visual explanations
 
