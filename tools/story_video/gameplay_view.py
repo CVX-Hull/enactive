@@ -10,12 +10,12 @@ from PIL import Image, ImageDraw, ImageOps
 
 from .icon_library import place_icon
 from .schema import (
-    EVIDENCE_RAIL, FPS, HEADER_BAND, PRIMARY_STAGE, PROOF_LAYOUTS, SIZE, STAGE,
+    ContractError, EVIDENCE_RAIL, FPS, HEADER_BAND, PRIMARY_STAGE, PROOF_LAYOUTS, SIZE, STAGE,
     local_path, number, require, validate_box, validate_crop_sanity,
 )
 from .surface_cards import (
-    ART, PIXEL, _drop_shadow, atmosphere, elevated_panel, focus_mask, image_source, label,
-    translucent,
+    ART, PIXEL, _drop_shadow, atmosphere, elevated_panel, focus_mask, font, image_source, label,
+    shadow_pad, translucent,
 )
 
 FFMPEG = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"]
@@ -104,6 +104,27 @@ def _roi_inside_box(roi, vis_box):
             and vis_box[1] <= roi[1] < roi[3] <= vis_box[3])
 
 
+def _roi_intersection(roi, vis_box):
+    x0 = max(roi[0], vis_box[0])
+    y0 = max(roi[1], vis_box[1])
+    x1 = min(roi[2], vis_box[2])
+    y1 = min(roi[3], vis_box[3])
+    if x0 < x1 and y0 < y1:
+        return (x0, y0, x1, y1)
+    return None
+
+
+def _fit_single_line(text, face, max_width):
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    cleaned = " ".join(str(text).splitlines()).strip()
+    if probe.textlength(cleaned, font=face) <= max_width:
+        return cleaned
+    trimmed = cleaned
+    while trimmed and probe.textlength(trimmed + "…", font=face) > max_width:
+        trimmed = trimmed[:-1].rstrip()
+    return (trimmed + "…") if trimmed else "…"
+
+
 def _map_roi_to_screen(roi, vis_box, vp_rect):
     sub_w = max(1e-6, vis_box[2] - vis_box[0])
     sub_h = max(1e-6, vis_box[3] - vis_box[1])
@@ -144,13 +165,31 @@ def _render_chip_card(image, layout, chip, theme, x, y, width, max_height, *, al
     badge_w = 54 if chip.get("icon_id") else 0
     origin_text = chip.get("origin_label")
     origin_h = 24 if origin_text else 0
+    text_w = max(24, width - 28)
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    callout_face = font(22)
+    lines = []
+    current = ""
+    for word in chip["callout"].split():
+        candidate = f"{current} {word}".strip()
+        if current and probe.textlength(candidate, font=callout_face) > text_w:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    lines.append(current)
+    callout_bbox = probe.multiline_textbbox((0, 0), "\n".join(lines), font=callout_face, spacing=6)
+    callout_h = max(26, callout_bbox[3] - callout_bbox[1])
+    chrome_h = 12 + origin_h + callout_h + 12
+    require(max_height >= 48 + chrome_h, "proof chip exceeds available height budget")
     max_det_w = max(24, width - 28 - badge_w)
-    max_det_h = max(24, max_height - 50 - origin_h)
+    max_det_h = max(24, max_height - chrome_h)
     eff_scale = min(scale, max_det_w / source.width, max_det_h / source.height)
     det_w = max(1, round(source.width * eff_scale))
     det_h = max(1, round(source.height * eff_scale))
     detail = source.resize((det_w, det_h), PIXEL)
-    card_h = min(max_height, max(48, detail.height) + 50 + origin_h)
+    card_h = max(48, detail.height) + chrome_h
+    require(card_h <= max_height, "proof chip exceeds available height budget")
     box = (x, y, x + width, y + card_h)
     target = image if alpha >= 1.0 else image.copy()
     if elevated:
@@ -163,12 +202,14 @@ def _render_chip_card(image, layout, chip, theme, x, y, width, max_height, *, al
         place_icon(target, layout, theme, chip["icon_id"], (x + width - 56, y + 10, x + width - 12, y + 54))
     text_y = y + 12 + max(48, detail.height)
     if origin_text:
-        label(target, layout, origin_text, (x + 14, text_y), 18, ink="#B8C8BE",
-              width=width - 28, role="proof_origin", font_path=theme.get("fonts", {}).get("mono"))
-        text_y += 22
-    label(target, layout, chip["callout"], (x + 14, text_y), 22, width=width - 28)
+        mono = theme.get("fonts", {}).get("mono")
+        fitted_origin = _fit_single_line(origin_text, font(18, mono), text_w)
+        label(target, layout, fitted_origin, (x + 14, text_y), 18, ink="#B8C8BE",
+              role="proof_origin", font_path=mono)
+        text_y += origin_h
+    label(target, layout, chip["callout"], (x + 14, text_y), 22, width=text_w)
     if alpha < 1.0:
-        pad = 24 if elevated else 2
+        pad = shadow_pad(12, (0, 6)) if elevated else 2
         blend_box = (max(0, box[0] - pad), max(0, box[1] - pad),
                      min(image.width, box[2] + pad), min(image.height, box[3] + pad))
         image.paste(Image.blend(image.crop(blend_box), target.crop(blend_box), alpha), blend_box[:2])
@@ -235,15 +276,17 @@ def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0)
 
     mono = theme.get("fonts", {}).get("mono")
     if entry.get("clock_label"):
+        clock_text = _fit_single_line(entry["clock_label"], font(18, mono), 306)
         translucent(image, (HEADER_BAND[0], HEADER_BAND[1], 398, HEADER_BAND[3] - 2), radius=8)
-        label(image, layout, entry["clock_label"], (HEADER_BAND[0] + 14, HEADER_BAND[1] + 6),
-              18, width=306, font_path=mono)
+        label(image, layout, clock_text, (HEADER_BAND[0] + 14, HEADER_BAND[1] + 6),
+              18, font_path=mono)
     if entries:
         pill_x = 410 if entry.get("clock_label") else HEADER_BAND[0]
-        translucent(image, (pill_x, HEADER_BAND[1], pill_x + 152, HEADER_BAND[3] - 2),
+        pill_w = 184
+        pill_text = _fit_single_line(f"Frame {index + 1}/{len(entries)}", font(18, mono), pill_w - 28)
+        translucent(image, (pill_x, HEADER_BAND[1], pill_x + pill_w, HEADER_BAND[3] - 2),
                     (16, 24, 28, 175), radius=8)
-        label(image, layout, f"Frame {index + 1}/{len(entries)}",
-              (pill_x + 14, HEADER_BAND[1] + 6), 18, width=124, font_path=mono)
+        label(image, layout, pill_text, (pill_x + 14, HEADER_BAND[1] + 6), 18, font_path=mono)
 
     vis_box = _visible_crop_box(crop, motion)
     draw = ImageDraw.Draw(image)
@@ -259,15 +302,22 @@ def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0)
             cur_y = EVIDENCE_RAIL[1] + 16
             bottom_limit = (EVIDENCE_RAIL[3] - 78) if has_caption else (EVIDENCE_RAIL[3] - 16)
             gap = 14
-            slot_h = max(84, (bottom_limit - cur_y - gap * (len(all_chips) - 1)) // max(1, len(all_chips)))
+            avail_h = bottom_limit - cur_y - gap * (len(all_chips) - 1)
+            require(avail_h > 0, "split_rail has too many proof_chips for EVIDENCE_RAIL")
+            slot_h = avail_h // len(all_chips)
+            for chip in chips:
+                min_h = 48 + 50 + (24 if chip.get("origin_label") else 0)
+                require(slot_h >= min_h,
+                        "split_rail proof_chips exceed EVIDENCE_RAIL vertical budget")
             for chip in chips:
                 alpha = min(1.0, (frame - chip["onset_frame"] + 1) / 6.0)
                 chip_box = _render_chip_card(
                     image, layout, chip, theme, rail_x0, cur_y, inner_w, slot_h, alpha=alpha,
                 )
                 roi = validate_box(chip["roi"], "proof ROI", image_source(chip["source_path"]).size)
-                if _same_path(chip["source_path"], frame_source_path) and _roi_inside_box(roi, vis_box):
-                    roi_screen = _map_roi_to_screen(roi, vis_box, vp_rect)
+                clipped = _roi_intersection(roi, vis_box) if _same_path(chip["source_path"], frame_source_path) else None
+                if clipped is not None:
+                    roi_screen = _map_roi_to_screen(clipped, vis_box, vp_rect)
                     draw.rectangle(roi_screen, outline=(242, 200, 118), width=2)
                     layout.append({"rect": list(roi_screen), "role": "proof_source_roi"})
                     mid_x = (vp_rect[2] + EVIDENCE_RAIL[0]) // 2
@@ -284,82 +334,118 @@ def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0)
                                        EVIDENCE_RAIL[2], EVIDENCE_RAIL[3]))
                 layout.append({"rect": [EVIDENCE_RAIL[0], EVIDENCE_RAIL[3] - 76,
                                         EVIDENCE_RAIL[2], EVIDENCE_RAIL[3]], "role": "evidence_rail"})
-            label(image, layout, entry["caption"], (EVIDENCE_RAIL[0] + 16, EVIDENCE_RAIL[3] - 62),
-                  22, width=EVIDENCE_RAIL[2] - EVIDENCE_RAIL[0] - 32, role="caption")
+            cap_text = _fit_single_line(
+                entry["caption"], font(22), EVIDENCE_RAIL[2] - EVIDENCE_RAIL[0] - 32,
+            )
+            label(image, layout, cap_text, (EVIDENCE_RAIL[0] + 16, EVIDENCE_RAIL[3] - 54),
+                  22, role="caption")
     elif mode == "dimmed_callout":
         if chips:
-            primary = chips[0]
+            primary = min(chips, key=lambda c: c["onset_frame"])
             p_roi = validate_box(primary["roi"], "proof ROI", image_source(primary["source_path"]).size)
-            primary_in_frame = (
-                _same_path(primary["source_path"], frame_source_path) and _roi_inside_box(p_roi, vis_box)
+            p_clipped = (
+                _roi_intersection(p_roi, vis_box)
+                if _same_path(primary["source_path"], frame_source_path) else None
             )
             roi_screen = None
-            if primary_in_frame:
-                roi_screen = _map_roi_to_screen(p_roi, vis_box, vp_rect)
+            place_mode = "right"
+            card_top = STAGE[1] + 16
+            card_bottom = STAGE[3] - 16
+            if p_clipped is not None:
+                roi_screen = _map_roi_to_screen(p_clipped, vis_box, vp_rect)
                 focus_mask(image, roi_screen)
                 layout.append({"rect": list(roi_screen), "role": "proof_source_roi"})
+                left_space = roi_screen[0] - 84 - 28
+                right_space = 1196 - roi_screen[2] - 28
                 roi_cx = (roi_screen[0] + roi_screen[2]) / 2.0
-                if roi_cx >= SIZE[0] / 2.0:
-                    left_space = roi_screen[0] - 84 - 28
-                    right_space = 1196 - roi_screen[2] - 28
-                    if left_space >= 180 or left_space >= right_space:
-                        card_w = max(180, min(420, left_space))
+                if max(left_space, right_space) >= 180:
+                    if roi_cx >= SIZE[0] / 2.0 and left_space >= 180:
+                        card_w = min(420, left_space)
                         card_x = 84
-                        place_left = True
-                    else:
-                        card_w = max(180, min(420, right_space))
+                        place_mode = "left"
+                    elif right_space >= 180:
+                        card_w = min(420, right_space)
                         card_x = 1196 - card_w
-                        place_left = False
+                        place_mode = "right"
+                    else:
+                        card_w = min(420, left_space)
+                        card_x = 84
+                        place_mode = "left"
                 else:
-                    right_space = 1196 - roi_screen[2] - 28
-                    left_space = roi_screen[0] - 84 - 28
-                    if right_space >= 180 or right_space >= left_space:
-                        card_w = max(180, min(420, right_space))
-                        card_x = 1196 - card_w
-                        place_left = False
+                    above_space = roi_screen[1] - STAGE[1] - 16
+                    below_space = STAGE[3] - roi_screen[3] - 16
+                    if max(above_space, below_space) < 96:
+                        raise ContractError(
+                            "dimmed_callout ROI leaves insufficient room for non-overlapping callout; use split_rail"
+                        )
+                    card_w = min(420, STAGE[2] - STAGE[0] - 16)
+                    card_x = (SIZE[0] - card_w) // 2
+                    if above_space >= below_space:
+                        place_mode = "above"
+                        card_top = STAGE[1] + 8
+                        card_bottom = roi_screen[1] - 16
                     else:
-                        card_w = max(180, min(420, left_space))
-                        card_x = 84
-                        place_left = True
+                        place_mode = "below"
+                        card_top = roi_screen[3] + 16
+                        card_bottom = STAGE[3] - 8
             else:
                 overlay = Image.new("RGBA", image.size, (6, 10, 14, 155))
                 image.paste(Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB"))
                 card_w = 420
                 card_x = 1196 - card_w
-                place_left = False
+                place_mode = "right"
             draw = ImageDraw.Draw(image)
-            cur_y = STAGE[1] + 16
+            cur_y = card_top
             gap = 12
-            slot_h = max(84, (STAGE[3] - 16 - cur_y - gap * (len(all_chips) - 1)) // max(1, len(all_chips)))
-            for idx, chip in enumerate(chips):
+            avail_h = card_bottom - cur_y - gap * (len(all_chips) - 1)
+            require(avail_h > 0, "dimmed_callout has too many proof_chips for available area")
+            slot_h = avail_h // len(all_chips)
+            for chip in chips:
+                min_h = 48 + 50 + (24 if chip.get("origin_label") else 0)
+                require(slot_h >= min_h,
+                        "dimmed_callout proof_chips exceed available vertical budget")
+            ordered_chips = [primary, *(c for c in chips if c is not primary)]
+            for idx, chip in enumerate(ordered_chips):
                 alpha = min(1.0, (frame - chip["onset_frame"] + 1) / 6.0)
                 chip_box = _render_chip_card(
                     image, layout, chip, theme, card_x, cur_y, card_w, slot_h,
                     alpha=alpha, elevated=True,
                 )
                 if idx == 0 and roi_screen is not None:
-                    roi_cy = (roi_screen[1] + roi_screen[3]) // 2
-                    chip_cy = (chip_box[1] + chip_box[3]) // 2
-                    if place_left:
-                        sx0, sx1 = roi_screen[0], chip_box[2]
+                    roi_cx_i = (roi_screen[0] + roi_screen[2]) // 2
+                    roi_cy_i = (roi_screen[1] + roi_screen[3]) // 2
+                    chip_cx_i = (chip_box[0] + chip_box[2]) // 2
+                    chip_cy_i = (chip_box[1] + chip_box[3]) // 2
+                    if place_mode == "left":
+                        mid_x = (roi_screen[0] + chip_box[2]) // 2
+                        _draw_leader(draw, layout, [(roi_screen[0], roi_cy_i), (mid_x, roi_cy_i),
+                                                    (mid_x, chip_cy_i), (chip_box[2], chip_cy_i)])
+                    elif place_mode == "right":
+                        mid_x = (roi_screen[2] + chip_box[0]) // 2
+                        _draw_leader(draw, layout, [(roi_screen[2], roi_cy_i), (mid_x, roi_cy_i),
+                                                    (mid_x, chip_cy_i), (chip_box[0], chip_cy_i)])
+                    elif place_mode == "above":
+                        mid_y = (roi_screen[1] + chip_box[3]) // 2
+                        _draw_leader(draw, layout, [(roi_cx_i, roi_screen[1]), (roi_cx_i, mid_y),
+                                                    (chip_cx_i, mid_y), (chip_cx_i, chip_box[3])])
                     else:
-                        sx0, sx1 = roi_screen[2], chip_box[0]
-                    mid_x = (sx0 + sx1) // 2
-                    _draw_leader(draw, layout, [(sx0, roi_cy), (mid_x, roi_cy),
-                                                (mid_x, chip_cy), (sx1, chip_cy)])
+                        mid_y = (roi_screen[3] + chip_box[1]) // 2
+                        _draw_leader(draw, layout, [(roi_cx_i, roi_screen[3]), (roi_cx_i, mid_y),
+                                                    (chip_cx_i, mid_y), (chip_cx_i, chip_box[1])])
                 cur_y = chip_box[3] + gap
         if entry.get("caption"):
             cap_x0 = max(ribbon_end_x + 16, 764) if has_ribbon else 66
             if 1214 - cap_x0 >= 220:
-                translucent(image, (cap_x0, 554, min(1214, cap_x0 + 450), 594), radius=8)
-                label(image, layout, entry["caption"], (cap_x0 + 14, 561), 22,
-                      width=min(1214, cap_x0 + 450) - cap_x0 - 28, role="caption")
+                cap_r = min(1214, cap_x0 + 450)
+                cap_text = _fit_single_line(entry["caption"], font(22), cap_r - cap_x0 - 28)
+                translucent(image, (cap_x0, 554, cap_r, 594), radius=8)
+                label(image, layout, cap_text, (cap_x0 + 14, 561), 22, role="caption")
     else:
         if entry.get("caption"):
             cap_x0 = max(ribbon_end_x + 16, 764) if has_ribbon else 66
             if 1214 - cap_x0 >= 220:
                 cap_r = min(1214, cap_x0 + 450)
+                cap_text = _fit_single_line(entry["caption"], font(22), cap_r - cap_x0 - 28)
                 translucent(image, (cap_x0, 554, cap_r, 594), radius=8)
-                label(image, layout, entry["caption"], (cap_x0 + 14, 561), 22,
-                      width=cap_r - cap_x0 - 28, role="caption")
+                label(image, layout, cap_text, (cap_x0 + 14, 561), 22, role="caption")
     return image, layout

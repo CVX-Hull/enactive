@@ -332,6 +332,29 @@ def validate_episode_direction(direction):
             require(nonempty(reveal["text"]), "reveal text must not be empty")
         if kind in {"full_bleed_panel", "gameplay_spotlight"}:
             require(nonempty(payload.get("image_path")), f"{kind} requires image_path")
+        if "layers" in payload and payload["layers"] is not None:
+            require(kind in {"full_bleed_panel", "tile_layer_diagram"},
+                    "layers requires full_bleed_panel or tile_layer_diagram")
+            layer_items = payload["layers"]
+            if kind == "tile_layer_diagram":
+                require(isinstance(layer_items, list) and len(layer_items) == 2
+                        and all(map(nonempty, layer_items)),
+                        f"{shot['shot_id']}: tile_layer_diagram layers must be two non-empty strings")
+            else:
+                require(isinstance(layer_items, list), "panel layers must be an array")
+                for idx, layer_entry in enumerate(layer_items):
+                    if isinstance(layer_entry, str):
+                        require(nonempty(layer_entry),
+                                f"{shot['shot_id']}: panel layer {idx} path must be non-empty")
+                    else:
+                        fields(layer_entry, ("image_path",), f"{shot['shot_id']} panel layer {idx}")
+                        require(nonempty(layer_entry["image_path"]),
+                                f"{shot['shot_id']}: panel layer {idx} image_path must be non-empty")
+                        if "parallax" in layer_entry and layer_entry["parallax"] is not None:
+                            number(layer_entry["parallax"], f"panel layer {idx} parallax")
+                        if "receipt_ref" in layer_entry and layer_entry["receipt_ref"] is not None:
+                            require(nonempty(layer_entry["receipt_ref"]),
+                                    f"{shot['shot_id']}: panel layer {idx} receipt_ref must be non-empty")
         if kind == "terrain_map":
             fields(payload.get("map_spec"), (), "map_spec")
             records(payload.get("segments", []), "segments")

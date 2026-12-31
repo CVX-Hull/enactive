@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -195,6 +199,52 @@ def lookup_session_capture(
 
 
 _COMMIT_FILE = re.compile(r"v([1-9][0-9]*)\.json\Z")
+_MAX_QUOTE_FILE_BYTES = 16 * 1024 * 1024
+
+
+def _open_dir_nofollow(path: Path, *, parent_fd: int | None = None, name: str | None = None) -> int | None:
+    target = name if (parent_fd is not None and name is not None) else path
+    try:
+        if parent_fd is not None:
+            return os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        return os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ContractError(f"symlink directory refused: {path}") from exc
+        raise ContractError(f"cannot safely open directory {path}: {exc}") from exc
+
+
+def _read_regular_nofollow(dir_fd: int, name: str, display: Path) -> bytes | None:
+    fd = None
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=dir_fd)
+        st = os.fstat(fd)
+        require(stat.S_ISREG(st.st_mode), f"expected regular file: {display}")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(_MAX_QUOTE_FILE_BYTES + 1)
+        require(len(data) <= _MAX_QUOTE_FILE_BYTES, f"file exceeds size bound: {display}")
+        return data
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ContractError(f"symlink file refused: {display}") from exc
+        raise ContractError(f"cannot safely read file {display}: {exc}") from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _record_quote(quotes: dict[str, str], ambiguous: set[str], key: str, value: str) -> None:
+    if key in ambiguous:
+        return
+    if key in quotes and quotes[key] != value:
+        ambiguous.add(key)
+        del quotes[key]
+        return
+    quotes[key] = value
 
 
 def historical_quote_sources(
@@ -206,93 +256,134 @@ def historical_quote_sources(
     """Extract verified contestant quote texts from sealed session logs and commits."""
     require(isinstance(session_label, str) and bool(session_label.strip()),
             "session_label must be non-empty")
+    require(":" not in session_label, "session_label must not contain ':'")
     directory = Path(session_dir).resolve()
     load_historical_session(directory, index=index)
     quotes: dict[str, str] = {}
-    ambiguous_short: set[str] = set()
+    ambiguous: set[str] = set()
+    recorded_commits: dict[int, str] = {}
+    conflicting_ordinals: set[int] = set()
 
-    actors_dir = directory / "actors"
-    require(not actors_dir.is_symlink(), f"actors directory cannot be a symlink: {actors_dir}")
-    if actors_dir.is_dir():
-        require(actors_dir.resolve().is_relative_to(directory),
-                f"actors directory escapes session root {directory}")
-        for actor_dir in sorted(actors_dir.iterdir()):
-            require(not actor_dir.is_symlink(), f"actor directory cannot be a symlink: {actor_dir}")
-            if not actor_dir.is_dir():
-                continue
-            require(actor_dir.resolve().is_relative_to(directory),
-                    f"actor directory escapes session root {directory}")
-            host_log = actor_dir / "host.jsonl"
-            require(not host_log.is_symlink(), f"host log cannot be a symlink: {host_log}")
-            if not host_log.is_file():
-                continue
-            verified_log = resolve_contained_path(host_log, directory)
+    root_fd = _open_dir_nofollow(directory)
+    require(root_fd is not None, f"missing session directory: {directory}")
+    try:
+        actors_dir = directory / "actors"
+        actors_fd = _open_dir_nofollow(actors_dir, parent_fd=root_fd, name="actors")
+        if actors_fd is not None:
             try:
-                lines = verified_log.read_text(encoding="utf-8").splitlines()
-            except OSError as exc:
-                raise ContractError(f"cannot read host log {verified_log}: {exc}") from exc
-            for line in lines:
-                if not line.strip():
-                    continue
-                try:
-                    event = json.loads(line)
-                except ValueError as exc:
-                    raise ContractError(f"invalid JSON in host log {verified_log}: {exc}") from exc
-                if not isinstance(event, dict) or event.get("type") != "tool-start":
-                    continue
-                args = event.get("arguments")
-                if not isinstance(args, dict):
-                    continue
-                intent = args.get("intent")
-                if not (isinstance(intent, str) and intent.strip()):
-                    continue
-                req_id = event.get("request_id")
-                call_id = event.get("tool_call_id")
-                if not (isinstance(req_id, str) and req_id.strip()):
-                    continue
-                if isinstance(call_id, str) and call_id.strip():
-                    full_key = f"intent:{session_label}:{req_id}:{call_id}"
-                    quotes[full_key] = intent
-                short_key = f"intent:{session_label}:{req_id}"
-                if short_key in ambiguous_short:
-                    continue
-                if short_key in quotes and quotes[short_key] != intent:
-                    ambiguous_short.add(short_key)
-                    del quotes[short_key]
-                else:
-                    quotes[short_key] = intent
-
-    commits_dir = directory / "working-state-commits"
-    require(not commits_dir.is_symlink(), f"working-state-commits cannot be a symlink: {commits_dir}")
-    if commits_dir.is_dir():
-        require(commits_dir.resolve().is_relative_to(directory),
-                f"working-state-commits escapes session root {directory}")
-        for child in sorted(commits_dir.iterdir()):
-            match = _COMMIT_FILE.fullmatch(child.name)
-            if match is None:
-                continue
-            require(not child.is_symlink(), f"commit record cannot be a symlink: {child}")
-            verified_commit = resolve_contained_path(child, directory)
-            try:
-                doc = read_document(verified_commit)
-            except (OSError, ValueError) as exc:
-                raise ContractError(f"cannot read commit record {verified_commit}: {exc}") from exc
-            if not isinstance(doc, dict) or not isinstance(doc.get("state"), dict):
-                continue
-            state = doc["state"]
-            ver = f"v{match.group(1)}"
-            for field in ("aim", "situation"):
-                value = state.get(field)
-                if isinstance(value, str) and value.strip():
-                    quotes[f"commit:{session_label}:{ver}:{field}"] = value
-            items = state.get("items")
-            if isinstance(items, list):
-                for item in items:
-                    if not isinstance(item, dict):
+                actor_names = sorted(os.listdir(actors_fd))
+                for actor_name in actor_names:
+                    actor_path = actors_dir / actor_name
+                    try:
+                        entry_st = os.lstat(actor_name, dir_fd=actors_fd)
+                    except OSError as exc:
+                        raise ContractError(f"cannot inspect actor entry {actor_path}: {exc}") from exc
+                    if stat.S_ISLNK(entry_st.st_mode):
+                        raise ContractError(f"actor directory cannot be a symlink: {actor_path}")
+                    if not stat.S_ISDIR(entry_st.st_mode):
                         continue
-                    item_id = item.get("id")
-                    text = item.get("text")
-                    if (isinstance(item_id, str) and item_id.strip()
-                            and isinstance(text, str) and text.strip()):
-                        quotes[f"commit:{session_label}:{ver}:{item_id}"] = text
+                    actor_fd = _open_dir_nofollow(actor_path, parent_fd=actors_fd, name=actor_name)
+                    if actor_fd is None:
+                        continue
+                    try:
+                        log_path = actor_path / "host.jsonl"
+                        raw_log = _read_regular_nofollow(actor_fd, "host.jsonl", log_path)
+                        if raw_log is None:
+                            continue
+                        try:
+                            text_lines = raw_log.decode("utf-8").splitlines()
+                        except UnicodeDecodeError as exc:
+                            raise ContractError(f"invalid UTF-8 in host log {log_path}: {exc}") from exc
+                        for line in text_lines:
+                            if not line.strip():
+                                continue
+                            try:
+                                event = json.loads(line)
+                            except json.JSONDecodeError as exc:
+                                raise ContractError(f"invalid JSON in host log {log_path}: {exc}") from exc
+                            if not isinstance(event, dict):
+                                continue
+                            ev_type = event.get("type")
+                            if ev_type == "working-state-commit":
+                                ordinal = event.get("ordinal")
+                                commit_sha = event.get("commit_sha256")
+                                if (type(ordinal) is int and ordinal >= 1
+                                        and isinstance(commit_sha, str) and _SHA256.fullmatch(commit_sha)):
+                                    if ordinal in conflicting_ordinals:
+                                        continue
+                                    if ordinal in recorded_commits and recorded_commits[ordinal] != commit_sha:
+                                        conflicting_ordinals.add(ordinal)
+                                        del recorded_commits[ordinal]
+                                    else:
+                                        recorded_commits[ordinal] = commit_sha
+                                continue
+                            if ev_type != "tool-start":
+                                continue
+                            args = event.get("arguments")
+                            if not isinstance(args, dict):
+                                continue
+                            intent = args.get("intent")
+                            if not (isinstance(intent, str) and intent.strip()):
+                                continue
+                            req_id = event.get("request_id")
+                            call_id = event.get("tool_call_id")
+                            if not (isinstance(req_id, str) and req_id.strip()) or ":" in req_id:
+                                continue
+                            if isinstance(call_id, str) and call_id.strip():
+                                if ":" in call_id:
+                                    continue
+                                full_key = f"intent:{session_label}:{req_id}:{call_id}"
+                                _record_quote(quotes, ambiguous, full_key, intent)
+                            short_key = f"intent:{session_label}:{req_id}"
+                            _record_quote(quotes, ambiguous, short_key, intent)
+                    finally:
+                        os.close(actor_fd)
+            finally:
+                os.close(actors_fd)
+
+        commits_dir = directory / "working-state-commits"
+        commits_fd = _open_dir_nofollow(commits_dir, parent_fd=root_fd, name="working-state-commits")
+        if commits_fd is not None:
+            try:
+                for name in sorted(os.listdir(commits_fd)):
+                    match = _COMMIT_FILE.fullmatch(name)
+                    if match is None:
+                        continue
+                    ordinal = int(match.group(1))
+                    commit_path = commits_dir / name
+                    raw_commit = _read_regular_nofollow(commits_fd, name, commit_path)
+                    if raw_commit is None:
+                        continue
+                    raw_sha = hashlib.sha256(raw_commit).hexdigest()
+                    expected_sha = recorded_commits.get(ordinal)
+                    if expected_sha is None or raw_sha != expected_sha:
+                        continue
+                    try:
+                        doc = json.loads(raw_commit.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        raise ContractError(f"cannot parse commit record {commit_path}: {exc}") from exc
+                    if not isinstance(doc, dict) or not isinstance(doc.get("state"), dict):
+                        continue
+                    state = doc["state"]
+                    ver = f"v{match.group(1)}"
+                    for field in ("aim", "situation"):
+                        value = state.get(field)
+                        if isinstance(value, str) and value.strip():
+                            _record_quote(quotes, ambiguous, f"commit:{session_label}:{ver}:{field}", value)
+                    items = state.get("items")
+                    if isinstance(items, list):
+                        for item in items:
+                            if not isinstance(item, dict):
+                                continue
+                            item_id = item.get("id")
+                            text = item.get("text")
+                            if (isinstance(item_id, str) and item_id.strip() and ":" not in item_id
+                                    and isinstance(text, str) and text.strip()):
+                                _record_quote(quotes, ambiguous, f"commit:{session_label}:{ver}:item:{item_id}", text)
+                                if item_id not in {"aim", "situation"}:
+                                    _record_quote(quotes, ambiguous, f"commit:{session_label}:{ver}:{item_id}", text)
+            finally:
+                os.close(commits_fd)
+    finally:
+        os.close(root_fd)
     return quotes

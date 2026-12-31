@@ -73,12 +73,13 @@ def _composite_region(image, canvas, origin):
         image.paste(Image.alpha_composite(base, src).convert(image.mode), (dst_x0, dst_y0))
 
 
-def _drop_shadow(image, box, *, radius=10, offset=(0, 8), blur=14, alpha=155):
-    x, y, r, b = map(int, box)
-    w, h = r - x, b - y
-    if w <= 0 or h <= 0:
-        return
-    pad = blur * 2 + max(abs(offset[0]), abs(offset[1])) + 4
+def shadow_pad(blur=14, offset=(0, 8)):
+    return blur * 2 + max(abs(offset[0]), abs(offset[1])) + 4
+
+
+@lru_cache(maxsize=64)
+def _drop_shadow_bitmap(w, h, radius, offset, blur, alpha):
+    pad = shadow_pad(blur, offset)
     shadow = Image.new("RGBA", (w + pad * 2, h + pad * 2), (0, 0, 0, 0))
     ImageDraw.Draw(shadow).rounded_rectangle(
         (pad + offset[0], pad + offset[1], pad + offset[0] + w - 1, pad + offset[1] + h - 1),
@@ -86,6 +87,16 @@ def _drop_shadow(image, box, *, radius=10, offset=(0, 8), blur=14, alpha=155):
     )
     if blur > 0:
         shadow = shadow.filter(ImageFilter.GaussianBlur(blur))
+    return shadow
+
+
+def _drop_shadow(image, box, *, radius=10, offset=(0, 8), blur=14, alpha=155):
+    x, y, r, b = map(int, box)
+    w, h = r - x, b - y
+    if w <= 0 or h <= 0:
+        return
+    pad = shadow_pad(blur, offset)
+    shadow = _drop_shadow_bitmap(w, h, radius, tuple(offset), blur, alpha)
     _composite_region(image, shadow, (x - pad, y - pad))
 
 
@@ -289,7 +300,7 @@ def _props(image, layout, shot, frame, theme, boxes):
                 ink, _ = stationery(layer, layout, slid, entry.get("style", "field_guide"), theme)
                 label(layer, layout, entry.get("label"), (slid[0]+28, slid[1]+36), 26, ink,
                       width=slid[2]-slid[0]-56, font_path=theme.get("fonts", {}).get("display"))
-                pad = 36
+                pad = shadow_pad(15, (0, 9))
                 blend_box = (max(0, slid[0] - pad), max(0, slid[1] - pad),
                              min(image.width, slid[2] + pad), min(image.height, slid[3] + pad))
                 image.paste(Image.blend(image.crop(blend_box), layer.crop(blend_box), alpha),
@@ -326,19 +337,25 @@ def render_metaphor_stage(image, layout, shot, frame, theme, colors):
 def render_chapter_ribbon(image, layout, ribbon, frame, theme, polarity):
     strength = min(1, (frame-ribbon["start_frame"]+1)/9, (ribbon["end_frame"]-frame)/9)
     ink = theme[ribbon.get("polarity", polarity)]["accent"]
-    layer = image.copy()
     face = theme.get("fonts", {}).get("mono")
-    width = math.ceil(ImageDraw.Draw(layer).textlength(ribbon["text"], font=font(22, face)))
+    width = math.ceil(ImageDraw.Draw(image).textlength(ribbon["text"], font=font(22, face)))
     require(width <= 1060, "chapter ribbon exceeds Title-Safe")
     box = (66, 554, 112 + width, 594)
-    elevated_panel(layer, box, fill=(18, 28, 33, 240), outline=(232, 200, 140, 210),
-                   outline_width=1, radius=8, shadow_offset=(0, 5), shadow_blur=10, shadow_alpha=135)
-    ImageDraw.Draw(layer).rectangle((72, 560, 78, 588), fill=ink)
-    label(layer, layout, ribbon["text"], (90, 561), 22, font_path=face, role="chapter")
-    pad = 24
-    blend_box = (max(0, box[0] - pad), max(0, box[1] - pad),
-                 min(image.width, box[2] + pad), min(image.height, box[3] + pad))
-    image.paste(Image.blend(image.crop(blend_box), layer.crop(blend_box), strength), blend_box[:2])
+    if strength >= 1.0:
+        elevated_panel(image, box, fill=(18, 28, 33, 240), outline=(232, 200, 140, 210),
+                       outline_width=1, radius=8, shadow_offset=(0, 5), shadow_blur=10, shadow_alpha=135)
+        ImageDraw.Draw(image).rectangle((72, 560, 78, 588), fill=ink)
+        label(image, layout, ribbon["text"], (90, 561), 22, font_path=face, role="chapter")
+    else:
+        layer = image.copy()
+        elevated_panel(layer, box, fill=(18, 28, 33, 240), outline=(232, 200, 140, 210),
+                       outline_width=1, radius=8, shadow_offset=(0, 5), shadow_blur=10, shadow_alpha=135)
+        ImageDraw.Draw(layer).rectangle((72, 560, 78, 588), fill=ink)
+        label(layer, layout, ribbon["text"], (90, 561), 22, font_path=face, role="chapter")
+        pad = shadow_pad(10, (0, 5))
+        blend_box = (max(0, box[0] - pad), max(0, box[1] - pad),
+                     min(image.width, box[2] + pad), min(image.height, box[3] + pad))
+        image.paste(Image.blend(image.crop(blend_box), layer.crop(blend_box), strength), blend_box[:2])
 
 
 @lru_cache(maxsize=1)

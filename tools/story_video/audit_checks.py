@@ -136,8 +136,10 @@ _MID_TITLE_SPAN_RE = re.compile(r"[A-Z][a-z]+(?:\s+[A-Z][a-z0-9'-]+)+")
 
 def _term_pattern(term):
     cleaned = term.strip()
-    if re.search(r"[A-Za-z]$", cleaned):
-        if cleaned.lower().endswith("s") and len(cleaned) > 3:
+    lower = cleaned.lower()
+    if (re.search(r"[A-Za-z]$", cleaned)
+            and not lower.endswith(("ss", "'s", "\u2019s"))):
+        if lower.endswith("s") and len(cleaned) > 3:
             body = re.escape(cleaned[:-1]) + r"s?"
         else:
             body = re.escape(cleaned) + r"s?"
@@ -154,9 +156,15 @@ def check_opening_exposition(timeline):
     policy = policy if isinstance(policy, dict) else {}
     if profile == "series_ep2_same_world" and policy.get("audience") == "general_viewer_no_prior_episode":
         failures.append("series_ep2_same_world conflicts with general_viewer_no_prior_episode audience")
-    check_spoilers = bool(policy.get("ban_opening_spoilers")) or (
-        profile in {"series_ep1", "series_ep2_new_world", "standalone_episode"} and bool(policy)
-    )
+    ban_flag = policy.get("ban_opening_spoilers")
+    if ban_flag is False:
+        check_spoilers = False
+    elif ban_flag is True:
+        check_spoilers = True
+    else:
+        check_spoilers = (
+            profile in {"series_ep1", "series_ep2_new_world", "standalone_episode"} and bool(policy)
+        )
     if check_spoilers:
         for turn in timeline.get("speech_turns", []):
             if turn["start_s"] < 25.0:
@@ -207,12 +215,16 @@ def check_narrative_entity_continuity(timeline, registry=None):
         intro = ent["introduced_at"]
         intro_turn = intro.get("turn_id")
         intro_shot = intro.get("shot_id")
-        if intro_turn and intro_turn in turns_by_id:
+        turn_ok = intro_turn is None or intro_turn in turns_by_id
+        shot_ok = intro_shot is None or intro_shot in shots_by_id
+        if not turn_ok:
+            failures.append(f"{eid}: introduced_at turn_id {intro_turn!r} not found in timeline")
+        if not shot_ok:
+            failures.append(f"{eid}: introduced_at shot_id {intro_shot!r} not found in timeline")
+        if intro_turn and turn_ok:
             intro_info[eid] = (turns_by_id[intro_turn]["start_s"], intro_turn, intro_shot)
-        elif intro_shot and intro_shot in shots_by_id:
+        elif intro_shot and shot_ok:
             intro_info[eid] = (shots_by_id[intro_shot]["start_s"], intro_turn, intro_shot)
-        else:
-            failures.append(f"{eid}: introduced_at target not found in timeline")
 
     events = []
     for turn in timeline.get("speech_turns", []):
@@ -221,8 +233,27 @@ def check_narrative_entity_continuity(timeline, registry=None):
         shot_id = shot["shot_id"]
         payload = shot["payload"]
         for chip in payload.get("proof_chips", ()):
+            onset_t = chip.get("onset_s", shot["start_s"])
             if nonempty(chip.get("callout")):
-                events.append((chip.get("onset_s", shot["start_s"]), "callout", shot_id, chip["callout"]))
+                events.append((onset_t, "callout", shot_id, chip["callout"]))
+            if nonempty(chip.get("origin_label")):
+                events.append((onset_t, "callout", shot_id, chip["origin_label"]))
+        for frame_entry in payload.get("frames", ()):
+            if nonempty(frame_entry.get("caption")):
+                events.append((frame_entry.get("onset_s", shot["start_s"]), "card", shot_id, frame_entry["caption"]))
+        if nonempty(payload.get("title_overlay")):
+            events.append((shot["start_s"], "card", shot_id, payload["title_overlay"]))
+        if shot["kind"] in OVERLAY_KINDS:
+            overlay_parts = [payload.get("title"), payload.get("badge"), payload.get("quote")]
+            if shot["kind"] == "tile_layer_diagram" and isinstance(payload.get("layers"), list):
+                overlay_parts.extend(part for part in payload["layers"] if nonempty(part))
+            combined_ov = " ".join(part for part in overlay_parts if nonempty(part))
+            if combined_ov:
+                events.append((shot["start_s"], "card", shot_id, combined_ov))
+        for key in ("steps", "slots", "icon_chain"):
+            for entry in payload.get(key, ()):
+                if nonempty(entry.get("label")):
+                    events.append((entry.get("onset_s", shot["start_s"]), "card", shot_id, entry["label"]))
         if shot["kind"] == "terrain_map":
             for node in payload.get("map_spec", {}).get("nodes", ()):
                 if nonempty(node.get("label")):
@@ -242,6 +273,10 @@ def check_narrative_entity_continuity(timeline, registry=None):
         if nonempty(ribbon.get("text")):
             r_t = ribbon.get("start_s", ribbon.get("start_frame", 0) / FPS)
             events.append((r_t, "ribbon", ribbon["text"], ribbon["text"]))
+    for subtitle in timeline.get("subtitles", ()):
+        if nonempty(subtitle.get("text")):
+            s_t = subtitle.get("start_s", 0)
+            events.append((s_t, "subtitle", subtitle["text"], subtitle["text"]))
     events.sort(key=lambda row: row[0])
 
     # 1. Chronological mention-before-introduction.
@@ -268,11 +303,6 @@ def check_narrative_entity_continuity(timeline, registry=None):
                 )
 
     # 3. Map-node & shot spoiler clock.
-    name_to_ids = {}
-    for eid, ent in narrative.items():
-        for term in (ent["canonical_name"], *ent.get("aliases", ())):
-            if nonempty(term):
-                name_to_ids.setdefault(term.strip().casefold(), set()).add(eid)
     for shot in timeline.get("shots", []):
         if shot["kind"] != "terrain_map":
             continue
@@ -283,7 +313,9 @@ def check_narrative_entity_continuity(timeline, registry=None):
                 matched.add(node_eid)
             label_text = node.get("label")
             if nonempty(label_text):
-                matched.update(name_to_ids.get(label_text.strip().casefold(), ()))
+                for eid in narrative:
+                    if any(pat.search(label_text) for pat in patterns[eid]):
+                        matched.add(eid)
             for eid in sorted(matched):
                 known = narrative[eid].get("first_discovered_clock")
                 if known is not None and not clock_le(known, shot["game_clock"]):
@@ -400,13 +432,20 @@ def check_receipts(timeline):
                         or image_norm is None or Path(art_meta["path"]).resolve() != image_norm):
                     failures.append(f"{shot_id}: panel image does not match its designated artwork receipt")
                 evidence = payload.get("panel_brief", {}).get("event_evidence", {})
+                raw_captures = (
+                    [value for key, value in evidence.items()
+                     if key.endswith("_capture") and nonempty(value)]
+                    if isinstance(evidence, dict) else []
+                )
+                op_refs = (
+                    set(evidence.get("op_refs", []))
+                    if isinstance(evidence, dict) and isinstance(evidence.get("op_refs"), list)
+                    else set()
+                )
                 if isinstance(evidence, dict) and image_norm is not None:
-                    op_refs = set(evidence.get("op_refs", [])) if isinstance(evidence.get("op_refs"), list) else set()
                     if nonempty(art_ref) and art_ref in op_refs:
                         failures.append(f"{shot_id}: panel image cannot reuse a raw evidence capture")
                     else:
-                        raw_captures = [value for key, value in evidence.items()
-                                        if key.endswith("_capture") and nonempty(value)]
                         for raw in raw_captures:
                             raw_path = Path(raw)
                             norm_rel = os.path.normpath(raw).lstrip("/")
@@ -414,6 +453,33 @@ def check_receipts(timeline):
                                     else image_norm.as_posix().endswith("/" + norm_rel))
                             if same:
                                 failures.append(f"{shot_id}: panel image cannot reuse a raw evidence capture")
+                                break
+                for idx, layer_entry in enumerate(payload.get("layers", ())):
+                    layer_path = layer_entry if isinstance(layer_entry, str) else layer_entry.get("image_path")
+                    layer_ref = None if isinstance(layer_entry, str) else layer_entry.get("receipt_ref")
+                    layer_norm = Path(layer_path).resolve() if nonempty(layer_path) else None
+                    layer_meta = receipts.get(layer_ref, {}) if nonempty(layer_ref) else {}
+                    layer_is_art = (
+                        nonempty(layer_ref)
+                        and (layer_meta.get("kind") == "artwork" or layer_ref.startswith("panel:"))
+                    )
+                    if (not layer_is_art or layer_ref not in verified or layer_ref not in refs
+                            or layer_norm is None or Path(layer_meta["path"]).resolve() != layer_norm):
+                        failures.append(
+                            f"{shot_id}: panel layer {idx} does not match its designated artwork receipt"
+                        )
+                    if layer_ref in op_refs:
+                        failures.append(f"{shot_id}: panel layer {idx} cannot reuse a raw evidence capture")
+                    elif layer_norm is not None:
+                        for raw in raw_captures:
+                            raw_path = Path(raw)
+                            norm_rel = os.path.normpath(raw).lstrip("/")
+                            same = (raw_path.resolve() == layer_norm if raw_path.is_absolute()
+                                    else layer_norm.as_posix().endswith("/" + norm_rel))
+                            if same:
+                                failures.append(
+                                    f"{shot_id}: panel layer {idx} cannot reuse a raw evidence capture"
+                                )
                                 break
             else:
                 paths = filter(None, [
@@ -551,6 +617,13 @@ def check_layout_and_typography(timeline, manifest=None):
 def check_cinema_metrics(manifest, *, strict=False):
     metrics = manifest["cinema_metrics"]
     issues = []
+    if strict and manifest.get("frame_count", 0) != 1:
+        for required_key in (
+            "moving_frame_pct", "asl_s", "hold_verb_pct",
+            "raw_gameplay_pct", "max_consecutive_raw_gameplay_shots",
+        ):
+            if metrics.get(required_key) is None:
+                issues.append(f"missing required cinema metric {required_key}")
     if metrics.get("moving_frame_pct") is not None and metrics["moving_frame_pct"] < 0.70:
         issues.append(f"moving frames cover {metrics['moving_frame_pct']:.1%} (< 70%)")
     if metrics["living_visual_pct"] < 0.70:

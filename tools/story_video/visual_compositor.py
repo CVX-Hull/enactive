@@ -177,30 +177,73 @@ def _frame(shot, frame, timeline, theme, scene, source=None):
         image = render_live_backdrop(backdrop["image_path"], polarity, theme, motion=bg_motion)
         layout = [{"rect": [0, 0, *SIZE], "role": "atmospheric_flank"}]
         OVERLAYS[kind](image, layout, shot, frame, theme, colors)
-    chain = payload.get("icon_chain")
-    if chain:
-        render_icon_chain(image, layout, chain, payload.get("corner", "tr"), theme, frame)
-    if kind != "diegetic_card":
-        split_active = (
-            kind in GAMEPLAY_KINDS
-            and payload.get("proof_layout", "split_rail") == "split_rail"
-            and any(row["onset_frame"] <= frame for row in payload.get("proof_chips", []))
-        )
-        rev_width = 620 if split_active else 1060
-        y = 455
-        for reveal in shot["reveals"]:
-            if frame >= reveal["onset_frame"]:
-                y += label(image, layout, reveal["text"], (82, y), 26, width=rev_width, stroke=2) + 10
-    if shot.get("identity_onset_frame", frame+1) <= frame < shot.get("identity_end_frame", frame):
+    identity_active = shot.get("identity_onset_frame", frame + 1) <= frame < shot.get("identity_end_frame", frame)
+    left_header_used = 0
+    if kind in GAMEPLAY_KINDS:
+        gp_entries = payload.get("frames", [])
+        gp_entry = payload
+        if gp_entries:
+            gp_idx = bisect.bisect_right([row["onset_frame"] for row in gp_entries], frame) - 1
+            gp_entry = gp_entries[gp_idx]
+        if gp_entry.get("clock_label"):
+            left_header_used = 398
+        if gp_entries:
+            left_header_used = (410 + 184) if gp_entry.get("clock_label") else (HEADER_BAND[0] + 184)
+    if identity_active:
         name = timeline["contestant"]["display_name"]
         width = math.ceil(ImageDraw.Draw(image).textlength(name, font=font(22)))
-        require(width <= 1080, "contestant identity exceeds Title-Safe")
+        max_id_w = HEADER_BAND[2] - max(HEADER_BAND[0], left_header_used + 16) - 36
+        require(width <= max_id_w, "contestant identity exceeds available HEADER_BAND width")
         badge_w = width + 36
         badge_x0 = HEADER_BAND[2] - badge_w
         badge_y0 = HEADER_BAND[1]
         badge_y1 = HEADER_BAND[3] - 2
         translucent(image, (badge_x0, badge_y0, HEADER_BAND[2], badge_y1), radius=8)
         label(image, layout, name, (badge_x0 + 18, badge_y0 + 5), 22, role="identity")
+    chain = payload.get("icon_chain")
+    if chain:
+        corner = payload.get("corner", "tr")
+        chain_top_y = None
+        if corner == "tr" and identity_active:
+            chain_top_y = HEADER_BAND[3] + 8
+        elif corner == "tl" and left_header_used > 0:
+            chain_top_y = HEADER_BAND[3] + 8
+        render_icon_chain(image, layout, chain, corner, theme, frame, top_y=chain_top_y)
+    if kind != "diegetic_card":
+        split_active = (
+            kind in GAMEPLAY_KINDS
+            and payload.get("proof_layout", "split_rail") == "split_rail"
+            and any(row["onset_frame"] <= frame for row in payload.get("proof_chips", []))
+        )
+        dimmed_active = (
+            kind in GAMEPLAY_KINDS
+            and payload.get("proof_layout", "split_rail") == "dimmed_callout"
+            and any(row["onset_frame"] <= frame for row in payload.get("proof_chips", []))
+        )
+        rev_x, rev_width, rev_y = 82, 1060, 455
+        if split_active:
+            rev_width = 620
+        elif dimmed_active:
+            proof_rects = [el["rect"] for el in layout if el["role"] == "proof"]
+            if proof_rects:
+                min_px = min(r[0] for r in proof_rects)
+                max_px = max(r[2] for r in proof_rects)
+                min_py = min(r[1] for r in proof_rects)
+                max_py = max(r[3] for r in proof_rects)
+                if min_px >= SIZE[0] // 2:
+                    rev_x = 82
+                    rev_width = max(180, min_px - 82 - 20)
+                elif max_px <= SIZE[0] // 2:
+                    rev_x = max_px + 20
+                    rev_width = max(180, 1198 - rev_x)
+                elif min_py >= 160:
+                    rev_y = 100
+                else:
+                    rev_y = min(510, max_py + 16)
+        y = rev_y
+        for reveal in shot["reveals"]:
+            if frame >= reveal["onset_frame"]:
+                y += label(image, layout, reveal["text"], (rev_x, y), 26, width=rev_width, stroke=2) + 10
     for ribbon in active_ribbons:
         render_chapter_ribbon(image, layout, ribbon, frame, theme, polarity)
     return image, layout
@@ -233,6 +276,10 @@ def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio, *,
                     moving_frames=None, total_pairs=None):
     shots = timeline["shots"]
     total = timeline["total_frames"]
+    digest_by_path = {}
+    for row in timeline.get("receipts", {}).values():
+        if row.get("path") and row.get("sha256"):
+            digest_by_path[str(Path(row["path"]).resolve())] = row["sha256"]
     max_raw_run = run = 0
     eff_fps_values = []
     for shot in shots:
@@ -242,9 +289,19 @@ def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio, *,
         else:
             run = 0
         if shot["kind"] == "gameplay_clip" and shot["payload"].get("frames"):
-            unique = len({entry["image_path"] for entry in shot["payload"]["frames"]})
+            unique_digests = set()
+            for entry in shot["payload"]["frames"]:
+                raw_p = entry["image_path"]
+                resolved_p = str(Path(raw_p).resolve())
+                digest = digest_by_path.get(resolved_p)
+                if digest is None:
+                    try:
+                        digest = sha256(resolved_p)
+                    except OSError:
+                        digest = resolved_p
+                unique_digests.add(digest)
             dur_s = max(1e-6, (shot["end_frame"] - shot["start_frame"]) / FPS)
-            eff_fps_values.append(unique / dur_s)
+            eff_fps_values.append(len(unique_digests) / dur_s)
     return {
         "flat_slide_pct": sum(shot["end_frame"]-shot["start_frame"] for shot in shots
                               if shot["kind"] in OVERLAYS and not shot.get("backdrop_ref")) / total,

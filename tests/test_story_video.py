@@ -2595,13 +2595,25 @@ def test_historical_quote_sources_and_editorial_verification(tmp_path):
             stream.write(json.dumps(ev) + "\n")
     commits_dir = run_dir / "working-state-commits"
     commits_dir.mkdir(exist_ok=True)
-    write_json(commits_dir / "v1.json", {
+    commit_path = commits_dir / "v1.json"
+    write_json(commit_path, {
         "state": {
             "aim": "Reach dry ground before dusk.",
             "situation": "Low visibility near the yard.",
-            "items": [{"id": "i1", "text": "Inspect the wooden crate."}],
+            "items": [
+                {"id": "i1", "text": "Inspect the wooden crate."},
+                {"id": "aim", "text": "Item shadowing aim field."},
+            ],
         },
     })
+    commit_sha = sha256(commit_path)
+    # Record matching working-state-commit digest in host.jsonl.
+    with host_log.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({
+            "type": "working-state-commit", "ordinal": 1, "commit_sha256": commit_sha,
+        }) + "\n")
+    # Write an unbound commit file (no matching working-state-commit event) -> must be ignored.
+    write_json(commits_dir / "v2.json", {"state": {"aim": "Unbound forged aim."}})
     write_terminal(run_dir, "completed", session=run.session, store_seal=seal)
 
     quotes = historical_quote_sources(run_dir, session_label="s01")
@@ -2610,8 +2622,11 @@ def test_historical_quote_sources_and_editorial_verification(tmp_path):
     assert "intent:s01:req-dup:tc-a" in quotes and "intent:s01:req-dup:tc-b" in quotes
     assert "intent:s01:req-dup" not in quotes
     assert quotes["commit:s01:v1:aim"] == "Reach dry ground before dusk."
+    assert quotes["commit:s01:v1:item:aim"] == "Item shadowing aim field."
     assert quotes["commit:s01:v1:situation"] == "Low visibility near the yard."
     assert quotes["commit:s01:v1:i1"] == "Inspect the wooden crate."
+    assert quotes["commit:s01:v1:item:i1"] == "Inspect the wooden crate."
+    assert "commit:s01:v2:aim" not in quotes
 
     # Compile historical editorial plan with verified substring intent and commit quotes.
     _tone(tmp_path / "t1.wav", 2.0, 400, 0.1)
@@ -2653,9 +2668,39 @@ def test_historical_quote_sources_and_editorial_verification(tmp_path):
     # Symlink escape in commits dir fails closed.
     outside = tmp_path / "outside.json"
     write_json(outside, {"state": {"aim": "Escaped"}})
-    (commits_dir / "v2.json").symlink_to(outside)
+    (commits_dir / "v3.json").symlink_to(outside)
     with pytest.raises(ContractError, match="symlink"):
         historical_quote_sources(run_dir, session_label="s01")
+    (commits_dir / "v3.json").unlink()
+
+    # Colon in session_label fails closed.
+    with pytest.raises(ContractError, match="session_label"):
+        historical_quote_sources(run_dir, session_label="bad:label")
+
+    # Conflicting full_key intents delete the key instead of overwriting.
+    with host_log.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({
+            "type": "tool-start", "request_id": "req-col", "tool_call_id": "tc-c",
+            "arguments": {"intent": "First conflicting intent."},
+        }) + "\n")
+        stream.write(json.dumps({
+            "type": "tool-start", "request_id": "req-col", "tool_call_id": "tc-c",
+            "arguments": {"intent": "Second conflicting intent."},
+        }) + "\n")
+    col_quotes = historical_quote_sources(run_dir, session_label="s01")
+    assert "intent:s01:req-col:tc-c" not in col_quotes
+    assert "intent:s01:req-col" not in col_quotes
+
+    # Word-boundary substring check rejects "safe" from "unsafe".
+    with host_log.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({
+            "type": "tool-start", "request_id": "req-wb", "tool_call_id": "tc-wb",
+            "arguments": {"intent": "This alley looks unsafe tonight."},
+        }) + "\n")
+    wb_plan = copy.deepcopy(plan)
+    wb_plan["speech_turns"][1].update(text="safe", source_ref="intent:s01:req-wb:tc-wb")
+    with pytest.raises(ContractError, match="differs from verified source"):
+        compile_editorial_plan(wb_plan, asset_root=tmp_path)
 
 
 def test_split_rail_dimmed_callout_header_and_layout_audits(pure_bundle, timeline, theme_pack):
@@ -2934,3 +2979,226 @@ def test_rendered_manifest_includes_real_motion_metrics_and_strict_gate(rendered
                                   master_wav=folder / "master.wav")
     assert not res["passed"]
     assert any(row["check"] == "cinema_metrics" for row in res["hard_failures"])
+
+
+def test_review_regressions_layers_timeline_audits_and_geometry(tmp_path, pure_bundle, timeline, theme_pack):
+    from tests.test_evaluation_core import F, Run, write_terminal
+    from tools.story_video.icon_library import render_icon_chain
+    from tools.story_video.map_renderer import render_terrain_map
+    from tools.story_video.schema import EVIDENCE_RAIL, HEADER_BAND, validate_episode_direction
+    from tools.story_video.surface_cards import render_chapter_ribbon, shadow_pad
+    from tools.story_video.visual_compositor import _cinema_metrics
+
+    folder, episode, measurements, _ = pure_bundle
+
+    # 1. tile_layer_diagram with non-path string layers compiles cleanly without path resolution.
+    tl_ep = copy.deepcopy(episode)
+    tl_ep["shots"][2].update(
+        kind="tile_layer_diagram",
+        payload={"title": "Layers", "layers": ["Layer A · Storage", "Layer B · Ground"]},
+    )
+    tl_path = compile_timeline(tl_ep, folder / "tile_layers_ok.json", asset_root=folder, measurements=measurements)
+    assert read_document(tl_path)["shots"][2]["payload"]["layers"] == ["Layer A · Storage", "Layer B · Ground"]
+
+    # 2. full_bleed_panel parallax layers: schema validation, historical alias rejection, and check_receipts.
+    bad_layers = copy.deepcopy(episode)
+    bad_layers["shots"][0].update(kind="full_bleed_panel", payload={"image_path": "capture.png", "layers": [123]})
+    with pytest.raises(ContractError, match="panel layer"):
+        validate_episode_direction(bad_layers)
+
+    run = Run(tmp_path / "runs" / "layer-sec")
+    actor = run.actor()
+    run.step(actor, "observe", [], F("in_play", 100))
+    run_dir = run.finish()
+    seal = run.store.seal_and_close()
+    (run_dir / "store-read.lock").unlink(missing_ok=True)
+    write_terminal(run_dir, "completed", session=run.session, store_seal=seal)
+    cap_row = next(iter(historical_source_receipts(run_dir).values()))
+    base_art = tmp_path / "base_art.png"
+    fg_art = tmp_path / "fg_art.png"
+    Image.new("RGB", (320, 180), "#203040").save(base_art)
+    Image.new("RGBA", (320, 180), (200, 120, 40, 180)).save(fg_art)
+    _tone(tmp_path / "lt1.wav", 2.0, 400, 0.1)
+    write_json(tmp_path / "lt1.json", {"words": [{"word": "Art", "start_s": 0.1, "end_s": 0.5}]})
+    layer_alias = tmp_path / "layer_alias.png"
+    os.link(cap_row["path"], layer_alias)
+    panel_plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA, "source_mode": "historical",
+        "historical_sessions": {"s01": str(run_dir.relative_to(tmp_path))},
+        "assets": {"panel_map": {"p1": "base_art.png"}},
+        "format_profile": "short_highlight", "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Art", "verbatim": False, "source_ref": None,
+             "audio_path": "lt1.wav", "word_timestamps_path": "lt1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100},
+        ],
+        "shots": [{
+            "shot_id": "pl1", "kind": "full_bleed_panel", "panel": "p1", "start": {"turn": "t1"},
+            "panel_brief": {
+                "schema": "panel_brief/1", "verdict": "APPROVED",
+                "event_evidence": {"op_refs": [], "primary_capture": str(Path(cap_row["path"]).relative_to(tmp_path))},
+                "observed_state": "s", "spatial_relations": "r", "game_mechanic": "m",
+                "physical_interpretation": "p", "permitted_vs_forbidden": "f",
+            },
+            "payload": {"layers": [{"image_path": "fg_art.png", "parallax": 1.4}]},
+        }],
+    }
+    compiled_panel, _, _ = compile_editorial_plan(panel_plan, asset_root=tmp_path)
+    layer_rec = compiled_panel["shots"][0]["payload"]["layers"][0]
+    assert layer_rec["receipt_ref"].startswith("panel:")
+    assert layer_rec["receipt_ref"] in compiled_panel["shots"][0]["receipt_refs"]
+    assert not audit.check_receipts(compiled_panel)["hard_failures"]
+
+    # Hardlinked capture used as parallax layer fails closed in editorial AND check_receipts.
+    alias_plan = copy.deepcopy(panel_plan)
+    alias_plan["shots"][0]["payload"]["layers"] = [{"image_path": "layer_alias.png"}]
+    with pytest.raises(ContractError, match="cannot reference or alias a capture"):
+        compile_editorial_plan(alias_plan, asset_root=tmp_path)
+
+    bad_rec_tl = copy.deepcopy(compiled_panel)
+    bad_rec_tl["shots"][0]["payload"]["layers"][0]["image_path"] = cap_row["path"]
+    bad_rec_tl["receipts"][layer_rec["receipt_ref"]]["path"] = cap_row["path"]
+    assert any("panel layer 0" in msg for msg in audit.check_receipts(bad_rec_tl)["hard_failures"])
+
+    # 5. frame_span rejects bool, negative, and non-ASCII Unicode digits.
+    for bad_cap in (True, -1, "²", "-5"):
+        bad_span = copy.deepcopy(panel_plan)
+        bad_span["shots"] = [{
+            "shot_id": "bs", "kind": "gameplay_clip", "start": {"turn": "t1"},
+            "frame_span": {"session": "s01", "start_capture": bad_cap, "end_capture": 10},
+        }]
+        with pytest.raises(ContractError):
+            compile_editorial_plan(bad_span, asset_root=tmp_path)
+
+    # 6. audit_checks: explicit ban_opening_spoilers=False, _term_pattern ss/'s, independent intro_turn/shot,
+    #    expanded text surfaces, and pattern-matched map-node spoiler clock.
+    no_ban = copy.deepcopy(timeline)
+    no_ban["format_profile"] = "series_ep1"
+    no_ban["exposition_policy"] = {"audience": "general", "ban_opening_spoilers": False}
+    no_ban["speech_turns"][0]["text"] = "They hold out until the very last hour."
+    assert not audit.check_opening_exposition(no_ban)["hard_failures"]
+
+    assert not audit._term_pattern("glass").search("glas")
+    assert not audit._term_pattern("dog's").search("dog'")
+
+    ent_reg = {
+        "schema": "entity_registry/3", "mode": "narrative",
+        "entities": {
+            "loc:rc": {
+                "entity_class": "named", "canonical_name": "Refugee Center",
+                "first_discovered_clock": 63 * 1440 + 50,
+                "introduced_at": {"turn_id": "b", "shot_id": "missing_shot", "surface": "vo"},
+                "origin_mode": "narrated_discovery", "depends_on_entities": [],
+                "status": "incidental",
+            },
+        },
+    }
+    ent_tl = copy.deepcopy(timeline)
+    ent_tl["shots"][0].update(kind="terrain_map", game_clock=63 * 1440 + 10, payload={
+        "map_spec": {"nodes": [{"id": "n1", "kind": "settlement", "position": [400, 400],
+                                "label": "Refugee Center (East)"}]},
+    })
+    ent_tl["subtitles"] = [{"start_s": 0.0, "end_s": 1.0, "text": "Approaching Refugee Center."}]
+    fails = audit.check_narrative_entity_continuity(ent_tl, ent_reg)["hard_failures"]
+    assert any("missing_shot" in m for m in fails)
+    assert any("spoils loc:rc" in m for m in fails)
+    assert any("subtitle" in m for m in fails)
+
+    # 7. check_cinema_metrics strict=True rejects None required metrics; eff_fps deduplicates by SHA-256.
+    none_mf = {"frame_count": 60, "cinema_metrics": {
+        "living_visual_pct": 1.0, "max_static_hold_s": 1.0,
+        "moving_frame_pct": None, "asl_s": None, "hold_verb_pct": None,
+        "raw_gameplay_pct": None, "max_consecutive_raw_gameplay_shots": None,
+    }}
+    assert len(audit.check_cinema_metrics(none_mf, strict=True)["hard_failures"]) == 5
+    dup_a = folder / "dup_a.png"
+    dup_b = folder / "dup_b.png"
+    Image.new("RGB", (64, 64), "#112233").save(dup_a)
+    dup_b.write_bytes(dup_a.read_bytes())
+    dup_tl = {"total_frames": 30, "receipts": {
+        "r1": {"path": str(dup_a), "sha256": sha256(dup_a)},
+        "r2": {"path": str(dup_b), "sha256": sha256(dup_b)},
+    }, "shots": [{"kind": "gameplay_clip", "camera_verb": "PUSH_IN", "start_frame": 0, "end_frame": 30,
+                  "payload": {"frames": [{"image_path": str(dup_a)}, {"image_path": str(dup_b)}]}}]}
+    assert _cinema_metrics(dup_tl, [{"icon_ids": []}], 0, 1.0)["gameplay_clip_min_eff_fps"] == pytest.approx(1.0)
+
+    # 9. HEADER_BAND collision avoidance: icon_chain shifts below HEADER_BAND; wide identity fails cleanly.
+    ic_shot = copy.deepcopy(timeline["shots"][0])
+    ic_shot.update(kind="full_bleed_panel", identity_onset_frame=0, identity_end_frame=60)
+    ic_shot["payload"] = {"image_path": str(folder / "capture.png"), "corner": "tr",
+                          "icon_chain": [{"icon_id": "plank", "onset_frame": 0}]}
+    _, ic_lay = _frame(ic_shot, 10, timeline, theme_pack, timeline["color_script"][0])
+    id_rect = next(el["rect"] for el in ic_lay if el["role"] == "identity")
+    icon_rect = next(el["rect"] for el in ic_lay if el["role"] == "icon")
+    assert icon_rect[1] >= HEADER_BAND[3]
+    assert not audit._overlap(id_rect, icon_rect)
+
+    # 10. dimmed_callout wide modal ROI places above/below or raises ContractError; split_rail overflow fails fast.
+    wide_img = folder / "wide_roi.png"
+    Image.new("RGB", (1100, 460), "#24352E").save(wide_img)
+    wide_shot = copy.deepcopy(timeline["shots"][0])
+    wide_shot["payload"].update(
+        image_path=str(wide_img), proof_layout="dimmed_callout",
+        proof_chips=[{"source_path": str(wide_img), "roi": [10, 180, 1090, 280],
+                      "onset_frame": 0, "callout": "Modal bar", "scale": 2.0}],
+    )
+    _, wide_lay = _frame(wide_shot, 10, timeline, theme_pack, timeline["color_script"][0])
+    w_proof = next(el["rect"] for el in wide_lay if el["role"] == "proof")
+    w_roi = next(el["rect"] for el in wide_lay if el["role"] == "proof_source_roi")
+    assert not audit._overlap(w_proof, w_roi)
+    assert w_proof[3] <= w_roi[1] or w_proof[1] >= w_roi[3]
+
+    huge_roi_shot = copy.deepcopy(wide_shot)
+    huge_roi_shot["payload"]["proof_chips"][0]["roi"] = [10, 10, 1090, 450]
+    with pytest.raises(ContractError, match="insufficient room"):
+        _frame(huge_roi_shot, 10, timeline, theme_pack, timeline["color_script"][0])
+
+    overflow_shot = copy.deepcopy(timeline["shots"][0])
+    overflow_shot["payload"].update(
+        image_path=str(wide_img), proof_layout="split_rail",
+        proof_chips=[
+            {"source_path": str(wide_img), "roi": [10, 10, 40, 40], "onset_frame": 0,
+             "callout": f"Chip {i}", "origin_label": "Day one", "scale": 2.0}
+            for i in range(5)
+        ],
+    )
+    with pytest.raises(ContractError, match="vertical budget"):
+        _frame(overflow_shot, 10, timeline, theme_pack, timeline["color_script"][0])
+
+    # 12. map_renderer TRACK/PARALLAX_SHIFT zoom headroom and zoom=None handling.
+    trk_shot = {
+        "shot_id": "m_trk", "kind": "terrain_map", "start_frame": 0, "end_frame": 60,
+        "camera_verb": "TRACK", "travel_vector": [1.0, 0.0],
+        "payload": {"map_spec": {"seed": 3, "camera": {"cx": 1280, "cy": 720, "zoom": None, "follow": False},
+                                 "nodes": [{"id": "n", "kind": "house", "position": [1280, 720]}], "roads": []},
+                    "segments": []},
+    }
+    t0, _ = render_terrain_map(trk_shot, 0, theme_pack)
+    t59, _ = render_terrain_map(trk_shot, 59, theme_pack)
+    assert t0.tobytes() != t59.tobytes()
+
+    # 13. shadow_pad export + chapter ribbon settled path + icon_chain wrapped blend_box.
+    assert shadow_pad(10, (0, 5)) == 29
+    canvas = Image.new("RGB", (1280, 720), "#102030")
+    rb_lay = []
+    render_chapter_ribbon(canvas, rb_lay, {"text": "SETTLED", "start_frame": 0, "end_frame": 60},
+                          30, theme_pack, "nocturne")
+    assert any(el["role"] == "chapter" for el in rb_lay)
+    ic_lay2 = []
+    render_icon_chain(canvas, ic_lay2, [{"icon_id": "plank", "label": "Very long wrapped icon label text",
+                                         "onset_frame": 0}], "tl", theme_pack, 2)
+    assert any(el["role"] == "icon_label" for el in ic_lay2)
+
+    # 14. dimmed_callout reveals avoid the proof card; edge-touching ROI clips and stays visible.
+    edge_shot = copy.deepcopy(wide_shot)
+    edge_shot["payload"]["proof_chips"][0]["roi"] = [0, 60, 80, 140]
+    edge_shot["camera_verb"] = "ROI_FOCUS"
+    edge_shot["reveals"] = [{"text": "Observed state change", "onset_frame": 0}]
+    _, edge_lay = _frame(edge_shot, edge_shot["end_frame"] - 1, timeline, theme_pack, timeline["color_script"][0])
+    e_proof = next(el["rect"] for el in edge_lay if el["role"] == "proof")
+    e_roi = next(el["rect"] for el in edge_lay if el["role"] == "proof_source_roi")
+    e_rev = next(el["rect"] for el in edge_lay if el["role"] == "text" and el["font_size"] == 26)
+    assert not audit._overlap(e_proof, e_roi)
+    assert not audit._overlap(e_proof, e_rev)

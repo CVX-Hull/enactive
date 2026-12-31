@@ -184,10 +184,10 @@ def _camera(spec, tracked, *, segments=(), shot=None, frame=None):
                 zoom = camera["zoom"]
         else:
             cx, cy = WORLD[0] / 2, WORLD[1] / 2
-            zoom = camera.get("zoom", 1)
+            zoom = 1 if camera.get("zoom") is None else camera["zoom"]
     else:
         cx, cy = camera["cx"], camera["cy"]
-        zoom = camera.get("zoom", 1)
+        zoom = 1 if camera.get("zoom") is None else camera["zoom"]
     if camera.get("follow", True) and tracked is not None:
         x, y, weight = tracked
         cx += (x - cx) * weight
@@ -203,9 +203,11 @@ def _camera(spec, tracked, *, segments=(), shot=None, frame=None):
         elif verb == "PULL_BACK":
             zoom *= 1.10 - 0.10 * p
         elif verb == "TRACK":
+            zoom = max(zoom, 1.08)
             cx += vx * 120.0 * p
             cy += vy * 120.0 * p
         elif verb == "PARALLAX_SHIFT":
+            zoom = max(zoom, 1.08)
             cx += (vx or 0.5) * 90.0 * p
             cy += vy * 90.0 * p
         elif verb == "ROI_FOCUS":

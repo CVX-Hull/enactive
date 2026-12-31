@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 from .schema import (
-    FPS, SAMPLE_RATE, TRANSITIONS, local_path, nonempty, number, read_document,
+    ContractError, FPS, SAMPLE_RATE, TRANSITIONS, local_path, nonempty, number, read_document,
     records, require, validate_box, validate_crop_sanity, validate_entity_registry,
     validate_episode_direction,
 )
@@ -145,13 +145,22 @@ def compile_timeline(direction, output_path, *, asset_root=None, measurements=No
         for key in ("image_path", "clip_path", "portrait_path", "thumbnail_path"):
             if key in payload:
                 payload[key] = local_path(payload[key], root)
-        if "layers" in payload:
+        if shot["kind"] == "full_bleed_panel" and "layers" in payload:
+            layer_items = payload["layers"]
+            require(isinstance(layer_items, list), f"{shot_id}: panel layers must be an array")
             resolved_layers = []
-            for layer_entry in records(payload["layers"], "panel layers") if isinstance(payload["layers"], list) and payload["layers"] and isinstance(payload["layers"][0], dict) else payload["layers"]:
-                if isinstance(layer_entry, dict):
-                    resolved_layers.append({**layer_entry, "image_path": local_path(layer_entry["image_path"], root)})
-                else:
+            for idx, layer_entry in enumerate(layer_items):
+                if isinstance(layer_entry, str):
                     resolved_layers.append(local_path(layer_entry, root))
+                elif isinstance(layer_entry, dict):
+                    require(nonempty(layer_entry.get("image_path")),
+                            f"{shot_id}: panel layer {idx} requires non-empty image_path")
+                    resolved_layers.append({
+                        **layer_entry,
+                        "image_path": local_path(layer_entry["image_path"], root),
+                    })
+                else:
+                    raise ContractError(f"{shot_id}: panel layer {idx} must be a path or object")
             payload["layers"] = resolved_layers
         shot["reveals"] = [dict(entry) for entry in shot.get("reveals", [])]
         timed = ("steps", "slots", "icon_chain", "proof_chips", "frames", "segments")
