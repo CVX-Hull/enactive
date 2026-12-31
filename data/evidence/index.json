@@ -2915,7 +2915,7 @@
       ],
       "files": 3,
       "manifest_sha256": "bb0a7f0433d604bf5200965ec29dd815304fef0dfa69de0248249f04f5261b06",
-      "note": "Milestone #17 Q4 receipts over closed clean Willowdale s04-s05 (s06 failed_post_actor excluded from Q4 eligibility and sealed separately)",
+      "note": "Milestone #17 Q4 receipts over selected scope Willowdale s04-s05 (s06 outside this pack's selected scope and sealed separately; full trace projection unverified)",
       "sources": {
         ".": "tools.campaign_evidence package@ae0cf6af"
       },
