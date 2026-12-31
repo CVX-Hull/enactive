@@ -32,9 +32,12 @@ gets at most one independent review, a
 clean-context one, and no further review from a second model family. Where a document
 change gets its one independent review, that review may come from a second model
 family in place of one from the lead's own. It is still the one clean-context review
-(R-CONTROL-BLOAT). See the decisions on the
-[decision-log review limit](../decisions/owner-decisions.md#one-review-for-log-or-current-work)
-and [second-family document review](../decisions/owner-decisions.md#independent-document-review-may-use-second-family).
+(R-CONTROL-BLOAT). Cap docs-only reviews at 1–2 rounds: resolve factual errors in the
+first round and escalate only genuine ambiguity instead of chasing prose polish. See the
+decisions on the
+[decision-log review limit](../decisions/owner-decisions.md#one-review-for-log-or-current-work),
+[second-family document review](../decisions/owner-decisions.md#independent-document-review-may-use-second-family)
+and [Milestone `#19` ceremony streamlining](../decisions/owner-decisions.md#milestone-19-governance-bridge-challenger-uptake-7day-2026-12-30).
 Other changes get the review this page selects.
 
 For maintainer-facing design review, lead with the user outcome, a small boundary
