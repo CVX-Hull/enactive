@@ -1938,17 +1938,69 @@ def test_r5_hardening_sse_primer_lock_lifetime_and_cap_major_balance(tmp_path: P
         assert out_rows[1]['broker_refusal'] == 'primer-failed'
         assert out_rows[1]['upstream_dispatched'] is False
 
-    # Deeply nested SSE frame counts as malformed without aborting usage recovery.
-    deep_json = ('[' * 1500) + '0' + (']' * 1500)
+    # Strict SSE scan RecursionError is counted as malformed without aborting usage recovery.
+    orig_strict_loads = mod.strict_loads
+
+    def boom_on_marker(text: str, *args, **kwargs):
+        if '"trigger-recursion"' in text:
+            raise RecursionError('simulated deep nesting')
+        return orig_strict_loads(text, *args, **kwargs)
+
     deep_sse = (
         b'data: {"id":"p2","model":"synthetic/offline-model","usage":{"prompt_tokens":17,"completion_tokens":2},"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
-        + f'data: {deep_json}\n\n'.encode('utf-8')
-        + b'data: [DONE]\n\n'
+        b'data: {"trigger-recursion": true}\n\n'
+        b'data: [DONE]\n\n'
     )
     deep_provider, _deep_price = _synthetic_live_provider()
-    deep_decoded = _decode_response('text/event-stream', deep_sse, deep_provider)
+    with monkeypatch.context() as mp:
+        mp.setattr(mod, 'strict_loads', boom_on_marker)
+        deep_decoded = _decode_response('text/event-stream', deep_sse, deep_provider)
     assert deep_decoded['sse_malformed_frames'] == 1
     assert deep_decoded['prompt_tokens'] == 17
+
+    # Deeply nested usage metadata triggers RecursionError handling while preserving token counts.
+    nested_extra: object = 0
+    for _ in range(1500):
+        nested_extra = {'x': nested_extra}
+    deep_usage_event = {
+        'id': 'p3',
+        'model': 'synthetic/offline-model',
+        'usage': {'prompt_tokens': 17, 'completion_tokens': 2, 'extra': nested_extra},
+        'choices': [{'index': 0, 'delta': {'content': 'ok'}, 'finish_reason': 'stop'}],
+    }
+    deep_usage_sse = (
+        b'data: {"id":"p3","model":"synthetic/offline-model","usage":{"prompt_tokens":17,"completion_tokens":2},"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n'
+        + f'data: {json.dumps(deep_usage_event)}\n\n'.encode('utf-8')
+        + b'data: [DONE]\n\n'
+    )
+    usage_decoded = _decode_response('text/event-stream', deep_usage_sse, deep_provider)
+    assert 'usage-recursion-error' in usage_decoded['decode_errors']
+    assert usage_decoded['raw_usage'] is None
+    assert usage_decoded['prompt_tokens'] == 17
+
+    # Unfinished measured SSE stream with valid tool delta fails schema gate (retains tool/usage data).
+    cold_path, _, _ = _build_image_cap_manifest(
+        tmp_path / 'unfinished-measured',
+        caps=[20],
+        context_image_block=10,
+        cache_groups=['cold'],
+    )
+    unfinished_tool_sse = (
+        b'data: {"id":"m1","model":"synthetic/offline-model","usage":{"prompt_tokens":10,"completion_tokens":1},'
+        b'"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer_observe","arguments":"{\\"intent\\":\\"step\\"}"}}]}}]}\n\n'
+        b'data: [DONE]\n'
+    )
+    unfinished_res = run_replay(
+        cold_path,
+        tmp_path / 'out-unfinished-measured',
+        dry_run=True,
+        standin_responder=lambda _p, _h, _u: (200, {'Content-Type': 'text/event-stream'}, unfinished_tool_sse),
+    )
+    assert unfinished_res['arm_summaries']['cap-20']['schema_valid_rate'] == 0.0
+    m_row = unfinished_res['results'][0]
+    assert 'missing-stop-reason' in m_row['schema_errors']
+    assert 'sse-missing-done' in m_row['schema_errors']
+    assert m_row['prompt_tokens'] == 10
 
     # 2. Output lock stays held during final artifact writes (until after results.json is written).
     lock_seen_during_write: list[bool] = []

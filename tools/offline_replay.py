@@ -1423,7 +1423,11 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
                 return [_json_safe(item) for item in value]
             return value
 
-        raw_usage = _json_safe(usage_records[-1])
+        try:
+            raw_usage = _json_safe(usage_records[-1])
+        except RecursionError:
+            decode_errors.append('usage-recursion-error')
+            raw_usage = None
         if 'prompt_tokens' in merged_usage:
             prompt_tokens = merged_usage['prompt_tokens']
         elif 'input_tokens' in merged_usage:
@@ -2657,6 +2661,9 @@ def run_replay(
                         'cached_tokens': None,
                         'completion_tokens': None,
                         'reported_cost_usd': None,
+                        'is_sse': False,
+                        'sse_done': False,
+                        'sse_malformed_frames': 0,
                         'decode_errors': [],
                         'error': None,
                     }
@@ -2669,6 +2676,19 @@ def run_replay(
                     if decoded['decode_errors']:
                         schema_valid = False
                         schema_errors.extend(decoded['decode_errors'])
+                    if decoded['error'] is not None and not decoded['decode_errors']:
+                        schema_valid = False
+                        schema_errors.append(decoded['error'])
+                    if decoded['stop_reason'] is None:
+                        schema_valid = False
+                        schema_errors.append('missing-stop-reason')
+                    if decoded['is_sse']:
+                        if decoded['sse_malformed_frames']:
+                            schema_valid = False
+                            schema_errors.append(f'sse-malformed-frames:{decoded["sse_malformed_frames"]}')
+                        if not decoded['sse_done']:
+                            schema_valid = False
+                            schema_errors.append('sse-missing-done')
                 else:
                     schema_valid = False
                     err_label = (
