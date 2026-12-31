@@ -79,9 +79,23 @@ def load_historical_session(session_dir: str | Path, *, index: Path | None = Non
         raw_manifest = current_sources.read_json_file(manifest_path) if manifest_path.is_file() else None
         if isinstance(raw_manifest, dict) and raw_manifest.get("schema") == current_sources.MANIFEST_SCHEMA:
             manifest = current_sources.read_manifest(directory)
-            session, operations = current_sources.read_operations(directory, settled_only=True)
-            require(session == manifest["session"],
-                    f"session mismatch between manifest ({manifest['session']}) and store ({session})")
+            closed_store, expected_settled, manifest_session = current_sources._closed_store_target(directory)
+            require(
+                closed_store and expected_settled is not None,
+                f"current-contract session {directory} is not sealed with a verified terminal",
+            )
+            session, operations, _, _, _ = current_sources._operation_pages(
+                directory,
+                op_cursor=0,
+                change_cursor=0,
+                one_page=False,
+                closed_store=True,
+                expected_settled=expected_settled,
+            )
+            require(
+                session == manifest["session"] and (manifest_session is None or session == manifest_session),
+                f"session mismatch between manifest ({manifest['session']}) and store ({session})",
+            )
             return manifest, SessionOperations(session=session, operations=tuple(operations))
         manifest = read_historical_manifest(directory, index=index)
         run_inputs = read_historical_run(directory, index=index)
@@ -102,6 +116,7 @@ def historical_source_receipts(
     for operation in run_inputs.operations:
         if operation.source_id is None or operation.png is None:
             continue
+        require(operation.sha256 is not None, f"missing indexed SHA-256 digest for source:{operation.source_id}")
         verified = verify_receipt_file(operation.png, directory, operation.sha256)
         ref = f"source:{operation.source_id}"
         row = {

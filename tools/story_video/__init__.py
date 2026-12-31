@@ -1,4 +1,4 @@
-"""Offline game-neutral episode compiler from sealed run evidence."""
+"""Offline game-neutral episode compiler from sealed current and indexed legacy run evidence."""
 
 from .audio_mixer import MAX_SPEECH_GAIN_DB, mix_audio, validate_speech_gains
 from .editorial import EDITORIAL_PLAN_SCHEMA, compile_editorial_plan, validate_editorial_plan

@@ -212,7 +212,7 @@ def _api_json(
     payload: Mapping[str, object] | None = None,
     *,
     api_base: str = DEFAULT_API_BASE,
-    urlopen: Callable | None = None,
+    transport: Callable[[str, str, dict[str, str], bytes | None, int], tuple[int, Mapping[str, str], bytes]] | None = None,
 ) -> tuple[dict, dict[str, str]]:
     origin = _validate_api_base(api_base)
     require(path.startswith("/") and not path.startswith("//"), f"invalid TTS API path: {path!r}")
@@ -220,27 +220,40 @@ def _api_json(
     headers = {"xi-api-key": key, "Accept": "application/json"}
     if payload is not None:
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(f"{origin}{path}", data=data, headers=headers, method=method)
-    transport = urlopen if urlopen is not None else urllib.request.build_opener(_NoRedirectHandler).open
-    try:
-        with transport(req, timeout=90) as resp:
-            hdrs = {k.lower(): v for k, v in resp.headers.items()}
-            status = getattr(resp, "status", None)
-            if status is None and hasattr(resp, "getcode"):
-                status = resp.getcode()
-            if status is not None and 300 <= int(status) < 400:
-                raise ContractError(f"TTS HTTP redirect ({status}) is forbidden")
-            if hasattr(resp, "geturl"):
-                final_url = resp.geturl()
-                if isinstance(final_url, str) and final_url:
-                    _response_origin(final_url)
-            raw_bytes = resp.read()
-    except urllib.error.HTTPError as err:
-        if 300 <= err.code < 400:
-            raise ContractError(f"TTS HTTP redirect ({err.code}) is forbidden") from None
-        req_id = err.headers.get("request-id") if err.headers is not None else None
-        suffix = f" (request-id={req_id})" if req_id else ""
-        raise ContractError(f"TTS HTTP {err.code} on {method} {path}{suffix}") from None
+    url = f"{origin}{path}"
+    if transport is not None:
+        # Test seam sits below origin validation and redirect handling: no redirect-following
+        # HTTP opener ever receives the credential-bearing request.
+        status, raw_hdrs, raw_bytes = transport(method, url, headers, data, 90)
+        hdrs = {k.lower(): str(v) for k, v in raw_hdrs.items()}
+        if 300 <= int(status) < 400:
+            raise ContractError(f"TTS HTTP redirect ({status}) is forbidden")
+        if int(status) >= 400:
+            req_id = hdrs.get("request-id")
+            suffix = f" (request-id={req_id})" if req_id else ""
+            raise ContractError(f"TTS HTTP {status} on {method} {path}{suffix}")
+    else:
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        opener = urllib.request.build_opener(_NoRedirectHandler)
+        try:
+            with opener.open(req, timeout=90) as resp:
+                hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                status = getattr(resp, "status", None)
+                if status is None and hasattr(resp, "getcode"):
+                    status = resp.getcode()
+                if status is not None and 300 <= int(status) < 400:
+                    raise ContractError(f"TTS HTTP redirect ({status}) is forbidden")
+                if hasattr(resp, "geturl"):
+                    final_url = resp.geturl()
+                    if isinstance(final_url, str) and final_url:
+                        _response_origin(final_url)
+                raw_bytes = resp.read()
+        except urllib.error.HTTPError as err:
+            if 300 <= err.code < 400:
+                raise ContractError(f"TTS HTTP redirect ({err.code}) is forbidden") from None
+            req_id = err.headers.get("request-id") if err.headers is not None else None
+            suffix = f" (request-id={req_id})" if req_id else ""
+            raise ContractError(f"TTS HTTP {err.code} on {method} {path}{suffix}") from None
     try:
         decoded = json.loads(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
@@ -260,7 +273,7 @@ def synthesize_turns(
     credential_name: str = DEFAULT_CREDENTIAL_NAME,
     api_base: str = DEFAULT_API_BASE,
     key_resolver: Callable[[str], str] | None = None,
-    urlopen: Callable | None = None,
+    transport: Callable[[str, str, dict[str, str], bytes | None, int], tuple[int, Mapping[str, str], bytes]] | None = None,
     dry_run: bool = False,
 ) -> dict:
     """Synthesize speech turns into raw MP3, polished WAV, word timings, and FREEZE.json.
@@ -317,7 +330,7 @@ def synthesize_turns(
             f"/v1/text-to-speech/{vid}/with-timestamps?output_format=mp3_44100_192",
             payload,
             api_base=api_base,
-            urlopen=urlopen,
+            transport=transport,
         )
         req_id = hdrs.get("request-id")
         if role == "narrator" and req_id:

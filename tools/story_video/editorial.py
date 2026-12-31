@@ -656,12 +656,22 @@ def compile_editorial_plan(
         else:
             img_path = _resolve_plan_path(bd["image_path"], root)
             bd_ref = bd["receipt_ref"]
-            if source_mode == "historical" and (
-                bd_ref.startswith(("source:", "op:"))
-                or str(img_path) in verified_by_path
-                or _is_in_session_dir(img_path)
-            ):
-                ref = require_historical_capture(img_path, f"backdrop {name}")
+            if source_mode == "historical":
+                source_kind = bd.get("source_kind")
+                if source_kind == "derived":
+                    require(
+                        not bd_ref.startswith(("source:", "op:"))
+                        and str(img_path) not in verified_by_path
+                        and not _is_in_session_dir(img_path),
+                        f"backdrop {name}: derived backdrop cannot reference or alias a capture",
+                    )
+                    ref = lock(bd_ref, img_path, bd.get("sha256"))
+                else:
+                    require(
+                        source_kind in (None, "capture"),
+                        f"backdrop {name}: invalid source_kind {source_kind!r}",
+                    )
+                    ref = require_historical_capture(img_path, f"backdrop {name}")
             else:
                 ref = lock(bd_ref, img_path, bd.get("sha256"))
             backdrops[name] = {
@@ -1001,14 +1011,28 @@ def compile_editorial_plan(
             payload = shot["payload"]
             added_refs: list[str] = []
             if kind == "gameplay_spotlight":
-                added_refs.append(require_historical_capture(payload["image_path"], shot_id))
+                require(not nonempty(payload.get("clip_path")),
+                        f"{shot_id}: gameplay_spotlight does not accept clip_path")
+                frame_entries = payload.get("frames", ())
+                require(nonempty(payload.get("image_path")) or bool(frame_entries),
+                        f"{shot_id}: historical gameplay_spotlight requires image_path or frames")
+                if nonempty(payload.get("image_path")):
+                    added_refs.append(require_historical_capture(payload["image_path"], shot_id))
+                for entry in frame_entries:
+                    added_refs.append(require_historical_capture(entry["image_path"], shot_id))
                 for chip in payload.get("proof_chips", ()):
                     added_refs.append(require_historical_capture(chip["source_path"], shot_id))
             elif kind == "gameplay_clip":
                 require(not nonempty(payload.get("clip_path")),
                         f"{shot_id}: historical gameplay_clip requires reader-verified frames, not raw clip_path")
-                for entry in payload.get("frames", ()):
+                require(not nonempty(payload.get("image_path")),
+                        f"{shot_id}: gameplay_clip does not accept direct image_path")
+                frame_entries = payload.get("frames", ())
+                require(bool(frame_entries), f"{shot_id}: historical gameplay_clip requires frames")
+                for entry in frame_entries:
                     added_refs.append(require_historical_capture(entry["image_path"], shot_id))
+                for chip in payload.get("proof_chips", ()):
+                    added_refs.append(require_historical_capture(chip["source_path"], shot_id))
             elif kind == "full_bleed_panel":
                 brief = payload.get("panel_brief")
                 evidence = brief.get("event_evidence") if isinstance(brief, dict) else None
@@ -1021,10 +1045,10 @@ def compile_editorial_plan(
                             added_refs.append(require_historical_capture(val, shot_id))
             if added_refs:
                 shot["receipt_refs"] = list(dict.fromkeys([*shot["receipt_refs"], *added_refs]))
+        known_hist_refs = set(all_session_receipts) | {
+            ref for ref, row in receipts.items() if row["path"] in verified_by_path
+        }
         if registry is not None:
-            known_hist_refs = set(all_session_receipts) | {
-                ref for ref, row in receipts.items() if row["path"] in verified_by_path
-            }
             for entity_id, entity in registry["entities"].items():
                 for variant_id, variant in entity["variants"].items():
                     for key in ("event_evidence_refs", "appearance_refs"):
@@ -1034,9 +1058,18 @@ def compile_editorial_plan(
                                     ref in known_hist_refs,
                                     f"{entity_id}@{variant_id}: unverified historical {key} ref {ref}",
                                 )
-
-    # Verify any panel_brief op_refs against loaded ref_index when available.
-    if references:
+        for shot in shots_out:
+            brief = shot["payload"].get("panel_brief")
+            if brief is None:
+                continue
+            evidence = brief.get("event_evidence")
+            if isinstance(evidence, dict):
+                for ref in evidence.get("op_refs", ()):
+                    require(
+                        ref.startswith("op:") and (ref in references or ref in known_hist_refs),
+                        f"{shot['shot_id']}: unknown panel operation {ref}",
+                    )
+    elif references:
         for shot in shots_out:
             brief = shot["payload"].get("panel_brief")
             if brief is None:

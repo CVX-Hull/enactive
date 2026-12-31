@@ -11,7 +11,7 @@ review_trigger: 'Offline video engine promotion (#1499), #143 reopening, or owne
 ## At a glance
 
 - This page holds the standing game-general Story-First Video Storytelling Standard settled on 24 December 2026, when the owner accepted the offline Episode One at the Stage 3 viewing gate. [Owner decision](../decisions/owner-decisions.md#video-story-first-1475-stage3-acceptance-and-consolidated-standard-2026-12-24)
-- The Chronicle/Video UI stays parked under [#143](https://github.com/CVX-Hull/enactive/issues/143). The tracked offline compiler lives in `tools/story_video/` ([#1499](https://github.com/CVX-Hull/enactive/issues/1499)), reading sealed evidence only through `harness/historical/`, compiling declarative `editorial_plan/1` JSON to `episode_direction/2` and `resolved_timeline/2`, planning turn-ID-keyed speech gains, and resolving synthesis credentials lazily through `tools/credentials.py`.
+- The Chronicle/Video UI stays parked under [#143](https://github.com/CVX-Hull/enactive/issues/143). The tracked offline compiler lives in `tools/story_video/` ([#1499](https://github.com/CVX-Hull/enactive/issues/1499)), reading sealed current `campaign-run/20` sessions via `harness/evaluation/core/sources.py` and indexed legacy archive sessions via `harness/historical/`, compiling declarative `editorial_plan/1` JSON to `episode_direction/2` and `resolved_timeline/2`, planning turn-ID-keyed speech gains, and resolving synthesis credentials lazily through `tools/credentials.py`.
 - The standard applies across games. The accepted episode provides CDDA evidence, and a second game is a future portability check. [#191](https://github.com/CVX-Hull/enactive/issues/191)
 
 ## Story-first genre framing and chronological openings

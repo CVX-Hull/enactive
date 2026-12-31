@@ -910,24 +910,14 @@ def test_speech_synthesis_with_injected_transport(tmp_path):
     )
     audio_b64 = base64.b64encode(mp3.read_bytes()).decode("ascii")
 
-    class _FakeResp:
-        headers = {"request-id": "req-1"}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def read(self):
-            return json.dumps({
-                "audio_base64": audio_b64,
-                "alignment": {
-                    "characters": list("Hi"),
-                    "character_start_times_seconds": [0.0, 0.1],
-                    "character_end_times_seconds": [0.1, 0.3],
-                },
-            }).encode("utf-8")
+    body_bytes = json.dumps({
+        "audio_base64": audio_b64,
+        "alignment": {
+            "characters": list("Hi"),
+            "character_start_times_seconds": [0.0, 0.1],
+            "character_end_times_seconds": [0.1, 0.3],
+        },
+    }).encode("utf-8")
 
     out_dir = tmp_path / "synth"
     freeze = speech_synthesis.synthesize_turns(
@@ -935,7 +925,7 @@ def test_speech_synthesis_with_injected_transport(tmp_path):
         {"host": {"role": "narrator", "voice_id": "voice-a"}},
         out_dir,
         key_resolver=lambda _: "fake-key",
-        urlopen=lambda req, timeout=90: _FakeResp(),
+        transport=lambda method, url, headers, data, timeout: (200, {"request-id": "req-1"}, body_bytes),
     )
     assert freeze["schema"] == speech_synthesis.FREEZE_SCHEMA
     assert (out_dir / "FREEZE.json").is_file()
@@ -1323,14 +1313,13 @@ def test_tts_origin_redirect_error_body_and_turn_id_hardening(tmp_path):
         handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
 
     # HTTP errors must never leak response body content.
-    def failing_urlopen(request, timeout=90):
-        raise urllib.error.HTTPError(
-            request.full_url, 401, "Unauthorized",
-            {"request-id": "req-99"}, io.BytesIO(b"SECRET-BODY-TOKEN"),
-        )
-
     with pytest.raises(ContractError) as exc_info:
-        speech_synthesis._api_json("k", "POST", "/v1/test", {"text": "hi"}, urlopen=failing_urlopen)
+        speech_synthesis._api_json(
+            "k", "POST", "/v1/test", {"text": "hi"},
+            transport=lambda method, url, headers, data, timeout: (
+                401, {"request-id": "req-99"}, b"SECRET-BODY-TOKEN",
+            ),
+        )
     msg = str(exc_info.value)
     assert "req-99" in msg and "401" in msg
     assert "SECRET-BODY-TOKEN" not in msg
@@ -1464,24 +1453,14 @@ def test_freeze_v2_round_trip_with_editorial_compiler(tmp_path):
     )
     audio_b64 = base64.b64encode(mp3.read_bytes()).decode("ascii")
 
-    class _FakeResp:
-        headers = {"request-id": "req-1"}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def read(self):
-            return json.dumps({
-                "audio_base64": audio_b64,
-                "alignment": {
-                    "characters": list("Hi"),
-                    "character_start_times_seconds": [0.0, 0.1],
-                    "character_end_times_seconds": [0.1, 0.3],
-                },
-            }).encode("utf-8")
+    body_bytes = json.dumps({
+        "audio_base64": audio_b64,
+        "alignment": {
+            "characters": list("Hi"),
+            "character_start_times_seconds": [0.0, 0.1],
+            "character_end_times_seconds": [0.1, 0.3],
+        },
+    }).encode("utf-8")
 
     freeze_dir = tmp_path / "audio_freeze"
     speakers = {
@@ -1493,7 +1472,7 @@ def test_freeze_v2_round_trip_with_editorial_compiler(tmp_path):
               "delivery": "calm", "game_clock": 1}]
     freeze = speech_synthesis.synthesize_turns(
         turns, speakers, freeze_dir, key_resolver=lambda _: "fake-key",
-        urlopen=lambda req, timeout=90: _FakeResp(),
+        transport=lambda method, url, headers, data, timeout: (200, {"request-id": "req-1"}, body_bytes),
     )
     assert freeze["schema"] == "audio-turns-freeze/2"
     plan = {
@@ -1589,13 +1568,16 @@ def test_historical_direct_payload_bypass_and_extra_receipts_blocked(tmp_path, m
 
 
 def test_evidence_adapter_reads_current_campaign_run_20(tmp_path):
-    from tests.test_evaluation_core import F, Run
+    from tests.test_evaluation_core import F, Run, write_terminal
 
     run = Run(tmp_path / "runs" / "current")
     actor = run.actor()
     run.step(actor, "observe", [], F("in_play", 3600))
     run.step(actor, "observe", [], F("in_play", 3660))
     run_dir = run.finish()
+    seal = run.store.seal_and_close()
+    (run_dir / "store-read.lock").unlink(missing_ok=True)
+    write_terminal(run_dir, "completed", session=run.session, store_seal=seal)
     manifest, loaded = load_historical_session(run_dir)
     assert manifest["schema"] == "campaign-run/20"
     assert len(loaded.operations) == 2
@@ -1643,56 +1625,27 @@ def test_relative_clip_root_ignores_cwd(tmp_path, monkeypatch):
     assert direction["shots"][0]["payload"]["frames"][0]["image_path"] == str(frame1.resolve())
 
 
-def test_tts_custom_urlopen_redirects_casefold_ids_and_malformed_json(tmp_path):
-    import io
-    import urllib.error
+def test_tts_custom_transport_redirects_casefold_ids_and_malformed_json(tmp_path):
+    # Legacy urlopen override is removed so no redirect-following opener receives xi-api-key.
+    with pytest.raises(TypeError):
+        speech_synthesis._api_json("k", "POST", "/v1/test", {"text": "hi"}, urlopen=lambda *a, **k: None)
 
-    class _Resp:
-        def __init__(self, status=200, url="https://api.elevenlabs.io/v1/test", headers=None, body=b"{}"):
-            self.status = status
-            self._url = url
-            self.headers = headers or {}
-            self._body = body
+    calls = []
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def geturl(self):
-            return self._url
-
-        def read(self):
-            return self._body
-
-    # 302 response object from custom urlopen is rejected.
-    with pytest.raises(ContractError, match="redirect"):
-        speech_synthesis._api_json(
-            "k", "POST", "/v1/test", {"text": "hi"},
-            urlopen=lambda req, timeout=90: _Resp(status=302, headers={"Location": "https://evil.example/steal"}),
-        )
-
-    # Silent redirect changing final URL origin is rejected.
-    with pytest.raises(ContractError, match="redirect"):
-        speech_synthesis._api_json(
-            "k", "POST", "/v1/test", {"text": "hi"},
-            urlopen=lambda req, timeout=90: _Resp(status=200, url="https://evil.example/steal"),
-        )
-
-    # HTTPError 302 is rejected without forwarding.
-    def redir_err(req, timeout=90):
-        raise urllib.error.HTTPError(req.full_url, 302, "Found", {"Location": "https://evil.example"}, io.BytesIO(b""))
+    def redir_transport(method, url, headers, data, timeout):
+        calls.append(url)
+        return 302, {"Location": "https://evil.example/steal"}, b""
 
     with pytest.raises(ContractError, match="redirect"):
-        speech_synthesis._api_json("k", "POST", "/v1/test", {"text": "hi"}, urlopen=redir_err)
+        speech_synthesis._api_json("k", "POST", "/v1/test", {"text": "hi"}, transport=redir_transport)
+    assert len(calls) == 1
 
     # Malformed UTF-8 and malformed JSON never leak raw bytes.
     for raw in (b"\xff\xfeSECRET-BYTES", b"{SECRET-JSON"):
         with pytest.raises(ContractError) as exc_info:
             speech_synthesis._api_json(
                 "k", "POST", "/v1/test", {"text": "hi"},
-                urlopen=lambda req, timeout=90, body=raw: _Resp(body=body),
+                transport=lambda method, url, headers, data, timeout, body=raw: (200, {}, body),
             )
         assert str(exc_info.value) == "Invalid TTS JSON response"
         assert "SECRET" not in str(exc_info.value)
@@ -1706,6 +1659,113 @@ def test_tts_custom_urlopen_redirects_casefold_ids_and_malformed_json(tmp_path):
             tmp_path / "casefold",
             key_resolver=lambda _: (_ for _ in ()).throw(AssertionError("should not resolve key")),
         )
+
+
+def test_historical_r3_gaps_spotlight_frames_clip_chips_backdrop_op_refs_and_unsealed(tmp_path, monkeypatch):
+    from tests.test_evaluation_core import F, Run
+
+    run_dir, archive_index, _ = _build_sealed_v2_session(tmp_path, monkeypatch, "e" * 32)
+    fake_img = tmp_path / "forged.png"
+    Image.new("RGB", (320, 180), "#223344").save(fake_img)
+    _tone(tmp_path / "t1.wav", 3.0, 400, 0.1)
+    write_json(tmp_path / "t1.json", {"words": [{"word": "Start", "start_s": 0.1, "end_s": 0.6}]})
+    base = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "historical",
+        "historical_sessions": {"s01": str(run_dir.relative_to(tmp_path))},
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Start", "verbatim": False, "source_ref": None,
+             "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100},
+        ],
+        "extra_receipts": [{"ref": "derived:forged", "path": "forged.png"}],
+    }
+
+    # Spotlight frames outside declared session fail closed.
+    spot = copy.deepcopy(base)
+    spot["shots"] = [{
+        "shot_id": "spot_frames", "kind": "gameplay_spotlight", "start": {"turn": "t1"},
+        "payload": {"frames": [{"image_path": str(fake_img)}]},
+    }]
+    with pytest.raises(ContractError, match="not verified by historical_sessions"):
+        compile_editorial_plan(spot, asset_root=tmp_path, archive_index=archive_index)
+
+    # Clip proof chip outside declared session fails closed even with no direct frame check bypassed.
+    clip_chip = copy.deepcopy(base)
+    verified_ref = next(iter(historical_source_receipts(run_dir, index=archive_index).values()))["path"]
+    clip_chip["shots"] = [{
+        "shot_id": "clip_chip", "kind": "gameplay_clip", "start": {"turn": "t1"},
+        "payload": {"frames": [{"image_path": verified_ref}],
+                    "proof_chips": [{"source_path": str(fake_img), "roi": [1, 1, 10, 10], "callout": "Bad"}]},
+    }]
+    with pytest.raises(ContractError, match="not verified by historical_sessions"):
+        compile_editorial_plan(clip_chip, asset_root=tmp_path, archive_index=archive_index)
+
+    # Direct backdrop without source_kind='derived' fails closed.
+    bd = copy.deepcopy(base)
+    bd["backdrops"] = [{"name": "live_bd", "image_path": "forged.png", "receipt_ref": "alias:bd",
+                        "discovered_clock": 100}]
+    bd["shots"] = [{"shot_id": "m1", "kind": "terrain_map", "start": {"turn": "t1"},
+                    "payload": {"map_spec": {"nodes": []}}}]
+    with pytest.raises(ContractError, match="not verified by historical_sessions"):
+        compile_editorial_plan(bd, asset_root=tmp_path, archive_index=archive_index)
+
+    # Panel unknown op_ref fails closed even when ref_index is omitted.
+    panel = copy.deepcopy(base)
+    panel["shots"] = [{
+        "shot_id": "p1", "kind": "full_bleed_panel", "start": {"turn": "t1"},
+        "payload": {"image_path": "forged.png", "panel_brief": {
+            "schema": "panel_brief/1", "verdict": "APPROVED",
+            "event_evidence": {"op_refs": ["op:s01:999"]},
+            "observed_state": "s", "spatial_relations": "r", "game_mechanic": "m",
+            "physical_interpretation": "p", "permitted_vs_forbidden": "f",
+        }},
+    }]
+    with pytest.raises(ContractError, match="unknown panel operation"):
+        compile_editorial_plan(panel, asset_root=tmp_path, archive_index=archive_index)
+
+    # Unsealed campaign-run/20 session is rejected as historical evidence.
+    live_run = Run(tmp_path / "runs" / "unsealed")
+    actor = live_run.actor()
+    live_run.step(actor, "observe", [], F("in_play", 3600))
+    live_dir = live_run.finish()
+    with pytest.raises(ContractError, match="not sealed"):
+        load_historical_session(live_dir)
+
+
+def test_current_sources_rejects_conflicting_final_source_sha256(tmp_path):
+    from harness.evaluation.core import sources
+    from harness.evaluation.core.records import EvaluationError
+
+    row = {
+        "id": "op-1", "seq": 1, "actor": "actor-1", "kind": "observe",
+        "created_wall": 1.0, "input_json": "[]", "frames": ["sess-1"], "receipts": [],
+        "final_json": json.dumps({
+            "schema": sources.OPERATION_SCHEMA, "operation_id": "op-1", "status": "completed",
+            "source": {"source_id": "sess-1", "sha256": "a" * 64},
+        }),
+    }
+    indexed = {"sess-1": {"state": "retained", "metadata": json.dumps({"sha256": "b" * 64})}}
+    with pytest.raises(EvaluationError, match="differs from indexed digest"):
+        sources._operation(tmp_path, row, indexed)
+
+
+@requires_ffmpeg
+def test_compose_atomic_mp4_refuses_existing_target(episode_bundle, theme_pack):
+    folder, _, _, timeline_path = episode_bundle
+    wav = folder / "atomic_master.wav"
+    audio = mix_audio(timeline_path, wav)
+    out = folder / "atomic-out"
+    out.mkdir()
+    target = out / "episode.mp4"
+    target.write_bytes(b"existing-mp4")
+    with pytest.raises(ContractError, match="refusing to overwrite existing output"):
+        compose_video(timeline_path, wav, theme_pack, out, audio_telemetry=audio, allow_existing_dir=True)
+    assert target.read_bytes() == b"existing-mp4"
 
 
 def test_compose_refuses_non_empty_output_dir(pure_bundle, theme_pack):

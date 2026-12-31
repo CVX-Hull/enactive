@@ -5,7 +5,10 @@ import bisect
 import contextlib
 import json
 import math
+import os
+import shutil
 import subprocess
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 
@@ -16,7 +19,7 @@ from .gameplay_view import FFMPEG, clip_frames, probe_media, render_gameplay
 from .icon_library import render_icon_chain, render_tile_layer_diagram, render_workbench
 from .map_renderer import render_terrain_map
 from .schema import (
-    FPS, GAMEPLAY_KINDS, SAMPLE_RATE, SETTLE_S, SIZE, TITLE_SAFE,
+    ContractError, FPS, GAMEPLAY_KINDS, SAMPLE_RATE, SETTLE_S, SIZE, TITLE_SAFE,
     load_timeline, local_path, read_document, require, sha256, validate_theme_pack, write_json,
 )
 from .surface_cards import (
@@ -272,20 +275,28 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
         render()
         max_hold = max(map(_preview_static, timeline["shots"]))
     else:
+        staging = Path(tempfile.mkdtemp(prefix=".episode-", dir=output))
+        staged_mp4 = staging / "episode.mp4"
         cmd = [*FFMPEG, "-n", "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "1280x720",
                "-framerate", str(FPS), "-i", "-", "-protocol_whitelist", "file,pipe", "-i", str(Path(master_wav).resolve()),
                "-map", "0:v", "-map", "1:a", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                "-c:v", "libx264", "-crf", "17", "-preset", "veryfast", "-threads", "4",
                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                "-c:a", "aac", "-b:a", "256k", "-ar", str(SAMPLE_RATE), "-ac", "2",
-               "-map_metadata", "-1", "-movflags", "+faststart", str(mp4)]
-
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as encoder:
+               "-map_metadata", "-1", "-movflags", "+faststart", str(staged_mp4)]
+        try:
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE) as encoder:
+                try:
+                    render(encoder)
+                finally:
+                    encoder.stdin.close()
+                require(encoder.wait() == 0, "MP4 encoding failed")
             try:
-                render(encoder)
-            finally:
-                encoder.stdin.close()
-            require(encoder.wait() == 0, "MP4 encoding failed")
+                os.link(staged_mp4, mp4)
+            except FileExistsError:
+                raise ContractError(f"refusing to overwrite existing output: {mp4}") from None
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
 
     manifest = {
         "schema": "animatic_manifest/1" if animatic_only else "render_manifest/2",

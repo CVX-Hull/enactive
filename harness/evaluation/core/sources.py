@@ -346,6 +346,10 @@ def _operation(run_dir: Path, row: dict, sources: dict, operation_schema: str = 
     indexed = sources.get(source_id)
     metadata = loads(indexed['metadata'], where) if indexed else {}
     digest = metadata.get('sha256')
+    if isinstance(source, dict) and source.get('sha256') is not None:
+        declared = source.get('sha256')
+        if digest is None or declared != digest:
+            raise EvaluationError(f'{where}: final source sha256 {declared!r} differs from indexed digest {digest!r}')
     state = indexed['state'] if indexed else 'missing' if source_id else None
     png = run_dir / 'sources' / f'{source_id}.png' if state == 'retained' else None
     actions = loads(row['input_json'], where)
