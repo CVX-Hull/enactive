@@ -97,12 +97,12 @@ def _gameplay_motion(shot, frame, source=None):
 
 def _view(image, motion, resample):
     zoom, vx, vy = motion
-    if motion == (1, 0, 0):
+    if zoom <= 1.0 + 1e-9:
         return image
     width, height = image.size
-    w, h = width / zoom, height / zoom
-    x = (width - w) * (.5 + max(-1.0, min(1.0, vx)) / 2)
-    y = (height - h) * (.5 + max(-1.0, min(1.0, vy)) / 2)
+    w, h = min(width, width / zoom), min(height, height / zoom)
+    x = max(0.0, min(width - w, (width - w) * (.5 + max(-1.0, min(1.0, vx)) / 2)))
+    y = max(0.0, min(height - h, (height - h) * (.5 + max(-1.0, min(1.0, vy)) / 2)))
     return image.resize(image.size, resample, box=(x, y, x + w, y + h))
 
 

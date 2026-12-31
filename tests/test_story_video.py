@@ -2794,11 +2794,14 @@ def test_cinema_motion_dense_clips_animated_maps_and_new_icons(tmp_path, theme_p
     from tools.story_video.map_renderer import render_terrain_map
     from tests.test_evaluation_core import F, Run, write_terminal
 
-    # 1. ROI_FOCUS verb settles properly and 16% Ken Burns magnitude.
+    # 1. ROI_FOCUS verb settles properly and 16% Ken Burns magnitude; PULL_BACK settled frame never errors.
     shot = {"camera_verb": "ROI_FOCUS", "start_frame": 0, "end_frame": 90, "travel_vector": [0.5, -0.3]}
     assert _motion(shot, 0) == (1.0, 0.0, 0.0)
     assert _motion(shot, 79) == _motion(shot, 89)
     assert _motion({"camera_verb": "PUSH_IN", "start_frame": 0, "end_frame": 90, "travel_vector": [0, 0]}, 89)[0] == pytest.approx(1.16)
+    pb_shot = {"camera_verb": "PULL_BACK", "start_frame": 0, "end_frame": 90, "travel_vector": [0, 0]}
+    from tools.story_video.visual_compositor import _view
+    assert _view(Image.new("RGB", (1280, 720), "#102030"), _motion(pb_shot, 89), Image.Resampling.BICUBIC).size == (1280, 720)
 
     # 2. frame_span pulls verified captures in range, respects exclusions, and deduplicates identical bytes.
     run = Run(tmp_path / "runs" / "burst")
