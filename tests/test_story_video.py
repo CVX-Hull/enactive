@@ -2154,3 +2154,100 @@ def test_r7_hardening_cross_session_op_id_resolved_gameplay_paths_and_oserror(tm
         )
         with pytest.raises(ContractError, match="cannot read receipt file"):
             compile_editorial_plan(clip_plan, asset_root=tmp_path)
+
+
+def test_r8_hardening_ambiguous_shorthand_ref_index_oserror_and_panel_capture(tmp_path, monkeypatch):
+    from tests.test_evaluation_core import F, Run, write_terminal
+    import tools.story_video.evidence_adapter as adapter_mod
+    from tools.story_video.evidence_adapter import load_ref_index, resolve_contained_path
+
+    def make_sealed(name: str, sess: str) -> Path:
+        run = Run(tmp_path / "runs" / name, session=sess)
+        actor = run.actor()
+        run.step(actor, "observe", [], F("in_play", 100))
+        run_dir = run.finish()
+        seal = run.store.seal_and_close()
+        (run_dir / "store-read.lock").unlink(missing_ok=True)
+        write_terminal(run_dir, "completed", session=run.session, store_seal=seal)
+        return run_dir
+
+    s1_dir = make_sealed("s1", "3" * 32)
+    s2_dir = make_sealed("s2", "4" * 32)
+    s1_row = next(iter(historical_source_receipts(s1_dir).values()))
+    cap1_suffix = s1_row["source_id"].rsplit("-", 1)[-1]
+    shared_op_id = "op-shared"
+    orig_resolve_sessions = adapter_mod.resolve_historical_sessions
+
+    def colliding_sessions(session_dirs, *, root, index=None):
+        res = orig_resolve_sessions(session_dirs, root=root, index=index)
+        for sess_map in res.values():
+            for row in sess_map.values():
+                row["operation_id"] = shared_op_id
+        return res
+
+    monkeypatch.setattr("tools.story_video.editorial.resolve_historical_sessions", colliding_sessions)
+    _tone(tmp_path / "t1.wav", 3.0, 400, 0.1)
+    write_json(tmp_path / "t1.json", {"words": [{"word": "Start", "start_s": 0.1, "end_s": 0.6}]})
+    art_file = tmp_path / "panel_r8.png"
+    Image.new("RGB", (320, 180), "#223344").save(art_file)
+
+    # 1. Session label equal to shared op_id cannot promote ambiguous bare op:<id> in shorthand capture_receipt.
+    ambig = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "historical",
+        "historical_sessions": {
+            shared_op_id: str(s1_dir.relative_to(tmp_path)),
+            "other": str(s2_dir.relative_to(tmp_path)),
+        },
+        "ref_index": {"references": {
+            f"op:{shared_op_id}": {
+                "observed_source_id": s1_row["source_id"],
+                "text": json.dumps({"source": {"source_id": s1_row["source_id"], "sha256": s1_row["sha256"]}}),
+                "game_time": 100,
+            },
+        }},
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Start", "verbatim": False, "source_ref": None,
+             "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100},
+        ],
+        "shots": [{
+            "shot_id": "spot", "kind": "gameplay_spotlight", "start": {"turn": "t1"},
+            "session": shared_op_id, "capture": cap1_suffix, "roi": [1, 1, 10, 10], "callout": "Check",
+        }],
+    }
+    with pytest.raises(ContractError, match="does not match capture"):
+        compile_editorial_plan(ambig, asset_root=tmp_path)
+
+    # 2. resolve_contained_path and load_ref_index translate PermissionError to ContractError.
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            adapter_mod,
+            "local_path",
+            lambda _raw, _root, contain=True: (_ for _ in ()).throw(PermissionError("denied")),
+        )
+        with pytest.raises(ContractError, match="cannot resolve file"):
+            resolve_contained_path("ref.json", tmp_path)
+        with pytest.raises(ContractError, match="cannot resolve file"):
+            load_ref_index("ref.json", root=tmp_path)
+
+    # 3. Non-string or blank panel *_capture fails closed.
+    for bad_val in (7, "   ", None):
+        bad_panel = copy.deepcopy(ambig)
+        del bad_panel["ref_index"]
+        bad_panel["extra_receipts"] = [{"ref": "panel:r8", "path": "panel_r8.png"}]
+        bad_panel["shots"] = [{
+            "shot_id": "p1", "kind": "full_bleed_panel", "start": {"turn": "t1"},
+            "payload": {"image_path": "panel_r8.png", "panel_brief": {
+                "schema": "panel_brief/1", "verdict": "APPROVED",
+                "event_evidence": {"op_refs": [], "after_capture": bad_val},
+                "observed_state": "s", "spatial_relations": "r", "game_mechanic": "m",
+                "physical_interpretation": "p", "permitted_vs_forbidden": "f",
+            }},
+        }]
+        with pytest.raises(ContractError, match="non-empty capture path"):
+            compile_editorial_plan(bad_panel, asset_root=tmp_path)

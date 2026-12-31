@@ -353,7 +353,7 @@ def compile_editorial_plan(
     if data.get("ref_index") is not None:
         references = dict(data["ref_index"].get("references", data["ref_index"]))
     elif nonempty(data.get("ref_index_path")):
-        references = load_ref_index(_resolve_plan_path(data["ref_index_path"], root), root=root)
+        references = load_ref_index(data["ref_index_path"], root=root)
     operations = index_operations(references)
 
     registry = None
@@ -411,7 +411,7 @@ def compile_editorial_plan(
                 if "seq" in verified_row:
                     allowed_for_row.add(f"op:{session}:{verified_row['seq']}")
                 require(
-                    op_ref in allowed_for_row,
+                    op_ref in allowed_for_row and op_ref not in ambiguous_bare_op_refs,
                     f"ref_index operation {op_ref} does not match capture ({session}, {capture_str}) "
                     f"operation {verified_row['operation_id']}",
                 )
@@ -1125,7 +1125,11 @@ def compile_editorial_plan(
                 payload["image_path"] = str(resolved_art)
                 if isinstance(evidence, dict):
                     for key, val in evidence.items():
-                        if key.endswith("_capture") and nonempty(val):
+                        if key.endswith("_capture"):
+                            require(
+                                nonempty(val),
+                                f"{shot_id}: panel evidence {key} must be a non-empty capture path",
+                            )
                             ref = require_historical_capture(val, shot_id)
                             evidence[key] = receipts[ref]["path"]
                             added_refs.append(ref)

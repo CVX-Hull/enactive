@@ -25,7 +25,10 @@ class SessionOperations:
 
 def resolve_contained_path(raw_path: str | Path, root: str | Path) -> Path:
     """Resolve a local file path and enforce strict containment inside ``root``."""
-    return Path(local_path(str(raw_path), root, contain=True))
+    try:
+        return Path(local_path(str(raw_path), root, contain=True))
+    except OSError as exc:
+        raise ContractError(f"cannot resolve file {raw_path}: {exc}") from exc
 
 
 def verify_receipt_file(
