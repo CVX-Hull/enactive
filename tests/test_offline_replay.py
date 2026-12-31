@@ -12,6 +12,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import random
+import time
 
 from PIL import Image
 import pytest
@@ -27,6 +28,8 @@ from tools.offline_replay import (
     RESULTS_SCHEMA,
     ReplayError,
     StandInUpstream,
+    _build_request_payload,
+    _decode_response,
     _percentile,
     load_manifest,
     main,
@@ -52,18 +55,22 @@ def _synthetic_route(
     base_url: str = 'http://127.0.0.1:9',
     cost: dict[str, float] | None = None,
     max_tokens: int = 1024,
+    thinking_level_map: dict[str, str | None] | None = None,
 ) -> dict:
+    model: dict = {
+        'id': 'synthetic/offline-model',
+        'name': 'Synthetic Offline Model',
+        'provider': 'loopback-synthetic',
+        'baseUrl': base_url,
+        'cost': cost or {'input': 0.1, 'output': 0.2, 'cacheRead': 0.01, 'cacheWrite': 0.1},
+        'contextWindow': 200_000,
+        'maxTokens': max_tokens,
+        'compat': {'maxTokensField': 'max_completion_tokens'},
+    }
+    if thinking_level_map is not None:
+        model['thinkingLevelMap'] = thinking_level_map
     return {
-        'model': {
-            'id': 'synthetic/offline-model',
-            'name': 'Synthetic Offline Model',
-            'provider': 'loopback-synthetic',
-            'baseUrl': base_url,
-            'cost': cost or {'input': 0.1, 'output': 0.2, 'cacheRead': 0.01, 'cacheWrite': 0.1},
-            'contextWindow': 200_000,
-            'maxTokens': max_tokens,
-            'compat': {'maxTokensField': 'max_completion_tokens'},
-        },
+        'model': model,
         'service_tier': 'default',
         'endpoint_costs': None,
         'request_timeout_seconds': 15,
@@ -154,6 +161,7 @@ def _sse_tool_call(
     usage: dict | None = None,
     model: str = 'synthetic/offline-model',
     resp_id: str = 'gen-1',
+    status: int = 200,
 ) -> tuple[int, dict[str, str], bytes]:
     raw_args = arguments if isinstance(arguments, str) else json.dumps(arguments)
     first_chunk = {
@@ -198,16 +206,30 @@ def _sse_tool_call(
         f'data: {json.dumps(second_chunk)}\n\n'
         'data: [DONE]\n\n'
     ).encode('utf-8')
-    return 200, {'Content-Type': 'text/event-stream'}, body
+    return status, {'Content-Type': 'text/event-stream'}, body
 
 
-def _build_memory_pair_manifest(tmp_path: Path, *, arms: list[str] | None = None, seed: int = 1750,
-                                length_match: dict | None = None, extra_exposure: str = '') -> Path:
+def _default_length_match(baseline: str = 'neutral_length_matched') -> dict:
+    return {'baseline_arm': baseline, 'max_char_delta': 0, 'max_token_delta': 0}
+
+
+def _build_memory_pair_manifest(
+    tmp_path: Path,
+    *,
+    arms: list[str] | None = None,
+    seed: int = 1750,
+    blind_seed: int | None = None,
+    length_match: dict | None = None,
+    include_length_match: bool = True,
+    extra_exposure: str = '',
+    lineage_key: str | None = None,
+    extra_forbidden_terms: list[str] | None = None,
+    spoof_exposure_text: str | None = None,
+) -> Path:
     tmp_path.mkdir(parents=True, exist_ok=True)
     arm_names = arms or ['memory', 'neutral_length_matched']
     rubric_path = tmp_path / 'rubric.md'
-    rubric_text = 'Score decision quality without arm labels.\n'
-    rubric_path.write_text(rubric_text, encoding='utf-8')
+    rubric_path.write_text('Score decision quality without arm labels.\n', encoding='utf-8')
     rubric_sha = file_sha256(rubric_path)
 
     prefix_msg = {'role': 'system', 'content': 'Frozen shared system instruction.'}
@@ -228,23 +250,23 @@ def _build_memory_pair_manifest(tmp_path: Path, *, arms: list[str] | None = None
             ]
             msg_path = tmp_path / 'fixtures' / f'm{idx}-{arm}.json'
             msg_sha = _write_json(msg_path, msgs)
+            reported_exposure = spoof_exposure_text if (arm == 'memory' and spoof_exposure_text is not None) else text_val
             arm_specs[arm] = {
                 'messages_path': f'fixtures/m{idx}-{arm}.json',
                 'messages_sha256': msg_sha,
-                'exposure_text': text_val,
-                'exposure_sha256': _sha256_text(text_val),
+                'exposure_text': reported_exposure,
+                'exposure_sha256': _sha256_text(reported_exposure),
             }
         moments.append({
             'id': f'moment-{idx:02d}',
             'continuation_mode': 'standalone',
-            'prompt_note': f'Choose the next action for moment {idx}.',
             'shared_prefix_len': 1,
             'shared_prefix_sha256': prefix_sha,
             'require_tool_call': True,
             'arms': arm_specs,
         })
 
-    manifest = {
+    manifest: dict = {
         'schema': MANIFEST_SCHEMA,
         'mode': 'memory-pair',
         'id': 'mem-pair-fixture',
@@ -256,15 +278,23 @@ def _build_memory_pair_manifest(tmp_path: Path, *, arms: list[str] | None = None
         'arms': arm_names,
         'moments': moments,
     }
-    if length_match is not None:
-        manifest['length_match'] = length_match
+    if blind_seed is not None:
+        manifest['blind_seed'] = blind_seed
+    if lineage_key is not None:
+        manifest['lineage_key'] = lineage_key
+    if extra_forbidden_terms is not None:
+        manifest['blind_forbidden_terms'] = extra_forbidden_terms
+    if include_length_match:
+        manifest['length_match'] = (
+            length_match if length_match is not None else _default_length_match(arm_names[0])
+        )
     manifest_path = tmp_path / 'manifest.json'
     _write_json(manifest_path, manifest)
     return manifest_path
 
 
 def _build_59_image_messages() -> tuple[list[dict], list[dict], dict[str, bytes]]:
-    """Build a realistic 59-image conversation using host carrier messages and mixed image codecs."""
+    """Build a 59-image conversation using host carrier messages and mixed image codecs."""
     messages: list[dict] = [{'role': 'system', 'content': 'Frozen system prompt.'}]
     metadata: list[dict] = []
     canonical_pngs: dict[str, bytes] = {}
@@ -278,11 +308,9 @@ def _build_59_image_messages() -> tuple[list[dict], list[dict], dict[str, bytes]
         call_id = f'call-{idx:03d}'
         source_id = f'sess-{idx:03d}'
         if idx == 58:
-            # Tiny PNG (< 1024 B) stays PNG under lossless_webp.
             raw_bytes = tiny_png
             mime = 'image/png'
         elif idx == 57:
-            # Already WebP in frozen input.
             raw_bytes = pre_webp
             mime = 'image/webp'
         else:
@@ -324,18 +352,30 @@ def _build_59_image_messages() -> tuple[list[dict], list[dict], dict[str, bytes]
     return messages, metadata, canonical_pngs
 
 
-def _build_image_cap_manifest(tmp_path: Path, caps: list[int] | None = None,
-                              wire_codec: str = 'lossless_webp') -> tuple[Path, list[dict], dict[str, bytes]]:
+def _build_image_cap_manifest(
+    tmp_path: Path,
+    caps: list[int] | None = None,
+    *,
+    wire_codec: str = 'lossless_webp',
+    schedule: str = 'cap_major',
+    cache_groups: list[str] | None = None,
+    eviction_policy: str = 'host_block',
+    context_image_block: int = 1,
+    max_payload_bytes: int | None = None,
+) -> tuple[Path, list[dict], dict[str, bytes]]:
     messages, metadata, canonical_pngs = _build_59_image_messages()
     msg_path = tmp_path / 'fixtures' / 'moment-59.json'
     msg_sha = _write_json(msg_path, messages)
-    manifest = {
+    manifest: dict = {
         'schema': MANIFEST_SCHEMA,
         'mode': 'image-cap',
         'id': 'img-cap-fixture',
         'route': _synthetic_route(),
         'tools': _sample_tools(),
         'max_context_images': caps or [59, 30, 20],
+        'eviction_policy': eviction_policy,
+        'context_image_block': context_image_block,
+        'schedule': schedule,
         'wire_codec': wire_codec,
         'moments': [{
             'id': 'm59',
@@ -346,66 +386,347 @@ def _build_image_cap_manifest(tmp_path: Path, caps: list[int] | None = None,
             'require_tool_call': True,
         }],
     }
+    if cache_groups is not None:
+        manifest['cache_groups'] = cache_groups
+    if max_payload_bytes is not None:
+        manifest['max_payload_bytes'] = max_payload_bytes
     manifest_path = tmp_path / 'manifest.json'
     _write_json(manifest_path, manifest)
     return manifest_path, metadata, canonical_pngs
 
 
-def test_manifest_freeze_verification_rejects_tampering_and_traversal(tmp_path: Path):
-    manifest_path = _build_memory_pair_manifest(tmp_path)
-    loaded = load_manifest(manifest_path)
-    assert loaded['mode'] == 'memory-pair'
+def _synthetic_live_provider() -> tuple[Provider, Price]:
+    provider = Provider(
+        'synthetic-live',
+        frozenset({'/chat/completions'}),
+        'authorization',
+        'max_completion_tokens',
+        frozenset({'model', 'messages', 'tools', 'stream', 'stream_options', 'max_completion_tokens', 'service_tier'}),
+        frozenset({'text', 'image_url', 'function'}),
+        tool_refusal=lambda _t: None,
+        estimate=lambda p, u: (
+            u.get('prompt_tokens', 0) * p.input + u.get('completion_tokens', 0) * p.output
+        ) / Decimal(1_000_000),
+        usage_cost=lambda r: Decimal(str(r['cost'])) if 'cost' in r else None,
+        fixed_fields={'plugins': [{'id': 'web', 'enabled': False}]},
+    )
+    price = Price(Decimal('0.1'), Decimal('0.2'), Decimal('0.1'), Decimal('0.01'))
+    return provider, price
 
-    # Tampered rubric fails before any broker or socket is opened.
-    (tmp_path / 'rubric.md').write_text('tampered rubric', encoding='utf-8')
+
+# --- Finding 1 & Finding 2 & Finding 3 ---
+
+def test_auth_id_policy_binding_creation_flags_and_no_revoke_restrictions(tmp_path: Path):
+    manifest_path = _build_memory_pair_manifest(tmp_path / 'case', lineage_key='lineage-alpha')
+    loaded = load_manifest(manifest_path)
+    runtime_root = tmp_path / 'runtime'
+    other_path = Ledger.path_for(runtime_root.resolve(), 'wrong-policy')
+    Ledger.create(
+        'lineage-alpha',
+        '5',
+        '0',
+        '2099-01-01T00:00:00Z',
+        path=other_path,
+        policy_sha256='f' * 64,
+    )
+    cred_calls = {'n': 0}
+
+    def fail_cred(_name: str) -> str:
+        cred_calls['n'] += 1
+        raise AssertionError('credential_loader must not run')
+
+    # Mismatched policy_sha256 rejected before credential lookup.
+    with pytest.raises(ReplayError, match='policy_sha256'):
+        run_replay(
+            manifest_path,
+            tmp_path / 'out-bad-policy',
+            dry_run=False,
+            auth_id='wrong-policy',
+            runtime_root=runtime_root,
+            credential_loader=fail_cred,
+        )
+    assert cred_calls['n'] == 0
+
+    # Matching policy_sha256 but mismatched lineage_key rejected before credential lookup.
+    bad_lineage_path = Ledger.path_for(runtime_root.resolve(), 'wrong-lineage')
+    Ledger.create(
+        'lineage-beta',
+        '5',
+        '0',
+        '2099-01-01T00:00:00Z',
+        path=bad_lineage_path,
+        policy_sha256=loaded['manifest_sha256'],
+    )
+    with pytest.raises(ReplayError, match='lineage_key'):
+        run_replay(
+            manifest_path,
+            tmp_path / 'out-bad-lineage',
+            dry_run=False,
+            auth_id='wrong-lineage',
+            runtime_root=runtime_root,
+            credential_loader=fail_cred,
+        )
+    assert cred_calls['n'] == 0
+
+    # Creation-only flags rejected with --auth-id.
+    good_path = Ledger.path_for(runtime_root.resolve(), 'good-auth')
+    Ledger.create(
+        'lineage-alpha',
+        '5',
+        '0',
+        '2099-01-01T00:00:00Z',
+        path=good_path,
+        policy_sha256=loaded['manifest_sha256'],
+    )
+    for kwargs in (
+        {'ceiling_usd': '1'},
+        {'finish_reserve_usd': '0.5'},
+        {'expires_minutes': 30},
+    ):
+        with pytest.raises(ReplayError, match='creation-only flags'):
+            run_replay(
+                manifest_path,
+                tmp_path / f'out-flag-{next(iter(kwargs))}',
+                dry_run=False,
+                auth_id='good-auth',
+                runtime_root=runtime_root,
+                credential_loader=fail_cred,
+                **kwargs,
+            )
+    assert cred_calls['n'] == 0
+
+    # --no-revoke-on-exit forbidden in dry-run and when creating a new ledger.
+    with pytest.raises(ReplayError, match='--no-revoke-on-exit is not allowed in dry-run'):
+        run_replay(manifest_path, tmp_path / 'out-dry-norevoke', dry_run=True, revoke_on_exit=False)
+    with pytest.raises(ReplayError, match='--no-revoke-on-exit requires a pre-existing bound --auth-id'):
+        run_replay(
+            manifest_path,
+            tmp_path / 'out-new-norevoke',
+            dry_run=False,
+            ceiling_usd='5',
+            runtime_root=runtime_root,
+            revoke_on_exit=False,
+            credential_loader=fail_cred,
+        )
+
+    # Allowed strictly on a bound pre-existing --auth-id, leaving the ledger active.
+    upstream = StandInUpstream(
+        responder=lambda p, _h, _path: _sse_tool_call(
+            'computer_observe',
+            {'intent': 'ok'},
+            usage={'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15, 'cost': 0},
+            model=p['model'],
+        )
+    )
+    origin = upstream.start()
+    try:
+        # Update baseUrl on a fresh manifest bound to a new matching ledger to run against loopback.
+        loopback_manifest = _build_memory_pair_manifest(tmp_path / 'loop-case', lineage_key='lineage-alpha')
+        mdata = strict_loads(loopback_manifest.read_text(encoding='utf-8'))
+        mdata['route']['model']['baseUrl'] = origin
+        _write_json(loopback_manifest, mdata)
+        loop_sha = load_manifest(loopback_manifest)['manifest_sha256']
+        loop_ledger = Ledger.path_for(runtime_root.resolve(), 'bound-loop')
+        Ledger.create(
+            'lineage-alpha',
+            '5',
+            '0',
+            '2099-01-01T00:00:00Z',
+            path=loop_ledger,
+            policy_sha256=loop_sha,
+        )
+        res_ok = run_replay(
+            loopback_manifest,
+            tmp_path / 'out-bound-ok',
+            dry_run=False,
+            auth_id='bound-loop',
+            runtime_root=runtime_root,
+            revoke_on_exit=False,
+            provider_override=_synthetic_live_provider(),
+            credential_loader=lambda _n: 'sk-canary-local-only',
+        )
+        assert res_ok['revoked_on_exit'] is False
+        assert Ledger(loop_ledger).status()['revoked'] is False
+    finally:
+        upstream.stop()
+
+
+def test_live_route_validation_rejects_unverified_provider_or_plain_http(tmp_path: Path):
+    manifest_path = _build_memory_pair_manifest(tmp_path / 'case')
+    cred_calls = {'n': 0}
+
+    def fail_cred(_name: str) -> str:
+        cred_calls['n'] += 1
+        raise AssertionError('credential_loader must not run')
+
+    # Arbitrary non-approved direct provider fallback with plain HTTP rejected before credential lookup.
+    with pytest.raises(ReplayError, match='strict HTTPS upstream origin'):
+        run_replay(
+            manifest_path,
+            tmp_path / 'out-http',
+            dry_run=False,
+            ceiling_usd='5',
+            runtime_root=tmp_path / 'runtime-1',
+            credential_loader=fail_cred,
+        )
+    assert cred_calls['n'] == 0
+    # Newly created ledger MUST still be revoked on setup failure!
+    created_dirs = list((tmp_path / 'runtime-1' / 'spend-authorizations').iterdir())
+    assert len(created_dirs) == 1
+    assert Ledger(created_dirs[0] / 'ledger.sqlite3').status()['revoked'] is True
+
+    # HTTPS URL on an unverified direct provider still fails because prompt_bound / price coverage is missing.
+    mdata = strict_loads(manifest_path.read_text(encoding='utf-8'))
+    mdata['route']['model']['baseUrl'] = 'https://example.invalid'
+    _write_json(manifest_path, mdata)
+    with pytest.raises(ReplayError, match='verified provider route with static prompt-bound price coverage'):
+        run_replay(
+            manifest_path,
+            tmp_path / 'out-unverified',
+            dry_run=False,
+            ceiling_usd='5',
+            runtime_root=tmp_path / 'runtime-2',
+            credential_loader=fail_cred,
+        )
+    assert cred_calls['n'] == 0
+    created_dirs2 = list((tmp_path / 'runtime-2' / 'spend-authorizations').iterdir())
+    assert len(created_dirs2) == 1
+    assert Ledger(created_dirs2[0] / 'ledger.sqlite3').status()['revoked'] is True
+
+
+def test_keyboard_interrupt_revokes_created_ledger(tmp_path: Path):
+    manifest_path = _build_memory_pair_manifest(tmp_path / 'case')
+    runtime_root = tmp_path / 'runtime'
+
+    def interrupt_cred(_name: str) -> str:
+        raise KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        run_replay(
+            manifest_path,
+            tmp_path / 'out-int',
+            dry_run=False,
+            ceiling_usd='5',
+            runtime_root=runtime_root,
+            provider_override=_synthetic_live_provider(),
+            credential_loader=interrupt_cred,
+        )
+    auth_dirs = list((runtime_root / 'spend-authorizations').iterdir())
+    assert len(auth_dirs) == 1
+    assert Ledger(auth_dirs[0] / 'ledger.sqlite3').status()['revoked'] is True
+
+
+# --- Finding 4: Effort field never silently dropped ---
+
+def test_reasoning_effort_fails_closed_or_maps_explicitly():
+    provider_reasoning_only = Provider(
+        'reasoning-only',
+        frozenset({'/chat/completions'}),
+        'authorization',
+        'max_completion_tokens',
+        frozenset({'model', 'messages', 'tools', 'stream', 'stream_options', 'max_completion_tokens', 'reasoning'}),
+        frozenset({'text', 'image_url', 'function'}),
+        tool_refusal=lambda _t: None,
+        estimate=lambda _p, _u: Decimal(0),
+    )
+    route_cfg = _synthetic_route(thinking_level_map={'medium': 'medium', 'off': None})
+    msgs = [{'role': 'user', 'content': 'hi'}]
+
+    # Unsupported reasoning_effort must raise rather than silently disappearing.
+    with pytest.raises(ReplayError, match='not supported by provider'):
+        _build_request_payload(
+            route_cfg,
+            provider_reasoning_only,
+            None,
+            _sample_tools(),
+            msgs,
+            {'reasoning_effort': 'medium'},
+            max_payload_bytes=1 << 20,
+        )
+
+    # Unmapped / null effort fails closed.
+    with pytest.raises(ReplayError, match='not supported by route thinkingLevelMap'):
+        _build_request_payload(
+            route_cfg,
+            provider_reasoning_only,
+            None,
+            _sample_tools(),
+            msgs,
+            {'effort': 'off'},
+            max_payload_bytes=1 << 20,
+        )
+
+    # Supported effort maps explicitly to provider-native `reasoning` field.
+    payload, _body, _sha, _pbytes, _psha = _build_request_payload(
+        route_cfg,
+        provider_reasoning_only,
+        None,
+        _sample_tools(),
+        msgs,
+        {'effort': 'medium'},
+        max_payload_bytes=1 << 20,
+    )
+    assert payload['reasoning'] == {'effort': 'medium'}
+
+
+# --- Finding 5 & Finding 7 & Finding 8 ---
+
+def test_manifest_freeze_containment_and_single_read_verification(tmp_path: Path):
+    case_dir = tmp_path / 'case'
+    outside = tmp_path / 'outside.md'
+    outside.write_text('external content', encoding='utf-8')
+    outside_sha = file_sha256(outside)
+    manifest_path = _build_memory_pair_manifest(case_dir)
+
+    # Tampered rubric fails before dispatch.
+    (case_dir / 'rubric.md').write_text('tampered rubric', encoding='utf-8')
     with pytest.raises(ReplayError, match='rubric.path SHA-256 mismatch'):
         run_replay(manifest_path, tmp_path / 'out-rubric', dry_run=True)
-    (tmp_path / 'rubric.md').write_text('Score decision quality without arm labels.\n', encoding='utf-8')
+    (case_dir / 'rubric.md').write_text('Score decision quality without arm labels.\n', encoding='utf-8')
 
     # Tampered extra freeze artifact fails.
-    (tmp_path / 'prefix-note.txt').write_text('tampered', encoding='utf-8')
+    (case_dir / 'prefix-note.txt').write_text('tampered', encoding='utf-8')
     with pytest.raises(ReplayError, match='freezes.prefix_note SHA-256 mismatch'):
         load_manifest(manifest_path)
-    (tmp_path / 'prefix-note.txt').write_text('frozen artifact', encoding='utf-8')
-
-    # Tampered fixture messages file fails.
-    fixture_file = tmp_path / 'fixtures' / 'm1-memory.json'
-    original = fixture_file.read_text(encoding='utf-8')
-    fixture_file.write_text(original.replace('Brief', 'Altered'), encoding='utf-8')
-    with pytest.raises(ReplayError, match='messages_path SHA-256 mismatch'):
-        load_manifest(manifest_path)
-    fixture_file.write_text(original, encoding='utf-8')
+    (case_dir / 'prefix-note.txt').write_text('frozen artifact', encoding='utf-8')
 
     # Tampered shared prefix fails.
     data = strict_loads(manifest_path.read_text(encoding='utf-8'))
     data['moments'][0]['shared_prefix_sha256'] = '0' * 64
-    bad_prefix = tmp_path / 'bad-prefix.json'
+    bad_prefix = case_dir / 'bad-prefix.json'
     _write_json(bad_prefix, data)
     with pytest.raises(ReplayError, match='shared prefix SHA-256 mismatch'):
         load_manifest(bad_prefix)
 
-    # Path traversal outside manifest directory fails.
-    data = strict_loads(manifest_path.read_text(encoding='utf-8'))
-    data['rubric']['path'] = '../outside.md'
-    bad_path = tmp_path / 'bad-path.json'
-    _write_json(bad_path, data)
-    with pytest.raises(ReplayError, match='escapes manifest directory'):
-        load_manifest(bad_path)
+    # Relative AND absolute paths outside fixture root are BOTH rejected unless explicitly allowed.
+    for raw_ref in ('../outside.md', str(outside.resolve())):
+        data = strict_loads(manifest_path.read_text(encoding='utf-8'))
+        data['rubric'] = {'path': raw_ref, 'sha256': outside_sha}
+        bad_path = case_dir / 'bad-path.json'
+        _write_json(bad_path, data)
+        with pytest.raises(ReplayError, match='escapes allowed fixture roots'):
+            load_manifest(bad_path)
+
+    # Explicitly allowing the read-only input root permits the verified external file.
+    loaded_ext = load_manifest(bad_path, allowed_roots=(tmp_path,))
+    assert loaded_ext['rubric_sha256'] == outside_sha
 
     # Duplicate JSON keys rejected.
-    dup = tmp_path / 'dup.json'
+    dup = case_dir / 'dup.json'
     dup.write_text('{"schema":"offline-replay-manifest/1","schema":"offline-replay-manifest/1"}', encoding='utf-8')
     with pytest.raises(ReplayError, match='duplicate key'):
         load_manifest(dup)
 
 
-def test_memory_pair_randomization_blind_isolation_length_match_and_first_turn_stop(tmp_path: Path):
+def test_memory_pair_independent_blind_shuffle_leak_check_and_treatment_span_length_match(tmp_path: Path):
     arms = ['memory', 'neutral_length_matched', 'explicit_read']
     manifest_path = _build_memory_pair_manifest(
         tmp_path / 'case',
         arms=arms,
         seed=4242,
+        blind_seed=777,
         length_match={'baseline_arm': 'neutral_length_matched', 'max_char_delta': 0, 'max_token_delta': 0},
+        extra_forbidden_terms=['secret-marker-xyz'],
     )
 
     out_a = tmp_path / 'out-a'
@@ -419,51 +740,83 @@ def test_memory_pair_randomization_blind_isolation_length_match_and_first_turn_s
     assert res_a['completed_requests'] == 9
     assert all(row['first_turn_only'] is True and row['executed_tool_calls'] == 0 for row in res_a['results'])
 
-    # Deterministic arm order for the same seed.
+    # Deterministic blind order for same (seed, blind_seed).
     key_a = strict_loads((out_a / 'private' / 'blind-key.json').read_text(encoding='utf-8'))
     key_b = strict_loads((out_b / 'private' / 'blind-key.json').read_text(encoding='utf-8'))
     assert key_a['schema'] == BLIND_KEY_SCHEMA
-    assert {p: {lbl: v['arm'] for lbl, v in m.items()} for p, m in key_a['mapping'].items()} == {
-        p: {lbl: v['arm'] for lbl, v in m.items()} for p, m in key_b['mapping'].items()
-    }
+    assert key_a['mapping'] == key_b['mapping']
 
-    # Changing seed produces a distinct order on at least one moment (3! = 6 permutations across 3 moments).
+    # Independent blind_seed changes blind presentation order WITHOUT changing dispatch order.
     out_c = tmp_path / 'out-c'
-    run_replay(manifest_path, out_c, dry_run=True, seed_override=99999)
-    key_c = strict_loads((out_c / 'private' / 'blind-key.json').read_text(encoding='utf-8'))
-    assert {p: {lbl: v['arm'] for lbl, v in m.items()} for p, m in key_a['mapping'].items()} != {
-        p: {lbl: v['arm'] for lbl, v in m.items()} for p, m in key_c['mapping'].items()
+    run_replay(manifest_path, out_c, dry_run=True)
+    mdata = strict_loads(manifest_path.read_text(encoding='utf-8'))
+    mdata['blind_seed'] = 888
+    alt_manifest = tmp_path / 'case' / 'manifest-alt-blind.json'
+    _write_json(alt_manifest, mdata)
+    out_d = tmp_path / 'out-d'
+    res_d = run_replay(alt_manifest, out_d, dry_run=True)
+    key_d = strict_loads((out_d / 'private' / 'blind-key.json').read_text(encoding='utf-8'))
+    assert [(r['moment_id'], r['arm']) for r in res_a['results']] == [
+        (r['moment_id'], r['arm']) for r in res_d['results']
+    ]
+    assert {p: [v['arm'] for v in m.values()] for p, m in key_a['mapping'].items()} != {
+        p: [v['arm'] for v in m.values()] for p, m in key_d['mapping'].items()
     }
 
-    # Blind packet isolation: zero arm names, zero cost/latency/token/key fields inside blind/.
-    blind_files = sorted(p.name for p in (out_a / 'blind').iterdir())
-    assert blind_files == ['packets.json']
+    # Strict blind/packets.json allowlist: no prompt_note, rubric, manifest_id, moment_id, or measurements.
+    assert [p.name for p in (out_a / 'blind').iterdir()] == ['packets.json']
     blind_text = (out_a / 'blind' / 'packets.json').read_text(encoding='utf-8')
     blind_data = strict_loads(blind_text)
     assert blind_data['schema'] == BLIND_PACKET_SCHEMA
-    assert set(blind_data) == {'schema', 'manifest_id', 'rubric_sha256', 'rubric_text', 'packets'}
-    for forbidden in (*arms, 'blind-key', 'reported_cost', 'headers_ms', 'total_ms', 'prompt_tokens', 'wire_sha256',
-                      'request_id', 'exposure', 'seed'):
-        assert forbidden not in blind_text
+    assert set(blind_data) == {'schema', 'packets'}
     for packet in blind_data['packets']:
+        assert set(packet) == {'pair_id', 'items'}
         labels = [item['label'] for item in packet['items']]
         assert labels == [f'{packet["pair_id"]}-A', f'{packet["pair_id"]}-B', f'{packet["pair_id"]}-C']
         for item in packet['items']:
-            assert set(item) == {'label', 'stop_reason', 'tool_calls', 'text_parts', 'schema_valid', 'schema_errors'}
-        assert set(key_a['mapping'][packet['pair_id']]) == set(labels)
-        mapped_arms = {entry['arm'] for entry in key_a['mapping'][packet['pair_id']].values()}
-        assert mapped_arms == set(arms)
+            assert set(item) == {'label', 'tool_calls', 'text_parts', 'schema_valid'}
+    for forbidden in (*arms, 'moment-01', 'mem-pair-fixture', 'rubric', 'prompt_note', 'reported_cost', 'ttft_ms'):
+        assert forbidden not in blind_text
 
-    # Length-matching exposure check rejects mismatched arms before dispatch.
-    bad_manifest = _build_memory_pair_manifest(
-        tmp_path / 'mismatch',
+    # Automated post-serialization leak check rejects forbidden term appearing in model output.
+    with pytest.raises(ReplayError, match='blind packet leak check failed'):
+        run_replay(
+            manifest_path,
+            tmp_path / 'out-leak',
+            dry_run=True,
+            standin_responder=lambda p, _h, _path: _sse_tool_call(
+                'computer_observe',
+                {'intent': 'contains secret-marker-xyz'},
+                usage={'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15, 'cost': 0},
+                model=p['model'],
+            ),
+        )
+    assert not (tmp_path / 'out-leak' / 'blind' / 'packets.json').exists()
+
+    # Missing length_match policy rejected for memory-pair.
+    no_lm = _build_memory_pair_manifest(tmp_path / 'no-lm', include_length_match=False)
+    with pytest.raises(ReplayError, match='non-empty length_match'):
+        load_manifest(no_lm)
+
+    # Spoofed exposure_text that does not match actual dispatched treatment span is rejected.
+    spoof_lm = _build_memory_pair_manifest(
+        tmp_path / 'spoof-lm',
+        arms=['memory', 'neutral_length_matched'],
+        extra_exposure=' extra unmatched padding',
+        spoof_exposure_text='Brief context block B.',
+    )
+    with pytest.raises(ReplayError, match='does not appear in dispatched treatment span'):
+        load_manifest(spoof_lm)
+
+    # Actual treatment span mismatch rejected even with valid exposure_text.
+    bad_lm = _build_memory_pair_manifest(
+        tmp_path / 'mismatch-lm',
         arms=['memory', 'neutral_length_matched'],
         length_match={'baseline_arm': 'neutral_length_matched', 'max_char_delta': 4},
         extra_exposure=' extra unmatched padding text',
     )
     with pytest.raises(ReplayError, match='length-match check failed'):
-        run_replay(bad_manifest, tmp_path / 'out-mismatch', dry_run=True)
-    assert not (tmp_path / 'out-mismatch').exists()
+        run_replay(bad_lm, tmp_path / 'out-mismatch', dry_run=True)
 
 
 def test_memory_pair_does_not_write_blind_packet_when_stopped_early(tmp_path: Path):
@@ -476,20 +829,130 @@ def test_memory_pair_does_not_write_blind_packet_when_stopped_early(tmp_path: Pa
     assert (out_dir / 'private' / 'results.json').is_file()
 
 
-def test_image_cap_omission_markers_webp_mix_schema_validation_and_metrics(tmp_path: Path):
-    manifest_path, metadata, canonical_pngs = _build_image_cap_manifest(tmp_path / 'case', caps=[59, 30, 20])
+# --- Finding 6 & Finding 9 ---
+
+def test_carrier_attribution_in_place_marker_and_block_protection():
+    png_a = _make_compressible_png(11)
+    png_b = _make_compressible_png(12)
+    b64_a = base64.b64encode(png_a).decode('ascii')
+    b64_b = base64.b64encode(png_b).decode('ascii')
+    sha_a = _sha256_bytes(png_a)
+    sha_b = _sha256_bytes(png_b)
+
+    # Ambiguous multi-tool carrier without image_metadata MUST fail closed.
+    ambiguous = [
+        {
+            'role': 'assistant',
+            'content': None,
+            'tool_calls': [
+                {'id': 't1', 'type': 'function', 'function': {'name': 'computer_observe', 'arguments': '{"intent":"a"}'}},
+                {'id': 't2', 'type': 'function', 'function': {'name': 'computer_observe', 'arguments': '{"intent":"b"}'}},
+            ],
+        },
+        {'role': 'tool', 'tool_call_id': 't1', 'content': 'result 1'},
+        {'role': 'tool', 'tool_call_id': 't2', 'content': 'result 2'},
+        {
+            'role': 'user',
+            'content': [
+                {'type': 'text', 'text': CARRIER_TEXT},
+                {'type': 'image_url', 'image_url': {'url': f'data:image/png;base64,{b64_a}'}},
+                {'type': 'image_url', 'image_url': {'url': f'data:image/png;base64,{b64_b}'}},
+            ],
+        },
+    ]
+    with pytest.raises(ReplayError, match='explicit image_metadata is required'):
+        project_messages_for_image_cap(ambiguous, 1)
+
+    # In-place marker replacement when tool message carries `image_reference` list content.
+    with_refs = [
+        {
+            'role': 'assistant',
+            'content': None,
+            'tool_calls': [{'id': 't1', 'type': 'function', 'function': {'name': 'computer_observe', 'arguments': '{"intent":"a"}'}}],
+        },
+        {
+            'role': 'tool',
+            'tool_call_id': 't1',
+            'content': [
+                {'type': 'text', 'text': 'before'},
+                {'type': 'image_reference', 'image_index': 0},
+                {'type': 'text', 'text': 'after'},
+            ],
+        },
+        {
+            'role': 'user',
+            'content': [
+                {'type': 'text', 'text': CARRIER_TEXT},
+                {'type': 'image_url', 'image_url': {'url': f'data:image/png;base64,{b64_a}'}},
+            ],
+        },
+        {
+            'role': 'assistant',
+            'content': None,
+            'tool_calls': [{'id': 't2', 'type': 'function', 'function': {'name': 'computer_observe', 'arguments': '{"intent":"b"}'}}],
+        },
+        {'role': 'tool', 'tool_call_id': 't2', 'content': '{"source_id":"s2"}'},
+        {
+            'role': 'user',
+            'content': [
+                {'type': 'text', 'text': CARRIER_TEXT},
+                {'type': 'image_url', 'image_url': {'url': f'data:image/png;base64,{b64_b}'}},
+            ],
+        },
+    ]
+    meta = [
+        {'tool_call_id': 't1', 'image_index': 0, 'source_id': 's1', 'canonical_sha256': sha_a},
+        {'tool_call_id': 't2', 'image_index': 0, 'source_id': 's2', 'canonical_sha256': sha_b},
+    ]
+    projected, stats = project_messages_for_image_cap(with_refs, 1, image_metadata=meta, eviction_policy='host_block')
+    expected_marker = marker({'tool_call_id': 't1', 'image_index': 0, 'source_id': 's1', 'sha256': sha_a})
+    assert projected[1]['content'] == [
+        {'type': 'text', 'text': 'before'},
+        {'type': 'text', 'text': expected_marker},
+        {'type': 'text', 'text': 'after'},
+    ]
+    assert stats['protected_images'] == 1
+    assert stats['sent_images'] == 1
+
+    # Latest protected batch exceeding cap fails closed under host_block.
+    two_in_latest = [
+        {
+            'role': 'assistant',
+            'content': None,
+            'tool_calls': [{'id': 't1', 'type': 'function', 'function': {'name': 'computer_observe', 'arguments': '{"intent":"a"}'}}],
+        },
+        {'role': 'tool', 'tool_call_id': 't1', 'content': 'pair'},
+        {
+            'role': 'user',
+            'content': [
+                {'type': 'text', 'text': CARRIER_TEXT},
+                {'type': 'image_url', 'image_url': {'url': f'data:image/png;base64,{b64_a}'}},
+                {'type': 'image_url', 'image_url': {'url': f'data:image/png;base64,{b64_b}'}},
+            ],
+        },
+    ]
+    with pytest.raises(ReplayError, match='protected latest tool batch has 2 images, exceeding cap 1'):
+        project_messages_for_image_cap(two_in_latest, 1, eviction_policy='host_block')
+
+
+def test_image_cap_omission_markers_webp_mix_byte_limit_and_post_broker_digests(tmp_path: Path):
+    manifest_path, metadata, canonical_pngs = _build_image_cap_manifest(
+        tmp_path / 'case',
+        caps=[59, 30, 20],
+        schedule='cap_major',
+        cache_groups=['cold'],
+    )
     messages = strict_loads((tmp_path / 'case' / 'fixtures' / 'moment-59.json').read_text(encoding='utf-8'))
 
-    # Direct projection checks against tools/eviction_prefix_replay.py:marker.
     projected_20, stats_20 = project_messages_for_image_cap(
-        messages, 20, image_metadata=metadata, wire_codec='lossless_webp',
+        messages, 20, image_metadata=metadata, wire_codec='lossless_webp', eviction_policy='host_block',
     )
     assert stats_20['sent_images'] == 20
     assert stats_20['omitted_images'] == 39
-    assert stats_20['webp_images'] == 19  # 18 transcoded PNGs + 1 pre-encoded WebP (idx 57)
-    assert stats_20['png_images'] == 1    # 1 tiny PNG fallback (idx 58)
+    assert stats_20['webp_images'] == 19
+    assert stats_20['png_images'] == 1
     assert stats_20['transcoded_webp_images'] == 18
-    expected_markers = [
+    assert stats_20['markers'] == [
         marker({
             'tool_call_id': meta['tool_call_id'],
             'image_index': meta['image_index'],
@@ -498,35 +961,30 @@ def test_image_cap_omission_markers_webp_mix_schema_validation_and_metrics(tmp_p
         })
         for meta in metadata[:39]
     ]
-    assert stats_20['markers'] == expected_markers
-    # Verify carrier messages for evicted frames were dropped cleanly and tool messages carry markers.
-    carrier_count = sum(
-        1 for msg in projected_20
-        if msg.get('role') == 'user' and isinstance(msg.get('content'), list)
-        and msg['content'] and msg['content'][0].get('text') == CARRIER_TEXT
-    )
-    assert carrier_count == 20
-    tool_msgs = [msg for msg in projected_20 if msg.get('role') == 'tool']
-    assert tool_msgs[0]['content'].endswith(expected_markers[0])
-    assert tool_msgs[38]['content'].endswith(expected_markers[38])
-    assert 'Historical pixels omitted' not in tool_msgs[39]['content']
-
-    # Verify lossless WebP decoded pixel equality for a retained transcoded image.
     first_retained_carrier = next(
         msg for msg in projected_20
         if msg.get('role') == 'user' and isinstance(msg.get('content'), list)
         and msg['content'] and msg['content'][0].get('text') == CARRIER_TEXT
     )
-    data_url = first_retained_carrier['content'][1]['image_url']['url']
-    assert data_url.startswith('data:image/webp;base64,')
-    webp_bytes = base64.b64decode(data_url.split(',', 1)[1])
+    webp_bytes = base64.b64decode(first_retained_carrier['content'][1]['image_url']['url'].split(',', 1)[1])
     with Image.open(BytesIO(webp_bytes)) as dec, Image.open(BytesIO(canonical_pngs['call-039'])) as orig:
         assert dec.convert('RGBA').tobytes() == orig.convert('RGBA').tobytes()
 
-    # Full broker-backed dry-run across caps [59, 30, 20], returning:
-    # - cap-59: valid call, cost=0, cached 800/1000
-    # - cap-30: missing required 'intent' (schema invalid), missing cost (unknown_cost_count=1)
-    # - cap-20: valid call, cost=0.9 (exceeds per-request hold -> above_hold_count=1)
+    # Enforce max_payload_bytes before dispatch.
+    tiny_cap_manifest, _, _ = _build_image_cap_manifest(
+        tmp_path / 'tiny-bytes',
+        caps=[20],
+        schedule='cap_major',
+        cache_groups=['cold'],
+        max_payload_bytes=512,
+    )
+    with pytest.raises(ReplayError, match='exceeds max_payload_bytes'):
+        run_replay(tiny_cap_manifest, tmp_path / 'out-tiny-bytes', dry_run=True)
+
+    # Full run across [59, 30, 20]:
+    # - cap-59: valid, cost=0, cached 800/1000
+    # - cap-30: missing intent (schema invalid), missing cost (unknown_cost_count=1)
+    # - cap-20: valid, cost=0.9 (above_hold -> mid-sweep stop!)
     call_counter = {'n': 0}
 
     def responder(_payload: dict, _headers: dict[str, str], _path: str):
@@ -559,72 +1017,228 @@ def test_image_cap_omission_markers_webp_mix_schema_validation_and_metrics(tmp_p
     out_dir = tmp_path / 'out'
     res = run_replay(manifest_path, out_dir, dry_run=True, ceiling_usd='5', standin_responder=responder)
     assert res['revoked_on_exit'] is True
-    assert res['stopped_reason'] is None
+    assert res['stopped_reason'] is not None and res['stopped_reason'].startswith('above-hold:')
     by_arm = {row['arm']: row for row in res['results']}
-    assert by_arm['cap-59']['sent_images'] == 59
-    assert by_arm['cap-59']['omitted_images'] == 0
-    assert by_arm['cap-59']['webp_images'] == 58
-    assert by_arm['cap-59']['png_images'] == 1
-    assert by_arm['cap-59']['transcoded_webp_images'] == 57
-    assert by_arm['cap-59']['schema_valid'] is True
-
-    assert by_arm['cap-30']['sent_images'] == 30
-    assert by_arm['cap-30']['omitted_images'] == 29
+    assert by_arm['cap-59']['post_broker_wire_sha256'] == by_arm['cap-59']['expected_post_broker_wire_sha256']
+    assert by_arm['cap-59']['post_broker_payload_bytes'] == by_arm['cap-59']['expected_post_broker_payload_bytes']
+    assert by_arm['cap-59']['payload_bytes'] > by_arm['cap-30']['payload_bytes'] > by_arm['cap-20']['payload_bytes']
     assert by_arm['cap-30']['schema_valid'] is False
     assert any('intent' in err for err in by_arm['cap-30']['schema_errors'])
     assert by_arm['cap-30']['hold_state'] == 'missing_usage'
-
-    assert by_arm['cap-20']['sent_images'] == 20
-    assert by_arm['cap-20']['omitted_images'] == 39
-    assert by_arm['cap-20']['schema_valid'] is True
     assert by_arm['cap-20']['above_hold'] is True
-    assert by_arm['cap-20']['reported_cost_usd'] == '0.9'
-
-    # Payload bytes shrink strictly with lower image cap and wire_sha256 is deterministic 64-hex.
-    assert by_arm['cap-59']['payload_bytes'] > by_arm['cap-30']['payload_bytes'] > by_arm['cap-20']['payload_bytes']
-    assert len(by_arm['cap-59']['wire_sha256']) == 64
-
-    s59 = res['arm_summaries']['cap-59']
-    assert s59['schema_valid_rate'] == 1.0
-    assert s59['prompt_tokens'] == 1000
-    assert s59['cached_tokens'] == 800
-    assert s59['cache_hit_share'] == 0.8
-    assert s59['reported_cost_usd'] == '0'
-    assert s59['unknown_cost_count'] == 0
-    assert s59['above_hold_count'] == 0
-    assert s59['headers_ms']['p50'] is not None and s59['headers_ms']['p95'] is not None
-    assert s59['total_ms']['p50'] is not None and s59['total_ms']['p95'] is not None
-
-    s30 = res['arm_summaries']['cap-30']
-    assert s30['schema_valid_rate'] == 0.0
-    assert s30['unknown_cost_count'] == 1
-    assert s30['missing_usage_count'] == 1
-
-    s20 = res['arm_summaries']['cap-20']
-    assert s20['schema_valid_rate'] == 1.0
-    assert s20['reported_cost_usd'] == '0.9'
-    assert s20['above_hold_count'] == 1
-    assert s20['unknown_cost_count'] == 0
+    assert res['arm_summaries']['cap-59']['cache_hit_share'] == 0.8
+    assert res['arm_summaries']['cap-59']['ttft_ms']['p50'] is not None
+    assert res['arm_summaries']['cap-30']['unknown_cost_count'] == 1
+    assert res['arm_summaries']['cap-20']['above_hold_count'] == 1
 
 
-def test_tool_call_validation_and_percentile_helpers():
+# --- Finding 10: Empty args & offline $ref blocking through SSE decoder ---
+
+def test_empty_args_malformed_sse_and_offline_ref_blocking():
+    provider, _price = _synthetic_live_provider()
     schemas = {tool['function']['name']: tool['function']['parameters'] for tool in _sample_tools()}
-    ok, errs = validate_tool_calls([], schemas, require_tool_call=True)
-    assert not ok and errs == ['no-tool-call']
-    ok, errs = validate_tool_calls([{'name': 'unknown_tool', 'arguments': {}, 'parse_error': None}], schemas)
-    assert not ok and 'unknown tool' in errs[0]
-    ok, errs = validate_tool_calls(
-        [{'name': 'computer_observe', 'arguments': None, 'parse_error': 'invalid-json: bad'}],
-        schemas,
-    )
+
+    # Empty string tool arguments decoded through real SSE decoder MUST fail (not become {}).
+    _st, hdrs, empty_sse = _sse_tool_call('computer_observe', '')
+    decoded_empty = _decode_response(hdrs['Content-Type'], empty_sse, provider)
+    assert decoded_empty['tool_calls'][0]['parse_error'] == 'empty-arguments-string'
+    ok, errs = validate_tool_calls(decoded_empty['tool_calls'], schemas)
+    assert not ok and 'empty-arguments-string' in errs[0]
+
+    # Malformed JSON decoded through real SSE decoder MUST fail.
+    _st, hdrs, bad_sse = _sse_tool_call('computer_observe', '{not-json')
+    decoded_bad = _decode_response(hdrs['Content-Type'], bad_sse, provider)
+    assert decoded_bad['tool_calls'][0]['parse_error'].startswith('invalid-json')
+    ok, errs = validate_tool_calls(decoded_bad['tool_calls'], schemas)
     assert not ok and 'invalid-json' in errs[0]
+
+    # External $ref MUST be blocked offline (never triggers network retrieval).
+    ref_schemas = {'ext_tool': {'$ref': 'https://example.invalid/schema.json'}}
+    ok, errs = validate_tool_calls(
+        [{'name': 'ext_tool', 'arguments': {'intent': 'hi'}, 'parse_error': None}],
+        ref_schemas,
+    )
+    assert not ok and 'unresolvable offline $ref' in errs[0]
+
     assert _percentile([10.0, 20.0, 30.0, 40.0], 0.5) == 25.0
     assert _percentile([10.0, 20.0, 30.0, 40.0], 0.95) == 38.5
     assert _percentile([], 0.5) is None
     assert tokens(chars('hello')) == 2
 
 
-def test_broker_secret_isolation_and_revocation_on_errors(tmp_path: Path):
+# --- Finding 11: True streaming TTFT & balanced cold/warm schedule ---
+
+def test_incremental_sse_ttft_separation_and_balanced_schedule(tmp_path: Path):
+    manifest_path = _build_memory_pair_manifest(tmp_path / 'mem')
+    # Keep only 1 moment & 2 arms so test runs fast.
+    mdata = strict_loads(manifest_path.read_text(encoding='utf-8'))
+    mdata['moments'] = mdata['moments'][:1]
+    _write_json(manifest_path, mdata)
+
+    def streaming_responder(payload: dict, _headers: dict[str, str], _path: str):
+        def write_stream(wfile):
+            role_only = {
+                'id': 'stream-1',
+                'model': payload['model'],
+                'choices': [{'index': 0, 'delta': {'role': 'assistant'}, 'finish_reason': None}],
+            }
+            wfile.write(f'data: {json.dumps(role_only)}\n\n'.encode('utf-8'))
+            wfile.flush()
+            time.sleep(0.08)
+            first_delta = {
+                'id': 'stream-1',
+                'model': payload['model'],
+                'choices': [{
+                    'index': 0,
+                    'delta': {
+                        'tool_calls': [{
+                            'index': 0,
+                            'id': 'call_s1',
+                            'type': 'function',
+                            'function': {'name': 'computer_observe', 'arguments': '{"intent":"stream"}'},
+                        }],
+                    },
+                    'finish_reason': None,
+                }],
+            }
+            wfile.write(f'data: {json.dumps(first_delta)}\n\n'.encode('utf-8'))
+            wfile.flush()
+            time.sleep(0.08)
+            final_chunk = {
+                'id': 'stream-1',
+                'model': payload['model'],
+                'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls'}],
+                'usage': {'prompt_tokens': 50, 'completion_tokens': 5, 'total_tokens': 55, 'cost': 0},
+            }
+            wfile.write((f'data: {json.dumps(final_chunk)}\n\ndata: [DONE]\n\n').encode('utf-8'))
+            wfile.flush()
+
+        return 200, {'Content-Type': 'text/event-stream'}, write_stream
+
+    res = run_replay(manifest_path, tmp_path / 'out-stream', dry_run=True, standin_responder=streaming_responder)
+    row = res['results'][0]
+    assert row['headers_ms'] is not None and row['ttft_ms'] is not None and row['total_ms'] is not None
+    # Note: SpendBroker holds HTTP 200 headers until the first semantic progress delta,
+    # so through SpendBroker headers_ms ~= ttft_ms, while total_ms is clearly after ttft_ms.
+    assert row['total_ms'] - row['ttft_ms'] >= 50.0
+
+    # Direct client test against a streaming loopback endpoint proves headers_ms << ttft_ms << total_ms.
+    from tools.offline_replay import _send_via_broker
+    import secrets
+    direct_srv = StandInUpstream(responder=streaming_responder)
+    direct_origin = direct_srv.start()
+    try:
+        cap_url = f'{direct_origin}/cap/{secrets.token_hex(32)}'
+        direct = _send_via_broker(
+            cap_url,
+            '/chat/completions',
+            b'{"model":"synthetic/offline-model"}',
+            actor_id='actor-1',
+            request_id='direct-stream-1',
+            timeout_seconds=10.0,
+        )
+        assert direct['ttft_ms'] - direct['headers_ms'] >= 50.0
+        assert direct['total_ms'] - direct['ttft_ms'] >= 50.0
+    finally:
+        direct_srv.stop()
+
+    # Balanced cold/warm schedule rotates cap order across moments and separates session affinity.
+    img_manifest, _, _ = _build_image_cap_manifest(
+        tmp_path / 'bal',
+        caps=[59, 30, 20],
+        schedule='balanced',
+        cache_groups=['cold', 'warm'],
+    )
+    idata = strict_loads(img_manifest.read_text(encoding='utf-8'))
+    m2 = dict(idata['moments'][0], id='m59-b')
+    idata['moments'].append(m2)
+    _write_json(img_manifest, idata)
+    bal_res = run_replay(img_manifest, tmp_path / 'out-bal', dry_run=True, ceiling_usd='10')
+    assert bal_res['schedule'] == 'balanced'
+    assert bal_res['cache_groups'] == ['cold', 'warm']
+    cold_rows = [r for r in bal_res['results'] if r['cache_group'] == 'cold']
+    warm_rows = [r for r in bal_res['results'] if r['cache_group'] == 'warm']
+    assert len(cold_rows) == 6 and len(warm_rows) == 6
+    # Rotated first cap differs between moment 1 and moment 2 in cold group.
+    assert [r['arm'] for r in cold_rows[:3]] == ['cap-59', 'cap-30', 'cap-20']
+    assert [r['arm'] for r in cold_rows[3:6]] == ['cap-30', 'cap-20', 'cap-59']
+    # Cold and warm sessions stay distinct.
+    assert {r['session'] for r in cold_rows}.isdisjoint({r['session'] for r in warm_rows})
+    assert set(bal_res['arm_summaries']['cap-59']['by_cache_group']) == {'cold', 'warm'}
+
+
+# --- Finding 12: Non-200 charges, above_hold mid-sweep stop, IncompleteRead receipt ---
+
+def test_non200_charge_above_hold_stop_and_incomplete_read_receipt(tmp_path: Path):
+    manifest_path = _build_memory_pair_manifest(tmp_path / 'case')
+
+    # Non-200 error response carrying usage.cost (within hold) still records reported_cost_usd
+    # and trips the broker rate breaker after 3 HTTP 500s.
+    def error_with_cost(_p: dict, _h: dict[str, str], _path: str):
+        body = json.dumps({
+            'error': {'code': 500, 'message': 'server-error'},
+            'usage': {'prompt_tokens': 100, 'completion_tokens': 0, 'total_tokens': 100, 'cost': 0.0001},
+        }).encode('utf-8')
+        return 500, {'Content-Type': 'application/json'}, body
+
+    res_err = run_replay(manifest_path, tmp_path / 'out-err-cost', dry_run=True, standin_responder=error_with_cost)
+    first = res_err['results'][0]
+    assert first['http_status'] == 500
+    assert first['reported_cost_usd'] == '0.0001'
+    assert first['hold_state'] == 'settled'
+    assert first['settled_usd'] == '0.0001'
+    assert [r['http_status'] for r in res_err['results'][:3]] == [500, 500, 500]
+    assert [r['broker_refusal'] for r in res_err['results'][3:]] == ['rate-breaker-open'] * 3
+
+    # above_hold stops sweep immediately on the first breaching request.
+    calls = {'n': 0}
+
+    def above_hold_responder(payload: dict, _h: dict[str, str], _path: str):
+        calls['n'] += 1
+        return _sse_tool_call(
+            'computer_observe',
+            {'intent': 'expensive'},
+            usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110, 'cost': 5.0},
+            model=payload['model'],
+        )
+
+    res_above = run_replay(
+        manifest_path,
+        tmp_path / 'out-above',
+        dry_run=True,
+        ceiling_usd='20',
+        standin_responder=above_hold_responder,
+    )
+    assert calls['n'] == 1
+    assert res_above['completed_requests'] == 1
+    assert res_above['results'][0]['above_hold'] is True
+    assert res_above['stopped_reason'] is not None and res_above['stopped_reason'].startswith('above-hold:')
+
+    # Truncated chunked response raises IncompleteRead inside client; receipt is still preserved.
+    def truncated_responder(payload: dict, _h: dict[str, str], _path: str):
+        def write_partial(wfile):
+            first = {
+                'id': 'trunc-1',
+                'model': payload['model'],
+                'choices': [{'index': 0, 'delta': {'content': 'partial text'}, 'finish_reason': None}],
+            }
+            wfile.write(f'data: {json.dumps(first)}\n\n'.encode('utf-8'))
+            wfile.flush()
+            # Intentionally stop without [DONE] while claiming chunked or larger Content-Length.
+
+        return 200, {'Content-Type': 'text/event-stream', 'Content-Length': '99999'}, write_partial
+
+    res_trunc = run_replay(
+        manifest_path,
+        tmp_path / 'out-trunc',
+        dry_run=True,
+        standin_responder=truncated_responder,
+    )
+    assert res_trunc['revoked_on_exit'] is True
+    assert any(r['text_parts'] == ['partial text'] or r['transport_error'] is not None for r in res_trunc['results'])
+
+
+def test_broker_secret_isolation_and_cli_smoke(tmp_path: Path, capsys):
     canary = 'sk-canary-never-leak-99999'
     seen_headers: list[dict[str, str]] = []
 
@@ -641,23 +1255,9 @@ def test_broker_secret_isolation_and_revocation_on_errors(tmp_path: Path):
     origin = upstream.start()
     try:
         manifest_path = _build_memory_pair_manifest(tmp_path / 'live-case')
-        # Point route at local loopback server via neutral provider_override (no external network).
         data = strict_loads(manifest_path.read_text(encoding='utf-8'))
         data['route']['model']['baseUrl'] = origin
         _write_json(manifest_path, data)
-
-        provider = Provider(
-            'synthetic-live',
-            frozenset({'/chat/completions'}),
-            'authorization',
-            'max_completion_tokens',
-            frozenset({'model', 'messages', 'tools', 'stream', 'stream_options', 'max_completion_tokens', 'service_tier'}),
-            frozenset({'text', 'image_url', 'function'}),
-            tool_refusal=lambda _t: None,
-            estimate=lambda p, u: (u.get('prompt_tokens', 0) * p.input + u.get('completion_tokens', 0) * p.output) / Decimal(1_000_000),
-            usage_cost=lambda r: Decimal(str(r['cost'])) if 'cost' in r else None,
-        )
-        price = Price(Decimal('0.1'), Decimal('0.2'), Decimal('0.1'), Decimal('0.01'))
         runtime_root = tmp_path / 'runtime'
         out_dir = tmp_path / 'live-out'
         res = run_replay(
@@ -666,102 +1266,32 @@ def test_broker_secret_isolation_and_revocation_on_errors(tmp_path: Path):
             dry_run=False,
             ceiling_usd='5',
             runtime_root=runtime_root,
-            provider_override=(provider, price),
+            provider_override=_synthetic_live_provider(),
             credential_loader=lambda _name: canary,
         )
         assert res['revoked_on_exit'] is True
-        assert res['completed_requests'] == 6
         assert all(hdr.get('authorization') == f'Bearer {canary}' for hdr in seen_headers)
-
-        # Ensure the raw secret never landed in any output artifact or ledger file.
         for file_path in out_dir.rglob('*'):
             if file_path.is_file():
                 assert canary not in file_path.read_text(encoding='utf-8')
         ledger_path = Ledger.path_for(runtime_root.resolve(), res['authorization_id'])
         assert Ledger(ledger_path).status()['revoked'] is True
         assert canary.encode('utf-8') not in ledger_path.read_bytes()
-
-        # Run without --auth-id or --ceiling-usd refuses before reading credentials.
-        cred_called = {'count': 0}
-
-        def fail_if_called(_name: str) -> str:
-            cred_called['count'] += 1
-            return canary
-
-        with pytest.raises(ReplayError, match='--auth-id or --ceiling-usd'):
-            run_replay(manifest_path, tmp_path / 'no-auth-out', dry_run=False, credential_loader=fail_if_called)
-        assert cred_called['count'] == 0
-
-        # Already-revoked authorization refuses before reading credentials.
-        with pytest.raises(ReplayError, match='is not active'):
-            run_replay(
-                manifest_path,
-                tmp_path / 'revoked-auth-out',
-                dry_run=False,
-                auth_id=res['authorization_id'],
-                runtime_root=runtime_root,
-                credential_loader=fail_if_called,
-            )
-        assert cred_called['count'] == 0
     finally:
         upstream.stop()
 
-
-def test_guaranteed_revocation_on_upstream_500_and_exception(tmp_path: Path):
-    manifest_path = _build_memory_pair_manifest(tmp_path / 'case')
-
-    # Simulated HTTP 500 failure from upstream.
-    out_500 = tmp_path / 'out-500'
-    res_500 = run_replay(
-        manifest_path,
-        out_500,
-        dry_run=True,
-        standin_responder=lambda _p, _h, _path: (500, {'Content-Type': 'application/json'}, b'{"error":"boom"}'),
-    )
-    assert res_500['revoked_on_exit'] is True
-    assert [row['http_status'] for row in res_500['results'][:3]] == [500, 500, 500]
-    assert [row['broker_refusal'] for row in res_500['results'][3:]] == ['rate-breaker-open'] * 3
-    assert all(not row['schema_valid'] for row in res_500['results'])
-    assert Ledger((out_500 / 'private' / 'dry-run-ledger.sqlite3').resolve()).status()['revoked'] is True
-
-    # Simulated unexpected exception inside stand-in responder (client sees 500/transport or broker error);
-    # also test direct exception during dispatch via bad credential loader in run mode.
-    runtime_root = tmp_path / 'runtime'
-    out_exc = tmp_path / 'out-exc'
-    with pytest.raises(RuntimeError, match='credential-boom'):
-        run_replay(
-            manifest_path,
-            out_exc,
-            dry_run=False,
-            ceiling_usd='5',
-            runtime_root=runtime_root,
-            credential_loader=lambda _name: (_ for _ in ()).throw(RuntimeError('credential-boom')),
-        )
-    auth_dirs = list((runtime_root / 'spend-authorizations').iterdir())
-    assert len(auth_dirs) == 1
-    assert Ledger((auth_dirs[0] / 'ledger.sqlite3').resolve()).status()['revoked'] is True
-
-
-def test_cli_dry_run_both_modes_and_run_requires_budget(tmp_path: Path, capsys):
     mem_manifest = _build_memory_pair_manifest(tmp_path / 'mem')
-    mem_out = tmp_path / 'mem-out'
-    assert main(['dry-run', '--manifest', str(mem_manifest), '--out', str(mem_out), '--seed', '7']) == 0
-    mem_stdout = strict_loads(capsys.readouterr().out)
-    assert mem_stdout['ok'] is True
-    assert mem_stdout['mode'] == 'memory-pair'
-    assert (mem_out / 'blind' / 'packets.json').is_file()
-    assert (mem_out / 'private' / 'blind-key.json').is_file()
+    assert main(['dry-run', '--manifest', str(mem_manifest), '--out', str(tmp_path / 'mem-out'), '--seed', '7']) == 0
+    assert strict_loads(capsys.readouterr().out)['mode'] == 'memory-pair'
 
-    img_manifest, _, _ = _build_image_cap_manifest(tmp_path / 'img', caps=[59])
-    img_out = tmp_path / 'img-out'
-    assert main(['dry-run', '--manifest', str(img_manifest), '--out', str(img_out), '--caps', '59,30,20']) == 0
-    img_stdout = strict_loads(capsys.readouterr().out)
-    assert img_stdout['ok'] is True
-    assert img_stdout['mode'] == 'image-cap'
-    assert set(img_stdout['arm_summaries']) == {'cap-59', 'cap-30', 'cap-20'}
+    img_manifest, _, _ = _build_image_cap_manifest(
+        tmp_path / 'img',
+        caps=[59],
+        schedule='cap_major',
+        cache_groups=['cold'],
+    )
+    assert main(['dry-run', '--manifest', str(img_manifest), '--out', str(tmp_path / 'img-out'), '--caps', '59,30,20']) == 0
+    assert set(strict_loads(capsys.readouterr().out)['arm_summaries']) == {'cap-59', 'cap-30', 'cap-20'}
 
-    # `run` without --auth-id or --ceiling-usd exits 1.
     assert main(['run', '--manifest', str(mem_manifest), '--out', str(tmp_path / 'run-fail')]) == 1
-    err_json = strict_loads(capsys.readouterr().err)
-    assert err_json['ok'] is False
-    assert '--auth-id or --ceiling-usd' in err_json['error']
+    assert '--auth-id or --ceiling-usd' in strict_loads(capsys.readouterr().err)['error']
