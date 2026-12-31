@@ -232,10 +232,10 @@ For the [approved allocation](../decisions/owner-decisions.md#next-40h-allocatio
 keep one cumulative line per allocation block under **Current state** on the
 accountable work issue. Keep a prior block’s line until its review records totals.
 Update it at the usual handoff, pause or close, including work without a PR.
-Use the allocation issue or milestone tag for the block (`#1602` for the closed first 40 hours; `#1748` / `M20` for the second 40-hour block).
+Use the allocation issue number for the block (`#1748` for the current second 40-hour block; `#1602` was the closed first 40-hour block).
 A mixed handoff might read
 
-`Lead time #1602 | gameplay 50m measured | memory 10m estimated | gaps none`
+`Lead time #1748 | video 50m measured | memory 10m estimated | gaps none`
 
 Use elapsed time from readily available session or run boundaries, subtracting
 idle time and unattended waits. Mark rough estimates and unknown gaps explicitly.
@@ -245,7 +245,7 @@ infrastructure and administration stand alone. Exclude parallel agent time,
 unattended runtime and CI waits. Never substitute issue age or PR duration.
 
 At the existing outcome review, search open and closed issue bodies for the
-block’s identifier (for example, `Lead time #1602`). Check coverage against
+block’s identifier (for example, `Lead time #1748`). Check coverage against
 selected work. Count each issue’s latest line for that block once, including
 paused work. Compare minutes and shares of known time against targets on
 the coordinating issue. Identify estimates, missing

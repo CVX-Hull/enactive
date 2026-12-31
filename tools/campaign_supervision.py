@@ -333,10 +333,10 @@ def _validate_finish_reserve(profile: dict, route: dict, *, root: Path) -> None:
     """Validate active envelope binding and finish-up reserve floor before acquiring a launch claim."""
     if not route or 'model' not in route:
         return
+    _ledger, envelope = _active_envelope(profile, root=root)
     player = _stand_in_player_route(route)
     if effective_prompt_ceiling(player) is None:
         return
-    _ledger, envelope = _active_envelope(profile, root=root)
     validate_finish_reserve_usd(envelope['finish_reserve_usd'], player)
 
 

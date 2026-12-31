@@ -1006,6 +1006,18 @@ def test_supervision_rejects_finish_reserve_below_foreground_hold_before_claim(t
     finally:
         broker.shutdown()
 
+    # Unbounded routes still reject an invalid/missing envelope before acquiring a launch claim.
+    unbounded_route = json.loads(json.dumps(route))
+    unbounded_route['model']['id'] = 'fixture/unbounded'
+    monkeypatch.setattr(guard, 'preflight', lambda *_, **__: (profile, unbounded_route, {}))
+    launch_spy = Mock(side_effect=AssertionError('launch claim acquired despite invalid envelope'))
+    monkeypatch.setattr(Lineage, 'launch_start_two_phase', launch_spy)
+    ledger_path.unlink()
+    with pytest.raises(ValueError, match='active authorized envelope'):
+        guard.run_supervised(run, root=tmp_path, upstream_override='http://127.0.0.1:9')
+    launch_spy.assert_not_called()
+    assert lineage.read()[0]['claim'] is None
+
 
 @pytest.mark.parametrize('failure', ['viewer', 'custodian-timeout', 'curator'])
 def test_pre_admission_failure_reaps_every_group_and_releases_nothing(tmp_path, monkeypatch, failure):
