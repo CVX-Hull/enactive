@@ -2015,6 +2015,19 @@ def test_r5_hardening_sse_primer_lock_lifetime_and_cap_major_balance(tmp_path: P
     cb_decoded = _decode_response('text/event-stream', valid_tool_chunk + b'data: [DONE]\n\n', cb_provider)
     assert cb_decoded['error'] == 'callback-err'
 
+    # Provider-specific error_type survives sse_event_kind flagging the same frame.
+    timeout_provider = dc_replace(
+        deep_provider,
+        response_error=lambda _b: {'kind': 'provider-error-event', 'error_type': 'timeout', 'error_code': 504},
+    )
+    timeout_sse = (
+        b'data: {"error":{"code":504,"metadata":{"error_type":"timeout"}}}\n\n'
+        + valid_tool_chunk
+        + b'data: [DONE]\n\n'
+    )
+    timeout_decoded = _decode_response('text/event-stream', timeout_sse, timeout_provider)
+    assert timeout_decoded['error'] == 'timeout'
+
     # Unfinished measured SSE stream with valid tool delta fails schema gate (retains tool/usage data).
     cold_path, _, _ = _build_image_cap_manifest(
         tmp_path / 'unfinished-measured',

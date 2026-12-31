@@ -1277,6 +1277,7 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
     decode_errors: list[str] = []
     sse_done = False
     sse_malformed_frames = 0
+    sse_saw_error = False
     if is_sse and body:
         try:
             text_body = body.decode('utf-8')
@@ -1291,8 +1292,8 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
             for frame in raw_frames[:-1]:
                 frame_lines = frame.split('\n')
                 try:
-                    if sse_event_kind((frame + '\n\n').encode('utf-8')) == 'error' and error_obj is None:
-                        error_obj = {'code': 'provider-error-event'}
+                    if sse_event_kind((frame + '\n\n').encode('utf-8')) == 'error':
+                        sse_saw_error = True
                 except RecursionError:
                     sse_malformed_frames += 1
                     continue
@@ -1477,6 +1478,8 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
         if prompt_tokens is not None and cached_tokens is None:
             cached_tokens = 0
 
+    if sse_saw_error and error_obj is None:
+        error_obj = {'code': 'provider-error-event'}
     return {
         'backend_model': backend_model,
         'reported_provider': reported_provider,
