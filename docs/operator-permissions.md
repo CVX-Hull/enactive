@@ -63,10 +63,10 @@ owner approval.
 
 **Real-model checks before merge.** A change to how a model is prompted or how its reply
 is parsed may spend up to \$1 of provider credit before merge without a separate
-approval ([owner decision](decisions/owner-decisions.md#one-dollar-for-prompt-and-parser-checks)). The lead runs a
-short campaign package on the pinned route. Its
-[broker authorization](operations/campaign-run.md#spend-authorization) covers
-the check within that \$1, including the reserve and in-flight exposure.
+approval ([owner decision](decisions/owner-decisions.md#one-dollar-for-prompt-and-parser-checks)). On routes whose worst-case full-context hold fits within \$1, the lead may run a
+short campaign package on the pinned route with its
+[broker authorization](operations/campaign-run.md#spend-authorization) covering
+the check within that \$1, including the reserve and in-flight exposure. On statically bounded routes whose single-request full-context hold exceeds \$1 (for example the frozen player route's `\$2.74788` hold, which supervised preflight enforces as the minimum `finish_reserve_usd`), use an offline/endpoint replay or a bounded-prompt-ceiling check so the check stays strictly inside the \$1 authority.
 The lead records the check in the pull request. The spend counts against the key's
 credit limit and opens no study envelope. Anything larger is asked with its price.
 

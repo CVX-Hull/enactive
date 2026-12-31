@@ -315,28 +315,34 @@ def _commitment_stop_floor(route: dict, config: dict | None) -> Decimal:
     return concurrent_hold_floor_usd(routes)
 
 
+def _active_envelope(profile: dict, *, root: Path) -> tuple[Ledger, dict]:
+    """Load and verify the active authorized envelope bound to this campaign package."""
+    ref = profile['authorization']
+    ledger_path = Ledger.path_for(root / '.runtime', ref['id'])
+    if not ledger_path.is_file():
+        raise ValueError('Campaign does not bind an active authorized envelope')
+    ledger = Ledger(ledger_path)
+    envelope = ledger.status()
+    if (envelope['policy_sha256'], envelope['lineage_key']) != (
+            ref['policy_sha256'], profile['lineage']['key']) or envelope['revoked'] or envelope['expired']:
+        raise ValueError('Campaign does not bind an active authorized envelope')
+    return ledger, envelope
+
+
 def _validate_finish_reserve(profile: dict, route: dict, *, root: Path) -> None:
-    """Reject an undersized finish-up reserve before acquiring a launch claim or reading credentials."""
+    """Validate active envelope binding and finish-up reserve floor before acquiring a launch claim."""
     if not route or 'model' not in route:
         return
     player = _stand_in_player_route(route)
     if effective_prompt_ceiling(player) is None:
         return
-    ledger_path = Ledger.path_for(root / '.runtime', profile['authorization']['id'])
-    if not ledger_path.exists():
-        return
-    envelope = Ledger(ledger_path).status()
+    _ledger, envelope = _active_envelope(profile, root=root)
     validate_finish_reserve_usd(envelope['finish_reserve_usd'], player)
 
 
 def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_override: str | None = None,
             commitment_stop_usd: str | None = None, notify_commitment_stop=None):
-    ref = profile['authorization']
-    ledger = Ledger(Ledger.path_for(root / '.runtime', ref['id']))
-    envelope = ledger.status()
-    if (envelope['policy_sha256'], envelope['lineage_key']) != (
-            ref['policy_sha256'], profile['lineage']['key']) or envelope['revoked'] or envelope['expired']:
-        raise ValueError('Campaign does not bind an active authorized envelope')
+    ledger, envelope = _active_envelope(profile, root=root)
     model = route['model']
     provider, key_name, upstream, routing, price = player_provider_spec(route)
     secret = credential

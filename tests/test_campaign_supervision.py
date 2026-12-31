@@ -967,6 +967,27 @@ def test_supervision_rejects_finish_reserve_below_foreground_hold_before_claim(t
     monkeypatch.setattr(guard, 'ROOT', tmp_path)
     monkeypatch.setattr(guard, 'preflight', lambda *_, **__: (profile, route, {}))
     monkeypatch.setattr(guard, 'credential', Mock(side_effect=AssertionError('credential read')))
+    # Missing ledger or inactive/mismatched envelopes report envelope binding failure (not reserve error) before claim.
+    if ledger_path.exists():
+        ledger_path.unlink()
+    with pytest.raises(ValueError, match='active authorized envelope'):
+        guard.run_supervised(run, root=tmp_path, upstream_override='http://127.0.0.1:9')
+    assert lineage.read()[0]['claim'] is None
+
+    for bad_env in ('revoked', 'expired', 'wrong-lineage', 'wrong-policy'):
+        if ledger_path.exists():
+            ledger_path.unlink()
+        key = 'other-lineage' if bad_env == 'wrong-lineage' else profile['lineage']['key']
+        policy = ('f' * 64) if bad_env == 'wrong-policy' else profile['authorization']['policy_sha256']
+        expires = '2020-01-01T00:00:00Z' if bad_env == 'expired' else '2099-01-01T00:00:00Z'
+        created = Ledger.create(key, '10', '0', expires, path=ledger_path, policy_sha256=policy,
+                                now=(1_500_000_000.0 if bad_env == 'expired' else None))
+        if bad_env == 'revoked':
+            created.revoke()
+        with pytest.raises(ValueError, match='active authorized envelope'):
+            guard.run_supervised(run, root=tmp_path, upstream_override='http://127.0.0.1:9')
+        assert lineage.read()[0]['claim'] is None
+
     for bad in ('0', '2', '2.74787'):
         if ledger_path.exists():
             ledger_path.unlink()

@@ -227,11 +227,12 @@ require separate authorization.
 
 ## Occupied lead time
 
-For the [approved allocation](../decisions/owner-decisions.md#occupied-lead-time),
+For the [approved allocation](../decisions/owner-decisions.md#next-40h-allocation-milestone-20-video-memory-openttd-2026-12-31)
+(superseding the closed `#1602` [first 40-hour mix](../decisions/owner-decisions-archive.md#occupied-lead-time)),
 keep one cumulative line per allocation block under **Current state** on the
 accountable work issue. Keep a prior block’s line until its review records totals.
 Update it at the usual handoff, pause or close, including work without a PR.
-Use the allocation issue number for the block (#1602 for the first 40 hours).
+Use the allocation issue or milestone tag for the block (`#1602` for the closed first 40 hours; `#1748` / `M20` for the second 40-hour block).
 A mixed handoff might read
 
 `Lead time #1602 | gameplay 50m measured | memory 10m estimated | gaps none`
