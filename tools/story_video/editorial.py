@@ -814,8 +814,17 @@ def compile_editorial_plan(
             ref_dict: dict[str, None] = {}
             if isinstance(evidence, dict):
                 for key, val in evidence.items():
-                    if key.endswith("_capture") and nonempty(val) and (source_mode == "historical" or session_receipts):
-                        ref_dict[capture_receipt_from_path(val)] = None
+                    if key.endswith("_capture"):
+                        if source_mode == "historical":
+                            require(
+                                nonempty(val),
+                                f"{raw_shot['shot_id']}: panel evidence {key} must be a non-empty capture path",
+                            )
+                            cap_ref = require_historical_capture(val, raw_shot["shot_id"])
+                            evidence[key] = receipts[cap_ref]["path"]
+                            ref_dict[cap_ref] = None
+                        elif nonempty(val) and session_receipts:
+                            ref_dict[capture_receipt_from_path(val)] = None
             art_ref = lock(f"panel:{panel_id}", art_path)
             ref_dict[art_ref] = None
             refs = list(dict.fromkeys([*refs, *ref_dict.keys()]))

@@ -57,8 +57,11 @@ def verify_receipt_file(
 
 def load_ref_index(path: str | Path, *, root: str | Path | None = None) -> dict[str, dict]:
     """Load a sealed reference index mapping reference IDs to records."""
-    source = resolve_contained_path(path, root) if root is not None else Path(local_path(str(path), "."))
-    document = read_document(source)
+    try:
+        source = resolve_contained_path(path, root) if root is not None else Path(local_path(str(path), "."))
+        document = read_document(source)
+    except OSError as exc:
+        raise ContractError(f"cannot read ref_index {path}: {exc}") from exc
     require(isinstance(document, dict) and isinstance(document.get("references"), dict),
             "ref_index must be an object with a references map")
     return document["references"]
@@ -76,7 +79,12 @@ def index_operations(references: dict[str, dict]) -> dict[tuple[str, str], tuple
         parts = ref.split(":")
         if len(parts) < 2:
             continue
-        indexed[(parts[1], source_id.rsplit("-", 1)[-1])] = (ref, record)
+        key = (parts[1], source_id.rsplit("-", 1)[-1])
+        existing = indexed.get(key)
+        # Never let a bare op:<id> overwrite a session-qualified op:<session>:<id|seq> entry.
+        if existing is not None and len(existing[0].split(":")) >= 3 and len(parts) == 2:
+            continue
+        indexed[key] = (ref, record)
     return indexed
 
 

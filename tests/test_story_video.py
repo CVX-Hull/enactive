@@ -2251,3 +2251,71 @@ def test_r8_hardening_ambiguous_shorthand_ref_index_oserror_and_panel_capture(tm
         }]
         with pytest.raises(ContractError, match="non-empty capture path"):
             compile_editorial_plan(bad_panel, asset_root=tmp_path)
+
+
+def test_r9_hardening_index_ordering_named_panel_and_ref_index_read_error(tmp_path, monkeypatch):
+    from tests.test_evaluation_core import F, Run, write_terminal
+    import tools.story_video.evidence_adapter as adapter_mod
+    from tools.story_video.evidence_adapter import index_operations
+
+    # 1. Qualified op:<session>:<seq> beats bare op:<id> regardless of dict order.
+    qual = {"observed_source_id": "s-1", "text": "{}"}
+    bare = {"observed_source_id": "s-1", "text": "{}"}
+    assert index_operations({"op:shared:1": qual, "op:shared": bare})[("shared", "1")][0] == "op:shared:1"
+    assert index_operations({"op:shared": bare, "op:shared:1": qual})[("shared", "1")][0] == "op:shared:1"
+
+    # 2. Named historical panel works when declared session label differs from dir suffix.
+    run = Run(tmp_path / "runs" / "dir-suffix-xyz", session="5" * 32)
+    actor = run.actor()
+    run.step(actor, "observe", [], F("in_play", 100))
+    run_dir = run.finish()
+    seal = run.store.seal_and_close()
+    (run_dir / "store-read.lock").unlink(missing_ok=True)
+    write_terminal(run_dir, "completed", session=run.session, store_seal=seal)
+    row = next(iter(historical_source_receipts(run_dir).values()))
+    _tone(tmp_path / "t1.wav", 3.0, 400, 0.1)
+    write_json(tmp_path / "t1.json", {"words": [{"word": "Start", "start_s": 0.1, "end_s": 0.6}]})
+    art_file = tmp_path / "panel_r9.png"
+    Image.new("RGB", (320, 180), "#223344").save(art_file)
+    named_plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "historical",
+        "historical_sessions": {"custom_label": str(run_dir.relative_to(tmp_path))},
+        "assets": {"panel_map": {"p9": "panel_r9.png"}},
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Start", "verbatim": False, "source_ref": None,
+             "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100},
+        ],
+        "shots": [{
+            "shot_id": "named_p", "kind": "full_bleed_panel", "start": {"turn": "t1"},
+            "panel": "p9",
+            "panel_brief": {
+                "schema": "panel_brief/1", "verdict": "APPROVED",
+                "event_evidence": {"op_refs": [], "primary_capture": str(Path(row["path"]).relative_to(tmp_path))},
+                "observed_state": "s", "spatial_relations": "r", "game_mechanic": "m",
+                "physical_interpretation": "p", "permitted_vs_forbidden": "f",
+            },
+        }],
+    }
+    direction, _, _ = compile_editorial_plan(named_plan, asset_root=tmp_path)
+    ev = direction["shots"][0]["payload"]["panel_brief"]["event_evidence"]
+    assert ev["primary_capture"] == row["path"]
+
+    # 3. Denied read after successful resolution of ref_index_path yields ContractError.
+    ref_file = tmp_path / "refs.json"
+    write_json(ref_file, {"references": {}})
+    file_backed = copy.deepcopy(named_plan)
+    file_backed["ref_index_path"] = "refs.json"
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            adapter_mod,
+            "read_document",
+            lambda _p: (_ for _ in ()).throw(PermissionError("simulated ref read denial")),
+        )
+        with pytest.raises(ContractError, match="cannot read ref_index"):
+            compile_editorial_plan(file_backed, asset_root=tmp_path)
