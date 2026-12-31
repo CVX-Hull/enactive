@@ -12,7 +12,7 @@ scope: 'Read-only static, renderer, input-primitive, and custody feasibility che
 
 **Recommendation: `PREREQUISITE` (No-Go on the official Cocoa binary as-is; conditional Go only after explicit owner approval to resolve four prerequisites).**
 
-Official macOS OpenTTD `16.0` (universal `x86_64` + `arm64`, released `2026-12-19T12:22:00Z`, downloaded project-locally into `.runtime/downloads/`, zero global install, zero launches, `$0.00` API spend) **clears signing, injection-entitlement, and directory-isolation custody**, yet **cannot attach to the current SDL-based native bridge (`harness/computer/native/bridge.mm`)** because it links pure Cocoa/AppKit/OpenGL (`cocoa-opengl`, `cocoa`, `dedicated`, `null`) with zero SDL symbols.
+Official macOS OpenTTD `16.0` (universal `x86_64` + `arm64`, released `2026-12-19T12:22:00Z`, downloaded project-locally into `.runtime/downloads/`, zero global install, zero launches, `$0.00` API spend) **clears signing and injection-entitlement custody, and isolates configured write paths and filtered searches (subject to OpenTTD's upstream `DetermineBasePaths()` Atari install-path read in Application Support before `-X` runs)**, yet **cannot attach to the current SDL-based native bridge (`harness/computer/native/bridge.mm`)** because it links pure Cocoa/AppKit/OpenGL (`cocoa-opengl`, `cocoa`, `dedicated`, `null`) with zero SDL symbols.
 
 Four concrete prerequisites block a live `#191` integration trial (in order):
 
@@ -54,7 +54,7 @@ Downloaded exclusively into `.runtime/downloads/` (no `/Applications` install, n
 - **Isolation & reproducibility CLI flags (`openttd -h`):**
   - `-c config_file`: alternate config instead of `openttd.cfg`
   - `-x`: never save configuration changes to disk
-  - `-X`: do not use global folders to search for files (note `docs/directory_structure.md` also documents macOS default `~/Documents/OpenTTD`, `/Library/Application Support/OpenTTD`, and Atari TTD detection — `-X` suppresses global search)
+  - `-X`: do not use global folders to search for files (note `docs/directory_structure.md` also documents macOS default `~/Documents/OpenTTD`, `/Library/Application Support/OpenTTD`, and Atari TTD detection — `-X` suppresses global game-data searches, though `DetermineBasePaths()` in `src/fileio.cpp:877-935` still attempts the Atari install-path read in Application Support before `-X` filters search paths)
   - `-g [savegame|scenario|heightmap]` + `-G seed` + `-t year` + `-r res`: deterministic startup, seeded map, explicit window resolution
   - `-I graphics_set -S NoSound -M NoMusic -QQ`: explicit base sets, disable NewGRF scanning/loading
   - `-q savegame`: inspect savegame metadata and exit (`docs/savegame_format.md` confirms outer container `OTTD`/`OTTN`/`OTTZ`/`OTTX` + version header; upstream `README.md` commits to backward savegame loading, except for corrupted saves)
