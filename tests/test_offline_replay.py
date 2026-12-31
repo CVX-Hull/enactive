@@ -1706,82 +1706,103 @@ def test_r3_hardening_fixes(tmp_path: Path, monkeypatch):
             max_payload_bytes=BROKER_MAX_BODY + (1 << 20),
         )
 
-    # 4. Arm label split across SSE text_parts deltas is caught by blind leak scan.
+    # 4. Arm label split across SSE text_parts deltas (incl. combining class-0 U+034F and U+0301) is caught.
     split_manifest = load_manifest(_build_memory_pair_manifest(tmp_path / 'split-leak'))
-    split_packet = {
-        'packets': [{
-            'pair_id': 'pair-01',
-            'items': [{
-                'label': 'item-a',
-                'tool_calls': [],
-                'text_parts': ['m', 'e', '\u0301mory'],
-                'schema_valid': True,
+    for bad_parts in (['m', 'e', '\u0301mory'], ['m', 'e', '\u034fmory'], ['m', 'e', '\u200bmory']):
+        split_packet = {
+            'packets': [{
+                'pair_id': 'pair-01',
+                'items': [{
+                    'label': 'item-a',
+                    'tool_calls': [],
+                    'text_parts': bad_parts,
+                    'schema_valid': True,
+                }],
             }],
-        }],
-    }
-    with pytest.raises(ReplayError, match='blind packet leak check failed'):
-        mod._assert_blind_packet_clean(split_packet, split_manifest, ['req-1'])
+        }
+        with pytest.raises(ReplayError, match='blind packet leak check failed'):
+            mod._assert_blind_packet_clean(split_packet, split_manifest, ['req-1'])
 
-    # 5. Two-cap schedule (4 moments, [59, 20]) balances BOTH cold-first/warm-first AND slot per cap.
-    four_path, _, _ = _build_image_cap_manifest(
-        tmp_path / 'four-moments',
-        caps=[59, 20],
-        context_image_block=10,
-        cache_groups=['cold', 'warm'],
-    )
-    four_data = strict_loads(four_path.read_text(encoding='utf-8'))
-    four_data['schedule'] = 'balanced'
-    base_moment = copy.deepcopy(four_data['moments'][0])
-    four_data['moments'] = [{**copy.deepcopy(base_moment), 'id': f'moment-{i:02d}'} for i in range(1, 5)]
-    _write_json(four_path, four_data)
-    plan = mod._plan_dispatches(load_manifest(four_path))
-    by_moment: dict[str, list[tuple[int, str]]] = {}
-    for entry in plan:
-        if entry['is_primer']:
-            continue
-        by_moment.setdefault(entry['moment_id'], []).append((entry['cap'], entry['cache_group']))
-    seen_cap_order: dict[int, set[str]] = {59: set(), 20: set()}
-    seen_cap_slot: dict[int, set[int]] = {59: set(), 20: set()}
-    for seq in by_moment.values():
-        caps_in_order = list(dict.fromkeys(c for c, _g in seq))
-        for slot, cap in enumerate(caps_in_order):
-            first_group = next(g for c, g in seq if c == cap)
-            seen_cap_order[cap].add(first_group)
-            seen_cap_slot[cap].add(slot)
-    assert seen_cap_order == {59: {'cold', 'warm'}, 20: {'cold', 'warm'}}
-    assert seen_cap_slot == {59: {0, 1}, 20: {0, 1}}
+    # 5. Balanced schedule achieves joint (cap, slot, first_group) balance across complete cycle
+    #    AND slot balance on short/2-moment and 6-moment cohorts.
+    for moment_count, expect_joint in ((2, False), (4, True), (6, False)):
+        four_path, _, _ = _build_image_cap_manifest(
+            tmp_path / f'bal-{moment_count}',
+            caps=[59, 20],
+            context_image_block=10,
+            cache_groups=['cold', 'warm'],
+        )
+        four_data = strict_loads(four_path.read_text(encoding='utf-8'))
+        four_data['schedule'] = 'balanced'
+        base_moment = copy.deepcopy(four_data['moments'][0])
+        four_data['moments'] = [
+            {**copy.deepcopy(base_moment), 'id': f'moment-{i:02d}'} for i in range(1, moment_count + 1)
+        ]
+        _write_json(four_path, four_data)
+        plan = mod._plan_dispatches(load_manifest(four_path))
+        by_moment: dict[str, list[tuple[int, str]]] = {}
+        for entry in plan:
+            if entry['is_primer']:
+                continue
+            by_moment.setdefault(entry['moment_id'], []).append((entry['cap'], entry['cache_group']))
+        joint: dict[tuple[int, int, str], int] = {}
+        slot_counts: dict[tuple[int, int], int] = {}
+        for seq in by_moment.values():
+            caps_in_order = list(dict.fromkeys(c for c, _g in seq))
+            for slot, cap in enumerate(caps_in_order):
+                first_group = next(g for c, g in seq if c == cap)
+                joint[(cap, slot, first_group)] = joint.get((cap, slot, first_group), 0) + 1
+                slot_counts[(cap, slot)] = slot_counts.get((cap, slot), 0) + 1
+        assert slot_counts[(59, 0)] == slot_counts[(59, 1)] == moment_count // 2
+        assert slot_counts[(20, 0)] == slot_counts[(20, 1)] == moment_count // 2
+        if expect_joint:
+            assert set(joint.keys()) == {
+                (59, 0, 'cold'), (59, 0, 'warm'), (59, 1, 'cold'), (59, 1, 'warm'),
+                (20, 0, 'cold'), (20, 0, 'warm'), (20, 1, 'cold'), (20, 1, 'warm'),
+            }
+            assert all(v == 1 for v in joint.values())
 
-    # 6. Failed primer skips its measured warm follow-up without dispatching it.
+    # 6. Failed primer (503 or empty HTTP 200) skips warm follow-up AND leaves wire aggregates zero.
     warm_path, _, _ = _build_image_cap_manifest(
         tmp_path / 'failed-primer',
         caps=[20],
         context_image_block=10,
         cache_groups=['warm'],
     )
-    primer_calls = {'n': 0}
+    for tag, responder in (
+        ('503', lambda p, _h, _u: (503, {'Content-Type': 'application/json'}, b'{"error":{"message":"down"}}')),
+        ('empty-200', lambda p, _h, _u: (200, {'Content-Type': 'text/event-stream'}, b'')),
+    ):
+        calls = {'n': 0}
 
-    def failing_primer(payload: dict, _h: dict[str, str], _path: str):
-        primer_calls['n'] += 1
-        return 503, {'Content-Type': 'application/json'}, b'{"error":{"message":"down"}}'
+        def _wrapped(payload: dict, _h: dict[str, str], _path: str, _fn=responder, _c=calls):
+            _c['n'] += 1
+            return _fn(payload, _h, _path)
 
-    primer_res = run_replay(
-        warm_path,
-        tmp_path / 'out-failed-primer',
-        dry_run=True,
-        standin_responder=failing_primer,
-        stop_on_broker_refusal=False,
-    )
-    assert primer_calls['n'] == 1
-    out_rows = [
-        json.loads(line)
-        for line in (tmp_path / 'out-failed-primer' / 'private' / 'requests.jsonl').read_text(encoding='utf-8').splitlines()
-    ]
-    assert len(out_rows) == 2
-    assert out_rows[0]['is_primer'] is True and out_rows[0]['http_status'] == 503
-    assert out_rows[1]['is_primer'] is False
-    assert out_rows[1]['broker_refusal'] == 'primer-failed'
-    assert out_rows[1]['upstream_dispatched'] is False
-    assert primer_res['completed_requests'] == 2
+        out_dir = tmp_path / f'out-failed-primer-{tag}'
+        primer_res = run_replay(
+            warm_path,
+            out_dir,
+            dry_run=True,
+            standin_responder=_wrapped,
+            stop_on_broker_refusal=False,
+        )
+        assert calls['n'] == 1
+        out_rows = [
+            json.loads(line)
+            for line in (out_dir / 'private' / 'requests.jsonl').read_text(encoding='utf-8').splitlines()
+        ]
+        assert len(out_rows) == 2
+        assert out_rows[0]['is_primer'] is True
+        assert out_rows[1]['is_primer'] is False
+        assert out_rows[1]['broker_refusal'] == 'primer-failed'
+        assert out_rows[1]['upstream_dispatched'] is False
+        assert out_rows[1]['sent_images'] == 0
+        assert out_rows[1]['payload_bytes'] is None
+        assert primer_res['arm_summaries']['cap-20']['sent_images_total'] == 0
+        assert primer_res['arm_summaries']['cap-20']['payload_bytes_mean'] is None
+        assert primer_res['completed_requests'] == 2
+        assert primer_res['schedule_balance']['incomplete_cycle'] is False
 
     # 7. Live caller passing stop_on_above_hold=False still stops unconditionally on above_hold.
     live_manifest = _build_memory_pair_manifest(
@@ -1852,3 +1873,23 @@ def test_r3_hardening_fixes(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(mod, '_open_or_create_ledger', interrupt_after_empty_db)
     with pytest.raises(KeyboardInterrupt, match='simulated interrupt'):
         run_replay(partial_manifest, partial_out, dry_run=True, runtime_root=partial_rt)
+
+    # 9. Locked output dir or pre-existing dry-run ledger is never revoked by another invocation.
+    locked_out = tmp_path / 'out-locked'
+    locked_out.mkdir()
+    (locked_out / '.offline-replay.lock').write_text('', encoding='utf-8')
+    with pytest.raises(ReplayError, match='locked by another invocation'):
+        run_replay(partial_manifest, locked_out, dry_run=True, runtime_root=partial_rt)
+    assert (locked_out / '.offline-replay.lock').is_file()
+
+    from tools.spend_authorization import Ledger
+    pre_out = tmp_path / 'out-preexisting'
+    pre_ledger_path = pre_out / 'private' / 'dry-run-ledger.sqlite3'
+    pre_ledger = Ledger.create(
+        'existing-lineage', '1', '0', '2099-01-01T00:00:00Z',
+        path=pre_ledger_path, policy_sha256='0' * 64,
+    )
+    monkeypatch.undo()
+    with pytest.raises(Exception, match='already exists'):
+        run_replay(partial_manifest, pre_out, dry_run=True, runtime_root=tmp_path / 'rt-pre')
+    assert pre_ledger.status()['revoked'] is False

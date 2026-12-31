@@ -36,6 +36,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
+import os
 from pathlib import Path
 import random
 import re
@@ -1882,14 +1883,15 @@ def _summarize_arm(rows: list[dict[str, Any]], *, include_image_metrics: bool) -
         'above_hold_count': above_hold,
     }
     if include_image_metrics:
-        payloads = [row['payload_bytes'] for row in measured if row.get('payload_bytes') is not None]
+        dispatched = [row for row in measured if row.get('upstream_dispatched') is not False]
+        payloads = [row['payload_bytes'] for row in dispatched if row.get('payload_bytes') is not None]
         groups = sorted({row['cache_group'] for row in measured if row.get('cache_group')})
         summary.update({
-            'sent_images_total': sum(row.get('sent_images', 0) for row in measured),
-            'omitted_images_total': sum(row.get('omitted_images', 0) for row in measured),
-            'webp_images_total': sum(row.get('webp_images', 0) for row in measured),
-            'png_images_total': sum(row.get('png_images', 0) for row in measured),
-            'transcoded_webp_images_total': sum(row.get('transcoded_webp_images', 0) for row in measured),
+            'sent_images_total': sum(row.get('sent_images', 0) for row in dispatched),
+            'omitted_images_total': sum(row.get('omitted_images', 0) for row in dispatched),
+            'webp_images_total': sum(row.get('webp_images', 0) for row in dispatched),
+            'png_images_total': sum(row.get('png_images', 0) for row in dispatched),
+            'transcoded_webp_images_total': sum(row.get('transcoded_webp_images', 0) for row in dispatched),
             'payload_bytes_min': min(payloads) if payloads else None,
             'payload_bytes_max': max(payloads) if payloads else None,
             'payload_bytes_mean': round(sum(payloads) / len(payloads), 2) if payloads else None,
@@ -1934,7 +1936,8 @@ def _iter_decoded_strings(value: Any):
 def _normalize_unicode(text: str) -> str:
     folded = unicodedata.normalize('NFKC', text)
     return ''.join(
-        ch for ch in unicodedata.normalize('NFKD', folded) if not unicodedata.combining(ch)
+        ch for ch in unicodedata.normalize('NFKD', folded)
+        if not unicodedata.category(ch).startswith('M') and unicodedata.category(ch) != 'Cf'
     ).casefold()
 
 
@@ -2093,11 +2096,12 @@ def _plan_dispatches(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     # cold/warm group order across slots; each warm measured call is preceded by a
     # paired primer sharing the exact same session affinity group.
     for m_idx, moment in enumerate(manifest['moments']):
-        # Rotate cap slots every two moments and alternate cold/warm every moment so
-        # cap, slot position, and cache order stay orthogonal across even two-cap studies.
-        shift = (m_idx // 2) % len(caps)
+        # Rotate cap slots every moment so even short cohorts balance dispatch position,
+        # and alternate cache order across complete rotation cycles so full cycles stay orthogonal.
+        shift = m_idx % len(caps)
         rotated_caps = caps[shift:] + caps[:shift]
-        group_order = groups if (m_idx % 2 == 0) else list(reversed(groups))
+        cycle = m_idx // len(caps)
+        group_order = groups if (cycle % 2 == 0) else list(reversed(groups))
         for cap in rotated_caps:
             for group in group_order:
                 if group == 'warm':
@@ -2431,6 +2435,9 @@ def run_replay(
     ledger: Ledger | None = None
     resolved_auth_id: str | None = None
     created_ledger = False
+    owns_out_lock = False
+    ledger_existed_before = True
+    out_lock_path = out_path / '.offline-replay.lock'
     standin: StandInUpstream | None = None
     broker: SpendBroker | None = None
     tokens_issued: list[str] = []
@@ -2441,6 +2448,14 @@ def run_replay(
     rows_by_request: dict[str, dict[str, Any]] = {}
 
     try:
+        out_path.mkdir(parents=True, exist_ok=True)
+        try:
+            lock_fd = os.open(out_lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError as exc:
+            raise ReplayError(f'output directory is locked by another invocation: {out_path}') from exc
+        os.close(lock_fd)
+        owns_out_lock = True
+        ledger_existed_before = ledger_path.exists()
         ledger, resolved_auth_id, created_ledger = _open_or_create_ledger(
             dry_run=dry_run,
             auth_id=auth_id,
@@ -2519,21 +2534,21 @@ def run_replay(
                     'executed_tool_calls': 0,
                     'model': item['payload_model'],
                     'service_tier': item['payload_service_tier'],
-                    'payload_bytes': payload_bytes,
+                    'payload_bytes': None,
                     'wire_sha256': pre_wire_sha256,
-                    'pre_broker_payload_bytes': payload_bytes,
+                    'pre_broker_payload_bytes': None,
                     'pre_broker_wire_sha256': pre_wire_sha256,
-                    'expected_post_broker_payload_bytes': expected_post_bytes,
+                    'expected_post_broker_payload_bytes': None,
                     'expected_post_broker_wire_sha256': expected_post_sha256,
                     'post_broker_payload_bytes': None,
                     'post_broker_wire_sha256': None,
                     'post_broker_source': None,
-                    'sent_images': img_stats['sent_images'],
-                    'omitted_images': img_stats['omitted_images'],
-                    'webp_images': img_stats['webp_images'],
-                    'png_images': img_stats['png_images'],
-                    'other_images': img_stats['other_images'],
-                    'transcoded_webp_images': img_stats['transcoded_webp_images'],
+                    'sent_images': 0,
+                    'omitted_images': 0,
+                    'webp_images': 0,
+                    'png_images': 0,
+                    'other_images': 0,
+                    'transcoded_webp_images': 0,
                     'http_status': None,
                     'broker_refusal': 'primer-failed',
                     'transport_error': None,
@@ -2702,12 +2717,19 @@ def run_replay(
                 row['omission_marker_count'] = len(img_stats['markers'])
             rows.append(row)
             rows_by_request[request_id] = row
-            if item['is_primer'] and (
-                wire_result['http_status'] != 200
-                or wire_result['transport_error'] is not None
-                or wire_result['broker_refusal'] is not None
-                or decoded['error'] is not None
-            ):
+            primer_completed = (
+                wire_result['http_status'] == 200
+                and wire_result['transport_error'] is None
+                and wire_result['broker_refusal'] is None
+                and decoded['error'] is None
+                and not decoded['decode_errors']
+                and (
+                    decoded['stop_reason'] is not None
+                    or bool(decoded['tool_calls'])
+                    or bool(decoded['text_parts'])
+                )
+            )
+            if item['is_primer'] and not primer_completed:
                 failed_primer_sessions.add(session_group)
 
             # Fail closed before the next paid dispatch if a dispatched hold did not reach a terminal state.
@@ -2732,21 +2754,38 @@ def run_replay(
                 stopped_reason = f'broker-refusal:{wire_result["broker_refusal"]}'
                 break
     finally:
-        active_ledger = ledger if ledger is not None else (ledger_holder[0] if ledger_holder else None)
-        if active_ledger is None and auth_id is None and ledger_path.is_file():
-            try:
-                candidate = Ledger(ledger_path)
-                candidate.status()
-                active_ledger = candidate
-            except (OSError, ValueError, sqlite3.Error):
-                active_ledger = None
-        _finalize_cleanup(
-            broker,
-            tokens_issued,
-            active_ledger,
-            standin,
-            revoke_ledger=(revoke_on_exit or created_ledger or (active_ledger is not None and auth_id is None)),
-        )
+        try:
+            active_ledger = ledger if ledger is not None else (ledger_holder[0] if ledger_holder else None)
+            if (
+                active_ledger is None
+                and owns_out_lock
+                and not ledger_existed_before
+                and auth_id is None
+                and ledger_path.is_file()
+            ):
+                try:
+                    candidate = Ledger(ledger_path)
+                    candidate.status()
+                    active_ledger = candidate
+                except (OSError, ValueError, sqlite3.Error):
+                    active_ledger = None
+            _finalize_cleanup(
+                broker,
+                tokens_issued,
+                active_ledger,
+                standin,
+                revoke_ledger=(
+                    revoke_on_exit
+                    or created_ledger
+                    or (active_ledger is not None and auth_id is None and owns_out_lock and not ledger_existed_before)
+                ),
+            )
+        finally:
+            if owns_out_lock:
+                try:
+                    out_lock_path.unlink()
+                except FileNotFoundError:
+                    pass
 
     assert ledger is not None
     ledger_status = ledger.status(include_holds=True)
@@ -2806,6 +2845,26 @@ def run_replay(
         results['cache_groups'] = manifest['cache_groups']
         results['eviction_policy'] = manifest['eviction_policy']
         results['context_image_block'] = manifest['context_image_block']
+        caps_n = len(manifest['caps'])
+        order_cycles = 2 if len(manifest['cache_groups']) > 1 else 1
+        cycle_len = caps_n * order_cycles
+        slot_order_counts: dict[str, int] = defaultdict(int)
+        by_m: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for entry in prepared_plan:
+            if not entry['is_primer']:
+                by_m[entry['moment_id']].append(entry)
+        for m_entries in by_m.values():
+            cap_order = list(dict.fromkeys(e['cap'] for e in m_entries))
+            for slot_idx, cap_val in enumerate(cap_order):
+                first_group = next(e['cache_group'] for e in m_entries if e['cap'] == cap_val)
+                slot_order_counts[f'cap-{cap_val}:slot-{slot_idx}:first-{first_group}'] += 1
+        n_moments = len(manifest['moments'])
+        results['schedule_balance'] = {
+            'cycle_length': cycle_len,
+            'complete_cycles': n_moments // cycle_len,
+            'incomplete_cycle': (n_moments % cycle_len) != 0,
+            'slot_order_counts': dict(sorted(slot_order_counts.items())),
+        }
 
     _write_json(out_path / 'private' / 'results.json', results)
     _write_jsonl(out_path / 'private' / 'requests.jsonl', rows)
