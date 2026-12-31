@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw
 
 from .audio_mixer import validate_speech_gains
 from .evidence_adapter import (
+    historical_quote_sources,
     index_operations,
     load_ref_index,
     lookup_session_capture,
@@ -39,8 +40,10 @@ from .schema import (
     records,
     require,
     sha256,
+    validate_contestant,
     validate_entity_registry,
     validate_episode_direction,
+    validate_exposition_policy,
     validate_panel_brief,
     write_json,
 )
@@ -146,13 +149,8 @@ def validate_editorial_plan(plan: Mapping[str, object]) -> None:
     profile = plan["format_profile"]
     require((profile.get("kind") if isinstance(profile, dict) else profile) in FORMATS,
             "invalid format profile")
-    require(isinstance(plan["exposition_policy"], dict) or nonempty(plan["exposition_policy"]),
-            "missing exposition policy")
-    fields(plan["contestant"], ("id", "display_name"), "contestant")
-    contestant_id = plan["contestant"]["id"]
-    require(nonempty(contestant_id) and ENTITY_ID.fullmatch(contestant_id)
-            and contestant_id.startswith("contestant:") and nonempty(plan["contestant"]["display_name"]),
-            "invalid contestant")
+    validate_exposition_policy(plan["exposition_policy"])
+    validate_contestant(plan["contestant"])
     speakers = plan["speakers"]
     fields(speakers, (), "speakers")
     for speaker_id, speaker in speakers.items():
@@ -286,6 +284,8 @@ def compile_editorial_plan(
 
     session_receipts: dict[str, dict[str, dict[str, str]]] = {}
     session_dirs: list[Path] = []
+    historical_quotes: dict[str, str] = {}
+    ambiguous_hist_quotes: set[str] = set()
     if data.get("historical_sessions"):
         require(isinstance(data["historical_sessions"], Mapping), "historical_sessions must be an object")
         for raw_dir in data["historical_sessions"].values():
@@ -294,6 +294,20 @@ def compile_editorial_plan(
         session_receipts = resolve_historical_sessions(
             data["historical_sessions"], root=root, index=archive_index,
         )
+        if source_mode == "historical":
+            for sess_label, raw_dir in data["historical_sessions"].items():
+                cand = Path(raw_dir)
+                target = cand.resolve() if cand.is_absolute() else (root / cand).resolve()
+                for q_ref, q_text in historical_quote_sources(
+                    target, session_label=sess_label, index=archive_index,
+                ).items():
+                    if q_ref in ambiguous_hist_quotes:
+                        continue
+                    if q_ref in historical_quotes and historical_quotes[q_ref] != q_text:
+                        ambiguous_hist_quotes.add(q_ref)
+                        del historical_quotes[q_ref]
+                    else:
+                        historical_quotes[q_ref] = q_text
     all_session_receipts: dict[str, dict[str, str]] = {}
     verified_by_path: dict[str, tuple[str, dict[str, str]]] = {}
     session_labels_by_path: dict[str, set[str]] = {}
@@ -586,16 +600,26 @@ def compile_editorial_plan(
             if "model_id" in freeze:
                 require(frozen["model_id"] == freeze["model_id"], f"{turn_id}: frozen model differs")
             if speakers[speaker]["role"] == "contestant":
-                require(
-                    source_mode != "historical",
-                    f"{turn_id}: historical contestant quote cannot be verified from inline plan/ref_index",
-                )
-                ref = turn["source_ref"]
-                if ref not in speech_sources:
-                    sealed = references[ref.split("@")[0]]["text"]
+                if source_mode == "historical":
+                    ref = turn.get("source_ref")
+                    require(
+                        turn.get("verbatim") is True and nonempty(ref) and ref in historical_quotes,
+                        f"{turn_id}: historical contestant quote cannot be verified from inline plan/ref_index",
+                    )
+                    sealed = historical_quotes[ref]
                     pos = sealed.find(turn["text"])
-                    require(turn["verbatim"] and pos >= 0, f"{turn_id}: sealed quote differs")
-                    speech_sources[ref] = sealed[pos:pos + len(turn["text"])]
+                    require(pos >= 0, f"{turn_id}: historical contestant quote differs from verified source {ref}")
+                    matched = sealed[pos:pos + len(turn["text"])]
+                    require(ref not in speech_sources or speech_sources[ref] == matched,
+                            f"{turn_id}: conflicting quote text for {ref}")
+                    speech_sources[ref] = matched
+                else:
+                    ref = turn["source_ref"]
+                    if ref not in speech_sources:
+                        sealed = references[ref.split("@")[0]]["text"]
+                        pos = sealed.find(turn["text"])
+                        require(turn["verbatim"] and pos >= 0, f"{turn_id}: sealed quote differs")
+                        speech_sources[ref] = sealed[pos:pos + len(turn["text"])]
             wav = _resolve_plan_path(frozen["wav_path"], freeze_root)
             timing = _resolve_plan_path(frozen["words_path"], freeze_root)
             measured = read_document(timing)
@@ -658,11 +682,20 @@ def compile_editorial_plan(
                 "hud_weather": turn.get("hud_weather", "Editorial setup"),
             }
             if speakers[speaker]["role"] == "contestant":
-                require(
-                    source_mode != "historical",
-                    f"{turn_id}: historical contestant quote cannot be verified from inline plan/ref_index",
-                )
-                if turn.get("source_ref"):
+                if source_mode == "historical":
+                    ref = turn.get("source_ref")
+                    require(
+                        turn.get("verbatim") is True and nonempty(ref) and ref in historical_quotes,
+                        f"{turn_id}: historical contestant quote cannot be verified from inline plan/ref_index",
+                    )
+                    sealed = historical_quotes[ref]
+                    pos = sealed.find(turn["text"])
+                    require(pos >= 0, f"{turn_id}: historical contestant quote differs from verified source {ref}")
+                    matched = sealed[pos:pos + len(turn["text"])]
+                    require(ref not in speech_sources or speech_sources[ref] == matched,
+                            f"{turn_id}: conflicting quote text for {ref}")
+                    speech_sources[ref] = matched
+                elif turn.get("source_ref"):
                     ref = turn["source_ref"]
                     if ref not in speech_sources and ref.split("@")[0] in references:
                         sealed = references[ref.split("@")[0]]["text"]
@@ -906,6 +939,60 @@ def compile_editorial_plan(
             )
             attestation = attestation or "raw_capture"
 
+        elif kind == "gameplay_clip" and "frame_span" in raw_shot:
+            span = raw_shot["frame_span"]
+            fields(span, ("session", "start_capture", "end_capture"), f"{raw_shot['shot_id']} frame_span")
+            sess_label = span["session"]
+            require(sess_label in session_receipts,
+                    f"{raw_shot['shot_id']}: unloaded historical session {sess_label!r}")
+
+            def _capture_num(value):
+                text = str(value).strip()
+                if text.isdigit():
+                    return int(text)
+                tail = text.rsplit("-", 1)[-1]
+                require(tail.isdigit(), f"{raw_shot['shot_id']}: non-numeric capture identifier {value!r}")
+                return int(tail)
+
+            lo = _capture_num(span["start_capture"])
+            hi = _capture_num(span["end_capture"])
+            require(lo <= hi, f"{raw_shot['shot_id']}: frame_span start_capture exceeds end_capture")
+            candidates = []
+            for src_ref, row in session_receipts[sess_label].items():
+                cap_suffix = row["source_id"].rsplit("-", 1)[-1]
+                if not cap_suffix.isdigit():
+                    continue
+                cap_num = int(cap_suffix)
+                if not (lo <= cap_num <= hi):
+                    continue
+                if ((sess_label, row["source_id"]) in excluded
+                        or (sess_label, cap_suffix) in excluded):
+                    continue
+                candidates.append((cap_num, row["source_id"], src_ref, row))
+            candidates.sort(key=lambda item: (item[0], item[1]))
+            dedup = bool(span.get("deduplicate", False))
+            frames_out = []
+            prev_sha = None
+            for _, _, src_ref, row in candidates:
+                if dedup and row["sha256"] == prev_sha:
+                    continue
+                prev_sha = row["sha256"]
+                verified = {"path": row["path"], "sha256": row["sha256"]}
+                require(src_ref not in receipts or receipts[src_ref] == verified,
+                        f"inconsistent receipt {src_ref}")
+                receipts[src_ref] = verified
+                refs.append(src_ref)
+                frames_out.append({"image_path": verified["path"]})
+            require(len(frames_out) >= 2,
+                    f"{raw_shot['shot_id']}: frame_span yielded fewer than two verified captures")
+            payload["frames"] = frames_out
+            if "playback_fps" in raw_shot:
+                payload["playback_fps"] = raw_shot["playback_fps"]
+            crop = raw_shot.get("source_crop", default_crop)
+            if crop is not None:
+                payload["source_crop"] = list(crop)
+            attestation = attestation or "raw_capture"
+
         elif kind == "gameplay_clip" and "clip_key" in raw_shot:
             clip_key = raw_shot["clip_key"]
             require(clip_key in raw_clips, f"{raw_shot['shot_id']}: unknown clip_key {clip_key!r}")
@@ -929,6 +1016,8 @@ def compile_editorial_plan(
                 refs.append(ref)
                 frames_out.append({"image_path": verified["path"]})
             payload["frames"] = frames_out
+            if "playback_fps" in raw_shot:
+                payload["playback_fps"] = raw_shot["playback_fps"]
             crop = raw_shot.get("source_crop", default_crop)
             if crop is not None:
                 payload["source_crop"] = list(crop)
@@ -959,6 +1048,8 @@ def compile_editorial_plan(
                     "position": map_helper.point(node["position"] if "position" in node else node["point"]),
                     "label": node.get("label"),
                 }
+                if node.get("entity_id") is not None:
+                    entry["entity_id"] = node["entity_id"]
                 if "discovery" in node:
                     entry["discovery_anchor"] = resolve_anchor(node["discovery"])
                 nodes_out.append(entry)
@@ -975,7 +1066,7 @@ def compile_editorial_plan(
                         "points": map_helper.resolve_path(seg["points"]),
                         "mode": seg.get("mode", "foot"),
                         "entity_id": seg.get("entity_id", map_helper.spec.get("actor_id")),
-                        "follow": bool(seg.get("follow", False)),
+                        "follow": bool(seg.get("follow", True)),
                         "start_anchor": resolve_anchor(seg["start"]),
                     }
                     if "end" in seg and seg["end"] is not None:
@@ -985,7 +1076,11 @@ def compile_editorial_plan(
                     segments_out.append(s_out)
             cam = dict(raw_shot.get("camera") or {})
             cx, cy = (map_helper.point(cam["center"]) if "center" in cam else (cam.get("cx"), cam.get("cy")))
-            cam_spec = {"cx": cx, "cy": cy, "zoom": cam.get("zoom", 1.0), "follow": "follow_zoom" in cam}
+            any_follow = any(seg.get("follow") for seg in segments_out if seg.get("kind") != "threat")
+            cam_follow = bool(cam["follow"]) if "follow" in cam else any_follow
+            cam_spec = {"cx": cx, "cy": cy, "zoom": cam.get("zoom", 1.0), "follow": cam_follow}
+            if "auto_fit" in cam:
+                cam_spec["auto_fit"] = bool(cam["auto_fit"])
             if "follow_zoom" in cam:
                 cam_spec["follow_zoom"] = cam["follow_zoom"]
             payload = {
@@ -1160,7 +1255,7 @@ def compile_editorial_plan(
         known_hist_refs = set(all_session_receipts) | verified_op_refs
         if registry is not None:
             for entity_id, entity in registry["entities"].items():
-                for variant_id, variant in entity["variants"].items():
+                for variant_id, variant in entity.get("variants", {}).items():
                     for key in ("event_evidence_refs", "appearance_refs"):
                         for ref in variant[key]:
                             if ref.startswith(("source:", "op:")):

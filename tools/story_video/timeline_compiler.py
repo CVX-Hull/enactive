@@ -145,17 +145,43 @@ def compile_timeline(direction, output_path, *, asset_root=None, measurements=No
         for key in ("image_path", "clip_path", "portrait_path", "thumbnail_path"):
             if key in payload:
                 payload[key] = local_path(payload[key], root)
+        if "layers" in payload:
+            resolved_layers = []
+            for layer_entry in records(payload["layers"], "panel layers") if isinstance(payload["layers"], list) and payload["layers"] and isinstance(payload["layers"][0], dict) else payload["layers"]:
+                if isinstance(layer_entry, dict):
+                    resolved_layers.append({**layer_entry, "image_path": local_path(layer_entry["image_path"], root)})
+                else:
+                    resolved_layers.append(local_path(layer_entry, root))
+            payload["layers"] = resolved_layers
         shot["reveals"] = [dict(entry) for entry in shot.get("reveals", [])]
         timed = ("steps", "slots", "icon_chain", "proof_chips", "frames", "segments")
         for key in timed:
             if key in payload:
                 payload[key] = [dict(entry) for entry in payload[key]]
+        frames_list = payload.get("frames", [])
+        playback_fps = payload.get("playback_fps")
+        use_playback_fps = (
+            shot["kind"] == "gameplay_clip"
+            and bool(frames_list)
+            and playback_fps is not None
+            and not any(entry.get("step_anchor") or entry.get("onset_anchor") for entry in frames_list)
+        )
         for key, entries in (("reveals", shot["reveals"]),
                              *((key, payload.get(key, [])) for key in timed if key != "segments")):
             for i, entry in enumerate(entries):
                 default = left
                 if key == "frames" and i:
-                    default = (start_frame + i * (end_frame - start_frame) // len(entries)) * SAMPLES_PER_FRAME
+                    if use_playback_fps:
+                        step_f = max(1, round(FPS / number(playback_fps, "playback_fps", 2.0, 12.0)))
+                        avail = end_frame - start_frame
+                        if (len(entries) - 1) * step_f >= avail:
+                            require(avail >= len(entries), f"{shot_id}: too many frames for shot duration")
+                            target_f = start_frame + i * (avail - 1) // (len(entries) - 1)
+                        else:
+                            target_f = start_frame + i * step_f
+                        default = target_f * SAMPLES_PER_FRAME
+                    else:
+                        default = (start_frame + i * (end_frame - start_frame) // len(entries)) * SAMPLES_PER_FRAME
                 if key == "proof_chips" and shot["kind"] == "gameplay_spotlight":
                     default = (start_frame + payload.get("context_frames", 24)) * SAMPLES_PER_FRAME
                 anchor = entry.get("step_anchor", entry.get("onset_anchor"))

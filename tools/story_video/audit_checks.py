@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from .schema import (
-    FPS, FONT_SIZES, GAMEPLAY_KINDS, OVERLAY_KINDS, SAMPLE_RATE, SIZE, TITLE_SAFE,
+    FPS, FONT_SIZES, GAMEPLAY_KINDS, OVERLAY_KINDS, SAMPLE_RATE, SIZE, SUBTITLE, TITLE_SAFE,
     ContractError, clock_le, load_timeline, nonempty, read_document, require, sha256,
     validate_box, validate_crop_sanity, validate_entity_registry, validate_panel_brief, write_json,
 )
@@ -113,7 +113,7 @@ def check_entity_variant_clocks(timeline, registry=None):
         for ref in shot["entity_variants_used"]:
             try:
                 entity_id, variant_id = ref.rsplit("@", 1)
-                lo, hi = entities[entity_id]["variants"][variant_id]["valid_clock_range"]
+                lo, hi = entities[entity_id].get("variants", {})[variant_id]["valid_clock_range"]
                 valid = clock_le(lo, shot["game_clock"]) and clock_le(shot["game_clock"], hi)
                 require(valid, f"{ref} excludes clock {shot['game_clock']}")
             except (KeyError, ValueError) as exc:
@@ -121,6 +121,222 @@ def check_entity_variant_clocks(timeline, registry=None):
             else:
                 checks.append({"shot_id": shot["shot_id"], "variant": ref, "variant_clock_valid": True})
     return _result("entity_variant_clocks", failures, variants=checks)
+
+
+_OPENING_SPOILER_RE = re.compile(
+    r"\b(?:until the (?:very )?last (?:hour|minute|day)|across (?:six|seven|five|four|\d+) (?:and a half )?days|survives? to day \d+)\b",
+    re.IGNORECASE,
+)
+_RETROACTIVE_RE = re.compile(
+    r"\b(?:already|worked earlier|revisits? .+ from day \d+|turned up .+ earlier|from day \d+|after \w+ing .+ on day \d+)\b",
+    re.IGNORECASE,
+)
+_MID_TITLE_SPAN_RE = re.compile(r"[A-Z][a-z]+(?:\s+[A-Z][a-z0-9'-]+)+")
+
+
+def _term_pattern(term):
+    cleaned = term.strip()
+    if re.search(r"[A-Za-z]$", cleaned):
+        if cleaned.lower().endswith("s") and len(cleaned) > 3:
+            body = re.escape(cleaned[:-1]) + r"s?"
+        else:
+            body = re.escape(cleaned) + r"s?"
+    else:
+        body = re.escape(cleaned)
+    return re.compile(rf"(?<!\w){body}(?!\w)", re.IGNORECASE)
+
+
+def check_opening_exposition(timeline):
+    failures = []
+    raw_profile = timeline.get("format_profile")
+    profile = raw_profile.get("kind") if isinstance(raw_profile, dict) else raw_profile
+    policy = timeline.get("exposition_policy")
+    policy = policy if isinstance(policy, dict) else {}
+    if profile == "series_ep2_same_world" and policy.get("audience") == "general_viewer_no_prior_episode":
+        failures.append("series_ep2_same_world conflicts with general_viewer_no_prior_episode audience")
+    check_spoilers = bool(policy.get("ban_opening_spoilers")) or (
+        profile in {"series_ep1", "series_ep2_new_world", "standalone_episode"} and bool(policy)
+    )
+    if check_spoilers:
+        for turn in timeline.get("speech_turns", []):
+            if turn["start_s"] < 25.0:
+                hit = _OPENING_SPOILER_RE.search(turn["text"])
+                if hit:
+                    failures.append(f"{turn['id']}: opening spoiler phrase {hit.group(0)!r} in first 25s")
+    if policy.get("opening_grammar") == "chronological_3beat":
+        opening_shots = [shot for shot in timeline.get("shots", []) if shot["start_s"] < 25.0]
+        if not any(shot["kind"] in {"intro_stage", "full_bleed_panel"} for shot in opening_shots):
+            failures.append(
+                "chronological_3beat requires at least one intro_stage or full_bleed_panel in first 25s"
+            )
+    return _result("opening_exposition", failures)
+
+
+def check_narrative_entity_continuity(timeline, registry=None):
+    failures, advisories = [], []
+    policy = timeline.get("exposition_policy")
+    policy = policy if isinstance(policy, dict) else {}
+    require_ledger = bool(policy.get("require_entity_ledger"))
+    registry = registry if registry is not None else timeline.get("entity_registry")
+    if registry is None:
+        if require_ledger:
+            return _result("narrative_entity_continuity", ["exposition_policy requires entity_registry"])
+        return _result("narrative_entity_continuity", advisories=[])
+    try:
+        validate_entity_registry(registry)
+    except ContractError as exc:
+        return _result("narrative_entity_continuity", [str(exc)])
+    entities = registry["entities"]
+    if not entities:
+        if require_ledger:
+            return _result("narrative_entity_continuity", ["exposition_policy requires non-empty entity_registry"])
+        return _result("narrative_entity_continuity", advisories=[])
+    narrative = {eid: ent for eid, ent in entities.items() if "canonical_name" in ent}
+    if not narrative:
+        if require_ledger:
+            return _result("narrative_entity_continuity", ["entity_registry has no narrative entries"])
+        return _result("narrative_entity_continuity", advisories=[])
+
+    turns_by_id = {turn["id"]: turn for turn in timeline.get("speech_turns", [])}
+    shots_by_id = {shot["shot_id"]: shot for shot in timeline.get("shots", [])}
+    intro_info = {}
+    patterns = {}
+    for eid, ent in narrative.items():
+        terms = [ent["canonical_name"], *ent.get("aliases", ())]
+        patterns[eid] = [_term_pattern(term) for term in terms if nonempty(term)]
+        intro = ent["introduced_at"]
+        intro_turn = intro.get("turn_id")
+        intro_shot = intro.get("shot_id")
+        if intro_turn and intro_turn in turns_by_id:
+            intro_info[eid] = (turns_by_id[intro_turn]["start_s"], intro_turn, intro_shot)
+        elif intro_shot and intro_shot in shots_by_id:
+            intro_info[eid] = (shots_by_id[intro_shot]["start_s"], intro_turn, intro_shot)
+        else:
+            failures.append(f"{eid}: introduced_at target not found in timeline")
+
+    events = []
+    for turn in timeline.get("speech_turns", []):
+        events.append((turn["start_s"], "vo", turn["id"], turn["text"]))
+    for shot in timeline.get("shots", []):
+        shot_id = shot["shot_id"]
+        payload = shot["payload"]
+        for chip in payload.get("proof_chips", ()):
+            if nonempty(chip.get("callout")):
+                events.append((chip.get("onset_s", shot["start_s"]), "callout", shot_id, chip["callout"]))
+        if shot["kind"] == "terrain_map":
+            for node in payload.get("map_spec", {}).get("nodes", ()):
+                if nonempty(node.get("label")):
+                    node_t = (node["discovery_frame"] / FPS
+                              if "discovery_frame" in node else shot["start_s"])
+                    events.append((node_t, "map_node", shot_id, node["label"]))
+        if shot["kind"] == "diegetic_card":
+            card_parts = [payload.get("title"), payload.get("text"), *payload.get("rows", ()),
+                          payload.get("footer")]
+            combined = " ".join(part for part in card_parts if nonempty(part))
+            if combined:
+                events.append((shot["start_s"], "card", shot_id, combined))
+        for reveal in shot.get("reveals", ()):
+            if nonempty(reveal.get("text")):
+                events.append((reveal.get("onset_s", shot["start_s"]), "card", shot_id, reveal["text"]))
+    for ribbon in timeline.get("chapter_ribbons", ()):
+        if nonempty(ribbon.get("text")):
+            r_t = ribbon.get("start_s", ribbon.get("start_frame", 0) / FPS)
+            events.append((r_t, "ribbon", ribbon["text"], ribbon["text"]))
+    events.sort(key=lambda row: row[0])
+
+    # 1. Chronological mention-before-introduction.
+    for eid, (intro_t, intro_turn, intro_shot) in intro_info.items():
+        for t_s, surface, ref_id, text in events:
+            if surface == "vo" and ref_id == intro_turn:
+                continue
+            if surface != "vo" and ref_id == intro_shot:
+                continue
+            if t_s + 1e-6 < intro_t and any(pat.search(text) for pat in patterns[eid]):
+                failures.append(
+                    f"{eid}: mentioned on {surface} ({ref_id} at {t_s:.2f}s) before introduction at {intro_t:.2f}s"
+                )
+
+    # 2. Dependency order.
+    for eid, ent in narrative.items():
+        if eid not in intro_info:
+            continue
+        ent_t = intro_info[eid][0]
+        for dep_id in ent.get("depends_on_entities", ()):
+            if dep_id in intro_info and intro_info[dep_id][0] > ent_t + 1e-6:
+                failures.append(
+                    f"{eid}: introduced at {ent_t:.2f}s before dependency {dep_id} at {intro_info[dep_id][0]:.2f}s"
+                )
+
+    # 3. Map-node & shot spoiler clock.
+    name_to_ids = {}
+    for eid, ent in narrative.items():
+        for term in (ent["canonical_name"], *ent.get("aliases", ())):
+            if nonempty(term):
+                name_to_ids.setdefault(term.strip().casefold(), set()).add(eid)
+    for shot in timeline.get("shots", []):
+        if shot["kind"] != "terrain_map":
+            continue
+        for node in shot["payload"].get("map_spec", {}).get("nodes", ()):
+            matched = set()
+            node_eid = node.get("entity_id")
+            if node_eid in narrative:
+                matched.add(node_eid)
+            label_text = node.get("label")
+            if nonempty(label_text):
+                matched.update(name_to_ids.get(label_text.strip().casefold(), ()))
+            for eid in sorted(matched):
+                known = narrative[eid].get("first_discovered_clock")
+                if known is not None and not clock_le(known, shot["game_clock"]):
+                    failures.append(
+                        f"{shot['shot_id']}: map node {node.get('id')} spoils {eid} "
+                        f"(discovered {known}, shot clock {shot['game_clock']})"
+                    )
+
+    # 4. Retroactive-drop detector.
+    for eid, ent in narrative.items():
+        if ent.get("allow_retroactive"):
+            continue
+        intro = ent["introduced_at"]
+        intro_turn = intro.get("turn_id")
+        if intro_turn and intro_turn in turns_by_id:
+            turn_text = turns_by_id[intro_turn]["text"]
+            for sentence in re.split(r"(?<=[.!?])\s+", turn_text):
+                if any(pat.search(sentence) for pat in patterns[eid]):
+                    hit = _RETROACTIVE_RE.search(sentence)
+                    if hit:
+                        failures.append(
+                            f"{eid}: retroactive phrasing {hit.group(0)!r} at introduction in {intro_turn}"
+                        )
+
+    # 5. Payoff closure check.
+    for eid, ent in narrative.items():
+        if ent.get("status") in {"parked", "unresolved"} and not nonempty(ent.get("closure_note")):
+            failures.append(f"{eid}: status {ent['status']} requires a closure_note")
+
+    # 6. Unregistered-noun scanner.
+    known_terms = set()
+    for ent in entities.values():
+        if nonempty(ent.get("canonical_name")):
+            known_terms.add(ent["canonical_name"].strip().casefold())
+        for alias in ent.get("aliases", ()):
+            if nonempty(alias):
+                known_terms.add(alias.strip().casefold())
+    for item in registry.get("non_entity_terms", ()):
+        known_terms.add(item["term"].strip().casefold())
+    strict_triage = bool(policy.get("strict_entity_triage"))
+    for turn in timeline.get("speech_turns", []):
+        for sentence in re.split(r"(?<=[.!?])\s+", turn["text"]):
+            for match in _MID_TITLE_SPAN_RE.finditer(sentence):
+                if match.start() == 0:
+                    continue
+                span = match.group(0)
+                if span.casefold() not in known_terms:
+                    msg = f"{turn['id']}: unregistered title-case span {span!r}"
+                    if strict_triage:
+                        failures.append(msg)
+                    else:
+                        advisories.append(msg)
+    return _result("narrative_entity_continuity", failures, advisories)
 
 
 def check_backdrop_spoilers(timeline):
@@ -277,40 +493,89 @@ def check_layout_and_typography(timeline, manifest=None):
     if [shot["shot_id"] for shot in manifest["shots"]] != [shot["shot_id"] for shot in timeline["shots"]]:
         failures.add("manifest shot sequence differs from the compiled timeline")
     background = {"full_bleed_art", "terrain_map", "atmospheric_flank", "world_viewport"}
+    guides = {"proof_source_roi", "leader", "viewport_matte"}
     for shot in manifest["shots"]:
         shot_id = shot["shot_id"]
         if not shot["layout_states"]:
             failures.add(f"{shot_id}: missing layout measurements")
         for state in shot["layout_states"]:
             placed_text = []
+            world_vps = []
+            proof_rects = []
+            roi_rects = []
+            rail_rects = []
             for element in state["elements"]:
                 rect = element["rect"]
                 role = element["role"]
                 if role in background:
                     if not _inside(rect, (0, 0, *SIZE)):
                         failures.add(f"{shot_id}: visual layer extends beyond canvas")
+                    if role == "world_viewport":
+                        world_vps.append(element)
+                    continue
+                if role in guides:
+                    if not _inside(rect, (0, 0, *SIZE)):
+                        failures.add(f"{shot_id}: visual guide {role} extends beyond canvas")
+                    if role == "proof_source_roi":
+                        roi_rects.append(rect)
                     continue
                 if not _inside(rect, TITLE_SAFE):
                     failures.add(f"{shot_id}: Title-Safe violation {rect}")
+                if role == "proof":
+                    proof_rects.append(rect)
+                elif role == "evidence_rail":
+                    rail_rects.append(rect)
                 if "font_size" in element:
                     if element["font_size"] not in FONT_SIZES:
                         failures.add(f"{shot_id}: font outside typography ladder")
                     if any(_overlap(rect, other) for other in placed_text):
                         failures.add(f"{shot_id}: overlapping foreground text")
                     placed_text.append(rect)
-                if role == "subtitle" and not _inside(rect, (64, 588, 1216, 684)):
+                if role == "subtitle" and not _inside(rect, SUBTITLE):
                     failures.add(f"{shot_id}: subtitle exceeds band")
+            for vp in world_vps:
+                if vp.get("proof_layout") == "split_rail" or rail_rects:
+                    for other in (*proof_rects, *rail_rects):
+                        if _overlap(vp["rect"], other):
+                            failures.add(f"{shot_id}: proof or evidence_rail overlaps world_viewport")
+            for proof_rect in proof_rects:
+                if any(_overlap(proof_rect, roi_rect) for roi_rect in roi_rects):
+                    failures.add(f"{shot_id}: proof overlaps proof_source_roi")
+            for i, left in enumerate(proof_rects):
+                for right in proof_rects[i + 1:]:
+                    if _overlap(left, right):
+                        failures.add(f"{shot_id}: overlapping proof chips")
     return _result("layout_and_typography", sorted(failures))
 
 
-def check_cinema_metrics(manifest):
+def check_cinema_metrics(manifest, *, strict=False):
     metrics = manifest["cinema_metrics"]
-    advisories = []
+    issues = []
+    if metrics.get("moving_frame_pct") is not None and metrics["moving_frame_pct"] < 0.70:
+        issues.append(f"moving frames cover {metrics['moving_frame_pct']:.1%} (< 70%)")
     if metrics["living_visual_pct"] < 0.70:
-        advisories.append("living visuals cover less than 70% of runtime")
-    if metrics["max_static_hold_s"] > 8.0:
-        advisories.append("static hold exceeds 8.0 seconds")
-    return _result("cinema_metrics", advisories=advisories)
+        issues.append("living visuals cover less than 70% of runtime")
+    if metrics["max_static_hold_s"] > 6.0:
+        issues.append(f"static hold {metrics['max_static_hold_s']:.2f}s exceeds 6.0 seconds")
+    if metrics.get("asl_s") is not None and metrics["asl_s"] > 8.5:
+        issues.append(f"average shot length {metrics['asl_s']:.2f}s exceeds 8.5 seconds")
+    if metrics.get("hold_verb_pct") is not None and metrics["hold_verb_pct"] > 0.35:
+        issues.append(f"HOLD camera verb covers {metrics['hold_verb_pct']:.1%} (> 35%)")
+    if metrics.get("raw_gameplay_pct") is not None and metrics["raw_gameplay_pct"] > 0.45:
+        issues.append(f"raw gameplay covers {metrics['raw_gameplay_pct']:.1%} (> 45%)")
+    if (metrics.get("max_consecutive_raw_gameplay_shots") is not None
+            and metrics["max_consecutive_raw_gameplay_shots"] > 3):
+        issues.append(
+            f"consecutive raw gameplay run {metrics['max_consecutive_raw_gameplay_shots']} exceeds 3 shots"
+        )
+    if (metrics.get("gameplay_clip_min_eff_fps") is not None
+            and metrics["gameplay_clip_min_eff_fps"] < 2.0):
+        issues.append(
+            f"gameplay clip effective fps {metrics['gameplay_clip_min_eff_fps']:.2f} below 2.0"
+        )
+    if strict:
+        return _result("cinema_metrics", failures=issues)
+    return _result("cinema_metrics", advisories=issues)
 
 
 def check_brightness_envelope(timeline, mp4_path):
@@ -421,7 +686,8 @@ def audit_pre_render(timeline_path, *, output_path=None):
     timeline = load_timeline(timeline_path)
     result = _report([
         check_verbatim_attribution(timeline), check_onset_reading_time(timeline),
-        check_entity_variant_clocks(timeline), check_backdrop_spoilers(timeline),
+        check_entity_variant_clocks(timeline), check_narrative_entity_continuity(timeline),
+        check_opening_exposition(timeline), check_backdrop_spoilers(timeline),
         check_panel_briefs(timeline), check_receipts(timeline),
         check_crop_sanity(timeline), check_live_backdrops(timeline),
         check_layout_and_typography(timeline),
@@ -459,9 +725,12 @@ def audit_post_render(timeline_path, mp4_path, manifest, *, master_wav=None, out
         if sha256(master_wav) != audio_metrics["wav_sha256"]:
             failures.append("WAV artifact digest mismatch")
         audio_metrics["wav"] = measure_audio(master_wav)
+    policy = timeline.get("exposition_policy")
+    strict_cinema = bool(policy.get("strict_cinema_gate")) if isinstance(policy, dict) else False
     result = _report([
         *audit_pre_render(timeline_path)["checks"],
-        check_layout_and_typography(timeline, manifest), check_cinema_metrics(manifest),
+        check_layout_and_typography(timeline, manifest),
+        check_cinema_metrics(manifest, strict=strict_cinema),
         check_brightness_envelope(timeline, mp4_path),
         check_audio_contract(timeline, audio_metrics), _result("encoded_media", failures),
     ])

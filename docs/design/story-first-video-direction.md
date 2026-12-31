@@ -1,39 +1,56 @@
 ---
 owner: lead
 status: active
-date: '2026-12-24'
-scope: 'Standing game-general Story-First Video Storytelling Standard (offline prototype; #143 UI parked)'
-review_trigger: 'Offline video engine promotion (#1499), #143 reopening, or owner storytelling-standard revision'
+date: '2026-12-31'
+scope: 'Standing game-general Story-First Video Storytelling Standard (offline compiler; #143 UI parked)'
+review_trigger: 'Offline video engine updates, #143 reopening, or owner storytelling-standard revision'
 ---
 
 # Story-First Video direction
 
 ## At a glance
 
-- This page holds the standing game-general Story-First Video Storytelling Standard settled on 24 December 2026, when the owner accepted the offline Episode One at the Stage 3 viewing gate. [Owner decision](../decisions/owner-decisions.md#video-story-first-1475-stage3-acceptance-and-consolidated-standard-2026-12-24)
-- The Chronicle/Video UI stays parked under [#143](https://github.com/CVX-Hull/enactive/issues/143). The tracked offline compiler lives in `tools/story_video/` ([#1499](https://github.com/CVX-Hull/enactive/issues/1499)), reading sealed current `campaign-run/20` sessions via `harness/evaluation/core/sources.py` and indexed legacy archive sessions via `harness/historical/`, compiling declarative `editorial_plan/1` JSON to `episode_direction/2` and `resolved_timeline/2`, planning turn-ID-keyed speech gains, and resolving synthesis credentials lazily through `tools/credentials.py`.
-- The standard applies across games. The accepted episode provides CDDA evidence, and a second game is a future portability check. [#191](https://github.com/CVX-Hull/enactive/issues/191)
+- This page holds the standing game-general Story-First Video Storytelling Standard settled on 24 December 2026 ([Stage 3 acceptance](../decisions/owner-decisions.md#video-story-first-1475-stage3-acceptance-and-consolidated-standard-2026-12-24)) and strengthened on 31 December 2026 after the `#1749` Stage 3 viewing audit ([serialization and cinema upgrade](../decisions/owner-decisions.md#willowdale-ep2-serialization-and-cinema-upgrade-2026-12-31)).
+- The Chronicle/Video UI stays parked under [#143](https://github.com/CVX-Hull/enactive/issues/143). The tracked offline compiler lives in `tools/story_video/` ([#1499](https://github.com/CVX-Hull/enactive/issues/1499)), reading sealed current `campaign-run/20` sessions via `harness/evaluation/core/sources.py` and indexed legacy archive sessions via `harness/historical/`, verifying historical contestant quotes (`GAME_VO`) directly from sealed session traces and commits, compiling declarative `editorial_plan/1` JSON to `episode_direction/2` and `resolved_timeline/2`, planning turn-ID-keyed speech gains, and resolving synthesis credentials lazily through `tools/credentials.py`.
+- The standard applies across games. Game-general narrative, visual, motion and truth rules stay in `tools/story_video/` and this standard; game-specific craft and visual bindings stay isolated in each game's binding module (`tools/story_video/cdda_binding.py` for CDDA). [#191](https://github.com/CVX-Hull/enactive/issues/191)
 
-## Story-first genre framing and chronological openings
+## Story-first narrative craft and chronological openings
 
-Match the format to the game and episode. Use a survival show for CDDA and keep other genres and formats available. Give the opening 0–25 seconds to gameplay stakes and establish them in chronological order. Keep unannounced spoilers, memory or notes demonstrations, moralizing and telemetry dumps out of the opening.
+### Game-general narrative engine rules
 
-Present the playing system as one contestant, credited by its display name or show nickname. Highlight noteworthy AI capabilities and show their limits honestly. Use Earned Narrative Transitions. Introduce every consequential prop or setup before it matters, then pay it off, explicitly park it, or cut it. Draw recaps only from events the audience has witnessed.
+- **Single-Spine Selection Gate and episode scoping.** Choose one central dramatic question and 4–6 connected pillars before scripting, with an explicit cut list for non-spine chores. Under `P-TRUTH`, omitting routine chores is disciplined editing, not fabrication. Do not compress multi-day runs into an "and-then" montage: maintain a breathing beat-density budget (~10–14 beats per 5 minutes), either by serializing long campaigns into chapter-scoped episodes (such as one day or arc per episode) or by cutting strictly to a single spine.
+- **Format profiles and the 3-beat Clean Chronological Opening (0–25 s).** Separate same-world continuations (`series_ep2_same_world`, where recaps may draw only from previously witnessed events) from new-world/new-survivor anthology episodes (`series_ep2_new_world`, `series_ep1`, `standalone_episode`), which require a standalone setup for a viewer with no prior episode context. Use the 3-beat chronological opening:
+  1. **Immediate survival hook (`full_bleed_panel`):** establish physical stillness, setting, and first-minute stakes without duration or outcome spoilers.
+  2. **Premise & contestant stage (`intro_stage`):** separate the playing contestant from the in-game avatar in plain language, present 2–3 core rules (one life, screen-only input, working plan/guide), and introduce the contestant's voice.
+  3. **Spatial launch (`terrain_map`):** anchor only already-discovered starting ground before cutting into first action—never pin undiscovered destinations early.
+- **Causal continuity and mandatory entity ledger (`entity_registry/3`).** Connect beats with `"Therefore / But"` causality rather than consecutive `"and then"` summaries. Track both **named** and **generic/non-NER** concrete entities (people, creatures, locations, vehicles, tools, weapons, books, consumables, plot mysteries) in `entity_registry/3`. Introduce every consequential entity chronologically before it is used, broken, traded, or paid off (`starting_state`, `acquired_on_screen`, `crafted_from` with ordered `depends_on_entities`, `narrated_discovery`, `world_fixture`, or `meta_frame`), then pay it off, explicitly park it, or cut it. Ban retroactive flashback drops and map-node clock spoilers.
+- **Dual-voice mind externalization.** Present the playing system as one contestant credited by its display name. Interleave the documentary `NARRATOR` with concise, verbatim, sealed-evidence-verified contestant `GAME_VO` turns at key decision pivots to externalize reasoning honestly—highlighting both genuine capability and real limits without meta-telemetry dumps.
+- **Honest unresolved documentary close.** When a run ends in an interrupted or unresolved state (`ADR 008`), prepare the motif earlier, hold the authentic final frame with room tone and 2.5–3.0 s of *ma* silence, and state uncertainty in plain documentary language—never fabricating outcomes or leaking internal harness jargon into voiceover.
 
-## Three-tier truth and four portable visual modes
+### Pluggable CDDA / post-apocalyptic survival genre binding
 
-- **Tier 1, factual truth.** Hard-gate viewer-facing causality, quantities, chronology and verbatim attribution. Keep complete machine-readable provenance in the render manifest under [P-TRUTH](../charter.md#p-truth-preserve-game-truth).
-- **Tier 2, cinematic treatment.** Use the full-bleed 16:9 frame, atmosphere and rhythm to serve the story.
-- **Tier 3, game abstraction.** Use expressive visuals in the game's style. Preserve the Tier 1 facts those visuals communicate.
+- **Quiet-world opening:** start in stillness, darkness, vulnerability, and an immediate human tie before revealing the first monster so silence builds dread.
+- **Tension Triad rotation:** rotate **(a) infected/monsters** (spatial boundaries), **(b) environment/scarcity** (slow attrition clocks like failing fire, cold rain, or darkness stopping a book), and **(c) other humans and ghosts of the old world** (living strangers, fleeing civilians, domestic ruins) so survival never flattens into a crafting tutorial.
+- **Earned fragility and domestic irony:** pair homesteading wins with an interruption of scale or dry self-inflicted irony so safe walls feel fragile rather than routine.
+- **Light/weather polarity and anti-ledger guardrail:** choreograph `hud_lighting` and `hud_weather` as dramatic arcs, and translate cumulative supply counts visually rather than reciting inventory math unless exact scarcity is an active ticking clock.
 
-Use the following modes across game bindings.
+## Three-tier truth, non-overlapping composition, and motion
 
-1. **Illustrated panels.** Use full-bleed, game-style-analogous art and floating chapter ribbons. Require the six-field physical-plausibility brief in `entity_registry/2` before rendering an entity.
-2. **Living Illustrated Terrain Maps.** Declare the map and its progression with the episode data and game theme.
-3. **Contextual gameplay clips.** Use multiple frames, at least a 40% crop ratio and an aspect ratio of at most 2.4. Keep enough gameplay context to read the action and use translucent proof chips where needed.
-4. **Icon workbenches.** Explain game abstractions with pixel-art icons. Exclude flat text-bullet slides.
+- **Tier 1, factual truth.** Hard-gate viewer-facing causality, quantities, chronology, entity introductions, and verbatim attribution. Keep complete machine-readable provenance in the render manifest under [P-TRUTH](../charter.md#p-truth-preserve-game-truth).
+- **Tier 2, cinematic treatment.** Use the full-bleed 16:9 frame, *yohaku* (calm negative space), atmosphere, camera choreography, and rhythm to serve the story.
+- **Tier 3, game abstraction.** Use expressive visuals in the game's style while preserving the Tier 1 facts they communicate.
 
-Use a shared 12-column, 8 px HD Title-Safe composition. Give shots deliberate durations and avoid strobing. Keep persistent corner attestation labels out of finished frames. Compile the audio and visuals from one word-anchored timeline. The compiler uses `video-direction-bible/2`, `editorial_plan/1`, `audio-turns-freeze/2` (with turn paths relative to `FREEZE.json`'s parent directory), `episode_direction/2`, `entity_registry/2`, `theme_pack/2`, `resolved_timeline/2` and `render_manifest/2`.
+Use four portable visual modes across game bindings:
+
+1. **Illustrated panels (`full_bleed_panel`).** Full-bleed, game-style-analogous art reserving `>= 25%` contiguous calm *yohaku*, with floating chapter ribbons, stronger continuous camera motion (`15–22%` Ken Burns or optional 2.5D multi-layer parallax), and the six-field `panel_brief/1` physical-plausibility brief plus verified `entity_registry/3` variants before rendering an entity.
+2. **Living Illustrated Terrain Maps (`terrain_map`).** Declarative cartography with auto-fitted active bounds, `follow=True` default camera tracking along animated route segments, continuous `camera_verb` motion across holds, elastic node discovery pops, universal threat pulses, and strict `first_discovered_clock` anti-spoiler gating on map nodes.
+3. **Contextual gameplay clips and split-stage proofs (`gameplay_clip`, `gameplay_spotlight`).** Retain at least a 40% crop ratio and aspect ratio at most 2.4, stripping dead UI sidebars by default via the game binding's `source_crop`. Never paste translucent proof cutouts on top of duplicate HUD text or their own source ROI:
+   - **`split_rail` (default for `gameplay_spotlight`):** non-overlapping 7:5 HD grid (`PRIMARY_STAGE = (76, 84, 724, 548)` framed world viewport + `24 px` gutter + right `EVIDENCE_RAIL = (748, 84, 1204, 548)` elevated opaque card with Gaussian drop shadow, `2 px` border, optional ROI highlight box + orthogonal leader line, or honest `origin_label` when cropped outside the world).
+   - **`dimmed_callout` (full-screen modal UIs):** uniform dark `focus_mask` dimming everything outside the highlighted source ROI, with the elevated callout card on the opposite horizontal half and zero ROI self-occlusion.
+   - **Dense real-frame bursts (`gameplay_clip`):** pull all unique sealed captures across a span (`frame_span` / `playback_fps`, target `3–6 fps` over `2.5–6.0 s` bursts) with supersampled `2× NEAREST → BICUBIC` camera motion rather than stretching sparse stills into slow slideshows. Reject AI frame interpolation on gameplay captures (`P-TRUTH`).
+4. **Icon workbenches and stationery cards (`workbench`, `tile_layer_diagram`, `diegetic_card`, `intro_stage`).** Explain abstractions with pixel-art icons and elevated stationery over softly drifting, strongly blurred live backdrops (`blur=16, dim=0.52`), with smooth slide+alpha entrances. Exclude flat text-bullet slides.
+
+Use canonical 12-column HD Title-Safe geometry (`HEADER_BAND = (66, 40, 1214, 76)`, `STAGE = (76, 84, 1204, 548)`, `SUBTITLE = (64, 600, 1216, 684)`) with disjoint slots for clocks, frame counters, speaker identity badges, chapter ribbons, reveals, and subtitles. Keep persistent corner attestation labels out of finished frames. Compile audio and visuals from one word-anchored timeline using `video-direction-bible/2`, `editorial_plan/1`, `audio-turns-freeze/2` (turn paths relative to `FREEZE.json`'s parent directory), `episode_direction/2`, `entity_registry/3`, `theme_pack/2`, `resolved_timeline/2`, and `render_manifest/2`.
 
 ## Music-free natural-flow two-voice soundscape
 
@@ -43,7 +60,7 @@ Use six `IEZA+S` buses, `NARRATOR`, `GAME_VO`, `EFFECT`, `ZONE`, `AFFECT` and `I
 
 ## Balanced Two-Pillar Watchability + Truth Gate
 
-- **Watchability.** Run a fast animatic or cinema review before full render. Use the 15-Second Mute Test to check whether the visuals carry the beat. Apply Murch's editing priorities, with emotion, story and rhythm ahead of spatial continuity.
-- **Truth and delivery.** Run lean checks of causality, evidence, attribution and delivery alongside the watchability review. Verify the finished cut in uninterrupted native playback before owner viewing.
+- **Watchability and real motion.** Run an animatic and cinema review before full render. Apply the 15-Second Mute Test and Murch's editing priorities (emotion, story, rhythm ahead of spatial continuity). Measure real frame-to-frame pixel motion above the subtitle band (`moving_frame_pct >= 70%`, `max_static_hold_s <= 6.0 s`, ASL `4–7 s`, `HOLD` share `<= 35%`, `gameplay_clip_min_eff_fps >= 2.0`, balanced raw-capture vs. illustrated share) and hard-gate non-overlapping proof/viewport separation and zero ROI self-occlusion.
+- **Truth and delivery.** Run deterministic pre-render and post-render checks (`check_opening_exposition`, `check_narrative_entity_continuity`, `check_verbatim_attribution`, `check_receipts`, `check_layout_and_typography`, `check_cinema_metrics`, `check_audio_contract`), plus independent claim-entailment verification and uninterrupted native playback QA before owner viewing.
 
-The [Stage 3 closeout](../acceptance/2026-12-24-stage2-full-retrospective-closeout-and-cleanup-1475.md) records the accepted cut and the evidence behind the standard.
+The [Stage 3 closeout](../acceptance/2026-12-24-stage2-full-retrospective-closeout-and-cleanup-1475.md) records the accepted Episode One cut and the evidence behind the original standard.

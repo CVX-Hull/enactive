@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -191,3 +192,107 @@ def lookup_session_capture(
     ]
     require(len(matches) == 1, f"expected one verified capture for ({session_label}, {suffix}), found {len(matches)}")
     return matches[0]
+
+
+_COMMIT_FILE = re.compile(r"v([1-9][0-9]*)\.json\Z")
+
+
+def historical_quote_sources(
+    session_dir: str | Path,
+    *,
+    session_label: str,
+    index: Path | None = None,
+) -> dict[str, str]:
+    """Extract verified contestant quote texts from sealed session logs and commits."""
+    require(isinstance(session_label, str) and bool(session_label.strip()),
+            "session_label must be non-empty")
+    directory = Path(session_dir).resolve()
+    load_historical_session(directory, index=index)
+    quotes: dict[str, str] = {}
+    ambiguous_short: set[str] = set()
+
+    actors_dir = directory / "actors"
+    require(not actors_dir.is_symlink(), f"actors directory cannot be a symlink: {actors_dir}")
+    if actors_dir.is_dir():
+        require(actors_dir.resolve().is_relative_to(directory),
+                f"actors directory escapes session root {directory}")
+        for actor_dir in sorted(actors_dir.iterdir()):
+            require(not actor_dir.is_symlink(), f"actor directory cannot be a symlink: {actor_dir}")
+            if not actor_dir.is_dir():
+                continue
+            require(actor_dir.resolve().is_relative_to(directory),
+                    f"actor directory escapes session root {directory}")
+            host_log = actor_dir / "host.jsonl"
+            require(not host_log.is_symlink(), f"host log cannot be a symlink: {host_log}")
+            if not host_log.is_file():
+                continue
+            verified_log = resolve_contained_path(host_log, directory)
+            try:
+                lines = verified_log.read_text(encoding="utf-8").splitlines()
+            except OSError as exc:
+                raise ContractError(f"cannot read host log {verified_log}: {exc}") from exc
+            for line in lines:
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError as exc:
+                    raise ContractError(f"invalid JSON in host log {verified_log}: {exc}") from exc
+                if not isinstance(event, dict) or event.get("type") != "tool-start":
+                    continue
+                args = event.get("arguments")
+                if not isinstance(args, dict):
+                    continue
+                intent = args.get("intent")
+                if not (isinstance(intent, str) and intent.strip()):
+                    continue
+                req_id = event.get("request_id")
+                call_id = event.get("tool_call_id")
+                if not (isinstance(req_id, str) and req_id.strip()):
+                    continue
+                if isinstance(call_id, str) and call_id.strip():
+                    full_key = f"intent:{session_label}:{req_id}:{call_id}"
+                    quotes[full_key] = intent
+                short_key = f"intent:{session_label}:{req_id}"
+                if short_key in ambiguous_short:
+                    continue
+                if short_key in quotes and quotes[short_key] != intent:
+                    ambiguous_short.add(short_key)
+                    del quotes[short_key]
+                else:
+                    quotes[short_key] = intent
+
+    commits_dir = directory / "working-state-commits"
+    require(not commits_dir.is_symlink(), f"working-state-commits cannot be a symlink: {commits_dir}")
+    if commits_dir.is_dir():
+        require(commits_dir.resolve().is_relative_to(directory),
+                f"working-state-commits escapes session root {directory}")
+        for child in sorted(commits_dir.iterdir()):
+            match = _COMMIT_FILE.fullmatch(child.name)
+            if match is None:
+                continue
+            require(not child.is_symlink(), f"commit record cannot be a symlink: {child}")
+            verified_commit = resolve_contained_path(child, directory)
+            try:
+                doc = read_document(verified_commit)
+            except (OSError, ValueError) as exc:
+                raise ContractError(f"cannot read commit record {verified_commit}: {exc}") from exc
+            if not isinstance(doc, dict) or not isinstance(doc.get("state"), dict):
+                continue
+            state = doc["state"]
+            ver = f"v{match.group(1)}"
+            for field in ("aim", "situation"):
+                value = state.get(field)
+                if isinstance(value, str) and value.strip():
+                    quotes[f"commit:{session_label}:{ver}:{field}"] = value
+            items = state.get("items")
+            if isinstance(items, list):
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    item_id = item.get("id")
+                    text = item.get("text")
+                    if (isinstance(item_id, str) and item_id.strip()
+                            and isinstance(text, str) and text.strip()):
+                        quotes[f"commit:{session_label}:{ver}:{item_id}"] = text
+    return quotes

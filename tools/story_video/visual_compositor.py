@@ -12,15 +12,17 @@ import tempfile
 from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageOps, ImageStat
 
 from .audio_mixer import measure_audio
-from .gameplay_view import FFMPEG, clip_frames, probe_media, render_gameplay
+from .gameplay_view import FFMPEG, _roi_inside_box, _same_path, clip_frames, probe_media, render_gameplay
 from .icon_library import render_icon_chain, render_tile_layer_diagram, render_workbench
 from .map_renderer import render_terrain_map
 from .schema import (
-    ContractError, FPS, GAMEPLAY_KINDS, SAMPLE_RATE, SETTLE_S, SIZE, TITLE_SAFE,
-    load_timeline, local_path, read_document, require, sha256, validate_theme_pack, write_json,
+    ContractError, FPS, GAMEPLAY_KINDS, HEADER_BAND, SAMPLE_RATE, SETTLE_S, SIZE, TITLE_SAFE,
+    load_timeline, local_path, read_document, require, sha256, validate_crop_sanity,
+    validate_theme_pack, write_json,
 )
 from .surface_cards import (
     ART, font, image_source, label, render_chapter_ribbon, render_diegetic_card,
@@ -50,14 +52,47 @@ def _motion(shot, frame):
                                                   - math.ceil(SETTLE_S * FPS)))
     vx, vy = shot["travel_vector"]
     if verb == "PUSH_IN":
-        return 1 + .09 * t, 0, 0
+        return 1 + .16 * t, 0, 0
     if verb == "PULL_BACK":
-        return 1.09 - .09 * t, 0, 0
+        return 1.16 - .16 * t, 0, 0
     if verb == "TRACK":
-        return 1.12, vx * t, vy * t
+        return 1.16, vx * t, vy * t
     if verb == "PARALLAX_SHIFT":
-        return 1.08, .6 * (vx or 1) * t, .6 * vy * t
+        return 1.12, .6 * (vx or 1) * t, .6 * vy * t
+    if verb == "ROI_FOCUS":
+        return 1 + .18 * t, vx * t, vy * t
     return 1, 0, 0
+
+
+def _gameplay_motion(shot, frame, source=None):
+    verb = shot["camera_verb"]
+    if verb == "HOLD":
+        return (1, 0, 0), 0.0
+    t = _ease((frame - shot["start_frame"]) / max(1, shot["end_frame"] - shot["start_frame"]
+                                                  - math.ceil(SETTLE_S * FPS)))
+    if verb != "ROI_FOCUS":
+        return _motion(shot, frame), 0.0
+    payload = shot["payload"]
+    entries = payload.get("frames", [])
+    entry = payload
+    if entries:
+        idx = bisect.bisect_right([row["onset_frame"] for row in entries], frame) - 1
+        entry = entries[idx]
+    frame_path = entry.get("image_path") if source is None else None
+    img = source if source is not None else (image_source(frame_path) if frame_path else None)
+    chips = [row for row in payload.get("proof_chips", []) if row["onset_frame"] <= frame]
+    if img is not None and chips:
+        crop = validate_crop_sanity(payload.get("source_crop"), img.size)
+        for chip in chips:
+            if _same_path(chip["source_path"], frame_path) and _roi_inside_box(chip["roi"], crop):
+                cw = max(1, crop[2] - crop[0])
+                ch = max(1, crop[3] - crop[1])
+                rcx = (chip["roi"][0] + chip["roi"][2]) / 2.0
+                rcy = (chip["roi"][1] + chip["roi"][3]) / 2.0
+                nx = max(-1.0, min(1.0, 2.0 * ((rcx - crop[0]) / cw) - 1.0))
+                ny = max(-1.0, min(1.0, 2.0 * ((rcy - crop[1]) / ch) - 1.0))
+                return (1.0 + 0.08 * t, nx * t, ny * t), t
+    return (1.0 + 0.08 * t, 0.0, 0.0), t
 
 
 def _view(image, motion, resample):
@@ -66,7 +101,8 @@ def _view(image, motion, resample):
         return image
     width, height = image.size
     w, h = width / zoom, height / zoom
-    x, y = (width - w) * (.5 + vx / 2), (height - h) * (.5 + vy / 2)
+    x = (width - w) * (.5 + max(-1.0, min(1.0, vx)) / 2)
+    y = (height - h) * (.5 + max(-1.0, min(1.0, vy)) / 2)
     return image.resize(image.size, resample, box=(x, y, x + w, y + h))
 
 
@@ -75,14 +111,58 @@ def _panel(path):
     return ImageOps.fit(image_source(path), SIZE, ART)
 
 
+@lru_cache(maxsize=16)
+def _layer_rgba(path):
+    with Image.open(path) as img:
+        return ImageOps.fit(img.convert("RGBA"), SIZE, ART)
+
+
+def _ribbon_bounds(ribbon, theme):
+    face = theme.get("fonts", {}).get("mono")
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    width = math.ceil(probe.textlength(ribbon["text"], font=font(22, face)))
+    return 112 + width
+
+
 def _frame(shot, frame, timeline, theme, scene, source=None):
     payload, kind = shot["payload"], shot["kind"]
     polarity = scene["polarity"]
     colors = theme[polarity]
+    active_ribbons = [
+        ribbon for ribbon in timeline.get("chapter_ribbons", [])
+        if ribbon["start_frame"] <= frame < ribbon["end_frame"]
+    ]
+    has_ribbon = bool(active_ribbons)
+    ribbon_end_x = max((_ribbon_bounds(r, theme) for r in active_ribbons), default=0)
     if kind in GAMEPLAY_KINDS:
-        image, layout = render_gameplay(shot, frame, theme, colors, source)
+        gp_motion, roi_focus_t = _gameplay_motion(shot, frame, source)
+        image, layout = render_gameplay(
+            shot, frame, theme, colors, source,
+            motion=gp_motion, roi_focus_t=roi_focus_t,
+            has_ribbon=has_ribbon, ribbon_end_x=ribbon_end_x,
+        )
     elif kind == "full_bleed_panel":
-        image = _view(_panel(payload["image_path"]), _motion(shot, frame), ART).copy()
+        base_motion = _motion(shot, frame)
+        image = _view(_panel(payload["image_path"]), base_motion, ART).copy()
+        layers = payload.get("layers", [])
+        if layers:
+            canvas = image.convert("RGBA")
+            zoom, vx, vy = base_motion
+            for layer_entry in layers:
+                if isinstance(layer_entry, dict):
+                    l_path = layer_entry["image_path"]
+                    factor = float(layer_entry.get("parallax", 1.4))
+                else:
+                    l_path = layer_entry
+                    factor = 1.4
+                fg_motion = (
+                    zoom,
+                    max(-1.0, min(1.0, vx * factor)),
+                    max(-1.0, min(1.0, vy * factor)),
+                )
+                fg = _view(_layer_rgba(l_path), fg_motion, ART)
+                canvas = Image.alpha_composite(canvas, fg)
+            image = canvas.convert("RGB")
         layout = [{"rect": [0, 0, *SIZE], "role": "full_bleed_art"}]
         if payload.get("title_overlay"):
             label(image, layout, payload["title_overlay"], (560, 74), 64, "#F8EFE0",
@@ -91,27 +171,38 @@ def _frame(shot, frame, timeline, theme, scene, source=None):
         image, layout = render_terrain_map(shot, frame, theme)
     else:
         backdrop = timeline["backdrops"][shot["backdrop_ref"]]
-        image = render_live_backdrop(backdrop["image_path"], polarity, theme)
+        t = _ease((frame - shot["start_frame"]) / max(1, shot["end_frame"] - shot["start_frame"]
+                                                      - math.ceil(SETTLE_S * FPS)))
+        bg_motion = (1 + .08 * t, .25 * t, 0)
+        image = render_live_backdrop(backdrop["image_path"], polarity, theme, motion=bg_motion)
         layout = [{"rect": [0, 0, *SIZE], "role": "atmospheric_flank"}]
         OVERLAYS[kind](image, layout, shot, frame, theme, colors)
     chain = payload.get("icon_chain")
     if chain:
         render_icon_chain(image, layout, chain, payload.get("corner", "tr"), theme, frame)
     if kind != "diegetic_card":
+        split_active = (
+            kind in GAMEPLAY_KINDS
+            and payload.get("proof_layout", "split_rail") == "split_rail"
+            and any(row["onset_frame"] <= frame for row in payload.get("proof_chips", []))
+        )
+        rev_width = 620 if split_active else 1060
         y = 455
         for reveal in shot["reveals"]:
             if frame >= reveal["onset_frame"]:
-                y += label(image, layout, reveal["text"], (82, y), 26, width=1060, stroke=2) + 10
+                y += label(image, layout, reveal["text"], (82, y), 26, width=rev_width, stroke=2) + 10
     if shot.get("identity_onset_frame", frame+1) <= frame < shot.get("identity_end_frame", frame):
         name = timeline["contestant"]["display_name"]
         width = math.ceil(ImageDraw.Draw(image).textlength(name, font=font(22)))
         require(width <= 1080, "contestant identity exceeds Title-Safe")
-        badge_y = 116 if kind in GAMEPLAY_KINDS else 46
-        translucent(image, (66, badge_y, 104+width, badge_y+39))
-        label(image, layout, name, (84, badge_y+6), 22, role="identity")
-    for ribbon in timeline.get("chapter_ribbons", []):
-        if ribbon["start_frame"] <= frame < ribbon["end_frame"]:
-            render_chapter_ribbon(image, layout, ribbon, frame, theme, polarity)
+        badge_w = width + 36
+        badge_x0 = HEADER_BAND[2] - badge_w
+        badge_y0 = HEADER_BAND[1]
+        badge_y1 = HEADER_BAND[3] - 2
+        translucent(image, (badge_x0, badge_y0, HEADER_BAND[2], badge_y1), radius=8)
+        label(image, layout, name, (badge_x0 + 18, badge_y0 + 5), 22, role="identity")
+    for ribbon in active_ribbons:
+        render_chapter_ribbon(image, layout, ribbon, frame, theme, polarity)
     return image, layout
 
 
@@ -138,9 +229,22 @@ def _sheet(path, entries, width):
         sheet.save(stream, format="PNG")
 
 
-def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio):
+def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio, *,
+                    moving_frames=None, total_pairs=None):
     shots = timeline["shots"]
     total = timeline["total_frames"]
+    max_raw_run = run = 0
+    eff_fps_values = []
+    for shot in shots:
+        if shot["kind"] in GAMEPLAY_KINDS:
+            run += 1
+            max_raw_run = max(max_raw_run, run)
+        else:
+            run = 0
+        if shot["kind"] == "gameplay_clip" and shot["payload"].get("frames"):
+            unique = len({entry["image_path"] for entry in shot["payload"]["frames"]})
+            dur_s = max(1e-6, (shot["end_frame"] - shot["start_frame"]) / FPS)
+            eff_fps_values.append(unique / dur_s)
     return {
         "flat_slide_pct": sum(shot["end_frame"]-shot["start_frame"] for shot in shots
                               if shot["kind"] in OVERLAYS and not shot.get("backdrop_ref")) / total,
@@ -152,6 +256,13 @@ def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio):
         "clip_count": sum(shot["kind"] == "gameplay_clip" for shot in shots),
         "map_count": sum(shot["kind"] == "terrain_map" for shot in shots),
         "icon_count": sum(len(row["icon_ids"]) for row in shot_records),
+        "moving_frame_pct": (moving_frames / total_pairs) if total_pairs else None,
+        "asl_s": (total / FPS) / max(1, len(shots)),
+        "hold_verb_pct": sum(shot["camera_verb"] == "HOLD" for shot in shots) / max(1, len(shots)),
+        "raw_gameplay_pct": sum(shot["end_frame"] - shot["start_frame"] for shot in shots
+                                if shot["kind"] in GAMEPLAY_KINDS) / total,
+        "max_consecutive_raw_gameplay_shots": max_raw_run,
+        "gameplay_clip_min_eff_fps": min(eff_fps_values) if eff_fps_values else None,
     }
 
 
@@ -214,10 +325,11 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
     shot_records, previews = [], []
     outgoing = None
     max_hold = hold = 0
-    last_signature = None
+    prev_luma = None
+    moving_frames = total_pairs = 0
 
     def render(encoder=None):
-        nonlocal outgoing, max_hold, hold, last_signature
+        nonlocal outgoing, max_hold, hold, prev_luma, moving_frames, total_pairs
         for shot in timeline["shots"]:
             scene = scenes[shot["scene_id"]]
             colors = theme_pack[scene["polarity"]]
@@ -231,11 +343,6 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
                 for frame in samples:
                     image, layout = _frame(shot, frame, timeline, theme_pack, scene, next(clip) if clip else None)
                     history = image
-                    if not animatic_only:
-                        signature = image.resize((64, 36), Image.Resampling.BOX).tobytes()
-                        hold = hold+1 if signature == last_signature else 1
-                        max_hold = max(max_hold, hold)
-                        last_signature = signature
                     step, transition = frame-first, shot["transition_frames"]
                     if not animatic_only and step < transition:
                         p = step / (transition-1)
@@ -247,6 +354,23 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
                                      else Image.blend(dark, image, 2*p-1))
                     else:
                         image = image.copy()
+                    if not animatic_only:
+                        luma = np.asarray(
+                            image.crop((0, 0, SIZE[0], 588))
+                            .resize((128, 72), Image.Resampling.BOX)
+                            .convert("L"),
+                            dtype=np.float32,
+                        )
+                        if prev_luma is not None:
+                            mad = float(np.mean(np.abs(luma - prev_luma)))
+                            is_moving = mad >= 0.35
+                            moving_frames += int(is_moving)
+                            total_pairs += 1
+                            hold = 1 if is_moving else hold + 1
+                        else:
+                            hold = 1
+                        max_hold = max(max_hold, hold)
+                        prev_luma = luma
                     sub = bisect.bisect_right(subtitle_starts, frame/FPS)-1
                     if sub >= 0 and frame/FPS < subtitles[sub]["end_s"]:
                         render_feathered_subtitle(image, layout, subtitles[sub], theme_pack)
@@ -302,7 +426,11 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
         "schema": "animatic_manifest/1" if animatic_only else "render_manifest/2",
         "timeline_sha256": digest, "fps": FPS, "size": list(SIZE), "title_safe": list(TITLE_SAFE),
         "frame_count": timeline["total_frames"], "shots": shot_records,
-        "cinema_metrics": _cinema_metrics(timeline, shot_records, max_hold, min_crop_ratio),
+        "cinema_metrics": _cinema_metrics(
+            timeline, shot_records, max_hold, min_crop_ratio,
+            moving_frames=None if animatic_only else moving_frames,
+            total_pairs=None if animatic_only else total_pairs,
+        ),
     }
     layout_check = check_layout_and_typography(timeline, manifest)
     require(not layout_check["hard_failures"], f"render layout failed: {layout_check['hard_failures']}")

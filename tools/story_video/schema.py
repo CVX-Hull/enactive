@@ -15,13 +15,18 @@ GRID_COLUMNS = 12
 GRID_UNIT = 8
 COLUMN_WIDTH = 72
 GUTTER = 24
-STAGE = (64, 72, 1192, 592)
-SUBTITLE = (64, 616, 1192, 680)
+HEADER_BAND = (66, 40, 1214, 76)
+PRIMARY_STAGE = (76, 84, 724, 548)
+EVIDENCE_RAIL = (748, 84, 1204, 548)
+STAGE = (76, 84, 1204, 548)
+SUBTITLE = (64, 600, 1216, 684)
+PROOF_LAYOUTS = frozenset({"split_rail", "dimmed_callout"})
 FONT_SIZES = frozenset({18, 22, 26, 32, 42, 64})
 POLARITIES = {"nocturne", "daylight"}
 FORMATS = {
-    "series_ep1", "series_ep2+", "series_episode", "standalone_episode", "short_highlight",
-    "long_in_depth", "case_study", "multi_start_comparison", "edited_montage",
+    "series_ep1", "series_ep2_same_world", "series_ep2_new_world", "series_episode",
+    "standalone_episode", "short_highlight", "long_in_depth", "case_study",
+    "multi_start_comparison", "edited_montage",
 }
 SHOT_KINDS = {
     "full_bleed_panel", "terrain_map", "gameplay_clip", "gameplay_spotlight",
@@ -30,13 +35,26 @@ SHOT_KINDS = {
 GAMEPLAY_KINDS = {"gameplay_spotlight", "gameplay_clip"}
 OVERLAY_KINDS = {"workbench", "diegetic_card", "intro_stage", "metaphor_stage", "tile_layer_diagram"}
 TRANSITIONS = {"hard_cut": 0, "dissolve": 0.35, "dip_to_dark": 0.70}
-CAMERA_VERBS = {"HOLD", "PUSH_IN", "PULL_BACK", "TRACK", "PARALLAX_SHIFT"}
+CAMERA_VERBS = {"HOLD", "PUSH_IN", "PULL_BACK", "TRACK", "PARALLAX_SHIFT", "ROI_FOCUS"}
 SETTLE_S = 0.35
 PANEL_FIELDS = (
     "event_evidence", "observed_state", "spatial_relations", "game_mechanic",
     "physical_interpretation", "permitted_vs_forbidden",
 )
-ENTITY_ID = re.compile(r"(?:char|veh|loc|item|person|goal|term|contestant):[^\s@:]+")
+ENTITY_ID = re.compile(
+    r"(?:char|veh|loc|item|person|goal|term|contestant|creature|structure|skill|event):[^\s@:]+"
+)
+ENTITY_CLASSES = frozenset({"named", "generic"})
+ENTITY_ORIGIN_MODES = frozenset({
+    "starting_state", "acquired_on_screen", "crafted_from",
+    "narrated_discovery", "world_fixture", "meta_frame",
+})
+ENTITY_STATUSES = frozenset({"paid_off", "parked", "unresolved", "incidental"})
+ENTITY_SURFACES = frozenset({"vo", "callout", "map_node", "card", "ribbon"})
+_NARRATIVE_ENTITY_FIELDS = (
+    "entity_class", "canonical_name", "first_discovered_clock", "introduced_at",
+    "origin_mode", "depends_on_entities", "status",
+)
 # INTERFACE is allocated silently until timed native game audio exists.
 BUSES = ("NARRATOR", "GAME_VO", "EFFECT", "ZONE", "AFFECT", "INTERFACE")
 ACTIVE_BUSES = ("NARRATOR", "GAME_VO", "EFFECT", "ZONE", "AFFECT")
@@ -135,15 +153,110 @@ def validate_panel_brief(brief):
     require(brief["verdict"] == "APPROVED", "panel brief must be APPROVED")
 
 
+def validate_contestant(contestant):
+    fields(contestant, ("id", "display_name"), "contestant")
+    contestant_id = contestant["id"]
+    require(nonempty(contestant_id) and ENTITY_ID.fullmatch(contestant_id)
+            and contestant_id.startswith("contestant:") and nonempty(contestant["display_name"]),
+            "invalid contestant")
+    if "avatar_name" in contestant and contestant["avatar_name"] is not None:
+        require(nonempty(contestant["avatar_name"]), "contestant avatar_name must be a non-empty string")
+
+
+def validate_exposition_policy(policy):
+    require(isinstance(policy, dict) or nonempty(policy), "missing exposition policy")
+    if not isinstance(policy, dict):
+        return
+    for key in ("audience", "opening_grammar"):
+        if key in policy and policy[key] is not None:
+            require(nonempty(policy[key]), f"exposition_policy.{key} must be a non-empty string")
+    if "required_beats" in policy and policy["required_beats"] is not None:
+        beats = policy["required_beats"]
+        require(isinstance(beats, list) and all(map(nonempty, beats)),
+                "exposition_policy.required_beats must be an array of non-empty strings")
+    if "plain_language_rules" in policy and policy["plain_language_rules"] is not None:
+        rules = policy["plain_language_rules"]
+        require(isinstance(rules, dict) or (isinstance(rules, list) and all(map(nonempty, rules))),
+                "exposition_policy.plain_language_rules must be an object or array of non-empty strings")
+    for flag in ("ban_opening_spoilers", "require_entity_ledger", "strict_cinema_gate", "strict_entity_triage"):
+        if flag in policy and policy[flag] is not None:
+            require(type(policy[flag]) is bool, f"exposition_policy.{flag} must be a boolean")
+
+
 def validate_entity_registry(registry):
     fields(registry, ("schema", "entities"), "entity registry")
-    require(registry["schema"] == "entity_registry/2", "unsupported entity registry schema")
-    fields(registry["entities"], (), "entities")
-    for entity_id, entity in registry["entities"].items():
+    require(registry["schema"] == "entity_registry/3", "unsupported entity registry schema")
+    if "non_entity_terms" in registry and registry["non_entity_terms"] is not None:
+        for entry in records(registry["non_entity_terms"], "non_entity_terms"):
+            fields(entry, ("term", "reason"), "non_entity_term")
+            require(nonempty(entry["term"]) and nonempty(entry["reason"]),
+                    "non_entity_terms entries require non-empty term and reason")
+    entities = fields_map = registry["entities"]
+    fields(fields_map, (), "entities")
+    narrative_mode = registry.get("mode") == "narrative"
+    for entity_id, entity in entities.items():
         require(ENTITY_ID.fullmatch(entity_id), f"invalid entity ID {entity_id}")
-        fields(entity, ("variants",), entity_id)
-        fields(entity["variants"], (), f"{entity_id} variants")
-        for variant_id, variant in entity["variants"].items():
+        fields(entity, (), entity_id)
+        is_narrative = narrative_mode or "canonical_name" in entity
+        if is_narrative:
+            fields(entity, _NARRATIVE_ENTITY_FIELDS, entity_id)
+        if "entity_class" in entity:
+            require(entity["entity_class"] in ENTITY_CLASSES, f"{entity_id}: invalid entity_class")
+        if "canonical_name" in entity:
+            require(nonempty(entity["canonical_name"]), f"{entity_id}: empty canonical_name")
+        if "aliases" in entity and entity["aliases"] is not None:
+            require(isinstance(entity["aliases"], list) and all(map(nonempty, entity["aliases"])),
+                    f"{entity_id}: aliases must be an array of non-empty strings")
+        if "origin_mode" in entity:
+            require(entity["origin_mode"] in ENTITY_ORIGIN_MODES, f"{entity_id}: invalid origin_mode")
+        if "first_discovered_clock" in entity:
+            first_clock = entity["first_discovered_clock"]
+            if first_clock is None:
+                require(entity.get("origin_mode") == "meta_frame",
+                        f"{entity_id}: null first_discovered_clock is only allowed for meta_frame")
+            else:
+                clock(first_clock)
+        if "introduced_at" in entity:
+            intro = entity["introduced_at"]
+            require(isinstance(intro, dict), f"{entity_id}: introduced_at must be an object")
+            has_turn = "turn_id" in intro and intro["turn_id"] is not None
+            has_shot = "shot_id" in intro and intro["shot_id"] is not None
+            require(has_turn or has_shot, f"{entity_id}: introduced_at requires turn_id or shot_id")
+            if has_turn:
+                require(nonempty(intro["turn_id"]), f"{entity_id}: blank introduced_at.turn_id")
+            if has_shot:
+                require(nonempty(intro["shot_id"]), f"{entity_id}: blank introduced_at.shot_id")
+            if "surface" in intro and intro["surface"] is not None:
+                require(intro["surface"] in ENTITY_SURFACES, f"{entity_id}: invalid introduced_at.surface")
+        if "depends_on_entities" in entity:
+            deps = entity["depends_on_entities"]
+            require(isinstance(deps, list), f"{entity_id}: depends_on_entities must be an array")
+            if entity.get("origin_mode") == "crafted_from":
+                require(bool(deps), f"{entity_id}: crafted_from requires non-empty depends_on_entities")
+            for dep_id in deps:
+                require(nonempty(dep_id) and ENTITY_ID.fullmatch(dep_id),
+                        f"{entity_id}: invalid dependency entity ID {dep_id!r}")
+                require(dep_id in entities, f"{entity_id}: unknown dependency entity {dep_id!r}")
+        if "acquisition_evidence_refs" in entity and entity["acquisition_evidence_refs"] is not None:
+            refs = entity["acquisition_evidence_refs"]
+            require(isinstance(refs, list) and all(map(nonempty, refs)),
+                    f"{entity_id}: acquisition_evidence_refs must contain non-empty strings")
+        if "status" in entity:
+            require(entity["status"] in ENTITY_STATUSES, f"{entity_id}: invalid status")
+        if "allow_retroactive" in entity:
+            require(type(entity["allow_retroactive"]) is bool,
+                    f"{entity_id}: allow_retroactive must be a boolean")
+            if entity["allow_retroactive"]:
+                require(nonempty(entity.get("retroactive_reason")),
+                        f"{entity_id}: allow_retroactive requires non-empty retroactive_reason")
+        if "resolution_anchor" in entity and entity["resolution_anchor"] is not None:
+            require(isinstance(entity["resolution_anchor"], dict) and bool(entity["resolution_anchor"]),
+                    f"{entity_id}: resolution_anchor must be a non-empty object")
+        if "closure_note" in entity and entity["closure_note"] is not None:
+            require(nonempty(entity["closure_note"]), f"{entity_id}: closure_note must be non-empty")
+        variants = entity.get("variants", {})
+        fields(variants, (), f"{entity_id} variants")
+        for variant_id, variant in variants.items():
             label = f"{entity_id}@{variant_id}"
             fields(variant, ("valid_clock_range", "event_evidence_refs", "appearance_refs"), label)
             bounds = variant["valid_clock_range"]
@@ -163,13 +276,8 @@ def validate_episode_direction(direction):
     require(direction["schema"] == "episode_direction/2", "unsupported episode direction schema")
     profile = direction["format_profile"]
     require((profile.get("kind") if isinstance(profile, dict) else profile) in FORMATS, "invalid format profile")
-    require(isinstance(direction["exposition_policy"], dict) or nonempty(direction["exposition_policy"]),
-            "missing exposition policy")
-    fields(direction["contestant"], ("id", "display_name"), "contestant")
-    contestant_id = direction["contestant"]["id"]
-    require(nonempty(contestant_id) and ENTITY_ID.fullmatch(contestant_id)
-            and contestant_id.startswith("contestant:") and nonempty(direction["contestant"]["display_name"]),
-            "invalid contestant")
+    validate_exposition_policy(direction["exposition_policy"])
+    validate_contestant(direction["contestant"])
     speakers = direction["speakers"]
     fields(speakers, (), "speakers")
     for speaker_id, speaker in speakers.items():
@@ -233,6 +341,8 @@ def validate_episode_direction(direction):
                     "gameplay_clip needs exactly one of frames or clip_path")
             for entry in sequence:
                 require(nonempty(entry.get("image_path")), "gameplay frame requires image_path")
+            if "playback_fps" in payload and payload["playback_fps"] is not None:
+                number(payload["playback_fps"], "playback_fps", 2.0, 12.0)
         for key in ("steps", "slots"):
             records(payload.get(key, []), key)
         chain = payload.get("icon_chain", [])
@@ -240,6 +350,9 @@ def validate_episode_direction(direction):
         require(payload.get("corner", "tr") in {"tl", "tr", "bl"}, "invalid icon chain corner")
         for item in records(chain, "icon chain"):
             require(nonempty(item.get("icon_id")), "icon chain item requires icon_id")
+        if "proof_layout" in payload and payload["proof_layout"] is not None:
+            require(kind in GAMEPLAY_KINDS, "proof_layout requires gameplay")
+            require(payload["proof_layout"] in PROOF_LAYOUTS, "invalid proof_layout")
         chips = records(payload.get("proof_chips", []), "proof chips")
         require(not chips or kind in GAMEPLAY_KINDS, "proof chips require gameplay")
         if kind == "gameplay_spotlight":
@@ -252,6 +365,9 @@ def validate_episode_direction(direction):
             require(nonempty(chip["source_path"]), "proof chip needs a sealed source_path")
             require(nonempty(chip["callout"]) and len(chip["callout"].split()) <= 5,
                     "proof callout must have one to five words")
+            if "origin_label" in chip and chip["origin_label"] is not None:
+                require(nonempty(chip["origin_label"]) and 1 <= len(chip["origin_label"].split()) <= 4,
+                        "proof origin_label must have one to four words")
             validate_box(chip["roi"], "proof ROI")
             number(chip.get("scale", 2), "proof scale", 1.8, 2.5)
         if "source_crop" in payload:

@@ -155,20 +155,69 @@ def _route(serialized):
     return _curve(json.loads(serialized))
 
 
-def _camera(spec, tracked):
+def _all_spec_points(spec, segments=()):
+    pts = [node["position"] for node in spec.get("nodes", [])]
+    nodes = {row["id"]: row for row in spec.get("nodes", [])}
+    for segment in segments:
+        if segment.get("kind") == "threat":
+            continue
+        for pt in _points(segment, nodes):
+            pts.append(pt)
+    return pts
+
+
+def _camera(spec, tracked, *, segments=(), shot=None, frame=None):
     camera = spec.get("camera", {})
-    cx, cy = camera.get("cx", WORLD[0]/2), camera.get("cy", WORLD[1]/2)
-    zoom = camera.get("zoom", 1)
+    auto_fit = bool(camera.get("auto_fit")) or camera.get("cx") is None or camera.get("cy") is None
+    if auto_fit:
+        pts = _all_spec_points(spec, segments)
+        if pts:
+            xs = [pt[0] for pt in pts]
+            ys = [pt[1] for pt in pts]
+            cx = (min(xs) + max(xs)) / 2.0
+            cy = (min(ys) + max(ys)) / 2.0
+            span_w = max(120.0, max(xs) - min(xs))
+            span_h = max(120.0, max(ys) - min(ys))
+            fit_zoom = min(WORLD[0] * 0.68 / span_w, WORLD[1] * 0.68 / span_h)
+            zoom = max(1.0, min(4.0, fit_zoom))
+            if not camera.get("auto_fit") and camera.get("zoom") is not None:
+                zoom = camera["zoom"]
+        else:
+            cx, cy = WORLD[0] / 2, WORLD[1] / 2
+            zoom = camera.get("zoom", 1)
+    else:
+        cx, cy = camera["cx"], camera["cy"]
+        zoom = camera.get("zoom", 1)
     if camera.get("follow", True) and tracked is not None:
         x, y, weight = tracked
-        cx += (x-cx)*weight
-        cy += (y-cy)*weight
-        zoom += (camera.get("follow_zoom", max(zoom, 1.45))-zoom)*weight
+        cx += (x - cx) * weight
+        cy += (y - cy) * weight
+        zoom += (camera.get("follow_zoom", max(zoom, 1.45)) - zoom) * weight
+    if shot is not None and frame is not None:
+        dur = max(1, shot["end_frame"] - shot["start_frame"])
+        p = _ease((frame - shot["start_frame"]) / dur)
+        verb = shot.get("camera_verb", "HOLD")
+        vx, vy = shot.get("travel_vector", [0, 0])
+        if verb == "PUSH_IN":
+            zoom *= 1.0 + 0.10 * p
+        elif verb == "PULL_BACK":
+            zoom *= 1.10 - 0.10 * p
+        elif verb == "TRACK":
+            cx += vx * 120.0 * p
+            cy += vy * 120.0 * p
+        elif verb == "PARALLAX_SHIFT":
+            cx += (vx or 0.5) * 90.0 * p
+            cy += vy * 90.0 * p
+        elif verb == "ROI_FOCUS":
+            zoom *= 1.0 + 0.12 * p
+            cx += vx * 80.0 * p
+            cy += vy * 80.0 * p
+        zoom = max(1.0, min(5.0, zoom))
     require(1 <= zoom <= 5, "map camera zoom outside range")
-    w, h = (n/zoom for n in WORLD)
-    x = min(WORLD[0]-w, max(0, cx-w/2))
-    y = min(WORLD[1]-h, max(0, cy-h/2))
-    return (x, y, x+w, y+h), SIZE[0]/w
+    w, h = (n / zoom for n in WORLD)
+    x = min(WORLD[0] - w, max(0, cx - w / 2))
+    y = min(WORLD[1] - h, max(0, cy - h / 2))
+    return (x, y, x + w, y + h), SIZE[0] / w
 
 
 def _journey(draw, path, mode, colors):
@@ -227,7 +276,7 @@ def render_terrain_map(shot, frame, theme):
                 tx, ty, w = tracked
                 px, py = path[-1]
                 tracked = (tx+(px-tx)*weight, ty+(py-ty)*weight, w+(1-w)*weight)
-    box, scale = _camera(spec, tracked)
+    box, scale = _camera(spec, tracked, segments=p.get("segments", []), shot=shot, frame=frame)
     image = base.resize(SIZE, ART, box=box)
     draw = ImageDraw.Draw(image)
     layout = [{"rect": [0, 0, *SIZE], "role": "terrain_map"}]
@@ -251,10 +300,30 @@ def render_terrain_map(shot, frame, theme):
         if kind == "actor" and any(np.linalg.norm(pawns.get(e, n["position"])-np.asarray(pawns.get(node_id, node["position"]))) < 22
                                    for e, n in nodes.items() if n.get("kind") in {"vehicle", "train"}):
             y -= 21
-        if kind == "hostile":
+        pop_scale = 1.0
+        age = frame - discovery
+        if discovery > shot["start_frame"] and 0 <= age < 10:
+            u = age / 9.0
+            pop_scale = 0.4 + (1.12 - 0.4) * (u / 0.55) if u <= 0.55 else 1.12 - 0.12 * ((u - 0.55) / 0.45)
+            ring_r = round(18 + 22 * u)
+            ring_alpha = round(210 * (1.0 - u))
+            ring_color = (242, 157, 136, ring_alpha) if kind == "hostile" else (242, 189, 118, ring_alpha)
+            ring_layer = Image.new("RGBA", (ring_r * 2 + 8, ring_r * 2 + 8), (0, 0, 0, 0))
+            ImageDraw.Draw(ring_layer).ellipse((4, 4, ring_r * 2 + 4, ring_r * 2 + 4),
+                                               outline=ring_color, width=3)
+            ox, oy = round(x - ring_r - 4), round(y - ring_r - 4)
+            rx0, ry0 = max(0, ox), max(0, oy)
+            rx1, ry1 = min(SIZE[0], ox + ring_layer.width), min(SIZE[1], oy + ring_layer.height)
+            if rx0 < rx1 and ry0 < ry1:
+                sub_ring = ring_layer.crop((rx0 - ox, ry0 - oy, rx1 - ox, ry1 - oy))
+                base_reg = image.crop((rx0, ry0, rx1, ry1)).convert("RGBA")
+                image.paste(Image.alpha_composite(base_reg, sub_ring).convert("RGB"), (rx0, ry0))
+                draw = ImageDraw.Draw(image)
+        if node_id in threats or kind == "hostile":
             radius = 18 + 9*(.5+.5*math.sin((frame-discovery)/5))
-            draw.ellipse((x-radius, y-radius, x+radius, y+radius), outline="#F29D88", width=3)
-        _symbol(draw, x, y, kind, theme, max(.65, scale))
+            ring_color = "#F29D88" if kind == "hostile" else "#F2BD76"
+            draw.ellipse((x-radius, y-radius, x+radius, y+radius), outline=ring_color, width=3)
+        _symbol(draw, x, y, kind, theme, max(.65, scale) * pop_scale)
         if kind == "unconfirmed_pin" and TITLE_SAFE[0]+10 < x < TITLE_SAFE[2]-14 and TITLE_SAFE[1]+10 < y < TITLE_SAFE[3]-20:
             if x+9 <= compass[0] or x-6 >= compass[2] or y-12 >= compass[3] or y+14 <= compass[1]:
                 label(image, layout, "?", (x-5, y-11), 18, role="map_label")
