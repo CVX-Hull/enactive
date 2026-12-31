@@ -1,0 +1,350 @@
+"""Compose timed visual modes, preview sheets, and the delivered MP4."""
+
+import argparse
+import bisect
+import contextlib
+import json
+import math
+import os
+import shutil
+import subprocess
+import tempfile
+from functools import lru_cache
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageOps, ImageStat
+
+from .audio_mixer import measure_audio
+from .gameplay_view import FFMPEG, clip_frames, probe_media, render_gameplay
+from .icon_library import render_icon_chain, render_tile_layer_diagram, render_workbench
+from .map_renderer import render_terrain_map
+from .schema import (
+    ContractError, FPS, GAMEPLAY_KINDS, SAMPLE_RATE, SETTLE_S, SIZE, TITLE_SAFE,
+    load_timeline, local_path, read_document, require, sha256, validate_theme_pack, write_json,
+)
+from .surface_cards import (
+    ART, font, image_source, label, render_chapter_ribbon, render_diegetic_card,
+    render_feathered_subtitle, render_intro_stage, render_live_backdrop, render_metaphor_stage,
+    translucent,
+)
+
+OVERLAYS = {
+    "diegetic_card": render_diegetic_card, "intro_stage": render_intro_stage,
+    "metaphor_stage": render_metaphor_stage, "workbench": render_workbench,
+    "tile_layer_diagram": render_tile_layer_diagram,
+}
+LIVING_KINDS = {
+    "full_bleed_panel", "terrain_map", "gameplay_clip",
+    "workbench", "tile_layer_diagram",
+}
+
+
+def _ease(fraction):
+    p = min(1, max(0, fraction))
+    return 4 * p ** 3 if p < .5 else 1 - (-2 * p + 2) ** 3 / 2
+
+
+def _motion(shot, frame):
+    verb = shot["camera_verb"]
+    t = _ease((frame - shot["start_frame"]) / max(1, shot["end_frame"] - shot["start_frame"]
+                                                  - math.ceil(SETTLE_S * FPS)))
+    vx, vy = shot["travel_vector"]
+    if verb == "PUSH_IN":
+        return 1 + .09 * t, 0, 0
+    if verb == "PULL_BACK":
+        return 1.09 - .09 * t, 0, 0
+    if verb == "TRACK":
+        return 1.12, vx * t, vy * t
+    if verb == "PARALLAX_SHIFT":
+        return 1.08, .6 * (vx or 1) * t, .6 * vy * t
+    return 1, 0, 0
+
+
+def _view(image, motion, resample):
+    zoom, vx, vy = motion
+    if motion == (1, 0, 0):
+        return image
+    width, height = image.size
+    w, h = width / zoom, height / zoom
+    x, y = (width - w) * (.5 + vx / 2), (height - h) * (.5 + vy / 2)
+    return image.resize(image.size, resample, box=(x, y, x + w, y + h))
+
+
+@lru_cache(maxsize=16)
+def _panel(path):
+    return ImageOps.fit(image_source(path), SIZE, ART)
+
+
+def _frame(shot, frame, timeline, theme, scene, source=None):
+    payload, kind = shot["payload"], shot["kind"]
+    polarity = scene["polarity"]
+    colors = theme[polarity]
+    if kind in GAMEPLAY_KINDS:
+        image, layout = render_gameplay(shot, frame, theme, colors, source)
+    elif kind == "full_bleed_panel":
+        image = _view(_panel(payload["image_path"]), _motion(shot, frame), ART).copy()
+        layout = [{"rect": [0, 0, *SIZE], "role": "full_bleed_art"}]
+        if payload.get("title_overlay"):
+            label(image, layout, payload["title_overlay"], (560, 74), 64, "#F8EFE0",
+                  width=630, font_path=theme.get("fonts", {}).get("display"), role="title", stroke=3)
+    elif kind == "terrain_map":
+        image, layout = render_terrain_map(shot, frame, theme)
+    else:
+        backdrop = timeline["backdrops"][shot["backdrop_ref"]]
+        image = render_live_backdrop(backdrop["image_path"], polarity, theme)
+        layout = [{"rect": [0, 0, *SIZE], "role": "atmospheric_flank"}]
+        OVERLAYS[kind](image, layout, shot, frame, theme, colors)
+    chain = payload.get("icon_chain")
+    if chain:
+        render_icon_chain(image, layout, chain, payload.get("corner", "tr"), theme, frame)
+    if kind != "diegetic_card":
+        y = 455
+        for reveal in shot["reveals"]:
+            if frame >= reveal["onset_frame"]:
+                y += label(image, layout, reveal["text"], (82, y), 26, width=1060, stroke=2) + 10
+    if shot.get("identity_onset_frame", frame+1) <= frame < shot.get("identity_end_frame", frame):
+        name = timeline["contestant"]["display_name"]
+        width = math.ceil(ImageDraw.Draw(image).textlength(name, font=font(22)))
+        require(width <= 1080, "contestant identity exceeds Title-Safe")
+        badge_y = 116 if kind in GAMEPLAY_KINDS else 46
+        translucent(image, (66, badge_y, 104+width, badge_y+39))
+        label(image, layout, name, (84, badge_y+6), 22, role="identity")
+    for ribbon in timeline.get("chapter_ribbons", []):
+        if ribbon["start_frame"] <= frame < ribbon["end_frame"]:
+            render_chapter_ribbon(image, layout, ribbon, frame, theme, polarity)
+    return image, layout
+
+
+def _sheet(path, entries, width):
+    cols = min(3, max(1, len(entries)))
+    height = width * 9 // 16
+    stride = height + 76
+    sheet = Image.new("RGB", (cols * (width + 16) + 16, math.ceil(max(1, len(entries)) / cols) * stride + 16),
+                      "#171C21")
+    for index, (frame, shot, scene, sample) in enumerate(entries):
+        x, y = 16 + index % cols * (width + 16), 16 + index // cols * stride
+        sheet.paste(frame.resize((width, height), Image.Resampling.LANCZOS), (x, y))
+        labels = (shot["shot_id"], f"{shot['kind']}  ·  {sample / FPS:.2f}s",
+                  f"{scene['polarity']}  ·  {shot['camera_verb']}")
+        draw = ImageDraw.Draw(sheet)
+        for line_index, line in enumerate(labels):
+            face = font(18)
+            if draw.textlength(line, font=face) > width:
+                line += "…"
+                while draw.textlength(line, font=face) > width:
+                    line = line[:-2] + "…"
+            draw.text((x, y + height + 2 + line_index * 22), line, font=face, fill="#EAE4D3")
+    with Path(path).open("xb") as stream:
+        sheet.save(stream, format="PNG")
+
+
+def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio):
+    shots = timeline["shots"]
+    total = timeline["total_frames"]
+    return {
+        "flat_slide_pct": sum(shot["end_frame"]-shot["start_frame"] for shot in shots
+                              if shot["kind"] in OVERLAYS and not shot.get("backdrop_ref")) / total,
+        "living_visual_pct": sum(shot["end_frame"]-shot["start_frame"] for shot in shots
+                                 if shot["kind"] in LIVING_KINDS) / total,
+        "max_static_hold_s": static_hold / FPS,
+        "min_crop_ratio": min_crop_ratio,
+        "panel_count": sum(shot["kind"] == "full_bleed_panel" for shot in shots),
+        "clip_count": sum(shot["kind"] == "gameplay_clip" for shot in shots),
+        "map_count": sum(shot["kind"] == "terrain_map" for shot in shots),
+        "icon_count": sum(len(row["icon_ids"]) for row in shot_records),
+    }
+
+
+def _preview_static(shot):
+    p = shot["payload"]
+    if (p.get("clip_path") or shot["kind"] == "metaphor_stage"
+            or (shot["kind"] == "full_bleed_panel" and shot["camera_verb"] != "HOLD")):
+        return 0
+    points = {shot["start_frame"], shot["end_frame"]}
+    for items in (shot["reveals"], *(p.get(key, []) for key in
+                  ("frames", "steps", "slots", "icon_chain", "proof_chips"))):
+        points.update(item["onset_frame"] for item in items)
+    intervals = []
+    for segment in p.get("segments", []):
+        start, end = segment["start_frame"], segment["end_frame"]
+        if segment.get("kind") == "threat":
+            end = shot["end_frame"]
+        points.update((start, end))
+        intervals.append((start, end))
+    points = sorted(points)
+    return max((b-a for a, b in zip(points, points[1:])
+                if not any(start <= a < end for start, end in intervals)), default=0)
+
+
+def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
+                  audio_telemetry=None, animatic_only=False, allow_existing_dir=False):
+    """Render one settled preview per shot or encode the full measured episode."""
+    from .audit_checks import (
+        audit_pre_render, check_brightness_envelope, check_cinema_metrics, check_layout_and_typography,
+    )
+
+    timeline = load_timeline(timeline_path)
+    digest = sha256(timeline_path)
+    theme_root = Path(theme_pack).resolve().parent if isinstance(theme_pack, (str, Path)) else None
+    theme_pack = read_document(theme_pack)
+    validate_theme_pack(theme_pack)
+    if theme_root is not None:
+        atlas = theme_pack.get("icon_atlas", {})
+        if atlas.get("atlas_path"):
+            atlas["atlas_path"] = local_path(atlas["atlas_path"], theme_root)
+        for key, path in theme_pack.get("fonts", {}).items():
+            if path:
+                theme_pack["fonts"][key] = local_path(path, theme_root)
+    pre = audit_pre_render(timeline_path)
+    require(pre["passed"], f"pre-render audit failed: {pre['hard_failures']}")
+    min_crop_ratio = next(check["min_crop_ratio"] for check in pre["checks"] if check["check"] == "crop_sanity")
+    if not animatic_only:
+        require(audio_telemetry and master_wav and audio_telemetry["timeline_sha256"] == digest
+                and audio_telemetry["wav_sha256"] == sha256(master_wav),
+                "audio master was produced from a different timeline or has changed")
+    output = Path(output_dir).resolve()
+    if not allow_existing_dir:
+        require(not output.exists() or (output.is_dir() and not any(output.iterdir())),
+                f"compose output directory must be fresh and empty: {output}")
+    output.mkdir(parents=True, exist_ok=True)
+    mp4 = output / "episode.mp4"
+    scenes = {scene["scene_id"]: scene for scene in timeline["color_script"]}
+    subtitles = timeline["subtitles"]
+    subtitle_starts = [sub["start_s"] for sub in subtitles]
+    shot_records, previews = [], []
+    outgoing = None
+    max_hold = hold = 0
+    last_signature = None
+
+    def render(encoder=None):
+        nonlocal outgoing, max_hold, hold, last_signature
+        for shot in timeline["shots"]:
+            scene = scenes[shot["scene_id"]]
+            colors = theme_pack[scene["polarity"]]
+            first, last = shot["start_frame"], shot["end_frame"]-1
+            samples = [last] if animatic_only else range(first, last+1)
+            clip = clip_frames(shot, last if animatic_only else None) if shot["payload"].get("clip_path") else None
+            states, icons = {}, set()
+            crop_ratio = 1
+            history = None
+            with contextlib.closing(clip) if clip else contextlib.nullcontext():
+                for frame in samples:
+                    image, layout = _frame(shot, frame, timeline, theme_pack, scene, next(clip) if clip else None)
+                    history = image
+                    if not animatic_only:
+                        signature = image.resize((64, 36), Image.Resampling.BOX).tobytes()
+                        hold = hold+1 if signature == last_signature else 1
+                        max_hold = max(max_hold, hold)
+                        last_signature = signature
+                    step, transition = frame-first, shot["transition_frames"]
+                    if not animatic_only and step < transition:
+                        p = step / (transition-1)
+                        if shot["transition_in"] == "dissolve":
+                            image = Image.blend(outgoing, image, p)
+                        else:
+                            dark = Image.new("RGB", SIZE, colors["dip"])
+                            image = (Image.blend(outgoing, dark, 2*p) if p <= .5
+                                     else Image.blend(dark, image, 2*p-1))
+                    else:
+                        image = image.copy()
+                    sub = bisect.bisect_right(subtitle_starts, frame/FPS)-1
+                    if sub >= 0 and frame/FPS < subtitles[sub]["end_s"]:
+                        render_feathered_subtitle(image, layout, subtitles[sub], theme_pack)
+                    signature = json.dumps(layout, sort_keys=True)
+                    states.setdefault(signature, {"first_frame": frame, "elements": layout})
+                    for element in layout:
+                        if element["role"] == "icon":
+                            icons.add(element["icon_id"])
+                        if "crop_ratios" in element:
+                            crop_ratio = min(crop_ratio, *element["crop_ratios"])
+                    if encoder:
+                        encoder.stdin.write(image.tobytes())
+                    if frame == last:
+                        previews.append((image, shot, scene, frame))
+            outgoing = history
+            shot_records.append({
+                "shot_id": shot["shot_id"], "kind": shot["kind"], "camera_verb": shot["camera_verb"],
+                "start_frame": first, "end_frame": last+1, "settled_frame": last,
+                "transition_in": shot["transition_in"], "transition_frames": shot["transition_frames"],
+                "settled_brightness": ImageStat.Stat(image.convert("L")).mean[0],
+                "min_crop_ratio": crop_ratio, "icon_ids": sorted(icons),
+                "layout_states": list(states.values()),
+            })
+
+    if animatic_only:
+        render()
+        max_hold = max(map(_preview_static, timeline["shots"]))
+    else:
+        staging = Path(tempfile.mkdtemp(prefix=".episode-", dir=output))
+        staged_mp4 = staging / "episode.mp4"
+        cmd = [*FFMPEG, "-n", "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "1280x720",
+               "-framerate", str(FPS), "-i", "-", "-protocol_whitelist", "file,pipe", "-i", str(Path(master_wav).resolve()),
+               "-map", "0:v", "-map", "1:a", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+               "-c:v", "libx264", "-crf", "17", "-preset", "veryfast", "-threads", "4",
+               "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+               "-c:a", "aac", "-b:a", "256k", "-ar", str(SAMPLE_RATE), "-ac", "2",
+               "-map_metadata", "-1", "-movflags", "+faststart", str(staged_mp4)]
+        try:
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE) as encoder:
+                try:
+                    render(encoder)
+                finally:
+                    encoder.stdin.close()
+                require(encoder.wait() == 0, "MP4 encoding failed")
+            try:
+                os.link(staged_mp4, mp4)
+            except FileExistsError:
+                raise ContractError(f"refusing to overwrite existing output: {mp4}") from None
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    manifest = {
+        "schema": "animatic_manifest/1" if animatic_only else "render_manifest/2",
+        "timeline_sha256": digest, "fps": FPS, "size": list(SIZE), "title_safe": list(TITLE_SAFE),
+        "frame_count": timeline["total_frames"], "shots": shot_records,
+        "cinema_metrics": _cinema_metrics(timeline, shot_records, max_hold, min_crop_ratio),
+    }
+    layout_check = check_layout_and_typography(timeline, manifest)
+    require(not layout_check["hard_failures"], f"render layout failed: {layout_check['hard_failures']}")
+    manifest["cinema_advisories"] = check_cinema_metrics(manifest)["advisories"]
+    if animatic_only:
+        for before, after in zip(shot_records, shot_records[1:]):
+            jump = abs(before["settled_brightness"] - after["settled_brightness"])
+            if after["transition_in"] == "hard_cut" and jump > 45:
+                manifest["cinema_advisories"].append(f"{after['shot_id']}: estimated brightness jump {jump:.2f}")
+        _sheet(output / "animatic_contact_sheet.png", previews, 640)
+        _sheet(output / "animatic_360px_sheet.png", previews, 360)
+        write_json(output / "animatic_manifest.json", manifest, exclusive=True)
+        return manifest
+
+    _sheet(output / "contact_sheet.png", previews, 384)
+    _sheet(output / "mobile_360px_sheet.png", previews, 360)
+    proof_entries = [entry for entry in previews if entry[1]["kind"] in GAMEPLAY_KINDS | {"diegetic_card"}]
+    _sheet(output / "proofs_sheet.png", proof_entries, 384)
+    manifest.update(
+        mp4_sha256=sha256(mp4), receipts=timeline.get("receipts", {}),
+        audio={**audio_telemetry, "mp4": measure_audio(mp4)}, media=probe_media(mp4),
+        brightness=check_brightness_envelope(timeline, mp4)["transitions"],
+    )
+    write_json(output / "render_manifest.json", manifest, exclusive=True)
+    return manifest
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("timeline")
+    parser.add_argument("output_dir")
+    parser.add_argument("--theme-pack", required=True, help="local theme_pack/2 JSON")
+    parser.add_argument("--master-wav")
+    parser.add_argument("--audio-telemetry")
+    parser.add_argument("--animatic-only", action="store_true")
+    args = parser.parse_args(argv)
+    telemetry = read_document(args.audio_telemetry) if args.audio_telemetry else None
+    if not args.animatic_only and not (args.master_wav and telemetry):
+        parser.error("encoding requires --master-wav and --audio-telemetry")
+    compose_video(args.timeline, args.master_wav, args.theme_pack, args.output_dir,
+                  audio_telemetry=telemetry, animatic_only=args.animatic_only)
+
+
+if __name__ == "__main__":
+    main()
