@@ -33,8 +33,9 @@ the [archive](owner-decisions-archive.md).
   to 2,000 characters and link to the current page that owns any detailed standing
   specification.
 - **Evidence** links the record, ADR, page or issue that holds the detail.
-- **Names.** Where practical, a row describes a coding agent, provider or model by role ([naming guidance](../standards/documentation.md#coding-agents-providers-and-models)); prose neutrality in this log is a review convention, not a regex gate (`#1740`).
-  words name one, a bracketed description stands in for the name
+- **Names.** A row describes a coding agent, provider or model by role, not by name
+  ([naming rule](../standards/documentation.md#coding-agents-providers-and-models)).
+  Where the owner's quoted words name one, a bracketed description stands in for the name
   ([decision](#no-agent-provider-or-model-named-outside-operations)).
 
 Rows dated before 13 November 2026 were collected on that day from the dated records,
