@@ -25,7 +25,7 @@ scope: 'Milestone #18 ($0, zero live game launches): offline #1690 cross-world t
      - `235c330787a74adf9bb5c2f05ec43c0e-6771.png` (`1:37:36 PM`, `Weight : 26.2/99.2 lbs`): `Wield: coffee pot > 7 water`.
    - **Uptake vs. causal power (`C-STUDY`):** Paid `#1690` cross-world reuse remains **parked** under `P-ISOLATION` until separate owner approval. A single seeded sitting (`~$5`) can test **one instance of uptake and execution**, never causal survival benefit.
 2. **Part B (`#1602`, `$0`) — 40-hour Outcome Review (`2,400 m` baseline) and `$200` standing ceiling:**
-   - **Occupied lead time across all `75` open and closed issues carrying `Lead time #1602`** (`74` live-recomputed pre-`#1735` across `803` issues, `0` unparsed, plus `#1735` itself estimated as `memory 15m | shared 25m`): **`1,844 / 2,400 m` (`76.83%` used; `556 m` remaining)** — `636 m` measured (`34.49%`) and `1,208 m` estimated (`65.51%`). Of the `74` pre-`#1735` source lines, `60` are estimated-only, `11` measured-only (counting explicit `memory 0m measured` on `#1704`), and `3` mixed (`#445`, `#1622`, `#1648`); including `#1735`'s draft estimate gives `61` estimated-only, `11` measured-only, and `3` mixed across `75` entries. `PR #1699` remains unmeasured on `#445`.
+   - **Occupied lead time across `74` live issue lines and the `#1735` draft estimate (`75` entries)** (`74` live-recomputed pre-`#1735` across `803` issues, `0` unparsed, plus `#1735` itself estimated as `memory 15m | shared 25m`): **`1,844 / 2,400 m` (`76.83%` used; `556 m` remaining)** — `636 m` measured (`34.49%`) and `1,208 m` estimated (`65.51%`). Of the `74` pre-`#1735` source lines, `60` are estimated-only, `11` measured-only (counting explicit `memory 0m measured` on `#1704`), and `3` mixed (`#445`, `#1622`, `#1648`); including `#1735`'s draft estimate gives `61` estimated-only, `11` measured-only, and `3` mixed across `75` entries. `PR #1699` remains unmeasured on `#445`.
    - **`shared` overage noted honestly:** `shared` sits at **`340 / 240 m` (`-100 m`, `18.44%` vs. `10%` target)** due to repeated milestone sealing, evaluation, archive, dependency, and review-fix closeouts across Milestones `#14`–`#18`. All other active buckets stayed inside target (`gameplay` `1,052 / 1,080 m`, `memory` `153 / 360 m`, `responsiveness` `149 / 480 m`, `spectator` `150 / 240 m`; `video` and `second` stayed at `0%` / `0 m`).
    - **Cumulative standing API spend (`2026-12-29` `$200.00` ceiling):** Milestone `#14` (`$13.721244975`) + `#15` (`$19.60049505`) + `#16` (`$15.41128285`) + `#17` (`$12.058266475`) + `#18` (`$0.00`) = **`$60.791289350 / $200.00` (`30.40%` used; `$139.208710650` remaining, `$0.00` unresolved exposure)**. All prior authorizations are revoked.
 
@@ -43,7 +43,7 @@ scope: 'Milestone #18 ($0, zero live game launches): offline #1690 cross-world t
 
 ### Fisher exact two-sided minimum attainable *p* and illustrative power
 
-Assuming `~$5` per fresh single sitting (`~$10` per paired treated-vs.-empty-control replicate). Minimum attainable *p* occurs only at complete separation (`k = n` vs. `k = 0`). Illustrative power uses two-sided Fisher exact `α = 0.05` under independent `20%` vs. `80%` binary success rates (non-monotonic due to discreteness):
+Assuming `~$5` per fresh single sitting (`~$10` per paired treated-vs.-empty-control replicate). For `n >= 2`, minimum attainable *p* occurs at complete separation (`k = n` vs. `k = 0`); at `1 vs. 1`, every outcome yields `p = 1.0000`. Illustrative power uses two-sided Fisher exact `α = 0.05` under independent `20%` vs. `80%` binary success rates (non-monotonic due to discreteness):
 
 | Starts per arm (`n vs. n`) | Min. attainable two-sided `p` (`2 / C(2n, n)`) | Exact power (`20% vs. 80%`, `α = 0.05`) | Rough API cost | Claim supported |
 | ---: | ---: | ---: | ---: | --- |
@@ -58,7 +58,7 @@ Assuming `~$5` per fresh single sitting (`~$10` per paired treated-vs.-empty-con
 
 ## Part B — 40-hour `#1602` outcome review (Milestones `#1`–`#17`)
 
-### Occupied lead-time rollup (`Lead time #1602`, `75` issues incl. `#1735`)
+### Occupied lead-time rollup (`Lead time #1602`, `75` entries incl. `#1735` draft estimate)
 
 | Bucket | Target | Recorded (meas / est) | Share of used | Remaining vs. cap |
 | --- | --- | ---: | ---: | ---: |
