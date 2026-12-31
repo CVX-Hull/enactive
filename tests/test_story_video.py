@@ -205,15 +205,16 @@ def rendered(episode_bundle, theme_pack):
     folder, _, _, timeline_path = episode_bundle
     wav = folder / "master.wav"
     audio = mix_audio(timeline_path, wav)
-    manifest = compose_video(timeline_path, wav, theme_pack, folder, audio_telemetry=audio)
-    return folder, timeline_path, manifest
+    out = folder / "rendered"
+    manifest = compose_video(timeline_path, wav, theme_pack, out, audio_telemetry=audio)
+    return folder, out, timeline_path, manifest
 
 
 @requires_ffmpeg
 def test_end_to_end(rendered):
-    folder, timeline_path, manifest = rendered
+    folder, out, timeline_path, manifest = rendered
     timeline = read_document(timeline_path)
-    report = audit.audit_post_render(timeline_path, folder / "episode.mp4", folder / "render_manifest.json",
+    report = audit.audit_post_render(timeline_path, out / "episode.mp4", out / "render_manifest.json",
                                      master_wav=folder / "master.wav", output_path=folder / "audit.json")
     assert report["passed"], report["hard_failures"]
     assert len(report["checks"]) >= 10
@@ -221,10 +222,10 @@ def test_end_to_end(rendered):
     assert manifest["audio"]["buses"]["INTERFACE"] is None
     assert len(manifest["brightness"]) == 2
     assert len(manifest["audio"]["zones"]) == 2
-    assert manifest["mp4_sha256"] == sha256(folder / "episode.mp4")
-    assert (folder / "episode.mp4").read_bytes().find(b"moov") < (folder / "episode.mp4").read_bytes().find(b"mdat")
+    assert manifest["mp4_sha256"] == sha256(out / "episode.mp4")
+    assert (out / "episode.mp4").read_bytes().find(b"moov") < (out / "episode.mp4").read_bytes().find(b"mdat")
     for name in ("contact_sheet.png", "proofs_sheet.png", "mobile_360px_sheet.png"):
-        with Image.open(folder / name) as image:
+        with Image.open(out / name) as image:
             assert image.height > 202
             if name.startswith("mobile"):
                 assert image.width == 3 * (360 + 16) + 16
@@ -341,7 +342,7 @@ def test_flashbang_from_encoded_frames(work):
 
 @requires_ffmpeg
 def test_geometry_mutations(rendered):
-    _, timeline_path, manifest = rendered
+    _, _, timeline_path, manifest = rendered
     timeline = read_document(timeline_path)
     mutant = copy.deepcopy(manifest)
     elements = mutant["shots"][0]["layout_states"][0]["elements"]
@@ -372,7 +373,7 @@ def test_neutrality_mutation(work, module):
 
 @requires_ffmpeg
 def test_measurement_mutations(rendered):
-    _, timeline_path, manifest = rendered
+    _, _, timeline_path, manifest = rendered
     timeline = read_document(timeline_path)
     audio = copy.deepcopy(manifest["audio"])
     audio["mp4"]["true_peak_dbtp"] = -1.499999
@@ -636,11 +637,11 @@ def test_all_modes_share_animatic_and_encoded_timeline(episode_bundle, theme_pac
               payload={"title": "Workbench", "slots": [{"icon_id": "plank", "slot": 0},
                                                        {"icon_id": "tools", "state": "target"}]}),
     ]
+    animatic_dir = folder / "all-modes-animatic"
     target = folder / "all-modes"
-    target.mkdir()
-    path = compile_timeline(mutant, target / "resolved_timeline.json", asset_root=folder)
-    preview = compose_video(path, None, theme_pack, target, animatic_only=True)
-    wav = target / "master.wav"
+    path = compile_timeline(mutant, folder / "all-modes-timeline.json", asset_root=folder)
+    preview = compose_video(path, None, theme_pack, animatic_dir, animatic_only=True)
+    wav = folder / "all-modes-master.wav"
     audio = mix_audio(path, wav)
     manifest = compose_video(path, wav, theme_pack, target, audio_telemetry=audio)
     result = audit.audit_post_render(path, target / "episode.mp4", manifest, master_wav=wav)
@@ -1513,3 +1514,204 @@ def test_freeze_v2_round_trip_with_editorial_compiler(tmp_path):
     assert direction["speech_turns"][0]["id"] == "t01_open"
     assert Path(direction["speech_turns"][0]["audio_path"]).is_file()
     assert measurements is not None and "t01_open" in measurements
+
+
+def test_historical_direct_payload_bypass_and_extra_receipts_blocked(tmp_path, monkeypatch):
+    run_dir, archive_index, _ = _build_sealed_v2_session(tmp_path, monkeypatch, "f" * 32)
+    fake_img = tmp_path / "forged.png"
+    Image.new("RGB", (320, 180), "#223344").save(fake_img)
+    _tone(tmp_path / "t1.wav", 3.0, 400, 0.1)
+    write_json(tmp_path / "t1.json", {"words": [{"word": "Start", "start_s": 0.1, "end_s": 0.6}]})
+
+    base = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "historical",
+        "historical_sessions": {"s01": str(run_dir.relative_to(tmp_path))},
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Start", "verbatim": False, "source_ref": None,
+             "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100},
+        ],
+    }
+
+    # Direct gameplay_spotlight payload without session/capture keys fails closed.
+    spot = copy.deepcopy(base)
+    spot["shots"] = [{
+        "shot_id": "raw_spot", "kind": "gameplay_spotlight", "start": {"turn": "t1"},
+        "payload": {"image_path": str(fake_img), "context_frames": 18,
+                    "proof_chips": [{"source_path": str(fake_img), "roi": [1, 1, 10, 10], "callout": "Test"}]},
+    }]
+    with pytest.raises(ContractError, match="not verified by historical_sessions"):
+        compile_editorial_plan(spot, asset_root=tmp_path, archive_index=archive_index)
+
+    # Direct gameplay_clip payload with raw frames or raw clip_path fails closed.
+    clip_frames = copy.deepcopy(base)
+    clip_frames["shots"] = [{
+        "shot_id": "raw_clip", "kind": "gameplay_clip", "start": {"turn": "t1"},
+        "payload": {"frames": [{"image_path": str(fake_img)}, {"image_path": str(fake_img)}]},
+    }]
+    with pytest.raises(ContractError, match="not verified by historical_sessions"):
+        compile_editorial_plan(clip_frames, asset_root=tmp_path, archive_index=archive_index)
+
+    clip_mp4 = copy.deepcopy(base)
+    clip_mp4["shots"] = [{
+        "shot_id": "raw_mp4", "kind": "gameplay_clip", "start": {"turn": "t1"},
+        "payload": {"clip_path": "video.mp4"},
+    }]
+    with pytest.raises(ContractError, match="not raw clip_path"):
+        compile_editorial_plan(clip_mp4, asset_root=tmp_path, archive_index=archive_index)
+
+    # extra_receipts cannot self-attest source:/op: capture refs.
+    extra = copy.deepcopy(base)
+    extra["extra_receipts"] = [{"ref": "source:forged-1", "path": "forged.png"}]
+    extra["shots"] = [{"shot_id": "m1", "kind": "terrain_map", "start": {"turn": "t1"},
+                       "payload": {"map_spec": {"nodes": []}}}]
+    with pytest.raises(ContractError, match="extra_receipts cannot self-attest"):
+        compile_editorial_plan(extra, asset_root=tmp_path, archive_index=archive_index)
+
+    # Unverified source: ref in entity_registry fails closed.
+    reg = copy.deepcopy(base)
+    reg["entity_registry"] = {"schema": "entity_registry/2", "entities": {
+        "char:hero": {"variants": {"v1": {
+            "valid_clock_range": [0, 200],
+            "event_evidence_refs": ["source:unverified-9"],
+            "appearance_refs": ["appearance:portrait"],
+        }}},
+    }}
+    reg["shots"] = [{"shot_id": "m1", "kind": "terrain_map", "start": {"turn": "t1"},
+                     "payload": {"map_spec": {"nodes": []}}}]
+    with pytest.raises(ContractError, match="unverified historical event_evidence_refs"):
+        compile_editorial_plan(reg, asset_root=tmp_path, archive_index=archive_index)
+
+
+def test_evidence_adapter_reads_current_campaign_run_20(tmp_path):
+    from tests.test_evaluation_core import F, Run
+
+    run = Run(tmp_path / "runs" / "current")
+    actor = run.actor()
+    run.step(actor, "observe", [], F("in_play", 3600))
+    run.step(actor, "observe", [], F("in_play", 3660))
+    run_dir = run.finish()
+    manifest, loaded = load_historical_session(run_dir)
+    assert manifest["schema"] == "campaign-run/20"
+    assert len(loaded.operations) == 2
+    receipts = historical_source_receipts(run_dir)
+    assert len(receipts) == 2
+    for ref, entry in receipts.items():
+        assert ref.startswith("source:")
+        assert Path(entry["path"]).resolve().is_relative_to(run_dir.resolve())
+        assert sha256(entry["path"]) == entry["sha256"]
+
+
+def test_relative_clip_root_ignores_cwd(tmp_path, monkeypatch):
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+    frame1 = clips_dir / "f1.png"
+    frame2 = clips_dir / "f2.png"
+    Image.new("RGB", (320, 180), "#203040").save(frame1)
+    Image.new("RGB", (320, 180), "#405060").save(frame2)
+    _tone(tmp_path / "t1.wav", 2.0, 400, 0.1)
+    write_json(tmp_path / "t1.json", {"words": [{"word": "Go", "start_s": 0.1, "end_s": 0.5}]})
+    other_cwd = tmp_path / "other"
+    other_cwd.mkdir()
+
+    plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "synthetic_fixture",
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "assets": {"clip_root": "clips"},
+        "clip_manifest": {"clips": {"c1": {"frame_count": 2, "frames": [
+            {"source_id": "f1", "rel_path": "f1.png", "sha256": sha256(frame1)},
+            {"source_id": "f2", "rel_path": "f2.png", "sha256": sha256(frame2)},
+        ]}}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Go", "verbatim": False, "source_ref": None,
+             "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 1},
+        ],
+        "shots": [{"shot_id": "clip", "kind": "gameplay_clip", "start": {"turn": "t1"}, "clip_key": "c1"}],
+    }
+    monkeypatch.chdir(other_cwd)
+    direction, _, _ = compile_editorial_plan(plan, asset_root=tmp_path)
+    assert direction["shots"][0]["payload"]["frames"][0]["image_path"] == str(frame1.resolve())
+
+
+def test_tts_custom_urlopen_redirects_casefold_ids_and_malformed_json(tmp_path):
+    import io
+    import urllib.error
+
+    class _Resp:
+        def __init__(self, status=200, url="https://api.elevenlabs.io/v1/test", headers=None, body=b"{}"):
+            self.status = status
+            self._url = url
+            self.headers = headers or {}
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def geturl(self):
+            return self._url
+
+        def read(self):
+            return self._body
+
+    # 302 response object from custom urlopen is rejected.
+    with pytest.raises(ContractError, match="redirect"):
+        speech_synthesis._api_json(
+            "k", "POST", "/v1/test", {"text": "hi"},
+            urlopen=lambda req, timeout=90: _Resp(status=302, headers={"Location": "https://evil.example/steal"}),
+        )
+
+    # Silent redirect changing final URL origin is rejected.
+    with pytest.raises(ContractError, match="redirect"):
+        speech_synthesis._api_json(
+            "k", "POST", "/v1/test", {"text": "hi"},
+            urlopen=lambda req, timeout=90: _Resp(status=200, url="https://evil.example/steal"),
+        )
+
+    # HTTPError 302 is rejected without forwarding.
+    def redir_err(req, timeout=90):
+        raise urllib.error.HTTPError(req.full_url, 302, "Found", {"Location": "https://evil.example"}, io.BytesIO(b""))
+
+    with pytest.raises(ContractError, match="redirect"):
+        speech_synthesis._api_json("k", "POST", "/v1/test", {"text": "hi"}, urlopen=redir_err)
+
+    # Malformed UTF-8 and malformed JSON never leak raw bytes.
+    for raw in (b"\xff\xfeSECRET-BYTES", b"{SECRET-JSON"):
+        with pytest.raises(ContractError) as exc_info:
+            speech_synthesis._api_json(
+                "k", "POST", "/v1/test", {"text": "hi"},
+                urlopen=lambda req, timeout=90, body=raw: _Resp(body=body),
+            )
+        assert str(exc_info.value) == "Invalid TTS JSON response"
+        assert "SECRET" not in str(exc_info.value)
+
+    # Case-folded duplicate turn IDs rejected before credential lookup.
+    with pytest.raises(ContractError, match="case-insensitive"):
+        speech_synthesis.synthesize_turns(
+            [{"turn_id": "TurnA", "speaker": "host", "text": "A"},
+             {"turn_id": "turna", "speaker": "host", "text": "B"}],
+            {"host": {"role": "narrator", "voice_id": "voice-a"}},
+            tmp_path / "casefold",
+            key_resolver=lambda _: (_ for _ in ()).throw(AssertionError("should not resolve key")),
+        )
+
+
+def test_compose_refuses_non_empty_output_dir(pure_bundle, theme_pack):
+    folder, _, _, timeline_path = pure_bundle
+    occupied = folder / "occupied-compose"
+    occupied.mkdir()
+    (occupied / "existing.txt").write_text("keep")
+    with pytest.raises(ContractError, match="fresh and empty"):
+        compose_video(timeline_path, None, theme_pack, occupied, animatic_only=True)

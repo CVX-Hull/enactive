@@ -52,14 +52,15 @@ def _validate_api_base(api_base: str) -> str:
 
 
 def _validate_turn_ids(turns: Sequence[Mapping[str, object]]) -> list[str]:
-    seen: set[str] = set()
+    seen_folded: set[str] = set()
     ids: list[str] = []
     for turn in turns:
         raw = turn.get("turn_id") or turn.get("id")
         require(isinstance(raw, str) and bool(_SAFE_TURN_ID.fullmatch(raw)) and ".." not in raw,
                 f"invalid speech turn ID {raw!r}")
-        require(raw not in seen, f"duplicate speech turn ID {raw!r}")
-        seen.add(raw)
+        folded = raw.casefold()
+        require(folded not in seen_folded, f"duplicate speech turn ID (case-insensitive) {raw!r}")
+        seen_folded.add(folded)
         ids.append(raw)
     return ids
 
@@ -192,6 +193,18 @@ def _probe_audio_duration(path: str | Path) -> float:
     return float(json.loads(out)["streams"][0]["duration"])
 
 
+def _response_origin(url: str) -> None:
+    parsed = urllib.parse.urlsplit(url)
+    require(
+        parsed.scheme == APPROVED_API_ORIGIN[0]
+        and parsed.hostname == APPROVED_API_ORIGIN[1]
+        and parsed.port == APPROVED_API_ORIGIN[2]
+        and parsed.username is None
+        and parsed.password is None,
+        "TTS HTTP redirect is forbidden",
+    )
+
+
 def _api_json(
     key: str,
     method: str,
@@ -212,11 +225,28 @@ def _api_json(
     try:
         with transport(req, timeout=90) as resp:
             hdrs = {k.lower(): v for k, v in resp.headers.items()}
-            return json.loads(resp.read().decode()), hdrs
+            status = getattr(resp, "status", None)
+            if status is None and hasattr(resp, "getcode"):
+                status = resp.getcode()
+            if status is not None and 300 <= int(status) < 400:
+                raise ContractError(f"TTS HTTP redirect ({status}) is forbidden")
+            if hasattr(resp, "geturl"):
+                final_url = resp.geturl()
+                if isinstance(final_url, str) and final_url:
+                    _response_origin(final_url)
+            raw_bytes = resp.read()
     except urllib.error.HTTPError as err:
+        if 300 <= err.code < 400:
+            raise ContractError(f"TTS HTTP redirect ({err.code}) is forbidden") from None
         req_id = err.headers.get("request-id") if err.headers is not None else None
         suffix = f" (request-id={req_id})" if req_id else ""
-        raise ContractError(f"TTS HTTP {err.code} on {method} {path}{suffix}") from err
+        raise ContractError(f"TTS HTTP {err.code} on {method} {path}{suffix}") from None
+    try:
+        decoded = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        raise ContractError("Invalid TTS JSON response") from None
+    require(isinstance(decoded, dict), "Invalid TTS JSON response")
+    return decoded, hdrs
 
 
 def synthesize_turns(

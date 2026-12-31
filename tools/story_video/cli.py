@@ -118,14 +118,15 @@ def _cmd_build(args) -> int:
     write_json(out / "pre_render_audit.json", pre, exclusive=True)
     require(pre["passed"], f"pre-render audit failed: {pre['hard_failures']}")
     if args.animatic_only:
-        compose_video(timeline_path, None, args.theme_pack, out, animatic_only=True)
+        compose_video(timeline_path, None, args.theme_pack, out,
+                      animatic_only=True, allow_existing_dir=True)
         return 0
     wav_path = out / "master.wav"
     audio = mix_audio(timeline_path, wav_path, speech_gains_db=gains)
     write_json(out / "audio_telemetry.json", audio, exclusive=True)
     manifest = compose_video(
         timeline_path, wav_path, args.theme_pack, out,
-        audio_telemetry=audio, animatic_only=False,
+        audio_telemetry=audio, animatic_only=False, allow_existing_dir=True,
     )
     post = audit_post_render(
         timeline_path, out / "episode.mp4", manifest,

@@ -274,24 +274,33 @@ def compile_editorial_plan(
         source_path.parent if source_path is not None else Path.cwd()
     )
     assets = dict(data.get("assets") or {})
-    clip_root = Path(assets["clip_root"]).resolve() if assets.get("clip_root") else root
     if assets.get("clip_root"):
+        raw_clip_root = Path(assets["clip_root"])
+        clip_root = raw_clip_root.resolve() if raw_clip_root.is_absolute() else (root / raw_clip_root).resolve()
         require(clip_root.is_relative_to(root), f"clip_root escapes asset_root {root}: {assets['clip_root']}")
+    else:
+        clip_root = root
     excluded = {tuple(map(str, pair)) for pair in assets.get("excluded_captures", ())}
     default_crop = assets.get("gameplay_crop")
 
     session_receipts: dict[str, dict[str, dict[str, str]]] = {}
+    session_dirs: list[Path] = []
     if data.get("historical_sessions"):
         require(isinstance(data["historical_sessions"], Mapping), "historical_sessions must be an object")
+        for raw_dir in data["historical_sessions"].values():
+            cand = Path(raw_dir)
+            session_dirs.append(cand.resolve() if cand.is_absolute() else (root / cand).resolve())
         session_receipts = resolve_historical_sessions(
             data["historical_sessions"], root=root, index=archive_index,
         )
     all_session_receipts: dict[str, dict[str, str]] = {}
+    verified_by_path: dict[str, tuple[str, dict[str, str]]] = {}
     for session_map in session_receipts.values():
         for ref, row in session_map.items():
             require(ref not in all_session_receipts or all_session_receipts[ref] == row,
                     f"inconsistent historical session receipt {ref}")
             all_session_receipts[ref] = row
+            verified_by_path[row["path"]] = (ref, row)
 
     references: dict[str, dict] = {}
     if data.get("ref_index") is not None:
@@ -388,17 +397,42 @@ def compile_editorial_plan(
             return str(_resolve_plan_path(mapping[key], root))
         return str(_resolve_plan_path(key, root))
 
+    def _is_in_session_dir(resolved: Path) -> bool:
+        return any(resolved.is_relative_to(base) for base in session_dirs)
+
+    def require_historical_capture(raw_path: str | Path, label: str) -> str:
+        resolved = _resolve_plan_path(raw_path, root)
+        hit = verified_by_path.get(str(resolved))
+        require(hit is not None,
+                f"{label}: historical gameplay capture is not verified by historical_sessions: {resolved}")
+        ref, row = hit
+        actual = sha256(resolved)
+        require(actual == row["sha256"], f"{label}: SHA-256 mismatch for historical capture {resolved}")
+        verified = {"path": row["path"], "sha256": row["sha256"]}
+        require(ref not in receipts or receipts[ref] == verified, f"inconsistent receipt {ref}")
+        receipts[ref] = verified
+        return ref
+
+    def lock_extra(ref: str, path: str | Path, digest: str | None = None) -> str:
+        if source_mode == "historical":
+            require(not ref.startswith(("source:", "op:")),
+                    f"extra_receipts cannot self-attest historical capture ref {ref}")
+            resolved = _resolve_plan_path(path, root)
+            require(str(resolved) not in verified_by_path and not _is_in_session_dir(resolved),
+                    f"extra_receipts cannot self-attest historical session file {resolved}")
+        return lock(ref, path, digest)
+
     extra = data.get("extra_receipts") or {}
     if isinstance(extra, list):
         for item in extra:
             fields(item, ("ref", "path"), "extra receipt")
-            lock(item["ref"], item["path"], item.get("sha256"))
+            lock_extra(item["ref"], item["path"], item.get("sha256"))
     elif isinstance(extra, dict):
         for ref, item in extra.items():
             if isinstance(item, dict):
-                lock(ref, item["path"], item.get("sha256"))
+                lock_extra(ref, item["path"], item.get("sha256"))
             else:
-                lock(ref, item)
+                lock_extra(ref, item)
 
     speakers = data["speakers"]
     speech_sources = dict(data.get("speech_sources") or {})
@@ -621,7 +655,15 @@ def compile_editorial_plan(
             }
         else:
             img_path = _resolve_plan_path(bd["image_path"], root)
-            ref = lock(bd["receipt_ref"], img_path, bd.get("sha256"))
+            bd_ref = bd["receipt_ref"]
+            if source_mode == "historical" and (
+                bd_ref.startswith(("source:", "op:"))
+                or str(img_path) in verified_by_path
+                or _is_in_session_dir(img_path)
+            ):
+                ref = require_historical_capture(img_path, f"backdrop {name}")
+            else:
+                ref = lock(bd_ref, img_path, bd.get("sha256"))
             backdrops[name] = {
                 "image_path": str(img_path),
                 "receipt_ref": ref,
@@ -949,6 +991,49 @@ def compile_editorial_plan(
             }
             for sub in data["subtitles"]
         ]
+
+    # In historical mode, enforce reader-issued verification across every shot and registry ref
+    # regardless of whether shorthand keys (session/capture/clip_key) or direct payloads were used.
+    if source_mode == "historical":
+        for shot in shots_out:
+            shot_id = shot["shot_id"]
+            kind = shot["kind"]
+            payload = shot["payload"]
+            added_refs: list[str] = []
+            if kind == "gameplay_spotlight":
+                added_refs.append(require_historical_capture(payload["image_path"], shot_id))
+                for chip in payload.get("proof_chips", ()):
+                    added_refs.append(require_historical_capture(chip["source_path"], shot_id))
+            elif kind == "gameplay_clip":
+                require(not nonempty(payload.get("clip_path")),
+                        f"{shot_id}: historical gameplay_clip requires reader-verified frames, not raw clip_path")
+                for entry in payload.get("frames", ()):
+                    added_refs.append(require_historical_capture(entry["image_path"], shot_id))
+            elif kind == "full_bleed_panel":
+                brief = payload.get("panel_brief")
+                evidence = brief.get("event_evidence") if isinstance(brief, dict) else None
+                image_norm = str(_resolve_plan_path(payload["image_path"], root))
+                require(image_norm not in verified_by_path,
+                        f"{shot_id}: full_bleed_panel cannot reuse a raw historical capture as artwork")
+                if isinstance(evidence, dict):
+                    for key, val in evidence.items():
+                        if key.endswith("_capture") and nonempty(val):
+                            added_refs.append(require_historical_capture(val, shot_id))
+            if added_refs:
+                shot["receipt_refs"] = list(dict.fromkeys([*shot["receipt_refs"], *added_refs]))
+        if registry is not None:
+            known_hist_refs = set(all_session_receipts) | {
+                ref for ref, row in receipts.items() if row["path"] in verified_by_path
+            }
+            for entity_id, entity in registry["entities"].items():
+                for variant_id, variant in entity["variants"].items():
+                    for key in ("event_evidence_refs", "appearance_refs"):
+                        for ref in variant[key]:
+                            if ref.startswith(("source:", "op:")):
+                                require(
+                                    ref in known_hist_refs,
+                                    f"{entity_id}@{variant_id}: unverified historical {key} ref {ref}",
+                                )
 
     # Verify any panel_brief op_refs against loaded ref_index when available.
     if references:

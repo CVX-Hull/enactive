@@ -131,7 +131,8 @@ def _sheet(path, entries, width):
                 while draw.textlength(line, font=face) > width:
                     line = line[:-2] + "…"
             draw.text((x, y + height + 2 + line_index * 22), line, font=face, fill="#EAE4D3")
-    sheet.save(path)
+    with Path(path).open("xb") as stream:
+        sheet.save(stream, format="PNG")
 
 
 def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio):
@@ -173,7 +174,7 @@ def _preview_static(shot):
 
 
 def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
-                  audio_telemetry=None, animatic_only=False):
+                  audio_telemetry=None, animatic_only=False, allow_existing_dir=False):
     """Render one settled preview per shot or encode the full measured episode."""
     from .audit_checks import (
         audit_pre_render, check_brightness_envelope, check_cinema_metrics, check_layout_and_typography,
@@ -198,7 +199,10 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
         require(audio_telemetry and master_wav and audio_telemetry["timeline_sha256"] == digest
                 and audio_telemetry["wav_sha256"] == sha256(master_wav),
                 "audio master was produced from a different timeline or has changed")
-    output = Path(output_dir)
+    output = Path(output_dir).resolve()
+    if not allow_existing_dir:
+        require(not output.exists() or (output.is_dir() and not any(output.iterdir())),
+                f"compose output directory must be fresh and empty: {output}")
     output.mkdir(parents=True, exist_ok=True)
     mp4 = output / "episode.mp4"
     scenes = {scene["scene_id"]: scene for scene in timeline["color_script"]}
@@ -299,7 +303,7 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
                 manifest["cinema_advisories"].append(f"{after['shot_id']}: estimated brightness jump {jump:.2f}")
         _sheet(output / "animatic_contact_sheet.png", previews, 640)
         _sheet(output / "animatic_360px_sheet.png", previews, 360)
-        write_json(output / "animatic_manifest.json", manifest)
+        write_json(output / "animatic_manifest.json", manifest, exclusive=True)
         return manifest
 
     _sheet(output / "contact_sheet.png", previews, 384)
@@ -311,7 +315,7 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
         audio={**audio_telemetry, "mp4": measure_audio(mp4)}, media=probe_media(mp4),
         brightness=check_brightness_envelope(timeline, mp4)["transitions"],
     )
-    write_json(output / "render_manifest.json", manifest)
+    write_json(output / "render_manifest.json", manifest, exclusive=True)
     return manifest
 
 

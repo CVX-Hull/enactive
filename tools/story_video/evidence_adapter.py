@@ -1,16 +1,26 @@
-"""Read-only sealed-evidence adapter backed by harness.historical."""
+"""Read-only sealed-evidence adapter backed by current and legacy readers."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 import re
 
+from harness.evaluation.core import sources as current_sources
 from harness.evaluation.core.records import EvaluationError
 from harness.historical import read_historical_manifest, read_historical_run
 
 from .schema import ContractError, local_path, read_document, require, sha256
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+
+
+@dataclass(frozen=True)
+class SessionOperations:
+    """Minimal read-only view of settled operations for a current-contract session."""
+
+    session: str
+    operations: tuple[current_sources.Operation, ...]
 
 
 def resolve_contained_path(raw_path: str | Path, root: str | Path) -> Path:
@@ -62,9 +72,17 @@ def index_operations(references: dict[str, dict]) -> dict[tuple[str, str], tuple
 
 
 def load_historical_session(session_dir: str | Path, *, index: Path | None = None):
-    """Read an indexed sealed session strictly through ``harness.historical``."""
+    """Read a sealed session via ``harness.evaluation.core.sources`` or ``harness.historical``."""
     directory = Path(session_dir)
+    manifest_path = directory / "manifest.json"
     try:
+        raw_manifest = current_sources.read_json_file(manifest_path) if manifest_path.is_file() else None
+        if isinstance(raw_manifest, dict) and raw_manifest.get("schema") == current_sources.MANIFEST_SCHEMA:
+            manifest = current_sources.read_manifest(directory)
+            session, operations = current_sources.read_operations(directory, settled_only=True)
+            require(session == manifest["session"],
+                    f"session mismatch between manifest ({manifest['session']}) and store ({session})")
+            return manifest, SessionOperations(session=session, operations=tuple(operations))
         manifest = read_historical_manifest(directory, index=index)
         run_inputs = read_historical_run(directory, index=index)
     except (EvaluationError, OSError, ValueError) as exc:
@@ -92,8 +110,16 @@ def historical_source_receipts(
             "operation_id": operation.operation_id,
             "actor": operation.actor,
         }
-        require(ref not in receipts or receipts[ref] == row, f"inconsistent receipt {ref}")
-        receipts[ref] = row
+        if ref in receipts:
+            existing = receipts[ref]
+            require(
+                existing["path"] == row["path"]
+                and existing["sha256"] == row["sha256"]
+                and existing["source_id"] == row["source_id"],
+                f"inconsistent receipt {ref}",
+            )
+        else:
+            receipts[ref] = row
     return receipts
 
 

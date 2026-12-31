@@ -33,7 +33,7 @@ Use the following modes across game bindings.
 3. **Contextual gameplay clips.** Use multiple frames, at least a 40% crop ratio and an aspect ratio of at most 2.4. Keep enough gameplay context to read the action and use translucent proof chips where needed.
 4. **Icon workbenches.** Explain game abstractions with pixel-art icons. Exclude flat text-bullet slides.
 
-Use a shared 12-column, 8 px HD Title-Safe composition. Give shots deliberate durations and avoid strobing. Keep persistent corner attestation labels out of finished frames. Compile the audio and visuals from one word-anchored timeline. The compiler uses `video-direction-bible/2`, `episode_direction/2`, `entity_registry/2`, `theme_pack/2`, `resolved_timeline/2` and `render_manifest/2`.
+Use a shared 12-column, 8 px HD Title-Safe composition. Give shots deliberate durations and avoid strobing. Keep persistent corner attestation labels out of finished frames. Compile the audio and visuals from one word-anchored timeline. The compiler uses `video-direction-bible/2`, `editorial_plan/1`, `audio-turns-freeze/2` (with turn paths relative to `FREEZE.json`'s parent directory), `episode_direction/2`, `entity_registry/2`, `theme_pack/2`, `resolved_timeline/2` and `render_manifest/2`.
 
 ## Music-free natural-flow two-voice soundscape
 
