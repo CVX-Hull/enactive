@@ -95,3 +95,39 @@ def historical_source_receipts(
         require(ref not in receipts or receipts[ref] == row, f"inconsistent receipt {ref}")
         receipts[ref] = row
     return receipts
+
+
+def resolve_historical_sessions(
+    session_dirs: dict[str, str | Path],
+    *,
+    root: str | Path,
+    index: Path | None = None,
+) -> dict[str, dict[str, dict[str, str]]]:
+    """Load and verify source receipts for each named sealed historical session."""
+    base = Path(root).resolve()
+    resolved: dict[str, dict[str, dict[str, str]]] = {}
+    for label, raw_dir in session_dirs.items():
+        require(isinstance(label, str) and bool(label.strip()), "historical session label must be non-empty")
+        candidate = Path(raw_dir)
+        target = candidate.resolve() if candidate.is_absolute() else (base / candidate).resolve()
+        require(target.is_relative_to(base), f"historical session escapes root {base}: {raw_dir}")
+        require(target.is_dir(), f"missing historical session directory {target}")
+        resolved[label] = historical_source_receipts(target, index=index)
+    return resolved
+
+
+def lookup_session_capture(
+    session_receipts: dict[str, dict[str, dict[str, str]]],
+    session_label: str,
+    capture_suffix: str,
+) -> tuple[str, dict[str, str]]:
+    """Find one verified capture receipt in a loaded historical session by suffix."""
+    require(session_label in session_receipts, f"unloaded historical session {session_label!r}")
+    suffix = str(capture_suffix)
+    matches = [
+        (ref, row)
+        for ref, row in session_receipts[session_label].items()
+        if row["source_id"].rsplit("-", 1)[-1] == suffix or row["source_id"] == suffix
+    ]
+    require(len(matches) == 1, f"expected one verified capture for ({session_label}, {suffix}), found {len(matches)}")
+    return matches[0]

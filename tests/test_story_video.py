@@ -757,7 +757,7 @@ def test_evidence_adapter_containment_and_receipts(tmp_path):
     assert ("s01", "42") in ops and ops[("s01", "42")][0] == "op:s01:12"
 
 
-def test_evidence_adapter_reads_through_harness_historical(tmp_path, monkeypatch):
+def _build_sealed_v2_session(tmp_path, monkeypatch, session_id="f" * 32):
     import hashlib
     import sqlite3
     from contextlib import closing
@@ -765,15 +765,13 @@ def test_evidence_adapter_reads_through_harness_historical(tmp_path, monkeypatch
     from harness.historical import archive
     from tests.test_evaluation_core import F, Run
     from tests.test_historical_isolation import V2_VERSIONS, v2_session
+    from tests.test_trace_projection import make_journal
 
-    session_id = "f" * 32
     run_dir = v2_session(tmp_path, monkeypatch, session=session_id)
     manifest = json.loads((run_dir / "manifest.json").read_bytes())
     manifest["lineage"] = {"claim_id": "c" * 32}
 
-    # Build a minimal sealed v2 journal matching read_historical_run requirements.
-    from tests.test_trace_projection import make_journal
-    journal_path = tmp_path / "sealed-journal.sqlite3"
+    journal_path = tmp_path / f"sealed-journal-{session_id[:8]}.sqlite3"
     make_journal(journal_path)
     with closing(sqlite3.connect(journal_path)) as db, db:
         hint = json.loads(db.execute("SELECT document FROM hints").fetchone()[0])
@@ -817,11 +815,16 @@ def test_evidence_adapter_reads_through_harness_historical(tmp_path, monkeypatch
         "receipt_ref": "receipt.json", "pause_requested": False, "reason": None,
     }
     (run_dir / "watch-terminal.json").write_text(json.dumps(terminal_doc))
+    return run_dir, archive.ARCHIVE_INDEX, actor
 
-    loaded_manifest, run_inputs = load_historical_session(run_dir, index=archive.ARCHIVE_INDEX)
+
+def test_evidence_adapter_reads_through_harness_historical(tmp_path, monkeypatch):
+    session_id = "f" * 32
+    run_dir, archive_index, actor = _build_sealed_v2_session(tmp_path, monkeypatch, session_id)
+    loaded_manifest, run_inputs = load_historical_session(run_dir, index=archive_index)
     assert loaded_manifest["session"] == session_id
     assert len(run_inputs.operations) == 1
-    receipts = historical_source_receipts(run_dir, index=archive.ARCHIVE_INDEX)
+    receipts = historical_source_receipts(run_dir, index=archive_index)
     expected_op = run_inputs.operations[0]
     assert set(receipts) == {f"source:{expected_op.source_id}"}
     entry = receipts[f"source:{expected_op.source_id}"]
@@ -834,7 +837,7 @@ def test_evidence_adapter_reads_through_harness_historical(tmp_path, monkeypatch
     unlisted.mkdir()
     (unlisted / "manifest.json").write_text(json.dumps({"schema": "campaign-run/18", "session": "0" * 32}))
     with pytest.raises(ContractError, match="cannot load sealed historical session"):
-        load_historical_session(unlisted, index=archive.ARCHIVE_INDEX)
+        load_historical_session(unlisted, index=archive_index)
 
 
 def test_speech_synthesis_lazy_credentials_and_no_shellout(tmp_path, monkeypatch):
@@ -933,7 +936,7 @@ def test_speech_synthesis_with_injected_transport(tmp_path):
         key_resolver=lambda _: "fake-key",
         urlopen=lambda req, timeout=90: _FakeResp(),
     )
-    assert freeze["schema"] == "audio-turns-freeze/1"
+    assert freeze["schema"] == speech_synthesis.FREEZE_SCHEMA
     assert (out_dir / "FREEZE.json").is_file()
     assert (out_dir / freeze["turns"][0]["wav_path"]).is_file()
 
@@ -1086,6 +1089,7 @@ def _make_second_game_fixture(root: Path) -> tuple[Path, Path, dict]:
     }
     plan = {
         "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "synthetic_fixture",
         "format_profile": "short_highlight",
         "exposition_policy": {"opening": "freight_stakes"},
         "title": "Orbital Dispatch Run",
@@ -1219,3 +1223,293 @@ def test_second_game_fixture_cli_build_end_to_end(tmp_path):
     manifest = read_document(out_dir / "render_manifest.json")
     assert manifest["audio"]["speech_gains_db"] == {"t2_relay": 0.2}
     assert manifest["audio"]["buses"]["INTERFACE"] is None
+
+
+def test_historical_plan_requires_indexed_session_receipts(tmp_path, monkeypatch):
+    run_dir, archive_index, _ = _build_sealed_v2_session(tmp_path, monkeypatch, "f" * 32)
+    receipts = historical_source_receipts(run_dir, index=archive_index)
+    verified = next(iter(receipts.values()))
+    source_id = verified["source_id"]
+    capture_suffix = source_id.rsplit("-", 1)[-1]
+    _tone(tmp_path / "t1.wav", 3.0, 400, 0.1)
+    write_json(tmp_path / "t1.json", {"words": [{"word": "Start", "start_s": 0.1, "end_s": 0.6}]})
+
+    base_plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "historical",
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Start", "verbatim": False, "source_ref": None,
+             "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100},
+        ],
+        "shots": [
+            {"shot_id": "spot", "kind": "gameplay_spotlight", "start": {"turn": "t1"},
+             "session": "s01", "capture": capture_suffix, "roi": [1, 1, 10, 10], "callout": "Check"},
+        ],
+    }
+    # Self-attested ref_index alone must fail closed without historical_sessions.
+    forged = copy.deepcopy(base_plan)
+    forged["ref_index"] = {"references": {
+        f"op:s01:{capture_suffix}": {
+            "observed_source_id": source_id,
+            "text": json.dumps({"source": {"source_id": source_id, "sha256": verified["sha256"]}}),
+            "game_time": 100,
+        },
+    }}
+    with pytest.raises(ContractError, match="requires indexed historical_sessions"):
+        compile_editorial_plan(forged, asset_root=tmp_path, archive_index=archive_index)
+
+    # With historical_sessions wired through harness.historical, compilation succeeds.
+    valid = copy.deepcopy(base_plan)
+    valid["historical_sessions"] = {"s01": str(run_dir.relative_to(tmp_path))}
+    direction, _, _ = compile_editorial_plan(valid, asset_root=tmp_path, archive_index=archive_index)
+    assert direction["shots"][0]["payload"]["image_path"] == verified["path"]
+    assert direction["receipts"][f"source:{source_id}"]["sha256"] == verified["sha256"]
+
+    # Mismatched ref_index digest against the indexed historical reader fails closed.
+    tampered = copy.deepcopy(valid)
+    tampered["ref_index"] = {"references": {
+        f"op:s01:{capture_suffix}": {
+            "observed_source_id": source_id,
+            "text": json.dumps({"source": {"source_id": source_id, "sha256": "0" * 64}}),
+            "game_time": 100,
+        },
+    }}
+    with pytest.raises(ContractError, match="ref_index mismatch"):
+        compile_editorial_plan(tampered, asset_root=tmp_path, archive_index=archive_index)
+
+    # Historical clip_key without historical_sessions fails closed.
+    clip_plan = copy.deepcopy(base_plan)
+    clip_plan["clip_manifest"] = {"clips": {"c1": {"frame_count": 2, "frames": [
+        {"source_id": source_id, "rel_path": str(Path(verified["path"]).relative_to(tmp_path)),
+         "sha256": verified["sha256"]},
+        {"source_id": source_id, "rel_path": str(Path(verified["path"]).relative_to(tmp_path)),
+         "sha256": verified["sha256"]},
+    ]}}}
+    clip_plan["shots"] = [{"shot_id": "clip", "kind": "gameplay_clip", "start": {"turn": "t1"}, "clip_key": "c1"}]
+    with pytest.raises(ContractError, match="not verified by historical_sessions"):
+        compile_editorial_plan(clip_plan, asset_root=tmp_path, archive_index=archive_index)
+
+
+def test_tts_origin_redirect_error_body_and_turn_id_hardening(tmp_path):
+    import io
+    import urllib.error
+    import urllib.request
+
+    # Source must never pass -y to ffmpeg.
+    source = (ENGINE_DIR / "speech_synthesis.py").read_text(encoding="utf-8")
+    assert '"-y"' not in source and "'-y'" not in source
+
+    for bad_origin in (
+        "http://api.elevenlabs.io",
+        "https://evil.example",
+        "https://user@api.elevenlabs.io",
+        "https://api.elevenlabs.io:8443",
+        "https://api.elevenlabs.io/v1",
+        "https://api.elevenlabs.io?x=1",
+    ):
+        with pytest.raises(ContractError, match="unapproved TTS API origin"):
+            speech_synthesis._validate_api_base(bad_origin)
+
+    # Redirect handler must unconditionally refuse forwarding xi-api-key.
+    handler = speech_synthesis._NoRedirectHandler()
+    req = urllib.request.Request("https://api.elevenlabs.io/v1/test")
+    with pytest.raises(ContractError, match="redirect"):
+        handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+
+    # HTTP errors must never leak response body content.
+    def failing_urlopen(request, timeout=90):
+        raise urllib.error.HTTPError(
+            request.full_url, 401, "Unauthorized",
+            {"request-id": "req-99"}, io.BytesIO(b"SECRET-BODY-TOKEN"),
+        )
+
+    with pytest.raises(ContractError) as exc_info:
+        speech_synthesis._api_json("k", "POST", "/v1/test", {"text": "hi"}, urlopen=failing_urlopen)
+    msg = str(exc_info.value)
+    assert "req-99" in msg and "401" in msg
+    assert "SECRET-BODY-TOKEN" not in msg
+
+    # Unsafe or duplicate turn IDs and unsafe voice IDs fail before credential resolution.
+    def fail_key(_):
+        raise AssertionError("key_resolver must not be called")
+
+    for bad_id in ("../escape", "a/b", "a..b", "bad id", "", ".hidden"):
+        with pytest.raises(ContractError, match="invalid speech turn ID"):
+            speech_synthesis.synthesize_turns(
+                [{"turn_id": bad_id, "speaker": "host", "text": "Hi"}],
+                {"host": {"role": "narrator", "voice_id": "voice-a"}},
+                tmp_path / "fresh", key_resolver=fail_key,
+            )
+    with pytest.raises(ContractError, match="duplicate speech turn ID"):
+        speech_synthesis.synthesize_turns(
+            [{"turn_id": "t1", "speaker": "host", "text": "A"},
+             {"turn_id": "t1", "speaker": "host", "text": "B"}],
+            {"host": {"role": "narrator", "voice_id": "voice-a"}},
+            tmp_path / "fresh2", key_resolver=fail_key,
+        )
+    with pytest.raises(ContractError, match="invalid voice_id"):
+        speech_synthesis.synthesize_turns(
+            [{"turn_id": "t1", "speaker": "host", "text": "A"}],
+            {"host": {"role": "narrator", "voice_id": "../evil"}},
+            tmp_path / "fresh3", key_resolver=fail_key,
+        )
+
+    # Non-empty output directory is rejected before credential resolution.
+    occupied = tmp_path / "occupied"
+    occupied.mkdir()
+    (occupied / "existing.txt").write_text("keep")
+    with pytest.raises(ContractError, match="fresh and empty"):
+        speech_synthesis.synthesize_turns(
+            [{"turn_id": "t1", "speaker": "host", "text": "Hi"}],
+            {"host": {"role": "narrator", "voice_id": "voice-a"}},
+            occupied, key_resolver=fail_key,
+        )
+
+    # write_json exclusive mode and CLI alias guard refuse overwrites.
+    existing_json = tmp_path / "doc.json"
+    write_json(existing_json, {"ok": True}, exclusive=True)
+    with pytest.raises(FileExistsError):
+        write_json(existing_json, {"ok": False}, exclusive=True)
+    with pytest.raises(ContractError, match="aliases input"):
+        cli_main(["compile-editorial", str(existing_json), str(existing_json)])
+
+
+def test_editorial_inline_wav_without_measurements_and_turn_id_collisions(tmp_path):
+    for name in ("t1", "t2", "amb"):
+        _tone(tmp_path / f"{name}.wav", 2.4, 420, 0.1)
+    write_json(tmp_path / "words.json", {"words": [{"word": "Hello", "start_s": 0.1, "end_s": 0.8}]})
+    img = Image.new("RGB", (320, 180), "#253035")
+    ImageDraw.Draw(img).rectangle((20, 20, 120, 120), fill="#A0B0A0")
+    img.save(tmp_path / "bg.png")
+
+    plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "synthetic_fixture",
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Hello", "verbatim": False, "source_ref": None,
+             "audio_path": "t1.wav", "word_timestamps_path": "words.json",
+             "pause_before_s": 0.0, "pause_after_s": 0.0, "delivery": "calm", "game_clock": 1},
+            {"id": "t2", "speaker": "player", "text": "Hello", "verbatim": True, "source_ref": "src:1",
+             "audio_path": "t2.wav", "word_timestamps_path": "words.json",
+             "pause_before_s": 0.0, "pause_after_s": 0.0, "delivery": "calm", "game_clock": 2},
+        ],
+        "speech_sources": {"src:1": "Hello"},
+        "locations": [{"loc_id": "loc:room", "ambience_path": "amb.wav", "start": {"turn": "t1"}}],
+        "shots": [{"shot_id": "m1", "kind": "terrain_map", "start": {"turn": "t1"},
+                   "payload": {"map_spec": {"nodes": [{"id": "n1", "kind": "house", "position": [400, 400]}]}}}],
+    }
+    direction, measurements, _ = compile_editorial_plan(plan, asset_root=tmp_path)
+    assert measurements is None
+    assert len(direction["speech_turns"]) == 2
+    assert "offset_s" in direction["locations"][0]["end_anchor"]
+
+    # Turn tag colliding with a turn ID is rejected.
+    colliding = copy.deepcopy(plan)
+    colliding["speech_turns"][1]["tag"] = "t1"
+    with pytest.raises(ContractError, match="collides"):
+        compile_editorial_plan(colliding, asset_root=tmp_path)
+
+    # Unsupported freeze schema is rejected cleanly.
+    write_json(tmp_path / "old_freeze.json", {"schema": "audio-turns-freeze/1", "turns": []})
+    old_freeze_plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "provenance": "synthetic_fixture",
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "script": {"scenes": []},
+        "freeze_path": "old_freeze.json",
+        "shots": [{"shot_id": "m1", "kind": "terrain_map", "start": {"turn": "t1"},
+                   "payload": {"map_spec": {"nodes": []}}}],
+    }
+    with pytest.raises(ContractError, match="audio-turns-freeze/2"):
+        compile_editorial_plan(old_freeze_plan, asset_root=tmp_path)
+
+    # Duplicate speech turn IDs in resolved_timeline/2 are rejected by load_timeline.
+    tl_path = tmp_path / "dup_tl.json"
+    write_json(tl_path, {
+        "schema": "resolved_timeline/2", "fps": 30, "sample_rate": 48_000,
+        "speech_turns": [{"id": "dup"}, {"id": "dup"}],
+    })
+    from tools.story_video.schema import load_timeline
+    with pytest.raises(ContractError, match="duplicate"):
+        load_timeline(tl_path)
+
+
+def test_audit_pre_render_omits_source_neutrality_scan(pure_bundle):
+    _, _, _, timeline_path = pure_bundle
+    checks = {row["check"] for row in audit.audit_pre_render(timeline_path)["checks"]}
+    assert "game_neutrality" not in checks
+
+
+@requires_ffmpeg
+def test_freeze_v2_round_trip_with_editorial_compiler(tmp_path):
+    tone_wav = tmp_path / "src.wav"
+    _tone(tone_wav, 0.5, 440, 0.1)
+    mp3 = tmp_path / "src.mp3"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-n", "-i", str(tone_wav), "-c:a", "libmp3lame", str(mp3)],
+        check=True,
+    )
+    audio_b64 = base64.b64encode(mp3.read_bytes()).decode("ascii")
+
+    class _FakeResp:
+        headers = {"request-id": "req-1"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "audio_base64": audio_b64,
+                "alignment": {
+                    "characters": list("Hi"),
+                    "character_start_times_seconds": [0.0, 0.1],
+                    "character_end_times_seconds": [0.1, 0.3],
+                },
+            }).encode("utf-8")
+
+    freeze_dir = tmp_path / "audio_freeze"
+    speakers = {
+        "host": {"role": "narrator", "voice_id": "voice-a"},
+        "player": {"role": "contestant", "voice_id": "voice-b"},
+    }
+    turns = [{"turn_id": "t01_open", "speaker": "host", "text": "Hi", "verbatim": False,
+              "source_ref": None, "pause_before_s": 0.0, "pause_after_s": 0.0,
+              "delivery": "calm", "game_clock": 1}]
+    freeze = speech_synthesis.synthesize_turns(
+        turns, speakers, freeze_dir, key_resolver=lambda _: "fake-key",
+        urlopen=lambda req, timeout=90: _FakeResp(),
+    )
+    assert freeze["schema"] == "audio-turns-freeze/2"
+    plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "synthetic_fixture",
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": speakers,
+        "script": {"scenes": [{"scene_id": "sc1", "polarity": "nocturne",
+                               "hud_lighting": "dim", "hud_weather": "clear",
+                               "speech_turns": turns}]},
+        "freeze_path": "audio_freeze/FREEZE.json",
+        "shots": [{"shot_id": "m1", "kind": "terrain_map", "start": {"turn": "t01"},
+                   "payload": {"map_spec": {"nodes": [{"id": "n1", "kind": "house", "position": [400, 400]}]}}}],
+    }
+    direction, measurements, _ = compile_editorial_plan(plan, asset_root=tmp_path)
+    assert direction["speech_turns"][0]["id"] == "t01_open"
+    assert Path(direction["speech_turns"][0]["audio_path"]).is_file()
+    assert measurements is not None and "t01_open" in measurements

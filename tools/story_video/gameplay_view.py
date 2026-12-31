@@ -8,16 +8,17 @@ from functools import lru_cache
 from PIL import Image, ImageOps
 
 from .icon_library import place_icon
-from .schema import FPS, SIZE, number, require, validate_box, validate_crop_sanity
+from .schema import FPS, SIZE, local_path, number, require, validate_box, validate_crop_sanity
 from .surface_cards import PIXEL, atmosphere, image_source, label, translucent, vignette
 
 FFMPEG = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"]
 
 
 def probe_media(path):
+    canonical = local_path(str(path), ".")
     return json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
-        "-show_streams", "-show_format", "-of", "json", str(path),
+        "-show_streams", "-show_format", "-of", "json", canonical,
     ]))
 
 
@@ -37,7 +38,7 @@ def capture_dimensions(shot):
 
 
 def clip_frames(shot, sample=None):
-    path = shot["payload"]["clip_path"]
+    path = local_path(str(shot["payload"]["clip_path"]), ".")
     width, height = video_dimensions(path)
     offset = number(shot["payload"].get("clip_start_s", 0), "clip source offset", 0)
     count = shot["end_frame"] - shot["start_frame"]

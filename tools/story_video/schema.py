@@ -55,8 +55,10 @@ def read_document(source):
     return json.loads(Path(source).read_text()) if isinstance(source, (str, Path)) else source
 
 
-def write_json(path, document):
-    Path(path).write_text(json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
+def write_json(path, document, *, exclusive=False):
+    mode = "x" if exclusive else "w"
+    with Path(path).open(mode, encoding="utf-8") as stream:
+        stream.write(json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
 
 
 def sha256(path):
@@ -301,4 +303,5 @@ def load_timeline(path):
     document = read_document(Path(path))
     require(document["schema"] == "resolved_timeline/2" and document["fps"] == FPS
             and document["sample_rate"] == SAMPLE_RATE, "unsupported resolved timeline")
+    records(document.get("speech_turns"), "speech turns", "id")
     return document

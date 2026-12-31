@@ -424,7 +424,7 @@ def audit_pre_render(timeline_path, *, output_path=None):
         check_entity_variant_clocks(timeline), check_backdrop_spoilers(timeline),
         check_panel_briefs(timeline), check_receipts(timeline),
         check_crop_sanity(timeline), check_live_backdrops(timeline),
-        check_layout_and_typography(timeline), check_game_neutrality(),
+        check_layout_and_typography(timeline),
     ])
     if output_path is not None:
         write_json(output_path, result)

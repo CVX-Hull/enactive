@@ -12,7 +12,13 @@ import wave
 from PIL import Image, ImageDraw
 
 from .audio_mixer import validate_speech_gains
-from .evidence_adapter import index_operations, load_ref_index, verify_receipt_file
+from .evidence_adapter import (
+    index_operations,
+    load_ref_index,
+    lookup_session_capture,
+    resolve_historical_sessions,
+    verify_receipt_file,
+)
 from .schema import (
     CAMERA_VERBS,
     ENTITY_ID,
@@ -37,9 +43,11 @@ from .schema import (
     validate_panel_brief,
     write_json,
 )
+from .speech_synthesis import FREEZE_SCHEMA
 from .surface_cards import font
 
 EDITORIAL_PLAN_SCHEMA = "editorial_plan/1"
+SOURCE_MODES = frozenset({"historical", "derived", "synthetic_fixture"})
 _DEFAULT_BANDS = {"nocturne": [12, 128], "daylight": [75, 225]}
 
 
@@ -60,7 +68,7 @@ def _bezier_curve(a, b, bend: float, steps: int = 8) -> list[list[float]]:
 
 
 def _resolve_plan_path(raw: str | Path, root: Path) -> Path:
-    return Path(local_path(str(raw), root))
+    return Path(local_path(str(raw), root, contain=True))
 
 
 def _resolve_clock(value):
@@ -132,6 +140,8 @@ def validate_editorial_plan(plan: Mapping[str, object]) -> None:
     fields(plan, ("schema", "format_profile", "exposition_policy", "contestant", "speakers", "shots"),
            "editorial plan")
     require(plan["schema"] == EDITORIAL_PLAN_SCHEMA, "unsupported editorial plan schema")
+    require(plan.get("source_mode", "historical") in SOURCE_MODES,
+            f"invalid editorial source_mode {plan.get('source_mode')!r}")
     profile = plan["format_profile"]
     require((profile.get("kind") if isinstance(profile, dict) else profile) in FORMATS,
             "invalid format profile")
@@ -248,29 +258,46 @@ def compile_editorial_plan(
     plan: str | Path | Mapping[str, object],
     *,
     asset_root: str | Path | None = None,
+    archive_index: Path | None = None,
 ) -> tuple[dict, dict | None, dict[str, float]]:
     """Compile an ``editorial_plan/1`` document into ``episode_direction/2``.
 
     Returns ``(direction, measurements, speech_gains_db)``.
+    Historical gameplay captures strictly require indexed ``historical_sessions``
+    verified through ``harness.historical``.
     """
     source_path = Path(plan).resolve() if isinstance(plan, (str, Path)) else None
     data = copy.deepcopy(read_document(plan))
     validate_editorial_plan(data)
+    source_mode = data.get("source_mode", "historical")
     root = Path(asset_root).resolve() if asset_root is not None else (
         source_path.parent if source_path is not None else Path.cwd()
     )
     assets = dict(data.get("assets") or {})
-    evidence_root = (root / assets["evidence_root"]).resolve() if assets.get("evidence_root") else None
-    clip_root = (root / assets["clip_root"]).resolve() if assets.get("clip_root") else root
+    clip_root = Path(assets["clip_root"]).resolve() if assets.get("clip_root") else root
+    if assets.get("clip_root"):
+        require(clip_root.is_relative_to(root), f"clip_root escapes asset_root {root}: {assets['clip_root']}")
     excluded = {tuple(map(str, pair)) for pair in assets.get("excluded_captures", ())}
-    session_template = assets.get("evidence_session_template", "{session}/sources/{source_id}.png")
     default_crop = assets.get("gameplay_crop")
+
+    session_receipts: dict[str, dict[str, dict[str, str]]] = {}
+    if data.get("historical_sessions"):
+        require(isinstance(data["historical_sessions"], Mapping), "historical_sessions must be an object")
+        session_receipts = resolve_historical_sessions(
+            data["historical_sessions"], root=root, index=archive_index,
+        )
+    all_session_receipts: dict[str, dict[str, str]] = {}
+    for session_map in session_receipts.values():
+        for ref, row in session_map.items():
+            require(ref not in all_session_receipts or all_session_receipts[ref] == row,
+                    f"inconsistent historical session receipt {ref}")
+            all_session_receipts[ref] = row
 
     references: dict[str, dict] = {}
     if data.get("ref_index") is not None:
         references = dict(data["ref_index"].get("references", data["ref_index"]))
     elif nonempty(data.get("ref_index_path")):
-        references = load_ref_index(_resolve_plan_path(data["ref_index_path"], root))
+        references = load_ref_index(_resolve_plan_path(data["ref_index_path"], root), root=root)
     operations = index_operations(references)
 
     registry = None
@@ -298,14 +325,7 @@ def compile_editorial_plan(
     receipts: dict[str, dict[str, str]] = {}
 
     def lock(ref: str, path: str | Path, digest: str | None = None, *, base: Path | None = None) -> str:
-        if base is not None:
-            verified = verify_receipt_file(path, base, digest)
-        else:
-            resolved = local_path(str(path), root)
-            actual = sha256(resolved)
-            if digest is not None:
-                require(actual == digest, f"{ref}: SHA-256 mismatch for {resolved}")
-            verified = {"path": resolved, "sha256": actual}
+        verified = verify_receipt_file(path, base or root, digest)
         require(ref not in receipts or receipts[ref] == verified, f"inconsistent receipt {ref}")
         receipts[ref] = verified
         return ref
@@ -313,16 +333,25 @@ def compile_editorial_plan(
     def capture_receipt(session: str, capture: str | int) -> tuple[str, str, object]:
         capture_str = str(capture)
         require((session, capture_str) not in excluded, f"excluded capture ({session}, {capture_str})")
-        key = (session, capture_str)
-        require(key in operations, f"unknown sealed operation capture ({session}, {capture_str})")
-        ref, record = operations[key]
-        source = json.loads(record["text"])["source"]
-        require(evidence_root is not None, "assets.evidence_root is required for session capture references")
-        rel = session_template.format(session=session, source_id=source["source_id"])
-        verified = verify_receipt_file(rel, evidence_root, source["sha256"])
+        require(bool(session_receipts),
+                f"capture ({session}, {capture_str}) requires indexed historical_sessions")
+        src_ref, verified_row = lookup_session_capture(session_receipts, session, capture_str)
+        verified = {"path": verified_row["path"], "sha256": verified_row["sha256"]}
+        ref = src_ref
+        game_time = None
+        if (session, capture_str) in operations:
+            op_ref, record = operations[(session, capture_str)]
+            source = json.loads(record["text"])["source"]
+            require(
+                source["source_id"] == verified_row["source_id"]
+                and source["sha256"] == verified_row["sha256"],
+                f"ref_index mismatch for historical capture ({session}, {capture_str})",
+            )
+            ref = op_ref
+            game_time = record.get("game_time")
         require(ref not in receipts or receipts[ref] == verified, f"inconsistent receipt {ref}")
         receipts[ref] = verified
-        return ref, verified["path"], record.get("game_time")
+        return ref, verified["path"], game_time
 
     def capture_receipt_from_path(raw: str) -> str:
         file = Path(raw)
@@ -380,6 +409,8 @@ def compile_editorial_plan(
 
     turns_list: list[dict] = []
     turn_index: dict[str, dict] = {}
+    turn_ids_seen: set[str] = set()
+    tags_seen: set[str] = set()
     scene_meta: dict[str, dict] = {}
     words_by_id: dict[str, list[dict]] = {}
     measurements: dict[str, dict] | None = {}
@@ -387,25 +418,37 @@ def compile_editorial_plan(
     total_samples = 0
     previous = None
 
+    def accumulate_timing(entry: dict, duration_s: float) -> None:
+        nonlocal total_samples, previous
+        samples = round(duration_s * SAMPLE_RATE)
+        before = round(entry["pause_before_s"] * SAMPLE_RATE)
+        if previous and previous["speaker"] != entry["speaker"]:
+            before = max(before, round(0.35 * SAMPLE_RATE) - round(previous["pause_after_s"] * SAMPLE_RATE))
+        total_samples += before + samples + round(entry["pause_after_s"] * SAMPLE_RATE)
+        previous = entry
+
     def register_turn(turn_id: str, entry: dict, scene_info: dict, words: list[dict] | None,
                       duration_s: float | None, tag: str | None = None):
-        nonlocal total_samples, previous
+        require(turn_id not in turn_ids_seen, f"duplicate speech turn ID {turn_id!r}")
+        require(turn_id not in tags_seen, f"speech turn ID {turn_id!r} collides with an existing tag")
+        turn_ids_seen.add(turn_id)
         turns_list.append(entry)
         turn_index[turn_id] = entry
         scene_meta[turn_id] = scene_info
-        if tag:
+        if tag is not None:
+            require(nonempty(tag), f"{turn_id}: blank turn tag")
+            require(tag not in turn_ids_seen and tag not in tags_seen,
+                    f"{turn_id}: turn tag {tag!r} collides with an existing turn ID or tag")
+            tags_seen.add(tag)
             turn_index[tag] = entry
             scene_meta[tag] = scene_info
         if words is not None:
             words_by_id[turn_id] = words
-        if duration_s is not None and words is not None:
+        if duration_s is not None and words is not None and measurements is not None:
             measurements[turn_id] = {"duration_s": duration_s, "words": words}
-            samples = round(duration_s * SAMPLE_RATE)
-            before = round(entry["pause_before_s"] * SAMPLE_RATE)
-            if previous and previous["speaker"] != entry["speaker"]:
-                before = max(before, round(0.35 * SAMPLE_RATE) - round(previous["pause_after_s"] * SAMPLE_RATE))
-            total_samples += before + samples + round(entry["pause_after_s"] * SAMPLE_RATE)
-            previous = entry
+            accumulate_timing(entry, duration_s)
+        elif duration_s is not None and measurements is None:
+            accumulate_timing(entry, duration_s)
         if generate_subtitles and words is not None:
             captions.extend(_build_subtitles(turn_id, words, subtitle_policy))
 
@@ -416,9 +459,11 @@ def compile_editorial_plan(
         freeze = data["freeze"] if isinstance(data.get("freeze"), dict) else read_document(
             _resolve_plan_path(data["freeze_path"], root)
         )
+        require(freeze.get("schema") == FREEZE_SCHEMA,
+                f"unsupported freeze schema {freeze.get('schema')!r}; expected {FREEZE_SCHEMA}")
         freeze_root = root if isinstance(data.get("freeze"), dict) else _resolve_plan_path(
             data["freeze_path"], root
-        ).parent.parent
+        ).parent
         script_turns = [(sc, t) for sc in script["scenes"] for t in sc["speech_turns"]]
         for (sc, turn), frozen in zip(script_turns, freeze["turns"], strict=True):
             turn_id = turn["turn_id"]
@@ -466,7 +511,8 @@ def compile_editorial_plan(
                 "audio_path": str(wav),
                 "word_timestamps_path": str(timing),
             }
-            register_turn(turn_id, entry, sc, words, duration, tag=turn_id.split("_")[0])
+            auto_tag = turn_id.split("_")[0] if "_" in turn_id else None
+            register_turn(turn_id, entry, sc, words, duration, tag=auto_tag)
     else:
         inline_measurements = data.get("measurements")
         if inline_measurements is None:
@@ -485,13 +531,6 @@ def compile_editorial_plan(
             elif measurements is not None or Path(audio_path).suffix.lower() == ".wav":
                 with wave.open(audio_path) as stream:
                     duration = stream.getnframes() / SAMPLE_RATE
-            if measurements is None and duration is not None:
-                samples = round(duration * SAMPLE_RATE)
-                before = round(entry["pause_before_s"] * SAMPLE_RATE)
-                if previous and previous["speaker"] != entry["speaker"]:
-                    before = max(before, round(0.35 * SAMPLE_RATE) - round(previous["pause_after_s"] * SAMPLE_RATE))
-                total_samples += before + samples + round(entry["pause_after_s"] * SAMPLE_RATE)
-                previous = entry
             entry = {
                 **turn,
                 "audio_path": audio_path,
@@ -649,7 +688,7 @@ def compile_editorial_plan(
             ref_dict: dict[str, None] = {}
             if isinstance(evidence, dict):
                 for key, val in evidence.items():
-                    if key.endswith("_capture") and nonempty(val) and evidence_root is not None:
+                    if key.endswith("_capture") and nonempty(val) and (source_mode == "historical" or session_receipts):
                         ref_dict[capture_receipt_from_path(val)] = None
             art_ref = lock(f"panel:{panel_id}", art_path)
             ref_dict[art_ref] = None
@@ -712,7 +751,11 @@ def compile_editorial_plan(
             crop = raw_shot.get("source_crop", default_crop)
             if crop is not None:
                 payload["source_crop"] = list(crop)
-            clock_val = _resolve_clock(cap_clock) if "game_clock" not in raw_shot else clock_val
+            clock_val = (
+                _resolve_clock(cap_clock)
+                if "game_clock" not in raw_shot and cap_clock is not None
+                else clock_val
+            )
             attestation = attestation or "raw_capture"
 
         elif kind == "gameplay_clip" and "clip_key" in raw_shot:
@@ -725,6 +768,14 @@ def compile_editorial_plan(
                 verified = verify_receipt_file(row["rel_path"], clip_root, row["sha256"])
                 require(Path(verified["path"]).stem == row["source_id"], f"{clip_key}: frame identity mismatch")
                 ref = f"source:{row['source_id']}"
+                if source_mode == "historical":
+                    require(ref in all_session_receipts,
+                            f"{clip_key}: historical clip frame {ref} is not verified by historical_sessions")
+                    hist_row = all_session_receipts[ref]
+                    require(
+                        hist_row["path"] == verified["path"] and hist_row["sha256"] == verified["sha256"],
+                        f"{clip_key}: historical clip frame {ref} differs from verified session receipt",
+                    )
                 require(ref not in receipts or receipts[ref] == verified, f"inconsistent receipt {ref}")
                 receipts[ref] = verified
                 refs.append(ref)
@@ -941,8 +992,15 @@ def write_editorial_direction(
     output_path: str | Path,
     *,
     asset_root: str | Path | None = None,
+    archive_index: Path | None = None,
+    exclusive: bool = True,
 ) -> tuple[dict, dict | None, dict[str, float]]:
     """Compile an ``editorial_plan/1`` file and write ``episode_direction/2`` JSON."""
-    direction, measurements, gains = compile_editorial_plan(plan, asset_root=asset_root)
-    write_json(output_path, direction)
+    out = Path(output_path).resolve()
+    if isinstance(plan, (str, Path)):
+        require(out != Path(plan).resolve(), f"output path aliases input plan: {output_path}")
+    direction, measurements, gains = compile_editorial_plan(
+        plan, asset_root=asset_root, archive_index=archive_index,
+    )
+    write_json(out, direction, exclusive=exclusive)
     return direction, measurements, gains

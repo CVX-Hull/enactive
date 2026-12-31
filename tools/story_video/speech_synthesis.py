@@ -9,12 +9,15 @@ from pathlib import Path
 import re
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .schema import ContractError, nonempty, require, sha256, write_json
 
 DEFAULT_CREDENTIAL_NAME = "ELEVENLABS_API_KEY"
 DEFAULT_API_BASE = "https://api.elevenlabs.io"
+APPROVED_API_ORIGIN = ("https", "api.elevenlabs.io", None)
+FREEZE_SCHEMA = "audio-turns-freeze/2"
 DEFAULT_MODEL_ID = "eleven_v4"
 DEFAULT_VOICE_SETTINGS = {"stability": 0.58, "similarity_boost": 0.75}
 DEFAULT_POLISH_FILTER = (
@@ -23,6 +26,42 @@ DEFAULT_POLISH_FILTER = (
     "deesser=i=0.35:m=0.5:f=0.58:s=o,"
     "aresample=48000"
 )
+_SAFE_TURN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+_SAFE_VOICE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}\Z")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ContractError(f"TTS HTTP redirect ({code}) is forbidden")
+
+
+def _validate_api_base(api_base: str) -> str:
+    parsed = urllib.parse.urlsplit(api_base)
+    require(
+        parsed.scheme == APPROVED_API_ORIGIN[0]
+        and parsed.hostname == APPROVED_API_ORIGIN[1]
+        and parsed.port == APPROVED_API_ORIGIN[2]
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.path in ("", "/")
+        and not parsed.query
+        and not parsed.fragment,
+        f"unapproved TTS API origin: {api_base!r}",
+    )
+    return f"{parsed.scheme}://{parsed.hostname}"
+
+
+def _validate_turn_ids(turns: Sequence[Mapping[str, object]]) -> list[str]:
+    seen: set[str] = set()
+    ids: list[str] = []
+    for turn in turns:
+        raw = turn.get("turn_id") or turn.get("id")
+        require(isinstance(raw, str) and bool(_SAFE_TURN_ID.fullmatch(raw)) and ".." not in raw,
+                f"invalid speech turn ID {raw!r}")
+        require(raw not in seen, f"duplicate speech turn ID {raw!r}")
+        seen.add(raw)
+        ids.append(raw)
+    return ids
 
 
 def check_synthesis_credential(
@@ -160,20 +199,24 @@ def _api_json(
     payload: Mapping[str, object] | None = None,
     *,
     api_base: str = DEFAULT_API_BASE,
-    urlopen: Callable = urllib.request.urlopen,
+    urlopen: Callable | None = None,
 ) -> tuple[dict, dict[str, str]]:
+    origin = _validate_api_base(api_base)
+    require(path.startswith("/") and not path.startswith("//"), f"invalid TTS API path: {path!r}")
     data = json.dumps(payload).encode() if payload is not None else None
     headers = {"xi-api-key": key, "Accept": "application/json"}
     if payload is not None:
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(f"{api_base}{path}", data=data, headers=headers, method=method)
+    req = urllib.request.Request(f"{origin}{path}", data=data, headers=headers, method=method)
+    transport = urlopen if urlopen is not None else urllib.request.build_opener(_NoRedirectHandler).open
     try:
-        with urlopen(req, timeout=90) as resp:
+        with transport(req, timeout=90) as resp:
             hdrs = {k.lower(): v for k, v in resp.headers.items()}
             return json.loads(resp.read().decode()), hdrs
     except urllib.error.HTTPError as err:
-        body = err.read().decode("utf-8", errors="replace")
-        raise ContractError(f"TTS HTTP {err.code} on {method} {path}: {body[:500]}") from err
+        req_id = err.headers.get("request-id") if err.headers is not None else None
+        suffix = f" (request-id={req_id})" if req_id else ""
+        raise ContractError(f"TTS HTTP {err.code} on {method} {path}{suffix}") from err
 
 
 def synthesize_turns(
@@ -187,30 +230,36 @@ def synthesize_turns(
     credential_name: str = DEFAULT_CREDENTIAL_NAME,
     api_base: str = DEFAULT_API_BASE,
     key_resolver: Callable[[str], str] | None = None,
-    urlopen: Callable = urllib.request.urlopen,
+    urlopen: Callable | None = None,
     dry_run: bool = False,
 ) -> dict:
     """Synthesize speech turns into raw MP3, polished WAV, word timings, and FREEZE.json.
 
     Credential resolution happens lazily only when ``dry_run`` is False.
+    Output paths inside ``FREEZE.json`` are relative to ``output_dir``.
     """
     require(bool(turns), "speech synthesis requires at least one turn")
+    _validate_api_base(api_base)
+    turn_ids = _validate_turn_ids(turns)
     for turn in turns:
         speaker = turn.get("speaker")
         require(speaker in speakers, f"unknown speaker {speaker!r}")
-        require(nonempty(turn.get("turn_id") or turn.get("id")), "speech turn requires an ID")
         require(nonempty(turn.get("text")), "speech turn requires text")
-        require(nonempty(speakers[speaker].get("voice_id")), f"speaker {speaker} missing voice_id")
+        voice_id = speakers[speaker].get("voice_id")
+        require(isinstance(voice_id, str) and bool(_SAFE_VOICE_ID.fullmatch(voice_id)),
+                f"speaker {speaker} missing or invalid voice_id")
     if dry_run:
         return {
-            "schema": "audio-turns-freeze/1",
+            "schema": FREEZE_SCHEMA,
             "dry_run": True,
             "model_id": model_id,
             "turn_count": len(turns),
         }
 
+    out = Path(output_dir).resolve()
+    require(not out.exists() or (out.is_dir() and not any(out.iterdir())),
+            f"synthesis output directory must be fresh and empty: {out}")
     key = (key_resolver or resolve_synthesis_key)(credential_name)
-    out = Path(output_dir)
     raw_dir = out / "raw"
     turns_dir = out / "turns"
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -220,8 +269,7 @@ def synthesize_turns(
     narrator_req_ids: list[str] = []
     prev_text = ""
     records_out = []
-    for turn in turns:
-        tid = str(turn.get("turn_id") or turn["id"])
+    for tid, turn in zip(turn_ids, turns, strict=True):
         speaker = str(turn["speaker"])
         role = speakers[speaker].get("role", "narrator" if speaker == "narrator" else "contestant")
         vid = str(speakers[speaker]["voice_id"])
@@ -245,24 +293,28 @@ def synthesize_turns(
         if role == "narrator" and req_id:
             narrator_req_ids.append(req_id)
 
-        raw_mp3 = raw_dir / f"{tid}.mp3"
-        raw_mp3.write_bytes(base64.b64decode(resp["audio_base64"]))
+        raw_mp3 = (raw_dir / f"{tid}.mp3").resolve()
+        require(raw_mp3.is_relative_to(raw_dir.resolve()), f"turn output escapes raw directory: {tid}")
+        with raw_mp3.open("xb") as stream:
+            stream.write(base64.b64decode(resp["audio_base64"]))
         lead_sil = detect_leading_silence(raw_mp3)
         trim_s = round(max(0.0, lead_sil - 0.06), 4)
-        wav_path = turns_dir / f"{tid}.wav"
-        cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        wav_path = (turns_dir / f"{tid}.wav").resolve()
+        require(wav_path.is_relative_to(turns_dir.resolve()), f"turn output escapes turns directory: {tid}")
+        cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-n"]
         if trim_s > 0.0:
             cmd += ["-ss", f"{trim_s:.4f}"]
         cmd += ["-i", str(raw_mp3), "-af", polish_filter, "-ac", "2", "-c:a", "pcm_s16le", str(wav_path)]
         subprocess.run(cmd, check=True)
         dur_s = round(_probe_audio_duration(wav_path), 4)
         words = chars_to_words(resp["alignment"], trim_s, dur_s)
-        words_path = turns_dir / f"{tid}_words.json"
+        words_path = (turns_dir / f"{tid}_words.json").resolve()
+        require(words_path.is_relative_to(turns_dir.resolve()), f"turn output escapes turns directory: {tid}")
         write_json(words_path, {
             "turn_id": tid, "speaker": speaker, "voice_id": vid, "model_id": model_id,
             "text": text, "duration_s": dur_s, "leading_silence_s": round(lead_sil, 4),
             "trimmed_s": trim_s, "words": words,
-        })
+        }, exclusive=True)
         records_out.append({
             "turn_id": tid, "speaker": speaker, "voice_id": vid, "model_id": model_id,
             "request_id": req_id, "wav_path": str(wav_path.relative_to(out)),
@@ -273,11 +325,11 @@ def synthesize_turns(
         prev_text = text
 
     freeze = {
-        "schema": "audio-turns-freeze/1",
+        "schema": FREEZE_SCHEMA,
         "model_id": model_id,
         "voice_settings": settings,
         "studio_polish_filter": polish_filter,
         "turns": records_out,
     }
-    write_json(out / "FREEZE.json", freeze)
+    write_json(out / "FREEZE.json", freeze, exclusive=True)
     return freeze

@@ -15,18 +15,31 @@ from .timeline_compiler import compile_timeline
 from .visual_compositor import compose_video
 
 
+def _refuse_alias(output: str | Path, *inputs: str | Path | None) -> None:
+    out_resolved = Path(output).resolve()
+    for raw in inputs:
+        if raw is not None:
+            require(out_resolved != Path(raw).resolve(), f"output path aliases input file: {output}")
+
+
 def _cmd_compile_editorial(args) -> int:
+    _refuse_alias(args.direction, args.plan)
+    if args.measurements_out:
+        _refuse_alias(args.measurements_out, args.plan, args.direction)
+    if args.gains_out:
+        _refuse_alias(args.gains_out, args.plan, args.direction, args.measurements_out)
     _, measurements, gains = write_editorial_direction(
-        args.plan, args.direction, asset_root=args.asset_root,
+        args.plan, args.direction, asset_root=args.asset_root, exclusive=True,
     )
     if args.measurements_out and measurements is not None:
-        write_json(args.measurements_out, measurements)
+        write_json(args.measurements_out, measurements, exclusive=True)
     if args.gains_out:
-        write_json(args.gains_out, gains)
+        write_json(args.gains_out, gains, exclusive=True)
     return 0
 
 
 def _cmd_compile_timeline(args) -> int:
+    _refuse_alias(args.timeline, args.direction, args.registry, args.measurements)
     measurements = read_document(args.measurements) if args.measurements else None
     compile_timeline(
         args.direction,
@@ -39,10 +52,13 @@ def _cmd_compile_timeline(args) -> int:
 
 
 def _cmd_mix(args) -> int:
+    _refuse_alias(args.output_wav, args.timeline, args.gains_json)
+    if args.telemetry_out:
+        _refuse_alias(args.telemetry_out, args.timeline, args.gains_json, args.output_wav)
     gains = read_document(args.gains_json) if args.gains_json else None
     telemetry = mix_audio(args.timeline, args.output_wav, speech_gains_db=gains)
     if args.telemetry_out:
-        write_json(args.telemetry_out, telemetry)
+        write_json(args.telemetry_out, telemetry, exclusive=True)
     return 0
 
 
@@ -58,29 +74,39 @@ def _cmd_compose(args) -> int:
 
 
 def _cmd_audit_pre(args) -> int:
-    result = audit_pre_render(args.timeline, output_path=args.out)
-    if not args.out:
+    if args.out:
+        _refuse_alias(args.out, args.timeline)
+    result = audit_pre_render(args.timeline)
+    if args.out:
+        write_json(args.out, result, exclusive=True)
+    else:
         print(json.dumps(result, indent=2))
     return 0 if result["passed"] else 1
 
 
 def _cmd_audit_post(args) -> int:
+    if args.out:
+        _refuse_alias(args.out, args.timeline, args.mp4, args.manifest, args.master_wav)
     result = audit_post_render(
         args.timeline, args.mp4, args.manifest,
-        master_wav=args.master_wav, output_path=args.out,
+        master_wav=args.master_wav,
     )
-    if not args.out:
+    if args.out:
+        write_json(args.out, result, exclusive=True)
+    else:
         print(json.dumps(result, indent=2))
     return 0 if result["passed"] else 1
 
 
 def _cmd_build(args) -> int:
-    out = Path(args.output_dir)
+    out = Path(args.output_dir).resolve()
+    require(not out.exists() or (out.is_dir() and not any(out.iterdir())),
+            f"build output directory must be fresh and empty: {out}")
     out.mkdir(parents=True, exist_ok=True)
     direction_path = out / "episode_direction.json"
     timeline_path = out / "resolved_timeline.json"
     _, measurements, gains = write_editorial_direction(
-        args.plan, direction_path, asset_root=args.asset_root,
+        args.plan, direction_path, asset_root=args.asset_root, exclusive=True,
     )
     compile_timeline(
         direction_path,
@@ -88,22 +114,24 @@ def _cmd_build(args) -> int:
         asset_root=args.asset_root or Path(args.plan).resolve().parent,
         measurements=measurements,
     )
-    pre = audit_pre_render(timeline_path, output_path=out / "pre_render_audit.json")
+    pre = audit_pre_render(timeline_path)
+    write_json(out / "pre_render_audit.json", pre, exclusive=True)
     require(pre["passed"], f"pre-render audit failed: {pre['hard_failures']}")
     if args.animatic_only:
         compose_video(timeline_path, None, args.theme_pack, out, animatic_only=True)
         return 0
     wav_path = out / "master.wav"
     audio = mix_audio(timeline_path, wav_path, speech_gains_db=gains)
-    write_json(out / "audio_telemetry.json", audio)
+    write_json(out / "audio_telemetry.json", audio, exclusive=True)
     manifest = compose_video(
         timeline_path, wav_path, args.theme_pack, out,
         audio_telemetry=audio, animatic_only=False,
     )
     post = audit_post_render(
         timeline_path, out / "episode.mp4", manifest,
-        master_wav=wav_path, output_path=out / "post_render_audit.json",
+        master_wav=wav_path,
     )
+    write_json(out / "post_render_audit.json", post, exclusive=True)
     require(post["passed"], f"post-render audit failed: {post['hard_failures']}")
     return 0
 
