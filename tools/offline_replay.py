@@ -1289,9 +1289,13 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
             normalized_sse = text_body.replace('\r\n', '\n').replace('\r', '\n')
             raw_frames = normalized_sse.split('\n\n')
             for frame in raw_frames[:-1]:
+                frame_lines = frame.split('\n')
+                if any(line.startswith('event:') and line[6:].strip() == 'error' for line in frame_lines):
+                    if error_obj is None:
+                        error_obj = {'code': 'provider-error-event'}
                 data_lines = [
                     line[5:].lstrip(' ')
-                    for line in frame.split('\n')
+                    for line in frame_lines
                     if line.startswith('data:')
                 ]
                 if not data_lines:
@@ -1309,6 +1313,13 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
                     sse_malformed_frames += 1
             if any(line.startswith('data:') for line in raw_frames[-1].split('\n')):
                 sse_malformed_frames += 1
+    if body and error_obj is None and provider.response_error is not None:
+        try:
+            detected_err = provider.response_error(body)
+        except RecursionError:
+            detected_err = None
+        if isinstance(detected_err, dict):
+            error_obj = {'code': detected_err.get('error_type') or detected_err.get('kind') or 'provider-error-event'}
     events = list(response_events(body)) if body else []
     for event in events:
         if isinstance(event.get('id'), str) and response_id is None:
@@ -1319,16 +1330,24 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
             reported_provider = event['provider']
         if isinstance(event.get('service_tier'), str):
             applied_service_tier = event['service_tier']
-        if isinstance(event.get('error'), dict) and error_obj is None:
-            error_obj = event['error']
+        if 'error' in event and event['error'] is not None and error_obj is None:
+            raw_err = event['error']
+            if isinstance(raw_err, dict):
+                error_obj = raw_err
+            else:
+                error_obj = {'code': (raw_err if isinstance(raw_err, str) and raw_err.strip() else 'provider-error-event')}
         choices = event.get('choices')
         if not isinstance(choices, list):
             continue
         for choice in choices:
             if not isinstance(choice, dict):
                 continue
-            if choice.get('finish_reason') is not None:
-                stop_reason = str(choice['finish_reason'])
+            raw_finish = choice.get('finish_reason')
+            if raw_finish is not None:
+                if isinstance(raw_finish, str) and raw_finish.strip():
+                    stop_reason = raw_finish
+                else:
+                    decode_errors.append(f'invalid-finish-reason:{type(raw_finish).__name__}')
             container = choice.get('delta') if is_sse else choice.get('message')
             if not isinstance(container, dict):
                 container = choice.get('message') if isinstance(choice.get('message'), dict) else {}

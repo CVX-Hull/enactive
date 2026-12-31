@@ -1958,25 +1958,55 @@ def test_r5_hardening_sse_primer_lock_lifetime_and_cap_major_balance(tmp_path: P
     assert deep_decoded['sse_malformed_frames'] == 1
     assert deep_decoded['prompt_tokens'] == 17
 
-    # Deeply nested usage metadata triggers RecursionError handling while preserving token counts.
-    nested_extra: object = 0
-    for _ in range(1500):
-        nested_extra = {'x': nested_extra}
-    deep_usage_event = {
-        'id': 'p3',
-        'model': 'synthetic/offline-model',
-        'usage': {'prompt_tokens': 17, 'completion_tokens': 2, 'extra': nested_extra},
-        'choices': [{'index': 0, 'delta': {'content': 'ok'}, 'finish_reason': 'stop'}],
-    }
-    deep_usage_sse = (
-        b'data: {"id":"p3","model":"synthetic/offline-model","usage":{"prompt_tokens":17,"completion_tokens":2},"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n'
-        + f'data: {json.dumps(deep_usage_event)}\n\n'.encode('utf-8')
-        + b'data: [DONE]\n\n'
+    # Cyclic usage metadata triggers RecursionError deterministically regardless of recursion limit.
+    cyclic_extra: dict[str, object] = {}
+    cyclic_extra['self'] = cyclic_extra
+    usage_sse = (
+        b'data: {"id":"p3","model":"synthetic/offline-model","usage":{"prompt_tokens":17,"completion_tokens":2},"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+        b'data: [DONE]\n\n'
     )
-    usage_decoded = _decode_response('text/event-stream', deep_usage_sse, deep_provider)
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            mod,
+            'usage_events',
+            lambda _b: [{'prompt_tokens': 17, 'completion_tokens': 2, 'extra': cyclic_extra}],
+        )
+        usage_decoded = _decode_response('text/event-stream', usage_sse, deep_provider)
     assert 'usage-recursion-error' in usage_decoded['decode_errors']
     assert usage_decoded['raw_usage'] is None
     assert usage_decoded['prompt_tokens'] == 17
+
+    # event: error, string error, and invalid finish_reason ("", False) invalidate measured rows.
+    for tag, bad_body in (
+        (
+            'event-error',
+            b'event: error\ndata: {"message":"provider failure"}\n\n'
+            b'data: {"id":"e1","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer_observe","arguments":"{\\"intent\\":\\"step\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n'
+            b'data: [DONE]\n\n',
+        ),
+        (
+            'str-error',
+            b'data: {"error":"boom"}\n\n'
+            b'data: {"id":"e2","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer_observe","arguments":"{\\"intent\\":\\"step\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n'
+            b'data: [DONE]\n\n',
+        ),
+        (
+            'blank-finish',
+            b'data: {"id":"e3","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer_observe","arguments":"{\\"intent\\":\\"step\\"}"}}]},"finish_reason":""}]}\n\n'
+            b'data: [DONE]\n\n',
+        ),
+        (
+            'bool-finish',
+            b'data: {"id":"e4","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer_observe","arguments":"{\\"intent\\":\\"step\\"}"}}]},"finish_reason":false}]}\n\n'
+            b'data: [DONE]\n\n',
+        ),
+    ):
+        err_decoded = _decode_response('text/event-stream', bad_body, deep_provider)
+        assert (
+            err_decoded['error'] is not None
+            or err_decoded['stop_reason'] is None
+            or bool(err_decoded['decode_errors'])
+        ), tag
 
     # Unfinished measured SSE stream with valid tool delta fails schema gate (retains tool/usage data).
     cold_path, _, _ = _build_image_cap_manifest(
