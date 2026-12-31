@@ -1285,8 +1285,10 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
             text_body = ''
         if text_body:
             # Split SSE frames on blank lines after normalizing CRLF/CR line endings.
+            # Per SSE framing, only blank-line-terminated segments are dispatched events.
             normalized_sse = text_body.replace('\r\n', '\n').replace('\r', '\n')
-            for frame in normalized_sse.split('\n\n'):
+            raw_frames = normalized_sse.split('\n\n')
+            for frame in raw_frames[:-1]:
                 data_lines = [
                     line[5:].lstrip(' ')
                     for line in frame.split('\n')
@@ -1300,11 +1302,13 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
                     continue
                 try:
                     parsed = strict_loads(payload_str, error=ValueError)
-                except ValueError:
+                except (ValueError, RecursionError):
                     sse_malformed_frames += 1
                     continue
                 if not isinstance(parsed, dict):
                     sse_malformed_frames += 1
+            if any(line.startswith('data:') for line in raw_frames[-1].split('\n')):
+                sse_malformed_frames += 1
     events = list(response_events(body)) if body else []
     for event in events:
         if isinstance(event.get('id'), str) and response_id is None:

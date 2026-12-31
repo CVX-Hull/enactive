@@ -1906,14 +1906,22 @@ def test_r5_hardening_sse_primer_lock_lifetime_and_cap_major_balance(tmp_path: P
         cache_groups=['warm'],
     )
     malformed_sse = (
-        b'data: {"id":"p1","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
+        b'data: {"id":"p1","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n'
         b'data: {broken-json\n\n'
         b'data: [DONE]\n\n'
     )
     unfinished_sse = (
-        b'data: {"id":"p1","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
+        b'data: {"id":"p1","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n'
     )
-    for tag, body in (('malformed', malformed_sse), ('unfinished', unfinished_sse)):
+    unterminated_done_sse = (
+        b'data: {"id":"p1","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n'
+        b'data: [DONE]\n'
+    )
+    for tag, body in (
+        ('malformed', malformed_sse),
+        ('unfinished', unfinished_sse),
+        ('unterminated-done', unterminated_done_sse),
+    ):
         calls = {'n': 0}
 
         def _resp(payload: dict, _h: dict[str, str], _p: str, _b=body, _c=calls):
@@ -1929,6 +1937,18 @@ def test_r5_hardening_sse_primer_lock_lifetime_and_cap_major_balance(tmp_path: P
         ]
         assert out_rows[1]['broker_refusal'] == 'primer-failed'
         assert out_rows[1]['upstream_dispatched'] is False
+
+    # Deeply nested SSE frame counts as malformed without aborting usage recovery.
+    deep_json = ('[' * 1500) + '0' + (']' * 1500)
+    deep_sse = (
+        b'data: {"id":"p2","model":"synthetic/offline-model","usage":{"prompt_tokens":17,"completion_tokens":2},"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+        + f'data: {deep_json}\n\n'.encode('utf-8')
+        + b'data: [DONE]\n\n'
+    )
+    deep_provider, _deep_price = _synthetic_live_provider()
+    deep_decoded = _decode_response('text/event-stream', deep_sse, deep_provider)
+    assert deep_decoded['sse_malformed_frames'] == 1
+    assert deep_decoded['prompt_tokens'] == 17
 
     # 2. Output lock stays held during final artifact writes (until after results.json is written).
     lock_seen_during_write: list[bool] = []
