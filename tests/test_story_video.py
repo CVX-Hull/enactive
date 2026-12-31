@@ -2835,7 +2835,12 @@ def test_cinema_motion_dense_clips_animated_maps_and_new_icons(tmp_path, theme_p
     }
     direction, _, _ = compile_editorial_plan(plan, asset_root=tmp_path)
     assert len(direction["shots"][0]["payload"]["frames"]) == 4
-    tl_path = compile_timeline(direction, tmp_path / "burst_tl.json", asset_root=tmp_path)
+    tl_path = compile_timeline(
+        direction,
+        tmp_path / "burst_tl.json",
+        asset_root=tmp_path,
+        measurements={"t1": {"duration_s": 2.0, "words": [{"word": "Burst", "start_s": 0.1, "end_s": 0.5}]}},
+    )
     tl_doc = read_document(tl_path)
     onsets = [f["onset_frame"] for f in tl_doc["shots"][0]["payload"]["frames"]]
     assert onsets == [0, 5, 10, 15]
