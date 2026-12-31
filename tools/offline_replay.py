@@ -1290,9 +1290,12 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
             raw_frames = normalized_sse.split('\n\n')
             for frame in raw_frames[:-1]:
                 frame_lines = frame.split('\n')
-                if any(line.startswith('event:') and line[6:].strip() == 'error' for line in frame_lines):
-                    if error_obj is None:
+                try:
+                    if sse_event_kind((frame + '\n\n').encode('utf-8')) == 'error' and error_obj is None:
                         error_obj = {'code': 'provider-error-event'}
+                except RecursionError:
+                    sse_malformed_frames += 1
+                    continue
                 data_lines = [
                     line[5:].lstrip(' ')
                     for line in frame_lines

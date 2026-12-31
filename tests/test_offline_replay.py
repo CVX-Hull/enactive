@@ -1976,37 +1976,44 @@ def test_r5_hardening_sse_primer_lock_lifetime_and_cap_major_balance(tmp_path: P
     assert usage_decoded['raw_usage'] is None
     assert usage_decoded['prompt_tokens'] == 17
 
-    # event: error, string error, and invalid finish_reason ("", False) invalidate measured rows.
+    # Broker-classified SSE errors (event: error, string error, type: error, post-[DONE] error),
+    # provider.response_error callback, and invalid finish_reason ("", False) invalidate rows.
+    valid_tool_chunk = (
+        b'data: {"id":"e1","model":"synthetic/offline-model","choices":[{"index":0,"delta":'
+        b'{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer_observe",'
+        b'"arguments":"{\\"intent\\":\\"step\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n'
+    )
     for tag, bad_body in (
-        (
-            'event-error',
-            b'event: error\ndata: {"message":"provider failure"}\n\n'
-            b'data: {"id":"e1","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer_observe","arguments":"{\\"intent\\":\\"step\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n'
-            b'data: [DONE]\n\n',
-        ),
-        (
-            'str-error',
-            b'data: {"error":"boom"}\n\n'
-            b'data: {"id":"e2","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer_observe","arguments":"{\\"intent\\":\\"step\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n'
-            b'data: [DONE]\n\n',
-        ),
+        ('event-error', b'event: error\ndata: {"message":"provider failure"}\n\n' + valid_tool_chunk + b'data: [DONE]\n\n'),
+        ('str-error', b'data: {"error":"boom"}\n\n' + valid_tool_chunk + b'data: [DONE]\n\n'),
+        ('type-error', b'data: {"type":"error","message":"failed"}\n\n' + valid_tool_chunk + b'data: [DONE]\n\n'),
+        ('post-done-error', valid_tool_chunk + b'data: [DONE]\n\ndata: {"error":{"code":500}}\n\n'),
+    ):
+        err_decoded = _decode_response('text/event-stream', bad_body, deep_provider)
+        assert err_decoded['error'] is not None, tag
+
+    for tag, bad_body, expected_diag in (
         (
             'blank-finish',
             b'data: {"id":"e3","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer_observe","arguments":"{\\"intent\\":\\"step\\"}"}}]},"finish_reason":""}]}\n\n'
             b'data: [DONE]\n\n',
+            'invalid-finish-reason:str',
         ),
         (
             'bool-finish',
             b'data: {"id":"e4","model":"synthetic/offline-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer_observe","arguments":"{\\"intent\\":\\"step\\"}"}}]},"finish_reason":false}]}\n\n'
             b'data: [DONE]\n\n',
+            'invalid-finish-reason:bool',
         ),
     ):
-        err_decoded = _decode_response('text/event-stream', bad_body, deep_provider)
-        assert (
-            err_decoded['error'] is not None
-            or err_decoded['stop_reason'] is None
-            or bool(err_decoded['decode_errors'])
-        ), tag
+        fin_decoded = _decode_response('text/event-stream', bad_body, deep_provider)
+        assert fin_decoded['stop_reason'] is None, tag
+        assert expected_diag in fin_decoded['decode_errors'], tag
+
+    from dataclasses import replace as dc_replace
+    cb_provider = dc_replace(deep_provider, response_error=lambda _b: {'kind': 'callback-err'})
+    cb_decoded = _decode_response('text/event-stream', valid_tool_chunk + b'data: [DONE]\n\n', cb_provider)
+    assert cb_decoded['error'] == 'callback-err'
 
     # Unfinished measured SSE stream with valid tool delta fails schema gate (retains tool/usage data).
     cold_path, _, _ = _build_image_cap_manifest(
