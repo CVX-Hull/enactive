@@ -1859,3 +1859,92 @@ def test_r4_hardening_tts_seam_op_ref_hardlink_and_numeric_paths(tmp_path, monke
         }]
         with pytest.raises(ContractError, match=msg):
             compile_editorial_plan(bad_clip, asset_root=tmp_path, archive_index=archive_index)
+
+
+def test_r5_hardening_op_identity_contestant_quotes_and_panel_hardlinks(tmp_path, monkeypatch):
+    run_dir, archive_index, _ = _build_sealed_v2_session(tmp_path, monkeypatch, "9" * 32)
+    verified_row = next(iter(historical_source_receipts(run_dir, index=archive_index).values()))
+    verified_path = Path(verified_row["path"])
+    verified_source_id = verified_row["source_id"]
+    capture_suffix = verified_source_id.rsplit("-", 1)[-1]
+    _tone(tmp_path / "t1.wav", 3.0, 400, 0.1)
+    write_json(tmp_path / "t1.json", {"words": [{"word": "Start", "start_s": 0.1, "end_s": 0.6}]})
+    alias = tmp_path / "panel_alias.png"
+    os.link(verified_path, alias)
+
+    base = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "historical",
+        "historical_sessions": {"s01": str(run_dir.relative_to(tmp_path))},
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Start", "verbatim": False, "source_ref": None,
+             "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100},
+        ],
+        "shots": [{"shot_id": "m1", "kind": "terrain_map", "start": {"turn": "t1"},
+                   "payload": {"map_spec": {"nodes": []}}}],
+    }
+
+    # 1. Inline ref_index cannot attach an unverified op_ref to a genuine capture via capture_receipt.
+    forged_op = copy.deepcopy(base)
+    forged_op["ref_index"] = {"references": {
+        f"op:s01:bogus-{capture_suffix}": {
+            "observed_source_id": verified_source_id,
+            "text": json.dumps({"source": {"source_id": verified_source_id, "sha256": verified_row["sha256"]}}),
+            "game_time": 100,
+        },
+    }}
+    forged_op["shots"] = [{
+        "shot_id": "spot_forged", "kind": "gameplay_spotlight", "start": {"turn": "t1"},
+        "session": "s01", "capture": capture_suffix, "roi": [1, 1, 10, 10], "callout": "Check",
+    }]
+    with pytest.raises(ContractError, match="not verified by historical_sessions"):
+        compile_editorial_plan(forged_op, asset_root=tmp_path, archive_index=archive_index)
+
+    # 2. Historical mode rejects self-attested speech_sources and unverified contestant turns.
+    self_quote = copy.deepcopy(base)
+    self_quote["speech_sources"] = {"plan:fake": "Invented line"}
+    self_quote["speech_turns"].append({
+        "id": "t2", "speaker": "player", "text": "Invented line", "verbatim": True, "source_ref": "plan:fake",
+        "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+        "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100,
+    })
+    with pytest.raises(ContractError, match="self-attested speech_sources"):
+        compile_editorial_plan(self_quote, asset_root=tmp_path, archive_index=archive_index)
+
+    inline_quote = copy.deepcopy(base)
+    inline_quote["ref_index"] = {"references": {"plan:fake": {"text": "Invented line"}}}
+    inline_quote["speech_turns"].append({
+        "id": "t2", "speaker": "player", "text": "Invented line", "verbatim": True, "source_ref": "plan:fake",
+        "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+        "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100,
+    })
+    with pytest.raises(ContractError, match="historical contestant quote cannot be verified"):
+        compile_editorial_plan(inline_quote, asset_root=tmp_path, archive_index=archive_index)
+
+    # 3. Both panel backdrop and full_bleed_panel reject hard-linked capture aliases.
+    panel_bd = copy.deepcopy(base)
+    panel_bd["assets"] = {"panel_map": {"p1": "panel_alias.png"}}
+    panel_bd["backdrops"] = [{"name": "bd1", "panel": "p1", "discovered_clock": 100}]
+    panel_bd["shots"] = [{"shot_id": "m1", "kind": "terrain_map", "start": {"turn": "t1"},
+                          "payload": {"map_spec": {"nodes": []}}}]
+    with pytest.raises(ContractError, match="cannot reference or alias a capture"):
+        compile_editorial_plan(panel_bd, asset_root=tmp_path, archive_index=archive_index)
+
+    panel_shot = copy.deepcopy(base)
+    panel_shot["extra_receipts"] = [{"ref": "panel:alias", "path": "panel_alias.png"}]
+    panel_shot["shots"] = [{
+        "shot_id": "ps1", "kind": "full_bleed_panel", "start": {"turn": "t1"},
+        "payload": {"image_path": "panel_alias.png", "panel_brief": {
+            "schema": "panel_brief/1", "verdict": "APPROVED",
+            "event_evidence": {"op_refs": []},
+            "observed_state": "s", "spatial_relations": "r", "game_mechanic": "m",
+            "physical_interpretation": "p", "permitted_vs_forbidden": "f",
+        }},
+    }]
+    with pytest.raises(ContractError, match="cannot reference or alias a capture"):
+        compile_editorial_plan(panel_shot, asset_root=tmp_path, archive_index=archive_index)

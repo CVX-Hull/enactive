@@ -296,12 +296,37 @@ def compile_editorial_plan(
         )
     all_session_receipts: dict[str, dict[str, str]] = {}
     verified_by_path: dict[str, tuple[str, dict[str, str]]] = {}
-    for session_map in session_receipts.values():
+    verified_op_refs: set[str] = set()
+    for session_label, session_map in session_receipts.items():
         for ref, row in session_map.items():
             require(ref not in all_session_receipts or all_session_receipts[ref] == row,
                     f"inconsistent historical session receipt {ref}")
             all_session_receipts[ref] = row
             verified_by_path[row["path"]] = (ref, row)
+            verified_op_refs.add(f"op:{row['operation_id']}")
+            verified_op_refs.add(f"op:{session_label}:{row['operation_id']}")
+            if "seq" in row:
+                verified_op_refs.add(f"op:{session_label}:{row['seq']}")
+    capture_inodes: set[tuple[int, int]] = set()
+    if source_mode == "historical":
+        for cap_path in verified_by_path:
+            try:
+                cap_stat = os.stat(cap_path)
+            except OSError as exc:
+                raise ContractError(f"verified historical capture missing or unreadable: {cap_path}: {exc}") from exc
+            capture_inodes.add((cap_stat.st_dev, cap_stat.st_ino))
+
+    def assert_not_capture_alias(candidate: Path, label: str) -> None:
+        try:
+            cand_stat = os.stat(candidate)
+        except OSError as exc:
+            raise ContractError(f"{label}: file missing or unreadable: {candidate}: {exc}") from exc
+        require(
+            str(candidate) not in verified_by_path
+            and (cand_stat.st_dev, cand_stat.st_ino) not in capture_inodes
+            and not _is_in_session_dir(candidate),
+            f"{label}: cannot reference or alias a capture",
+        )
 
     references: dict[str, dict] = {}
     if data.get("ref_index") is not None:
@@ -357,6 +382,11 @@ def compile_editorial_plan(
                 and source["sha256"] == verified_row["sha256"],
                 f"ref_index mismatch for historical capture ({session}, {capture_str})",
             )
+            if source_mode == "historical":
+                require(
+                    op_ref in verified_op_refs,
+                    f"ref_index operation {op_ref} is not verified by historical_sessions for ({session}, {capture_str})",
+                )
             ref = op_ref
             game_time = record.get("game_time")
         require(ref not in receipts or receipts[ref] == verified, f"inconsistent receipt {ref}")
@@ -436,7 +466,11 @@ def compile_editorial_plan(
                 lock_extra(ref, item)
 
     speakers = data["speakers"]
-    speech_sources = dict(data.get("speech_sources") or {})
+    if source_mode == "historical":
+        require(not data.get("speech_sources"), "historical mode cannot supply self-attested speech_sources")
+        speech_sources = {}
+    else:
+        speech_sources = dict(data.get("speech_sources") or {})
     subtitle_policy = dict(data.get("subtitle_policy") or {})
     generate_subtitles = "subtitles" not in data and bool(subtitle_policy.get("generate", True))
     if subtitle_policy.get("font_path"):
@@ -510,6 +544,10 @@ def compile_editorial_plan(
             if "model_id" in freeze:
                 require(frozen["model_id"] == freeze["model_id"], f"{turn_id}: frozen model differs")
             if speakers[speaker]["role"] == "contestant":
+                require(
+                    source_mode != "historical",
+                    f"{turn_id}: historical contestant quote cannot be verified from inline plan/ref_index",
+                )
                 ref = turn["source_ref"]
                 if ref not in speech_sources:
                     sealed = references[ref.split("@")[0]]["text"]
@@ -577,13 +615,18 @@ def compile_editorial_plan(
                 "hud_lighting": turn.get("hud_lighting", "Editorial setup"),
                 "hud_weather": turn.get("hud_weather", "Editorial setup"),
             }
-            if speakers[speaker]["role"] == "contestant" and turn.get("source_ref"):
-                ref = turn["source_ref"]
-                if ref not in speech_sources and ref.split("@")[0] in references:
-                    sealed = references[ref.split("@")[0]]["text"]
-                    pos = sealed.find(turn["text"])
-                    require(turn["verbatim"] and pos >= 0, f"{turn_id}: sealed quote differs")
-                    speech_sources[ref] = sealed[pos:pos + len(turn["text"])]
+            if speakers[speaker]["role"] == "contestant":
+                require(
+                    source_mode != "historical",
+                    f"{turn_id}: historical contestant quote cannot be verified from inline plan/ref_index",
+                )
+                if turn.get("source_ref"):
+                    ref = turn["source_ref"]
+                    if ref not in speech_sources and ref.split("@")[0] in references:
+                        sealed = references[ref.split("@")[0]]["text"]
+                        pos = sealed.find(turn["text"])
+                        require(turn["verbatim"] and pos >= 0, f"{turn_id}: sealed quote differs")
+                        speech_sources[ref] = sealed[pos:pos + len(turn["text"])]
             register_turn(turn_id, entry, scene_info, words, duration, tag=turn.get("tag"))
 
     gains = validate_speech_gains(data.get("speech_gains_db"), [t["id"] for t in turns_list])
@@ -641,6 +684,8 @@ def compile_editorial_plan(
         if "panel" in bd:
             panel_id = bd["panel"]
             art_path = resolve_panel(panel_id)
+            if source_mode == "historical":
+                assert_not_capture_alias(art_path, f"backdrop {name}")
             ref = lock(f"panel:{panel_id}", art_path)
             backdrops[name] = {
                 "image_path": str(art_path),
@@ -660,20 +705,11 @@ def compile_editorial_plan(
             if source_mode == "historical":
                 source_kind = bd.get("source_kind")
                 if source_kind == "derived":
-                    require(img_path.is_file(), f"backdrop {name}: file not found: {img_path}")
-                    img_stat = os.stat(img_path)
-                    capture_inodes = {
-                        (os.stat(p).st_dev, os.stat(p).st_ino)
-                        for p in verified_by_path
-                        if Path(p).is_file()
-                    }
                     require(
-                        not bd_ref.startswith(("source:", "op:"))
-                        and str(img_path) not in verified_by_path
-                        and (img_stat.st_dev, img_stat.st_ino) not in capture_inodes
-                        and not _is_in_session_dir(img_path),
+                        not bd_ref.startswith(("source:", "op:")),
                         f"backdrop {name}: derived backdrop cannot reference or alias a capture",
                     )
+                    assert_not_capture_alias(img_path, f"backdrop {name}")
                     ref = lock(bd_ref, img_path, bd.get("sha256"))
                 else:
                     require(
@@ -1045,18 +1081,14 @@ def compile_editorial_plan(
             elif kind == "full_bleed_panel":
                 brief = payload.get("panel_brief")
                 evidence = brief.get("event_evidence") if isinstance(brief, dict) else None
-                image_norm = str(_resolve_plan_path(payload["image_path"], root))
-                require(image_norm not in verified_by_path,
-                        f"{shot_id}: full_bleed_panel cannot reuse a raw historical capture as artwork")
+                assert_not_capture_alias(_resolve_plan_path(payload["image_path"], root), shot_id)
                 if isinstance(evidence, dict):
                     for key, val in evidence.items():
                         if key.endswith("_capture") and nonempty(val):
                             added_refs.append(require_historical_capture(val, shot_id))
             if added_refs:
                 shot["receipt_refs"] = list(dict.fromkeys([*shot["receipt_refs"], *added_refs]))
-        known_hist_refs = set(all_session_receipts) | {
-            ref for ref, row in receipts.items() if row["path"] in verified_by_path
-        }
+        known_hist_refs = set(all_session_receipts) | verified_op_refs
         if registry is not None:
             for entity_id, entity in registry["entities"].items():
                 for variant_id, variant in entity["variants"].items():
@@ -1075,7 +1107,7 @@ def compile_editorial_plan(
             if isinstance(evidence, dict):
                 for ref in evidence.get("op_refs", ()):
                     require(
-                        ref.startswith("op:") and ref in known_hist_refs,
+                        ref.startswith("op:") and ref in verified_op_refs,
                         f"{shot['shot_id']}: unknown panel operation {ref}",
                     )
     elif references:

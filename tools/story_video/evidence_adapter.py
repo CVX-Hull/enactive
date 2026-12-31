@@ -125,6 +125,8 @@ def historical_source_receipts(
             "operation_id": operation.operation_id,
             "actor": operation.actor,
         }
+        if getattr(operation, "seq", None) is not None:
+            row["seq"] = str(operation.seq)
         if ref in receipts:
             existing = receipts[ref]
             require(
