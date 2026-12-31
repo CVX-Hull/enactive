@@ -34,7 +34,10 @@ def verify_receipt_file(
     expected_sha256: str | None = None,
 ) -> dict[str, str]:
     """Validate containment and digest of a local sealed evidence or asset file."""
-    resolved = resolve_contained_path(raw_path, root)
+    try:
+        resolved = resolve_contained_path(raw_path, root)
+    except OSError as exc:
+        raise ContractError(f"cannot resolve receipt file {raw_path}: {exc}") from exc
     if expected_sha256 is not None:
         require(
             isinstance(expected_sha256, str) and bool(_SHA256.fullmatch(expected_sha256)),

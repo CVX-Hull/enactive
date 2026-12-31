@@ -2046,3 +2046,111 @@ def test_r6_hardening_op_capture_binding_resolved_art_receipts_and_read_error(tm
     monkeypatch.setattr("builtins.open", deny_open)
     with pytest.raises(ContractError, match="missing or unreadable"):
         compile_editorial_plan(valid_panel, asset_root=tmp_path)
+
+
+def test_r7_hardening_cross_session_op_id_resolved_gameplay_paths_and_oserror(tmp_path, monkeypatch):
+    from tests.test_evaluation_core import F, Run, write_terminal
+    import tools.story_video.evidence_adapter as adapter_mod
+    from tools.story_video.evidence_adapter import verify_receipt_file
+
+    # 1. Two sealed sessions sharing the same operation_id (op-shared) compile cleanly when
+    #    session-qualified, and reject the bare op:op-shared citation when ambiguous.
+    def make_sealed(name: str, sess: str) -> Path:
+        run = Run(tmp_path / "runs" / name, session=sess)
+        actor = run.actor()
+        run.step(actor, "observe", [], F("in_play", 100))
+        run_dir = run.finish()
+        seal = run.store.seal_and_close()
+        (run_dir / "store-read.lock").unlink(missing_ok=True)
+        write_terminal(run_dir, "completed", session=run.session, store_seal=seal)
+        return run_dir
+
+    s1_dir = make_sealed("s1", "1" * 32)
+    s2_dir = make_sealed("s2", "2" * 32)
+    s1_row = next(iter(historical_source_receipts(s1_dir).values()))
+    s2_row = next(iter(historical_source_receipts(s2_dir).values()))
+    shared_op_id = "op-shared-across-sessions"
+    orig_resolve_sessions = adapter_mod.resolve_historical_sessions
+
+    def colliding_sessions(session_dirs, *, root, index=None):
+        res = orig_resolve_sessions(session_dirs, root=root, index=index)
+        for sess_map in res.values():
+            for row in sess_map.values():
+                row["operation_id"] = shared_op_id
+        return res
+
+    monkeypatch.setattr("tools.story_video.editorial.resolve_historical_sessions", colliding_sessions)
+    _tone(tmp_path / "t1.wav", 3.0, 400, 0.1)
+    write_json(tmp_path / "t1.json", {"words": [{"word": "Start", "start_s": 0.1, "end_s": 0.6}]})
+    art_file = tmp_path / "panel_r7.png"
+    Image.new("RGB", (320, 180), "#223344").save(art_file)
+
+    plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "historical",
+        "historical_sessions": {
+            "s01": str(s1_dir.relative_to(tmp_path)),
+            "s02": str(s2_dir.relative_to(tmp_path)),
+        },
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Start", "verbatim": False, "source_ref": None,
+             "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100},
+        ],
+        "extra_receipts": [{"ref": "panel:r7", "path": "panel_r7.png"}],
+        "shots": [{
+            "shot_id": "p1", "kind": "full_bleed_panel", "start": {"turn": "t1"},
+            "payload": {"image_path": "panel_r7.png", "panel_brief": {
+                "schema": "panel_brief/1", "verdict": "APPROVED",
+                "event_evidence": {"op_refs": [f"op:s01:{shared_op_id}", f"op:s02:{shared_op_id}"]},
+                "observed_state": "s", "spatial_relations": "r", "game_mechanic": "m",
+                "physical_interpretation": "p", "permitted_vs_forbidden": "f",
+            }},
+        }],
+    }
+    direction, _, _ = compile_editorial_plan(plan, asset_root=tmp_path)
+    assert f"op:s01:{shared_op_id}" in direction["receipts"]
+    assert f"op:s02:{shared_op_id}" in direction["receipts"]
+
+    bare_plan = copy.deepcopy(plan)
+    bare_plan["shots"][0]["payload"]["panel_brief"]["event_evidence"]["op_refs"] = [f"op:{shared_op_id}"]
+    with pytest.raises(ContractError, match="unknown panel operation"):
+        compile_editorial_plan(bare_plan, asset_root=tmp_path)
+
+    # 2. Historical gameplay clip/spotlight/proof_chip store verified absolute paths.
+    rel_s1 = str(Path(s1_row["path"]).relative_to(tmp_path))
+    rel_s2 = str(Path(s2_row["path"]).relative_to(tmp_path))
+    clip_plan = copy.deepcopy(plan)
+    clip_plan["shots"] = [{
+        "shot_id": "c1", "kind": "gameplay_clip", "start": {"turn": "t1"},
+        "payload": {
+            "frames": [{"image_path": rel_s1}, {"image_path": rel_s2}],
+            "proof_chips": [{"source_path": rel_s1, "roi": [1, 1, 10, 10], "callout": "ok"}],
+        },
+    }]
+    clip_dir, _, _ = compile_editorial_plan(clip_plan, asset_root=tmp_path)
+    assert clip_dir["shots"][0]["payload"]["frames"][0]["image_path"] == s1_row["path"]
+    assert clip_dir["shots"][0]["payload"]["proof_chips"][0]["source_path"] == s1_row["path"]
+
+    # 3. Path resolution OSError and historical re-read OSError translate to ContractError.
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            adapter_mod,
+            "resolve_contained_path",
+            lambda _raw, _root: (_ for _ in ()).throw(PermissionError("simulated resolve denial")),
+        )
+        with pytest.raises(ContractError, match="cannot resolve receipt file"):
+            verify_receipt_file(art_file, tmp_path)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            adapter_mod,
+            "sha256",
+            lambda _p: (_ for _ in ()).throw(PermissionError("simulated reread denial")),
+        )
+        with pytest.raises(ContractError, match="cannot read receipt file"):
+            compile_editorial_plan(clip_plan, asset_root=tmp_path)

@@ -297,6 +297,7 @@ def compile_editorial_plan(
     all_session_receipts: dict[str, dict[str, str]] = {}
     verified_by_path: dict[str, tuple[str, dict[str, str]]] = {}
     verified_op_receipts: dict[str, dict[str, str]] = {}
+    ambiguous_bare_op_refs: set[str] = set()
     for session_label, session_map in session_receipts.items():
         for ref, row in session_map.items():
             require(ref not in all_session_receipts or all_session_receipts[ref] == row,
@@ -304,8 +305,8 @@ def compile_editorial_plan(
             all_session_receipts[ref] = row
             verified_by_path[row["path"]] = (ref, row)
             op_receipt = {"path": row["path"], "sha256": row["sha256"]}
+            # Session-qualified operation refs stay unique within each session store.
             for op_key in (
-                f"op:{row['operation_id']}",
                 f"op:{session_label}:{row['operation_id']}",
                 *((f"op:{session_label}:{row['seq']}",) if "seq" in row else ()),
             ):
@@ -314,6 +315,16 @@ def compile_editorial_plan(
                     f"inconsistent historical operation receipt {op_key}",
                 )
                 verified_op_receipts[op_key] = op_receipt
+            # Bare op:<operation_id> may repeat across distinct session stores; mark it
+            # ambiguous and reject only when a plan actually cites it.
+            bare_key = f"op:{row['operation_id']}"
+            if bare_key in ambiguous_bare_op_refs:
+                continue
+            if bare_key in verified_op_receipts and verified_op_receipts[bare_key] != op_receipt:
+                ambiguous_bare_op_refs.add(bare_key)
+                del verified_op_receipts[bare_key]
+            else:
+                verified_op_receipts[bare_key] = op_receipt
     verified_op_refs = set(verified_op_receipts)
     capture_inodes: set[tuple[int, int]] = set()
     if source_mode == "historical":
@@ -449,14 +460,15 @@ def compile_editorial_plan(
         return any(resolved.is_relative_to(base) for base in session_dirs)
 
     def require_historical_capture(raw_path: str | Path, label: str) -> str:
-        resolved = _resolve_plan_path(raw_path, root)
+        try:
+            resolved = _resolve_plan_path(raw_path, root)
+        except OSError as exc:
+            raise ContractError(f"{label}: cannot resolve historical capture {raw_path}: {exc}") from exc
         hit = verified_by_path.get(str(resolved))
         require(hit is not None,
                 f"{label}: historical gameplay capture is not verified by historical_sessions: {resolved}")
         ref, row = hit
-        actual = sha256(resolved)
-        require(actual == row["sha256"], f"{label}: SHA-256 mismatch for historical capture {resolved}")
-        verified = {"path": row["path"], "sha256": row["sha256"]}
+        verified = verify_receipt_file(row["path"], Path(row["path"]).parent, row["sha256"])
         require(ref not in receipts or receipts[ref] == verified, f"inconsistent receipt {ref}")
         receipts[ref] = verified
         return ref
@@ -1079,11 +1091,17 @@ def compile_editorial_plan(
                 require(nonempty(payload.get("image_path")) or bool(frame_entries),
                         f"{shot_id}: historical gameplay_spotlight requires image_path or frames")
                 if nonempty(payload.get("image_path")):
-                    added_refs.append(require_historical_capture(payload["image_path"], shot_id))
+                    ref = require_historical_capture(payload["image_path"], shot_id)
+                    payload["image_path"] = receipts[ref]["path"]
+                    added_refs.append(ref)
                 for entry in frame_entries:
-                    added_refs.append(require_historical_capture(entry["image_path"], shot_id))
+                    ref = require_historical_capture(entry["image_path"], shot_id)
+                    entry["image_path"] = receipts[ref]["path"]
+                    added_refs.append(ref)
                 for chip in payload.get("proof_chips", ()):
-                    added_refs.append(require_historical_capture(chip["source_path"], shot_id))
+                    ref = require_historical_capture(chip["source_path"], shot_id)
+                    chip["source_path"] = receipts[ref]["path"]
+                    added_refs.append(ref)
             elif kind == "gameplay_clip":
                 require("clip_path" not in payload,
                         f"{shot_id}: historical gameplay_clip requires reader-verified frames, not raw clip_path")
@@ -1092,9 +1110,13 @@ def compile_editorial_plan(
                 frame_entries = payload.get("frames", ())
                 require(bool(frame_entries), f"{shot_id}: historical gameplay_clip requires frames")
                 for entry in frame_entries:
-                    added_refs.append(require_historical_capture(entry["image_path"], shot_id))
+                    ref = require_historical_capture(entry["image_path"], shot_id)
+                    entry["image_path"] = receipts[ref]["path"]
+                    added_refs.append(ref)
                 for chip in payload.get("proof_chips", ()):
-                    added_refs.append(require_historical_capture(chip["source_path"], shot_id))
+                    ref = require_historical_capture(chip["source_path"], shot_id)
+                    chip["source_path"] = receipts[ref]["path"]
+                    added_refs.append(ref)
             elif kind == "full_bleed_panel":
                 brief = payload.get("panel_brief")
                 evidence = brief.get("event_evidence") if isinstance(brief, dict) else None
@@ -1104,7 +1126,9 @@ def compile_editorial_plan(
                 if isinstance(evidence, dict):
                     for key, val in evidence.items():
                         if key.endswith("_capture") and nonempty(val):
-                            added_refs.append(require_historical_capture(val, shot_id))
+                            ref = require_historical_capture(val, shot_id)
+                            evidence[key] = receipts[ref]["path"]
+                            added_refs.append(ref)
             if added_refs:
                 shot["receipt_refs"] = list(dict.fromkeys([*shot["receipt_refs"], *added_refs]))
         known_hist_refs = set(all_session_receipts) | verified_op_refs
