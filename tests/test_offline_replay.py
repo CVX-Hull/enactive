@@ -225,6 +225,9 @@ def _build_memory_pair_manifest(
     lineage_key: str | None = None,
     extra_forbidden_terms: list[str] | None = None,
     spoof_exposure_text: str | None = None,
+    request_defaults: dict | None = None,
+    include_shared_suffix: bool = False,
+    suffix_extra: str = '',
 ) -> Path:
     tmp_path.mkdir(parents=True, exist_ok=True)
     arm_names = arms or ['memory', 'neutral_length_matched']
@@ -234,6 +237,8 @@ def _build_memory_pair_manifest(
 
     prefix_msg = {'role': 'system', 'content': 'Frozen shared system instruction.'}
     prefix_sha = _sha256_text(canonical([prefix_msg]))
+    suffix_msg = {'role': 'user', 'content': 'Respond with a single tool call.'}
+    suffix_sha = _sha256_text(canonical([suffix_msg]))
     freeze_path = tmp_path / 'prefix-note.txt'
     freeze_path.write_text('frozen artifact', encoding='utf-8')
 
@@ -248,6 +253,9 @@ def _build_memory_pair_manifest(
                 prefix_msg,
                 {'role': 'user', 'content': f'Moment {idx} note: {text_val}'},
             ]
+            if include_shared_suffix:
+                end_text = suffix_msg['content'] + (suffix_extra if arm == 'memory' else '')
+                msgs.append({'role': 'user', 'content': end_text})
             msg_path = tmp_path / 'fixtures' / f'm{idx}-{arm}.json'
             msg_sha = _write_json(msg_path, msgs)
             reported_exposure = spoof_exposure_text if (arm == 'memory' and spoof_exposure_text is not None) else text_val
@@ -257,14 +265,18 @@ def _build_memory_pair_manifest(
                 'exposure_text': reported_exposure,
                 'exposure_sha256': _sha256_text(reported_exposure),
             }
-        moments.append({
+        moment_obj: dict = {
             'id': f'moment-{idx:02d}',
             'continuation_mode': 'standalone',
             'shared_prefix_len': 1,
             'shared_prefix_sha256': prefix_sha,
             'require_tool_call': True,
             'arms': arm_specs,
-        })
+        }
+        if include_shared_suffix:
+            moment_obj['shared_suffix_len'] = 1
+            moment_obj['shared_suffix_sha256'] = suffix_sha
+        moments.append(moment_obj)
 
     manifest: dict = {
         'schema': MANIFEST_SCHEMA,
@@ -284,6 +296,8 @@ def _build_memory_pair_manifest(
         manifest['lineage_key'] = lineage_key
     if extra_forbidden_terms is not None:
         manifest['blind_forbidden_terms'] = extra_forbidden_terms
+    if request_defaults is not None:
+        manifest['request_defaults'] = request_defaults
     if include_length_match:
         manifest['length_match'] = (
             length_match if length_match is not None else _default_length_match(arm_names[0])
@@ -401,7 +415,8 @@ def _synthetic_live_provider() -> tuple[Provider, Price]:
         frozenset({'/chat/completions'}),
         'authorization',
         'max_completion_tokens',
-        frozenset({'model', 'messages', 'tools', 'stream', 'stream_options', 'max_completion_tokens', 'service_tier'}),
+        frozenset({'model', 'messages', 'tools', 'stream', 'stream_options', 'max_completion_tokens',
+                   'service_tier', 'reasoning_effort'}),
         frozenset({'text', 'image_url', 'function'}),
         tool_refusal=lambda _t: None,
         estimate=lambda p, u: (
@@ -417,7 +432,11 @@ def _synthetic_live_provider() -> tuple[Provider, Price]:
 # --- Finding 1 & Finding 2 & Finding 3 ---
 
 def test_auth_id_policy_binding_creation_flags_and_no_revoke_restrictions(tmp_path: Path):
-    manifest_path = _build_memory_pair_manifest(tmp_path / 'case', lineage_key='lineage-alpha')
+    manifest_path = _build_memory_pair_manifest(
+        tmp_path / 'case',
+        lineage_key='lineage-alpha',
+        request_defaults={'reasoning_effort': 'medium'},
+    )
     loaded = load_manifest(manifest_path)
     runtime_root = tmp_path / 'runtime'
     other_path = Ledger.path_for(runtime_root.resolve(), 'wrong-policy')
@@ -443,6 +462,7 @@ def test_auth_id_policy_binding_creation_flags_and_no_revoke_restrictions(tmp_pa
             dry_run=False,
             auth_id='wrong-policy',
             runtime_root=runtime_root,
+            provider_override=_synthetic_live_provider(),
             credential_loader=fail_cred,
         )
     assert cred_calls['n'] == 0
@@ -464,6 +484,7 @@ def test_auth_id_policy_binding_creation_flags_and_no_revoke_restrictions(tmp_pa
             dry_run=False,
             auth_id='wrong-lineage',
             runtime_root=runtime_root,
+            provider_override=_synthetic_live_provider(),
             credential_loader=fail_cred,
         )
     assert cred_calls['n'] == 0
@@ -487,6 +508,21 @@ def test_auth_id_policy_binding_creation_flags_and_no_revoke_restrictions(tmp_pa
             run_replay(
                 manifest_path,
                 tmp_path / f'out-flag-{next(iter(kwargs))}',
+                dry_run=False,
+                auth_id='good-auth',
+                runtime_root=runtime_root,
+                provider_override=_synthetic_live_provider(),
+                credential_loader=fail_cred,
+                **kwargs,
+            )
+    assert cred_calls['n'] == 0
+
+    # Override flags (--caps, --seed) rejected with --auth-id.
+    for kwargs in ({'caps_override': [20]}, {'seed_override': 99}):
+        with pytest.raises(ReplayError, match='override flags'):
+            run_replay(
+                manifest_path,
+                tmp_path / f'out-ovr-{next(iter(kwargs))}',
                 dry_run=False,
                 auth_id='good-auth',
                 runtime_root=runtime_root,
@@ -521,7 +557,11 @@ def test_auth_id_policy_binding_creation_flags_and_no_revoke_restrictions(tmp_pa
     origin = upstream.start()
     try:
         # Update baseUrl on a fresh manifest bound to a new matching ledger to run against loopback.
-        loopback_manifest = _build_memory_pair_manifest(tmp_path / 'loop-case', lineage_key='lineage-alpha')
+        loopback_manifest = _build_memory_pair_manifest(
+            tmp_path / 'loop-case',
+            lineage_key='lineage-alpha',
+            request_defaults={'reasoning_effort': 'medium'},
+        )
         mdata = strict_loads(loopback_manifest.read_text(encoding='utf-8'))
         mdata['route']['model']['baseUrl'] = origin
         _write_json(loopback_manifest, mdata)
@@ -559,7 +599,8 @@ def test_live_route_validation_rejects_unverified_provider_or_plain_http(tmp_pat
         cred_calls['n'] += 1
         raise AssertionError('credential_loader must not run')
 
-    # Arbitrary non-approved direct provider fallback with plain HTTP rejected before credential lookup.
+    # Arbitrary non-approved direct provider fallback with plain HTTP rejected in preflight
+    # BEFORE creating ANY ledger or calling credential_loader.
     with pytest.raises(ReplayError, match='strict HTTPS upstream origin'):
         run_replay(
             manifest_path,
@@ -570,12 +611,9 @@ def test_live_route_validation_rejects_unverified_provider_or_plain_http(tmp_pat
             credential_loader=fail_cred,
         )
     assert cred_calls['n'] == 0
-    # Newly created ledger MUST still be revoked on setup failure!
-    created_dirs = list((tmp_path / 'runtime-1' / 'spend-authorizations').iterdir())
-    assert len(created_dirs) == 1
-    assert Ledger(created_dirs[0] / 'ledger.sqlite3').status()['revoked'] is True
+    assert not (tmp_path / 'runtime-1').exists()
 
-    # HTTPS URL on an unverified direct provider still fails because prompt_bound / price coverage is missing.
+    # HTTPS URL on an unverified direct provider still fails in preflight (no ledger created).
     mdata = strict_loads(manifest_path.read_text(encoding='utf-8'))
     mdata['route']['model']['baseUrl'] = 'https://example.invalid'
     _write_json(manifest_path, mdata)
@@ -589,13 +627,14 @@ def test_live_route_validation_rejects_unverified_provider_or_plain_http(tmp_pat
             credential_loader=fail_cred,
         )
     assert cred_calls['n'] == 0
-    created_dirs2 = list((tmp_path / 'runtime-2' / 'spend-authorizations').iterdir())
-    assert len(created_dirs2) == 1
-    assert Ledger(created_dirs2[0] / 'ledger.sqlite3').status()['revoked'] is True
+    assert not (tmp_path / 'runtime-2').exists()
 
 
 def test_keyboard_interrupt_revokes_created_ledger(tmp_path: Path):
-    manifest_path = _build_memory_pair_manifest(tmp_path / 'case')
+    manifest_path = _build_memory_pair_manifest(
+        tmp_path / 'case',
+        request_defaults={'reasoning_effort': 'medium'},
+    )
     runtime_root = tmp_path / 'runtime'
 
     def interrupt_cred(_name: str) -> str:
@@ -1142,7 +1181,8 @@ def test_incremental_sse_ttft_separation_and_balanced_schedule(tmp_path: Path):
     finally:
         direct_srv.stop()
 
-    # Balanced cold/warm schedule rotates cap order across moments and separates session affinity.
+    # Balanced cold/warm schedule rotates cap order across moments, interleaves cold/warm,
+    # emits paired warm primers sharing the exact session ID, and excludes primers from measured stats.
     img_manifest, _, _ = _build_image_cap_manifest(
         tmp_path / 'bal',
         caps=[59, 30, 20],
@@ -1153,17 +1193,28 @@ def test_incremental_sse_ttft_separation_and_balanced_schedule(tmp_path: Path):
     m2 = dict(idata['moments'][0], id='m59-b')
     idata['moments'].append(m2)
     _write_json(img_manifest, idata)
-    bal_res = run_replay(img_manifest, tmp_path / 'out-bal', dry_run=True, ceiling_usd='10')
+    bal_res = run_replay(img_manifest, tmp_path / 'out-bal', dry_run=True, ceiling_usd='20')
     assert bal_res['schedule'] == 'balanced'
     assert bal_res['cache_groups'] == ['cold', 'warm']
     cold_rows = [r for r in bal_res['results'] if r['cache_group'] == 'cold']
-    warm_rows = [r for r in bal_res['results'] if r['cache_group'] == 'warm']
-    assert len(cold_rows) == 6 and len(warm_rows) == 6
-    # Rotated first cap differs between moment 1 and moment 2 in cold group.
-    assert [r['arm'] for r in cold_rows[:3]] == ['cap-59', 'cap-30', 'cap-20']
-    assert [r['arm'] for r in cold_rows[3:6]] == ['cap-30', 'cap-20', 'cap-59']
-    # Cold and warm sessions stay distinct.
-    assert {r['session'] for r in cold_rows}.isdisjoint({r['session'] for r in warm_rows})
+    warm_primers = [r for r in bal_res['results'] if r['cache_group'] == 'warm' and r['is_primer']]
+    warm_meas = [r for r in bal_res['results'] if r['cache_group'] == 'warm' and not r['is_primer']]
+    assert len(cold_rows) == 6 and len(warm_primers) == 6 and len(warm_meas) == 6
+    assert bal_res['primer_requests'] == 6 and bal_res['measured_requests'] == 12
+    # Interleaved: NOT all cold before all warm!
+    first_groups = [r['cache_group'] for r in bal_res['results'][:6]]
+    assert 'cold' in first_groups and 'warm' in first_groups
+    # Every warm primer immediately precedes its measured follow-up on the exact same session.
+    for i, row in enumerate(bal_res['results']):
+        if row['is_primer']:
+            nxt = bal_res['results'][i + 1]
+            assert not nxt['is_primer'] and nxt['cache_group'] == 'warm'
+            assert nxt['moment_id'] == row['moment_id'] and nxt['arm'] == row['arm']
+            assert nxt['session'] == row['session']
+    # Cold and warm sessions stay distinct; measured arm summary excludes primers.
+    assert {r['session'] for r in cold_rows}.isdisjoint({r['session'] for r in warm_meas})
+    assert bal_res['arm_summaries']['cap-59']['requests'] == 4
+    assert bal_res['arm_summaries']['cap-59']['primer_requests'] == 2
     assert set(bal_res['arm_summaries']['cap-59']['by_cache_group']) == {'cold', 'warm'}
 
 
@@ -1214,7 +1265,7 @@ def test_non200_charge_above_hold_stop_and_incomplete_read_receipt(tmp_path: Pat
     assert res_above['results'][0]['above_hold'] is True
     assert res_above['stopped_reason'] is not None and res_above['stopped_reason'].startswith('above-hold:')
 
-    # Truncated chunked response raises IncompleteRead inside client; receipt is still preserved.
+    # Truncated response asserts BOTH partial text captured AND explicit IncompleteRead error.
     def truncated_responder(payload: dict, _h: dict[str, str], _path: str):
         def write_partial(wfile):
             first = {
@@ -1224,7 +1275,6 @@ def test_non200_charge_above_hold_stop_and_incomplete_read_receipt(tmp_path: Pat
             }
             wfile.write(f'data: {json.dumps(first)}\n\n'.encode('utf-8'))
             wfile.flush()
-            # Intentionally stop without [DONE] while claiming chunked or larger Content-Length.
 
         return 200, {'Content-Type': 'text/event-stream', 'Content-Length': '99999'}, write_partial
 
@@ -1235,7 +1285,9 @@ def test_non200_charge_above_hold_stop_and_incomplete_read_receipt(tmp_path: Pat
         standin_responder=truncated_responder,
     )
     assert res_trunc['revoked_on_exit'] is True
-    assert any(r['text_parts'] == ['partial text'] or r['transport_error'] is not None for r in res_trunc['results'])
+    first_trunc = res_trunc['results'][0]
+    assert first_trunc['text_parts'] == ['partial text']
+    assert first_trunc['transport_error'] == 'IncompleteRead'
 
 
 def test_broker_secret_isolation_and_cli_smoke(tmp_path: Path, capsys):
@@ -1254,7 +1306,10 @@ def test_broker_secret_isolation_and_cli_smoke(tmp_path: Path, capsys):
     upstream = StandInUpstream(responder=auth_checking_responder)
     origin = upstream.start()
     try:
-        manifest_path = _build_memory_pair_manifest(tmp_path / 'live-case')
+        manifest_path = _build_memory_pair_manifest(
+            tmp_path / 'live-case',
+            request_defaults={'reasoning_effort': 'medium'},
+        )
         data = strict_loads(manifest_path.read_text(encoding='utf-8'))
         data['route']['model']['baseUrl'] = origin
         _write_json(manifest_path, data)
@@ -1295,3 +1350,313 @@ def test_broker_secret_isolation_and_cli_smoke(tmp_path: Path, capsys):
 
     assert main(['run', '--manifest', str(mem_manifest), '--out', str(tmp_path / 'run-fail')]) == 1
     assert '--auth-id or --ceiling-usd' in strict_loads(capsys.readouterr().err)['error']
+
+
+# --- R2 Regression Suite ---
+
+def test_r2_pinned_routing_contract_validation():
+    from tools.offline_replay import _validate_pinned_routing
+
+    base_route = _synthetic_route()
+    good = {'only': ['backend-a'], 'order': ['backend-a'], 'allow_fallbacks': False, 'require_parameters': True}
+    _validate_pinned_routing(base_route, good)
+
+    for bad_routing, pattern in (
+        ({**good, 'allow_fallbacks': True}, 'allow_fallbacks=false'),
+        ({**good, 'require_parameters': False}, 'require_parameters=true'),
+        ({**good, 'order': ['backend-b']}, 'order must exactly match'),
+        ({**good, 'extra': 1}, 'exact keys'),
+    ):
+        with pytest.raises(ReplayError, match=pattern):
+            _validate_pinned_routing(base_route, bad_routing)
+
+    with pytest.raises(ReplayError, match='endpoint_costs=null'):
+        _validate_pinned_routing({**base_route, 'endpoint_costs': {'backend-a': base_route['model']['cost']}}, good)
+
+    dual = {'only': ['backend-a', 'backend-b'], 'order': ['backend-a', 'backend-b'],
+            'allow_fallbacks': False, 'require_parameters': True}
+    dual_route = _synthetic_route(cost={'input': 0.2, 'output': 0.4, 'cacheRead': 0.02, 'cacheWrite': 0.2})
+    dual_route['endpoint_costs'] = {
+        'backend-a': {'input': 0.1, 'output': 0.2, 'cacheRead': 0.01, 'cacheWrite': 0.1},
+        'backend-b': {'input': 0.2, 'output': 0.4, 'cacheRead': 0.02, 'cacheWrite': 0.2},
+    }
+    _validate_pinned_routing(dual_route, dual)
+    bad_dual_route = {**dual_route, 'model': {**dual_route['model'], 'cost': {'input': 0.1, 'output': 0.4, 'cacheRead': 0.02, 'cacheWrite': 0.2}}}
+    with pytest.raises(ReplayError, match='must equal max'):
+        _validate_pinned_routing(bad_dual_route, dual)
+
+
+def test_r2_non_terminal_hold_stops_before_next_dispatch(tmp_path: Path, monkeypatch):
+    import tools.offline_replay as mod
+
+    manifest_path = _build_memory_pair_manifest(tmp_path / 'case')
+    calls = {'n': 0}
+
+    def counting_responder(payload: dict, _h: dict[str, str], _path: str):
+        calls['n'] += 1
+        return _sse_tool_call(
+            'computer_observe',
+            {'intent': 'step'},
+            usage={'prompt_tokens': 50, 'completion_tokens': 5, 'total_tokens': 55, 'cost': 0},
+            model=payload['model'],
+        )
+
+    def stuck_dispatched(_ledger, _session, _request_id, **_kwargs):
+        return {
+            'hold_id': 'stuck-1',
+            'hold_state': 'dispatched',
+            'hold_usd': '0.01',
+            'settled_usd': '0',
+            'above_hold': False,
+        }
+
+    monkeypatch.setattr(mod, '_reconcile_hold', stuck_dispatched)
+    res = run_replay(manifest_path, tmp_path / 'out-stuck', dry_run=True, standin_responder=counting_responder)
+    assert calls['n'] == 1
+    assert res['completed_requests'] == 1
+    assert res['stopped_reason'] is not None and res['stopped_reason'].startswith('non-terminal-hold:')
+
+
+def test_r2_live_requires_explicit_effort_and_rejects_conflicts(tmp_path: Path):
+    manifest_path = _build_memory_pair_manifest(tmp_path / 'case')
+    with pytest.raises(ReplayError, match='explicit reasoning effort is required'):
+        run_replay(
+            manifest_path,
+            tmp_path / 'out-no-effort',
+            dry_run=False,
+            ceiling_usd='5',
+            runtime_root=tmp_path / 'rt',
+            provider_override=_synthetic_live_provider(),
+            credential_loader=lambda _n: (_ for _ in ()).throw(AssertionError('must not read credential')),
+        )
+    assert not (tmp_path / 'rt').exists()
+
+    conflict_manifest = _build_memory_pair_manifest(
+        tmp_path / 'conflict',
+        request_defaults={'effort': 'medium', 'reasoning': {'effort': 'low'}},
+    )
+    with pytest.raises(ReplayError, match='conflicting reasoning fields'):
+        run_replay(conflict_manifest, tmp_path / 'out-conflict', dry_run=True)
+
+
+def test_r2_unicode_arm_name_leak_scan_blocks_escaped_json(tmp_path: Path):
+    manifest_path = _build_memory_pair_manifest(
+        tmp_path / 'unicode-case',
+        arms=['mémory', 'neutral_length_matched'],
+        length_match={'baseline_arm': 'neutral_length_matched', 'max_char_delta': 0},
+    )
+    for leaked in ('mémory', 'MÉMORY', 'me\u0301mory'):
+        with pytest.raises(ReplayError, match='blind packet leak check failed'):
+            run_replay(
+                manifest_path,
+                tmp_path / f'out-{_sha256_text(leaked)[:8]}',
+                dry_run=True,
+                standin_responder=lambda p, _h, _path, txt=leaked: _sse_tool_call(
+                    'computer_observe',
+                    {'intent': f'recall {txt}'},
+                    usage={'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15, 'cost': 0},
+                    model=p['model'],
+                ),
+            )
+
+
+def test_r2_multi_result_carrier_requires_digest_and_marker_passes_broker(tmp_path: Path):
+    png_a = _make_compressible_png(21)
+    png_b = _make_compressible_png(22)
+    b64_a = base64.b64encode(png_a).decode('ascii')
+    b64_b = base64.b64encode(png_b).decode('ascii')
+    sha_a = _sha256_bytes(png_a)
+    sha_b = _sha256_bytes(png_b)
+
+    multi_messages = [
+        {
+            'role': 'assistant',
+            'content': None,
+            'tool_calls': [
+                {'id': 't1', 'type': 'function', 'function': {'name': 'computer_observe', 'arguments': '{"intent":"a"}'}},
+                {'id': 't2', 'type': 'function', 'function': {'name': 'computer_observe', 'arguments': '{"intent":"b"}'}},
+            ],
+        },
+        {'role': 'tool', 'tool_call_id': 't1', 'content': [{'type': 'image_reference', 'image_index': 0}]},
+        {'role': 'tool', 'tool_call_id': 't2', 'content': 'frame 2'},
+        {
+            'role': 'user',
+            'content': [
+                {'type': 'text', 'text': CARRIER_TEXT},
+                {'type': 'image_url', 'image_url': {'url': f'data:image/png;base64,{b64_a}'}},
+                {'type': 'image_url', 'image_url': {'url': f'data:image/png;base64,{b64_b}'}},
+            ],
+        },
+    ]
+    # Missing canonical_sha256 on multi-result carrier metadata fails closed.
+    with pytest.raises(ReplayError, match='requires explicit canonical_sha256'):
+        project_messages_for_image_cap(
+            multi_messages,
+            1,
+            image_metadata=[
+                {'tool_call_id': 't1', 'image_index': 0, 'source_id': 's1'},
+                {'tool_call_id': 't2', 'image_index': 0, 'source_id': 's2'},
+            ],
+            eviction_policy='newest_first',
+        )
+
+    # With digests, omitted image_reference is replaced by marker text and accepted by SpendBroker (HTTP 200).
+    projected, _stats = project_messages_for_image_cap(
+        multi_messages,
+        1,
+        image_metadata=[
+            {'tool_call_id': 't1', 'image_index': 0, 'source_id': 's1', 'canonical_sha256': sha_a},
+            {'tool_call_id': 't2', 'image_index': 0, 'source_id': 's2', 'canonical_sha256': sha_b},
+        ],
+        eviction_policy='newest_first',
+    )
+    msg_path = tmp_path / 'proj.json'
+    msg_sha = _write_json(msg_path, projected)
+    manifest = {
+        'schema': MANIFEST_SCHEMA,
+        'mode': 'image-cap',
+        'id': 'broker-marker-ok',
+        'route': _synthetic_route(),
+        'tools': _sample_tools(),
+        'max_context_images': [1],
+        'eviction_policy': 'newest_first',
+        'schedule': 'cap_major',
+        'cache_groups': ['cold'],
+        'moments': [{
+            'id': 'm1',
+            'messages_path': 'proj.json',
+            'messages_sha256': msg_sha,
+            'image_metadata': [{'tool_call_id': 't2', 'image_index': 0, 'source_id': 's2', 'canonical_sha256': sha_b}],
+            'require_tool_call': True,
+        }],
+    }
+    manifest_path = tmp_path / 'manifest.json'
+    _write_json(manifest_path, manifest)
+    res = run_replay(manifest_path, tmp_path / 'out-marker', dry_run=True)
+    assert res['results'][0]['http_status'] == 200
+    assert res['results'][0]['schema_valid'] is True
+
+
+def test_r2_bounded_treatment_span_rejects_masked_length_mismatch(tmp_path: Path):
+    # Equal TOTAL length, but 5-char longer treatment span masked by 5-char shorter suffix -> rejected!
+    masked = _build_memory_pair_manifest(
+        tmp_path / 'masked',
+        include_shared_suffix=True,
+        extra_exposure='12345',
+        suffix_extra='',
+        length_match={'baseline_arm': 'neutral_length_matched', 'max_char_delta': 0},
+    )
+    with pytest.raises(ReplayError, match='length-match check failed'):
+        load_manifest(masked)
+
+    bad_suffix = _build_memory_pair_manifest(
+        tmp_path / 'bad-suffix',
+        include_shared_suffix=True,
+        suffix_extra='!',
+        length_match={'baseline_arm': 'neutral_length_matched', 'max_char_delta': 0},
+    )
+    with pytest.raises(ReplayError, match='shared suffix SHA-256 mismatch'):
+        load_manifest(bad_suffix)
+
+
+def test_r2_post_broker_payload_limit_explicit_block_and_degenerate_arms(tmp_path: Path):
+    # Missing context_image_block under host_block fails closed.
+    manifest_path, _, _ = _build_image_cap_manifest(tmp_path / 'no-block', caps=[30, 20], context_image_block=20)
+    mdata = strict_loads(manifest_path.read_text(encoding='utf-8'))
+    del mdata['context_image_block']
+    _write_json(manifest_path, mdata)
+    with pytest.raises(ReplayError, match='must declare explicit context_image_block'):
+        load_manifest(manifest_path)
+
+    # Degenerate caps [30, 20] with block=20 collapse to identical 19-image projections -> rejected preflight!
+    degen_path, _, _ = _build_image_cap_manifest(tmp_path / 'degen', caps=[30, 20], context_image_block=20)
+    with pytest.raises(ReplayError, match='degenerate image-cap arms'):
+        run_replay(degen_path, tmp_path / 'out-degen', dry_run=True, runtime_root=tmp_path / 'rt-degen')
+    assert not (tmp_path / 'rt-degen').exists()
+
+    # Explicitly allowing identical arms permits the run.
+    ddata = strict_loads(degen_path.read_text(encoding='utf-8'))
+    ddata['allow_identical_arms'] = True
+    _write_json(degen_path, ddata)
+    ok_res = run_replay(degen_path, tmp_path / 'out-degen-ok', dry_run=True)
+    assert ok_res['completed_requests'] == 2
+
+    # Post-broker max_payload_bytes catches fixed_fields pushing payload past cap.
+    provider_with_fixed, _price = _synthetic_live_provider()
+    msgs = [{'role': 'user', 'content': 'hi'}]
+    _p, pre_body, _sha, post_bytes, _psha = _build_request_payload(
+        _synthetic_route(),
+        provider_with_fixed,
+        None,
+        _sample_tools(),
+        msgs,
+        {'reasoning_effort': 'medium'},
+        max_payload_bytes=1 << 20,
+    )
+    assert post_bytes > len(pre_body)
+    with pytest.raises(ReplayError, match='expected post-broker request'):
+        _build_request_payload(
+            _synthetic_route(),
+            provider_with_fixed,
+            None,
+            _sample_tools(),
+            msgs,
+            {'reasoning_effort': 'medium'},
+            max_payload_bytes=len(pre_body),
+        )
+
+
+def test_r2_cr_only_sse_framing_and_invalid_tool_call_index():
+    import secrets
+    from tools.offline_replay import _send_via_broker
+
+    provider, _price = _synthetic_live_provider()
+    # Invalid tool_calls.index types must record decode_errors instead of raising TypeError.
+    for bad_idx in (True, 'bad', None, ['x']):
+        chunk = {
+            'id': 'idx-bad',
+            'model': 'synthetic/offline-model',
+            'choices': [{
+                'index': 0,
+                'delta': {'tool_calls': [{'index': bad_idx, 'function': {'name': 'computer_observe', 'arguments': '{}'}}]},
+                'finish_reason': 'tool_calls',
+            }],
+        }
+        decoded = _decode_response('text/event-stream', f'data: {json.dumps(chunk)}\n\n'.encode('utf-8'), provider)
+        assert decoded['decode_errors'] and decoded['decode_errors'][0].startswith('invalid-tool-call-index:')
+
+    # Bare CR-only (\r\r) SSE boundaries still yield distinct headers_ms < ttft_ms < total_ms.
+    def cr_responder(payload: dict, _h: dict[str, str], _path: str):
+        def write_cr(wfile):
+            role = {'id': 'cr-1', 'model': payload['model'], 'choices': [{'index': 0, 'delta': {'role': 'assistant'}}]}
+            wfile.write(f'data: {json.dumps(role)}\r\r'.encode('utf-8'))
+            wfile.flush()
+            time.sleep(0.06)
+            delta = {
+                'id': 'cr-1',
+                'model': payload['model'],
+                'choices': [{'index': 0, 'delta': {'content': 'hi'}}],
+            }
+            wfile.write(f'data: {json.dumps(delta)}\r\r'.encode('utf-8'))
+            wfile.flush()
+            time.sleep(0.06)
+            wfile.write(b'data: [DONE]\r\r')
+            wfile.flush()
+
+        return 200, {'Content-Type': 'text/event-stream'}, write_cr
+
+    srv = StandInUpstream(responder=cr_responder)
+    origin = srv.start()
+    try:
+        res = _send_via_broker(
+            f'{origin}/cap/{secrets.token_hex(32)}',
+            '/chat/completions',
+            b'{"model":"synthetic/offline-model"}',
+            actor_id='actor-1',
+            request_id='cr-stream-1',
+            timeout_seconds=10.0,
+        )
+        assert res['ttft_ms'] - res['headers_ms'] >= 40.0
+        assert res['total_ms'] - res['ttft_ms'] >= 40.0
+    finally:
+        srv.stop()

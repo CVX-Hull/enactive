@@ -45,6 +45,7 @@ import sys
 import threading
 import time
 from typing import Any
+import unicodedata
 from urllib.parse import urlsplit
 
 import jsonschema
@@ -76,6 +77,7 @@ from tools.spend_broker import (  # noqa: E402
     DISPATCHED_HEADER,
     REFUSAL_HEADER,
     REQUEST_HEADER,
+    _SSE_LINE_ENDING,
     ProviderRoute,
     SpendBroker,
     validate_broker_url,
@@ -98,8 +100,9 @@ CACHE_GROUPS = frozenset({'cold', 'warm'})
 
 _HEX64 = re.compile(r'^[0-9a-f]{64}$')
 _CORRELATION = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$')
+_ENDPOINT_TAG = re.compile(r'^[a-z0-9][a-z0-9_./-]{0,127}$')
+_COST_KEYS = ('input', 'output', 'cacheRead', 'cacheWrite')
 _DATA_IMAGE_URL = re.compile(r'^data:(image/(?:png|webp|jpeg|gif));base64,([A-Za-z0-9+/=]+)$')
-_SSE_LINE_ENDING = re.compile(br'\r\n?|\n')
 _SOURCE_ID_HINT = re.compile(r'"source_id"\s*:\s*"([^"]+)"|\bsource_id=([^\s;,."\'\}\]]+)')
 
 _TOP_LEVEL_KEYS = frozenset({
@@ -121,6 +124,7 @@ _TOP_LEVEL_KEYS = frozenset({
     'max_context_images',
     'context_image_block',
     'eviction_policy',
+    'allow_identical_arms',
     'wire_codec',
     'max_payload_bytes',
     'schedule',
@@ -405,6 +409,20 @@ def _check_shared_prefix(arm_messages: dict[str, list[dict]], prefix_len: int, e
             raise ReplayError(f'{label}.arms.{arm} shared prefix SHA-256 mismatch: expected {expected_sha256}, got {actual}')
 
 
+def _check_shared_suffix(arm_messages: dict[str, list[dict]], prefix_len: int, suffix_len: int,
+                         expected_sha256: str, label: str) -> None:
+    if not isinstance(suffix_len, int) or isinstance(suffix_len, bool) or suffix_len <= 0:
+        raise ReplayError(f'{label}.shared_suffix_len must be a positive integer')
+    for arm, messages in arm_messages.items():
+        if len(messages) <= prefix_len + suffix_len:
+            raise ReplayError(
+                f'{label}.arms.{arm} has {len(messages)} messages; need > prefix ({prefix_len}) + suffix ({suffix_len})'
+            )
+        actual = _sha256_text(canonical(messages[len(messages) - suffix_len:]))
+        if actual != expected_sha256:
+            raise ReplayError(f'{label}.arms.{arm} shared suffix SHA-256 mismatch: expected {expected_sha256}, got {actual}')
+
+
 def _check_non_negative_number(value: object, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
         raise ReplayError(f'{label} must be a finite non-negative number')
@@ -541,15 +559,24 @@ def load_manifest(
             if validated_lm_cfg is None:
                 validated_lm_cfg = _validate_length_match_config(raw.get('length_match'), declared_arms)
 
-            has_prefix_sha = 'shared_prefix_sha256' in entry
-            has_prefix_len = 'shared_prefix_len' in entry
-            if has_prefix_sha != has_prefix_len:
-                raise ReplayError(f'moments[{idx}] must specify both shared_prefix_len and shared_prefix_sha256 together')
-            prefix_len = 0
-            if has_prefix_sha:
-                prefix_len = entry['shared_prefix_len']
-                if not isinstance(prefix_len, int) or isinstance(prefix_len, bool) or prefix_len <= 0:
-                    raise ReplayError(f'moments[{idx}].shared_prefix_len must be a positive integer')
+            if 'shared_prefix_sha256' not in entry or 'shared_prefix_len' not in entry:
+                raise ReplayError(
+                    f'moments[{idx}] must specify both shared_prefix_len and shared_prefix_sha256 '
+                    'to bound the treatment span'
+                )
+            prefix_len = entry['shared_prefix_len']
+            if not isinstance(prefix_len, int) or isinstance(prefix_len, bool) or prefix_len <= 0:
+                raise ReplayError(f'moments[{idx}].shared_prefix_len must be a positive integer')
+
+            has_suffix_sha = 'shared_suffix_sha256' in entry
+            has_suffix_len = 'shared_suffix_len' in entry
+            if has_suffix_sha != has_suffix_len:
+                raise ReplayError(f'moments[{idx}] must specify both shared_suffix_len and shared_suffix_sha256 together')
+            suffix_len = 0
+            if has_suffix_sha:
+                suffix_len = entry['shared_suffix_len']
+                if not isinstance(suffix_len, int) or isinstance(suffix_len, bool) or suffix_len <= 0:
+                    raise ReplayError(f'moments[{idx}].shared_suffix_len must be a positive integer')
 
             arm_messages: dict[str, list[dict]] = {}
             arm_digests: dict[str, str] = {}
@@ -561,20 +588,26 @@ def load_manifest(
                 arm_messages[arm] = msgs
                 arm_digests[arm] = digest
 
-            if has_prefix_sha:
-                prefix_sha = _check_hex64(entry['shared_prefix_sha256'], f'moments[{idx}].shared_prefix_sha256')
-                _check_shared_prefix(arm_messages, prefix_len, prefix_sha, f'moments[{idx}]')
+            prefix_sha = _check_hex64(entry['shared_prefix_sha256'], f'moments[{idx}].shared_prefix_sha256')
+            _check_shared_prefix(arm_messages, prefix_len, prefix_sha, f'moments[{idx}]')
+            if has_suffix_sha:
+                suffix_sha = _check_hex64(entry['shared_suffix_sha256'], f'moments[{idx}].shared_suffix_sha256')
+                _check_shared_suffix(arm_messages, prefix_len, suffix_len, suffix_sha, f'moments[{idx}]')
 
             exposures: dict[str, dict] = {}
             for arm in declared_arms:
                 spec = arms_obj[arm]
                 msgs = arm_messages[arm]
-                treatment_msgs = msgs[prefix_len:] if prefix_len else msgs
+                end_idx = len(msgs) - suffix_len if suffix_len else len(msgs)
+                if end_idx <= prefix_len:
+                    raise ReplayError(f'moments[{idx}].arms.{arm} has an empty bounded treatment span')
+                treatment_msgs = msgs[prefix_len:end_idx]
                 treatment_chars, treatment_tokens = _messages_size(treatment_msgs)
                 msg_chars, msg_tokens = _messages_size(msgs)
                 exposure_entry: dict[str, Any] = {
-                    'source': 'treatment_span' if prefix_len else 'all_messages',
+                    'source': 'bounded_treatment_span',
                     'prefix_len': prefix_len,
+                    'suffix_len': suffix_len,
                     'chars': treatment_chars,
                     'tokens': treatment_tokens,
                     'message_chars': msg_chars,
@@ -646,12 +679,17 @@ def load_manifest(
     eviction_policy = raw.get('eviction_policy', 'host_block')
     if eviction_policy not in EVICTION_POLICIES:
         raise ReplayError(f'unsupported eviction_policy {eviction_policy!r}; expected one of {sorted(EVICTION_POLICIES)}')
+    if eviction_policy == 'host_block' and 'context_image_block' not in raw:
+        raise ReplayError('image-cap manifests using eviction_policy="host_block" must declare explicit context_image_block')
     context_image_block = raw.get('context_image_block', 1)
     if (not isinstance(context_image_block, int) or isinstance(context_image_block, bool)
             or context_image_block <= 0):
         raise ReplayError('context_image_block must be a positive integer')
     if eviction_policy == 'host_block' and any(context_image_block > cap for cap in caps):
         raise ReplayError('context_image_block must not exceed any configured max_context_images cap')
+    allow_identical_arms = raw.get('allow_identical_arms', False)
+    if not isinstance(allow_identical_arms, bool):
+        raise ReplayError('allow_identical_arms must be a boolean')
     schedule = raw.get('schedule', 'balanced')
     if schedule not in IMAGE_SCHEDULES:
         raise ReplayError(f'unsupported schedule {schedule!r}; expected one of {sorted(IMAGE_SCHEDULES)}')
@@ -711,6 +749,7 @@ def load_manifest(
         'caps': list(caps),
         'context_image_block': context_image_block,
         'eviction_policy': eviction_policy,
+        'allow_identical_arms': allow_identical_arms,
         'schedule': schedule,
         'cache_groups': cache_groups,
         'wire_codec': wire_codec,
@@ -835,6 +874,17 @@ def _collect_image_slots(messages: list[dict], image_metadata: list[dict] | None
                             f'duplicate image_metadata identity {pair!r} in carrier message {m_idx}'
                         )
                     seen_per_carrier[m_idx].add(pair)
+                if is_carrier and len(preceding_tools) > 1 and 'canonical_sha256' not in meta:
+                    raise ReplayError(
+                        f'multi-result carrier message {m_idx} requires explicit canonical_sha256 '
+                        f'for {tool_call_id!r}[{image_index}]'
+                    )
+                if 'wire_sha256' in meta:
+                    expected_wire_sha = _check_hex64(meta['wire_sha256'], 'image_metadata.wire_sha256')
+                    if expected_wire_sha != raw_sha:
+                        raise ReplayError(
+                            f'image_metadata.wire_sha256 mismatch for {tool_call_id!r}[{image_index}]'
+                        )
                 if 'canonical_sha256' in meta:
                     canonical_sha = _check_hex64(meta['canonical_sha256'], 'image_metadata.canonical_sha256')
                     if mime_type == 'image/png' and canonical_sha != raw_sha:
@@ -1084,14 +1134,39 @@ def _count_wire_images(messages: list[dict]) -> dict[str, int]:
     return {'sent_images': sent, 'webp_images': webp, 'png_images': png, 'other_images': other}
 
 
-def _apply_reasoning_defaults(payload: dict[str, Any], route_cfg: dict, provider: Provider, defaults: dict) -> None:
+def _contains_image_reference(messages: list[dict]) -> bool:
+    for msg in messages:
+        content = msg.get('content')
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get('type') == 'image_reference':
+                    return True
+    return False
+
+
+def _apply_reasoning_defaults(
+    payload: dict[str, Any],
+    route_cfg: dict,
+    provider: Provider,
+    defaults: dict,
+    *,
+    require_explicit_effort: bool = False,
+) -> None:
+    reasoning_keys = [key for key in ('effort', 'reasoning', 'reasoning_effort') if key in defaults]
+    if len(reasoning_keys) > 1:
+        raise ReplayError(
+            f'conflicting reasoning fields in request_defaults: {", ".join(sorted(reasoning_keys))}'
+        )
+    level_map = route_cfg['model'].get('thinkingLevelMap')
+    must_specify = require_explicit_effort or isinstance(level_map, dict)
+    if must_specify and not reasoning_keys:
+        raise ReplayError(
+            'explicit reasoning effort is required (set request_defaults.effort, reasoning, or reasoning_effort)'
+        )
     if 'effort' in defaults:
         effort = defaults['effort']
-        if 'reasoning' in defaults or 'reasoning_effort' in defaults:
-            raise ReplayError('request_defaults cannot combine "effort" with "reasoning" or "reasoning_effort"')
         if not isinstance(effort, str) or not effort:
             raise ReplayError('request_defaults.effort must be a non-empty string')
-        level_map = route_cfg['model'].get('thinkingLevelMap')
         if not isinstance(level_map, dict) or effort not in level_map or level_map[effort] is None:
             raise ReplayError(f'effort {effort!r} is not supported by route thinkingLevelMap')
         mapped = level_map[effort]
@@ -1101,6 +1176,14 @@ def _apply_reasoning_defaults(payload: dict[str, Any], route_cfg: dict, provider
             payload['reasoning_effort'] = mapped
         else:
             raise ReplayError(f'provider {provider.name!r} has no supported reasoning effort field')
+    elif 'reasoning' in defaults:
+        reasoning_val = defaults['reasoning']
+        if not isinstance(reasoning_val, dict) or not isinstance(reasoning_val.get('effort'), str) or not reasoning_val['effort']:
+            raise ReplayError('request_defaults.reasoning must be an object with a non-empty string effort')
+    elif 'reasoning_effort' in defaults:
+        effort_val = defaults['reasoning_effort']
+        if not isinstance(effort_val, str) or not effort_val:
+            raise ReplayError('request_defaults.reasoning_effort must be a non-empty string')
 
     for key, value in defaults.items():
         if key in ('max_output_tokens', 'effort'):
@@ -1119,8 +1202,11 @@ def _build_request_payload(
     request_defaults: dict,
     *,
     max_payload_bytes: int,
+    require_explicit_effort: bool = False,
 ) -> tuple[dict, bytes, str, int, str]:
-    """Serialize pre-broker payload, enforce byte limit, and project expected post-broker digest."""
+    """Serialize pre-broker payload, enforce post-broker byte limit, and project expected post-broker digest."""
+    if _contains_image_reference(messages):
+        raise ReplayError('wire payload must not contain unresolved image_reference blocks')
     model = route_cfg['model']
     max_tokens = request_defaults.get('max_output_tokens', model['maxTokens'])
     if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or not 0 < max_tokens <= model['maxTokens']:
@@ -1136,19 +1222,29 @@ def _build_request_payload(
     if routing is not None and 'provider' in provider.fields:
         payload['provider'] = copy.deepcopy(routing)
     payload.setdefault('stream', True)
-    _apply_reasoning_defaults(payload, route_cfg, provider, request_defaults)
+    _apply_reasoning_defaults(
+        payload,
+        route_cfg,
+        provider,
+        request_defaults,
+        require_explicit_effort=require_explicit_effort,
+    )
     if payload.get('stream') and 'stream_options' in provider.fields and 'stream_options' not in payload:
         payload['stream_options'] = {'include_usage': True}
     if (reason := provider_request_refusal(provider, payload)) is not None:
         raise ReplayError(f'request rejected by provider policy before dispatch: {reason}')
     body = json.dumps(payload, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
-    if len(body) > max_payload_bytes:
-        raise ReplayError(f'serialized request ({len(body)} bytes) exceeds max_payload_bytes ({max_payload_bytes})')
     post_payload = copy.deepcopy(payload)
     if routing is not None:
         post_payload['provider'] = copy.deepcopy(routing)
     post_payload.update(copy.deepcopy(provider.fixed_fields))
     post_body = json.dumps(post_payload, separators=(',', ':')).encode('utf-8')
+    if len(body) > max_payload_bytes:
+        raise ReplayError(f'pre-broker request ({len(body)} bytes) exceeds max_payload_bytes ({max_payload_bytes})')
+    if len(post_body) > max_payload_bytes:
+        raise ReplayError(
+            f'expected post-broker request ({len(post_body)} bytes) exceeds max_payload_bytes ({max_payload_bytes})'
+        )
     return payload, body, _sha256_bytes(body), len(post_body), _sha256_bytes(post_body)
 
 
@@ -1166,6 +1262,7 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
     response_id: str | None = None
     error_obj: dict | None = None
 
+    decode_errors: list[str] = []
     events = list(response_events(body)) if body else []
     for event in events:
         if isinstance(event.get('id'), str) and response_id is None:
@@ -1206,9 +1303,13 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
             if is_sse:
                 for pos, call in enumerate(calls):
                     if not isinstance(call, dict):
+                        decode_errors.append(f'malformed-tool-call-delta:{type(call).__name__}')
                         continue
-                    idx = call.get('index', pos)
-                    entry = tool_calls_by_index.setdefault(idx, {'id': None, 'name': '', 'arguments_raw': ''})
+                    raw_idx = call.get('index', pos)
+                    if type(raw_idx) is not int or raw_idx < 0:
+                        decode_errors.append(f'invalid-tool-call-index:{type(raw_idx).__name__}')
+                        continue
+                    entry = tool_calls_by_index.setdefault(raw_idx, {'id': None, 'name': '', 'arguments_raw': ''})
                     if isinstance(call.get('id'), str):
                         entry['id'] = call['id']
                     fn = call.get('function')
@@ -1318,7 +1419,12 @@ def _decode_response(content_type: str, body: bytes, provider: Provider) -> dict
         'cached_tokens': cached_tokens,
         'completion_tokens': completion_tokens,
         'reported_cost_usd': None if reported_cost is None else format_usd(reported_cost),
-        'error': None if error_obj is None else str(error_obj.get('code') or error_obj.get('type') or 'provider-error'),
+        'decode_errors': decode_errors,
+        'error': (
+            str(error_obj.get('code') or error_obj.get('type') or 'provider-error')
+            if error_obj is not None
+            else ('; '.join(decode_errors) if decode_errors else None)
+        ),
     }
 
 
@@ -1408,21 +1514,35 @@ def _send_via_broker(
         upstream_dispatched = False if dispatched_hdr == '0' else (True if dispatched_hdr == '1' else status != 402)
         is_sse = 'text/event-stream' in content_type.lower()
         if is_sse:
+            # Incremental CR/LF/CRLF SSE framing matching tools/spend_broker.py.
+            partial = bytearray()
             frame = bytearray()
+            trailing_cr = False
             while True:
-                line = response.readline()
-                if not line:
+                chunk = response.read1(4096)
+                if not chunk:
+                    if partial:
+                        frame.extend(partial + b'\n')
+                        partial.clear()
                     if frame and ttft_ms is None and sse_event_kind(bytes(frame)) == 'progress':
                         ttft_ms = round((time.monotonic() - started) * 1000.0, 2)
                     break
-                chunks.append(line)
-                stripped = _SSE_LINE_ENDING.sub(b'', line)
-                if stripped:
-                    frame.extend(stripped + b'\n')
-                elif frame:
-                    if ttft_ms is None and sse_event_kind(bytes(frame)) == 'progress':
-                        ttft_ms = round((time.monotonic() - started) * 1000.0, 2)
-                    frame.clear()
+                chunks.append(chunk)
+                data = chunk[1:] if trailing_cr and chunk.startswith(b'\n') else chunk
+                trailing_cr = chunk.endswith(b'\r')
+                *lines, tail = _SSE_LINE_ENDING.split(data)
+                if lines and partial:
+                    partial.extend(lines[0])
+                    lines[0] = partial
+                    partial = bytearray()
+                partial.extend(tail)
+                for item in lines:
+                    if item:
+                        frame.extend(item + b'\n')
+                    elif frame:
+                        if ttft_ms is None and sse_event_kind(bytes(frame)) == 'progress':
+                            ttft_ms = round((time.monotonic() - started) * 1000.0, 2)
+                        frame.clear()
         else:
             while True:
                 chunk = response.read(65536)
@@ -1606,6 +1726,75 @@ class StandInUpstream:
             self._thread = None
 
 
+def _validate_cost_map(cost: object, label: str) -> dict[str, Decimal]:
+    if not isinstance(cost, dict) or set(cost) != set(_COST_KEYS):
+        raise ReplayError(f'{label} must specify exact cost keys {list(_COST_KEYS)}')
+    out: dict[str, Decimal] = {}
+    for key in _COST_KEYS:
+        val = cost[key]
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+            raise ReplayError(f'{label}.{key} must be a finite non-negative number')
+        out[key] = Decimal(str(val))
+    return out
+
+
+def _validate_pinned_routing(route_cfg: dict, routing: object) -> None:
+    if route_cfg.get('service_tier') != 'default':
+        raise ReplayError('live replay requires explicit service_tier="default"')
+    if not isinstance(routing, dict) or set(routing) != {'only', 'order', 'allow_fallbacks', 'require_parameters'}:
+        raise ReplayError(
+            'live replay routing must have exact keys only, order, allow_fallbacks, require_parameters'
+        )
+    if routing['allow_fallbacks'] is not False or routing['require_parameters'] is not True:
+        raise ReplayError('live replay routing requires allow_fallbacks=false and require_parameters=true')
+    only = routing['only']
+    order = routing['order']
+    if (not isinstance(only, list) or len(only) not in (1, 2) or len(set(only)) != len(only)
+            or not all(isinstance(tag, str) and _ENDPOINT_TAG.fullmatch(tag) is not None for tag in only)):
+        raise ReplayError('live replay routing.only must list 1 or 2 distinct valid endpoint tags')
+    if not isinstance(order, list) or order != only:
+        raise ReplayError('live replay routing.order must exactly match routing.only')
+    endpoint_costs = route_cfg.get('endpoint_costs')
+    if len(only) == 1:
+        if endpoint_costs is not None:
+            raise ReplayError('single-endpoint live replay requires endpoint_costs=null')
+    else:
+        if not isinstance(endpoint_costs, dict) or set(endpoint_costs) != set(only):
+            raise ReplayError('dual-endpoint live replay requires endpoint_costs keyed exactly by routing.only')
+        model_cost = _validate_cost_map(route_cfg['model'].get('cost'), 'route.model.cost')
+        first_cost = _validate_cost_map(endpoint_costs[only[0]], f'route.endpoint_costs[{only[0]}]')
+        second_cost = _validate_cost_map(endpoint_costs[only[1]], f'route.endpoint_costs[{only[1]}]')
+        for key in _COST_KEYS:
+            if model_cost[key] != max(first_cost[key], second_cost[key]):
+                raise ReplayError(f'route.model.cost.{key} must equal max of endpoint_costs.{key}')
+
+
+def _preview_route_spec(
+    route_cfg: dict,
+    *,
+    dry_run: bool,
+    provider_override: tuple[Provider, Price] | None,
+) -> tuple[Provider, str, dict | None, Price, str | None]:
+    """Validate route contract and return provider metadata without reading any credential."""
+    if provider_override is not None:
+        provider, price = provider_override
+        upstream = route_cfg['model']['baseUrl']
+        if not (_is_loopback_http(upstream) or _is_strict_https_origin(upstream)):
+            raise ReplayError('provider_override upstream must be strict https or loopback http://127.0.0.1:<port>')
+        return provider, upstream, None, price, None
+    provider, key_name, upstream, routing, price = player_provider_spec(route_cfg)
+    if dry_run:
+        return provider, upstream, routing, price, None
+    if not _is_strict_https_origin(upstream):
+        raise ReplayError('live replay requires a strict HTTPS upstream origin')
+    if provider.prompt_bound is None:
+        raise ReplayError('live replay requires a verified provider route with static prompt-bound price coverage')
+    _validate_pinned_routing(route_cfg, routing)
+    if price.input < 0 or price.output < 0:
+        raise ReplayError('live replay route has invalid negative prices')
+    return provider, upstream, routing, price, key_name
+
+
 def _resolve_route_spec(
     route_cfg: dict,
     *,
@@ -1614,58 +1803,58 @@ def _resolve_route_spec(
     provider_override: tuple[Provider, Price] | None,
     credential_loader: Callable[[str], str],
 ) -> tuple[Provider, str, dict | None, Price, str]:
+    provider, upstream, routing, price, key_name = _preview_route_spec(
+        route_cfg,
+        dry_run=dry_run,
+        provider_override=provider_override,
+    )
     if provider_override is not None:
-        provider, price = provider_override
-        upstream = upstream_override or route_cfg['model']['baseUrl']
-        if not (_is_loopback_http(upstream) or _is_strict_https_origin(upstream)):
+        target = upstream_override or upstream
+        if not (_is_loopback_http(target) or _is_strict_https_origin(target)):
             raise ReplayError('provider_override upstream must be strict https or loopback http://127.0.0.1:<port>')
         key = STAND_IN_KEY if dry_run else credential_loader('REPLAY_API_KEY')
-        return provider, upstream, None, price, key
-
+        return provider, target, None, price, key
     if dry_run:
-        provider, _key_name, _upstream, routing, price = player_provider_spec(route_cfg)
         if upstream_override is None or not _is_loopback_http(upstream_override):
             raise ReplayError('dry-run upstream override must be loopback http://127.0.0.1:<port>')
         return provider, upstream_override, routing, price, STAND_IN_KEY
-
     if upstream_override is not None:
         raise ReplayError('loopback upstream override is confined to dry-run or explicit injected test providers')
-
-    provider, key_name, upstream, routing, price = player_provider_spec(route_cfg)
-    if not _is_strict_https_origin(upstream):
-        raise ReplayError('live replay requires a strict HTTPS upstream origin')
-    if provider.prompt_bound is None:
-        raise ReplayError('live replay requires a verified provider route with static prompt-bound price coverage')
-    if not isinstance(routing, dict) or not routing.get('only'):
-        raise ReplayError('live replay requires pinned endpoint routing ("only")')
-    if price.input < 0 or price.output < 0:
-        raise ReplayError('live replay route has invalid negative prices')
+    assert key_name is not None
     key = credential_loader(key_name)
     return provider, upstream, routing, price, key
 
 
 def _summarize_arm(rows: list[dict[str, Any]], *, include_image_metrics: bool) -> dict[str, Any]:
-    total = len(rows)
-    http_ok = sum(1 for row in rows if row.get('http_status') == 200)
-    schema_valid = sum(1 for row in rows if row.get('schema_valid'))
-    prompt_tokens = sum(row['prompt_tokens'] for row in rows if row.get('prompt_tokens') is not None)
-    cached_tokens = sum(row['cached_tokens'] for row in rows if row.get('cached_tokens') is not None)
-    completion_tokens = sum(row['completion_tokens'] for row in rows if row.get('completion_tokens') is not None)
+    primers = [row for row in rows if row.get('is_primer')]
+    measured = [row for row in rows if not row.get('is_primer')]
+    total = len(measured)
+    http_ok = sum(1 for row in measured if row.get('http_status') == 200)
+    schema_valid = sum(1 for row in measured if row.get('schema_valid'))
+    prompt_tokens = sum(row['prompt_tokens'] for row in measured if row.get('prompt_tokens') is not None)
+    cached_tokens = sum(row['cached_tokens'] for row in measured if row.get('cached_tokens') is not None)
+    completion_tokens = sum(row['completion_tokens'] for row in measured if row.get('completion_tokens') is not None)
     reported_total = sum(
-        (parse_usd(row['reported_cost_usd']) for row in rows if row.get('reported_cost_usd') is not None),
+        (parse_usd(row['reported_cost_usd']) for row in measured if row.get('reported_cost_usd') is not None),
+        Decimal(0),
+    )
+    primer_cost = sum(
+        (parse_usd(row['reported_cost_usd']) for row in primers if row.get('reported_cost_usd') is not None),
         Decimal(0),
     )
     unknown_cost = sum(
-        1 for row in rows
+        1 for row in measured
         if row.get('upstream_dispatched') is not False and row.get('reported_cost_usd') is None
     )
-    missing_usage = sum(1 for row in rows if row.get('hold_state') == 'missing_usage')
-    above_hold = sum(1 for row in rows if row.get('above_hold') is True)
-    headers_vals = [float(row['headers_ms']) for row in rows if row.get('headers_ms') is not None]
-    ttft_vals = [float(row['ttft_ms']) for row in rows if row.get('ttft_ms') is not None]
-    total_vals = [float(row['total_ms']) for row in rows if row.get('total_ms') is not None]
+    missing_usage = sum(1 for row in measured if row.get('hold_state') == 'missing_usage')
+    above_hold = sum(1 for row in measured if row.get('above_hold') is True)
+    headers_vals = [float(row['headers_ms']) for row in measured if row.get('headers_ms') is not None]
+    ttft_vals = [float(row['ttft_ms']) for row in measured if row.get('ttft_ms') is not None]
+    total_vals = [float(row['total_ms']) for row in measured if row.get('total_ms') is not None]
     summary: dict[str, Any] = {
         'requests': total,
+        'primer_requests': len(primers),
+        'primer_cost_usd': format_usd(primer_cost),
         'http_ok_count': http_ok,
         'schema_valid_count': schema_valid,
         'schema_valid_rate': round(schema_valid / total, 6) if total else None,
@@ -1682,14 +1871,14 @@ def _summarize_arm(rows: list[dict[str, Any]], *, include_image_metrics: bool) -
         'above_hold_count': above_hold,
     }
     if include_image_metrics:
-        payloads = [row['payload_bytes'] for row in rows if row.get('payload_bytes') is not None]
-        groups = sorted({row['cache_group'] for row in rows if row.get('cache_group')})
+        payloads = [row['payload_bytes'] for row in measured if row.get('payload_bytes') is not None]
+        groups = sorted({row['cache_group'] for row in measured if row.get('cache_group')})
         summary.update({
-            'sent_images_total': sum(row.get('sent_images', 0) for row in rows),
-            'omitted_images_total': sum(row.get('omitted_images', 0) for row in rows),
-            'webp_images_total': sum(row.get('webp_images', 0) for row in rows),
-            'png_images_total': sum(row.get('png_images', 0) for row in rows),
-            'transcoded_webp_images_total': sum(row.get('transcoded_webp_images', 0) for row in rows),
+            'sent_images_total': sum(row.get('sent_images', 0) for row in measured),
+            'omitted_images_total': sum(row.get('omitted_images', 0) for row in measured),
+            'webp_images_total': sum(row.get('webp_images', 0) for row in measured),
+            'png_images_total': sum(row.get('png_images', 0) for row in measured),
+            'transcoded_webp_images_total': sum(row.get('transcoded_webp_images', 0) for row in measured),
             'payload_bytes_min': min(payloads) if payloads else None,
             'payload_bytes_max': max(payloads) if payloads else None,
             'payload_bytes_mean': round(sum(payloads) / len(payloads), 2) if payloads else None,
@@ -1719,12 +1908,28 @@ def _blind_rng(manifest: dict[str, Any]) -> random.Random:
     return random.Random(int.from_bytes(seed_bytes[:8], 'big'))
 
 
+def _iter_decoded_strings(value: Any):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _iter_decoded_strings(key)
+            yield from _iter_decoded_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_decoded_strings(item)
+
+
+def _normalize_unicode(text: str) -> str:
+    return unicodedata.normalize('NFC', text).casefold()
+
+
 def _assert_blind_packet_clean(
-    serialized: str,
+    blind_packet: dict[str, Any],
     manifest: dict[str, Any],
     request_ids: list[str],
 ) -> None:
-    lowered = serialized.lower()
+    """Recursively scan decoded Unicode dict keys and string values before serialization."""
     forbidden: list[tuple[str, str]] = []
     for arm in manifest['arms']:
         forbidden.append(('arm_name', arm))
@@ -1737,13 +1942,20 @@ def _assert_blind_packet_clean(
         forbidden.append(('metadata_token', token))
     for term in manifest.get('blind_forbidden_terms', ()):
         forbidden.append(('configured_forbidden', term))
-    hits = []
-    for kind, term in forbidden:
-        pattern = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(term.lower()) + r'(?![A-Za-z0-9_])')
-        if pattern.search(lowered) or (kind in ('metadata_token', 'request_id', 'moment_id', 'manifest_id') and term.lower() in lowered):
-            hits.append(f'{kind}:{term}')
+    normalized_terms = [
+        (kind, term, _normalize_unicode(term), re.compile(r'(?<!\w)' + re.escape(_normalize_unicode(term)) + r'(?!\w)'))
+        for kind, term in forbidden
+    ]
+    hits = set()
+    for raw_text in _iter_decoded_strings(blind_packet):
+        haystack = _normalize_unicode(raw_text)
+        for kind, term, norm, pattern in normalized_terms:
+            if pattern.search(haystack) or (
+                kind in ('metadata_token', 'request_id', 'moment_id', 'manifest_id') and norm in haystack
+            ):
+                hits.add(f'{kind}:{term}')
     if hits:
-        raise ReplayError('blind packet leak check failed: ' + ', '.join(sorted(set(hits))))
+        raise ReplayError('blind packet leak check failed: ' + ', '.join(sorted(hits)))
 
 
 def _build_blind_artifacts(
@@ -1794,8 +2006,8 @@ def _build_blind_artifacts(
         'schema': BLIND_PACKET_SCHEMA,
         'packets': packets,
     }
+    _assert_blind_packet_clean(blind_packet, manifest, all_request_ids)
     serialized = json.dumps(blind_packet, indent=2, sort_keys=True) + '\n'
-    _assert_blind_packet_clean(serialized, manifest, all_request_ids)
     blind_key = {
         'schema': BLIND_KEY_SCHEMA,
         'manifest_id': manifest['id'],
@@ -1805,6 +2017,22 @@ def _build_blind_artifacts(
         'mapping': key_mapping,
     }
     return blind_packet, serialized, blind_key
+
+
+def _emit_image_entry(moment: dict[str, Any], cap: int, group: str, *, is_primer: bool) -> dict[str, Any]:
+    return {
+        'moment_id': moment['id'],
+        'arm': f'cap-{cap}',
+        'continuation_mode': moment.get('continuation_mode'),
+        'require_tool_call': moment['require_tool_call'],
+        'messages': moment['messages'],
+        'exposure': None,
+        'image_metadata': moment['image_metadata'],
+        'cap': cap,
+        'cache_group': group,
+        'is_primer': is_primer,
+        'session_group': f'cold-{moment["id"]}-{cap}' if group == 'cold' else f'warm-{moment["id"]}-{cap}',
+    }
 
 
 def _plan_dispatches(manifest: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1825,55 +2053,34 @@ def _plan_dispatches(manifest: dict[str, Any]) -> list[dict[str, Any]]:
                     'image_metadata': None,
                     'cap': None,
                     'cache_group': 'unspecified',
+                    'is_primer': False,
                     'session_group': 'shared',
                 })
         return plan
 
     caps = list(manifest['caps'])
+    groups = list(manifest['cache_groups'])
     if manifest['schedule'] == 'cap_major':
         for cap in caps:
-            arm = f'cap-{cap}'
             for moment in manifest['moments']:
-                for group in manifest['cache_groups']:
-                    session_group = f'cold-{moment["id"]}-{cap}' if group == 'cold' else f'warm-{moment["id"]}-{cap}'
-                    plan.append({
-                        'moment_id': moment['id'],
-                        'arm': arm,
-                        'continuation_mode': moment.get('continuation_mode'),
-                        'require_tool_call': moment['require_tool_call'],
-                        'messages': moment['messages'],
-                        'exposure': None,
-                        'image_metadata': moment['image_metadata'],
-                        'cap': cap,
-                        'cache_group': group,
-                        'session_group': session_group,
-                    })
+                for group in groups:
+                    if group == 'warm':
+                        plan.append(_emit_image_entry(moment, cap, 'warm', is_primer=True))
+                    plan.append(_emit_image_entry(moment, cap, group, is_primer=False))
         return plan
 
-    # Balanced schedule: rotate cap order across moments so cap index never confounds cache warmth.
-    for group in manifest['cache_groups']:
-        for m_idx, moment in enumerate(manifest['moments']):
-            shift = m_idx % len(caps)
-            rotated = caps[shift:] + caps[:shift]
-            for cap in rotated:
-                arm = f'cap-{cap}'
-                session_group = (
-                    f'cold-{moment["id"]}-{cap}'
-                    if group == 'cold'
-                    else f'warm-{moment["id"]}-{cap}'
-                )
-                plan.append({
-                    'moment_id': moment['id'],
-                    'arm': arm,
-                    'continuation_mode': moment.get('continuation_mode'),
-                    'require_tool_call': moment['require_tool_call'],
-                    'messages': moment['messages'],
-                    'exposure': None,
-                    'image_metadata': moment['image_metadata'],
-                    'cap': cap,
-                    'cache_group': group,
-                    'session_group': session_group,
-                })
+    # Balanced interleaved schedule: rotate cap order across moments AND alternate
+    # cold/warm group order across slots; each warm measured call is preceded by a
+    # paired primer sharing the exact same session affinity group.
+    for m_idx, moment in enumerate(manifest['moments']):
+        shift = m_idx % len(caps)
+        rotated_caps = caps[shift:] + caps[:shift]
+        for c_idx, cap in enumerate(rotated_caps):
+            group_order = groups if ((m_idx + c_idx) % 2 == 0) else list(reversed(groups))
+            for group in group_order:
+                if group == 'warm':
+                    plan.append(_emit_image_entry(moment, cap, 'warm', is_primer=True))
+                plan.append(_emit_image_entry(moment, cap, group, is_primer=False))
     return plan
 
 
@@ -1893,6 +2100,23 @@ def _check_out_dir_empty(out_dir: Path) -> None:
             raise ReplayError(f'output artifact already exists: {out_dir / rel}')
 
 
+def _planned_ledger_path(
+    *,
+    dry_run: bool,
+    auth_id: str | None,
+    runtime_root: Path,
+    out_dir: Path,
+    manifest: dict[str, Any],
+) -> tuple[Path, str]:
+    if auth_id is not None:
+        return Ledger.path_for(runtime_root.resolve(), auth_id), auth_id
+    if dry_run:
+        created_id = f'dry-run-{manifest["id"]}-{secrets.token_hex(4)}'
+        return (out_dir / 'private' / 'dry-run-ledger.sqlite3').resolve(), created_id
+    created_id = f'offline-replay-{manifest["id"]}-{secrets.token_hex(4)}'
+    return Ledger.path_for(runtime_root.resolve(), created_id), created_id
+
+
 def _open_or_create_ledger(
     *,
     dry_run: bool,
@@ -1904,6 +2128,8 @@ def _open_or_create_ledger(
     out_dir: Path,
     manifest: dict[str, Any],
     revoke_on_exit: bool,
+    ledger_path: Path | None = None,
+    created_id: str | None = None,
     ledger_holder: list[Ledger] | None = None,
 ) -> tuple[Ledger, str, bool]:
     if not revoke_on_exit:
@@ -1917,10 +2143,10 @@ def _open_or_create_ledger(
             raise ReplayError('dry-run creates its own local ledger; omit --auth-id')
         if ceiling_usd is not None or finish_reserve_usd is not None or expires_minutes is not None:
             raise ReplayError('creation-only flags (--ceiling-usd, --finish-reserve-usd, --expires-minutes) cannot be combined with --auth-id')
-        ledger_path = Ledger.path_for(runtime_root.resolve(), auth_id)
-        if not ledger_path.is_file():
+        resolved_path = ledger_path or Ledger.path_for(runtime_root.resolve(), auth_id)
+        if not resolved_path.is_file():
             raise ReplayError(f'spend authorization ledger not found for {auth_id!r}')
-        ledger = Ledger(ledger_path)
+        ledger = Ledger(resolved_path)
         status = ledger.status()
         if status['schema'] != SPEND_SCHEMA or status['revoked'] or status['expired']:
             raise ReplayError(f'spend authorization {auth_id!r} is not active')
@@ -1951,12 +2177,10 @@ def _open_or_create_ledger(
         if dry_run
         else f'offline-replay-{manifest["id"]}-{secrets.token_hex(4)}'
     )
-    if dry_run:
-        created_id = f'dry-run-{manifest["id"]}-{secrets.token_hex(4)}'
-        ledger_path = (out_dir / 'private' / 'dry-run-ledger.sqlite3').resolve()
-    else:
-        created_id = f'offline-replay-{manifest["id"]}-{secrets.token_hex(4)}'
-        ledger_path = Ledger.path_for(runtime_root.resolve(), created_id)
+    if ledger_path is None or created_id is None:
+        ledger_path, created_id = _planned_ledger_path(
+            dry_run=dry_run, auth_id=None, runtime_root=runtime_root, out_dir=out_dir, manifest=manifest,
+        )
     ledger = Ledger.create(
         lineage,
         limit,
@@ -1970,19 +2194,120 @@ def _open_or_create_ledger(
     return ledger, created_id, True
 
 
-def _reconcile_hold(ledger: Ledger, session: str, request_id: str) -> dict[str, Any] | None:
-    status = ledger.status(include_holds=True)
-    for hold in status.get('holds', []):
-        if hold.get('session') == session and hold.get('request_id') == request_id:
-            diag = strict_loads(hold['diagnostic_json']) if hold.get('diagnostic_json') else {}
-            return {
-                'hold_id': hold['hold_id'],
-                'hold_state': hold['state'],
-                'hold_usd': hold['hold_usd'],
-                'settled_usd': hold['settled_usd'],
-                'above_hold': bool(diag.get('above_hold')) if isinstance(diag, dict) else False,
+_TERMINAL_HOLD_STATES = frozenset({'settled', 'released', 'missing_usage', 'capacity_deferred'})
+
+
+def _reconcile_hold(
+    ledger: Ledger,
+    session: str,
+    request_id: str,
+    *,
+    poll_timeout_seconds: float = 3.0,
+    poll_interval_seconds: float = 0.05,
+) -> dict[str, Any] | None:
+    deadline = time.monotonic() + max(0.0, poll_timeout_seconds)
+    latest: dict[str, Any] | None = None
+    while True:
+        status = ledger.status(include_holds=True)
+        for hold in status.get('holds', []):
+            if hold.get('session') == session and hold.get('request_id') == request_id:
+                diag = strict_loads(hold['diagnostic_json']) if hold.get('diagnostic_json') else {}
+                latest = {
+                    'hold_id': hold['hold_id'],
+                    'hold_state': hold['state'],
+                    'hold_usd': hold['hold_usd'],
+                    'settled_usd': hold['settled_usd'],
+                    'above_hold': bool(diag.get('above_hold')) if isinstance(diag, dict) else False,
+                }
+                break
+        if latest is not None and latest['hold_state'] in _TERMINAL_HOLD_STATES:
+            return latest
+        if time.monotonic() >= deadline:
+            return latest
+        time.sleep(min(poll_interval_seconds, max(0.0, deadline - time.monotonic())))
+
+
+def _preflight_plan(
+    manifest: dict[str, Any],
+    plan: list[dict[str, Any]],
+    provider: Provider,
+    routing: dict | None,
+    *,
+    require_explicit_effort: bool,
+) -> list[dict[str, Any]]:
+    """Project and serialize EVERY planned request before ledger creation or credential lookup."""
+    webp_cache: dict[str, bytes | None] = {}
+    prepared: list[dict[str, Any]] = []
+    cap_signatures: dict[int, set[tuple[int, str]]] = defaultdict(set)
+    for item in plan:
+        if manifest['mode'] == 'image-cap':
+            projected_messages, img_stats = project_messages_for_image_cap(
+                item['messages'],
+                item['cap'],
+                image_metadata=item['image_metadata'],
+                wire_codec=manifest['wire_codec'],
+                eviction_policy=manifest['eviction_policy'],
+                context_image_block=manifest['context_image_block'],
+                webp_cache=webp_cache,
+            )
+        else:
+            projected_messages = copy.deepcopy(item['messages'])
+            counts = _count_wire_images(projected_messages)
+            img_stats = {
+                'input_images': counts['sent_images'],
+                'protected_images': 0,
+                'max_context_images': None,
+                'eviction_policy': None,
+                'context_image_block': None,
+                'sent_images': counts['sent_images'],
+                'omitted_images': 0,
+                'webp_images': counts['webp_images'],
+                'png_images': counts['png_images'],
+                'other_images': counts['other_images'],
+                'transcoded_webp_images': 0,
+                'markers': [],
             }
-    return None
+        (
+            payload,
+            body,
+            pre_wire_sha256,
+            expected_post_bytes,
+            expected_post_sha256,
+        ) = _build_request_payload(
+            manifest['route'],
+            provider,
+            routing,
+            manifest['tools'],
+            projected_messages,
+            manifest['request_defaults'],
+            max_payload_bytes=manifest['max_payload_bytes'],
+            require_explicit_effort=require_explicit_effort,
+        )
+        if manifest['mode'] == 'image-cap' and not item['is_primer']:
+            cap_signatures[item['cap']].add((img_stats['sent_images'], expected_post_sha256))
+        prepared.append({
+            **item,
+            'img_stats': img_stats,
+            'payload_model': payload['model'],
+            'payload_service_tier': payload.get('service_tier'),
+            'body': body,
+            'pre_wire_sha256': pre_wire_sha256,
+            'expected_post_bytes': expected_post_bytes,
+            'expected_post_sha256': expected_post_sha256,
+        })
+
+    if manifest['mode'] == 'image-cap' and len(manifest['caps']) >= 2 and not manifest.get('allow_identical_arms'):
+        by_sig: dict[tuple, list[int]] = defaultdict(list)
+        for cap in manifest['caps']:
+            sig = tuple(sorted(cap_signatures[cap]))
+            by_sig[sig].append(cap)
+        duplicates = [caps for caps in by_sig.values() if len(caps) > 1]
+        if duplicates:
+            raise ReplayError(
+                f'degenerate image-cap arms produce identical projections: {duplicates}; '
+                'adjust caps/context_image_block or set allow_identical_arms=true'
+            )
+    return prepared
 
 
 def _finalize_cleanup(
@@ -2038,6 +2363,16 @@ def run_replay(
     credential_loader: Callable[[str], str] = require_credential,
 ) -> dict[str, Any]:
     """Execute a frozen `offline-replay-manifest/1` replay through a loopback spend broker."""
+    if auth_id is not None and (caps_override is not None or seed_override is not None):
+        raise ReplayError('override flags (--caps, --seed) cannot be combined with --auth-id')
+    if not dry_run and auth_id is None and ceiling_usd is None:
+        raise ReplayError('run mode requires --auth-id or --ceiling-usd')
+    if not revoke_on_exit:
+        if dry_run:
+            raise ReplayError('--no-revoke-on-exit is not allowed in dry-run mode')
+        if auth_id is None:
+            raise ReplayError('--no-revoke-on-exit requires a pre-existing bound --auth-id')
+
     out_path = Path(out_dir).resolve()
     _check_out_dir_empty(out_path)
     manifest = load_manifest(
@@ -2048,8 +2383,28 @@ def run_replay(
     )
     runtime = (runtime_root or (Path(__file__).resolve().parents[1] / '.runtime')).resolve()
 
-    # Build dispatch plan and validate inputs BEFORE acquiring any ledger or reading any credential.
+    # Validate route contract, plan, and EVERY projected payload BEFORE acquiring any ledger or credential.
+    preview_provider, _preview_upstream, preview_routing, _preview_price, _preview_key_name = _preview_route_spec(
+        manifest['route'],
+        dry_run=dry_run,
+        provider_override=provider_override,
+    )
     plan = _plan_dispatches(manifest)
+    prepared_plan = _preflight_plan(
+        manifest,
+        plan,
+        preview_provider,
+        preview_routing,
+        require_explicit_effort=(not dry_run),
+    )
+
+    ledger_path, planned_auth_id = _planned_ledger_path(
+        dry_run=dry_run,
+        auth_id=auth_id,
+        runtime_root=runtime,
+        out_dir=out_path,
+        manifest=manifest,
+    )
     ledger_holder: list[Ledger] = []
     ledger: Ledger | None = None
     resolved_auth_id: str | None = None
@@ -2061,7 +2416,6 @@ def run_replay(
     stopped_reason: str | None = None
     rows: list[dict[str, Any]] = []
     rows_by_request: dict[str, dict[str, Any]] = {}
-    webp_cache: dict[str, bytes | None] = {}
 
     try:
         ledger, resolved_auth_id, created_ledger = _open_or_create_ledger(
@@ -2074,6 +2428,8 @@ def run_replay(
             out_dir=out_path,
             manifest=manifest,
             revoke_on_exit=revoke_on_exit,
+            ledger_path=ledger_path,
+            created_id=planned_auth_id,
             ledger_holder=ledger_holder,
         )
         upstream_override = None
@@ -2103,8 +2459,9 @@ def run_replay(
         route_path = next(iter(sorted(provider.routes)))
         timeout_seconds = float(manifest['route'].get('request_timeout_seconds', 120.0))
 
-        for index, item in enumerate(plan, 1):
-            request_id = f'{manifest["id"]}-{index:03d}-{item["moment_id"]}-{item["arm"]}-{item["cache_group"]}'
+        for index, item in enumerate(prepared_plan, 1):
+            suffix = 'primer' if item['is_primer'] else 'meas'
+            request_id = f'{manifest["id"]}-{index:03d}-{item["moment_id"]}-{item["arm"]}-{item["cache_group"]}-{suffix}'
             if _CORRELATION.fullmatch(request_id) is None:
                 request_id = f'replay-{index:04d}-{secrets.token_hex(4)}'
             item['request_id'] = request_id
@@ -2119,50 +2476,13 @@ def run_replay(
             session = cap['session']
             broker_url = cap['base_url']
 
-            if manifest['mode'] == 'image-cap':
-                projected_messages, img_stats = project_messages_for_image_cap(
-                    item['messages'],
-                    item['cap'],
-                    image_metadata=item['image_metadata'],
-                    wire_codec=manifest['wire_codec'],
-                    eviction_policy=manifest['eviction_policy'],
-                    context_image_block=manifest['context_image_block'],
-                    webp_cache=webp_cache,
-                )
-            else:
-                projected_messages = copy.deepcopy(item['messages'])
-                counts = _count_wire_images(projected_messages)
-                img_stats = {
-                    'input_images': counts['sent_images'],
-                    'protected_images': 0,
-                    'max_context_images': None,
-                    'eviction_policy': None,
-                    'context_image_block': None,
-                    'sent_images': counts['sent_images'],
-                    'omitted_images': 0,
-                    'webp_images': counts['webp_images'],
-                    'png_images': counts['png_images'],
-                    'other_images': counts['other_images'],
-                    'transcoded_webp_images': 0,
-                    'markers': [],
-                }
-
-            (
-                payload,
-                body,
-                pre_wire_sha256,
-                expected_post_bytes,
-                expected_post_sha256,
-            ) = _build_request_payload(
-                manifest['route'],
-                provider,
-                routing,
-                manifest['tools'],
-                projected_messages,
-                manifest['request_defaults'],
-                max_payload_bytes=manifest['max_payload_bytes'],
-            )
+            img_stats = item['img_stats']
+            body = item['body']
             payload_bytes = len(body)
+            pre_wire_sha256 = item['pre_wire_sha256']
+            expected_post_bytes = item['expected_post_bytes']
+            expected_post_sha256 = item['expected_post_sha256']
+
             before_capture = standin.capture_count() if standin is not None else 0
             wire_result = _send_via_broker(
                 broker_url,
@@ -2192,6 +2512,7 @@ def run_replay(
                     'cached_tokens': None,
                     'completion_tokens': None,
                     'reported_cost_usd': None,
+                    'decode_errors': [],
                     'error': None,
                 }
             if wire_result['http_status'] == 200 and wire_result['transport_error'] is None:
@@ -2200,6 +2521,9 @@ def run_replay(
                     manifest['tool_schemas'],
                     require_tool_call=item['require_tool_call'],
                 )
+                if decoded['decode_errors']:
+                    schema_valid = False
+                    schema_errors.extend(decoded['decode_errors'])
             else:
                 schema_valid = False
                 err_label = (
@@ -2218,11 +2542,12 @@ def run_replay(
                 'moment_id': item['moment_id'],
                 'arm': item['arm'],
                 'cache_group': item['cache_group'],
+                'is_primer': bool(item['is_primer']),
                 'continuation_mode': item['continuation_mode'],
                 'first_turn_only': True,
                 'executed_tool_calls': 0,
-                'model': payload['model'],
-                'service_tier': payload.get('service_tier'),
+                'model': item['payload_model'],
+                'service_tier': item['payload_service_tier'],
                 'payload_bytes': payload_bytes,
                 'wire_sha256': pre_wire_sha256,
                 'pre_broker_payload_bytes': payload_bytes,
@@ -2231,6 +2556,7 @@ def run_replay(
                 'expected_post_broker_wire_sha256': expected_post_sha256,
                 'post_broker_payload_bytes': observed_post['body_bytes'] if observed_post else None,
                 'post_broker_wire_sha256': observed_post['body_sha256'] if observed_post else None,
+                'post_broker_source': 'standin-observed' if observed_post else None,
                 'sent_images': img_stats['sent_images'],
                 'omitted_images': img_stats['omitted_images'],
                 'webp_images': img_stats['webp_images'],
@@ -2286,6 +2612,15 @@ def run_replay(
             rows.append(row)
             rows_by_request[request_id] = row
 
+            # Fail closed before the next paid dispatch if a dispatched hold did not reach a terminal state.
+            if wire_result['upstream_dispatched'] is not False and (
+                hold is None or hold['hold_state'] not in _TERMINAL_HOLD_STATES
+            ):
+                stopped_reason = f'non-terminal-hold:{request_id}'
+                break
+            if hold is not None and hold['hold_state'] not in _TERMINAL_HOLD_STATES:
+                stopped_reason = f'non-terminal-hold:{request_id}'
+                break
             if stop_on_above_hold and row['above_hold']:
                 stopped_reason = f'above-hold:{request_id}'
                 break
@@ -2300,6 +2635,11 @@ def run_replay(
                 break
     finally:
         active_ledger = ledger if ledger is not None else (ledger_holder[0] if ledger_holder else None)
+        if active_ledger is None and auth_id is None and ledger_path.is_file():
+            try:
+                active_ledger = Ledger(ledger_path)
+            except (OSError, ValueError, sqlite3.Error):
+                active_ledger = None
         _finalize_cleanup(
             broker,
             tokens_issued,
@@ -2334,6 +2674,8 @@ def run_replay(
         )
         for arm in arms_order
     }
+    measured_count = sum(1 for row in rows if not row['is_primer'])
+    primer_count = sum(1 for row in rows if row['is_primer'])
     results = {
         'schema': RESULTS_SCHEMA,
         'mode': manifest['mode'],
@@ -2347,8 +2689,10 @@ def run_replay(
         'authorization_id': resolved_auth_id,
         'revoked_on_exit': bool(ledger_status['revoked']),
         'stopped_reason': stopped_reason,
-        'planned_requests': len(plan),
+        'planned_requests': len(prepared_plan),
         'completed_requests': len(rows),
+        'measured_requests': measured_count,
+        'primer_requests': primer_count,
         'arm_summaries': summaries,
         'results': rows,
     }
@@ -2367,8 +2711,8 @@ def run_replay(
     _write_jsonl(out_path / 'private' / 'requests.jsonl', rows)
     _write_json(out_path / 'private' / 'ledger-status.json', ledger_status)
 
-    if manifest['mode'] == 'memory-pair' and stopped_reason is None and len(rows) == len(plan):
-        _blind_packet, blind_text, blind_key = _build_blind_artifacts(manifest, plan, rows_by_request)
+    if manifest['mode'] == 'memory-pair' and stopped_reason is None and len(rows) == len(prepared_plan):
+        _blind_packet, blind_text, blind_key = _build_blind_artifacts(manifest, prepared_plan, rows_by_request)
         blind_path = out_path / 'blind' / 'packets.json'
         blind_path.parent.mkdir(parents=True, exist_ok=True)
         blind_path.write_text(blind_text, encoding='utf-8')
