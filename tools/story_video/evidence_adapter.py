@@ -271,7 +271,10 @@ def historical_quote_sources(
         actors_fd = _open_dir_nofollow(actors_dir, parent_fd=root_fd, name="actors")
         if actors_fd is not None:
             try:
-                actor_names = sorted(os.listdir(actors_fd))
+                try:
+                    actor_names = sorted(os.listdir(actors_fd))
+                except OSError as exc:
+                    raise ContractError(f"cannot list actors directory {actors_dir}: {exc}") from exc
                 for actor_name in actor_names:
                     actor_path = actors_dir / actor_name
                     try:
@@ -345,7 +348,11 @@ def historical_quote_sources(
         commits_fd = _open_dir_nofollow(commits_dir, parent_fd=root_fd, name="working-state-commits")
         if commits_fd is not None:
             try:
-                for name in sorted(os.listdir(commits_fd)):
+                try:
+                    commit_names = sorted(os.listdir(commits_fd))
+                except OSError as exc:
+                    raise ContractError(f"cannot list commits directory {commits_dir}: {exc}") from exc
+                for name in commit_names:
                     match = _COMMIT_FILE.fullmatch(name)
                     if match is None:
                         continue

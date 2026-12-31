@@ -414,10 +414,22 @@ def compile_editorial_plan(
                 f"{label}: excluded capture ({sess_label}, {cap_suffix})",
             )
 
-    def lock(ref: str, path: str | Path, digest: str | None = None, *, base: Path | None = None) -> str:
+    def lock(ref: str, path: str | Path, digest: str | None = None, *, base: Path | None = None,
+             kind: str | None = None) -> str:
         verified = verify_receipt_file(path, base or root, digest)
-        require(ref not in receipts or receipts[ref] == verified, f"inconsistent receipt {ref}")
-        receipts[ref] = verified
+        if kind is not None:
+            verified = {**verified, "kind": kind}
+        existing = receipts.get(ref)
+        if existing is not None:
+            require(
+                existing["path"] == verified["path"] and existing["sha256"] == verified["sha256"]
+                and (kind is None or existing.get("kind") in (None, kind)),
+                f"inconsistent receipt {ref}",
+            )
+            if kind is not None and "kind" not in existing:
+                existing["kind"] = kind
+        else:
+            receipts[ref] = verified
         return ref
 
     def capture_receipt(session: str, capture: str | int) -> tuple[str, str, object]:
@@ -1149,8 +1161,7 @@ def compile_editorial_plan(
                             and receipts.get(layer_ref, {}).get("kind") == "artwork"),
                         f"{raw_shot['shot_id']} layer {idx}: receipt_ref must be designated artwork",
                     )
-                lock(layer_ref, layer_path)
-                receipts[layer_ref].setdefault("kind", "artwork")
+                lock(layer_ref, layer_path, kind="artwork")
                 layer_meta.update(image_path=str(layer_path), receipt_ref=layer_ref)
                 locked_layers.append(layer_meta)
                 if layer_ref not in refs:

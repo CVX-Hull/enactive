@@ -3202,3 +3202,38 @@ def test_review_regressions_layers_timeline_audits_and_geometry(tmp_path, pure_b
     e_rev = next(el["rect"] for el in edge_lay if el["role"] == "text" and el["font_size"] == 26)
     assert not audit._overlap(e_proof, e_roi)
     assert not audit._overlap(e_proof, e_rev)
+
+    # 15. Reusing the same full_bleed_panel parallax layer receipt_ref across two shots locks cleanly.
+    bg_a = tmp_path / "bg_a.png"
+    bg_b = tmp_path / "bg_b.png"
+    fg_shared = tmp_path / "fg_shared.png"
+    Image.new("RGB", (320, 180), "#203040").save(bg_a)
+    Image.new("RGB", (320, 180), "#304050").save(bg_b)
+    Image.new("RGBA", (320, 180), (200, 180, 140, 90)).save(fg_shared)
+    _tone(tmp_path / "reuse.wav", 3.0, 420, 0.1)
+    write_json(tmp_path / "reuse.json", {"words": [{"word": "One", "start_s": 0.1, "end_s": 0.8},
+                                                   {"word": "two", "start_s": 1.2, "end_s": 2.0}]})
+    brief = {"schema": "panel_brief/1", "verdict": "APPROVED",
+             **{field: "ok" for field in PANEL_FIELDS}}
+    reuse_plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA, "source_mode": "synthetic_fixture",
+        "format_profile": "short_highlight", "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "assets": {"panel_map": {"pa": "bg_a.png", "pb": "bg_b.png"}},
+        "speech_turns": [{"id": "t1", "speaker": "host", "text": "One two", "verbatim": False,
+                          "source_ref": None, "audio_path": "reuse.wav", "word_timestamps_path": "reuse.json",
+                          "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 1}],
+        "shots": [
+            {"shot_id": "p_a", "kind": "full_bleed_panel", "start": {"turn": "t1"},
+             "panel": "pa", "panel_brief": copy.deepcopy(brief),
+             "payload": {"layers": [{"image_path": "fg_shared.png", "receipt_ref": "panel:fg"}]}},
+            {"shot_id": "p_b", "kind": "full_bleed_panel", "start": {"turn": "t1", "word": "two"},
+             "panel": "pb", "panel_brief": copy.deepcopy(brief),
+             "payload": {"layers": [{"image_path": "fg_shared.png", "receipt_ref": "panel:fg"}]}},
+        ],
+    }
+    reuse_dir, _, _ = compile_editorial_plan(reuse_plan, asset_root=tmp_path)
+    assert reuse_dir["receipts"]["panel:fg"]["kind"] == "artwork"
+    assert "panel:fg" in reuse_dir["shots"][0]["receipt_refs"]
+    assert "panel:fg" in reuse_dir["shots"][1]["receipt_refs"]

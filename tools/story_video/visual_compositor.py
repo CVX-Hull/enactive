@@ -206,6 +206,11 @@ def _frame(shot, frame, timeline, theme, scene, source=None):
         chain_top_y = None
         if corner == "tr" and identity_active:
             chain_top_y = HEADER_BAND[3] + 8
+        elif corner == "tr" and left_header_used > 0:
+            has_labels = any(item.get("label") for item in chain)
+            chain_w = (142 if has_labels else 84) * len(chain) + 18
+            if HEADER_BAND[2] - chain_w <= left_header_used + 12:
+                chain_top_y = HEADER_BAND[3] + 8
         elif corner == "tl" and left_header_used > 0:
             chain_top_y = HEADER_BAND[3] + 8
         render_icon_chain(image, layout, chain, corner, theme, frame, top_y=chain_top_y)
