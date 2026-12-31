@@ -382,6 +382,15 @@ def compile_editorial_plan(
 
     receipts: dict[str, dict[str, str]] = {}
 
+    def check_not_excluded(row_path: str, source_id: str, label: str) -> None:
+        cap_suffix = source_id.rsplit("-", 1)[-1]
+        for sess_label in sorted(session_labels_by_path.get(row_path, ())):
+            require(
+                (sess_label, source_id) not in excluded
+                and (sess_label, cap_suffix) not in excluded,
+                f"{label}: excluded capture ({sess_label}, {cap_suffix})",
+            )
+
     def lock(ref: str, path: str | Path, digest: str | None = None, *, base: Path | None = None) -> str:
         verified = verify_receipt_file(path, base or root, digest)
         require(ref not in receipts or receipts[ref] == verified, f"inconsistent receipt {ref}")
@@ -394,6 +403,7 @@ def compile_editorial_plan(
         require(bool(session_receipts),
                 f"capture ({session}, {capture_str}) requires indexed historical_sessions")
         src_ref, verified_row = lookup_session_capture(session_receipts, session, capture_str)
+        check_not_excluded(verified_row["path"], verified_row["source_id"], f"capture ({session}, {capture_str})")
         verified = {"path": verified_row["path"], "sha256": verified_row["sha256"]}
         ref = src_ref
         game_time = None
@@ -470,13 +480,7 @@ def compile_editorial_plan(
         require(hit is not None,
                 f"{label}: historical gameplay capture is not verified by historical_sessions: {resolved}")
         ref, row = hit
-        cap_suffix = row["source_id"].rsplit("-", 1)[-1]
-        for sess_label in sorted(session_labels_by_path.get(row["path"], ())):
-            require(
-                (sess_label, row["source_id"]) not in excluded
-                and (sess_label, cap_suffix) not in excluded,
-                f"{label}: excluded capture ({sess_label}, {cap_suffix})",
-            )
+        check_not_excluded(row["path"], row["source_id"], label)
         verified = verify_receipt_file(row["path"], Path(row["path"]).parent, row["sha256"])
         require(ref not in receipts or receipts[ref] == verified, f"inconsistent receipt {ref}")
         receipts[ref] = verified
@@ -1176,6 +1180,8 @@ def compile_editorial_plan(
                         f"{shot['shot_id']}: unknown panel operation {ref}",
                     )
                     op_verified = verified_op_receipts[ref]
+                    op_row = verified_by_path[op_verified["path"]][1]
+                    check_not_excluded(op_verified["path"], op_row["source_id"], shot["shot_id"])
                     require(ref not in receipts or receipts[ref] == op_verified,
                             f"inconsistent receipt {ref}")
                     receipts[ref] = op_verified

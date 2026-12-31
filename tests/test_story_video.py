@@ -2320,9 +2320,33 @@ def test_r9_hardening_index_ordering_named_panel_and_ref_index_read_error(tmp_pa
         with pytest.raises(ContractError, match="cannot read ref_index"):
             compile_editorial_plan(file_backed, asset_root=tmp_path)
 
-    # 4. Named historical panel rejects excluded captures via assets.excluded_captures.
+    # 4. Named historical panel, shorthand backdrop, and panel op_refs all reject excluded captures
+    #    whether excluded by full source_id or capture suffix.
     excluded_plan = copy.deepcopy(named_plan)
     cap_suffix = row["source_id"].rsplit("-", 1)[-1]
     excluded_plan["assets"]["excluded_captures"] = [["custom_label", cap_suffix]]
     with pytest.raises(ContractError, match="excluded capture"):
         compile_editorial_plan(excluded_plan, asset_root=tmp_path)
+
+    shorthand_excl = copy.deepcopy(named_plan)
+    shorthand_excl["assets"]["excluded_captures"] = [["custom_label", row["source_id"]]]
+    shorthand_excl["backdrops"] = [{"name": "bd_x", "session": "custom_label", "capture": cap_suffix,
+                                    "discovered_clock": 100}]
+    shorthand_excl["shots"] = [{"shot_id": "m1", "kind": "terrain_map", "start": {"turn": "t1"},
+                                "payload": {"map_spec": {"nodes": []}}}]
+    with pytest.raises(ContractError, match="excluded capture"):
+        compile_editorial_plan(shorthand_excl, asset_root=tmp_path)
+
+    op_excl = copy.deepcopy(named_plan)
+    op_excl["assets"]["excluded_captures"] = [["custom_label", row["source_id"]]]
+    op_excl["shots"] = [{
+        "shot_id": "op_p", "kind": "full_bleed_panel", "start": {"turn": "t1"},
+        "payload": {"image_path": "panel_r9.png", "panel_brief": {
+            "schema": "panel_brief/1", "verdict": "APPROVED",
+            "event_evidence": {"op_refs": [f"op:custom_label:{row['seq']}"]},
+            "observed_state": "s", "spatial_relations": "r", "game_mechanic": "m",
+            "physical_interpretation": "p", "permitted_vs_forbidden": "f",
+        }},
+    }]
+    with pytest.raises(ContractError, match="excluded capture"):
+        compile_editorial_plan(op_excl, asset_root=tmp_path)
