@@ -2,6 +2,7 @@
 
 import argparse
 import bisect
+from collections import deque
 import contextlib
 import json
 import math
@@ -387,11 +388,11 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
     shot_records, previews = [], []
     outgoing = None
     max_hold = hold = 0
-    prev_luma = None
+    luma_window = deque(maxlen=8)
     moving_frames = total_pairs = 0
 
     def render(encoder=None):
-        nonlocal outgoing, max_hold, hold, prev_luma, moving_frames, total_pairs
+        nonlocal outgoing, max_hold, hold, moving_frames, total_pairs
         for shot in timeline["shots"]:
             scene = scenes[shot["scene_id"]]
             colors = theme_pack[scene["polarity"]]
@@ -423,16 +424,16 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
                             .convert("L"),
                             dtype=np.float32,
                         )
-                        if prev_luma is not None:
-                            mad = float(np.mean(np.abs(luma - prev_luma)))
-                            is_moving = mad >= 0.35
+                        if luma_window:
+                            mad = float(np.mean(np.abs(luma - luma_window[0])))
+                            is_moving = mad >= 0.22
                             moving_frames += int(is_moving)
                             total_pairs += 1
                             hold = 1 if is_moving else hold + 1
                         else:
                             hold = 1
                         max_hold = max(max_hold, hold)
-                        prev_luma = luma
+                        luma_window.append(luma)
                     sub = bisect.bisect_right(subtitle_starts, frame/FPS)-1
                     if sub >= 0 and frame/FPS < subtitles[sub]["end_s"]:
                         render_feathered_subtitle(image, layout, subtitles[sub], theme_pack)

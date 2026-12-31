@@ -14,6 +14,7 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2026-12-31 | [Willowdale Episode Two v2 — "Day One: Out of the Dark" (`#1749`)](2026-12-31-willowdale-episode-two-v2-day-one-render-1749.md) | study | Serialized Willowdale Episode Two v2 ("Day One: Out of the Dark", s01-s02) rebuilt through upgraded tools/story_video/ awaiting Stage 3 owner viewing (#1749, #143) | historical |
 | 2026-12-31 | [Willowdale Episode Two — Stage 2 render awaiting Stage 3 owner viewing (`#1749`)](2026-12-31-willowdale-episode-two-stage2-render-1749.md) | study | Declarative Willowdale Episode Two render through tracked tools/story_video/ awaiting Stage 3 owner viewing (#1749, #143) | historical |
 | 2026-12-31 | [Are six clean unexposed memory decision moments available in sealed traces?](2026-12-31-unexposed-memory-moments-audit-1750.md) | study | Read-only Stage 1 eligibility audit of sealed M15-M19 traces for unexposed paired memory decision moments (#1750, #445) | historical |
 | 2026-12-31 | [Post-Milestone `#19` strategic review, disk cleanup inventory, and Milestone `#20` plan](2026-12-31-post-milestone-19-strategic-review-and-milestone-20-plan-445.md) | review | Post-Milestone #19 multi-agent strategic review (Milestones #1–#19, all 11 open issues, Mac/project disk audit & approved safe cleanup) and Milestone #20 next-40-hour plan (#445, #143, #164, #191, #1748–#1752, #1499) | historical |

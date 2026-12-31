@@ -3048,6 +3048,20 @@
       },
       "visibility": "private"
     },
+    "m20-willowdale-ep2-day1-1749": {
+      "availability": "present",
+      "bytes": 254930300,
+      "cited_by": [
+        "docs/acceptance/2026-12-31-willowdale-episode-two-v2-day-one-render-1749.md"
+      ],
+      "files": 80,
+      "manifest_sha256": "8b1ae3abdcc2a2cc6d2d7d5b3308cb11e7b2a0ecec5ec967f78a2a130ab9221d",
+      "note": "Willowdale Episode Two v2 ('Day One: Out of the Dark', s01-s02, 270.33 s, 39 shots, 24 dual-voice turns with 8 verbatim contestant quotes, 11 bespoke panels, 7:5 split-rail proofs, strict_cinema_gate=True 0 hard failures, P-TRUTH R3 PASS)",
+      "sources": {
+        ".": ".runtime/evaluations/willowdale-ep2-1749/v2@0dc9fa19"
+      },
+      "visibility": "private"
+    },
     "malvern-trunk-paired-replay-829": {
       "availability": "removed",
       "bytes": 36002169,
