@@ -10,7 +10,7 @@ scope: 'Declarative Willowdale Episode Two render through tracked tools/story_vi
 
 ## At a glance
 
-**Status: Stage 2 COMPLETE (`post_render_audit: passed`, `0` hard failures, `$0.00` LLM API spend, `3,554` ElevenLabs chars across Take 1 + Take 2) — awaiting owner playback and judgment at the Stage 3 Owner Viewing Gate. Chronicle/Video UI remains deferred (`#143`).**
+**Status: Stage 2 COMPLETE (`post_render_audit: passed`, `0` hard failures, `$0.00` LLM API spend, `2,257` sealed immediate ElevenLabs chars across Take 1 + Take 2; `3,554` total in a delayed unsealed poll) — awaiting owner playback and judgment at the Stage 3 Owner Viewing Gate. Chronicle/Video UI remains deferred (`#143`).**
 
 Built end-to-end through the tracked declarative compiler promoted in [PR `#1754`](https://github.com/CVX-Hull/enactive/pull/1754) (`tools/story_video/`, `editorial_plan/1`, `source_mode: "historical"`, read-only `harness.historical` / `harness.evaluation.core.sources` adapters, lazy `tools.credentials` key resolution, zero raw `security` shell-outs, zero Episode One art leaks). All `3,785` sealed `Willowdale` PNGs across `s01`–`s06` (`0` native game audio files) passed receipt verification on load.
 
@@ -50,6 +50,6 @@ Visual sheet QA (`contact_sheet.png` + `proofs_sheet.png`) also verified three T
 
 ## Advisories, honest limits, and spend
 
-- **Advisories (`17`, `0` hard failures):** `living_visual_pct = 45.6%` (`< 70%` target because `gameplay_spotlight` is outside `LIVING_KINDS`), `max_static_hold_s = 20.17 s` (`> 8.0 s` target), and `15` daylight gameplay frames with mean luma `24–65` below the `75–225` scene band (CDDA's right-hand black status sidebar lowers full-frame luma).
+- **Advisories (`17`, `0` hard failures):** `living_visual_pct = 45.6%` (`< 70%` target because `gameplay_spotlight` is outside `LIVING_KINDS`), `max_static_hold_s = 20.17 s` (`> 8.0 s` target), `13` daylight shots with settled mean luma `35.96–65.18` against the `75–225` scene band (CDDA's right-hand black status sidebar lowers full-frame luma), and `2` nocturne shots (`s01_dark_shelter_open` `10.95`, `s02_gustavo_profile` `10.00`) below the `12–128` scene band.
 - **Unverified / open limits:** Direct human viewing and subjective pacing judgment wait on the owner's Stage 3 playback; `s06 op_seq: 298` timeout root cause, save persistence, and native exit remain unknown; `3,767` of `3,785` PNGs were not visually inspected beyond the sampled frames and clip sequences; narrator-only presentation omits contestant voice turns until a sealed actor-quote reader is built.
-- **Spend:** **`$0.00` LLM API spend**; **`3,554` total ElevenLabs subscription characters** observed across Take 1 + Take 2 (`35,176 → 38,730`, `211,402` remaining; within Milestone `#20`'s `~1.7k–5.5k` TTS allowance).
+- **Spend:** **`$0.00` LLM API spend**; **`2,257` sealed immediate ElevenLabs subscription characters** across Take 1 (`tts_quota_take1.json`: `35,176 → 36,359`, delta `1,183`) and Take 2 (`tts_quota.json`: `36,896 → 37,970`, delta `1,074`, `212,162` remaining at final sealed snapshot). ElevenLabs' meter is eventually consistent: `+537` deferred chars appeared between Take 1's immediate poll and Take 2's pre-poll (`36,359 → 36,896`), and a later unsealed post-run query showed `38,730` used / `211,402` remaining (`3,554` total since `35,176`, within Milestone `#20`'s `~1.7k–5.5k` TTS allowance).

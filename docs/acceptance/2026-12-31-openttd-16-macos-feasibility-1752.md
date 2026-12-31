@@ -40,7 +40,7 @@ Downloaded exclusively into `.runtime/downloads/` (no `/Applications` install, n
 | Code signature (`codesign -dvvv`) | `Developer ID Application: OpenTTD Distribution Ltd (475CDUM4UL)`, Hardened Runtime (`flags=0x10000(runtime)`), stapled notarization ticket, CDHash `8fc8cf2099e4632d3409c4ec1b344e5023d025ab` |
 | Hardened Runtime entitlements (`codesign -d --entitlements -`) | `com.apple.security.cs.allow-dyld-environment-variables = true`, `com.apple.security.cs.disable-library-validation = true` |
 
-**Custody verdict:** **Compatible with `DYLD_INSERT_LIBRARIES` injection policy** (unlike hardened apps that omit these entitlements), and **compatible with project-local isolation** via `-c config_file -x -X -QQ -S NoSound -M NoMusic`. Still unverified dynamically: whether injection actually survives macOS launch, window focus suppression (no `SDL_MAC_BACKGROUND_APP` equivalent verified), exact child-process absence, and normal exit behavior.
+**Custody verdict:** **Compatible with `DYLD_INSERT_LIBRARIES` injection policy** (unlike hardened apps that omit these entitlements). Configured write paths and filtered game-data searches isolate project-locally via `-c config_file -x -X -QQ -S NoSound -M NoMusic`, with one upstream startup exception: OpenTTD `16.0` reads the Atari install-path file from macOS Application Support in `DetermineBasePaths()` (`src/fileio.cpp:877-935`) before `-X` filters game-data search paths. Still unverified dynamically: whether injection actually survives macOS launch, window focus suppression (no `SDL_MAC_BACKGROUND_APP` equivalent verified), exact child-process absence, and normal exit behavior.
 
 ## Renderer, libraries, and CLI flags (`-h` only, zero GUI launch)
 
@@ -57,7 +57,7 @@ Downloaded exclusively into `.runtime/downloads/` (no `/Applications` install, n
   - `-X`: do not use global folders to search for files (note `docs/directory_structure.md` also documents macOS default `~/Documents/OpenTTD`, `/Library/Application Support/OpenTTD`, and Atari TTD detection — `-X` suppresses global search)
   - `-g [savegame|scenario|heightmap]` + `-G seed` + `-t year` + `-r res`: deterministic startup, seeded map, explicit window resolution
   - `-I graphics_set -S NoSound -M NoMusic -QQ`: explicit base sets, disable NewGRF scanning/loading
-  - `-q savegame`: inspect savegame metadata and exit (`docs/savegame_format.md` confirms outer container `OTTD`/`OTTN`/`OTTZ`/`OTTX` + version header; GPL guarantees backward save loading)
+  - `-q savegame`: inspect savegame metadata and exit (`docs/savegame_format.md` confirms outer container `OTTD`/`OTTN`/`OTTZ`/`OTTX` + version header; upstream `README.md` commits to backward savegame loading, except for corrupted saves)
 - **Bundled pause/save strings:** `Commands::Pause`, `CmdPause`, `construction.command_pause_level`, `WID_TN_PAUSE`, `WID_GO_AUTOSAVE_DROPDOWN`, `hotkeys.cfg`, `save/autosave/`. Official bundled `README.md` §1.3 explicitly confirms supported platforms are Linux (SDL), macOS (universal, Cocoa), and Windows (Win32 GDI / OpenGL).
 
 ## Gap inventory against Enactive contracts and code

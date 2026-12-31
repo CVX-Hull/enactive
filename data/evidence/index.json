@@ -3042,7 +3042,7 @@
       ],
       "files": 65,
       "manifest_sha256": "25edb8089b5b60b12dd30ec3fc3b89a511b47b90af007f85915eaf812a80e09d",
-      "note": "Milestone 20 #1749 Stage 2 Willowdale Episode Two declarative render (Take 2 after P-TRUTH audit); 308.93 s MP4, 0 hard failures, $0.00 API, 3,554 ElevenLabs chars across Take 1+2, awaiting Stage 3 owner viewing.",
+      "note": "Milestone 20 #1749 Stage 2 Willowdale Episode Two declarative render (Take 2 after P-TRUTH audit); 308.93 s MP4, 0 hard failures, $0.00 API, 2,257 sealed immediate ElevenLabs chars across Take 1+2 (3,554 in delayed unsealed poll), awaiting Stage 3 owner viewing.",
       "sources": {
         "episode2": "e0a67a30"
       },
