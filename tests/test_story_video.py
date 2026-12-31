@@ -2319,3 +2319,10 @@ def test_r9_hardening_index_ordering_named_panel_and_ref_index_read_error(tmp_pa
         )
         with pytest.raises(ContractError, match="cannot read ref_index"):
             compile_editorial_plan(file_backed, asset_root=tmp_path)
+
+    # 4. Named historical panel rejects excluded captures via assets.excluded_captures.
+    excluded_plan = copy.deepcopy(named_plan)
+    cap_suffix = row["source_id"].rsplit("-", 1)[-1]
+    excluded_plan["assets"]["excluded_captures"] = [["custom_label", cap_suffix]]
+    with pytest.raises(ContractError, match="excluded capture"):
+        compile_editorial_plan(excluded_plan, asset_root=tmp_path)

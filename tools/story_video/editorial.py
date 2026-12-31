@@ -296,6 +296,7 @@ def compile_editorial_plan(
         )
     all_session_receipts: dict[str, dict[str, str]] = {}
     verified_by_path: dict[str, tuple[str, dict[str, str]]] = {}
+    session_labels_by_path: dict[str, set[str]] = {}
     verified_op_receipts: dict[str, dict[str, str]] = {}
     ambiguous_bare_op_refs: set[str] = set()
     for session_label, session_map in session_receipts.items():
@@ -304,6 +305,7 @@ def compile_editorial_plan(
                     f"inconsistent historical session receipt {ref}")
             all_session_receipts[ref] = row
             verified_by_path[row["path"]] = (ref, row)
+            session_labels_by_path.setdefault(row["path"], set()).add(session_label)
             op_receipt = {"path": row["path"], "sha256": row["sha256"]}
             # Session-qualified operation refs stay unique within each session store.
             for op_key in (
@@ -468,6 +470,13 @@ def compile_editorial_plan(
         require(hit is not None,
                 f"{label}: historical gameplay capture is not verified by historical_sessions: {resolved}")
         ref, row = hit
+        cap_suffix = row["source_id"].rsplit("-", 1)[-1]
+        for sess_label in sorted(session_labels_by_path.get(row["path"], ())):
+            require(
+                (sess_label, row["source_id"]) not in excluded
+                and (sess_label, cap_suffix) not in excluded,
+                f"{label}: excluded capture ({sess_label}, {cap_suffix})",
+            )
         verified = verify_receipt_file(row["path"], Path(row["path"]).parent, row["sha256"])
         require(ref not in receipts or receipts[ref] == verified, f"inconsistent receipt {ref}")
         receipts[ref] = verified
