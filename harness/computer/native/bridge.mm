@@ -124,8 +124,9 @@ void copyAscii(char *dst, size_t cap, NSString *value) noexcept {
     if(!value || CFGetTypeID((__bridge CFTypeRef)value)!=CFStringGetTypeID()) return;
     if(!CFStringGetCString((__bridge CFStringRef)value,dst,(CFIndex)cap,kCFStringEncodingASCII)) dst[0]='\0';
 }
-// Fixed-size best-effort ring drained off SDL callbacks. File I/O never runs under
-// the bridge mutex or on an input/Pause callback; enqueue uses try_lock and drops on contention/overflow.
+// Process-lifetime fixed-size best-effort ring drained off SDL callbacks by a
+// detached writer. File I/O never runs under the bridge mutex, on an input/Pause
+// callback, or on native exit; enqueue uses try_lock and drops on contention/overflow.
 struct StageLogger {
     static constexpr size_t SlotCount = 256;
     static constexpr size_t SlotSize = 256;
@@ -133,15 +134,13 @@ struct StageLogger {
     std::atomic<bool> active{false};
     std::mutex lock;
     std::condition_variable cv;
-    std::thread worker;
     char slots[SlotCount][SlotSize]{};
     size_t lengths[SlotCount]{};
     size_t head=0, count=0;
-    bool started=false, stopping=false;
+    bool started=false;
     // Owned exclusively by the writer thread.
     size_t bytesWritten=0;
     bool capped=false, failed=false;
-    ~StageLogger() { stop(); }
     bool enabled() const noexcept { return active.load(std::memory_order_relaxed); }
     void start() noexcept {
         if(started) return;
@@ -150,27 +149,16 @@ struct StageLogger {
         try {
             started=true;
             active.store(true,std::memory_order_relaxed);
-            worker=std::thread([this] { drain(); });
+            std::thread([this] { drain(); }).detach();
         } catch(...) {
             active.store(false,std::memory_order_relaxed);
             started=false;
         }
     }
-    void stop() noexcept {
-        if(!started) return;
-        active.store(false,std::memory_order_relaxed);
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            stopping=true;
-        }
-        cv.notify_all();
-        if(worker.joinable()) worker.join();
-        started=false;
-    }
     void enqueue(const char *line, size_t len) noexcept {
         if(!enabled() || len==0 || len>SlotSize) return;
         std::unique_lock<std::mutex> guard(lock,std::try_to_lock);
-        if(!guard.owns_lock() || stopping || count==SlotCount) return;
+        if(!guard.owns_lock() || count==SlotCount) return;
         size_t idx=(head+count)%SlotCount;
         std::memcpy(slots[idx],line,len);
         lengths[idx]=len;
@@ -196,8 +184,7 @@ struct StageLogger {
             size_t len=0;
             {
                 std::unique_lock<std::mutex> guard(lock);
-                cv.wait(guard,[&] { return count>0 || stopping; });
-                if(count==0 && stopping) return;
+                cv.wait(guard,[&] { return count>0; });
                 len=lengths[head];
                 std::memcpy(local,slots[head],len);
                 head=(head+1)%SlotCount;
@@ -217,12 +204,12 @@ struct StageLogger {
         }
     }
 };
+StageLogger &stageLog() { static StageLogger *logger=new StageLogger(); return *logger; }
 struct Bridge {
     std::recursive_mutex mutex;
     bool initialized=false, enabled=false, paused=false, lost=false, yieldEmpty=false, pointer=false, human=false;
     int channel=-1; NSString *session=nil, *error=@"";
     bool channelFailed=false, sendFailed=false, receiveDrained=false, dirty=true, terminalTx=false, cleaning=false;
-    StageLogger stageLog;
     char activeReceiptId[33]{};
     std::vector<Uint8> tx, rx; size_t txOffset=0, rxNeed=4;
     NSDictionary *deferredPause=nil; std::string last_seen;
@@ -247,10 +234,10 @@ struct Bridge {
         if(inherited().socket<3 || inherited().lock<3) return;
         channel=inherited().socket;
         session=[NSString stringWithUTF8String:inherited().session.c_str()]; enabled=true;
-        stageLog.start();
+        stageLog().start();
     }
     void logStage(const char *ev, const char *reqId, const char *extra="") noexcept {
-        if(!stageLog.enabled()) return;
+        if(!stageLog().enabled()) return;
         char line[StageLogger::SlotSize];
         int n=(reqId && reqId[0])
             ? std::snprintf(line,sizeof(line),
@@ -259,7 +246,7 @@ struct Bridge {
             : std::snprintf(line,sizeof(line),
                 "enactive-bridge-stage {\"ev\":\"%s\",\"id\":null%s,\"mono_ms\":%lld,\"wall_ms\":%lld}\n",
                 ev,extra?extra:"",monotonicMS(),nowMS());
-        if(n>0 && (size_t)n<sizeof(line)) stageLog.enqueue(line,(size_t)n);
+        if(n>0 && (size_t)n<sizeof(line)) stageLog().enqueue(line,(size_t)n);
     }
     void state() { dirty=true; }
     void fence() {
@@ -298,7 +285,7 @@ struct Bridge {
         }
     }
     void channelFault(NSString *why, bool sending=false) {
-        if(stageLog.enabled()) {
+        if(stageLog().enabled()) {
             char idBuf[33]{};
             const char *rid=activeReceiptId[0]?activeReceiptId:nullptr;
             if(!rid && request) { copyAscii(idBuf,sizeof(idBuf),request[@"id"]); if(idBuf[0]) rid=idBuf; }
@@ -489,7 +476,7 @@ struct Bridge {
             pause(@"External Pause"); if(request && next<stages.size() && !failure) failure=error;
             require(!deferredPause,"Pause receipt already pending");
             deferredPause=receipt(value[@"id"],@"delivered",0,@"Permanent Pause latched");
-            if(stageLog.enabled()) {
+            if(stageLog().enabled()) {
                 char idBuf[33], extra[96];
                 copyAscii(idBuf,sizeof(idBuf),value[@"id"]);
                 std::snprintf(extra,sizeof(extra),",\"kind\":\"pause\",\"rem_ms\":%lld,\"cont_ms\":%lld",remaining,continuing);
@@ -500,7 +487,7 @@ struct Bridge {
         require(!request && !terminalTx && !deferredPause,"Normal request while original receipt pending");
         long long claimed=monotonicMS();
         request=value; emitted=0; expiresMonotonic=claimed+remaining; continueMonotonic=claimed+continuing;
-        if(stageLog.enabled()) {
+        if(stageLog().enabled()) {
             char idBuf[33], kindBuf[16], extra[128];
             copyAscii(idBuf,sizeof(idBuf),value[@"id"]);
             copyAscii(kindBuf,sizeof(kindBuf),value[@"kind"]);
@@ -570,7 +557,7 @@ struct Bridge {
             SDL_Event e=stages[next++]; require(emitted<8,"Event bound exceeded");
             e.common.timestamp=SDL_GetTicks(); ownership(e); ++emitted;
             *out=e; yieldEmpty=true;
-            if(stageLog.enabled()) {
+            if(stageLog().enabled()) {
                 char idBuf[33], extra[112];
                 copyAscii(idBuf,sizeof(idBuf),request[@"id"]);
                 std::snprintf(extra,sizeof(extra),",\"i\":%zu,\"n\":%zu,\"em\":%u,\"type\":%u,\"clean\":%d",

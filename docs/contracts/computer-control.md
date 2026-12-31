@@ -45,11 +45,13 @@ After startup, no bridge filesystem checks, environment polling or file opens
 occur in SDL callbacks. When `STDERR_FILENO` is an already-open regular file
 (checked once via `fstat` at startup, such as `native-console.log`), the bridge
 queues bounded operator-only `enactive-bridge-stage` JSON lines through a fixed
-in-memory ring drained off SDL callbacks by a background writer (capped at 4 MiB
-including the truncation marker; complete lines, best-effort drop and error
-handling, never pausing input or stalling callbacks) on request claim, SDL event
-emission, receipt queueing, receipt flush completion, and channel fault (null ID
-when idle), keyed by native request ID with monotonic and wall milliseconds. EOF/protocol failure
+in-memory ring drained off SDL callbacks by a detached process-lifetime writer
+(capped at 4 MiB including the truncation marker; best-effort drop and error
+handling, normal exit discards any unwritten tail, readers tolerate an
+incomplete trailing line on write error or exit, never pausing input, stalling
+callbacks, or delaying exit) on request claim, SDL event emission, receipt
+queueing, receipt flush completion, and channel fault (null ID when idle), keyed
+by native request ID with monotonic and wall milliseconds. EOF/protocol failure
 permanently fences automation.
 
 Environment: `ENACTIVE_COMPUTER_FD`, `ENACTIVE_COMPUTER_SESSION`,

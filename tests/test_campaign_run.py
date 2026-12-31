@@ -710,7 +710,7 @@ def test_custodian_refuses_independent_pipe_when_supervisor_lock_binds_different
     assert not (directory / 'ready.json').exists()
 
 
-def test_native_diagnostics_write_failure_preserves_clean_closeout(tmp_path, monkeypatch, capsys):
+def test_native_diagnostics_write_failure_preserves_clean_closeout(tmp_path, monkeypatch):
     real_atomic_sidecar = campaign_run.atomic_sidecar
 
     def fail_diagnostics(path, value, **kwargs):
@@ -718,7 +718,15 @@ def test_native_diagnostics_write_failure_preserves_clean_closeout(tmp_path, mon
             raise FileExistsError('injected sidecar fault')
         return real_atomic_sidecar(path, value, **kwargs)
 
+    class BrokenStderr:
+        def write(self, _):
+            raise OSError('stderr unavailable')
+
+        def flush(self):
+            raise OSError('stderr unavailable')
+
     monkeypatch.setattr(campaign_run, 'atomic_sidecar', fail_diagnostics)
+    monkeypatch.setattr(campaign_run.sys, 'stderr', BrokenStderr())
     directory, receipt, driver = custodian(tmp_path, monkeypatch)
     assert receipt['outcome'] == driver['outcome'] == 'orderly_stop'
     assert set(receipt['custody']) == set(campaign_run.CLEAN_CUSTODY)
@@ -726,4 +734,3 @@ def test_native_diagnostics_write_failure_preserves_clean_closeout(tmp_path, mon
     assert settled_closeout(driver, receipt) is True
     assert planned(directory, receipt) is True
     assert not (directory / 'native-diagnostics.json').exists()
-    assert 'native_diagnostics: FileExistsError: injected sidecar fault' in capsys.readouterr().err

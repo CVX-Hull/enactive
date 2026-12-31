@@ -394,6 +394,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
                 custody=custody, pause=stopped.is_set(), driver_ref=driver_ref, store_seal=store_seal,
                 save_evidence_ref=save_ref, spend=diagnostics.get('spend'))
             if reserved:
+                atomic_sidecar(directory / 'receipt.json', receipt, durable=True)
                 try:
                     first_fence = owner.channel.first_fence() if owner.channel is not None and hasattr(owner.channel, 'first_fence') else None
                     native_diagnostics = dict(
@@ -404,8 +405,10 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
                     )
                     atomic_sidecar(directory / 'native-diagnostics.json', native_diagnostics, durable=True)
                 except Exception as exc:
-                    print(f'campaign_run: native_diagnostics: {type(exc).__name__}: {str(exc)[:500]}', file=sys.stderr)
-                atomic_sidecar(directory / 'receipt.json', receipt, durable=True)
+                    try:
+                        print(f'campaign_run: native_diagnostics: {type(exc).__name__}: {str(exc)[:500]}', file=sys.stderr)
+                    except Exception:
+                        pass
         finally:
             stopped.close()
     return receipt
