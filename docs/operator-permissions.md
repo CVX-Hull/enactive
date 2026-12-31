@@ -29,7 +29,7 @@ study scope and its total dollar allowance (the study envelope).
 Unused funds expire when that scope ends. Under the
 [standing `$200` cumulative spend authorization](decisions/owner-decisions.md#standing-200-cumulative-spend-authorization-2026-12-29)
 (starting 29 December 2026, after `#1695`),
-the lead may fund authorized probes, screens, and bounded campaigns ([Milestone `#17`](decisions/owner-decisions-archive.md#milestone-17-willowdale-7day-and-player-host-deps-2026-12-30) and [Milestone `#18`](decisions/owner-decisions-archive.md#milestone-18-transfer-feasibility-and-40h-review-2026-12-30) are archived) without per-step spending re-approval while cumulative spend from that 29 December authorization stays strictly below `$200`
+the lead may fund authorized probes, screens, and bounded campaigns (including the active 30 December 2026 [Milestone `#19`](decisions/owner-decisions.md#milestone-19-governance-bridge-challenger-uptake-7day-2026-12-30) authorization; [Milestone `#17`](decisions/owner-decisions-archive.md#milestone-17-willowdale-7day-and-player-host-deps-2026-12-30) and [Milestone `#18`](decisions/owner-decisions-archive.md#milestone-18-transfer-feasibility-and-40h-review-2026-12-30) are archived) without per-step spending re-approval while cumulative spend from that 29 December authorization stays strictly below `$200`
 (keeping per-run broker envelopes, `C-SPEND` holds, `C-STUDY` stop rules, and honest ledger accounting intact).
 
 For campaigns the [rolling-pool decision](decisions/owner-decisions.md#continuous-play-boundary-contracts-1193-2026-12-05)
