@@ -2851,6 +2851,76 @@
       },
       "visibility": "private"
     },
+    "m17-terra-shelter-445-ae0cf6af-review": {
+      "availability": "present",
+      "bytes": 2470803,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-player-host-mcp-update-and-willowdale-156h-1683-1734.md"
+      ],
+      "files": 10,
+      "manifest_sha256": "9b565e105edf1d1615f616891f18a5454e4a30417864e6345fd65c9444e7a7d6",
+      "note": "Milestone #17 review pack: revoked auth-m17-terra-shelter-445 ledger, drained v132 knowledge bundle & unrelated-world export, heuristic screen, s04-s06 live probes, and s01-s06 evaluate-lineage",
+      "sources": {
+        ".": "scratch/m17-review-pack"
+      },
+      "visibility": "private"
+    },
+    "m17-terra-shelter-445-ae0cf6af-s04": {
+      "availability": "present",
+      "bytes": 125551914,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-player-host-mcp-update-and-willowdale-156h-1683-1734.md"
+      ],
+      "files": 795,
+      "manifest_sha256": "c4bb3c6c0ea54efd4ad7119c7a59935e59033316d0b61e760950e734398d5cdb",
+      "note": "Milestone #17 Willowdale Clean Resume s04 on clean main ae0cf6af (pi-mcp 1.12.0 / cross-spawn 7.1.2)",
+      "sources": {
+        ".": ".runtime/computer-sessions/m16-terra-shelter-445-s04"
+      },
+      "visibility": "private"
+    },
+    "m17-terra-shelter-445-ae0cf6af-s05": {
+      "availability": "present",
+      "bytes": 131294362,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-player-host-mcp-update-and-willowdale-156h-1683-1734.md"
+      ],
+      "files": 790,
+      "manifest_sha256": "cfc169c657042b604411e73bdfc220114e1250c7d35621de980edcbb3877e582",
+      "note": "Milestone #17 Willowdale Clean Resume s05 on clean main ae0cf6af (pi-mcp 1.12.0 / cross-spawn 7.1.2)",
+      "sources": {
+        ".": ".runtime/computer-sessions/m16-terra-shelter-445-s05"
+      },
+      "visibility": "private"
+    },
+    "m17-terra-shelter-445-ae0cf6af-s06": {
+      "availability": "present",
+      "bytes": 67998000,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-player-host-mcp-update-and-willowdale-156h-1683-1734.md"
+      ],
+      "files": 402,
+      "manifest_sha256": "646b4b7abe597ca585bc5d809e45c92551db67bc32e0190f196678f1c44061cd",
+      "note": "Milestone #17 Willowdale Clean Resume s06 on clean main ae0cf6af (pi-mcp 1.12.0 / cross-spawn 7.1.2)",
+      "sources": {
+        ".": ".runtime/computer-sessions/m16-terra-shelter-445-s06"
+      },
+      "visibility": "private"
+    },
+    "m17-terra-shelter-445-q4-review": {
+      "availability": "present",
+      "bytes": 2038,
+      "cited_by": [
+        "docs/acceptance/2026-12-30-player-host-mcp-update-and-willowdale-156h-1683-1734.md"
+      ],
+      "files": 3,
+      "manifest_sha256": "bb0a7f0433d604bf5200965ec29dd815304fef0dfa69de0248249f04f5261b06",
+      "note": "Milestone #17 Q4 receipts over closed clean Willowdale s04-s05 (s06 failed_post_actor excluded from Q4 eligibility and sealed separately)",
+      "sources": {
+        ".": "tools.campaign_evidence package@ae0cf6af"
+      },
+      "visibility": "private"
+    },
     "malvern-trunk-paired-replay-829": {
       "availability": "removed",
       "bytes": 36002169,
