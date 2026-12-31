@@ -1,0 +1,97 @@
+"""Read-only sealed-evidence adapter backed by harness.historical."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+from harness.evaluation.core.records import EvaluationError
+from harness.historical import read_historical_manifest, read_historical_run
+
+from .schema import ContractError, local_path, read_document, require, sha256
+
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def resolve_contained_path(raw_path: str | Path, root: str | Path) -> Path:
+    """Resolve a local file path and enforce strict containment inside ``root``."""
+    return Path(local_path(str(raw_path), root, contain=True))
+
+
+def verify_receipt_file(
+    raw_path: str | Path,
+    root: str | Path,
+    expected_sha256: str | None = None,
+) -> dict[str, str]:
+    """Validate containment and digest of a local sealed evidence or asset file."""
+    resolved = resolve_contained_path(raw_path, root)
+    if expected_sha256 is not None:
+        require(
+            isinstance(expected_sha256, str) and bool(_SHA256.fullmatch(expected_sha256)),
+            f"invalid SHA-256 digest for {resolved}",
+        )
+    actual = sha256(resolved)
+    if expected_sha256 is not None:
+        require(actual == expected_sha256, f"SHA-256 mismatch for {resolved}")
+    return {"path": str(resolved), "sha256": actual}
+
+
+def load_ref_index(path: str | Path, *, root: str | Path | None = None) -> dict[str, dict]:
+    """Load a sealed reference index mapping reference IDs to records."""
+    source = resolve_contained_path(path, root) if root is not None else Path(local_path(str(path), "."))
+    document = read_document(source)
+    require(isinstance(document, dict) and isinstance(document.get("references"), dict),
+            "ref_index must be an object with a references map")
+    return document["references"]
+
+
+def index_operations(references: dict[str, dict]) -> dict[tuple[str, str], tuple[str, dict]]:
+    """Index ``op:`` records by ``(session_label, capture_suffix)``."""
+    indexed: dict[tuple[str, str], tuple[str, dict]] = {}
+    for ref, record in references.items():
+        if not isinstance(ref, str) or not ref.startswith("op:") or not isinstance(record, dict):
+            continue
+        source_id = record.get("observed_source_id")
+        if not isinstance(source_id, str) or "-" not in source_id:
+            continue
+        parts = ref.split(":")
+        if len(parts) < 2:
+            continue
+        indexed[(parts[1], source_id.rsplit("-", 1)[-1])] = (ref, record)
+    return indexed
+
+
+def load_historical_session(session_dir: str | Path, *, index: Path | None = None):
+    """Read an indexed sealed session strictly through ``harness.historical``."""
+    directory = Path(session_dir)
+    try:
+        manifest = read_historical_manifest(directory, index=index)
+        run_inputs = read_historical_run(directory, index=index)
+    except (EvaluationError, OSError, ValueError) as exc:
+        raise ContractError(f"cannot load sealed historical session {directory}: {exc}") from exc
+    return manifest, run_inputs
+
+
+def historical_source_receipts(
+    session_dir: str | Path,
+    *,
+    index: Path | None = None,
+) -> dict[str, dict[str, str]]:
+    """Extract verified source capture receipts from an indexed sealed session."""
+    directory = Path(session_dir).resolve()
+    _, run_inputs = load_historical_session(directory, index=index)
+    receipts: dict[str, dict[str, str]] = {}
+    for operation in run_inputs.operations:
+        if operation.source_id is None or operation.png is None:
+            continue
+        verified = verify_receipt_file(operation.png, directory, operation.sha256)
+        ref = f"source:{operation.source_id}"
+        row = {
+            **verified,
+            "source_id": operation.source_id,
+            "operation_id": operation.operation_id,
+            "actor": operation.actor,
+        }
+        require(ref not in receipts or receipts[ref] == row, f"inconsistent receipt {ref}")
+        receipts[ref] = row
+    return receipts

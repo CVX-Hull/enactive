@@ -11,7 +11,7 @@ review_trigger: 'Offline video engine promotion (#1499), #143 reopening, or owne
 ## At a glance
 
 - This page holds the standing game-general Story-First Video Storytelling Standard settled on 24 December 2026, when the owner accepted the offline Episode One at the Stage 3 viewing gate. [Owner decision](../decisions/owner-decisions.md#video-story-first-1475-stage3-acceptance-and-consolidated-standard-2026-12-24)
-- The Chronicle/Video UI stays parked under [#143](https://github.com/CVX-Hull/enactive/issues/143). [#1499](https://github.com/CVX-Hull/enactive/issues/1499) tracks future promotion of the offline engine.
+- The Chronicle/Video UI stays parked under [#143](https://github.com/CVX-Hull/enactive/issues/143). The tracked offline compiler lives in `tools/story_video/` ([#1499](https://github.com/CVX-Hull/enactive/issues/1499)), reading sealed evidence only through `harness/historical/`, compiling declarative `editorial_plan/1` JSON to `episode_direction/2` and `resolved_timeline/2`, planning turn-ID-keyed speech gains, and resolving synthesis credentials lazily through `tools/credentials.py`.
 - The standard applies across games. The accepted episode provides CDDA evidence, and a second game is a future portability check. [#191](https://github.com/CVX-Hull/enactive/issues/191)
 
 ## Story-first genre framing and chronological openings
@@ -39,7 +39,7 @@ Use a shared 12-column, 8 px HD Title-Safe composition. Give shots deliberate du
 
 Use `natural-flow-v4/1` and `voice-casting-architecture/2`. Audition two distinct natural studio voices on the current production speech tier. The narrator and contestant should sound warm, pleasant and easy to listen to. Omit theatrical whisper or chuckle tags and narrowband EQ distortion. Match the voices within ±1.0 LU and keep true peaks at or below −1.50 dBTP.
 
-Use six `IEZA+S` buses, `NARRATOR`, `GAME_VO`, `EFFECT`, `ZONE`, `AFFECT` and `INTERFACE`. Default to music-free `AFFECT = ABSENT`. Spot `ZONE` keynotes to locations, use restrained organic Foley and leave room for silence and *ma*. Future native game audio enters through a one-way offline timed-audio ingest path.
+Use six `IEZA+S` buses, `NARRATOR`, `GAME_VO`, `EFFECT`, `ZONE`, `AFFECT` and `INTERFACE`. Default to music-free `AFFECT = ABSENT`. Spot `ZONE` keynotes to locations, use restrained organic Foley and leave room for silence and *ma*. `INTERFACE` remains allocated silently until timed native game audio exists, entering through a one-way offline timed-audio ingest path.
 
 ## Balanced Two-Pillar Watchability + Truth Gate
 

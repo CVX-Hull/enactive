@@ -1,0 +1,1221 @@
+"""Unit and integration tests for the offline story-video compiler."""
+
+from __future__ import annotations
+
+import base64
+import copy
+import json
+import math
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import wave
+
+import numpy as np
+from PIL import Image, ImageDraw
+import pytest
+
+from tools.story_video import audit_checks as audit
+from tools.story_video.audio_mixer import MAX_SPEECH_GAIN_DB, mix_audio, validate_speech_gains
+from tools.story_video.cdda_binding import CDDA_THEME_PACK_V2, cdda_theme_pack, hud_regions
+from tools.story_video.cli import main as cli_main
+from tools.story_video.editorial import EDITORIAL_PLAN_SCHEMA, compile_editorial_plan
+from tools.story_video.evidence_adapter import (
+    historical_source_receipts,
+    index_operations,
+    load_historical_session,
+    load_ref_index,
+    resolve_contained_path,
+    verify_receipt_file,
+)
+from tools.story_video.schema import PANEL_FIELDS, ContractError, read_document, sha256, write_json
+from tools.story_video import speech_synthesis
+from tools.story_video.timeline_compiler import compile_timeline
+from tools.story_video.visual_compositor import _frame, _motion, compose_video
+
+HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+requires_ffmpeg = pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg/ffprobe unavailable")
+ENGINE_DIR = Path(__file__).resolve().parents[1] / "tools" / "story_video"
+
+
+def _tone(path: Path, seconds: float, frequency: float, amplitude: float) -> None:
+    points = np.arange(round(seconds * 48_000)) / 48_000
+    samples = (32767 * amplitude * np.sin(2 * math.pi * frequency * points)).astype("<i2")
+    with wave.open(str(path), "wb") as stream:
+        stream.setparams((1, 2, 48_000, 0, "NONE", "not compressed"))
+        stream.writeframes(samples.tobytes())
+
+
+def _anchor(turn_id: str, edge: str = "turn_start", offset: float = 0) -> dict:
+    return {"turn_id": turn_id, "edge": edge, "offset_s": offset}
+
+
+def _shot(shot_id: str, kind: str, start: dict, end: dict, **kwargs) -> dict:
+    return {
+        "shot_id": shot_id, "scene_id": "interior", "kind": kind, "start_anchor": start,
+        "end_anchor": end, "game_clock": 63 * 1440 + 20, "transition_in": "hard_cut",
+        "camera_verb": "HOLD", "travel_vector": [0, 0], "entity_variants_used": [],
+        "backdrop_ref": None, "reveals": [], "payload": {}, **kwargs,
+    }
+
+
+def _make_synthetic_atlas(path: Path) -> Path:
+    """Create a portable 4x4 1024x1024 icon atlas with colored shapes in every tile."""
+    atlas = Image.new("RGB", (1024, 1024), (26, 24, 21))
+    draw = ImageDraw.Draw(atlas)
+    colors = [
+        "#C8A464", "#98A4AA", "#8C6239", "#B4B8B0",
+        "#D4C08A", "#9E7850", "#DFDCCD", "#C87872",
+        "#789E68", "#A48454", "#CBD4D8", "#9C784E",
+        "#BCC8CE", "#6498C0", "#E8B058", "#E0B870",
+    ]
+    for index, color in enumerate(colors):
+        x, y = (index % 4) * 256, (index // 4) * 256
+        draw.rectangle((x + 48, y + 48, x + 208, y + 208), fill=color)
+    # Paint bright pixels inside both masked regions of tile (3, 3) for tools & electric_lighter.
+    draw.polygon([(768 + 95, 768 + 65), (768 + 127, 768 + 68), (768 + 128, 768 + 103),
+                  (768 + 86, 768 + 164), (768 + 45, 768 + 159), (768 + 45, 768 + 131)], fill="#F0A848")
+    draw.polygon([(768 + 136, 768 + 86), (768 + 168, 768 + 80), (768 + 168, 768 + 53),
+                  (768 + 197, 768 + 53), (768 + 210, 768 + 204), (768 + 89, 768 + 205),
+                  (768 + 89, 768 + 152), (768 + 111, 768 + 130)], fill="#C0D0D8")
+    atlas.save(path)
+    return path
+
+
+def _write_episode_media(work: Path, *, with_clip: bool) -> tuple[dict, dict]:
+    for name, duration, frequency, amplitude in [
+        ("a", 3.5, 430, .08), ("b", 4.55, 590, .25), ("inside", 1.1, 225, .03),
+        ("outside", 1.3, 180, .02), ("cloth", .25, 310, .10),
+    ]:
+        _tone(work / f"{name}.wav", duration, frequency, amplitude)
+    frame = Image.new("RGB", (320, 180), "#252b31")
+    ImageDraw.Draw(frame).rectangle((90, 82, 123, 103), fill="#a7b7a7")
+    frame.save(work / "capture.png")
+    frame2 = Image.new("RGB", (320, 180), "#39483e")
+    ImageDraw.Draw(frame2).rectangle((100, 80, 140, 110), fill="#d7c797")
+    frame2.save(work / "capture2.png")
+    if with_clip:
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-y", "-loop", "1", "-framerate", "30", "-i",
+            str(work / "capture.png"), "-t", "2.8", "-pix_fmt", "yuv420p", "-c:v", "libx264",
+            "-preset", "ultrafast", str(work / "clip.mp4"),
+        ], check=True)
+    start = _anchor("a")
+    cut = _anchor("a", "word_start", 0)
+    cut["word_index"] = 1
+    handoff = _anchor("a", "turn_end", .175)
+    clip_end = _anchor("b", offset=1.75)
+    end = _anchor("b", "turn_end")
+    turns = []
+    measurements = {}
+    for key, speaker, words, seconds in [
+        ("a", "host", [("Check", .2, .5), ("here", 2.8, 3.1)], 3.5),
+        ("b", "player", [("Mark", .1, .6), ("that", 1.1, 1.5), ("path", 3.0, 3.4)], 4.55),
+    ]:
+        timings = [{"word": word, "start_s": start_s, "end_s": end_s} for word, start_s, end_s in words]
+        (work / f"{key}.json").write_text(json.dumps({"words": timings}))
+        turns.append({
+            "id": key, "speaker": speaker, "text": " ".join(word[0] for word in words),
+            "verbatim": key == "b", "source_ref": "plan:recorded" if key == "b" else None,
+            "audio_path": f"{key}.wav", "word_timestamps_path": f"{key}.json",
+            "pause_before_s": 0, "pause_after_s": 0, "delivery": "quiet",
+        })
+        measurements[key] = {"duration_s": seconds, "words": timings}
+    proof = {"source_path": "capture.png", "roi": [90, 82, 123, 103], "callout": "Marked path", "scale": 2}
+    if with_clip:
+        clip_payload = {"clip_path": "clip.mp4"}
+        clip_receipts = ["clip"]
+        receipt_files = (("cap", "capture.png"), ("clip", "clip.mp4"))
+    else:
+        clip_payload = {"frames": [{"image_path": "capture.png"}, {"image_path": "capture2.png"}]}
+        clip_receipts = ["cap", "cap2"]
+        receipt_files = (("cap", "capture.png"), ("cap2", "capture2.png"))
+    episode = {
+        "schema": "episode_direction/2", "format_profile": "short_highlight", "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": turns, "speech_sources": {"plan:recorded": "Mark that path"},
+        "backdrops": {"room": {"image_path": "capture.png", "receipt_ref": "cap",
+                               "first_discovered_clock": 63 * 1440}},
+        "color_script": [{"scene_id": "interior", "polarity": "nocturne", "hud_lighting": "dark",
+                          "hud_weather": "dry", "target_brightness_band": [0, 75]}],
+        "locations": [
+            {"loc_id": "loc:room", "ambience_path": "inside.wav", "start_anchor": start, "end_anchor": handoff},
+            {"loc_id": "loc:path", "ambience_path": "outside.wav", "start_anchor": handoff, "end_anchor": end},
+        ],
+        "foley_cues": [{"anchor": _anchor("a", offset=1), "audio_path": "cloth.wav"}],
+        "shots": [
+            _shot("capture", "gameplay_spotlight", start, cut,
+                  payload={"image_path": "capture.png", "proof_chips": [proof], "context_frames": 18},
+                  receipt_refs=["cap"], visual_attestation_mode="raw_capture"),
+            _shot("clip", "gameplay_clip", cut, clip_end, camera_verb="TRACK",
+                  travel_vector=[.2, 0], transition_in="dissolve", payload=clip_payload,
+                  receipt_refs=clip_receipts, visual_attestation_mode="raw_clip"),
+            _shot("card", "diegetic_card", clip_end, end, backdrop_ref="room", payload={"title": "A marked path"},
+                  reveals=[{"onset_anchor": _anchor("b", offset=1.95), "text": "Record the route"}]),
+        ],
+        "subtitles": [{"start_anchor": _anchor("b", "word_start") | {"word_index": 0},
+                       "end_anchor": _anchor("b", "word_end") | {"word_index": 1}, "text": "Mark that path."}],
+        "receipts": {
+            key: {"path": name, "sha256": sha256(work / name)}
+            for key, name in receipt_files
+        },
+    }
+    return episode, measurements
+
+
+@pytest.fixture(scope="module")
+def work(tmp_path_factory):
+    return tmp_path_factory.mktemp("story-video")
+
+
+@pytest.fixture(scope="module")
+def theme_pack(work):
+    return cdda_theme_pack(atlas_path=_make_synthetic_atlas(work / "atlas.png"))
+
+
+@pytest.fixture(scope="module")
+def pure_bundle(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("story-video-pure")
+    episode, measurements = _write_episode_media(folder, with_clip=False)
+    timeline_path = compile_timeline(episode, folder / "resolved_timeline.json",
+                                     asset_root=folder, measurements=measurements)
+    return folder, episode, measurements, timeline_path
+
+
+@pytest.fixture
+def timeline(pure_bundle):
+    return read_document(pure_bundle[3])
+
+
+@pytest.fixture(scope="module")
+def episode_bundle(tmp_path_factory):
+    if not HAS_FFMPEG:
+        pytest.skip("ffmpeg/ffprobe unavailable")
+    folder = tmp_path_factory.mktemp("story-video-media")
+    episode, measurements = _write_episode_media(folder, with_clip=True)
+    timeline_path = compile_timeline(episode, folder / "resolved_timeline.json", asset_root=folder)
+    return folder, episode, measurements, timeline_path
+
+
+@pytest.fixture(scope="module")
+def rendered(episode_bundle, theme_pack):
+    folder, _, _, timeline_path = episode_bundle
+    wav = folder / "master.wav"
+    audio = mix_audio(timeline_path, wav)
+    manifest = compose_video(timeline_path, wav, theme_pack, folder, audio_telemetry=audio)
+    return folder, timeline_path, manifest
+
+
+@requires_ffmpeg
+def test_end_to_end(rendered):
+    folder, timeline_path, manifest = rendered
+    timeline = read_document(timeline_path)
+    report = audit.audit_post_render(timeline_path, folder / "episode.mp4", folder / "render_manifest.json",
+                                     master_wav=folder / "master.wav", output_path=folder / "audit.json")
+    assert report["passed"], report["hard_failures"]
+    assert len(report["checks"]) >= 10
+    assert manifest["audio"]["AFFECT"] == "ABSENT"
+    assert manifest["audio"]["buses"]["INTERFACE"] is None
+    assert len(manifest["brightness"]) == 2
+    assert len(manifest["audio"]["zones"]) == 2
+    assert manifest["mp4_sha256"] == sha256(folder / "episode.mp4")
+    assert (folder / "episode.mp4").read_bytes().find(b"moov") < (folder / "episode.mp4").read_bytes().find(b"mdat")
+    for name in ("contact_sheet.png", "proofs_sheet.png", "mobile_360px_sheet.png"):
+        with Image.open(folder / name) as image:
+            assert image.height > 202
+            if name.startswith("mobile"):
+                assert image.width == 3 * (360 + 16) + 16
+    assert timeline["shots"][1]["identity_onset_frame"] > timeline["shots"][1]["start_frame"]
+
+
+def test_timing_and_write_once(pure_bundle):
+    folder, episode, measurements, timeline_path = pure_bundle
+    timeline = read_document(timeline_path)
+    assert timeline["speech_turns"][1]["start_s"] - timeline["speech_turns"][0]["end_s"] == pytest.approx(.35)
+    assert timeline["master_words"][1]["start_s"] == 2.8
+    assert timeline["shots"][1]["start_s"] == 2.8
+    assert timeline["shots"][1]["end_s"] == timeline["shots"][2]["start_s"]
+    assert timeline["shots"][1]["start_frame"] == 84
+    assert timeline["shots"][1]["transition_frames"] == 11
+    assert timeline["foley_cues"][0]["start_sample"] == 48_000
+    assert timeline["shots"][2]["reveals"][0]["onset_frame"] == 174
+    assert timeline["total_samples"] == timeline["total_frames"] * 1600
+    before = sha256(timeline_path)
+    with pytest.raises(FileExistsError):
+        compile_timeline(episode, timeline_path, asset_root=folder, measurements=measurements)
+    assert sha256(timeline_path) == before
+    mutant = copy.deepcopy(episode)
+    mutant["shots"][1]["start_anchor"] = _anchor("a", offset=2.9)
+    with pytest.raises(ContractError, match="gap"):
+        compile_timeline(mutant, folder / "gap.json", asset_root=folder, measurements=measurements)
+
+
+def test_requested_correction_pause_and_no_foley_dependency(pure_bundle):
+    folder, episode, measurements, _ = pure_bundle
+    mutant = copy.deepcopy(episode)
+    mutant["speech_turns"][1]["pause_before_s"] = .55
+    mutant["foley_cues"] = []
+    path = compile_timeline(mutant, folder / "correction.json", asset_root=folder, measurements=measurements)
+    data = read_document(path)
+    assert data["speech_turns"][1]["start_s"] == pytest.approx(4.05)
+    assert data["shots"][1]["start_frame"] == 84
+
+
+@pytest.mark.parametrize("invalid", [{"verbatim": False}, {"source_ref": ""}, {"text": "Rewritten"}])
+def test_unverified_contestant(timeline, invalid):
+    timeline["speech_turns"][1].update(invalid)
+    assert audit.check_verbatim_attribution(timeline)["hard_failures"]
+
+
+def test_late_correction(pure_bundle):
+    folder, episode, measurements, _ = pure_bundle
+    mutant = copy.deepcopy(episode)
+    mutant["shots"][2]["reveals"] = [{
+        "onset_anchor": _anchor("b", "turn_end", -1.21),
+        "text": "One two three four five six seven eight nine ten",
+    }]
+    path = compile_timeline(mutant, folder / "late-reveal.json", asset_root=folder, measurements=measurements)
+    result = audit.check_onset_reading_time(read_document(path))
+    assert result["hard_failures"]
+    assert result["windows"][-1]["required_s"] == pytest.approx(2.6)
+    assert result["windows"][-1]["seconds"] == pytest.approx(1.2)
+
+
+def test_entity_clock(timeline):
+    timeline["shots"][0]["entity_variants_used"] = ["char:walker@raincoat"]
+    registry = {"schema": "entity_registry/2", "entities": {"char:walker": {"variants": {
+        "raincoat": {"valid_clock_range": [62 * 1440, 63 * 1440 - 1], "event_evidence_refs": ["raw"],
+                     "appearance_refs": ["portrait"]},
+    }}}}
+    assert audit.check_entity_variant_clocks(timeline, registry)["hard_failures"]
+    timeline["shots"][0]["game_clock"] = 63 * 1440 - 1
+    assert not audit.check_entity_variant_clocks(timeline, registry)["hard_failures"]
+
+
+def test_backdrop_spoiler(timeline):
+    timeline["backdrops"]["later"] = {"first_discovered_clock": 63 * 1440 + 21}
+    timeline["shots"][0]["backdrop_ref"] = "later"
+    assert audit.check_backdrop_spoilers(timeline)["hard_failures"]
+    timeline["backdrops"]["later"]["first_discovered_clock"] -= 1
+    assert not audit.check_backdrop_spoilers(timeline)["hard_failures"]
+
+
+@pytest.mark.parametrize("field", [*PANEL_FIELDS, "verdict"])
+def test_incomplete_panel_brief(timeline, field):
+    brief = {
+        "schema": "panel_brief/1", "verdict": "APPROVED",
+        **{name: "Contemporaneous observation." for name in PANEL_FIELDS},
+    }
+    target = timeline["shots"][2]
+    target["kind"] = "full_bleed_panel"
+    target["payload"]["panel_brief"] = brief
+    assert not audit.check_panel_briefs(timeline)["hard_failures"]
+    del brief[field]
+    assert audit.check_panel_briefs(timeline)["hard_failures"]
+
+
+@requires_ffmpeg
+def test_flashbang_from_encoded_frames(work):
+    path = work / "flash.mp4"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi",
+        "-i", "color=black:s=64x36:r=30:d=0.2,drawbox=color=white:t=fill:enable='gte(n,3)'",
+        "-c:v", "libx264", str(path),
+    ], check=True)
+    shots = [
+        {"shot_id": "dark", "scene_id": "scene", "start_frame": 0, "end_frame": 3,
+         "transition_in": "hard_cut", "transition_frames": 0},
+        {"shot_id": "bright", "scene_id": "scene", "start_frame": 3, "end_frame": 6,
+         "transition_in": "hard_cut", "transition_frames": 0},
+    ]
+    result = audit.check_brightness_envelope({"total_frames": 6, "shots": shots, "color_script": [
+        {"scene_id": "scene", "target_brightness_band": [0, 255]},
+    ]}, path)
+    assert not result["hard_failures"]
+    assert result["advisories"]
+    assert result["transitions"][0]["jump"] > 60
+
+
+@requires_ffmpeg
+def test_geometry_mutations(rendered):
+    _, timeline_path, manifest = rendered
+    timeline = read_document(timeline_path)
+    mutant = copy.deepcopy(manifest)
+    elements = mutant["shots"][0]["layout_states"][0]["elements"]
+    elements.extend([
+        {"role": "text", "font_size": 16, "rect": [5, 5, 44, 22]},
+        {"role": "text", "font_size": 19, "rect": [70, 80, 110, 100]},
+        {"role": "text", "font_size": 22, "rect": [90, 85, 143, 115]},
+    ])
+    result = audit.check_layout_and_typography(timeline, mutant)["hard_failures"]
+    assert any("Title-Safe" in message for message in result)
+    assert any("typography" in message for message in result)
+    assert any("overlapping" in message for message in result)
+
+
+@pytest.mark.parametrize("module", audit.NEUTRAL_MODULES)
+def test_neutrality_mutation(work, module):
+    assert not audit.check_game_neutrality()["hard_failures"]
+    with tempfile.TemporaryDirectory(dir=work) as folder:
+        directory = Path(folder)
+        for name in audit.NEUTRAL_MODULES:
+            (directory / f"{name}.py").write_bytes((ENGINE_DIR / f"{name}.py").read_bytes())
+        path = directory / f"{module}.py"
+        with path.open("a") as stream:
+            stream.write('\nLABEL = "Mor" + "gan"\n')
+            stream.write('\nCHECK = "Morgan"\n')
+        assert audit.check_game_neutrality(directory)["hard_failures"]
+
+
+@requires_ffmpeg
+def test_measurement_mutations(rendered):
+    _, timeline_path, manifest = rendered
+    timeline = read_document(timeline_path)
+    audio = copy.deepcopy(manifest["audio"])
+    audio["mp4"]["true_peak_dbtp"] = -1.499999
+    audio["speaker_short_term_delta_lu"] = 1.500001
+    audio["AFFECT"] = "PRESENT"
+    report = audit.check_audio_contract(timeline, audio)
+    assert len(report["hard_failures"]) == 3
+    timeline["receipts"]["cap"]["sha256"] = "0" * 64
+    assert audit.check_receipts(timeline)["hard_failures"]
+
+
+@pytest.mark.parametrize("verb", ["HOLD", "PUSH_IN", "PULL_BACK", "TRACK", "PARALLAX_SHIFT"])
+def test_camera_settles(verb):
+    target = {"camera_verb": verb, "start_frame": 0, "end_frame": 90, "travel_vector": [.7, -.2]}
+    assert _motion(target, 79) == _motion(target, 89)
+    assert (_motion(target, 0) == _motion(target, 89)) == (verb == "HOLD")
+
+
+def test_binding_geometry():
+    regions = hud_regions(1280, 720)
+    assert regions["advanced_inventory_left"][2] == regions["advanced_inventory_right"][0]
+    assert regions["map_viewport"][2] - regions["map_viewport"][0] == 608
+    assert regions["map_viewport"][3] - regions["map_viewport"][1] == 640
+    assert len(CDDA_THEME_PACK_V2["icon_atlas"]["icons"]) == 18
+    assert CDDA_THEME_PACK_V2["icon_atlas"]["atlas_path"] is None
+
+
+@pytest.mark.parametrize("kind", ["diegetic_card", "workbench", "intro_stage", "metaphor_stage",
+                                  "tile_layer_diagram"])
+@pytest.mark.parametrize("polarity", ["daylight", "nocturne"])
+def test_live_overlays_and_incremental_reveals(timeline, theme_pack, kind, polarity):
+    target = timeline["shots"][2]
+    target["kind"] = kind
+    start = target["start_frame"]
+    target["payload"] = {"title": "A marked path"}
+    if kind in {"intro_stage", "metaphor_stage", "workbench"}:
+        target["payload"]["steps"] = [{"icon_id": "plank", "label": "Plan", "onset_frame": start + 20}]
+    if kind == "tile_layer_diagram":
+        target["payload"]["steps"] = [{"icon_id": "eggs", "onset_frame": start + 20, "layer": 1, "fire": True}]
+    scene = dict(timeline["color_script"][0], polarity=polarity)
+    earlier, before = _frame(target, target["start_frame"], timeline, theme_pack, scene)
+    later, after = _frame(target, target["end_frame"] - 1, timeline, theme_pack, scene)
+    assert earlier.size == later.size == (1280, 720)
+    assert earlier.tobytes() != later.tobytes()
+    assert len(after) > len(before)
+    assert before[0]["role"] == "atmospheric_flank"
+    assert len(earlier.getcolors(maxcolors=10000) or range(10001)) > 30
+
+
+def test_dip_counts_actual_onset(pure_bundle):
+    folder, episode, measurements, _ = pure_bundle
+    mutant = copy.deepcopy(episode)
+    mutant["shots"][2]["transition_in"] = "dip_to_dark"
+    path = compile_timeline(mutant, folder / "dip.json", asset_root=folder, measurements=measurements)
+    resolved = read_document(path)
+    card = resolved["shots"][2]
+    assert card["transition_frames"] == 21
+    card_windows = [window for window in audit.check_onset_reading_time(resolved)["windows"]
+                    if window["shot_id"] == card["shot_id"]]
+    assert card_windows[0]["onset_s"] == (card["start_frame"] + 11) / 30
+
+
+def test_razor_slit_hard_fail(timeline, pure_bundle):
+    folder, episode, measurements, _ = pure_bundle
+    capture = folder / "wide-capture.png"
+    Image.new("RGB", (960, 640)).save(capture)
+    timeline["shots"][0]["payload"].update(image_path=str(capture), source_crop=[0, 0, 960, 48])
+    assert audit.check_crop_sanity(timeline)["hard_failures"]
+    mutant = copy.deepcopy(episode)
+    mutant["shots"][0]["payload"].update(image_path=str(capture), source_crop=[0, 0, 960, 48])
+    with pytest.raises(ContractError, match="crop_sanity"):
+        compile_timeline(mutant, folder / "slit.json", asset_root=folder, measurements=measurements)
+
+
+@pytest.mark.parametrize("box", [[0, 0, 383, 640], [0, 0, 960, 255], [0, 0, 960, 399],
+                                 [-1, 0, 700, 640], [0, 0, 961, 640]])
+def test_crop_rejects_unsafe_geometry(box):
+    from tools.story_video.schema import validate_crop_sanity
+
+    with pytest.raises(ContractError, match="crop_sanity"):
+        validate_crop_sanity(box, (960, 640))
+
+
+@pytest.mark.parametrize("kind", ["diegetic_card", "workbench", "intro_stage", "metaphor_stage",
+                                  "tile_layer_diagram"])
+def test_unbacked_overlay_hard_fail(timeline, pure_bundle, kind):
+    folder, episode, measurements, _ = pure_bundle
+    timeline["shots"][2].update(kind=kind, backdrop_ref=None)
+    assert audit.check_live_backdrops(timeline)["hard_failures"]
+    mutant = copy.deepcopy(episode)
+    mutant["shots"][2].update(kind=kind, backdrop_ref=None)
+    with pytest.raises(ContractError, match="live backdrop_ref"):
+        compile_timeline(mutant, folder / f"flat-{kind}.json", asset_root=folder, measurements=measurements)
+
+
+def test_world_view_excludes_sidebar_and_chips_use_independent_roi(pure_bundle, timeline, theme_pack):
+    folder, _, _, _ = pure_bundle
+    source = Image.new("RGB", (960, 640), "#AA0000")
+    d = ImageDraw.Draw(source)
+    d.rectangle((0, 0, 607, 639), fill="#197D37")
+    d.rectangle((804, 520, 844, 545), fill="#101080")
+    path = folder / "independent.png"
+    source.save(path)
+    target = timeline["shots"][0]
+    target["payload"].update(
+        image_path=str(path), source_crop=[0, 0, 608, 640],
+        proof_chips=[{"source_path": str(path), "roi": [805, 522, 842, 543],
+                      "onset_frame": 18, "callout": "Proof", "scale": 2,
+                      "icon_id": "plank"}],
+    )
+    scene = timeline["color_script"][0]
+    clean, layout_before = _frame(target, 0, timeline, theme_pack, scene)
+    focus, layout_after = _frame(target, 18, timeline, theme_pack, scene)
+    assert clean.getpixel((640, 360)) == (25, 125, 55)
+    assert max(clean.getchannel("R").getextrema()) < 45
+    assert np.any(np.all(np.asarray(focus) == (16, 16, 128), axis=2))
+    assert not any(entry["role"] == "proof" for entry in layout_before)
+    assert next(entry for entry in layout_after if entry["role"] == "proof")["magnification"] == 2
+
+
+def test_sequence_anchors_ribbons_and_receipts(pure_bundle, theme_pack):
+    folder, episode, measurements, _ = pure_bundle
+    mutant = copy.deepcopy(episode)
+    frame = Image.new("RGB", (320, 180), "#556A50")
+    frame.save(folder / "second.png")
+    mutant["receipts"]["second"] = {"path": "second.png", "sha256": sha256(folder / "second.png")}
+    clip = mutant["shots"][1]
+    clip["receipt_refs"] = ["cap", "second"]
+    clip["payload"] = {"frames": [
+        {"image_path": "capture.png", "clock_label": "10:00"},
+        {"image_path": "second.png", "clock_label": "10:01",
+         "step_anchor": _anchor("a", "turn_end", .5)},
+    ]}
+    mutant["chapter_ribbons"] = [{
+        "text": "DAY ONE · MORNING",
+        "start_anchor": clip["start_anchor"], "end_anchor": clip["end_anchor"],
+    }]
+    path = compile_timeline(mutant, folder / "sequence.json", asset_root=folder, measurements=measurements)
+    resolved = read_document(path)
+    assert audit.audit_pre_render(path)["passed"]
+    clip = resolved["shots"][1]
+    assert clip["payload"]["frames"][1]["onset_frame"] == 120
+    assert resolved["chapter_ribbons"][0]["start_frame"] == 84
+    scene = resolved["color_script"][0]
+    earlier, _ = _frame(clip, 119, resolved, theme_pack, scene)
+    later, after = _frame(clip, 120, resolved, theme_pack, scene)
+    assert earlier.getpixel((640, 360)) != later.getpixel((640, 360))
+    assert any(row["role"] == "chapter" for row in after)
+    clip["receipt_refs"].remove("second")
+    assert audit.check_receipts(resolved)["hard_failures"]
+
+
+def test_full_bleed_and_icon_pop_in(pure_bundle, timeline, theme_pack):
+    folder, _, _, _ = pure_bundle
+    target = timeline["shots"][0]
+    target.update(kind="full_bleed_panel", camera_verb="PUSH_IN")
+    target["payload"] = {"image_path": str(folder / "capture.png"), "corner": "tr", "icon_chain": [
+        {"icon_id": "plank", "onset_frame": 0}, {"icon_id": "pocket_knife", "onset_frame": 36},
+    ]}
+    scene = timeline["color_script"][0]
+    first, before = _frame(target, 0, timeline, theme_pack, scene)
+    settled, after = _frame(target, 74, timeline, theme_pack, scene)
+    assert before[0] == {"role": "full_bleed_art", "rect": [0, 0, 1280, 720]}
+    assert first.tobytes() != settled.tobytes()
+    assert [item["icon_id"] for item in after if item["role"] == "icon"] == ["plank", "pocket_knife"]
+
+
+def test_living_map_moves_and_gates_threat(pure_bundle, theme_pack):
+    folder, episode, measurements, _ = pure_bundle
+    mutant = copy.deepcopy(episode)
+    target = mutant["shots"][0]
+    target.update(kind="terrain_map", payload={
+        "map_spec": {"seed": 43, "camera": {"follow": False}, "nodes": [
+            {"id": "home", "kind": "shelter", "label": "Home", "position": [360, 460]},
+            {"id": "walker", "kind": "actor", "label": "Walker", "position": [620, 540]},
+            {"id": "danger", "kind": "hostile", "label": "Danger", "position": [1480, 480]},
+            {"id": "car", "kind": "vehicle", "position": [850, 600]},
+        ], "roads": [{"kind": "paved", "points": ["home", [700, 620], [1070, 550]]}]},
+        "segments": [
+            {"mode": "foot", "entity_id": "walker", "points": [[620, 540], [830, 610], [1070, 550]],
+             "start_anchor": _anchor("a", offset=.25), "end_anchor": _anchor("a", offset=1.1)},
+            {"mode": "vehicle", "entity_id": "walker", "vehicle_id": "car",
+             "points": [[1070, 550], [1260, 475]],
+             "start_anchor": _anchor("a", offset=1.1), "end_anchor": _anchor("a", offset=1.6)},
+            {"mode": "retreat", "entity_id": "walker", "points": [[1260, 475], [1130, 650], [920, 610]],
+             "start_anchor": _anchor("a", offset=1.6)},
+            {"kind": "threat", "node_id": "danger", "start_anchor": _anchor("a", offset=1.6)},
+        ],
+    })
+    path = compile_timeline(mutant, folder / "journey.json", asset_root=folder, measurements=measurements)
+    resolved = read_document(path)
+    target = resolved["shots"][0]
+    assert target["payload"]["segments"][3]["start_frame"] == 48
+    scene = resolved["color_script"][0]
+    before, early_layout = _frame(target, 47, resolved, theme_pack, scene)
+    after, late_layout = _frame(target, 63, resolved, theme_pack, scene)
+    assert before.size == after.size == (1280, 720)
+    assert after.tobytes() == _frame(target, 63, resolved, theme_pack, scene)[0].tobytes()
+    assert before.crop((721, 220, 760, 260)).tobytes() != after.crop((721, 220, 760, 260)).tobytes()
+    assert len(late_layout) == len(early_layout) + 1
+
+
+def test_animatic_cli_before_audio(pure_bundle, theme_pack):
+    folder, _, _, timeline_path = pure_bundle
+    target = folder / "preview"
+    theme = folder / "theme.json"
+    theme.write_text(json.dumps(theme_pack))
+    subprocess.run(
+        [sys.executable, "-m", "tools.story_video.visual_compositor", str(timeline_path), str(target),
+         "--theme-pack", str(theme), "--animatic-only"],
+        cwd=Path(__file__).resolve().parents[1], check=True,
+    )
+    manifest = read_document(target / "animatic_manifest.json")
+    assert manifest["schema"] == "animatic_manifest/1"
+    assert len(manifest["shots"]) == 3
+    assert manifest["cinema_metrics"]["flat_slide_pct"] == 0
+    for row in manifest["shots"]:
+        assert row["settled_frame"] == row["end_frame"] - 1
+        assert len(row["layout_states"]) == 1
+    for name in ("animatic_contact_sheet.png", "animatic_360px_sheet.png"):
+        with Image.open(target / name) as sheet:
+            sheet.verify()
+    assert not (target / "episode.mp4").exists()
+
+
+@pytest.mark.parametrize("icon_id", ["eggs", "tools", "electric_lighter", "purification_tablets"])
+def test_isolated_pixel_icons(theme_pack, icon_id):
+    from tools.story_video.icon_library import place_icon
+
+    image = Image.new("RGB", (160, 160))
+    layout = []
+    place_icon(image, layout, theme_pack, icon_id, (20, 20, 140, 140))
+    assert image.getbbox()
+    assert layout[0]["icon_id"] == icon_id
+
+
+@requires_ffmpeg
+def test_all_modes_share_animatic_and_encoded_timeline(episode_bundle, theme_pack):
+    folder, episode, _, _ = episode_bundle
+    mutant = copy.deepcopy(episode)
+    mutant["receipts"]["panel:art"] = dict(mutant["receipts"]["cap"])
+    start = _anchor("a")
+    map_start, clip_start = _anchor("a", offset=2.4), _anchor("a", offset=3.5)
+    board_start = _anchor("b", offset=1.7)
+    shot_end = _anchor("b", "turn_end")
+    mutant["shots"] = [
+        _shot("panel", "full_bleed_panel", start, map_start, camera_verb="PUSH_IN",
+              payload={"image_path": "capture.png", "image_receipt_ref": "panel:art", "panel_brief": {
+                  "schema": "panel_brief/1", "verdict": "APPROVED",
+                  **{key: "Sealed capture of the room." for key in PANEL_FIELDS},
+              }}, receipt_refs=["panel:art"], visual_attestation_mode="illustration"),
+        _shot("atlas", "terrain_map", map_start, clip_start, payload={"map_spec": {"nodes": [
+            {"id": "point", "kind": "house", "label": "Cabin", "position": [850, 590]},
+        ]}}),
+        _shot("sequence", "gameplay_clip", clip_start, board_start, payload={"frames": [
+            {"image_path": "capture.png", "clock_label": "10:00"},
+            {"image_path": "capture.png", "clock_label": "10:01",
+             "step_anchor": _anchor("b", offset=.65)},
+        ]}, receipt_refs=["cap"], visual_attestation_mode="frame_sequence"),
+        _shot("board", "workbench", board_start, shot_end, backdrop_ref="room",
+              payload={"title": "Workbench", "slots": [{"icon_id": "plank", "slot": 0},
+                                                       {"icon_id": "tools", "state": "target"}]}),
+    ]
+    target = folder / "all-modes"
+    target.mkdir()
+    path = compile_timeline(mutant, target / "resolved_timeline.json", asset_root=folder)
+    preview = compose_video(path, None, theme_pack, target, animatic_only=True)
+    wav = target / "master.wav"
+    audio = mix_audio(path, wav)
+    manifest = compose_video(path, wav, theme_pack, target, audio_telemetry=audio)
+    result = audit.audit_post_render(path, target / "episode.mp4", manifest, master_wav=wav)
+    assert result["passed"], result["hard_failures"]
+    assert manifest["timeline_sha256"] == preview["timeline_sha256"]
+    for key in ("panel_count", "map_count", "clip_count"):
+        assert preview["cinema_metrics"][key] == manifest["cinema_metrics"][key] == 1
+    assert manifest["cinema_metrics"]["icon_count"] == 2
+    assert preview["cinema_metrics"]["living_visual_pct"] == 1
+
+
+def test_full_bleed_panel_requires_receipt_for_rendered_image(timeline):
+    target = timeline["shots"][0]
+    cap_path = timeline["receipts"]["cap"]["path"]
+    raw_file = Path(cap_path).with_name("raw_capture.png")
+    raw_file.write_bytes(Path(cap_path).read_bytes())
+    timeline["receipts"]["panel:art"] = {"path": cap_path, "sha256": timeline["receipts"]["cap"]["sha256"]}
+    timeline["receipts"]["op:s01:1"] = {"path": str(raw_file), "sha256": timeline["receipts"]["cap"]["sha256"]}
+
+    target.update(kind="full_bleed_panel", receipt_refs=["op:s01:1", "panel:art"],
+                  visual_attestation_mode="illustration",
+                  payload={"image_path": cap_path})
+    assert audit.check_receipts(timeline)["hard_failures"]
+
+    target["payload"] = {
+        "image_path": cap_path,
+        "image_receipt_ref": "panel:art",
+        "panel_brief": {"event_evidence": {"op_refs": ["op:s01:1"], "primary_capture": str(raw_file)}},
+    }
+    assert not audit.check_receipts(timeline)["hard_failures"]
+
+    target["payload"]["image_path"] = str(Path(cap_path).with_name("other.png"))
+    assert audit.check_receipts(timeline)["hard_failures"]
+
+    target["payload"]["image_path"] = str(raw_file)
+    target["payload"]["image_receipt_ref"] = "op:s01:1"
+    assert audit.check_receipts(timeline)["hard_failures"]
+
+    target["payload"]["panel_brief"] = {
+        "event_evidence": {"op_refs": ["op:s01:1"],
+                           "primary_capture": f"{raw_file.parent.name}/../{raw_file.parent.name}/{raw_file.name}"}
+    }
+    assert audit.check_receipts(timeline)["hard_failures"]
+
+    target["payload"]["panel_brief"] = {"event_evidence": {"op_refs": ["op:s01:1"]}}
+    assert audit.check_receipts(timeline)["hard_failures"]
+
+
+def test_tile_layer_clears_quote_and_places_external_ignition_badge(monkeypatch, theme_pack):
+    from tools.story_video import icon_library
+
+    actual_label = icon_library.label
+    labels = []
+
+    def record_label(image, layout, text, xy, *args, **kwargs):
+        if xy == (222, 478):
+            labels.append(text)
+        return actual_label(image, layout, text, xy, *args, **kwargs)
+
+    monkeypatch.setattr(icon_library, "label", record_label)
+    target = {"payload": {"quote": "Waiting", "steps": [
+        {"onset_frame": 0, "icon_id": "plank", "layer": 0},
+        {"onset_frame": 10, "icon_id": "plank", "layer": 1, "quote": "Moved"},
+        {"onset_frame": 20, "fire": True, "action_icon_id": "electric_lighter", "quote": ""},
+    ]}}
+
+    for frame in (0, 10, 20):
+        layout = []
+        icon_library.render_tile_layer_diagram(Image.new("RGB", (1280, 720)), layout, target,
+                                               frame, theme_pack, {})
+        badges = [entry for entry in layout if entry.get("icon_id") == "electric_lighter"]
+        assert len(badges) == (frame == 20)
+        if badges:
+            assert 903 < badges[0]["rect"][0] < badges[0]["rect"][2] < 976
+    assert labels == ["Waiting", "Moved", ""]
+
+
+# --- New #1499 unit tests ---
+
+
+def test_evidence_adapter_containment_and_receipts(tmp_path):
+    root = tmp_path / "evidence"
+    root.mkdir()
+    outside = tmp_path / "secret.png"
+    outside.write_bytes(b"outside")
+    sample = root / "s01" / "sources" / "src-1.png"
+    sample.parent.mkdir(parents=True)
+    sample.write_bytes(b"png-bytes")
+    escaped = root / "escape.png"
+    escaped.symlink_to(outside)
+
+    resolved = resolve_contained_path("s01/sources/src-1.png", root)
+    assert resolved == sample.resolve()
+    digest = sha256(sample)
+    assert verify_receipt_file("s01/sources/src-1.png", root, digest) == {
+        "path": str(sample.resolve()), "sha256": digest,
+    }
+    for bad in ("../secret.png", str(outside), "escape.png", "https://example.com/a.png",
+                "file:///tmp/a.png", "pipe:0", "missing.png", ""):
+        with pytest.raises(ContractError):
+            resolve_contained_path(bad, root)
+    with pytest.raises(ContractError, match="SHA-256 mismatch"):
+        verify_receipt_file("s01/sources/src-1.png", root, "0" * 64)
+    with pytest.raises(ContractError, match="invalid SHA-256"):
+        verify_receipt_file("s01/sources/src-1.png", root, "not-a-digest")
+
+    ref_file = root / "ref_index.json"
+    ref_file.write_text(json.dumps({"references": {
+        "op:s01:12": {"observed_source_id": "abc-42", "text": "{}"},
+        "note:1": {"text": "ignored"},
+    }}))
+    refs = load_ref_index(ref_file, root=root)
+    ops = index_operations(refs)
+    assert ("s01", "42") in ops and ops[("s01", "42")][0] == "op:s01:12"
+
+
+def test_evidence_adapter_reads_through_harness_historical(tmp_path, monkeypatch):
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+
+    from harness.historical import archive
+    from tests.test_evaluation_core import F, Run
+    from tests.test_historical_isolation import V2_VERSIONS, v2_session
+
+    session_id = "f" * 32
+    run_dir = v2_session(tmp_path, monkeypatch, session=session_id)
+    manifest = json.loads((run_dir / "manifest.json").read_bytes())
+    manifest["lineage"] = {"claim_id": "c" * 32}
+
+    # Build a minimal sealed v2 journal matching read_historical_run requirements.
+    from tests.test_trace_projection import make_journal
+    journal_path = tmp_path / "sealed-journal.sqlite3"
+    make_journal(journal_path)
+    with closing(sqlite3.connect(journal_path)) as db, db:
+        hint = json.loads(db.execute("SELECT document FROM hints").fetchone()[0])
+        del hint["about"], hint["kind"]
+        hint["schema"] = "player-hint/1"
+        db.execute("UPDATE hints SET document = ?", (json.dumps(hint),))
+        db.execute("UPDATE metadata SET schema = ?", ("player-journal/2",))
+        db.execute("PRAGMA user_version=2")
+    manifest["player_store"] = str(journal_path)
+
+    stored = Run(run_dir, session=session_id)
+    actor = stored.actor()
+    stored.step(actor, "observe", [], F("in_play", 3600))
+    stored.store.seal_and_close()
+    events = stored.host[actor]
+    events[0].update(schema=V2_VERSIONS["host"], telemetry_version=V2_VERSIONS["host_telemetry"])
+    (run_dir / "actors" / actor / "host.jsonl").write_text("".join(json.dumps(ev) + "\n" for ev in events))
+    stored.context(actor, [])
+    (run_dir / "manifest.json").write_text(json.dumps(manifest))
+    manifest_sha = hashlib.sha256((run_dir / "manifest.json").read_bytes()).hexdigest()
+
+    driver_bytes = json.dumps({
+        "schema": "player-driver/11", "session": session_id, "actor_count": 1,
+        "outcome": "completed", "board_tip": None,
+    }).encode()
+    (run_dir / "driver.json").write_bytes(driver_bytes)
+    receipt_doc = {
+        "schema": "campaign-receipt/11", "session": session_id, "outcome": "completed",
+        "manifest_sha256": manifest_sha, "started_at": 1_700_000_000.0, "ended_at": 1_700_000_060.0,
+        "custody": {"native_absent": True, "host_absent": True, "input_revoked": True, "normal_exit_zero": True},
+        "pause": {"paused": False, "reason": None},
+        "spend": {"spent_usd": "0.00", "spend_complete": True, "reported_usd": "0.00", "unpriced_requests": 0},
+        "store_seal": {"settled_through": 1}, "save_evidence_ref": None,
+        "driver_ref": {"ref": "driver.json", "sha256": hashlib.sha256(driver_bytes).hexdigest(), "actor_count": 1},
+    }
+    (run_dir / "receipt.json").write_text(json.dumps(receipt_doc))
+    terminal_doc = {
+        "schema": "campaign-watch-terminal/5", "session": session_id, "claim_id": "c" * 32,
+        "manifest_sha256": manifest_sha, "outcome": "completed", "ended_at": 1_700_000_060.0,
+        "receipt_sha256": hashlib.sha256((run_dir / "receipt.json").read_bytes()).hexdigest(),
+        "receipt_ref": "receipt.json", "pause_requested": False, "reason": None,
+    }
+    (run_dir / "watch-terminal.json").write_text(json.dumps(terminal_doc))
+
+    loaded_manifest, run_inputs = load_historical_session(run_dir, index=archive.ARCHIVE_INDEX)
+    assert loaded_manifest["session"] == session_id
+    assert len(run_inputs.operations) == 1
+    receipts = historical_source_receipts(run_dir, index=archive.ARCHIVE_INDEX)
+    expected_op = run_inputs.operations[0]
+    assert set(receipts) == {f"source:{expected_op.source_id}"}
+    entry = receipts[f"source:{expected_op.source_id}"]
+    assert entry["actor"] == actor
+    assert entry["operation_id"] == expected_op.operation_id
+    assert entry["sha256"] == expected_op.sha256
+    assert Path(entry["path"]).resolve().is_relative_to(run_dir.resolve())
+
+    unlisted = tmp_path / "unlisted"
+    unlisted.mkdir()
+    (unlisted / "manifest.json").write_text(json.dumps({"schema": "campaign-run/18", "session": "0" * 32}))
+    with pytest.raises(ContractError, match="cannot load sealed historical session"):
+        load_historical_session(unlisted, index=archive.ARCHIVE_INDEX)
+
+
+def test_speech_synthesis_lazy_credentials_and_no_shellout(tmp_path, monkeypatch):
+    source = (ENGINE_DIR / "speech_synthesis.py").read_text(encoding="utf-8")
+    assert "secu" + "rity" not in source.lower()
+    assert "find-generic-password" not in source
+
+    # Import in a clean subprocess where subprocess.run raises if called at import time.
+    probe = (
+        "import subprocess, sys; "
+        "subprocess.run = lambda *a, **k: (_ for _ in ()).throw(AssertionError('subprocess called on import')); "
+        "import tools.story_video.speech_synthesis as s; "
+        "assert 'tools.credentials' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parents[1], check=True)
+
+    mapping = tmp_path / "credentials.json"
+    mapping.write_text(json.dumps({"ELEVENLABS_API_KEY": {"keychain_service": "fake-service"}}))
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="tok-value\n", stderr="")
+
+    status = speech_synthesis.check_synthesis_credential(environ={}, mapping=mapping, run=fake_run)
+    assert status["present"] is True and status["source"] == "keychain"
+    assert speech_synthesis.resolve_synthesis_key(environ={}, mapping=mapping, run=fake_run) == "tok-value"
+    assert len(calls) == 2
+
+    assert speech_synthesis.resolve_synthesis_key(environ={"ELEVENLABS_API_KEY": "env-tok"}, mapping=mapping) == "env-tok"
+
+    payload = speech_synthesis.build_tts_payload(
+        "Hello world", previous_request_ids=["r1", "r2", "r3", "r4"],
+    )
+    assert payload["previous_request_ids"] == ["r2", "r3", "r4"]
+    payload_prev = speech_synthesis.build_tts_payload("Next", previous_text="x" * 300)
+    assert len(payload_prev["previous_text"]) == 240
+
+    words = speech_synthesis.chars_to_words(
+        {
+            "characters": list("Hi go"),
+            "character_start_times_seconds": [0.0, 0.1, 0.2, 0.3, 0.4],
+            "character_end_times_seconds": [0.1, 0.2, 0.3, 0.4, 0.55],
+        },
+        trim_s=0.0, duration_s=0.5,
+    )
+    assert [w["word"] for w in words] == ["Hi", "go"]
+    assert words[-1]["end_s"] == 0.5
+
+    # Dry run never resolves credentials or touches the network.
+    dry = speech_synthesis.synthesize_turns(
+        [{"turn_id": "t1", "speaker": "host", "text": "Hello"}],
+        {"host": {"role": "narrator", "voice_id": "v1"}},
+        tmp_path / "dry",
+        key_resolver=lambda _: (_ for _ in ()).throw(AssertionError("should not resolve key")),
+        dry_run=True,
+    )
+    assert dry["dry_run"] is True and dry["turn_count"] == 1
+
+
+@requires_ffmpeg
+def test_speech_synthesis_with_injected_transport(tmp_path):
+    tone_wav = tmp_path / "src.wav"
+    _tone(tone_wav, 0.4, 440, 0.1)
+    mp3 = tmp_path / "src.mp3"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(tone_wav), "-c:a", "libmp3lame", str(mp3)],
+        check=True,
+    )
+    audio_b64 = base64.b64encode(mp3.read_bytes()).decode("ascii")
+
+    class _FakeResp:
+        headers = {"request-id": "req-1"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "audio_base64": audio_b64,
+                "alignment": {
+                    "characters": list("Hi"),
+                    "character_start_times_seconds": [0.0, 0.1],
+                    "character_end_times_seconds": [0.1, 0.3],
+                },
+            }).encode("utf-8")
+
+    out_dir = tmp_path / "synth"
+    freeze = speech_synthesis.synthesize_turns(
+        [{"turn_id": "t01", "speaker": "host", "text": "Hi"}],
+        {"host": {"role": "narrator", "voice_id": "voice-a"}},
+        out_dir,
+        key_resolver=lambda _: "fake-key",
+        urlopen=lambda req, timeout=90: _FakeResp(),
+    )
+    assert freeze["schema"] == "audio-turns-freeze/1"
+    assert (out_dir / "FREEZE.json").is_file()
+    assert (out_dir / freeze["turns"][0]["wav_path"]).is_file()
+
+
+def test_validate_speech_gains_rejects_bad_inputs():
+    ids = ["turn_a", "turn_b"]
+    assert validate_speech_gains(None, ids) == {}
+    assert validate_speech_gains({"turn_a": 0.5, "turn_b": -1.25}, ids) == {"turn_a": 0.5, "turn_b": -1.25}
+    for bad in (
+        [("turn_a", 0.5)],
+        {"": 0.5},
+        {"unknown": 0.5},
+        {"turn_a": True},
+        {"turn_a": float("nan")},
+        {"turn_a": float("inf")},
+        {"turn_a": float("-inf")},
+        {"turn_a": MAX_SPEECH_GAIN_DB + 0.01},
+        {"turn_a": -MAX_SPEECH_GAIN_DB - 0.01},
+    ):
+        with pytest.raises(ContractError):
+            validate_speech_gains(bad, ids)
+
+
+@requires_ffmpeg
+def test_id_keyed_speech_gains_distinguish_duplicate_length_stems(tmp_path):
+    """Two turns with identical sample counts receive distinct gains strictly by turn ID."""
+    for name in ("turn_a", "turn_b", "bed"):
+        _tone(tmp_path / f"{name}.wav", 3.2, 420 if name != "bed" else 180, 0.12 if name != "bed" else 0.02)
+    (tmp_path / "words.json").write_text(json.dumps({"words": [{"word": "Signal", "start_s": 0.1, "end_s": 0.8}]}))
+    direction = {
+        "schema": "episode_direction/2", "format_profile": "short_highlight", "exposition_policy": {},
+        "contestant": {"id": "contestant:unit", "display_name": "Unit"},
+        "speakers": {"host": {"role": "narrator"}, "unit": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "turn_a", "speaker": "host", "text": "Signal", "verbatim": False, "source_ref": None,
+             "audio_path": "turn_a.wav", "word_timestamps_path": "words.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm"},
+            {"id": "turn_b", "speaker": "unit", "text": "Signal", "verbatim": True, "source_ref": "src:1",
+             "audio_path": "turn_b.wav", "word_timestamps_path": "words.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm"},
+        ],
+        "speech_sources": {"src:1": "Signal"},
+        "color_script": [{"scene_id": "main", "polarity": "nocturne", "hud_lighting": "dim",
+                          "hud_weather": "clear", "target_brightness_band": [0, 255]}],
+        "locations": [{"loc_id": "loc:bay", "ambience_path": "bed.wav",
+                       "start_anchor": _anchor("turn_a"), "end_anchor": _anchor("turn_b", "turn_end")}],
+        "foley_cues": [],
+        "shots": [
+            _shot("s1", "terrain_map", _anchor("turn_a"), _anchor("turn_b", "turn_end"),
+                  scene_id="main", payload={"map_spec": {"nodes": [{"id": "n1", "kind": "station",
+                                                                    "position": [640, 360], "label": "Bay"}]}}),
+        ],
+        "subtitles": [],
+    }
+    tl = compile_timeline(direction, tmp_path / "tl.json", asset_root=tmp_path)
+    resolved = read_document(tl)
+    len_a = resolved["speech_turns"][0]["end_sample"] - resolved["speech_turns"][0]["start_sample"]
+    len_b = resolved["speech_turns"][1]["end_sample"] - resolved["speech_turns"][1]["start_sample"]
+    assert len_a == len_b
+
+    telemetry = mix_audio(tl, tmp_path / "mix.wav", speech_gains_db={"turn_b": 0.9})
+    turns = {t["id"]: t for t in telemetry["turns"]}
+    assert turns["turn_a"]["speech_gain_db"] == 0.0
+    assert turns["turn_b"]["speech_gain_db"] == 0.9
+    assert turns["turn_b"]["integrated_lufs"] - turns["turn_a"]["integrated_lufs"] == pytest.approx(0.9, abs=0.25)
+    assert telemetry["buses"]["INTERFACE"] is None
+    with pytest.raises(ContractError, match="unknown speech turn ID"):
+        mix_audio(tl, tmp_path / "bad.wav", speech_gains_db={"missing": 0.5})
+
+
+def _make_second_game_fixture(root: Path) -> tuple[Path, Path, dict]:
+    """Build a non-CDDA orbital freight dispatch episode fixture with custom procedural icons."""
+    root.mkdir(parents=True, exist_ok=True)
+    for name, dur, freq, amp in (
+        ("t1_dispatch", 5.0, 390, 0.14),
+        ("t2_relay", 4.5, 510, 0.14),
+        ("amb_orbit", 1.2, 160, 0.025),
+        ("amb_dock", 1.2, 210, 0.025),
+        ("chime", 0.25, 620, 0.08),
+    ):
+        _tone(root / f"{name}.wav", dur, freq, amp)
+    t1_words = [
+        {"word": "Launch", "start_s": 0.1, "end_s": 0.5},
+        {"word": "freight", "start_s": 1.0, "end_s": 1.6},
+        {"word": "beacon.", "start_s": 2.4, "end_s": 3.0},
+    ]
+    t2_words = [
+        {"word": "Docking", "start_s": 0.1, "end_s": 0.6},
+        {"word": "bay", "start_s": 1.0, "end_s": 1.5},
+        {"word": "cleared.", "start_s": 1.8, "end_s": 2.4},
+    ]
+    write_json(root / "t1_words.json", {"words": t1_words})
+    write_json(root / "t2_words.json", {"words": t2_words})
+
+    backdrop = Image.new("RGB", (640, 360), "#102033")
+    draw = ImageDraw.Draw(backdrop)
+    for x in range(0, 640, 32):
+        draw.rectangle((x, (x * 7) % 360, x + 28, (x * 7) % 360 + 40), fill="#29527A")
+    draw.ellipse((240, 120, 380, 260), fill="#D9A441")
+    backdrop.save(root / "sector_panel.png")
+
+    hud_img = Image.new("RGB", (800, 500), "#182430")
+    hd = ImageDraw.Draw(hud_img)
+    hd.rectangle((20, 20, 580, 480), fill="#21405A")
+    hd.rectangle((610, 40, 770, 120), fill="#5ED1A2")
+    hud_img.save(root / "dispatch_hud.png")
+
+    theme = {
+        "schema": "theme_pack/2",
+        "nocturne": {"ink": "#E6F4FF", "accent": "#5ED1A2", "dip": "#0C1824"},
+        "daylight": {"ink": "#F8F6EE", "accent": "#F2B652", "dip": "#1E2D3B"},
+        "map_biomes": {"grass": "#1A2E42", "earth": "#243A50", "forest": "#142436",
+                       "water": "#0E1C2B", "urban": "#32495E"},
+        "map_style": {
+            "scatter_count": 30,
+            "tree_colors": ["#2A4A66", "#355C7E", "#4A78A0"],
+            "roads": {"rail": {"width": 10, "fill": "#70D6FF", "dash": 18}},
+            "route_colors": {"foot": "#F2B652", "vehicle": "#5ED1A2", "retreat": "#F27979"},
+        },
+        "map_drawers": {
+            "hub": [{"shape": "rectangle", "xy": [-20, -20, 20, 20], "fill": "#5ED1A2", "outline": "#0C1824"}],
+            "shuttle": [{"shape": "polygon", "xy": [0, -16, 14, 14, -14, 14], "fill": "#F2B652", "outline": "#0C1824"}],
+            "relay": [{"shape": "ellipse", "xy": [-10, -10, 10, 10], "fill": "#70D6FF", "outline": "#0C1824"}],
+        },
+        "icon_atlas": {
+            "atlas_path": None,
+            "icons": {
+                "crate": {"procedural": {"size": [12, 12], "rectangles": [
+                    [[1, 1, 10, 10], "#D9A441"], [[3, 3, 8, 8], "#7D5A1C"],
+                ]}},
+                "beacon": {"procedural": {"size": [12, 12], "rectangles": [
+                    [[4, 1, 7, 10], "#5ED1A2"], [[2, 3, 9, 6], "#B8FFE0"],
+                ]}},
+            },
+        },
+        "card_materials": {
+            "written_plan": ("#1D2F40", "#E6F4FF", "#5ED1A2"),
+            "field_guide": ("#243648", "#E6F4FF", "#F2B652"),
+            "contestant_report": ("#30263A", "#F6E8FF", "#F27979"),
+            "recorded_play": ("#152D2C", "#E6FFF6", "#5ED1A2"),
+        },
+    }
+    theme_path = root / "orbital_theme.json"
+    write_json(theme_path, theme)
+
+    panel_brief = {
+        "schema": "panel_brief/1",
+        "verdict": "APPROVED",
+        **{field: "Observed orbital sector telemetry." for field in PANEL_FIELDS},
+    }
+    plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "format_profile": "short_highlight",
+        "exposition_policy": {"opening": "freight_stakes"},
+        "title": "Orbital Dispatch Run",
+        "contestant": {"id": "contestant:dispatcher", "display_name": "Dispatcher"},
+        "speakers": {"host": {"role": "narrator"}, "dispatcher": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1_dispatch", "tag": "t1", "speaker": "host", "text": "Launch freight beacon.",
+             "verbatim": False, "source_ref": None, "audio_path": "t1_dispatch.wav",
+             "word_timestamps_path": "t1_words.json", "pause_before_s": 0.0, "pause_after_s": 0.0,
+             "delivery": "calm", "game_clock": 100, "scene_id": "sector_a", "polarity": "nocturne"},
+            {"id": "t2_relay", "tag": "t2", "speaker": "dispatcher", "text": "Docking bay cleared.",
+             "verbatim": True, "source_ref": "log:dock-4", "audio_path": "t2_relay.wav",
+             "word_timestamps_path": "t2_words.json", "pause_before_s": 0.0, "pause_after_s": 0.0,
+             "delivery": "calm", "game_clock": 105, "scene_id": "sector_a", "polarity": "nocturne"},
+        ],
+        "speech_sources": {"log:dock-4": "Docking bay cleared."},
+        "speech_gains_db": {"t2_relay": 0.2},
+        "measurements": {
+            "t1_dispatch": {"duration_s": 5.0, "words": t1_words},
+            "t2_relay": {"duration_s": 4.5, "words": t2_words},
+        },
+        "assets": {
+            "panel_map": {"sec01": "sector_panel.png"},
+            "ambience_map": {"orbit": "amb_orbit.wav", "dock": "amb_dock.wav"},
+            "foley_paths": {"chime": "chime.wav"},
+        },
+        "auto_foley": {"written_plan": "chime"},
+        "backdrops": [{"name": "sec01_bg", "panel": "sec01", "discovered_clock": 90}],
+        "map": {
+            "seed": 191,
+            "actor_id": "shuttle_1",
+            "points": {"origin": [600, 720], "relay": [1280, 620], "dock": [1820, 780]},
+            "curves": {
+                "lane_a": {"from": "origin", "to": "relay", "bend": 0.12},
+                "lane_b": {"from": "relay", "to": "dock", "bend": -0.08},
+            },
+            "roads": [{"kind": "rail", "points": [{"curve": "lane_a"}, {"curve": "lane_b", "slice": [1, 9]}]}],
+            "regions": [{"kind": "water", "polygon": [[100, 100], [500, 120], [480, 480], [120, 420]]}],
+        },
+        "locations": [
+            {"loc_id": "loc:orbit_corridor", "source": "orbit", "start": {"turn": "t1"}},
+            {"loc_id": "loc:docking_bay", "source": "dock", "start": {"turn": "t2"}},
+        ],
+        "chapter_ribbons": [
+            {"text": "CYCLE 01 · ORBITAL LANE", "start": {"turn": "t1", "offset_s": 0.1}, "duration_s": 2.4},
+        ],
+        "shots": [
+            {
+                "shot_id": "sector-opening", "kind": "full_bleed_panel", "panel": "sec01",
+                "start": {"turn": "t1"}, "transition_in": "hard_cut", "camera_verb": "PUSH_IN",
+                "target_brightness_band": [0, 220], "panel_brief": panel_brief,
+                "icon_chain": ["crate", {"icon_id": "beacon", "step": {"turn": "t1", "word": "launch"}}],
+            },
+            {
+                "shot_id": "corridor-map", "kind": "terrain_map", "start": {"turn": "t1", "word": "beacon"},
+                "target_brightness_band": [0, 220],
+                "nodes": [
+                    {"id": "hub_a", "kind": "hub", "point": "origin", "label": "Origin Hub"},
+                    {"id": "relay_1", "kind": "relay", "point": "relay", "label": "Relay"},
+                    {"id": "shuttle_1", "kind": "shuttle", "point": "origin"},
+                ],
+                "segments": [
+                    {"points": [{"curve": "lane_a"}], "mode": "vehicle", "follow": True,
+                     "start": {"turn": "t1", "word": "beacon"}, "end": {"turn": "t2"}},
+                ],
+                "camera": {"center": "relay", "zoom": 1.3, "follow_zoom": 1.6},
+            },
+            {
+                "shot_id": "dock-manifest", "kind": "workbench", "backdrop_ref": "sec01_bg",
+                "start": {"turn": "t2"}, "target_brightness_band": [0, 220],
+                "payload": {
+                    "title": "DOCKING MANIFEST",
+                    "slots": [
+                        {"icon_id": "crate", "label": "Cargo", "state": "ready", "step": {"turn": "t2"}},
+                        {"icon_id": "beacon", "label": "Beacon", "state": "target",
+                         "step": {"turn": "t2", "word": "bay"}},
+                    ],
+                },
+            },
+        ],
+    }
+    plan_path = root / "orbital_plan.json"
+    write_json(plan_path, plan)
+    return plan_path, theme_path, plan
+
+
+def test_editorial_plan_and_second_game_fixture_pure(tmp_path):
+    plan_path, theme_path, _ = _make_second_game_fixture(tmp_path / "orbital")
+    direction, measurements, gains = compile_editorial_plan(plan_path)
+    assert direction["schema"] == "episode_direction/2"
+    assert gains == {"t2_relay": 0.2}
+    assert len(direction["shots"]) == 3
+    assert direction["shots"][1]["payload"]["map_spec"]["roads"]
+    assert direction["subtitles"]
+
+    tl_path = compile_timeline(
+        direction, tmp_path / "orbital" / "resolved_timeline.json",
+        asset_root=plan_path.parent, measurements=measurements,
+    )
+    assert audit.audit_pre_render(tl_path)["passed"]
+    resolved = read_document(tl_path)
+    theme = read_document(theme_path)
+    scene = resolved["color_script"][0]
+    for target in resolved["shots"]:
+        img, layout = _frame(target, target["end_frame"] - 1, resolved, theme, scene)
+        assert img.size == (1280, 720)
+        assert layout
+
+    # Reject unknown word anchor and out-of-range gain in editorial plan.
+    bad_plan = read_document(plan_path)
+    bad_plan["shots"][1]["start"] = {"turn": "t1", "word": "nonexistent"}
+    with pytest.raises(ContractError, match="word anchor phrase not found"):
+        compile_editorial_plan(bad_plan, asset_root=plan_path.parent)
+
+    bad_gain_plan = read_document(plan_path)
+    bad_gain_plan["speech_gains_db"] = {"unknown_turn": 0.5}
+    with pytest.raises(ContractError, match="unknown speech turn ID"):
+        compile_editorial_plan(bad_gain_plan, asset_root=plan_path.parent)
+
+
+@requires_ffmpeg
+def test_second_game_fixture_cli_build_end_to_end(tmp_path):
+    plan_path, theme_path, _ = _make_second_game_fixture(tmp_path / "orbital")
+    out_dir = tmp_path / "out"
+    rc = cli_main(["build", str(plan_path), str(out_dir), "--theme-pack", str(theme_path)])
+    assert rc == 0
+    post = read_document(out_dir / "post_render_audit.json")
+    assert post["passed"], post["hard_failures"]
+    assert (out_dir / "episode.mp4").is_file()
+    assert (out_dir / "master.wav").is_file()
+    manifest = read_document(out_dir / "render_manifest.json")
+    assert manifest["audio"]["speech_gains_db"] == {"t2_relay": 0.2}
+    assert manifest["audio"]["buses"]["INTERFACE"] is None
