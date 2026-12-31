@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 import copy
 import json
+import os
 from pathlib import Path
 import re
 import wave
@@ -659,9 +660,17 @@ def compile_editorial_plan(
             if source_mode == "historical":
                 source_kind = bd.get("source_kind")
                 if source_kind == "derived":
+                    require(img_path.is_file(), f"backdrop {name}: file not found: {img_path}")
+                    img_stat = os.stat(img_path)
+                    capture_inodes = {
+                        (os.stat(p).st_dev, os.stat(p).st_ino)
+                        for p in verified_by_path
+                        if Path(p).is_file()
+                    }
                     require(
                         not bd_ref.startswith(("source:", "op:"))
                         and str(img_path) not in verified_by_path
+                        and (img_stat.st_dev, img_stat.st_ino) not in capture_inodes
                         and not _is_in_session_dir(img_path),
                         f"backdrop {name}: derived backdrop cannot reference or alias a capture",
                     )
@@ -1011,7 +1020,7 @@ def compile_editorial_plan(
             payload = shot["payload"]
             added_refs: list[str] = []
             if kind == "gameplay_spotlight":
-                require(not nonempty(payload.get("clip_path")),
+                require("clip_path" not in payload,
                         f"{shot_id}: gameplay_spotlight does not accept clip_path")
                 frame_entries = payload.get("frames", ())
                 require(nonempty(payload.get("image_path")) or bool(frame_entries),
@@ -1023,9 +1032,9 @@ def compile_editorial_plan(
                 for chip in payload.get("proof_chips", ()):
                     added_refs.append(require_historical_capture(chip["source_path"], shot_id))
             elif kind == "gameplay_clip":
-                require(not nonempty(payload.get("clip_path")),
+                require("clip_path" not in payload,
                         f"{shot_id}: historical gameplay_clip requires reader-verified frames, not raw clip_path")
-                require(not nonempty(payload.get("image_path")),
+                require("image_path" not in payload,
                         f"{shot_id}: gameplay_clip does not accept direct image_path")
                 frame_entries = payload.get("frames", ())
                 require(bool(frame_entries), f"{shot_id}: historical gameplay_clip requires frames")
@@ -1066,7 +1075,7 @@ def compile_editorial_plan(
             if isinstance(evidence, dict):
                 for ref in evidence.get("op_refs", ()):
                     require(
-                        ref.startswith("op:") and (ref in references or ref in known_hist_refs),
+                        ref.startswith("op:") and ref in known_hist_refs,
                         f"{shot['shot_id']}: unknown panel operation {ref}",
                     )
     elif references:

@@ -222,9 +222,10 @@ def _api_json(
         headers["Content-Type"] = "application/json"
     url = f"{origin}{path}"
     if transport is not None:
-        # Test seam sits below origin validation and redirect handling: no redirect-following
-        # HTTP opener ever receives the credential-bearing request.
-        status, raw_hdrs, raw_bytes = transport(method, url, headers, data, 90)
+        # Test seam receives credential-free headers and sits below origin/redirect checks:
+        # real API keys stay exclusively on the protected _NoRedirectHandler opener path.
+        test_headers = {k: v for k, v in headers.items() if k.lower() != "xi-api-key"}
+        status, raw_hdrs, raw_bytes = transport(method, url, test_headers, data, 90)
         hdrs = {k.lower(): str(v) for k, v in raw_hdrs.items()}
         if 300 <= int(status) < 400:
             raise ContractError(f"TTS HTTP redirect ({status}) is forbidden")

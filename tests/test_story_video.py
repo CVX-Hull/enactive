@@ -6,6 +6,7 @@ import base64
 import copy
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -1775,3 +1776,86 @@ def test_compose_refuses_non_empty_output_dir(pure_bundle, theme_pack):
     (occupied / "existing.txt").write_text("keep")
     with pytest.raises(ContractError, match="fresh and empty"):
         compose_video(timeline_path, None, theme_pack, occupied, animatic_only=True)
+
+
+def test_r4_hardening_tts_seam_op_ref_hardlink_and_numeric_paths(tmp_path, monkeypatch):
+    # 1. Test transport seam never receives xi-api-key (even if a key is passed in).
+    seen_header_keys: list[str] = []
+
+    def inspect_transport(method, url, headers, data, timeout):
+        seen_header_keys.extend(k.lower() for k in headers)
+        return 200, {"request-id": "r4-1"}, b'{"ok": true}'
+
+    speech_synthesis._api_json("synthetic-secret", "POST", "/v1/test", {"text": "hi"}, transport=inspect_transport)
+    assert "xi-api-key" not in seen_header_keys
+
+    run_dir, archive_index, _ = _build_sealed_v2_session(tmp_path, monkeypatch, "f" * 32)
+    verified_row = next(iter(historical_source_receipts(run_dir, index=archive_index).values()))
+    verified_path = Path(verified_row["path"])
+    verified_source_id = verified_row["source_id"]
+    _tone(tmp_path / "t1.wav", 3.0, 400, 0.1)
+    write_json(tmp_path / "t1.json", {"words": [{"word": "Start", "start_s": 0.1, "end_s": 0.6}]})
+    fake_art = tmp_path / "panel_art.png"
+    Image.new("RGB", (320, 180), "#223344").save(fake_art)
+    base = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "historical",
+        "historical_sessions": {"s01": str(run_dir.relative_to(tmp_path))},
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [
+            {"id": "t1", "speaker": "host", "text": "Start", "verbatim": False, "source_ref": None,
+             "audio_path": "t1.wav", "word_timestamps_path": "t1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100},
+        ],
+        "extra_receipts": [{"ref": "derived:art", "path": "panel_art.png"}],
+    }
+
+    # 2. Inline ref_index cannot authorize an unverified panel op_ref (empty OR spoofed observed_source_id).
+    for forged_entry in ({}, {"observed_source_id": verified_source_id, "text": "{}"}):
+        panel = copy.deepcopy(base)
+        panel["ref_index"] = {"references": {"op:s01:999": forged_entry}}
+        panel["shots"] = [{
+            "shot_id": "p_forged", "kind": "full_bleed_panel", "start": {"turn": "t1"},
+            "payload": {"image_path": "panel_art.png", "panel_brief": {
+                "schema": "panel_brief/1", "verdict": "APPROVED",
+                "event_evidence": {"op_refs": ["op:s01:999"]},
+                "observed_state": "s", "spatial_relations": "r", "game_mechanic": "m",
+                "physical_interpretation": "p", "permitted_vs_forbidden": "f",
+            }},
+        }]
+        with pytest.raises(ContractError, match="unknown panel operation"):
+            compile_editorial_plan(panel, asset_root=tmp_path, archive_index=archive_index)
+
+    # 3. Hard-linked capture outside the session dir cannot masquerade as a derived backdrop.
+    alias = tmp_path / "derived_alias.png"
+    os.link(verified_path, alias)
+    bd_plan = copy.deepcopy(base)
+    bd_plan["backdrops"] = [{
+        "name": "alias_bd", "image_path": "derived_alias.png", "source_kind": "derived",
+        "receipt_ref": "derived:alias", "discovered_clock": 100,
+    }]
+    bd_plan["shots"] = [{"shot_id": "m1", "kind": "terrain_map", "start": {"turn": "t1"},
+                         "payload": {"map_spec": {"nodes": []}}}]
+    with pytest.raises(ContractError, match="cannot reference or alias a capture"):
+        compile_editorial_plan(bd_plan, asset_root=tmp_path, archive_index=archive_index)
+
+    # 4. Forbidden numeric clip_path/image_path keys are rejected at the editorial boundary.
+    bad_spot = copy.deepcopy(base)
+    bad_spot["shots"] = [{
+        "shot_id": "spot_num", "kind": "gameplay_spotlight", "start": {"turn": "t1"},
+        "payload": {"image_path": str(verified_path), "clip_path": 123},
+    }]
+    with pytest.raises(ContractError, match="does not accept clip_path"):
+        compile_editorial_plan(bad_spot, asset_root=tmp_path, archive_index=archive_index)
+
+    for forbidden_key, msg in (("clip_path", "not raw clip_path"), ("image_path", "direct image_path")):
+        bad_clip = copy.deepcopy(base)
+        bad_clip["shots"] = [{
+            "shot_id": "clip_num", "kind": "gameplay_clip", "start": {"turn": "t1"},
+            "payload": {"frames": [{"image_path": str(verified_path)}], forbidden_key: 123},
+        }]
+        with pytest.raises(ContractError, match=msg):
+            compile_editorial_plan(bad_clip, asset_root=tmp_path, archive_index=archive_index)
