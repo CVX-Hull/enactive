@@ -22,6 +22,10 @@ tracks the edit under [#143](https://github.com/CVX-Hull/enactive/issues/143).
 
 ## Watch both versions
 
+The videos and player live in the private evidence store on the editing Mac.
+A fresh checkout contains the [hash manifest](../../data/evidence/m20-willowdale-scene-pairs-1749.sha256).
+The sealed folder’s `README.md` explains playback and reconstruction.
+
 Open `.runtime/evidence/m20-willowdale-scene-pairs-1749/comparison/index.html`
 locally. Watch each scene muted, then replay with sound. Switch to Gameplay
 to read the insets at full size. The same folder holds `comparison.mp4`
@@ -63,25 +67,28 @@ the change of speaker easy to hear and see.
 **Interrupted water.** The illustration in v2 shows a broken chair before
 Terra chooses one. The new edit stays in the same room. A batch selection
 (30488) accompanies the early fire (30719). The clock jumps from 09:15 to
-10:31. At 4.8 seconds the fire is out and the log explains the interruption
-(30824). Terra chooses fuel at 8.2 (`intent:s01:request-730`). The camera
+10:31. The picture cuts to the extinguished hearth at 4.83 seconds.
+The log inset explains the interruption just after 5.05 (30824).
+Terra chooses fuel at 8.2 (`intent:s01:request-730`). The camera
 moves to the upper-left dining chair. A smash prompt (30922) precedes the
 empty spot, wood and sound log at 12.8 (31071). There is no intervening
 captured swing. The cut also skips the walk to the table.
 
 From 14.3 to 20.6 seconds, pickup (31114), wood on the fireplace (31335),
-ignition (31377), resumed work (31492) and the pour prompt (31684) compete
+ignition (31377), the resume menu (31492) and the pour prompt (31684) compete
 with the subtitles. The jug inventory (31765) gets more time and confirms
-15 portions of hot clean water. These are consequences. No continuous pour is visible
-and the pickup alone cannot identify the origin of every piece of wood.
+15 portions of hot clean water. The pour itself is missing. The pickup
+alone cannot identify the origin of every piece of wood.
 The final illustration in v2 conveys relief better than the long hold on
 the lit room (31766).
 
 The fixed narration gives 94% at about 2.8 seconds. The early fire screen
 actually reports 6% outside the crop. The later 94% is visible in the game
-log by 31167, after the chair decision. The edit shows it when work resumes
-at 18.3. The voice anticipates the evidence. That timing is the clearest
-reason to revise the script before using this scene in an episode.
+log by 31167, after the chair decision. The exact percentage at the
+instant the fire went out is unobserved. At 18.3 the edit shows the
+94% “Work on craft” option from 31492 over the room in 31418. The
+narration anticipates that evidence and makes a more precise claim
+than the screens support.
 
 ## Evidence and limits
 
@@ -94,6 +101,23 @@ paired clips, playback checks and earlier attempts. `window.json` and
 own source rectangle and time span. An inset may recall an earlier sighting
 or show a subsequent menu over the held room. It is not a single screen
 recording.
+
+To reproduce the table, run the sealed one-off reader from the repository
+root with the underlying s01, Day One and continuity archives present.
+
+```sh
+study=.runtime/evidence/m20-willowdale-scene-pairs-1749/comparison
+.venv/bin/python "$study/verify.py"
+node "$study/test-player.mjs"
+```
+
+The reader counts distinct main capture IDs and reports the longest runs
+of one ID (115 and 240 frames). Dividing by 30 gives the holds in seconds.
+It checks the inset sources separately. The paired frame ranges are
+half-open. The edit and checks used macOS, FFmpeg 9.1, Node 26.13.1 and
+Python 3.14.10. The first combined gameplay file started one AAC packet
+late. The corrected file starts both streams at zero. The seal retains
+the early export, the initial menu cut and the planning and test errors.
 
 The lead compared frames across both spans and listened to both soundtracks.
 One independent reader per pair sampled both versions twice a second.
