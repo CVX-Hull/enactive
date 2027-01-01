@@ -16,6 +16,7 @@ states. Records are dated evidence, not current instructions; the
 | --- | --- | --- | --- | --- |
 | 2027-01-01 | [Willowdale video models by production use](2027-01-01-willowdale-video-model-comparison-1749.md) | study | Hosted-only and local-capable video models across 64 retained Willowdale clips, including Mac feasibility and costs (#1749) | historical |
 | 2027-01-01 | [Willowdale Day One — two scenes told through play](2027-01-01-willowdale-scene-pairs-1749.md) | study | Willowdale Day One west window and interrupted water matched edits (#1749, #143) | historical |
+| 2027-01-01 | [Willowdale Day One — time to follow the action](2027-01-01-willowdale-narrative-pace-1749.md) | study | Gameplay timing and narration in the revised Willowdale Day One episode (#1749, #143) | historical |
 | 2027-01-01 | [Willowdale hearth — directing a continuous action](2027-01-01-willowdale-hearth-scene-direction-1749.md) | study | Willowdale hearth direction, seven initial generations, two H3 and two HappyWan takes, prior edits and a matched narration comparison (#1749) | historical |
 | 2027-01-01 | [Willowdale Episode Two — following the action](2027-01-01-willowdale-gameplay-continuity-1749.md) | review | Willowdale Episode Two feedback, changes, scene comparisons and the 21-second west window gameplay trial (#1749) | historical |
 | 2027-01-01 | [Willowdale Day One — Out of the Dark through play](2027-01-01-willowdale-day-one-play-1749.md) | study | Willowdale Day One gameplay edit, voice pickups and full production checks (#1749, #143) | historical |

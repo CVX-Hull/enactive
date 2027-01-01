@@ -3094,6 +3094,20 @@
       },
       "visibility": "private"
     },
+    "m20-willowdale-narrative-pace-1749": {
+      "availability": "present",
+      "bytes": 2231774922,
+      "cited_by": [
+        "docs/acceptance/2027-01-01-willowdale-narrative-pace-1749.md"
+      ],
+      "files": 547,
+      "manifest_sha256": "7810872a5d8f2e353e74c074e04b39ad10fe68db3146a6f3dc169a64b58f0de6",
+      "note": "Willowdale Day One, full narrative-paced cut and three excerpts in episode/release, with original recording splits, source timing comparisons, draft failures and playback evidence.",
+      "sources": {
+        "episode": ".runtime/evaluations/willowdale-narrative-pace-1749"
+      },
+      "visibility": "private"
+    },
     "m20-willowdale-scene-pairs-1749": {
       "availability": "present",
       "bytes": 446087141,
