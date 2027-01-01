@@ -451,6 +451,104 @@ def test_razor_slit_hard_fail(timeline, pure_bundle):
         compile_timeline(mutant, folder / "slit.json", asset_root=folder, measurements=measurements)
 
 
+@pytest.mark.parametrize("world_changes", [False, True])
+def test_registered_gameplay_measures_source_not_camera_or_sidebar(tmp_path, theme_pack, world_changes):
+    from tools.story_video.gameplay_view import render_gameplay
+    from tools.story_video.schema import gameplay_crops
+    from tools.story_video.visual_compositor import _cinema_metrics
+
+    a, b = [0, 0, 128, 72], [16, 8, 144, 80]
+    captures = []
+    for index in range(4):
+        path = tmp_path / f"capture-{index}.png"
+        image = Image.new("RGB", (160, 100), ("black", "red", "blue", "green")[index] if world_changes else "black")
+        image.putpixel((155, 50), (index, 0, 0))
+        image.save(path)
+        captures.append({"image_path": str(path), "onset_frame": index * 15})
+    payload = {"frames": captures, "camera_path": [[a, b]] * 4}
+    shots = [{"kind": "gameplay_clip", "camera_verb": "TRACK", "start_frame": i * 60,
+              "end_frame": i * 60 + 60, "payload": {**payload, "frames": [
+                  dict(row, onset_frame=row["onset_frame"] + i * 60) for row in captures]}}
+             for i in range(4)]
+    sizes = [(160, 100)] * 4
+    assert len(gameplay_crops(payload, sizes)) == 8
+    for bad in ([], [[a, [0, 0, 122, 72]]] * 4, [[a, None]] * 4, [[a, [0, 0, 192, 108]]] * 4):
+        with pytest.raises(ContractError):
+            gameplay_crops(dict(payload, camera_path=bad), sizes)
+    with pytest.raises(ContractError, match="outside source_crop"):
+        gameplay_crops(dict(payload, source_crop=a), sizes)
+
+    _, midway = render_gameplay(shots[0], 10, theme_pack, {})
+    image, reset = render_gameplay(shots[0], 15, theme_pack, {})
+    assert 0 < midway[0]["source_box"][0] < 16
+    assert reset[0]["source_box"] == a
+    assert image.getpixel((640, 360)) == ((255, 0, 0) if world_changes else (0, 0, 0))
+    metrics = _cinema_metrics({"shots": shots, "total_frames": 240}, [], 0, .72,
+                              moving_frames=239, total_pairs=239)
+    assert metrics["raw_gameplay_pct"] == 1
+    assert metrics["max_consecutive_raw_gameplay_shots"] == 4
+    assert metrics["gameplay_clip_min_eff_fps"] == 2
+    assert metrics["low_cadence_gameplay_pct"] == (0 if world_changes else 1)
+    failures = audit.check_cinema_metrics({"cinema_metrics": metrics}, strict=True)["hard_failures"]
+    assert len(failures) == (0 if world_changes else 2)
+
+    # Hidden observations cannot turn a dissolve or dip into two visible views.
+    for transition, count, first_visible in (("dissolve", 11, 5), ("dip_to_dark", 21, 15)):
+        for onset in (first_visible, first_visible + 1):
+            pair = [captures[0], dict(captures[1], onset_frame=onset)]
+            cut = dict(shots[0], end_frame=30, transition_frames=count, transition_in=transition,
+                       payload={"frames": pair, "camera_path": [[a, b]] * 2})
+            view = _cinema_metrics({"shots": [cut], "total_frames": 30}, [], 0, .72)
+            assert view["low_cadence_gameplay_pct"] == (0 if world_changes and onset > first_visible else 1)
+
+    # A single still in a half-second shot also computes as two per second.
+    for i, shot in enumerate(shots):
+        shot.update(start_frame=15 * i, end_frame=15 * (i + 1))
+        shot["payload"].update(frames=[dict(captures[0], onset_frame=15 * i)], camera_path=[[a, b]])
+    short = _cinema_metrics({"shots": shots, "total_frames": 60}, [], 0, .72)
+    assert short["low_cadence_gameplay_pct"] == 1
+    assert short["max_consecutive_low_cadence_shots"] == 4
+
+
+def test_tracked_proof_keeps_its_source_visible(pure_bundle, theme_pack):
+    from tools.story_video.gameplay_view import render_gameplay
+    from tools.story_video.schema import validate_episode_direction
+
+    folder, episode, measurements, _ = pure_bundle
+    draft = copy.deepcopy(episode)
+    shot = draft["shots"][0]
+    shot["payload"].update(camera_path=[[[0, 0, 320, 180], [8, 4, 312, 175]]],
+                           proof_layout="dimmed_callout")
+    shot["camera_verb"] = "HOLD"
+    with pytest.raises(ContractError, match="requires TRACK"):
+        validate_episode_direction(draft)
+    shot["camera_verb"] = "TRACK"
+    path = compile_timeline(draft, folder / "tracked.json", asset_root=folder, measurements=measurements)
+    resolved = read_document(path)["shots"][0]
+    chip = resolved["payload"]["proof_chips"][0]
+    at = chip["onset_frame"]
+    assert all(row["role"] != "proof" for row in render_gameplay(resolved, at - 1, theme_pack, {})[1])
+    _, layout = render_gameplay(resolved, at, theme_pack, {})
+    rects = {row["role"]: row["rect"] for row in layout}
+    assert not audit._overlap(rects["proof"], rects["proof_source_roi"])
+    chip["roi"] = [32, 150, 99, 165]
+    _, lower = render_gameplay(resolved, at, theme_pack, {})
+    lower.append({"role": "subtitle", "rect": [78, 611, 553, 656]})
+    manifest = {"title_safe": list(audit.TITLE_SAFE), "shots": [
+        {"shot_id": resolved["shot_id"], "layout_states": [{"elements": lower}]}]}
+    failures = audit.check_layout_and_typography({"shots": [resolved]}, manifest)["hard_failures"]
+    assert any("subtitle overlaps proof_source_roi" in reason for reason in failures)
+    # Even an empty patch of a quote plate or chapter ribbon hides the source.
+    lower.pop()
+    for rect in ([800, 615, 861, 632], [90, 555, 120, 580]):
+        next(el for el in lower if el["role"] == "proof_source_roi")["rect"] = rect
+        failures = audit.check_layout_and_typography({"shots": [resolved]}, manifest)["hard_failures"]
+        assert any("reserved lower third" in reason for reason in failures)
+    chip["roi"] = [40, 10, 280, 170]
+    with pytest.raises(ContractError, match="cover its source"):
+        render_gameplay(resolved, at, theme_pack, {})
+
+
 @pytest.mark.parametrize("box", [[0, 0, 383, 640], [0, 0, 960, 255], [0, 0, 960, 399],
                                  [-1, 0, 700, 640], [0, 0, 961, 640]])
 def test_crop_rejects_unsafe_geometry(box):
@@ -662,6 +760,10 @@ def test_all_modes_share_animatic_and_encoded_timeline(episode_bundle, theme_pac
         assert preview["cinema_metrics"][key] == manifest["cinema_metrics"][key] == 1
     assert manifest["cinema_metrics"]["icon_count"] == 2
     assert preview["cinema_metrics"]["living_visual_pct"] == 1
+    # Structural requirements also apply to advisory-only cinema profiles.
+    del manifest["cinema_metrics"]["low_cadence_gameplay_pct"]
+    stale = audit.audit_post_render(path, target / "episode.mp4", manifest, master_wav=wav)
+    assert any(row["message"] == "unsupported render manifest" for row in stale["hard_failures"])
 
 
 def test_full_bleed_panel_requires_receipt_for_rendered_image(timeline):
@@ -2880,6 +2982,7 @@ def test_cinema_motion_dense_clips_animated_maps_and_new_icons(tmp_path, theme_p
         "living_visual_pct": 0.5, "max_static_hold_s": 7.5, "moving_frame_pct": 0.4,
         "asl_s": 10.0, "hold_verb_pct": 0.5, "raw_gameplay_pct": 0.6,
         "max_consecutive_raw_gameplay_shots": 4, "gameplay_clip_min_eff_fps": 1.0,
+        "low_cadence_gameplay_pct": 0.6, "max_consecutive_low_cadence_shots": 4,
     }}
     assert not audit.check_cinema_metrics(bad_manifest, strict=False)["hard_failures"]
     assert len(audit.check_cinema_metrics(bad_manifest, strict=False)["advisories"]) == 8
@@ -3125,7 +3228,7 @@ def test_review_regressions_layers_timeline_audits_and_geometry(tmp_path, pure_b
         "moving_frame_pct": None, "asl_s": None, "hold_verb_pct": None,
         "raw_gameplay_pct": None, "max_consecutive_raw_gameplay_shots": None,
     }}
-    assert len(audit.check_cinema_metrics(none_mf, strict=True)["hard_failures"]) == 5
+    assert len(audit.check_cinema_metrics(none_mf, strict=True)["hard_failures"]) == 7
     dup_a = folder / "dup_a.png"
     dup_b = folder / "dup_b.png"
     Image.new("RGB", (64, 64), "#112233").save(dup_a)

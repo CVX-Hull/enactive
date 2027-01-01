@@ -74,6 +74,17 @@ See the [in-force owner decisions](decisions/owner-decisions.md#in-force) for
 specific spending approvals and their conditions. Record other spend outside a
 study in the dated record for that work.
 
+## Project speech
+
+Under the [standing speech decision](decisions/owner-decisions.md#project-speech-quota-2027-01-01),
+the lead may synthesize and revise project speech with ElevenLabs at their
+discretion while it fits within the available quota. Check remaining capacity
+for admission and record the scope and actual submissions with the work.
+Send only the intended lines and synthesis settings. No separate character
+approval is needed. Stop before overage if capacity runs out or cannot be
+established. Paid top-ups, subscription changes and unrelated exports remain
+outside this permission. This is separate from gameplay spending.
+
 ## Engineering decision and merge delegation
 
 The lead may design within the charter, [delegate under S-AGENT](standards/agents.md),

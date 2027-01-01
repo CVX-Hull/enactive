@@ -11,8 +11,8 @@ import numpy as np
 from .media_probe import capture_dimensions, image_source, probe_media, video_has_audio
 from .schema import (
     FPS, FONT_SIZES, GAMEPLAY_KINDS, OVERLAY_KINDS, PANEL_VIDEO_FIELDS, SAMPLE_RATE, SIZE,
-    SUBTITLE, TITLE_SAFE, ContractError, clock_le, load_timeline, nonempty, read_document,
-    require, sha256, validate_box, validate_crop_sanity, validate_entity_registry,
+    STAGE, SUBTITLE, TITLE_SAFE, ContractError, clock_le, load_timeline, nonempty, read_document,
+    require, sha256, validate_box, gameplay_crops, validate_entity_registry,
     validate_panel_brief, validate_video_audit_receipt, write_json,
 )
 
@@ -605,8 +605,7 @@ def check_crop_sanity(timeline):
             continue
         payload = shot["payload"]
         try:
-            for size in capture_dimensions(shot):
-                x, y, r, b = validate_crop_sanity(payload.get("source_crop"), size)
+            for (x, y, r, b), size in gameplay_crops(payload, capture_dimensions(shot)):
                 ratios.extend(((r-x)/size[0], (b-y)/size[1]))
             for chip in payload.get("proof_chips", []):
                 validate_box(chip["roi"], "proof ROI", image_source(chip["source_path"]).size)
@@ -741,6 +740,7 @@ def check_layout_and_typography(timeline, manifest=None):
         failures.add("manifest shot sequence differs from the compiled timeline")
     background = {"full_bleed_art", "terrain_map", "atmospheric_flank", "world_viewport"}
     guides = {"proof_source_roi", "leader", "viewport_matte"}
+    tracked = {s["shot_id"] for s in timeline["shots"] if "camera_path" in s["payload"]}
     for shot in manifest["shots"]:
         shot_id = shot["shot_id"]
         if not shot["layout_states"]:
@@ -768,6 +768,9 @@ def check_layout_and_typography(timeline, manifest=None):
                         failures.add(f"{shot_id}: visual guide {role} extends beyond canvas")
                     if role == "proof_source_roi":
                         roi_rects.append(rect)
+                        # Quote plates and chapter ribbons extend past their text bounds.
+                        if shot_id in tracked and rect[3] > STAGE[3]:
+                            failures.add(f"{shot_id}: tracked source enters the reserved lower third")
                     continue
                 if not _inside(rect, TITLE_SAFE):
                     failures.add(f"{shot_id}: Title-Safe violation {rect}")
@@ -832,9 +835,13 @@ def check_layout_and_typography(timeline, manifest=None):
                 fill = card.get("content_fill_ratio")
                 if fill is not None and fill < 0.35:
                     advisories.add(f"{shot_id}: card content fill {fill:.2f} (< 0.35)")
-            for proof_rect in proof_rects:
-                if any(_overlap(proof_rect, roi_rect) for roi_rect in roi_rects):
-                    failures.add(f"{shot_id}: proof overlaps proof_source_roi")
+            for element in state["elements"] if roi_rects else ():
+                role = element["role"]
+                if role in background or role in guides:
+                    continue
+                if (role == "proof" or shot_id in tracked) and any(
+                        _overlap(element["rect"], roi_rect) for roi_rect in roi_rects):
+                    failures.add(f"{shot_id}: {role} overlaps proof_source_roi")
             for i, left in enumerate(proof_rects):
                 for right in proof_rects[i + 1:]:
                     if _overlap(left, right):
@@ -849,6 +856,7 @@ def check_cinema_metrics(manifest, *, strict=False):
         for required_key in (
             "moving_frame_pct", "asl_s", "hold_verb_pct",
             "raw_gameplay_pct", "max_consecutive_raw_gameplay_shots",
+            "low_cadence_gameplay_pct", "max_consecutive_low_cadence_shots",
         ):
             if metrics.get(required_key) is None:
                 issues.append(f"missing required cinema metric {required_key}")
@@ -862,12 +870,12 @@ def check_cinema_metrics(manifest, *, strict=False):
         issues.append(f"average shot length {metrics['asl_s']:.2f}s exceeds 8.5 seconds")
     if metrics.get("hold_verb_pct") is not None and metrics["hold_verb_pct"] > 0.35:
         issues.append(f"HOLD camera verb covers {metrics['hold_verb_pct']:.1%} (> 35%)")
-    if metrics.get("raw_gameplay_pct") is not None and metrics["raw_gameplay_pct"] > 0.45:
-        issues.append(f"raw gameplay covers {metrics['raw_gameplay_pct']:.1%} (> 45%)")
-    if (metrics.get("max_consecutive_raw_gameplay_shots") is not None
-            and metrics["max_consecutive_raw_gameplay_shots"] > 3):
+    if metrics.get("low_cadence_gameplay_pct") is not None and metrics["low_cadence_gameplay_pct"] > 0.45:
+        issues.append(f"low-cadence gameplay covers {metrics['low_cadence_gameplay_pct']:.1%} (> 45%)")
+    if (metrics.get("max_consecutive_low_cadence_shots") is not None
+            and metrics["max_consecutive_low_cadence_shots"] > 3):
         issues.append(
-            f"consecutive raw gameplay run {metrics['max_consecutive_raw_gameplay_shots']} exceeds 3 shots"
+            f"consecutive low-cadence gameplay run {metrics['max_consecutive_low_cadence_shots']} exceeds 3 shots"
         )
     if (metrics.get("gameplay_clip_min_eff_fps") is not None
             and metrics["gameplay_clip_min_eff_fps"] < 2.0):
@@ -1008,7 +1016,10 @@ def audit_post_render(timeline_path, mp4_path, manifest, *, master_wav=None, out
     video = [row for row in media if row["codec_type"] == "video"]
     audio = [row for row in media if row["codec_type"] == "audio"]
     failures = []
-    if manifest.get("schema") != "render_manifest/2":
+    if manifest.get("schema") != "render_manifest/2" or any(
+        manifest["cinema_metrics"].get(key) is None
+        for key in ("low_cadence_gameplay_pct", "max_consecutive_low_cadence_shots")
+    ):
         failures.append("unsupported render manifest")
     if manifest["timeline_sha256"] != sha256(timeline_path) or manifest["mp4_sha256"] != sha256(mp4_path):
         failures.append("render artifact digest mismatch")
