@@ -10,8 +10,8 @@ scope: 'Willowdale Day One house search, narration and matched audiovisual revie
 
 ## At a glance
 
-**The new cut runs 5 min 34.8 s.** The house search through filling the
-jug takes 44.63 s, up from 18.40 s in the [previous cut](2027-01-01-willowdale-narrative-pace-1749.md).
+**The new cut runs 5 min 34.8 s.** The house search through collecting
+a jug of untreated water takes 44.63 s, up from 18.40 s in the [previous cut](2027-01-01-willowdale-narrative-pace-1749.md).
 The supper illustration now lasts 9.90 s. The episode still uses selected
 game observations. [#1749](https://github.com/CVX-Hull/enactive/issues/1749)
 remains open for the owner to judge the whole episode.
@@ -81,6 +81,16 @@ The [local evidence manifest](../../data/evidence/m20-willowdale-house-and-voice
 identifies the private pack. Its README describes offline reconstruction
 with the compiler at `af103594`. The draft and release mixes differed after
 the picture changes. The release was frozen, measured and reviewed separately.
+
+Readback uses the sealed pack and the original evidence store. To render
+again, use the original Mac workspace and restore the inputs at the paths
+in the README. Keep the theme’s Georgia, Georgia Bold, Arial and Menlo fonts
+and the separately retained icon atlas at
+`.runtime/evaluations/video-story-first-1475/stage2_v3_assets/craft_icons_4x4_pixel.jpg`.
+I restored the inputs, ran the plan, preview and mix offline, and reproduced
+the resolved timeline and master WAV byte for byte. I checked readback
+again with the staging directory absent. The replay check stopped before
+a second video encode.
 
 ```sh
 episode=.runtime/evidence/m20-willowdale-house-and-voice-1749/episode
