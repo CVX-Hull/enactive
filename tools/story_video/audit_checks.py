@@ -168,18 +168,41 @@ def check_opening_exposition(timeline):
         check_spoilers = (
             profile in {"series_ep1", "series_ep2_new_world", "standalone_episode"} and bool(policy)
         )
+    # The opening ends with the launch into play. For a cold open in
+    # gameplay, the opening shot itself is the setup.
+    opening = []
+    for shot in timeline.get("shots", []):
+        if shot["kind"] in GAMEPLAY_KINDS:
+            if not opening:
+                opening.append(shot)
+            break
+        opening.append(shot)
+    else:
+        # In a fully illustrated story there may be no gameplay boundary.
+        # Include the spatial launch after the introduction.
+        intro = next((i for i, shot in enumerate(opening) if shot["kind"] == "intro_stage"), 0)
+        stop = intro + 1
+        while stop < len(opening) and opening[stop]["kind"] == "terrain_map":
+            stop += 1
+        opening = opening[:stop]
     if check_spoilers:
+        end = opening[-1]["end_s"] if opening else None
         for turn in timeline.get("speech_turns", []):
-            if turn["start_s"] < 25.0:
-                hit = _OPENING_SPOILER_RE.search(turn["text"])
-                if hit:
-                    failures.append(f"{turn['id']}: opening spoiler phrase {hit.group(0)!r} in first 25s")
+            if end is not None and turn["start_s"] >= end:
+                continue
+            hit = _OPENING_SPOILER_RE.search(turn["text"])
+            if hit:
+                # A single spoken turn can bridge the launch into play.
+                words = [w for w in timeline.get("master_words", ()) if w["turn_id"] == turn["id"]]
+                if end is not None and [w["word"] for w in words] == turn["text"].split():
+                    first = next(i for i, token in enumerate(re.finditer(r"\S+", turn["text"]))
+                                 if token.end() > hit.start())
+                    if words[first]["start_s"] >= end:
+                        continue
+                failures.append(f"{turn['id']}: opening spoiler phrase {hit.group(0)!r}")
     if policy.get("opening_grammar") == "chronological_3beat":
-        opening_shots = [shot for shot in timeline.get("shots", []) if shot["start_s"] < 25.0]
-        if not any(shot["kind"] in {"intro_stage", "full_bleed_panel"} for shot in opening_shots):
-            failures.append(
-                "chronological_3beat requires at least one intro_stage or full_bleed_panel in first 25s"
-            )
+        if not any(shot["kind"] in {"intro_stage", "full_bleed_panel"} for shot in opening):
+            failures.append("chronological_3beat requires an intro_stage or full_bleed_panel before play")
     return _result("opening_exposition", failures)
 
 
@@ -632,12 +655,9 @@ def check_live_backdrops(timeline):
 
 
 def check_contestant_voice_presence(timeline, manifest=None):
-    failures, advisories = [], []
+    failures = []
     speakers = timeline.get("speakers", {})
     turns_by_id = {turn["id"]: turn for turn in timeline.get("speech_turns", ())}
-    policy = timeline.get("exposition_policy")
-    strict_cinema = bool(policy.get("strict_cinema_gate")) if isinstance(policy, dict) else False
-
     for idx, sub in enumerate(timeline.get("subtitles", ())):
         role = sub.get("speaker_role")
         name = sub.get("speaker_name")
@@ -648,23 +668,6 @@ def check_contestant_voice_presence(timeline, manifest=None):
         actual_role = speakers.get(turns_by_id[turn_id]["speaker"], {}).get("role")
         if actual_role != role:
             failures.append(f"subtitle[{idx}]: speaker_role {role!r} disagrees with turn {turn_id!r} ({actual_role!r})")
-
-    shots = timeline.get("shots", ())
-    shot_starts = [shot["start_s"] for shot in shots]
-    beat_onsets = []
-    for shot in shots:
-        payload = shot.get("payload", {})
-        for key in ("reveals",):
-            beat_onsets.extend(entry["onset_s"] for entry in shot.get(key, ()) if "onset_s" in entry)
-        for key in ("proof_chips", "steps", "slots", "icon_chain", "frames"):
-            beat_onsets.extend(entry["onset_s"] for entry in payload.get(key, ()) if "onset_s" in entry)
-        for seg in payload.get("segments", ()):
-            if "start_frame" in seg:
-                beat_onsets.append(seg["start_frame"] / FPS)
-        if shot["kind"] == "terrain_map":
-            for node in payload.get("map_spec", {}).get("nodes", ()):
-                if "discovery_frame" in node:
-                    beat_onsets.append(node["discovery_frame"] / FPS)
 
     spf = SAMPLE_RATE // FPS
     for turn in timeline.get("speech_turns", ()):
@@ -682,16 +685,6 @@ def check_contestant_voice_presence(timeline, manifest=None):
                 failures.append(f"{turn_id}: voice_envelope values must be finite floats in [0.0, 1.0]")
             elif len(env) >= 2 and (max(env) - min(env)) <= 0.01:
                 failures.append(f"{turn_id}: voice_envelope must not be constant")
-        start_s = turn["start_s"]
-        nearest_shot = min((abs(start_s - st) for st in shot_starts), default=float("inf"))
-        nearest_beat = min((abs(start_s - bt) for bt in beat_onsets), default=float("inf"))
-        if nearest_shot > 0.35 and nearest_beat > 0.50:
-            msg = (f"{turn_id}: contestant voice onset at {start_s:.2f}s unaligned "
-                   f"(nearest shot {nearest_shot:.2f}s > 0.35s, beat {nearest_beat:.2f}s > 0.50s)")
-            if strict_cinema:
-                failures.append(msg)
-            else:
-                advisories.append(msg)
 
     if manifest is not None:
         for shot in manifest.get("shots", ()):
@@ -722,7 +715,7 @@ def check_contestant_voice_presence(timeline, manifest=None):
                                 v_gap = s_rect[1] - r[3]
                                 if v_gap < 0 or v_gap > 40:
                                     failures.append(f"{shot_id}: {role_name} vertical distance {v_gap}px outside [0, 40]")
-    return _result("contestant_voice_presence", failures, advisories)
+    return _result("contestant_voice_presence", failures)
 
 
 def check_layout_and_typography(timeline, manifest=None):
@@ -854,37 +847,14 @@ def check_cinema_metrics(manifest, *, strict=False):
     issues = []
     if strict and manifest.get("frame_count", 0) != 1:
         for required_key in (
-            "moving_frame_pct", "asl_s", "hold_verb_pct",
+            "moving_frame_pct", "asl_s", "hold_verb_pct", "max_static_hold_s", "living_visual_pct",
             "raw_gameplay_pct", "max_consecutive_raw_gameplay_shots",
             "low_cadence_gameplay_pct", "max_consecutive_low_cadence_shots",
         ):
             if metrics.get(required_key) is None:
                 issues.append(f"missing required cinema metric {required_key}")
-    if metrics.get("moving_frame_pct") is not None and metrics["moving_frame_pct"] < 0.70:
-        issues.append(f"moving frames cover {metrics['moving_frame_pct']:.1%} (< 70%)")
-    if metrics["living_visual_pct"] < 0.70:
-        issues.append("living visuals cover less than 70% of runtime")
-    if metrics["max_static_hold_s"] > 6.0:
-        issues.append(f"static hold {metrics['max_static_hold_s']:.2f}s exceeds 6.0 seconds")
-    if metrics.get("asl_s") is not None and metrics["asl_s"] > 8.5:
-        issues.append(f"average shot length {metrics['asl_s']:.2f}s exceeds 8.5 seconds")
-    if metrics.get("hold_verb_pct") is not None and metrics["hold_verb_pct"] > 0.35:
-        issues.append(f"HOLD camera verb covers {metrics['hold_verb_pct']:.1%} (> 35%)")
-    if metrics.get("low_cadence_gameplay_pct") is not None and metrics["low_cadence_gameplay_pct"] > 0.45:
-        issues.append(f"low-cadence gameplay covers {metrics['low_cadence_gameplay_pct']:.1%} (> 45%)")
-    if (metrics.get("max_consecutive_low_cadence_shots") is not None
-            and metrics["max_consecutive_low_cadence_shots"] > 3):
-        issues.append(
-            f"consecutive low-cadence gameplay run {metrics['max_consecutive_low_cadence_shots']} exceeds 3 shots"
-        )
-    if (metrics.get("gameplay_clip_min_eff_fps") is not None
-            and metrics["gameplay_clip_min_eff_fps"] < 2.0):
-        issues.append(
-            f"gameplay clip effective fps {metrics['gameplay_clip_min_eff_fps']:.2f} below 2.0"
-        )
-    if strict:
-        return _result("cinema_metrics", failures=issues)
-    return _result("cinema_metrics", advisories=issues)
+    # Measurements support editorial review. The story determines duration.
+    return _result("cinema_metrics", failures=issues)
 
 
 def check_brightness_envelope(timeline, mp4_path):

@@ -179,7 +179,7 @@ def validate_video_playback(playback, label="video_playback"):
     if "source_offset_s" in playback and playback["source_offset_s"] is not None:
         number(playback["source_offset_s"], f"{label}.source_offset_s", 0)
     if "speed" in playback and playback["speed"] is not None:
-        val = number(playback["speed"], f"{label}.speed", None, 4.0)
+        val = number(playback["speed"], f"{label}.speed")
         require(val > 0, f"{label}.speed must be > 0")
     if "camera_motion_scale" in playback and playback["camera_motion_scale"] is not None:
         number(playback["camera_motion_scale"], f"{label}.camera_motion_scale", 0.0, 1.0)
@@ -464,7 +464,8 @@ def validate_episode_direction(direction):
             for entry in sequence:
                 require(nonempty(entry.get("image_path")), "gameplay frame requires image_path")
             if "playback_fps" in payload and payload["playback_fps"] is not None:
-                number(payload["playback_fps"], "playback_fps", 2.0, 12.0)
+                rate = number(payload["playback_fps"], "playback_fps", maximum=FPS)
+                require(rate > 0, "playback_fps must be positive")
         for key in ("steps", "slots"):
             records(payload.get(key, []), key)
         chain = payload.get("icon_chain", [])

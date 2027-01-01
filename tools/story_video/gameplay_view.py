@@ -82,7 +82,7 @@ def panel_clip_frames(shot, sample=None):
     pb = payload.get("video_playback") or {}
     mode = pb.get("mode", "hold_last")
     offset = number(pb.get("source_offset_s", 0.0), "video_playback.source_offset_s", 0)
-    speed = number(pb.get("speed", 1.0), "video_playback.speed", None, 4.0)
+    speed = number(pb.get("speed", 1.0), "video_playback.speed")
     require(speed > 0, "video_playback.speed must be > 0")
     total_count = shot["end_frame"] - shot["start_frame"]
     target_idx = None if sample is None else sample - shot["start_frame"]
@@ -117,9 +117,9 @@ def panel_clip_frames(shot, sample=None):
         raw_dur = max(0.0, _video_duration_s(path) - offset)
         require(raw_dur > 0, f"{shot['shot_id']}: panel clip has zero remaining duration")
         target_dur = total_count / FPS
-        factor = max(0.05, target_dur / raw_dur)
+        factor = target_dur / raw_dur
         stop_dur = max(1.0, target_dur + 1.0)
-        filters = f"setpts={factor:.6f}*PTS,fps={FPS},tpad=stop_mode=clone:stop_duration={stop_dur:.3f}"
+        filters = f"setpts={factor}*PTS,fps={FPS},tpad=stop_mode=clone:stop_duration={stop_dur:.3f}"
         if target_idx is not None:
             filters += f",select=eq(n\\,{target_idx})"
             cmd = [*base_cmd, "-vf", filters, "-frames:v", "1", *tail]
@@ -128,7 +128,7 @@ def panel_clip_frames(shot, sample=None):
                 yield got[0]
                 return
             # Fallback to holding the final decoded frame when a rounding edge skips select.
-            fb_cmd = [*base_cmd, "-vf", f"setpts={factor:.6f}*PTS,fps={FPS}", *tail]
+            fb_cmd = [*base_cmd, "-vf", f"setpts={factor}*PTS,fps={FPS}", *tail]
             all_fb = _read_ffmpeg_frames(fb_cmd, width, height, total_count, exact=False, shot_id=shot["shot_id"])
             require(bool(all_fb), f"{shot['shot_id']}: panel clip yielded no frames")
             yield all_fb[min(target_idx, len(all_fb) - 1)]

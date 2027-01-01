@@ -247,13 +247,12 @@ def compile_timeline(direction, output_path, *, asset_root=None, measurements=No
                 default = left
                 if key == "frames" and i:
                     if use_playback_fps:
-                        step_f = max(1, round(FPS / number(playback_fps, "playback_fps", 2.0, 12.0)))
-                        avail = end_frame - start_frame
-                        if (len(entries) - 1) * step_f >= avail:
-                            require(avail >= len(entries), f"{shot_id}: too many frames for shot duration")
-                            target_f = start_frame + i * (avail - 1) // (len(entries) - 1)
-                        else:
-                            target_f = start_frame + i * step_f
+                        # Round each absolute onset once. Never squeeze a requested
+                        # cadence into a short narration gap or let rounding accumulate.
+                        offset = i * FPS / playback_fps
+                        require(math.isfinite(offset) and round(offset) < end_frame - start_frame,
+                                f"{shot_id}: playback_fps needs more time for the selected captures")
+                        target_f = start_frame + round(offset)
                         default = target_f * SAMPLES_PER_FRAME
                     else:
                         default = (start_frame + i * (end_frame - start_frame) // len(entries)) * SAMPLES_PER_FRAME
