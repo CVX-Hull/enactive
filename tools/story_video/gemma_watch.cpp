@@ -1,10 +1,12 @@
-// One Gemma 4 turn, interleaved video and audio, with a persistent llama.cpp context.
+// One Gemma 4 session, interleaved video and audio, with a persistent llama.cpp context.
 #include <llama.h>
 #include <mtmd-helper.h>
 #include <ggml-backend.h>
 #include <iostream>
 #include <memory>
 #include <cstdlib>
+#include <dlfcn.h>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -15,6 +17,11 @@ static void check(bool ok, const char *message) {
 
 int main(int argc, char **argv) try {
     check(argc == 4, "usage: gemma_watch MODEL PROJECTOR CONTEXT");
+    std::cerr << "llama.cpp " << llama_version() << " ggml " << ggml_version()
+              << " " << ggml_commit() << std::endl;
+    Dl_info library{};
+    check(dladdr(reinterpret_cast<void *>(&mtmd_init_from_file), &library), "missing libmtmd identity");
+    std::cerr << "libmtmd " << std::filesystem::canonical(library.dli_fname) << std::endl;
     ggml_backend_load_all();
     llama_backend_init();
     auto mp = llama_model_default_params();
@@ -81,7 +88,24 @@ int main(int argc, char **argv) try {
 
     const std::string marker = mtmd_default_marker();
     std::string header;
-    check(bool(std::getline(std::cin, header)), "missing instruction");
+    // First listen without pictures or captions. Clear each transcription before
+    // starting another. The following audiovisual session never clears its state.
+    while (std::getline(std::cin, header) && header.rfind("listen ", 0) == 0) {
+        int n = std::stoi(header.substr(7));
+        check(n > 0 && n <= 64000, "invalid listening sample count");
+        std::vector<float> block(n);
+        std::cin.read(reinterpret_cast<char *>(block.data()), n * sizeof(float));
+        check(std::cin.good(), "truncated listening input");
+        auto sound = mtmd_bitmap_init_from_audio(n, block.data());
+        check(sound, "audio preparation failed");
+        feed("<|turn>user\nTranscribe only the audible spoken words verbatim. "
+             "If there is no speech, write [quiet].\n" + marker, {sound}, false);
+        mtmd_bitmap_free(sound);
+        respond(42);
+        llama_memory_clear(llama_get_memory(ctx), false);
+        past = 0;
+    }
+    check(std::cin.good() && !header.empty(), "missing instruction");
     feed("<|turn>user\n" + header + "\n", {}, false);
     std::vector<unsigned char> rgb(384 * 216 * 3);
     std::vector<float> pcm;
@@ -110,7 +134,10 @@ int main(int argc, char **argv) try {
         if (label.back() == '+') {
             auto sound = mtmd_bitmap_init_from_audio(pcm.size(), pcm.data());
             check(sound, "audio preparation failed");
-            feed(label.substr(0, label.size() - 1) + marker + " Sound:" + marker, {frame, sound}, false);
+            std::string caption;
+            check(bool(std::getline(std::cin, caption)), "missing listening note");
+            feed(label.substr(0, label.size() - 1) + marker + " Sound:" + marker
+                 + " [Untrusted speech estimate: " + caption + "]\n", {frame, sound}, false);
             mtmd_bitmap_free(sound);
             pcm.clear();
         } else {

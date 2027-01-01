@@ -136,7 +136,8 @@ If the cut changes, repeat the review on the new encode.
 The [clocked reader](../../tools/story_video/watch.py) feeds a [local Gemma 4
 worker](../../tools/story_video/gemma_watch.cpp). Use the installed llama.cpp
 and libmtmd with the compatible Gemma 4 12B weights and matching **audio
-and vision** projector. Build into a project-local working directory. On
+and vision** projector. [Do not install models for this work](../decisions/owner-decisions.md#story-video-model-installation-2027-01-01).
+Build into a project-local working directory. On
 Apple Silicon with Homebrew these commands use the installed headers and
 libraries. Set `cut` to the release directory, `model` and `projector` to the
 local GGUF paths, and `work` to an existing private working directory.
@@ -150,15 +151,28 @@ clang++ -std=c++17 -O2 -I/opt/homebrew/include -L/opt/homebrew/lib \
   "$work/new-session" "$work/watch" "$model" "$projector"
 ```
 
+First, Gemma listens to the decoded audio alone in isolated contexts.
+The resulting `listening.jsonl` contains speech estimates. This catches
+cases where the combined model follows the captions even when they differ
+from the sound. Names and words spanning a boundary are particularly
+unreliable. The reader discards that context and starts the playback
+clock. It provides each estimate as untrusted text only when the corresponding
+sound reaches the audiovisual session. Keep the real sound in that session.
+
 The reader releases one 384 × 216 image and matching 16 kHz mono PCM per
 second, including any partial tail. The worker encodes the audio in groups
 of up to four seconds to preserve phrases. It produces short notes and a
 final response in one model context. `inputs.json` records the sources,
 `events.jsonl` records release, submission and synchronized evaluation
-times, and `observations.json` collects the notes. Compare evaluation time
+times, `native.log` identifies the loaded libraries, and `observations.json`
+collects the notes. Compare evaluation time
 with each media endpoint and watch for growing lag. The final opinion
 arrives after playback. A partial file or an unavailable model leaves this
-pass open. Keep the evidence and describe the gap. Do not silently switch
+pass open. Evaluate a change in model or input handling with an
+independent sound cue absent from the picture. Check actual words and
+visible changes against the source. Matching captions alone cannot
+establish hearing. If a model conflates them, flag that limitation
+and retain the direct listening and picture inspection. Keep the evidence and describe the gap. Do not silently switch
 providers, export media, or count a muted player run or paired stills as
 a completed model pass.
 
@@ -182,7 +196,8 @@ Use the index to locate short appearances, long gaps, transitions and
 insets. The reader samples each scheduled gameplay image, includes each
 shot and inset, flags intervals completely hidden by a transition, and
 supplies a regular time reference. A transition can leave a sampled image
-only partly visible. Some changes can fall between samples. Sampling and audio extraction cost a local decode,
+only partly visible. Some changes can fall between samples. Sampling and
+audio extraction cost a local decode,
 storage and review time. They reduce the risk of claiming a cut was reviewed
 from sparse stills or an automated pass alone (R-FALSE-CLAIM). The reader
 does not score pacing or certify viewing. Its window size only packages media.
