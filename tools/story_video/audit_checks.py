@@ -12,7 +12,7 @@ from .media_probe import capture_dimensions, image_source, probe_media, video_ha
 from .schema import (
     FPS, FONT_SIZES, GAMEPLAY_KINDS, OVERLAY_KINDS, PANEL_VIDEO_FIELDS, SAMPLE_RATE, SIZE,
     SUBTITLE, TITLE_SAFE, ContractError, clock_le, load_timeline, nonempty, read_document,
-    require, sha256, validate_box, validate_crop_sanity, validate_entity_registry,
+    require, sha256, validate_box, gameplay_crops, validate_entity_registry,
     validate_panel_brief, validate_video_audit_receipt, write_json,
 )
 
@@ -605,8 +605,7 @@ def check_crop_sanity(timeline):
             continue
         payload = shot["payload"]
         try:
-            for size in capture_dimensions(shot):
-                x, y, r, b = validate_crop_sanity(payload.get("source_crop"), size)
+            for (x, y, r, b), size in gameplay_crops(payload, capture_dimensions(shot)):
                 ratios.extend(((r-x)/size[0], (b-y)/size[1]))
             for chip in payload.get("proof_chips", []):
                 validate_box(chip["roi"], "proof ROI", image_source(chip["source_path"]).size)
@@ -849,6 +848,7 @@ def check_cinema_metrics(manifest, *, strict=False):
         for required_key in (
             "moving_frame_pct", "asl_s", "hold_verb_pct",
             "raw_gameplay_pct", "max_consecutive_raw_gameplay_shots",
+            "low_cadence_gameplay_pct", "max_consecutive_low_cadence_shots",
         ):
             if metrics.get(required_key) is None:
                 issues.append(f"missing required cinema metric {required_key}")
@@ -862,12 +862,12 @@ def check_cinema_metrics(manifest, *, strict=False):
         issues.append(f"average shot length {metrics['asl_s']:.2f}s exceeds 8.5 seconds")
     if metrics.get("hold_verb_pct") is not None and metrics["hold_verb_pct"] > 0.35:
         issues.append(f"HOLD camera verb covers {metrics['hold_verb_pct']:.1%} (> 35%)")
-    if metrics.get("raw_gameplay_pct") is not None and metrics["raw_gameplay_pct"] > 0.45:
-        issues.append(f"raw gameplay covers {metrics['raw_gameplay_pct']:.1%} (> 45%)")
-    if (metrics.get("max_consecutive_raw_gameplay_shots") is not None
-            and metrics["max_consecutive_raw_gameplay_shots"] > 3):
+    if metrics.get("low_cadence_gameplay_pct") is not None and metrics["low_cadence_gameplay_pct"] > 0.45:
+        issues.append(f"low-cadence gameplay covers {metrics['low_cadence_gameplay_pct']:.1%} (> 45%)")
+    if (metrics.get("max_consecutive_low_cadence_shots") is not None
+            and metrics["max_consecutive_low_cadence_shots"] > 3):
         issues.append(
-            f"consecutive raw gameplay run {metrics['max_consecutive_raw_gameplay_shots']} exceeds 3 shots"
+            f"consecutive low-cadence gameplay run {metrics['max_consecutive_low_cadence_shots']} exceeds 3 shots"
         )
     if (metrics.get("gameplay_clip_min_eff_fps") is not None
             and metrics["gameplay_clip_min_eff_fps"] < 2.0):

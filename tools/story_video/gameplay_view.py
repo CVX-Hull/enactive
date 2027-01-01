@@ -426,6 +426,39 @@ def _draw_viewport_frame(image, layout, vp_rect):
                    "role": "viewport_matte"})
 
 
+def _tracked_view(shot, frame, theme, source, index, has_ribbon):
+    """Interpolate only within a capture. The next capture has its own registration."""
+    payload = shot["payload"]
+    entries = payload.get("frames") or [payload]
+    entry = entries[index]
+    start = entry.get("onset_frame", shot["start_frame"])
+    end = entries[index + 1]["onset_frame"] if index + 1 < len(entries) else shot["end_frame"]
+    t = (frame - start) / max(1, end - start)
+    a, b = payload["camera_path"][index]
+    rect = tuple(x + t * (y - x) for x, y in zip(a, b))
+    image = source.resize(SIZE, PIXEL, box=rect)
+    layout = [{"rect": [0, 0, *SIZE], "role": "world_viewport",
+               "proof_layout": "dimmed_callout", "source_box": list(rect),
+               "crop_ratios": [(rect[2] - rect[0]) / source.width,
+                               (rect[3] - rect[1]) / source.height]}]
+    for chip in payload.get("proof_chips", []):
+        if frame < chip["onset_frame"]:
+            continue
+        # Keep the magnification out of its source, even during zooms.
+        left, top = STAGE[0], STAGE[1] if has_ribbon else HEADER_BAND[1] + 4
+        if _same_path(chip["source_path"], entry["image_path"]):
+            visible = _roi_intersection(chip["roi"], rect)
+            if visible:
+                region = _map_roi_to_screen(visible, rect, (0, 0, *SIZE))
+                layout.append({"role": "proof_source_roi", "rect": list(region)})
+                if region[1] < top + 182:
+                    top = STAGE[3] - 180
+                    require(region[3] <= top, "tracked proof would cover its source ROI")
+        alpha = min(1.0, (frame - chip["onset_frame"] + 1) / 4)
+        _render_chip_card(image, layout, chip, theme, left, top, 820, 180, alpha=alpha)
+    return image, layout
+
+
 def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0),
                     roi_focus_t=0.0, has_ribbon=False, ribbon_end_x=0):
     del roi_focus_t
@@ -438,6 +471,8 @@ def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0)
     path = entry.get("image_path") if source is None else None
     if source is None:
         source = image_source(path)
+    if "camera_path" in payload:
+        return _tracked_view(shot, frame, theme, source, index, has_ribbon)
     crop = validate_crop_sanity(payload.get("source_crop"), source.size)
     world = source.crop(crop)
     tone = colors["dip"]

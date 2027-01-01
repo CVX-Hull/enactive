@@ -492,6 +492,15 @@ def validate_episode_direction(direction):
                         "proof origin_label must have one to four words")
             validate_box(chip["roi"], "proof ROI")
             number(chip.get("scale", 2), "proof scale", 1.8, 2.5)
+        if "camera_path" in payload:
+            require(kind in GAMEPLAY_KINDS and shot["camera_verb"] == "TRACK"
+                    and not payload.get("clip_path"),
+                    "camera_path requires TRACK on source images")
+            require(not chips or (len(chips) == 1 and payload.get("proof_layout") == "dimmed_callout"),
+                    "a camera path supports one inset in dimmed_callout layout")
+            require(not any(entry.get("caption") or entry.get("clock_label")
+                            for entry in payload.get("frames") or [payload]),
+                    "camera path captures cannot carry interface labels")
         if "source_crop" in payload:
             require(kind in GAMEPLAY_KINDS, "source_crop requires gameplay")
             validate_box(payload["source_crop"], "crop_sanity")
@@ -528,6 +537,30 @@ def validate_crop_sanity(source_crop, source_size):
             and 5 * max(w, h) <= 12 * min(w, h),
             "crop_sanity: capture must retain 40% of each dimension with aspect at most 2.4")
     return x, y, right, bottom
+
+
+def gameplay_crops(payload, dimensions):
+    """Check both ends of each linear camera move against its actual source."""
+    crops = []
+    path = payload.get("camera_path")
+    if "camera_path" in payload:
+        require(isinstance(path, list) and len(path) == len(dimensions),
+                "camera_path needs one move per capture")
+    for index, size in enumerate(dimensions):
+        bounds = validate_crop_sanity(payload.get("source_crop"), size)
+        if path is None:
+            crops.append((bounds, size))
+            continue
+        move = path[index]
+        require(isinstance(move, list) and len(move) == 2, "expected two camera rectangles")
+        for box in move:
+            require(isinstance(box, list), "expected a camera rectangle")
+            x, y, r, b = validate_crop_sanity(box, size)
+            require(bounds[0] <= x and bounds[1] <= y and r <= bounds[2] and b <= bounds[3],
+                    "camera rectangle outside source_crop")
+            require((r-x) * SIZE[1] == (b-y) * SIZE[0], "camera rectangle must match canvas aspect")
+            crops.append((box, size))
+    return crops
 
 
 def validate_theme_pack(theme):

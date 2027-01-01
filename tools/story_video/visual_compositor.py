@@ -4,6 +4,7 @@ import argparse
 import bisect
 from collections import deque
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -282,6 +283,26 @@ def _sheet(path, entries, width):
         sheet.save(stream, format="PNG")
 
 
+def _source_progress(shot):
+    """Measure captured changes, independent of the cut's pan, zoom and overlays."""
+    payload = shot["payload"]
+    frames = payload.get("frames")
+    if shot["kind"] != "gameplay_clip" or not frames or not payload.get("camera_path"):
+        return False
+    # Compare the same pixels throughout. Ignore HUD changes outside the view.
+    boxes = [box for move in payload["camera_path"] for box in move]
+    left, top, right, bottom = zip(*boxes)
+    common = (max(left), max(top), min(right), min(bottom))
+    if common[2] <= common[0] or common[3] <= common[1]:
+        return False
+    distinct = set()
+    for entry in frames:
+        image = image_source(entry["image_path"])
+        image = image.crop(common)
+        distinct.add(hashlib.sha256(image.tobytes()).digest())
+    return len(distinct) * FPS >= 2 * (shot["end_frame"] - shot["start_frame"])
+
+
 def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio, *,
                     moving_frames=None, total_pairs=None):
     shots = timeline["shots"]
@@ -291,6 +312,7 @@ def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio, *,
         if row.get("path") and row.get("sha256"):
             digest_by_path[str(Path(row["path"]).resolve())] = row["sha256"]
     max_raw_run = run = 0
+    limited_frames = limited_run = max_limited_run = 0
     eff_fps_values = []
     for shot in shots:
         if shot["kind"] in GAMEPLAY_KINDS:
@@ -298,6 +320,12 @@ def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio, *,
             max_raw_run = max(max_raw_run, run)
         else:
             run = 0
+        if shot["kind"] in GAMEPLAY_KINDS and not _source_progress(shot):
+            limited_frames += shot["end_frame"] - shot["start_frame"]
+            limited_run += 1
+            max_limited_run = max(max_limited_run, limited_run)
+        else:
+            limited_run = 0
         if shot["kind"] == "gameplay_clip" and shot["payload"].get("frames"):
             unique_digests = set()
             for entry in shot["payload"]["frames"]:
@@ -329,6 +357,8 @@ def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio, *,
         "raw_gameplay_pct": sum(shot["end_frame"] - shot["start_frame"] for shot in shots
                                 if shot["kind"] in GAMEPLAY_KINDS) / total,
         "max_consecutive_raw_gameplay_shots": max_raw_run,
+        "low_cadence_gameplay_pct": limited_frames / total,
+        "max_consecutive_low_cadence_shots": max_limited_run,
         "gameplay_clip_min_eff_fps": min(eff_fps_values) if eff_fps_values else None,
     }
 

@@ -16,7 +16,7 @@ import numpy as np
 from .media_probe import capture_dimensions, image_source
 from .schema import (
     ContractError, FPS, SAMPLE_RATE, TRANSITIONS, local_path, nonempty, number, read_document,
-    records, require, validate_box, validate_crop_sanity, validate_entity_registry,
+    records, require, validate_box, gameplay_crops, validate_entity_registry,
     validate_episode_direction,
 )
 
@@ -275,8 +275,7 @@ def compile_timeline(direction, output_path, *, asset_root=None, measurements=No
             require(earliest >= start_frame + payload.get("context_frames", 24),
                     f"{shot_id}: proof chip obscures the establishing beat")
         if shot["kind"] in {"gameplay_clip", "gameplay_spotlight"}:
-            for size in capture_dimensions(shot):
-                validate_crop_sanity(payload.get("source_crop"), size)
+            gameplay_crops(payload, capture_dimensions(shot))
             for chip in payload.get("proof_chips", []):
                 validate_box(chip["roi"], "proof ROI", image_source(chip["source_path"]).size)
         if shot["kind"] == "terrain_map":

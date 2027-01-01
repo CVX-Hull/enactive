@@ -25,14 +25,20 @@ Leave room for the viewer to see a result before the narrator explains its signi
 
 The offline compiler works from selected observations. Show what the game revealed,
 preserve order and acknowledge gaps. A camera move across one capture supplies no
-additional evidence of play. The compiler’s `TRACK` follows a
-declared travel vector within a shot. The [west window experiment](../acceptance/2027-01-01-willowdale-gameplay-continuity-1749.md)
-matches the terrain across observations outside the compiler. Continuous
-game-window recording remains unproven.
+additional evidence of play. The compiler’s `TRACK` follows a declared
+travel vector or an explicit `payload.camera_path` on gameplay images.
+A path supplies a pair of 16∶9 integer crop rectangles per capture, each
+within the source crop and subject to the same minimum coverage. Interpolate
+the crop between those endpoints only during that capture. Register the
+next view against fixed terrain. No game pixels are interpolated across
+observations. Continuous game-window recording remains unproven.
 
-The [strict cinema checks](#balanced-two-pillar-watchability--truth-gate)
-currently prevent a majority-gameplay episode. The gameplay direction
-is an editorial objective. It grants no exemption from the existing checks.
+With a path, fill the canvas and omit the frame counter. Keep capture
+captions and clock labels off that layer. Use at most one delayed
+`dimmed_callout` inset, with the playing field still visible and the source
+region unobstructed. For untracked modal screens use the focus mask below.
+The [west window experiment](../acceptance/2027-01-01-willowdale-gameplay-continuity-1749.md)
+illustrates terrain registration.
 
 ## Story-first narrative craft and chronological openings
 
@@ -81,13 +87,19 @@ Use six `IEZA+S` buses, `NARRATOR`, `GAME_VO`, `EFFECT`, `ZONE`, `AFFECT` and `I
 ## Balanced Two-Pillar Watchability + Truth Gate
 
 - **Watchability and real motion.** Run an animatic and cinema review before full render. Apply the 15-Second Mute Test and Murch's editing priorities (emotion, story, rhythm ahead of spatial continuity). Measure real pixel motion above the subtitle band over an 8-frame (`0.27 s`, `MAD >= 0.22`) sliding window (`moving_frame_pct >= 70%`, `max_static_hold_s <= 6.0 s`, target ASL `4–7 s` with advisory/gate `<= 8.5 s`, `HOLD` share `<= 35%`, `gameplay_clip_min_eff_fps >= 2.0`, raw gameplay share and run length as specified below) and hard-gate non-overlapping proof/viewport separation and zero ROI self-occlusion.
-- **Current gameplay limits.** With `strict_cinema_gate` enabled, the
-  [post-render audit](../../tools/story_video/audit_checks.py) fails if
-  `gameplay_clip` and `gameplay_spotlight` together exceed 45% of runtime or
-  occur more than three shots in a row. The [compositor](../../tools/story_video/visual_compositor.py)
-  counts shot kinds even when the camera moves or the interface is cropped.
-  The clip frame-rate metric counts distinct source images per second of clip
-  time. Encoded frame rate alone cannot establish that cadence.
+- **Gameplay limits.** The [compositor](../../tools/story_video/visual_compositor.py)
+  reports total gameplay share and longest run, including every clip and
+  spotlight. The [strict audit](../../tools/story_video/audit_checks.py)
+  applies the 45% duration and three consecutive shot ceilings to
+  `low_cadence_gameplay_pct` and `max_consecutive_low_cadence_shots`.
+  Count all gameplay against both ceilings except image clips with a
+  registered path and at least two distinct source views per second on
+  average. Hash the original pixels common to every crop in the shot,
+  before camera motion, captions or insets. No shared area means no credit.
+  The additional image reads guard against a moving crop on one still
+  (R-FALSE-CLAIM). Keep the separate distinct-file cadence check on clips.
+  Pixel changes can include interface activity, so verify the action,
+  timing and chronology against the observations independently.
 - **Truth and delivery.** Run deterministic pre-render and post-render checks (`check_opening_exposition`, `check_narrative_entity_continuity`, `check_verbatim_attribution`, `check_receipts`, `check_contestant_voice_presence`, `check_layout_and_typography`, `check_cinema_metrics`, `check_audio_contract`), plus independent claim-entailment verification and uninterrupted native playback QA before owner viewing.
 
 The [Stage 3 closeout](../acceptance/2026-12-24-stage2-full-retrospective-closeout-and-cleanup-1475.md) records the accepted Episode One cut and the evidence behind the original standard.
