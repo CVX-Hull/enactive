@@ -492,6 +492,14 @@ def test_registered_gameplay_measures_source_not_camera_or_sidebar(tmp_path, the
     failures = audit.check_cinema_metrics({"cinema_metrics": metrics}, strict=True)["hard_failures"]
     assert len(failures) == (0 if world_changes else 2)
 
+    # A single still in a half-second shot also computes as two per second.
+    for i, shot in enumerate(shots):
+        shot.update(start_frame=15 * i, end_frame=15 * (i + 1))
+        shot["payload"].update(frames=[dict(captures[0], onset_frame=15 * i)], camera_path=[[a, b]])
+    short = _cinema_metrics({"shots": shots, "total_frames": 60}, [], 0, .72)
+    assert short["low_cadence_gameplay_pct"] == 1
+    assert short["max_consecutive_low_cadence_shots"] == 4
+
 
 def test_tracked_proof_keeps_its_source_visible(pure_bundle, theme_pack):
     from tools.story_video.gameplay_view import render_gameplay

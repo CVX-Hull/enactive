@@ -300,7 +300,7 @@ def _source_progress(shot):
         image = image_source(entry["image_path"])
         image = image.crop(common)
         distinct.add(hashlib.sha256(image.tobytes()).digest())
-    return len(distinct) * FPS >= 2 * (shot["end_frame"] - shot["start_frame"])
+    return len(distinct) >= 2 and len(distinct) * FPS >= 2 * (shot["end_frame"] - shot["start_frame"])
 
 
 def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio, *,
