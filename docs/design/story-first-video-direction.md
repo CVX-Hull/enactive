@@ -95,4 +95,49 @@ Use six `IEZA+S` buses, `NARRATOR`, `GAME_VO`, `EFFECT`, `ZONE`, `AFFECT` and `I
   The low-cadence figures include all gameplay except registered clips with at least two distinct source views and an average of at least two such views per second. This is a reporting definition. Exclude views that never reach half opacity, compare original pixels common to the crops before overlays or camera moves and count clips without common pixels as low cadence. The extra image reads distinguish camera movement from source changes (R-FALSE-CLAIM). Interface changes can still count as motion. Verify action and chronology against the original observations.
 - **Truth and delivery.** Run deterministic pre-render and post-render checks (`check_opening_exposition`, `check_narrative_entity_continuity`, `check_verbatim_attribution`, `check_receipts`, `check_contestant_voice_presence`, `check_layout_and_typography`, `check_cinema_metrics`, `check_audio_contract`), plus independent claim-entailment verification and uninterrupted native playback QA before owner viewing.
 
+## Review picture and sound together
+
+A sequence needs [its own rhythm](../decisions/owner-decisions.md#story-video-local-rhythm-2027-01-01).
+Before editing, identify what the viewer already knows and what must become
+clear by the next cut. When the player searches an unfamiliar room, establish
+the layout, follow the route and let the viewer see the result of each
+interaction. A return trip on familiar ground can go by quickly. Trim a
+repeated view once it stops adding information. An illustration that carries
+a discovery should arrive while that idea is being spoken and have time to
+register after the transition.
+
+Record a connected thought as a performance. Preserve the speaker’s internal
+pauses and breaths. When the picture needs longer, let the action play, or
+rewrite a passage to explain the missing connection. Listen to the whole
+passage across both joins. A break between every sentence can break the sense
+of a paragraph even when each individual line sounds fine.
+
+Before delivery, review the exact encoded cut from beginning to end with
+sound. Prefer continuous audiovisual viewing at normal speed. A model
+that receives frames and audio separately can inspect consecutive paired
+windows in order, with the corresponding sound for every interval. Revisit
+ambiguous motion and cut points at higher temporal resolution. If a passage
+changes, check its neighbors and review the resulting cut. Record the file
+digest, coverage, actual method, findings and limitations. Identify sampled
+picture review explicitly. A muted player run verifies playback, and a
+human viewing verdict remains separate.
+
+The [offline reader](../../tools/story_video/review.py) pairs time-labeled
+frames with the matching decoded 48 kHz stereo audio, including the final partial window.
+
+```sh
+.venv/bin/python -m tools.story_video.review "$cut/resolved_timeline.json" \
+  "$cut/render/render_manifest.json" "$cut/render/episode.mp4" "$new_directory"
+```
+
+Use the index to locate short appearances, long gaps, transitions and
+insets. The reader samples each scheduled gameplay image, includes each
+shot and inset, flags intervals completely hidden by a transition, and
+supplies a regular time reference. A transition can leave a sampled image
+only partly visible. Some changes can
+fall between samples. Sampling and audio extraction cost a local decode,
+storage and review time. They reduce the risk of claiming a cut was reviewed
+from sparse stills or an automated pass alone (R-FALSE-CLAIM). The reader
+does not score pacing or certify viewing. Its window size only packages media.
+
 The [Stage 3 closeout](../acceptance/2026-12-24-stage2-full-retrospective-closeout-and-cleanup-1475.md) records the accepted Episode One cut and the evidence behind the original standard.
