@@ -17,18 +17,22 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps, ImageStat
 
 from .audio_mixer import measure_audio
-from .gameplay_view import FFMPEG, _roi_inside_box, _same_path, clip_frames, probe_media, render_gameplay
-from .icon_library import render_icon_chain, render_tile_layer_diagram, render_workbench
+from .gameplay_view import (
+    FFMPEG, _roi_inside_box, _same_path, clip_frames, frame_pill_width, panel_clip_frames,
+    render_gameplay,
+)
+from .icon_library import icon_chain_width, render_icon_chain, render_tile_layer_diagram, render_workbench
 from .map_renderer import render_terrain_map
+from .media_probe import image_source, probe_media
 from .schema import (
-    ContractError, FPS, GAMEPLAY_KINDS, HEADER_BAND, SAMPLE_RATE, SETTLE_S, SIZE, TITLE_SAFE,
+    ContractError, FPS, GAMEPLAY_KINDS, HEADER_BAND, SAMPLE_RATE, SETTLE_S, SIZE, STAGE, TITLE_SAFE,
     load_timeline, local_path, read_document, require, sha256, validate_crop_sanity,
     validate_theme_pack, write_json,
 )
 from .surface_cards import (
-    ART, font, image_source, label, render_chapter_ribbon, render_diegetic_card,
+    ART, font, label, render_chapter_ribbon, render_diegetic_card,
     render_feathered_subtitle, render_intro_stage, render_live_backdrop, render_metaphor_stage,
-    translucent,
+    render_voice_preroll_plate,
 )
 
 OVERLAYS = {
@@ -47,21 +51,22 @@ def _ease(fraction):
     return 4 * p ** 3 if p < .5 else 1 - (-2 * p + 2) ** 3 / 2
 
 
-def _motion(shot, frame):
+def _motion(shot, frame, *, scale=1.0):
     verb = shot["camera_verb"]
     t = _ease((frame - shot["start_frame"]) / max(1, shot["end_frame"] - shot["start_frame"]
                                                   - math.ceil(SETTLE_S * FPS)))
     vx, vy = shot["travel_vector"]
+    s = float(scale)
     if verb == "PUSH_IN":
-        return 1 + .16 * t, 0, 0
+        return 1 + .16 * t * s, 0, 0
     if verb == "PULL_BACK":
-        return 1.16 - .16 * t, 0, 0
+        return 1 + .16 * (1 - t) * s, 0, 0
     if verb == "TRACK":
-        return 1.16, vx * t, vy * t
+        return 1 + .16 * s, vx * t * s, vy * t * s
     if verb == "PARALLAX_SHIFT":
-        return 1.12, .6 * (vx or 1) * t, .6 * vy * t
+        return 1 + .12 * s, .6 * (vx or 1) * t * s, .6 * vy * t * s
     if verb == "ROI_FOCUS":
-        return 1 + .18 * t, vx * t, vy * t
+        return 1 + .18 * t * s, vx * t * s, vy * t * s
     return 1, 0, 0
 
 
@@ -143,8 +148,15 @@ def _frame(shot, frame, timeline, theme, scene, source=None):
             has_ribbon=has_ribbon, ribbon_end_x=ribbon_end_x,
         )
     elif kind == "full_bleed_panel":
-        base_motion = _motion(shot, frame)
-        image = _view(_panel(payload["image_path"]), base_motion, ART).copy()
+        pb = payload.get("video_playback") or {}
+        motion_scale = float(pb.get("camera_motion_scale", 1.0)) if payload.get("video_path") else 1.0
+        base_motion = _motion(shot, frame, scale=motion_scale)
+        base_plate = (
+            ImageOps.fit(source, SIZE, ART)
+            if (payload.get("video_path") and source is not None)
+            else _panel(payload["image_path"])
+        )
+        image = _view(base_plate, base_motion, ART).copy()
         layers = payload.get("layers", [])
         if layers:
             canvas = image.convert("RGBA")
@@ -177,39 +189,31 @@ def _frame(shot, frame, timeline, theme, scene, source=None):
         bg_motion = (1 + .08 * t, .25 * t, 0)
         image = render_live_backdrop(backdrop["image_path"], polarity, theme, motion=bg_motion)
         layout = [{"rect": [0, 0, *SIZE], "role": "atmospheric_flank"}]
-        OVERLAYS[kind](image, layout, shot, frame, theme, colors)
-    identity_active = shot.get("identity_onset_frame", frame + 1) <= frame < shot.get("identity_end_frame", frame)
+        if kind == "intro_stage":
+            render_intro_stage(image, layout, shot, frame, theme, colors,
+                               contestant=timeline.get("contestant"))
+        else:
+            OVERLAYS[kind](image, layout, shot, frame, theme, colors)
     left_header_used = 0
     if kind in GAMEPLAY_KINDS:
         gp_entries = payload.get("frames", [])
         gp_entry = payload
+        gp_idx = 0
         if gp_entries:
             gp_idx = bisect.bisect_right([row["onset_frame"] for row in gp_entries], frame) - 1
             gp_entry = gp_entries[gp_idx]
         if gp_entry.get("clock_label"):
             left_header_used = 398
         if gp_entries:
-            left_header_used = (410 + 184) if gp_entry.get("clock_label") else (HEADER_BAND[0] + 184)
-    if identity_active:
-        name = timeline["contestant"]["display_name"]
-        width = math.ceil(ImageDraw.Draw(image).textlength(name, font=font(22)))
-        max_id_w = HEADER_BAND[2] - max(HEADER_BAND[0], left_header_used + 16) - 36
-        require(width <= max_id_w, "contestant identity exceeds available HEADER_BAND width")
-        badge_w = width + 36
-        badge_x0 = HEADER_BAND[2] - badge_w
-        badge_y0 = HEADER_BAND[1]
-        badge_y1 = HEADER_BAND[3] - 2
-        translucent(image, (badge_x0, badge_y0, HEADER_BAND[2], badge_y1), radius=8)
-        label(image, layout, name, (badge_x0 + 18, badge_y0 + 5), 22, role="identity")
+            mono = theme.get("fonts", {}).get("mono")
+            pill_w = frame_pill_width(gp_idx, len(gp_entries), mono)
+            left_header_used = (410 + pill_w) if gp_entry.get("clock_label") else (HEADER_BAND[0] + pill_w)
     chain = payload.get("icon_chain")
     if chain:
         corner = payload.get("corner", "tr")
         chain_top_y = None
-        if corner == "tr" and identity_active:
-            chain_top_y = HEADER_BAND[3] + 8
-        elif corner == "tr" and left_header_used > 0:
-            has_labels = any(item.get("label") for item in chain)
-            chain_w = (142 if has_labels else 84) * len(chain) + 18
+        if corner == "tr" and left_header_used > 0:
+            chain_w = icon_chain_width(chain)
             if HEADER_BAND[2] - chain_w <= left_header_used + 12:
                 chain_top_y = HEADER_BAND[3] + 8
         elif corner == "tl" and left_header_used > 0:
@@ -329,9 +333,102 @@ def _cinema_metrics(timeline, shot_records, static_hold, min_crop_ratio, *,
     }
 
 
+_GEOMETRY_ROLES = frozenset({
+    "world_viewport", "evidence_rail", "proof", "proof_source_roi",
+    "card", "workbench_slot", "icon_chain", "chapter",
+    "speaker_tag", "voice_meter", "subtitle",
+})
+
+
+def _rect_area(rect):
+    return max(0, rect[2] - rect[0]) * max(0, rect[3] - rect[1])
+
+
+def _overlap_area(a, b):
+    x0, y0 = max(a[0], b[0]), max(a[1], b[1])
+    x1, y1 = min(a[2], b[2]), min(a[3], b[3])
+    return max(0, x1 - x0) * max(0, y1 - y0)
+
+
+def _state_signature(layout):
+    items = []
+    for el in layout:
+        role = el["role"]
+        rect = el["rect"]
+        if role == "map_label":
+            r_key = (round(rect[0] / 16), round(rect[1] / 16),
+                     round(rect[2] / 16), round(rect[3] / 16))
+        else:
+            r_key = tuple(rect)
+        items.append((
+            role, r_key, el.get("font_size"), el.get("icon_id"),
+            el.get("speaker_role"), el.get("quoted"), el.get("surface"),
+        ))
+    return json.dumps(items, sort_keys=False)
+
+
+def _build_layout_geometry(layout):
+    canvas_area = float(SIZE[0] * SIZE[1])
+    stage_area = float((STAGE[2] - STAGE[0]) * (STAGE[3] - STAGE[1]))
+    subject = None
+    for candidate_role in ("world_viewport", "proof_source_roi", "card"):
+        subject = next((el for el in layout if el["role"] == candidate_role), None)
+        if subject is not None:
+            break
+    out = []
+    for el in layout:
+        role = el["role"]
+        if role not in _GEOMETRY_ROLES:
+            continue
+        x0, y0, x1, y1 = el["rect"]
+        area = _rect_area(el["rect"])
+        entry = {
+            "role": role,
+            "bbox_px": [x0, y0, x1, y1],
+            "norm_bbox": [round(x0 / SIZE[0], 4), round(y0 / SIZE[1], 4),
+                          round(x1 / SIZE[0], 4), round(y1 / SIZE[1], 4)],
+            "area_pct_frame": round(area / canvas_area * 100.0, 2),
+            "area_pct_stage": round(area / stage_area * 100.0, 2),
+        }
+        if subject is not None and el is not subject:
+            s_rect = subject["rect"]
+            s_area = max(1, _rect_area(s_rect))
+            cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            scx, scy = (s_rect[0] + s_rect[2]) / 2.0, (s_rect[1] + s_rect[3]) / 2.0
+            ov = _overlap_area(el["rect"], s_rect)
+            overhang = max(
+                0,
+                s_rect[0] - x0,
+                x1 - s_rect[2],
+                s_rect[1] - y0,
+                y1 - s_rect[3],
+            )
+            if ov > 0:
+                side = "overlap"
+            elif abs(cx - scx) >= abs(cy - scy):
+                side = "right" if cx > scx else "left"
+            else:
+                side = "below" if cy > scy else "above"
+            entry["rel_to_subject"] = {
+                "subject_id": subject["role"],
+                "dx_px": round(cx - scx, 1),
+                "dy_px": round(cy - scy, 1),
+                "side": side,
+                "size_ratio": round(area / s_area, 3),
+                "overlap_area_px": int(ov),
+                "overhang_px": int(overhang),
+            }
+        for key in ("content_fill_ratio", "eff_scale", "requested_scale", "resample", "content_bbox"):
+            if key in el:
+                entry[key] = el[key]
+        out.append(entry)
+    return out
+
+
 def _preview_static(shot):
     p = shot["payload"]
-    if (p.get("clip_path") or shot["kind"] == "metaphor_stage"
+    if (p.get("clip_path") or (shot["kind"] == "full_bleed_panel" and p.get("video_path"))
+            or shot["kind"] == "metaphor_stage"
             or (shot["kind"] == "full_bleed_panel" and shot["camera_verb"] != "HOLD")):
         return 0
     points = {shot["start_frame"], shot["end_frame"]}
@@ -393,28 +490,37 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
 
     def render(encoder=None):
         nonlocal outgoing, max_hold, hold, moving_frames, total_pairs
+        turns_by_id = {t["id"]: t for t in timeline.get("speech_turns", ())}
+        spf = SAMPLE_RATE // FPS
         for shot in timeline["shots"]:
             scene = scenes[shot["scene_id"]]
             colors = theme_pack[scene["polarity"]]
-            first, last = shot["start_frame"], shot["end_frame"]-1
-            samples = [last] if animatic_only else range(first, last+1)
-            clip = clip_frames(shot, last if animatic_only else None) if shot["payload"].get("clip_path") else None
+            first, last = shot["start_frame"], shot["end_frame"] - 1
+            samples = [last] if animatic_only else range(first, last + 1)
+            if shot["payload"].get("clip_path"):
+                clip = clip_frames(shot, last if animatic_only else None)
+            elif shot["kind"] == "full_bleed_panel" and shot["payload"].get("video_path"):
+                clip = panel_clip_frames(shot, last if animatic_only else None)
+            else:
+                clip = None
+            voice_spans = shot.get("contestant_voice_spans", ())
             states, icons = {}, set()
             crop_ratio = 1
             history = None
+            settled_layout = []
             with contextlib.closing(clip) if clip else contextlib.nullcontext():
                 for frame in samples:
                     image, layout = _frame(shot, frame, timeline, theme_pack, scene, next(clip) if clip else None)
                     history = image
-                    step, transition = frame-first, shot["transition_frames"]
+                    step, transition = frame - first, shot["transition_frames"]
                     if not animatic_only and step < transition:
-                        p = step / (transition-1)
+                        p = step / (transition - 1)
                         if shot["transition_in"] == "dissolve":
                             image = Image.blend(outgoing, image, p)
                         else:
                             dark = Image.new("RGB", SIZE, colors["dip"])
-                            image = (Image.blend(outgoing, dark, 2*p) if p <= .5
-                                     else Image.blend(dark, image, 2*p-1))
+                            image = (Image.blend(outgoing, dark, 2 * p) if p <= .5
+                                     else Image.blend(dark, image, 2 * p - 1))
                     else:
                         image = image.copy()
                     if not animatic_only:
@@ -434,11 +540,37 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
                             hold = 1
                         max_hold = max(max_hold, hold)
                         luma_window.append(luma)
-                    sub = bisect.bisect_right(subtitle_starts, frame/FPS)-1
-                    if sub >= 0 and frame/FPS < subtitles[sub]["end_s"]:
-                        render_feathered_subtitle(image, layout, subtitles[sub], theme_pack)
-                    signature = json.dumps(layout, sort_keys=True)
-                    states.setdefault(signature, {"first_frame": frame, "elements": layout})
+                    active_span = next(
+                        (sp for sp in voice_spans if sp["preroll_start_frame"] <= frame < sp["end_frame"]),
+                        None,
+                    )
+                    env_val = 0.0
+                    if active_span is not None:
+                        t_obj = turns_by_id.get(active_span["turn_id"])
+                        env = t_obj.get("voice_envelope") if t_obj else None
+                        if env:
+                            t_start_f = math.ceil(t_obj["start_sample"] / spf)
+                            idx_e = frame - t_start_f
+                            if 0 <= idx_e < len(env):
+                                env_val = float(env[idx_e])
+                    sub = bisect.bisect_right(subtitle_starts, frame / FPS) - 1
+                    if sub >= 0 and frame / FPS < subtitles[sub]["end_s"]:
+                        sub_obj = subtitles[sub]
+                        if sub_obj.get("speaker_role") == "contestant":
+                            render_feathered_subtitle(
+                                image, layout, sub_obj, theme_pack,
+                                voice_span=active_span, envelope_value=env_val, frame=frame,
+                            )
+                        else:
+                            render_feathered_subtitle(image, layout, sub_obj, theme_pack)
+                    elif active_span is not None and active_span["preroll_start_frame"] <= frame < active_span["start_frame"]:
+                        render_voice_preroll_plate(
+                            image, layout, active_span, theme_pack,
+                            envelope_value=env_val, frame=frame,
+                        )
+                    signature = _state_signature(layout)
+                    if signature not in states:
+                        states[signature] = {"first_frame": frame, "elements": layout}
                     for element in layout:
                         if element["role"] == "icon":
                             icons.add(element["icon_id"])
@@ -447,15 +579,17 @@ def compose_video(timeline_path, master_wav, theme_pack, output_dir, *,
                     if encoder:
                         encoder.stdin.write(image.tobytes())
                     if frame == last:
+                        settled_layout = layout
                         previews.append((image, shot, scene, frame))
             outgoing = history
             shot_records.append({
                 "shot_id": shot["shot_id"], "kind": shot["kind"], "camera_verb": shot["camera_verb"],
-                "start_frame": first, "end_frame": last+1, "settled_frame": last,
+                "start_frame": first, "end_frame": last + 1, "settled_frame": last,
                 "transition_in": shot["transition_in"], "transition_frames": shot["transition_frames"],
                 "settled_brightness": ImageStat.Stat(image.convert("L")).mean[0],
                 "min_crop_ratio": crop_ratio, "icon_ids": sorted(icons),
                 "layout_states": list(states.values()),
+                "layout_geometry": _build_layout_geometry(settled_layout),
             })
 
     if animatic_only:

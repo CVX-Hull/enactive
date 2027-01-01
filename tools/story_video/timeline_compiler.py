@@ -8,8 +8,12 @@ import copy
 import json
 import math
 import subprocess
+import wave
 from pathlib import Path
 
+import numpy as np
+
+from .media_probe import capture_dimensions, image_source
 from .schema import (
     ContractError, FPS, SAMPLE_RATE, TRANSITIONS, local_path, nonempty, number, read_document,
     records, require, validate_box, validate_crop_sanity, validate_entity_registry,
@@ -17,6 +21,68 @@ from .schema import (
 )
 
 SAMPLES_PER_FRAME = SAMPLE_RATE // FPS
+VOICE_PREROLL_FRAMES = 5
+
+
+def _decode_pcm_mono(path):
+    target = Path(path)
+    if target.suffix.lower() == ".wav":
+        with wave.open(str(target), "rb") as stream:
+            rate = stream.getframerate()
+            channels = stream.getnchannels()
+            width = stream.getsampwidth()
+            raw = stream.readframes(stream.getnframes())
+        if width == 1:
+            pcm = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        elif width == 2:
+            pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        elif width == 3:
+            b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)
+            vals = (b[:, 0].astype(np.int32)
+                    | (b[:, 1].astype(np.int32) << 8)
+                    | (b[:, 2].astype(np.int32) << 16))
+            vals = np.where(vals & 0x800000, vals - 0x1000000, vals)
+            pcm = vals.astype(np.float32) / float(1 << 23)
+        elif width == 4:
+            pcm = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / float(1 << 31)
+        else:
+            raise ContractError(f"unsupported WAV sample width {width} in {path}")
+        if channels > 1:
+            pcm = pcm.reshape(-1, channels).mean(axis=1)
+        return pcm, rate
+    raw = subprocess.check_output([
+        "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
+        "-i", str(target), "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-",
+    ])
+    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0, SAMPLE_RATE
+
+
+def compute_voice_envelope(audio_path, n_frames):
+    """Deterministic 30 fps RMS amplitude envelope in [0.0, 1.0] with fast attack / soft decay."""
+    if n_frames <= 0:
+        return []
+    pcm, rate = _decode_pcm_mono(audio_path)
+    if pcm.size == 0 or rate <= 0:
+        return [0.0] * n_frames
+    spf = rate / FPS
+    rms = np.zeros(n_frames, dtype=np.float32)
+    for idx in range(n_frames):
+        lo = min(pcm.size, int(round(idx * spf)))
+        hi = min(pcm.size, max(lo + 1, int(round((idx + 1) * spf))))
+        if lo < hi:
+            chunk = pcm[lo:hi]
+            rms[idx] = float(np.sqrt(np.mean(chunk * chunk)))
+    peak = float(np.max(rms))
+    if peak <= 1e-8:
+        return [0.0] * n_frames
+    norm = np.clip(rms / peak, 0.0, 1.0)
+    attack, decay = 0.65, 0.25
+    env = []
+    cur = 0.0
+    for val in norm.tolist():
+        cur = cur + (attack if val >= cur else decay) * (val - cur)
+        env.append(round(float(max(0.0, min(1.0, cur))), 4))
+    return env
 
 
 def probe_duration(path):
@@ -142,7 +208,7 @@ def compile_timeline(direction, output_path, *, asset_root=None, measurements=No
             require(sample >= left and frame < end_frame, f"{shot_id}: onset outside shot")
             return frame
 
-        for key in ("image_path", "clip_path", "portrait_path", "thumbnail_path"):
+        for key in ("image_path", "video_path", "clip_path", "portrait_path", "thumbnail_path"):
             if key in payload:
                 payload[key] = local_path(payload[key], root)
         if shot["kind"] == "full_bleed_panel" and "layers" in payload:
@@ -209,8 +275,6 @@ def compile_timeline(direction, output_path, *, asset_root=None, measurements=No
             require(earliest >= start_frame + payload.get("context_frames", 24),
                     f"{shot_id}: proof chip obscures the establishing beat")
         if shot["kind"] in {"gameplay_clip", "gameplay_spotlight"}:
-            from .gameplay_view import capture_dimensions, image_source
-
             for size in capture_dimensions(shot):
                 validate_crop_sanity(payload.get("source_crop"), size)
             for chip in payload.get("proof_chips", []):
@@ -225,19 +289,48 @@ def compile_timeline(direction, output_path, *, asset_root=None, measurements=No
             require(start < end <= end_frame, f"{shot_id}: segment outside shot")
             segment.update(start_frame=start, end_frame=end)
 
-    contestant_turns = [
-        turn for turn in turns.values()
-        if data["speakers"][turn["speaker"]]["role"] == "contestant"
-    ]
-    for turn in contestant_turns:
-        first_frame = math.ceil(turn["start_sample"] / SAMPLES_PER_FRAME)
-        end_identity = math.ceil(turn["end_sample"] / SAMPLES_PER_FRAME)
-        for shot in shots:
+    ordered_turns = sorted(turns.values(), key=lambda t: t["start_sample"])
+    contestant_name = data["contestant"]["display_name"]
+    voice_label = data["contestant"].get("voice_label")
+    for turn in ordered_turns:
+        if data["speakers"][turn["speaker"]]["role"] == "contestant":
+            first_f = math.ceil(turn["start_sample"] / SAMPLES_PER_FRAME)
+            end_f = math.ceil(turn["end_sample"] / SAMPLES_PER_FRAME)
+            turn["voice_envelope"] = compute_voice_envelope(turn["audio_path"], max(1, end_f - first_f))
+
+    prior_narrator_end_by_turn = {}
+    last_narrator_end = 0
+    for turn in ordered_turns:
+        role = data["speakers"][turn["speaker"]]["role"]
+        if role == "narrator":
+            last_narrator_end = max(last_narrator_end, math.ceil(turn["end_sample"] / SAMPLES_PER_FRAME))
+        else:
+            prior_narrator_end_by_turn[turn["id"]] = last_narrator_end
+
+    for shot in shots:
+        spans = []
+        for turn in ordered_turns:
+            if data["speakers"][turn["speaker"]]["role"] != "contestant":
+                continue
+            first_frame = math.ceil(turn["start_sample"] / SAMPLES_PER_FRAME)
+            end_identity = math.ceil(turn["end_sample"] / SAMPLES_PER_FRAME)
             if shot["start_frame"] < end_identity and shot["end_frame"] > first_frame:
                 onset_f = max(first_frame, shot["start_frame"])
                 end_f = min(end_identity, shot["end_frame"])
-                shot["identity_onset_frame"] = min(onset_f, shot.get("identity_onset_frame", onset_f))
-                shot["identity_end_frame"] = max(end_f, shot.get("identity_end_frame", end_f))
+                preroll_f = max(
+                    shot["start_frame"],
+                    prior_narrator_end_by_turn[turn["id"]],
+                    onset_f - VOICE_PREROLL_FRAMES,
+                )
+                spans.append({
+                    "turn_id": turn["id"],
+                    "speaker_name": contestant_name,
+                    "voice_label": voice_label,
+                    "start_frame": onset_f,
+                    "end_frame": end_f,
+                    "preroll_start_frame": min(onset_f, preroll_f),
+                })
+        shot["contestant_voice_spans"] = spans
 
     total_samples = end_frame * SAMPLES_PER_FRAME
     require(total_samples >= cursor, "shots truncate authored dialogue or trailing pause")
@@ -273,6 +366,25 @@ def compile_timeline(direction, output_path, *, asset_root=None, measurements=No
     for subtitle in data["subtitles"]:
         span(subtitle)
         require(nonempty(subtitle["text"]), "empty subtitle")
+        sub_turn_id = subtitle.get("turn_id") or subtitle["start_anchor"].get("turn_id")
+        if sub_turn_id is not None:
+            require(sub_turn_id in turns, f"subtitle references unknown turn {sub_turn_id!r}")
+            owner = turns[sub_turn_id]
+        else:
+            owner = max(
+                ordered_turns,
+                key=lambda t: max(0, min(subtitle["end_sample"], t["end_sample"])
+                                  - max(subtitle["start_sample"], t["start_sample"])),
+            )
+            sub_turn_id = owner["id"]
+        role = data["speakers"][owner["speaker"]]["role"]
+        subtitle["turn_id"] = sub_turn_id
+        subtitle["speaker_role"] = role
+        subtitle["speaker_name"] = (
+            contestant_name
+            if role == "contestant"
+            else data["speakers"][owner["speaker"]].get("display_name", "Narrator")
+        )
     data["subtitles"].sort(key=lambda row: row["start_sample"])
     require(all(a["end_sample"] <= b["start_sample"] for a, b in zip(data["subtitles"], data["subtitles"][1:])),
             "overlapping subtitles")

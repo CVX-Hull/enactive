@@ -600,5 +600,78 @@ class DayCheckTests(unittest.TestCase):
             {'vital.thirst': rd.THIRST_CRITICAL, 'vital.hunger': rd.HUNGER_CRITICAL, 'vital.weariness': rd.REST_CRITICAL})
 
 
+class EnvironmentTests(unittest.TestCase):
+    def _frame(self, name: str, edit=None) -> rd.Frame:
+        path = synth(name, edit=edit)
+        try:
+            arr = np.array(Image.open(path).convert('RGB'))
+            return rd.Frame(arr, Atlas.load())
+        finally:
+            path.unlink()
+
+    def test_reads_all_calm_and_weather_sidebar_fixtures(self):
+        calm, conf, err = rd.read_environment(self._frame('sidebar_calm'))
+        self.assertIsNone(err)
+        self.assertGreaterEqual(conf, 0.95)
+        self.assertEqual(calm['place'], 'field')
+        self.assertEqual(calm['lighting'], 'bright')
+        self.assertEqual(calm['weather'], 'Clear')
+        self.assertEqual(calm['moon'], 'New moon')
+        self.assertEqual(calm['wind'], 'Light Air')
+        self.assertIsNone(calm['temperature'])
+        self.assertEqual(calm['clock_minutes'], 8 * 60 + 5)
+        self.assertEqual(calm['day_number'], 61)
+
+        crowd, _, err = rd.read_environment(self._frame('sidebar_crowd_red'))
+        self.assertIsNone(err)
+        self.assertEqual((crowd['place'], crowd['lighting'], crowd['weather'], crowd['wind']),
+                         ('road', 'very dark', 'Drizzle', 'Strong Breeze'))
+        self.assertIsNone(crowd['temperature'])
+
+        bank, _, err = rd.read_environment(self._frame('sidebar_thirsty_peckish'))
+        self.assertIsNone(err)
+        self.assertEqual((bank['place'], bank['weather'], bank['moon'], bank['clock_minutes']),
+                         ('river bank', 'Cloudy', 'Waxing crescent', 13 * 60 + 19))
+
+        shelter, _, err = rd.read_environment(self._frame('sidebar_two_digit_hour'))
+        self.assertIsNone(err)
+        self.assertEqual((shelter['place'], shelter['weather'], shelter['wind']),
+                         ('evac shelter B-19', 'Sunny', 'Calm'))
+
+        winter, _, err = rd.read_environment(self._frame('sidebar_winter_day1'))
+        self.assertIsNone(err)
+        self.assertEqual((winter['place'], winter['lighting'], winter['moon'], winter['day_number']),
+                         ('evac shelter A-23', 'very dark', 'Half moon', 1))
+
+    def test_parses_numeric_temperature_when_present(self):
+        def write_temp(arr):
+            arr[18 * 16:19 * 16, 616 + 34 * 8:616 + 43 * 8] = 0
+            put_text(arr, 18, 35, '68 F', x0=616)
+
+        env, _, err = rd.read_environment(self._frame('sidebar_calm', edit=write_temp))
+        self.assertIsNone(err)
+        self.assertEqual(env['temperature'], {'value': 68.0, 'unit': 'F'})
+
+    def test_abstains_on_popup_divider_occluded_label_and_unknown_glyph(self):
+        def popup(arr):
+            arr[100, 100:340] = (150, 150, 150)
+
+        def divider(arr):
+            arr[20:600, 500] = (150, 150, 150)
+
+        def hide_weather_label(arr):
+            arr[14 * 16:15 * 16, 616:616 + 8 * 8] = 0
+
+        def smudge_moon(arr):
+            arr[15 * 16 + 4:15 * 16 + 12, 616 + 10 * 8 + 1:616 + 10 * 8 + 7] = (150, 150, 150)
+
+        for edit, expected in ((popup, 'occluded'), (divider, 'occluded'),
+                               (hide_weather_label, 'label_occluded'), (smudge_moon, 'unknown_glyph')):
+            val, conf, err = rd.read_environment(self._frame('sidebar_calm', edit=edit))
+            self.assertIsNone(val)
+            self.assertIsNone(conf)
+            self.assertEqual(err, expected)
+
+
 if __name__ == '__main__':
     unittest.main()

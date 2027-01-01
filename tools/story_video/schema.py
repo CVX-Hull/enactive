@@ -51,6 +51,20 @@ ENTITY_ORIGIN_MODES = frozenset({
 })
 ENTITY_STATUSES = frozenset({"paid_off", "parked", "unresolved", "incidental"})
 ENTITY_SURFACES = frozenset({"vo", "callout", "map_node", "card", "ribbon"})
+VIDEO_PLAYBACK_MODES = frozenset({"hold_last", "ping_pong", "slow_stretch", "trim"})
+PANEL_VIDEO_FIELDS = (
+    "video_path", "video_receipt_ref", "source_keyframe_sha256",
+    "video_playback", "video_audit_receipt",
+)
+TIME_PHASES = frozenset({"dawn", "morning", "afternoon", "dusk", "night"})
+LIGHTING_STATES = frozenset({"bright", "dim", "dark", "very_dark"})
+WEATHER_STATES = frozenset({"clear", "cloudy", "overcast", "fog", "drizzle", "rain", "storm", "snow"})
+WIND_LEVELS = frozenset({"calm", "breeze", "windy", "gale"})
+MOON_PHASES = frozenset({
+    "new", "waxing_crescent", "first_quarter", "waxing_gibbous",
+    "full", "waning_gibbous", "last_quarter", "waning_crescent",
+})
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 _NARRATIVE_ENTITY_FIELDS = (
     "entity_class", "canonical_name", "first_discovered_clock", "introduced_at",
     "origin_mode", "depends_on_entities", "status",
@@ -153,6 +167,66 @@ def validate_panel_brief(brief):
     require(brief["verdict"] == "APPROVED", "panel brief must be APPROVED")
 
 
+def _require_sha256(value, label):
+    require(isinstance(value, str) and bool(_SHA256_HEX.fullmatch(value)),
+            f"{label} must be a 64-char lowercase hex SHA-256")
+
+
+def validate_video_playback(playback, label="video_playback"):
+    fields(playback, (), label)
+    mode = playback.get("mode", "hold_last")
+    require(mode in VIDEO_PLAYBACK_MODES, f"{label}.mode invalid: {mode!r}")
+    if "source_offset_s" in playback and playback["source_offset_s"] is not None:
+        number(playback["source_offset_s"], f"{label}.source_offset_s", 0)
+    if "speed" in playback and playback["speed"] is not None:
+        val = number(playback["speed"], f"{label}.speed", None, 4.0)
+        require(val > 0, f"{label}.speed must be > 0")
+    if "camera_motion_scale" in playback and playback["camera_motion_scale"] is not None:
+        number(playback["camera_motion_scale"], f"{label}.camera_motion_scale", 0.0, 1.0)
+
+
+def validate_video_audit_receipt(receipt, label="video_audit_receipt"):
+    fields(
+        receipt,
+        ("schema", "verdict", "model_id", "prompt_sha256", "source_keyframe_sha256",
+         "clip_sha256", "has_audio_stream", "reviewer", "notes"),
+        label,
+    )
+    require(receipt["schema"] == "panel_video_audit/1", f"{label}: unsupported schema")
+    require(receipt["verdict"] == "APPROVED", f"{label}: verdict must be APPROVED")
+    require(nonempty(receipt["model_id"]), f"{label}: model_id must be non-empty")
+    _require_sha256(receipt["prompt_sha256"], f"{label}.prompt_sha256")
+    _require_sha256(receipt["source_keyframe_sha256"], f"{label}.source_keyframe_sha256")
+    _require_sha256(receipt["clip_sha256"], f"{label}.clip_sha256")
+    require(receipt["has_audio_stream"] is False, f"{label}: has_audio_stream must be False")
+    require(nonempty(receipt["reviewer"]), f"{label}: reviewer must be non-empty")
+    require(isinstance(receipt["notes"], str), f"{label}: notes must be a string")
+
+
+def validate_map_environment(env, label="map_spec.environment"):
+    fields(env, (), label)
+    checks = (
+        ("time_phase", TIME_PHASES),
+        ("lighting", LIGHTING_STATES),
+        ("weather", WEATHER_STATES),
+        ("wind_level", WIND_LEVELS),
+        ("moon_phase", MOON_PHASES),
+    )
+    for key, allowed in checks:
+        if key in env and env[key] is not None:
+            require(env[key] in allowed, f"{label}.{key} invalid: {env[key]!r}")
+    if "clock_minutes" in env and env["clock_minutes"] is not None:
+        number(env["clock_minutes"], f"{label}.clock_minutes", 0, 1440)
+    for str_key in ("day_label", "time_label", "place_label", "source_receipt_ref"):
+        if str_key in env and env[str_key] is not None:
+            require(nonempty(env[str_key]), f"{label}.{str_key} must be a non-empty string")
+    if "temperature" in env and env["temperature"] is not None:
+        temp = env["temperature"]
+        fields(temp, ("value", "unit"), f"{label}.temperature")
+        number(temp["value"], f"{label}.temperature.value")
+        require(temp["unit"] in {"C", "F"}, f"{label}.temperature.unit must be 'C' or 'F'")
+
+
 def validate_contestant(contestant):
     fields(contestant, ("id", "display_name"), "contestant")
     contestant_id = contestant["id"]
@@ -161,6 +235,8 @@ def validate_contestant(contestant):
             "invalid contestant")
     if "avatar_name" in contestant and contestant["avatar_name"] is not None:
         require(nonempty(contestant["avatar_name"]), "contestant avatar_name must be a non-empty string")
+    if "voice_label" in contestant and contestant["voice_label"] is not None:
+        require(nonempty(contestant["voice_label"]), "contestant voice_label must be a non-empty string")
 
 
 def validate_exposition_policy(policy):
@@ -332,6 +408,23 @@ def validate_episode_direction(direction):
             require(nonempty(reveal["text"]), "reveal text must not be empty")
         if kind in {"full_bleed_panel", "gameplay_spotlight"}:
             require(nonempty(payload.get("image_path")), f"{kind} requires image_path")
+        has_panel_video_field = any(k in payload and payload[k] is not None for k in PANEL_VIDEO_FIELDS)
+        if has_panel_video_field:
+            require(kind == "full_bleed_panel",
+                    f"{shot['shot_id']}: panel video fields are only valid on full_bleed_panel")
+            require(nonempty(payload.get("video_path")),
+                    f"{shot['shot_id']}: full_bleed_panel video fields require video_path")
+            if payload.get("video_receipt_ref") is not None:
+                require(nonempty(payload["video_receipt_ref"]),
+                        f"{shot['shot_id']}: video_receipt_ref must be non-empty")
+            if payload.get("source_keyframe_sha256") is not None:
+                _require_sha256(payload["source_keyframe_sha256"],
+                                f"{shot['shot_id']}.source_keyframe_sha256")
+            if payload.get("video_playback") is not None:
+                validate_video_playback(payload["video_playback"], f"{shot['shot_id']}.video_playback")
+            if payload.get("video_audit_receipt") is not None:
+                validate_video_audit_receipt(payload["video_audit_receipt"],
+                                             f"{shot['shot_id']}.video_audit_receipt")
         if "layers" in payload and payload["layers"] is not None:
             require(kind in {"full_bleed_panel", "tile_layer_diagram"},
                     "layers requires full_bleed_panel or tile_layer_diagram")
@@ -356,7 +449,13 @@ def validate_episode_direction(direction):
                             require(nonempty(layer_entry["receipt_ref"]),
                                     f"{shot['shot_id']}: panel layer {idx} receipt_ref must be non-empty")
         if kind == "terrain_map":
-            fields(payload.get("map_spec"), (), "map_spec")
+            map_spec = payload.get("map_spec")
+            fields(map_spec, (), "map_spec")
+            if map_spec.get("environment") is not None:
+                validate_map_environment(map_spec["environment"], f"{shot['shot_id']}.map_spec.environment")
+            if map_spec.get("environment_end") is not None:
+                validate_map_environment(map_spec["environment_end"],
+                                         f"{shot['shot_id']}.map_spec.environment_end")
             records(payload.get("segments", []), "segments")
         if kind == "gameplay_clip":
             sequence = records(payload.get("frames", []), "gameplay frames")
@@ -436,6 +535,14 @@ def validate_theme_pack(theme):
     require(theme["schema"] == "theme_pack/2", "unsupported theme pack schema")
     for polarity in POLARITIES:
         fields(theme[polarity], ("ink", "accent", "dip"), polarity)
+    if theme.get("contestant_voice") is not None:
+        cv = theme["contestant_voice"]
+        fields(cv, (), "theme.contestant_voice")
+        for key in ("accent", "panel", "ink"):
+            if key in cv and cv[key] is not None:
+                require(nonempty(cv[key]), f"theme.contestant_voice.{key} must be non-empty")
+        if "panel_alpha" in cv and cv["panel_alpha"] is not None:
+            number(cv["panel_alpha"], "theme.contestant_voice.panel_alpha", 0, 255)
 
 
 def load_timeline(path):

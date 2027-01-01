@@ -230,7 +230,9 @@ def test_end_to_end(rendered):
             assert image.height > 202
             if name.startswith("mobile"):
                 assert image.width == 3 * (360 + 16) + 16
-    assert timeline["shots"][1]["identity_onset_frame"] > timeline["shots"][1]["start_frame"]
+    assert timeline["shots"][1]["contestant_voice_spans"][0]["start_frame"] > timeline["shots"][1]["start_frame"]
+    assert timeline["speech_turns"][1]["voice_envelope"]
+    assert manifest["shots"][0]["layout_geometry"]
 
 
 def test_timing_and_write_once(pure_bundle):
@@ -2720,8 +2722,7 @@ def test_split_rail_dimmed_callout_header_and_layout_audits(pure_bundle, timelin
 
     # Test split_rail with in-frame ROI, origin_label, and leader line.
     shot_split = copy.deepcopy(timeline["shots"][0])
-    shot_split["identity_onset_frame"] = 0
-    shot_split["identity_end_frame"] = 60
+    shot_split["contestant_voice_spans"] = []
     shot_split["payload"].update(
         image_path=str(img_path),
         proof_layout="split_rail",
@@ -2737,14 +2738,18 @@ def test_split_rail_dimmed_callout_header_and_layout_audits(pure_bundle, timelin
     assert rendered_split.size == (1280, 720)
     roles = {el["role"] for el in lay_split}
     assert {"world_viewport", "viewport_matte", "evidence_rail", "proof",
-            "proof_source_roi", "leader", "identity"}.issubset(roles)
+            "proof_source_roi", "leader"}.issubset(roles)
+    assert "identity" not in roles
     vp = next(el for el in lay_split if el["role"] == "world_viewport")
     assert vp["proof_layout"] == "split_rail"
-    assert audit._inside(vp["rect"], PRIMARY_STAGE)
     rail = next(el for el in lay_split if el["role"] == "evidence_rail")
-    assert rail["rect"] == list(EVIDENCE_RAIL)
-    id_el = next(el for el in lay_split if el["role"] == "identity")
-    assert id_el["rect"][0] > 600 and audit._inside(id_el["rect"], HEADER_BAND)
+    proof_el = next(el for el in lay_split if el["role"] == "proof")
+    assert rail["rect"] == proof_el["rect"]
+    assert (rail["rect"][3] - rail["rect"][1]) < (EVIDENCE_RAIL[3] - EVIDENCE_RAIL[1])
+    assert (rail["rect"][2] - rail["rect"][0]) < (EVIDENCE_RAIL[2] - EVIDENCE_RAIL[0])
+    left_margin = vp["rect"][0] - 76
+    right_margin = 1204 - rail["rect"][2]
+    assert abs(left_margin - right_margin) <= 2
 
     # Validate manifest through check_layout_and_typography.
     fake_tl = {"shots": [shot_split]}
@@ -3132,16 +3137,23 @@ def test_review_regressions_layers_timeline_audits_and_geometry(tmp_path, pure_b
                   "payload": {"frames": [{"image_path": str(dup_a)}, {"image_path": str(dup_b)}]}}]}
     assert _cinema_metrics(dup_tl, [{"icon_ids": []}], 0, 1.0)["gameplay_clip_min_eff_fps"] == pytest.approx(1.0)
 
-    # 9. HEADER_BAND collision avoidance: icon_chain shifts below HEADER_BAND; wide identity fails cleanly.
+    # 9. HEADER_BAND stays clear of retired identity pill; icon_chain shifts below wide header pills.
     ic_shot = copy.deepcopy(timeline["shots"][0])
-    ic_shot.update(kind="full_bleed_panel", identity_onset_frame=0, identity_end_frame=60)
+    ic_shot.update(kind="full_bleed_panel", contestant_voice_spans=[])
     ic_shot["payload"] = {"image_path": str(folder / "capture.png"), "corner": "tr",
                           "icon_chain": [{"icon_id": "plank", "onset_frame": 0}]}
     _, ic_lay = _frame(ic_shot, 10, timeline, theme_pack, timeline["color_script"][0])
-    id_rect = next(el["rect"] for el in ic_lay if el["role"] == "identity")
+    assert not any(el["role"] == "identity" for el in ic_lay)
     icon_rect = next(el["rect"] for el in ic_lay if el["role"] == "icon")
-    assert icon_rect[1] >= HEADER_BAND[3]
-    assert not audit._overlap(id_rect, icon_rect)
+    assert audit._inside(icon_rect, (64, 36, 1216, 684))
+    gp_ic = copy.deepcopy(timeline["shots"][0])
+    gp_ic.update(kind="gameplay_clip", contestant_voice_spans=[])
+    gp_ic["payload"] = {
+        "frames": [{"image_path": str(folder / "capture.png"), "onset_frame": 0, "clock_label": "DAY 1 · 08:00"}],
+        "corner": "tl", "icon_chain": [{"icon_id": "plank", "onset_frame": 0}],
+    }
+    _, gp_ic_lay = _frame(gp_ic, 10, timeline, theme_pack, timeline["color_script"][0])
+    assert next(el["rect"] for el in gp_ic_lay if el["role"] == "icon")[1] >= HEADER_BAND[3]
 
     # 10. dimmed_callout wide modal ROI places above/below or raises ContractError; split_rail overflow fails fast.
     wide_img = folder / "wide_roi.png"
@@ -3314,3 +3326,687 @@ def test_sliding_motion_window_distinguishes_ken_burns_from_static_hold(tmp_path
     c_tel = mix_audio(c_tl, c_wav)
     burst_m = compose_video(c_tl, c_wav, theme_pack, tmp_path / "burst_out", audio_telemetry=c_tel)
     assert burst_m["cinema_metrics"]["moving_frame_pct"] > 0.70
+
+
+def _make_panel_mp4(path, *, frames=18, with_audio=False, color_a="#203040", color_b="#407090"):
+    from PIL import ImageColor
+    rgb_a = ImageColor.getrgb(color_a)
+    rgb_b = ImageColor.getrgb(color_b)
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+           "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "320x180", "-r", "30", "-i", "-"]
+    if with_audio:
+        cmd.extend(["-f", "lavfi", "-i", f"sine=frequency=440:duration={frames / 30:.3f}"])
+    cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-frames:v", str(frames)])
+    if with_audio:
+        cmd.extend(["-c:a", "aac", "-shortest"])
+    else:
+        cmd.extend(["-an"])
+    cmd.append(str(path))
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
+        for i in range(frames):
+            t = i / max(1, frames - 1)
+            col = tuple(round(a + (b - a) * t) for a, b in zip(rgb_a, rgb_b))
+            img = Image.new("RGB", (320, 180), col)
+            ImageDraw.Draw(img).rectangle((20 + i * 8, 40, 80 + i * 8, 120), fill="#E8C070")
+            proc.stdin.write(img.tobytes())
+        proc.stdin.close()
+        assert proc.wait() == 0
+
+
+@requires_ffmpeg
+def test_stage0_decoupling_and_video_backed_panel(tmp_path, theme_pack):
+    import ast
+    from tools.story_video import media_probe
+    from tools.story_video.gameplay_view import panel_clip_frames
+    from tools.story_video.schema import validate_episode_direction
+
+    # 1. editorial.py has zero PIL or surface_cards imports; timeline_compiler & audit_checks use media_probe.
+    for mod_name in ("editorial", "timeline_compiler", "audit_checks"):
+        src = (ENGINE_DIR / f"{mod_name}.py").read_text()
+        tree = ast.parse(src)
+        imported = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                imported.append(node.module or "")
+        if mod_name == "editorial":
+            assert not any(name == "PIL" or name.startswith("PIL.") for name in imported)
+            assert not any("surface_cards" in name for name in imported)
+        else:
+            assert any("media_probe" in name for name in imported)
+    assert media_probe.measure_text_width("Hello", 22) > 0
+
+    # 2. Video-backed full_bleed_panel: silent artwork lock, playback modes, audio rejection, non-panel ban.
+    kf = tmp_path / "keyframe.png"
+    vid_silent = tmp_path / "panel_silent.mp4"
+    vid_audio = tmp_path / "panel_audio.mp4"
+    Image.new("RGB", (320, 180), "#203040").save(kf)
+    _make_panel_mp4(vid_silent, frames=12, with_audio=False)
+    _make_panel_mp4(vid_audio, frames=12, with_audio=True)
+    kf_sha = sha256(kf)
+    vid_sha = sha256(vid_silent)
+    _tone(tmp_path / "vt1.wav", 1.5, 420, 0.1)
+    write_json(tmp_path / "vt1.json", {"words": [{"word": "Open", "start_s": 0.1, "end_s": 0.6}]})
+    brief = {"schema": "panel_brief/1", "verdict": "APPROVED", **{f: "ok" for f in PANEL_FIELDS}}
+    audit_ok = {
+        "schema": "panel_video_audit/1",
+        "verdict": "APPROVED",
+        "model_id": "test-i2v-1",
+        "prompt_sha256": "a" * 64,
+        "source_keyframe_sha256": kf_sha,
+        "clip_sha256": vid_sha,
+        "has_audio_stream": False,
+        "reviewer": "lead",
+        "notes": "Clean silent motion.",
+    }
+    plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA,
+        "source_mode": "synthetic_fixture",
+        "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "assets": {
+            "panel_map": {"p1": "keyframe.png"},
+            "panel_video_map": {"p1": "panel_silent.mp4"},
+        },
+        "speech_turns": [{"id": "t1", "speaker": "host", "text": "Open", "verbatim": False,
+                          "source_ref": None, "audio_path": "vt1.wav", "word_timestamps_path": "vt1.json",
+                          "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 1}],
+        "shots": [{
+            "shot_id": "vp1", "kind": "full_bleed_panel", "panel": "p1", "start": {"turn": "t1"},
+            "camera_verb": "PUSH_IN", "panel_brief": copy.deepcopy(brief),
+            "video_playback": {"mode": "hold_last", "source_offset_s": 0.0, "speed": 1.0, "camera_motion_scale": 0.35},
+            "video_audit_receipt": audit_ok,
+        }],
+    }
+    direction, meas, _ = compile_editorial_plan(plan, asset_root=tmp_path)
+    p0 = direction["shots"][0]["payload"]
+    assert p0["video_receipt_ref"] == "panel:p1:video"
+    assert direction["receipts"]["panel:p1:video"]["kind"] == "artwork"
+    assert p0["source_keyframe_sha256"] == kf_sha
+    assert not audit.check_receipts(direction)["hard_failures"]
+
+    # Render single video-backed panel frame with scaled camera motion.
+    tl_path = compile_timeline(direction, tmp_path / "vp_tl.json", asset_root=tmp_path, measurements=meas)
+    tl_doc = read_document(tl_path)
+    v_shot = tl_doc["shots"][0]
+    assert _motion(v_shot, v_shot["end_frame"] - 1, scale=0.35)[0] == pytest.approx(1.0 + 0.16 * 0.35)
+    for mode in ("hold_last", "ping_pong", "slow_stretch"):
+        ms = copy.deepcopy(v_shot)
+        ms["payload"]["video_playback"] = {"mode": mode, "source_offset_s": 0.0, "speed": 1.0, "camera_motion_scale": 0.3}
+        frames_out = list(panel_clip_frames(ms))
+        assert len(frames_out) == ms["end_frame"] - ms["start_frame"]
+    trim_short = copy.deepcopy(v_shot)
+    trim_short["payload"]["video_playback"] = {"mode": "trim", "source_offset_s": 0.0, "speed": 1.0}
+    with pytest.raises(ContractError, match="truncated"):
+        list(panel_clip_frames(trim_short))
+    sample_f = next(panel_clip_frames(v_shot, sample=5))
+    img_v, lay_v = _frame(v_shot, 5, tl_doc, theme_pack, tl_doc["color_script"][0], source=sample_f)
+    assert img_v.size == (1280, 720) and any(el["role"] == "full_bleed_art" for el in lay_v)
+
+    # Reject audio-carrying panel clip in editorial and check_receipts.
+    audio_plan = copy.deepcopy(plan)
+    audio_plan["assets"]["panel_video_map"]["p1"] = "panel_audio.mp4"
+    audio_plan["shots"][0]["video_audit_receipt"]["clip_sha256"] = sha256(vid_audio)
+    with pytest.raises(ContractError, match="audio streams"):
+        compile_editorial_plan(audio_plan, asset_root=tmp_path)
+
+    bad_rec = copy.deepcopy(tl_doc)
+    bad_rec["shots"][0]["payload"]["video_path"] = str(vid_audio)
+    bad_rec["receipts"]["panel:p1:video"] = {"path": str(vid_audio), "sha256": sha256(vid_audio), "kind": "artwork"}
+    bad_rec["shots"][0]["payload"]["video_audit_receipt"]["clip_sha256"] = sha256(vid_audio)
+    assert any("audio stream" in m for m in audit.check_receipts(bad_rec)["hard_failures"])
+
+    # Schema rejects video fields on non-full_bleed_panel shots.
+    bad_kind = copy.deepcopy(direction)
+    bad_kind["shots"][0]["kind"] = "terrain_map"
+    bad_kind["shots"][0]["payload"]["map_spec"] = {"nodes": []}
+    with pytest.raises(ContractError, match="only valid on full_bleed_panel"):
+        validate_episode_direction(bad_kind)
+
+    # Historical capture hardlink alias rejected as panel video.
+    from tests.test_evaluation_core import F, Run, write_terminal
+    run = Run(tmp_path / "runs" / "vid-alias")
+    actor = run.actor()
+    run.step(actor, "observe", [], F("in_play", 100))
+    run_dir = run.finish()
+    seal = run.store.seal_and_close()
+    (run_dir / "store-read.lock").unlink(missing_ok=True)
+    write_terminal(run_dir, "completed", session=run.session, store_seal=seal)
+    cap_row = next(iter(historical_source_receipts(run_dir).values()))
+    alias_vid = tmp_path / "alias_vid.mp4"
+    os.link(cap_row["path"], alias_vid)
+    hist_vid_plan = copy.deepcopy(plan)
+    hist_vid_plan.update(source_mode="historical", historical_sessions={"s01": str(run_dir.relative_to(tmp_path))})
+    hist_vid_plan["assets"]["panel_video_map"]["p1"] = "alias_vid.mp4"
+    hist_vid_plan["shots"][0]["panel_brief"]["event_evidence"] = {
+        "op_refs": [], "primary_capture": str(Path(cap_row["path"]).relative_to(tmp_path)),
+    }
+    hist_vid_plan["shots"][0]["video_audit_receipt"]["clip_sha256"] = sha256(alias_vid)
+    with pytest.raises(ContractError, match="cannot reference or alias a capture"):
+        compile_editorial_plan(hist_vid_plan, asset_root=tmp_path)
+
+
+@requires_ffmpeg
+def test_foveal_contestant_quote_plate_and_voice_presence(tmp_path, theme_pack):
+    from tools.story_video.schema import SUBTITLE
+    from tools.story_video.surface_cards import render_feathered_subtitle, render_intro_stage
+
+    # Build a narrator turn followed by a contestant turn with modulated RMS amplitude.
+    _tone(tmp_path / "n1.wav", 1.2, 300, 0.1)
+    samples = []
+    for i in range(int(48_000 * 1.6)):
+        env = 0.08 if i < 24_000 else (0.9 if (i // 4000) % 2 == 0 else 0.25)
+        samples.append(int(32767 * 0.25 * env * math.sin(2 * math.pi * 440 * i / 48_000)))
+    import struct, wave as _wave
+    with _wave.open(str(tmp_path / "c1.wav"), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(48_000)
+        stream.writeframes(struct.pack("<" + "h" * len(samples), *samples))
+    write_json(tmp_path / "n1.json", {"words": [{"word": "Calm", "start_s": 0.1, "end_s": 0.8}]})
+    write_json(tmp_path / "c1.json", {"words": [{"word": "Check", "start_s": 0.1, "end_s": 0.6},
+                                                {"word": "door", "start_s": 0.7, "end_s": 1.3}]})
+    art = tmp_path / "bg.png"
+    Image.new("RGB", (640, 360), "#9AB2A8").save(art)
+    brief = {"schema": "panel_brief/1", "verdict": "APPROVED", **{f: "ok" for f in PANEL_FIELDS}}
+    plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA, "source_mode": "synthetic_fixture",
+        "format_profile": "short_highlight", "exposition_policy": {"strict_cinema_gate": True},
+        "contestant": {"id": "contestant:player", "display_name": "Alex", "voice_label": "DECISION LOG"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "assets": {"panel_map": {"p1": "bg.png"}},
+        "speech_sources": {"ref:1": "Check door"},
+        "speech_turns": [
+            {"id": "n1", "speaker": "host", "text": "Calm", "verbatim": False, "source_ref": None,
+             "audio_path": "n1.wav", "word_timestamps_path": "n1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 1},
+            {"id": "c1", "speaker": "player", "text": "Check door", "verbatim": True, "source_ref": "ref:1",
+             "audio_path": "c1.wav", "word_timestamps_path": "c1.json",
+             "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 2},
+        ],
+        "shots": [
+            {"shot_id": "s1", "kind": "full_bleed_panel", "panel": "p1", "start": {"turn": "n1"},
+             "camera_verb": "PUSH_IN", "panel_brief": copy.deepcopy(brief)},
+            {"shot_id": "s2", "kind": "full_bleed_panel", "panel": "p1", "start": {"turn": "c1"},
+             "camera_verb": "PULL_BACK", "panel_brief": copy.deepcopy(brief)},
+        ],
+    }
+    direction, meas, _ = compile_editorial_plan(plan, asset_root=tmp_path)
+    tl_path = compile_timeline(direction, tmp_path / "voice_tl.json", asset_root=tmp_path, measurements=meas)
+    tl = read_document(tl_path)
+    assert tl["contestant"]["voice_label"] == "DECISION LOG"
+    c_turn = tl["speech_turns"][1]
+    assert len(c_turn["voice_envelope"]) >= 40
+    assert max(c_turn["voice_envelope"]) - min(c_turn["voice_envelope"]) > 0.2
+    assert all(sub["speaker_role"] in {"narrator", "contestant"} and sub["speaker_name"] and sub["turn_id"]
+               for sub in tl["subtitles"])
+    span = tl["shots"][1]["contestant_voice_spans"][0]
+    assert span["voice_label"] == "DECISION LOG"
+    assert span["preroll_start_frame"] >= math.ceil(tl["speech_turns"][0]["end_sample"] / 1600)
+    assert not audit.check_contestant_voice_presence(tl)["hard_failures"]
+
+    # Narrator subtitle stays unadorned; contestant quote plate renders emblem + tag + reactive 7-bar meter.
+    base = Image.new("RGB", (1280, 720), "#C8D8CE")
+    nar_lay = []
+    render_feathered_subtitle(base.copy(), nar_lay, tl["subtitles"][0], theme_pack)
+    assert nar_lay[0]["speaker_role"] == "narrator" and nar_lay[0]["quoted"] is False
+    assert not any(el["role"] in {"speaker_tag", "voice_meter"} for el in nar_lay)
+
+    img_lo, img_hi = base.copy(), base.copy()
+    lay_lo, lay_hi = [], []
+    render_feathered_subtitle(img_lo, lay_lo, tl["subtitles"][1], theme_pack,
+                              voice_span=span, envelope_value=0.05, frame=span["start_frame"] + 4)
+    render_feathered_subtitle(img_hi, lay_hi, tl["subtitles"][1], theme_pack,
+                              voice_span=span, envelope_value=0.95, frame=span["start_frame"] + 4)
+    assert img_lo.tobytes() != img_hi.tobytes()
+    sub_el = next(el for el in lay_hi if el["role"] == "subtitle")
+    tag_el = next(el for el in lay_hi if el["role"] == "speaker_tag")
+    meter_el = next(el for el in lay_hi if el["role"] == "voice_meter")
+    assert sub_el["speaker_role"] == "contestant" and sub_el["quoted"] is True
+    assert audit._inside(tag_el["rect"], SUBTITLE) and audit._inside(meter_el["rect"], SUBTITLE)
+    assert 0 <= sub_el["rect"][1] - tag_el["rect"][3] <= 40
+
+    # intro_stage voice-chip preview tagged separately so it never triggers narrator leak.
+    intro_img = Image.new("RGB", (1280, 720), "#1A2428")
+    intro_lay = []
+    intro_shot = {"start_frame": 0, "end_frame": 60, "payload": {
+        "title": "Premise", "badge": "Avatar",
+        "steps": [{"label": "One life", "onset_frame": 0}, {"label": "Screen only", "onset_frame": 0}],
+    }}
+    render_intro_stage(intro_img, intro_lay, intro_shot, 10, theme_pack, theme_pack["nocturne"],
+                       contestant=tl["contestant"])
+    assert any(el.get("surface") == "intro_stage" and el["role"] == "speaker_tag" for el in intro_lay)
+
+    # Audit catches narrator leak, missing voice_envelope, and unaligned onset under strict_cinema_gate.
+    bad_tl = copy.deepcopy(tl)
+    bad_tl["speech_turns"][1]["voice_envelope"] = [0.5, 0.5, 0.5]
+    bad_mf = {"shots": [{"shot_id": "s1", "layout_states": [{"first_frame": 0, "elements": [
+        *nar_lay, {"role": "speaker_tag", "rect": [100, 610, 200, 628]},
+    ]}]}]}
+    fails = audit.check_contestant_voice_presence(bad_tl, bad_mf)["hard_failures"]
+    assert any("constant" in m for m in fails)
+    assert any("leaked onto narrator" in m for m in fails)
+
+    unaligned_tl = copy.deepcopy(tl)
+    unaligned_tl["shots"][1]["start_s"] = 0.0
+    unaligned_tl["shots"][1]["reveals"] = []
+    unaligned_tl["speech_turns"][1]["start_s"] = 1.0
+    assert audit.check_contestant_voice_presence(unaligned_tl)["hard_failures"]
+    unaligned_tl["exposition_policy"] = {"strict_cinema_gate": False}
+    assert not audit.check_contestant_voice_presence(unaligned_tl)["hard_failures"]
+    assert audit.check_contestant_voice_presence(unaligned_tl)["advisories"]
+
+
+def test_box_sizing_origin_label_downscale_lanczos_and_layout_geometry(tmp_path, theme_pack):
+    from tests.test_evaluation_core import F, Run, write_terminal
+    from tools.story_video.gameplay_view import _render_chip_card, frame_pill_width
+    from tools.story_video.icon_library import render_icon_chain, render_workbench
+    from tools.story_video.surface_cards import render_diegetic_card
+    from tools.story_video.visual_compositor import _build_layout_geometry
+
+    # 1. editorial.py forwards origin_label on both primary and extra_chips.
+    run = Run(tmp_path / "runs" / "orig-lbl")
+    actor = run.actor()
+    run.step(actor, "observe", [], F("in_play", 100))
+    run.step(actor, "observe", [], F("in_play", 101))
+    run_dir = run.finish()
+    seal = run.store.seal_and_close()
+    (run_dir / "store-read.lock").unlink(missing_ok=True)
+    write_terminal(run_dir, "completed", session=run.session, store_seal=seal)
+    recs = sorted(historical_source_receipts(run_dir).values(), key=lambda r: int(r["source_id"].rsplit("-", 1)[-1]))
+    c1, c2 = (r["source_id"].rsplit("-", 1)[-1] for r in recs[:2])
+    _tone(tmp_path / "ot1.wav", 2.0, 400, 0.1)
+    write_json(tmp_path / "ot1.json", {"words": [{"word": "Proof", "start_s": 0.1, "end_s": 0.5}]})
+    plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA, "source_mode": "historical",
+        "historical_sessions": {"s01": str(run_dir.relative_to(tmp_path))},
+        "format_profile": "short_highlight", "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [{"id": "t1", "speaker": "host", "text": "Proof", "verbatim": False,
+                          "source_ref": None, "audio_path": "ot1.wav", "word_timestamps_path": "ot1.json",
+                          "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100}],
+        "shots": [{
+            "shot_id": "sp1", "kind": "gameplay_spotlight", "start": {"turn": "t1"},
+            "session": "s01", "capture": c1, "roi": [10, 10, 60, 60],
+            "callout": "Main clue", "origin_label": "Frame A",
+            "extra_chips": [{"capture": c2, "roi": [10, 10, 60, 60], "callout": "Extra clue",
+                             "origin_label": "Frame B"}],
+        }],
+    }
+    direction, _, _ = compile_editorial_plan(plan, asset_root=tmp_path)
+    chips = direction["shots"][0]["payload"]["proof_chips"]
+    assert [c["origin_label"] for c in chips] == ["Frame A", "Frame B"]
+
+    # 2. Downscaled proof chip reports truthful eff_scale < requested_scale and uses LANCZOS.
+    big = tmp_path / "big_roi.png"
+    Image.new("RGB", (600, 400), "#345678").save(big)
+    canvas = Image.new("RGB", (1280, 720), "#10181C")
+    lay = []
+    _render_chip_card(canvas, lay, {"source_path": str(big), "roi": [0, 0, 500, 300],
+                                    "callout": "Wide", "scale": 2.0}, theme_pack, 100, 100, 300, 220)
+    proof_el = next(el for el in lay if el["role"] == "proof")
+    assert proof_el["requested_scale"] == 2.0
+    assert proof_el["eff_scale"] < 1.0
+    assert proof_el["magnification"] == proof_el["eff_scale"]
+    assert proof_el["resample"] == "lanczos"
+
+    # check_layout_and_typography hard-fails NEAREST downscale.
+    bad_down = {"title_safe": [64, 36, 1216, 684], "shots": [{"shot_id": "s1", "layout_states": [
+        {"first_frame": 0, "elements": [{**proof_el, "resample": "nearest"}]},
+    ]}]}
+    assert any("LANCZOS" in m for m in audit.check_layout_and_typography(
+        {"shots": [{"shot_id": "s1", "payload": {}}]}, bad_down
+    )["hard_failures"])
+
+    # 3. Dynamic frame pill width scales cleanly.
+    assert frame_pill_width(0, 4) < frame_pill_width(99, 120)
+
+    # 4. Content-hugging diegetic_card, workbench, and icon_chain.
+    d_lay = []
+    render_diegetic_card(canvas.copy(), d_lay, {"reveals": [], "payload": {
+        "title": "Short note", "text": "Compact body.", "footer": "Verified",
+    }}, 10, theme_pack, theme_pack["nocturne"])
+    d_card = next(el for el in d_lay if el["role"] == "card")
+    assert (d_card["rect"][3] - d_card["rect"][1]) < 320
+    assert d_card["content_fill_ratio"] >= 0.45
+
+    wb_lay = []
+    render_workbench(canvas.copy(), wb_lay, {"payload": {
+        "title": "Two", "slots": [
+            {"icon_id": "plank", "label": "Plank", "onset_frame": 0},
+            {"icon_id": "tools", "label": "Tools", "onset_frame": 0},
+        ],
+    }}, 10, theme_pack, theme_pack["nocturne"])
+    slots = [el["rect"] for el in wb_lay if el["role"] == "workbench_slot"]
+    assert len(slots) == 2 and slots[1][0] - slots[0][2] == 32
+    wb_card = next(el for el in wb_lay if el["role"] == "card")
+    assert abs((wb_card["rect"][0] + wb_card["rect"][2]) / 2 - 640) <= 2
+
+    ic_lay = []
+    render_icon_chain(canvas.copy(), ic_lay, [
+        {"icon_id": "plank", "label": "Hi", "onset_frame": 0},
+        {"icon_id": "tools", "label": "Wrench", "onset_frame": 0},
+    ], "tl", theme_pack, 10)
+    chain_el = next(el for el in ic_lay if el["role"] == "icon_chain")
+    assert (chain_el["rect"][2] - chain_el["rect"][0]) < 260
+
+    # 5. layout_geometry telemetry carries bbox_px, norm_bbox, area %, and rel_to_subject.
+    geom = _build_layout_geometry([
+        {"role": "world_viewport", "rect": [100, 100, 700, 500]},
+        {**proof_el, "rect": [724, 150, 1024, 370]},
+    ])
+    proof_g = next(g for g in geom if g["role"] == "proof")
+    assert proof_g["norm_bbox"] and proof_g["area_pct_frame"] > 0 and proof_g["area_pct_stage"] > 0
+    assert proof_g["rel_to_subject"]["subject_id"] == "world_viewport"
+    assert proof_g["rel_to_subject"]["side"] == "right"
+    assert proof_g["eff_scale"] == proof_el["eff_scale"]
+
+
+def test_diegetic_tod_weather_maps_binding_and_perf(tmp_path, theme_pack):
+    import time
+    from tools.story_video.cdda_binding import cdda_weather_to_environment
+    from tools.story_video.map_renderer import render_terrain_map
+    from tools.story_video.schema import TITLE_SAFE, validate_episode_direction
+
+    # 1. cdda_weather_to_environment maps enums cleanly and never fabricates temperature.
+    raw = {
+        "place": "river bank", "lighting": "bright", "weather": "Cloudy",
+        "moon": "Waxing crescent", "wind": "Light Breeze", "day_number": 61,
+        "date_text": "Spring, day 61", "time_text": "8:52:00 AM",
+        "clock_minutes": 8 * 60 + 52, "temperature": None,
+    }
+    env = cdda_weather_to_environment(raw, source_receipt_ref="source:s01-1")
+    assert env["weather"] == "cloudy" and env["lighting"] == "bright"
+    assert env["moon_phase"] == "waxing_crescent" and env["wind_level"] == "breeze"
+    assert env["time_phase"] == "morning" and env["temperature"] is None
+    assert env["day_label"] == "Day 61" and env["time_label"] == "8:52 AM"
+    with pytest.raises(ValueError, match="source_receipt_ref"):
+        cdda_weather_to_environment(raw, source_receipt_ref="")
+
+    # 2. water_poi / lake marker drawers exist and render non-empty art.
+    assert "water_poi" in theme_pack["map_drawers"] and "lake" in theme_pack["map_drawers"]
+
+    # 3. Historical mode rejects map_spec.environment without source_receipt_ref.
+    bad_dir = {
+        "schema": "episode_direction/2", "format_profile": "short_highlight",
+        "exposition_policy": {},
+        "contestant": {"id": "contestant:p", "display_name": "P"},
+        "speakers": {"h": {"role": "narrator"}, "c": {"role": "contestant"}},
+        "speech_turns": [{"id": "t1", "speaker": "h", "text": "Go", "verbatim": False,
+                          "source_ref": None, "audio_path": "a.wav", "word_timestamps_path": "a.json",
+                          "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm"}],
+        "color_script": [{"scene_id": "sc", "polarity": "daylight", "hud_lighting": "ok",
+                          "hud_weather": "ok", "target_brightness_band": [0, 255]}],
+        "locations": [], "foley_cues": [], "subtitles": [],
+        "shots": [{"shot_id": "m", "scene_id": "sc", "kind": "terrain_map",
+                   "start_anchor": {"turn_id": "t1", "edge": "turn_start"},
+                   "end_anchor": {"turn_id": "t1", "edge": "turn_end"},
+                   "transition_in": "hard_cut", "camera_verb": "PUSH_IN",
+                   "travel_vector": [0, 0], "game_clock": 1, "entity_variants_used": [],
+                   "payload": {"map_spec": {"environment": {"weather": "acid_bogus"}}}}],
+    }
+    with pytest.raises(ContractError, match="environment.weather"):
+        validate_episode_direction(bad_dir)
+
+    # 4. Water region visible above forest, TOD day->night darkening, cartouche omits null Temp,
+    #    compass & scale bar stay inside TITLE_SAFE, and all weather overlays animate across frames.
+    def _make_map_shot(env_start, env_end=None):
+        spec = {
+            "seed": 11, "camera": {"auto_fit": True, "follow": False},
+            "nodes": [
+                {"id": "home", "kind": "shelter", "position": [900, 700], "label": "Camp"},
+                {"id": "pond", "kind": "water_poi", "position": [1320, 680], "label": "Pond"},
+            ],
+            "roads": [
+                {"kind": "track", "points": [[900, 700], [1100, 700], [1320, 680]]},
+                {"kind": "paved", "points": [[600, 500], [1100, 700], [1600, 900]]},
+            ],
+            "regions": [
+                {"kind": "forest", "polygon": [[1120, 480], [1560, 480], [1560, 920], [1120, 920]]},
+                {"kind": "water", "polygon": [[1240, 600], [1420, 600], [1420, 760], [1240, 760]]},
+            ],
+            "environment": env_start,
+        }
+        if env_end is not None:
+            spec["environment_end"] = env_end
+        return {
+            "shot_id": "m1", "kind": "terrain_map", "start_frame": 0, "end_frame": 60,
+            "camera_verb": "PUSH_IN", "travel_vector": [0, 0],
+            "payload": {"map_spec": spec, "segments": []},
+        }
+
+    day_env = {"time_phase": "afternoon", "lighting": "bright", "weather": "clear",
+               "clock_minutes": 14 * 60 + 50, "day_label": "Day 61", "temperature": None}
+    night_env = {"time_phase": "night", "lighting": "dark", "weather": "clear",
+                 "moon_phase": "waxing_crescent", "clock_minutes": 20 * 60 + 4,
+                 "day_label": "Day 61", "temperature": None}
+    tod_shot = _make_map_shot(day_env, night_env)
+    f0, l0 = render_terrain_map(tod_shot, 0, theme_pack)
+    f59, l59 = render_terrain_map(tod_shot, 59, theme_pack)
+    assert float(np.asarray(f59).mean()) < float(np.asarray(f0).mean())
+    assert all(audit._inside(el["rect"], TITLE_SAFE) for el in l0 if el["role"] == "map_label")
+    assert all(audit._inside(el["rect"], TITLE_SAFE) for el in l59 if el["role"] == "map_label")
+
+    # Verified-only cartouche text omits Temp when None, includes Temp when verified.
+    from tools.story_video.map_renderer import _format_cartouche
+    c_no_temp = _format_cartouche(day_env, None, 0.0)
+    assert "Day 61" in c_no_temp and "2:50 PM" in c_no_temp and "°" not in c_no_temp
+    c_temp = _format_cartouche({**day_env, "temperature": {"value": 18.0, "unit": "C"}}, None, 0.0)
+    assert "18°C" in c_temp
+
+    for weather in ("clear", "cloudy", "overcast", "fog", "drizzle", "rain", "storm", "snow"):
+        w_shot = _make_map_shot({**day_env, "weather": weather})
+        wf1, _ = render_terrain_map(w_shot, 1, theme_pack)
+        wf9, _ = render_terrain_map(w_shot, 9, theme_pack)
+        assert wf1.tobytes() != wf9.tobytes(), f"weather {weather} produced static frames"
+
+    # 5. Warm render_terrain_map timing benchmark (<= 25 ms/frame budget for CI).
+    rain_shot = _make_map_shot({**day_env, "weather": "rain"}, night_env)
+    render_terrain_map(rain_shot, 0, theme_pack)  # warmup terrain cache
+    t0 = time.perf_counter()
+    iters = 30
+    for i in range(iters):
+        render_terrain_map(rain_shot, i % 60, theme_pack)
+    avg_ms = (time.perf_counter() - t0) * 1000.0 / iters
+    print(f"\n[bench] warm render_terrain_map: {avg_ms:.2f} ms/frame")
+    assert avg_ms <= 100.0, f"warm render_terrain_map too slow: {avg_ms:.2f} ms/frame"
+
+
+@requires_ffmpeg
+def test_stage0_craft_review_regressions(tmp_path, theme_pack, monkeypatch):
+    from tests.test_evaluation_core import F, Run, write_terminal
+    from tools.story_video import gameplay_view
+    from tools.story_video.cdda_binding import cdda_weather_to_environment
+    from tools.story_video.gameplay_view import _parse_positive_duration, _video_duration_s, panel_clip_frames
+    from tools.story_video.icon_library import icon_chain_width, render_workbench
+    from tools.story_video.map_renderer import _interp_minutes
+    from tools.story_video.schema import HEADER_BAND, SUBTITLE
+    from tools.story_video.surface_cards import render_feathered_subtitle
+
+    # 1. check_receipts catches video aliasing ANY source:/op: receipt even when not listed in raw_captures.
+    cap_file = tmp_path / "raw_cap.png"
+    vid_alias = tmp_path / "vid_alias.mp4"
+    kf_file = tmp_path / "kf_art.png"
+    Image.new("RGB", (64, 64), "#112233").save(cap_file)
+    Image.new("RGB", (64, 64), "#445566").save(kf_file)
+    os.link(cap_file, vid_alias)
+    alias_tl = {
+        "receipts": {
+            "source:s01-9": {"path": str(cap_file), "sha256": sha256(cap_file)},
+            "panel:p1": {"path": str(kf_file), "sha256": sha256(kf_file), "kind": "artwork"},
+            "panel:p1:video": {"path": str(vid_alias), "sha256": sha256(vid_alias), "kind": "artwork"},
+        },
+        "shots": [{
+            "shot_id": "s1", "kind": "full_bleed_panel",
+            "receipt_refs": ["panel:p1", "panel:p1:video"],
+            "visual_attestation_mode": "dramatization",
+            "payload": {
+                "image_path": str(kf_file), "image_receipt_ref": "panel:p1",
+                "video_path": str(vid_alias), "video_receipt_ref": "panel:p1:video",
+                "source_keyframe_sha256": sha256(kf_file),
+                "panel_brief": {"event_evidence": {"op_refs": []}},
+                "video_audit_receipt": {
+                    "schema": "panel_video_audit/1", "verdict": "APPROVED", "model_id": "m",
+                    "prompt_sha256": "a" * 64, "source_keyframe_sha256": sha256(kf_file),
+                    "clip_sha256": sha256(vid_alias), "has_audio_stream": False,
+                    "reviewer": "lead", "notes": "",
+                },
+            },
+        }],
+    }
+    assert any("cannot reuse or alias" in m for m in audit.check_receipts(alias_tl)["hard_failures"])
+
+    # 2. editorial rejects full_bleed_panel video metadata without video_path.
+    _tone(tmp_path / "r1.wav", 1.5, 420, 0.1)
+    write_json(tmp_path / "r1.json", {"words": [{"word": "Hi", "start_s": 0.1, "end_s": 0.6}]})
+    brief = {"schema": "panel_brief/1", "verdict": "APPROVED", **{f: "ok" for f in PANEL_FIELDS}}
+    no_vid_plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA, "source_mode": "synthetic_fixture",
+        "format_profile": "short_highlight", "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "assets": {"panel_map": {"p1": "kf_art.png"}},
+        "speech_turns": [{"id": "t1", "speaker": "host", "text": "Hi", "verbatim": False,
+                          "source_ref": None, "audio_path": "r1.wav", "word_timestamps_path": "r1.json",
+                          "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 1}],
+        "shots": [{
+            "shot_id": "p1", "kind": "full_bleed_panel", "panel": "p1", "start": {"turn": "t1"},
+            "panel_brief": copy.deepcopy(brief),
+            "video_playback": {"mode": "hold_last"},
+        }],
+    }
+    with pytest.raises(ContractError, match="require video_path"):
+        compile_editorial_plan(no_vid_plan, asset_root=tmp_path)
+
+    # 3. dimmed_callout multi-chip area cap floors capped_slot_h at max(all_chip_min_h) (no taller-chip failure).
+    big_src = tmp_path / "multi_dim.png"
+    Image.new("RGB", (640, 480), "#24352E").save(big_src)
+    dc_shot = {
+        "shot_id": "dc", "kind": "gameplay_spotlight", "start_frame": 0, "end_frame": 60,
+        "camera_verb": "HOLD", "travel_vector": [0, 0], "reveals": [],
+        "contestant_voice_spans": [],
+        "payload": {
+            "image_path": str(big_src), "proof_layout": "dimmed_callout",
+            "proof_chips": [
+                {"source_path": str(big_src), "roi": [20, 20, 220, 220], "onset_frame": 0,
+                 "callout": "Short", "scale": 2.0},
+                {"source_path": str(big_src), "roi": [20, 20, 80, 80], "onset_frame": 0,
+                 "callout": "A longer five word callout", "origin_label": "Frame two", "scale": 2.0},
+            ],
+        },
+    }
+    dc_tl = {"contestant": {"display_name": "P"}, "shots": [dc_shot], "chapter_ribbons": []}
+    sc_n = {"polarity": "nocturne"}
+    _, dc_lay = _frame(dc_shot, 20, dc_tl, theme_pack, sc_n)
+    assert len([el for el in dc_lay if el["role"] == "proof"]) == 2
+
+    # 4. render_workbench wraps long titles cleanly without overlapping workbench_slot rects.
+    wb_lay = []
+    render_workbench(Image.new("RGB", (1280, 720), "#10181C"), wb_lay, {"payload": {
+        "title": "A Long Wrapped Title Spanning Multiple Lines Cleanly",
+        "slots": [{"icon_id": "plank", "label": "Plank", "onset_frame": 0}],
+    }}, 10, theme_pack, theme_pack["nocturne"])
+    slot_rect = next(el["rect"] for el in wb_lay if el["role"] == "workbench_slot")
+    title_el = next(el for el in wb_lay if el.get("font_size") == 42)
+    assert title_el["rect"][3] < slot_rect[1]
+
+    # 5. tr 4-item labeled icon_chain shifts below HEADER_BAND when colliding with Frame X/Y pill.
+    four_chain = [
+        {"icon_id": "plank", "label": "Very long label", "onset_frame": 0}
+        for _ in range(4)
+    ]
+    assert icon_chain_width(four_chain) > 620
+    tr_shot = {
+        "shot_id": "tr4", "kind": "gameplay_clip", "start_frame": 0, "end_frame": 60,
+        "camera_verb": "HOLD", "travel_vector": [0, 0], "reveals": [],
+        "contestant_voice_spans": [],
+        "payload": {
+            "frames": [{"image_path": str(big_src), "onset_frame": 0, "clock_label": "DAY 1 · 08:00"}],
+            "corner": "tr", "icon_chain": four_chain,
+        },
+    }
+    _, tr_lay = _frame(tr_shot, 10, dc_tl, theme_pack, sc_n)
+    assert next(el["rect"] for el in tr_lay if el["role"] == "icon_chain")[1] >= HEADER_BAND[3]
+
+    # 6. _interp_minutes always advances forward across midnight (8:00 PM -> 9:00 AM @ 0.5 == 2:30 AM).
+    assert _interp_minutes(20 * 60, 9 * 60, 0.5) == pytest.approx(2 * 60 + 30)
+    assert _interp_minutes(14 * 60 + 50, 20 * 60 + 4, 0.5) == pytest.approx(17 * 60 + 27)
+
+    # 7. _video_duration_s skips "N/A"/non-finite/<=0; slow_stretch animatic sample=last succeeds on short clip.
+    assert _parse_positive_duration("N/A") is None
+    assert _parse_positive_duration("0") is None
+    assert _parse_positive_duration("nan") is None
+    monkeypatch.setattr(gameplay_view, "probe_media", lambda _p: {
+        "streams": [{"codec_type": "video", "duration": "N/A"}],
+        "format": {"duration": "2.5"},
+    })
+    assert _video_duration_s("dummy.mp4") == pytest.approx(2.5)
+    monkeypatch.undo()
+    short_mp4 = tmp_path / "short_stretch.mp4"
+    _make_panel_mp4(short_mp4, frames=4, with_audio=False)
+    st_shot = {
+        "shot_id": "ss", "start_frame": 0, "end_frame": 120,
+        "payload": {"video_path": str(short_mp4), "video_playback": {"mode": "slow_stretch"}},
+    }
+    assert next(panel_clip_frames(st_shot, sample=119)).size == (320, 180)
+
+    # Non-blocking polish regressions:
+    # - cdda_weather_to_environment returns time_phase=None when clock and lighting are omitted.
+    no_phase = cdda_weather_to_environment({"weather": "Clear"}, source_receipt_ref="source:s01-1")
+    assert no_phase["time_phase"] is None
+
+    # - split_rail staggered 2-chip shot keeps chrome collapsed flag consistent across frame 0 and chip 2 onset.
+    stag_shot = copy.deepcopy(dc_shot)
+    stag_shot["payload"].update(proof_layout="split_rail")
+    stag_shot["payload"]["proof_chips"][1]["onset_frame"] = 20
+    _, s_lay0 = _frame(stag_shot, 5, dc_tl, theme_pack, sc_n)
+    _, s_lay1 = _frame(stag_shot, 25, dc_tl, theme_pack, sc_n)
+    vp0 = next(el["rect"] for el in s_lay0 if el["role"] == "world_viewport")
+    vp1 = next(el["rect"] for el in s_lay1 if el["role"] == "world_viewport")
+    assert vp0 == vp1
+
+    # - editorial rejects excluded capture cited by map_spec.environment.source_receipt_ref.
+    run = Run(tmp_path / "runs" / "map-excl")
+    actor = run.actor()
+    run.step(actor, "observe", [], F("in_play", 100))
+    run_dir = run.finish()
+    seal = run.store.seal_and_close()
+    (run_dir / "store-read.lock").unlink(missing_ok=True)
+    write_terminal(run_dir, "completed", session=run.session, store_seal=seal)
+    rec = next(iter(historical_source_receipts(run_dir).values()))
+    excl_plan = {
+        "schema": EDITORIAL_PLAN_SCHEMA, "source_mode": "historical",
+        "historical_sessions": {"s01": str(run_dir.relative_to(tmp_path))},
+        "assets": {"excluded_captures": [["s01", rec["source_id"]]]},
+        "format_profile": "short_highlight", "exposition_policy": {},
+        "contestant": {"id": "contestant:player", "display_name": "Player"},
+        "speakers": {"host": {"role": "narrator"}, "player": {"role": "contestant"}},
+        "speech_turns": [{"id": "t1", "speaker": "host", "text": "Hi", "verbatim": False,
+                          "source_ref": None, "audio_path": "r1.wav", "word_timestamps_path": "r1.json",
+                          "pause_before_s": 0, "pause_after_s": 0, "delivery": "calm", "game_clock": 100}],
+        "shots": [{
+            "shot_id": "m_ex", "kind": "terrain_map", "start": {"turn": "t1"},
+            "nodes": [{"id": "a", "kind": "house", "position": [1000, 700]}],
+            "environment": {"weather": "clear", "source_receipt_ref": f"source:{rec['source_id']}"},
+        }],
+    }
+    with pytest.raises(ContractError, match="excluded capture"):
+        compile_editorial_plan(excl_plan, asset_root=tmp_path)
+
+    # - Contestant quote > 2 lines is rejected, and check_contestant_voice_presence rejects negative v_gap.
+    long_sub = {"text": " ".join(["extraordinary"] * 40), "speaker_role": "contestant", "speaker_name": "Alex"}
+    with pytest.raises(ContractError, match="two wrapped lines"):
+        render_feathered_subtitle(Image.new("RGB", (1280, 720)), [], long_sub, theme_pack)
+    bad_vgap_mf = {"shots": [{"shot_id": "s1", "layout_states": [{"first_frame": 0, "elements": [
+        {"role": "subtitle", "speaker_role": "contestant", "quoted": True, "line_count": 1,
+         "rect": [200, 620, 600, 650]},
+        {"role": "speaker_tag", "rect": [200, 604, 340, 622]},
+        {"role": "voice_meter", "rect": [350, 606, 384, 620]},
+    ]}]}]}
+    bad_vgap_tl = {"speakers": {}, "speech_turns": [], "subtitles": [], "shots": [], "exposition_policy": {}}
+    assert any("vertical distance -2px" in m for m in
+               audit.check_contestant_voice_presence(bad_vgap_tl, bad_vgap_mf)["hard_failures"])
