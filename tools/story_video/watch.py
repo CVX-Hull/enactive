@@ -74,7 +74,8 @@ def listen(proc, sound, log):
         print(json.dumps(dict(pcm_end=end, words=words, complete=complete, audio_tokens=audio)),
               file=log, flush=True)
         # Keep text outside the worker's message framing and special token alphabet.
-        notes[end] = " ".join(words.split()).replace("<", "‹").replace(">", "›") if complete else "[unclear]"
+        estimate = words if complete else "[unclear]"
+        notes[end] = json.dumps(estimate).replace("<", r"\u003c").replace(">", r"\u003e")
     return notes
 
 
