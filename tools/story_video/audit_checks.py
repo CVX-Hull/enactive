@@ -168,18 +168,30 @@ def check_opening_exposition(timeline):
         check_spoilers = (
             profile in {"series_ep1", "series_ep2_new_world", "standalone_episode"} and bool(policy)
         )
+    # The opening ends with the launch into play. For a cold open in
+    # gameplay, the opening shot itself is the setup.
+    opening = []
+    for shot in timeline.get("shots", []):
+        if shot["kind"] in GAMEPLAY_KINDS:
+            if not opening:
+                opening.append(shot)
+            break
+        opening.append(shot)
+    else:
+        # In a fully illustrated story there may be no gameplay boundary.
+        # Use the initial setup through the introduction, or just the first shot.
+        intro = next((i for i, shot in enumerate(opening) if shot["kind"] == "intro_stage"), 0)
+        opening = opening[:intro + 1]
     if check_spoilers:
+        end = opening[-1]["end_s"] if opening else None
         for turn in timeline.get("speech_turns", []):
-            if turn["start_s"] < 25.0:
+            if end is None or turn["start_s"] < end:
                 hit = _OPENING_SPOILER_RE.search(turn["text"])
                 if hit:
-                    failures.append(f"{turn['id']}: opening spoiler phrase {hit.group(0)!r} in first 25s")
+                    failures.append(f"{turn['id']}: opening spoiler phrase {hit.group(0)!r}")
     if policy.get("opening_grammar") == "chronological_3beat":
-        opening_shots = [shot for shot in timeline.get("shots", []) if shot["start_s"] < 25.0]
-        if not any(shot["kind"] in {"intro_stage", "full_bleed_panel"} for shot in opening_shots):
-            failures.append(
-                "chronological_3beat requires at least one intro_stage or full_bleed_panel in first 25s"
-            )
+        if not any(shot["kind"] in {"intro_stage", "full_bleed_panel"} for shot in opening):
+            failures.append("chronological_3beat requires an intro_stage or full_bleed_panel before play")
     return _result("opening_exposition", failures)
 
 
@@ -860,31 +872,8 @@ def check_cinema_metrics(manifest, *, strict=False):
         ):
             if metrics.get(required_key) is None:
                 issues.append(f"missing required cinema metric {required_key}")
-    if metrics.get("moving_frame_pct") is not None and metrics["moving_frame_pct"] < 0.70:
-        issues.append(f"moving frames cover {metrics['moving_frame_pct']:.1%} (< 70%)")
-    if metrics["living_visual_pct"] < 0.70:
-        issues.append("living visuals cover less than 70% of runtime")
-    if metrics["max_static_hold_s"] > 6.0:
-        issues.append(f"static hold {metrics['max_static_hold_s']:.2f}s exceeds 6.0 seconds")
-    if metrics.get("asl_s") is not None and metrics["asl_s"] > 8.5:
-        issues.append(f"average shot length {metrics['asl_s']:.2f}s exceeds 8.5 seconds")
-    if metrics.get("hold_verb_pct") is not None and metrics["hold_verb_pct"] > 0.35:
-        issues.append(f"HOLD camera verb covers {metrics['hold_verb_pct']:.1%} (> 35%)")
-    if metrics.get("low_cadence_gameplay_pct") is not None and metrics["low_cadence_gameplay_pct"] > 0.45:
-        issues.append(f"low-cadence gameplay covers {metrics['low_cadence_gameplay_pct']:.1%} (> 45%)")
-    if (metrics.get("max_consecutive_low_cadence_shots") is not None
-            and metrics["max_consecutive_low_cadence_shots"] > 3):
-        issues.append(
-            f"consecutive low-cadence gameplay run {metrics['max_consecutive_low_cadence_shots']} exceeds 3 shots"
-        )
-    if (metrics.get("gameplay_clip_min_eff_fps") is not None
-            and metrics["gameplay_clip_min_eff_fps"] < 2.0):
-        issues.append(
-            f"gameplay clip effective fps {metrics['gameplay_clip_min_eff_fps']:.2f} below 2.0"
-        )
-    if strict:
-        return _result("cinema_metrics", failures=issues)
-    return _result("cinema_metrics", advisories=issues)
+    # Measurements support editorial review. The story determines duration.
+    return _result("cinema_metrics", failures=issues)
 
 
 def check_brightness_envelope(timeline, mp4_path):

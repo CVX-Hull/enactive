@@ -490,7 +490,7 @@ def test_registered_gameplay_measures_source_not_camera_or_sidebar(tmp_path, the
     assert metrics["gameplay_clip_min_eff_fps"] == 2
     assert metrics["low_cadence_gameplay_pct"] == (0 if world_changes else 1)
     failures = audit.check_cinema_metrics({"cinema_metrics": metrics}, strict=True)["hard_failures"]
-    assert len(failures) == (0 if world_changes else 2)
+    assert not failures  # Sparse motion is reported, never a pacing failure.
 
     # Hidden observations cannot turn a dissolve or dip into two visible views.
     for transition, count, first_visible in (("dissolve", 11, 5), ("dip_to_dark", 21, 15)):
@@ -2512,7 +2512,9 @@ def test_schema_geometry_formats_and_exposition_controls(pure_bundle, timeline):
         validate_episode_direction(bad_origin)
 
     bad_fps = copy.deepcopy(good_dir)
-    bad_fps["shots"][1]["payload"]["playback_fps"] = 1.5
+    bad_fps["shots"][1]["payload"]["playback_fps"] = .25
+    validate_episode_direction(bad_fps)
+    bad_fps["shots"][1]["payload"]["playback_fps"] = 0
     with pytest.raises(ContractError, match="playback_fps"):
         validate_episode_direction(bad_fps)
 
@@ -2532,7 +2534,14 @@ def test_schema_geometry_formats_and_exposition_controls(pure_bundle, timeline):
     spoiler["exposition_policy"] = {"ban_opening_spoilers": True}
     spoiler["speech_turns"][0]["text"] = "They hold on until the very last hour."
     assert audit.check_opening_exposition(spoiler)["hard_failures"]
-    spoiler["speech_turns"][0]["start_s"] = 26.0
+    spoiler["speech_turns"][0]["start_s"] = 46.0
+    spoiler["shots"][0]["end_s"] = 90
+    assert audit.check_opening_exposition(spoiler)["hard_failures"]
+    spoiler["speech_turns"][0]["start_s"] = 90
+    assert not audit.check_opening_exposition(spoiler)["hard_failures"]
+
+    spoiler["shots"] = [dict(spoiler["shots"][0], kind="full_bleed_panel"),
+                        {"kind": "full_bleed_panel", "end_s": 120}]
     assert not audit.check_opening_exposition(spoiler)["hard_failures"]
 
     grammar = copy.deepcopy(timeline)
@@ -2954,6 +2963,16 @@ def test_cinema_motion_dense_clips_animated_maps_and_new_icons(tmp_path, theme_p
     tl_doc = read_document(tl_path)
     onsets = [f["onset_frame"] for f in tl_doc["shots"][0]["payload"]["frames"]]
     assert onsets == [0, 5, 10, 15]
+    direction["shots"][0]["payload"]["playback_fps"] = .25
+    with pytest.raises(ContractError, match="playback_fps needs more time"):
+        compile_timeline(direction, tmp_path / "crowded.json", asset_root=tmp_path,
+                         measurements={"t1": {"duration_s": 2, "words": [
+                             {"word": "Burst", "start_s": .1, "end_s": .5}]}})
+    slow = compile_timeline(direction, tmp_path / "linger.json", asset_root=tmp_path,
+                            measurements={"t1": {"duration_s": 16, "words": [
+                                {"word": "Burst", "start_s": .1, "end_s": .5}]}})
+    assert [entry["onset_frame"] for entry in
+            read_document(slow)["shots"][0]["payload"]["frames"]] == [0, 120, 240, 360]
 
     # 3. terrain_map auto_fit + continuous camera_verb + unconfirmed_pin threat pulse.
     map_shot = {
@@ -2977,7 +2996,7 @@ def test_cinema_motion_dense_clips_animated_maps_and_new_icons(tmp_path, theme_p
     assert m0.tobytes() != m10.tobytes()
     assert m10.tobytes() != m50.tobytes()
 
-    # 4. strict cinema metrics promotion.
+    # 4. Observation cadence, camera motion and shot length are descriptive.
     bad_manifest = {"cinema_metrics": {
         "living_visual_pct": 0.5, "max_static_hold_s": 7.5, "moving_frame_pct": 0.4,
         "asl_s": 10.0, "hold_verb_pct": 0.5, "raw_gameplay_pct": 0.6,
@@ -2985,8 +3004,8 @@ def test_cinema_motion_dense_clips_animated_maps_and_new_icons(tmp_path, theme_p
         "low_cadence_gameplay_pct": 0.6, "max_consecutive_low_cadence_shots": 4,
     }}
     assert not audit.check_cinema_metrics(bad_manifest, strict=False)["hard_failures"]
-    assert len(audit.check_cinema_metrics(bad_manifest, strict=False)["advisories"]) == 8
-    assert len(audit.check_cinema_metrics(bad_manifest, strict=True)["hard_failures"]) == 8
+    assert not audit.check_cinema_metrics(bad_manifest, strict=False)["advisories"]
+    assert not audit.check_cinema_metrics(bad_manifest, strict=True)["hard_failures"]
 
     # 5. All 6 new CDDA procedural icons render cleanly.
     for icon_id in ("coffee_pot", "wood_axe", "curtain_string", "fishing_rod", "yellow_perch", "fireplace"):
@@ -3090,7 +3109,7 @@ def test_rendered_manifest_includes_real_motion_metrics_and_strict_gate(rendered
     write_json(strict_tl_path, strict_tl)
     bad_manifest = copy.deepcopy(manifest)
     bad_manifest["timeline_sha256"] = sha256(strict_tl_path)
-    bad_manifest["cinema_metrics"]["moving_frame_pct"] = 0.2
+    bad_manifest["cinema_metrics"]["moving_frame_pct"] = None
     res = audit.audit_post_render(strict_tl_path, out / "episode.mp4", bad_manifest,
                                   master_wav=folder / "master.wav")
     assert not res["passed"]
