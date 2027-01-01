@@ -13,14 +13,16 @@ from .media_probe import load_font, probe_media
 from .schema import GAMEPLAY_KINDS, load_timeline, local_path, read_document, require, sha256, write_json
 
 WINDOW_SECONDS = 16
-REVIEW_AUDIO_RATE = 16_000
+REVIEW_AUDIO_RATE = 48_000
+CHANNELS = 2
+SAMPLE_BYTES = CHANNELS * 2
 THUMBNAIL_WIDTH = 240
 COLUMNS = 5
 
 
 def _settled_span(start, end, settled):
-    """Use the fully visible span when it exists, including its final frame."""
-    return max(start, settled) if settled < end else start, end
+    """Prefer full opacity, otherwise inspect the last (strongest) transition frame."""
+    return min(max(start, settled), end - 1), end
 
 
 def _midpoint(start, end):
@@ -36,8 +38,13 @@ def _visual_samples(timeline):
         transition = shot["transition_frames"]
         # The compositor's final transition frame is already at full opacity.
         settled = start + max(0, transition - 1)
+        # A dip shows only the outgoing picture and darkness in its first half.
+        first = start
+        if transition:
+            first += (transition + 1) // 2 if shot["transition_in"] == "dip_to_dark" else 1
         payload = shot["payload"]
         record = {
+            "hidden_by_transition": first >= end,
             "shot_id": shot["shot_id"], "kind": shot["kind"],
             "start_frame": start, "end_frame": end, "duration_s": (end - start) / fps,
             "transition_in": shot["transition_in"], "transition_frames": transition,
@@ -50,8 +57,9 @@ def _visual_samples(timeline):
             record["backdrop_ref"] = shot["backdrop_ref"]
             if "image_path" in backdrop:
                 record["media_paths"].append(backdrop["image_path"])
-        record["media_paths"].extend(layer if isinstance(layer, str) else layer["image_path"]
-                                     for layer in payload.get("layers", ()))
+        if shot["kind"] == "full_bleed_panel":
+            for layer in payload.get("layers") or ():
+                record["media_paths"].append(layer if isinstance(layer, str) else layer["image_path"])
         record["base_exposures"] = []
         if shot["kind"] in GAMEPLAY_KINDS:
             entries = payload.get("frames") or [{**payload, "onset_frame": start}]
@@ -61,6 +69,7 @@ def _visual_samples(timeline):
                 frame = _midpoint(*_settled_span(onset, stop, settled))
                 samples.add(frame)
                 record["base_exposures"].append({
+                    "hidden_by_transition": first >= stop,
                     "start_frame": onset, "end_frame": stop, "sampled_frame": frame,
                     "path": entry.get("image_path") or entry.get("clip_path"),
                 })
@@ -80,6 +89,7 @@ def _visual_samples(timeline):
             samples.add(frame)
             shot_samples.add(frame)
             record["proof_chips"].append({
+                "hidden_by_transition": first >= end,
                 "start_frame": onset, "end_frame": end, "sampled_frame": frame,
                 "source_path": chip["source_path"], "callout": chip.get("callout"),
             })
@@ -106,19 +116,6 @@ def _audio_sample(frame, fps):
     return round(frame * REVIEW_AUDIO_RATE / fps)
 
 
-def _select_extra_frames(frames):
-    # FFmpeg limits expression depth. A search tree stays shallow even with
-    # hundreds of captures and checks only one branch at each decision.
-    if not frames:
-        return "0"
-    if len(frames) == 1:
-        return f"eq(n,{frames[0]})"
-    middle = len(frames) // 2
-    before = _select_extra_frames(frames[:middle])
-    after = _select_extra_frames(frames[middle:])
-    return f"if(lt(n,{frames[middle]}),{before},{after})"
-
-
 def _write_window(directory, window, raw_video, audio, fps, height):
     frames = window["sampled_frames"]
     gap, label_height = 8, 24
@@ -127,9 +124,14 @@ def _write_window(directory, window, raw_video, audio, fps, height):
     sheet = Image.new("RGB", (COLUMNS * cell_width + gap, rows * cell_height + gap), "#151515")
     labels = ImageDraw.Draw(sheet)
     frame_bytes = THUMBNAIL_WIDTH * height * 3
-    for index, frame in enumerate(frames):
+    # Stream all thumbnails so the filter size stays constant even for dense sequences.
+    selected = {frame: i for i, frame in enumerate(frames)}
+    for frame in range(window["start_frame"], window["end_frame"]):
         pixels = raw_video.read(frame_bytes)
         require(len(pixels) == frame_bytes, f"picture decode stopped before sampled frame {frame}")
+        if frame not in selected:
+            continue
+        index = selected[frame]
         thumb = Image.frombytes("RGB", (THUMBNAIL_WIDTH, height), pixels)
         x, y = gap + index % COLUMNS * cell_width, gap + index // COLUMNS * cell_height
         sheet.paste(thumb, (x, y))
@@ -141,8 +143,8 @@ def _write_window(directory, window, raw_video, audio, fps, height):
     start_sample = _audio_sample(window["start_frame"], fps)
     end_sample = _audio_sample(window["end_frame"], fps)
     with wave.open(str(directory / window["audio"]), "wb") as wav:
-        wav.setparams((1, 2, REVIEW_AUDIO_RATE, 0, "NONE", "not compressed"))
-        wav.writeframes(memoryview(audio)[2 * start_sample:2 * end_sample])
+        wav.setparams((CHANNELS, 2, REVIEW_AUDIO_RATE, 0, "NONE", "not compressed"))
+        wav.writeframes(memoryview(audio)[SAMPLE_BYTES * start_sample:SAMPLE_BYTES * end_sample])
 
 
 def prepare_review(timeline_path, manifest_path, episode_path, output_directory):
@@ -163,12 +165,12 @@ def prepare_review(timeline_path, manifest_path, episode_path, output_directory)
             "encoded picture timing disagrees with the resolved timeline")
 
     ffmpeg_input = [*FFMPEG, "-xerror", "-protocol_whitelist", "file,pipe", "-i", episode]
-    # Decode and resample once so adjacent WAVs meet at the same PCM sample.
+    # Decode once so adjacent WAVs meet at the same PCM sample.
     audio = subprocess.check_output([
-        *ffmpeg_input, "-map", "0:a:0", "-ac", "1",
+        *ffmpeg_input, "-map", "0:a:0", "-ac", str(CHANNELS),
         "-af", f"aresample={REVIEW_AUDIO_RATE}:async=1:first_pts=0", "-f", "s16le", "pipe:1",
     ])
-    require(len(audio) >= 2 * _audio_sample(total, fps), "encoded audio ends before the picture")
+    require(len(audio) >= SAMPLE_BYTES * _audio_sample(total, fps), "encoded audio ends before the picture")
 
     frames, shots = _visual_samples(timeline)
     windows = []
@@ -187,11 +189,8 @@ def prepare_review(timeline_path, manifest_path, episode_path, output_directory)
     output = Path(output_directory)
     output.mkdir()
     height = 2 * round(THUMBNAIL_WIDTH * video["height"] / (2 * video["width"]))
-    # Select before scaling and stream the thumbnails, decoding the movie only once.
-    extras = _select_extra_frames([frame for frame in frames if frame % fps])
-    select = f"if(mod(n,{fps}),{extras},1)"
     command = [
-        *ffmpeg_input, "-map", "0:v:0", "-vf", f"select='{select}',scale={THUMBNAIL_WIDTH}:{height}",
+        *ffmpeg_input, "-map", "0:v:0", "-vf", f"scale={THUMBNAIL_WIDTH}:{height}",
         "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", "pipe:1",
     ]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as picture:
@@ -204,7 +203,7 @@ def prepare_review(timeline_path, manifest_path, episode_path, output_directory)
             if picture.poll() is None:
                 picture.terminate()
     index = {
-        "fps": fps, "audio_sample_rate": REVIEW_AUDIO_RATE,
+        "fps": fps, "audio_sample_rate": REVIEW_AUDIO_RATE, "audio_channels": CHANNELS,
         "timeline_sha256": timeline_digest, "mp4_sha256": movie_digest,
         "windows": windows, "shots": shots, "speech_gaps": _speech_gaps(timeline),
     }

@@ -123,7 +123,7 @@ picture review explicitly. A muted player run verifies playback, and a
 human viewing verdict remains separate.
 
 The [offline reader](../../tools/story_video/review.py) pairs time-labeled
-frames with the matching decoded audio, including the final partial window.
+frames with the matching decoded 48 kHz stereo audio, including the final partial window.
 
 ```sh
 .venv/bin/python -m tools.story_video.review "$cut/resolved_timeline.json" \
@@ -132,7 +132,9 @@ frames with the matching decoded audio, including the final partial window.
 
 Use the index to locate short appearances, long gaps, transitions and
 insets. The reader samples each scheduled gameplay image, includes each
-shot and inset, and supplies a regular time reference. Some changes can
+shot and inset, flags intervals completely hidden by a transition, and
+supplies a regular time reference. A transition can leave a sampled image
+only partly visible. Some changes can
 fall between samples. Sampling and audio extraction cost a local decode,
 storage and review time. They reduce the risk of claiming a cut was reviewed
 from sparse stills or an automated pass alone (R-FALSE-CLAIM). The reader
