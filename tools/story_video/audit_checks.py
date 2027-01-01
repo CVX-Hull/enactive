@@ -11,7 +11,7 @@ import numpy as np
 from .media_probe import capture_dimensions, image_source, probe_media, video_has_audio
 from .schema import (
     FPS, FONT_SIZES, GAMEPLAY_KINDS, OVERLAY_KINDS, PANEL_VIDEO_FIELDS, SAMPLE_RATE, SIZE,
-    SUBTITLE, TITLE_SAFE, ContractError, clock_le, load_timeline, nonempty, read_document,
+    STAGE, SUBTITLE, TITLE_SAFE, ContractError, clock_le, load_timeline, nonempty, read_document,
     require, sha256, validate_box, gameplay_crops, validate_entity_registry,
     validate_panel_brief, validate_video_audit_receipt, write_json,
 )
@@ -768,6 +768,9 @@ def check_layout_and_typography(timeline, manifest=None):
                         failures.add(f"{shot_id}: visual guide {role} extends beyond canvas")
                     if role == "proof_source_roi":
                         roi_rects.append(rect)
+                        # Quote plates and chapter ribbons extend past their text bounds.
+                        if shot_id in tracked and rect[3] > STAGE[3]:
+                            failures.add(f"{shot_id}: tracked source enters the reserved lower third")
                     continue
                 if not _inside(rect, TITLE_SAFE):
                     failures.add(f"{shot_id}: Title-Safe violation {rect}")

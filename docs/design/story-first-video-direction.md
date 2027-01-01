@@ -36,7 +36,9 @@ observations. Continuous game-window recording remains unproven.
 With a path, fill the canvas and omit the frame counter. Keep capture
 captions and clock labels off that layer. Use at most one delayed
 `dimmed_callout` inset, with the playing field still visible and the source
-region unobstructed. For untracked modal screens use the focus mask below.
+region unobstructed. Keep any visible source region above the bottom
+of `STAGE` so the caption and ribbon backgrounds cannot obscure it.
+For untracked modal screens use the focus mask below.
 The [west window experiment](../acceptance/2027-01-01-willowdale-gameplay-continuity-1749.md)
 illustrates terrain registration.
 

@@ -538,6 +538,12 @@ def test_tracked_proof_keeps_its_source_visible(pure_bundle, theme_pack):
         {"shot_id": resolved["shot_id"], "layout_states": [{"elements": lower}]}]}
     failures = audit.check_layout_and_typography({"shots": [resolved]}, manifest)["hard_failures"]
     assert any("subtitle overlaps proof_source_roi" in reason for reason in failures)
+    # Even an empty patch of a quote plate or chapter ribbon hides the source.
+    lower.pop()
+    for rect in ([800, 615, 861, 632], [90, 555, 120, 580]):
+        next(el for el in lower if el["role"] == "proof_source_roi")["rect"] = rect
+        failures = audit.check_layout_and_typography({"shots": [resolved]}, manifest)["hard_failures"]
+        assert any("reserved lower third" in reason for reason in failures)
     chip["roi"] = [40, 10, 280, 170]
     with pytest.raises(ContractError, match="cover its source"):
         render_gameplay(resolved, at, theme_pack, {})
