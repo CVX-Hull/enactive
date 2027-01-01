@@ -14,6 +14,9 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2027-01-01 | [Willowdale video models by production use](2027-01-01-willowdale-video-model-comparison-1749.md) | study | Hosted-only and local-capable video models across 64 retained Willowdale clips, including Mac feasibility and costs (#1749) | historical |
+| 2027-01-01 | [Willowdale hearth — directing a continuous action](2027-01-01-willowdale-hearth-scene-direction-1749.md) | study | Willowdale hearth direction, seven initial generations, two H3 and two HappyWan takes, prior edits and a matched narration comparison (#1749) | historical |
+| 2027-01-01 | [Willowdale Episode Two — following the action](2027-01-01-willowdale-gameplay-continuity-1749.md) | review | Willowdale Episode Two feedback, changes, scene comparisons and the 21-second west window gameplay trial (#1749) | historical |
 | 2026-12-31 | [Willowdale Episode Two v2 — "Day One: Out of the Dark" (`#1749`)](2026-12-31-willowdale-episode-two-v2-day-one-render-1749.md) | study | Serialized Willowdale Episode Two v2 ("Day One: Out of the Dark", s01-s02) rebuilt through upgraded tools/story_video/ awaiting Stage 3 owner viewing (#1749, #143) | historical |
 | 2026-12-31 | [Willowdale Episode Two — Stage 2 render awaiting Stage 3 owner viewing (`#1749`)](2026-12-31-willowdale-episode-two-stage2-render-1749.md) | study | Declarative Willowdale Episode Two render through tracked tools/story_video/ awaiting Stage 3 owner viewing (#1749, #143) | historical |
 | 2026-12-31 | [Are six clean unexposed memory decision moments available in sealed traces?](2026-12-31-unexposed-memory-moments-audit-1750.md) | study | Read-only Stage 1 eligibility audit of sealed M15-M19 traces for unexposed paired memory decision moments (#1750, #445) | historical |

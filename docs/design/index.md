@@ -12,7 +12,7 @@ All design proposals, active designs, living domain syntheses, and retired desig
 
 | Status | Design | Date | Scope | Replaced by |
 | --- | --- | --- | --- | --- |
-| active | [Story-First Video direction](story-first-video-direction.md) | 2026-12-31 | Standing game-general Story-First Video Storytelling Standard (offline compiler; #143 UI parked) |  |
+| active | [Story-First Video direction](story-first-video-direction.md) | 2027-01-01 | Standing game-general Story-First Video Storytelling Standard (offline compiler; #143 UI parked) |  |
 | active | [Can a new survivor benefit from an earlier life?](earned-experience.md) | 2026-12-28 | Proposed continuous learning through game memory, independent player choice and the evidence needed for transfer |  |
 | active | [Prospective curator gate](prospective-curator-gate.md) | undated | Later-trace qualification for curator programs and risk classes at the parked #177 cutover |  |
 | proposed | [Bounded program interface brief](bounded-program-interface.md) | undated | Artifact identity, eligibility, revocation and passive execution for curator-submitted programs |  |

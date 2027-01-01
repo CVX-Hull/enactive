@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: active
-date: '2026-12-31'
+date: '2027-01-01'
 scope: 'Standing game-general Story-First Video Storytelling Standard (offline compiler; #143 UI parked)'
 review_trigger: 'Offline video engine updates, #143 reopening, or owner storytelling-standard revision'
 ---
@@ -13,6 +13,20 @@ review_trigger: 'Offline video engine updates, #143 reopening, or owner storytel
 - This page holds the standing game-general Story-First Video Storytelling Standard settled on 24 December 2026 ([Stage 3 acceptance](../decisions/owner-decisions.md#video-story-first-1475-stage3-acceptance-and-consolidated-standard-2026-12-24)) and strengthened on 31 December 2026 after the `#1749` Stage 3 viewing audits ([serialization and cinema upgrade](../decisions/owner-decisions.md#willowdale-ep2-serialization-and-cinema-upgrade-2026-12-31), [v3 craft upgrade and Stage 0 decoupling](../decisions/owner-decisions.md#story-video-v3-craft-stage0-decoupling-and-i2v-bakeoff-2026-12-31)).
 - The Chronicle/Video UI stays parked under [#143](https://github.com/CVX-Hull/enactive/issues/143). The tracked offline compiler lives in `tools/story_video/` ([#1499](https://github.com/CVX-Hull/enactive/issues/1499)), with renderer-agnostic media probing and font metrics isolated in `tools/story_video/media_probe.py` so `editorial.py` remains free of renderer imports. It reads sealed current `campaign-run/20` sessions via `harness/evaluation/core/sources.py` and indexed legacy archive sessions via `harness/historical/`, verifies historical contestant quotes (`GAME_VO`) directly from sealed session traces and commits, compiles declarative `editorial_plan/1` JSON to `episode_direction/2` and `resolved_timeline/2`, plans turn-ID-keyed speech gains, and resolves synthesis credentials lazily through `tools/credentials.py`.
 - The standard applies across games. Game-general narrative, visual, motion and truth rules stay in `tools/story_video/` and this standard; game-specific craft and visual bindings stay isolated in each game's binding module (`tools/story_video/cdda_binding.py` for CDDA). [#191](https://github.com/CVX-Hull/enactive/issues/191)
+
+## Gameplay and continuity
+
+For [Willowdale](../decisions/owner-decisions.md#willowdale-gameplay-led-edit-2027-01-01), let actual play carry the action.
+Keep the viewer oriented to the same character, place and objective through the
+decision and its consequence. Follow movement within the game image. Enlarge a
+message or inventory line when it answers a question the map cannot. Use maps to
+orient a journey and occasional illustration to establish a place or separate chapters.
+Leave room for the viewer to see a result before the narrator explains its significance.
+
+The offline compiler works from selected observations. Show what the game revealed,
+preserve order and acknowledge gaps. A camera move across one capture supplies no
+additional evidence of play. The [tracked-camera experiment](../acceptance/2027-01-01-willowdale-gameplay-continuity-1749.md)
+runs separately from the compiler. Continuous game-window recording remains unproven.
 
 ## Story-first narrative craft and chronological openings
 
@@ -47,7 +61,7 @@ Use four portable visual modes across game bindings:
 3. **Contextual gameplay clips and split-stage proofs (`gameplay_clip`, `gameplay_spotlight`).** Retain at least a 40% crop ratio and aspect ratio at most 2.4, stripping dead UI sidebars by default via the game binding's `source_crop`. Proof chips hug content width, report truthful `eff_scale` alongside `requested_scale`, and downsample with `LANCZOS` whenever `eff_scale < 1.0` (`NEAREST` only when `eff_scale >= 1.0`). Never paste translucent proof cutouts on top of duplicate HUD text or their own source ROI:
    - **`split_rail` (default for `gameplay_spotlight`):** non-overlapping centered `[world_viewport + 24 px gutter + content-hugging rail]` inside `STAGE`, collapsing redundant double-box chrome when displaying a single chip without a caption, with optional ROI highlight box + orthogonal leader line, or honest `origin_label` forwarded on both primary and `extra_chips` when cropped outside the world.
    - **`dimmed_callout` (full-screen modal UIs):** uniform dark `focus_mask` dimming everything outside the highlighted source ROI, anchoring the elevated callout card relative to the ROI/viewport (keeping `proof_area <= 0.35 * vp_area` where feasible) with zero ROI self-occlusion.
-   - **Dense real-frame bursts (`gameplay_clip`):** pull all unique sealed captures across a span (`frame_span` / `playback_fps`, target `3–6 fps` over `2.5–6.0 s` bursts) with supersampled `2× NEAREST → BICUBIC` camera motion rather than stretching sparse stills into slow slideshows. Reject AI frame interpolation on gameplay captures (`P-TRUTH`).
+   - **Dense real-frame bursts (`gameplay_clip`):** resolve sealed captures in order across a span, honoring declared exclusions and optional adjacent duplicate removal (`frame_span` / `playback_fps`, target `3–6 fps` over `2.5–6.0 s` bursts) with supersampled `2× NEAREST → BICUBIC` camera motion rather than stretching sparse stills into slow slideshows. Reject AI frame interpolation on gameplay captures (`P-TRUTH`).
 4. **Icon workbenches and stationery cards (`workbench`, `tile_layer_diagram`, `diegetic_card`, `intro_stage`).** Explain abstractions with pixel-art icons and content-hugging, symmetrically padded elevated stationery over softly drifting, strongly blurred live backdrops (`blur=16, dim=0.52`), with smooth slide+alpha entrances, centered slots (`gap=32 px`, emitting `workbench_slot` / `icon_chain` bounds), and a compact matching contestant voice-chip preview on `intro_stage`. Exclude flat text-bullet slides.
 
 Use canonical 12-column HD Title-Safe geometry (`HEADER_BAND = (66, 40, 1214, 76)`, `STAGE = (76, 84, 1204, 548)`, `SUBTITLE = (64, 600, 1216, 684)`) with disjoint slots for dynamic clocks, content-sized `Frame X/Y` pills, chapter ribbons, reveals, and subtitles. Keep persistent corner attestation labels and distant corner speaker pills out of finished frames. Carry `speaker_role`, `speaker_name`, and `turn_id` on every subtitle, store per-turn `contestant_voice_spans` (5-frame preroll clamped against prior narrator turns) and 30 fps RMS `voice_envelope` arrays in `resolved_timeline/2`, leave `NARRATOR` subtitles calm and unadorned, and render `GAME_VO` turns inside `SUBTITLE` as a compact rounded dark lower-third quote plate (`theme_pack.contestant_voice` accent spine, abstract geometric vector emblem, `{SPEAKER_NAME}` + optional `voice_label`, live 7-bar audio-RMS meter, curly quotes). Compile audio and visuals from one word-anchored timeline using `video-direction-bible/2`, `editorial_plan/1`, `audio-turns-freeze/2` (turn paths relative to `FREEZE.json`'s parent directory), `episode_direction/2`, `entity_registry/3`, `theme_pack/2`, `resolved_timeline/2`, and `render_manifest/2` (with deduplicated discrete `layout_states` and per-shot `layout_geometry` telemetry).
