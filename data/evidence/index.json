@@ -3052,6 +3052,20 @@
       },
       "visibility": "private"
     },
+    "m20-willowdale-day-one-play-1749": {
+      "availability": "present",
+      "bytes": 1529575542,
+      "cited_by": [
+        "docs/acceptance/2027-01-01-willowdale-day-one-play-1749.md"
+      ],
+      "files": 355,
+      "manifest_sha256": "aad3417a5fbfc5641f54d37643807aa82367af9d6df861b195a09d9b1518de12",
+      "note": "Willowdale Day One gameplay-led master and hearth excerpt, speech and source freezes, compiler inputs, failed edits, playback and QA. Use episode/master for the viewing files.",
+      "sources": {
+        "episode": ".runtime/evaluations/willowdale-day-one-play-1749"
+      },
+      "visibility": "private"
+    },
     "m20-willowdale-ep2-1749": {
       "availability": "present",
       "bytes": 191129619,
