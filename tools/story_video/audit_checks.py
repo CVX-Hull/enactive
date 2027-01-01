@@ -195,7 +195,8 @@ def check_opening_exposition(timeline):
                 # A single spoken turn can bridge the launch into play.
                 words = [w for w in timeline.get("master_words", ()) if w["turn_id"] == turn["id"]]
                 if end is not None and [w["word"] for w in words] == turn["text"].split():
-                    first = len(turn["text"][:hit.start()].split())
+                    first = next(i for i, token in enumerate(re.finditer(r"\S+", turn["text"]))
+                                 if token.end() > hit.start())
                     if words[first]["start_s"] >= end:
                         continue
                 failures.append(f"{turn['id']}: opening spoiler phrase {hit.group(0)!r}")

@@ -2554,6 +2554,10 @@ def test_schema_geometry_formats_and_exposition_controls(pure_bundle, timeline):
     ]
     assert not audit.check_opening_exposition(spoiler)["hard_failures"]
 
+    turn["text"] = turn["text"].replace("until", "“until")
+    spoiler["master_words"][3].update(word="“until", start_s=97.9)
+    assert audit.check_opening_exposition(spoiler)["hard_failures"]
+
     grammar = copy.deepcopy(timeline)
     grammar["exposition_policy"] = {"opening_grammar": "chronological_3beat"}
     assert audit.check_opening_exposition(grammar)["hard_failures"]
