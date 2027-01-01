@@ -3080,6 +3080,20 @@
       },
       "visibility": "private"
     },
+    "m20-willowdale-scene-pairs-1749": {
+      "availability": "present",
+      "bytes": 446087141,
+      "cited_by": [
+        "docs/acceptance/2027-01-01-willowdale-scene-pairs-1749.md"
+      ],
+      "files": 34,
+      "manifest_sha256": "8cb1594ea1681d9ca1a2662be57a4ab10e4117c10a56f93e08275654c40f6669",
+      "note": "Two matched Day One excerpts, original mix, gameplay crops, inset sources, player, attempts and verification. Underlying s01, Day One and continuity studies remain separate. Diagnostic comparison only.",
+      "sources": {
+        "comparison": ".runtime/evaluations/willowdale-scene-pairs-1749"
+      },
+      "visibility": "private"
+    },
     "malvern-trunk-paired-replay-829": {
       "availability": "removed",
       "bytes": 36002169,
