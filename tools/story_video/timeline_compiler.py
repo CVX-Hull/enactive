@@ -250,7 +250,7 @@ def compile_timeline(direction, output_path, *, asset_root=None, measurements=No
                         # Round each absolute onset once. Never squeeze a requested
                         # cadence into a short narration gap or let rounding accumulate.
                         offset = i * FPS / playback_fps
-                        require(offset < end_frame - start_frame,
+                        require(math.isfinite(offset) and round(offset) < end_frame - start_frame,
                                 f"{shot_id}: playback_fps needs more time for the selected captures")
                         target_f = start_frame + round(offset)
                         default = target_f * SAMPLES_PER_FRAME
