@@ -53,6 +53,7 @@ LIMB_GLYPH = {'|': 1.0, '\\': 0.5, '.': 0.0}
 CLOCK_DATE = re.compile(r'^(?:Year (\d{1,3}), )?(Spring|Summer|Autumn|Winter), day (\d{1,3})$')
 # Two-digit hours are drawn without the space ("10:05:14AM"); one-digit hours keep it ("8:00:01 AM").
 CLOCK_TIME = re.compile(r'^(\d{1,2}):(\d\d):(\d\d) ?(AM|PM)$')
+TEMP_READING = re.compile(r'^(-?\d+(?:\.\d+)?)\s*([CF])$', re.IGNORECASE)
 
 Result = tuple[object | None, float | None, str | None]
 
@@ -115,6 +116,75 @@ def read_clock(frame: Frame) -> Result:
     if value is None:
         return abstain('clock_not_legible')
     return value, 0.99 if date_ok and time_ok else 0.85, None
+
+
+def _env_field(frame: Frame, name: str, row: int, label_col: int, c0: int, c1: int,
+               *, allow_trailing_glyph: bool = False) -> tuple[str | None, str | None]:
+    if not frame.label_ok(name, row, label_col):
+        return None, 'label_occluded'
+    raw = frame.side.text(row, c0, c1).rstrip()
+    if allow_trailing_glyph and raw.endswith(UNKNOWN):
+        # The Wind row draws a directional arrow glyph (not in the ASCII atlas) right after the label.
+        trimmed = raw.rstrip(UNKNOWN).rstrip()
+        if not trimmed or UNKNOWN in trimmed:
+            return None, 'unknown_glyph'
+        raw = trimmed
+    elif UNKNOWN in raw:
+        return None, 'unknown_glyph'
+    cleaned = raw.strip()
+    return (cleaned, None) if cleaned else (None, 'field_empty')
+
+
+def read_environment(frame: Frame) -> Result:
+    """Read sidebar rows 12..18 (Place, Lighting, Weather, Moon, Date/Time, Wind, Temperature)."""
+    if popup_present(frame.arr) or side_panel_ui(frame.arr):
+        return abstain('occluded')
+    if not (frame.label_ok('Date:', 16, 0) and frame.label_ok('Time:', 17, 0)):
+        return abstain('label_occluded')
+    place, err = _env_field(frame, 'Place:', 12, 0, 9, 27)
+    if err:
+        return abstain(err)
+    lighting, err = _env_field(frame, 'Lighting:', 13, 0, 10, 27)
+    if err:
+        return abstain(err)
+    weather, err = _env_field(frame, 'Weather:', 14, 0, 10, 27)
+    if err:
+        return abstain(err)
+    moon, err = _env_field(frame, 'Moon:', 15, 0, 10, 27)
+    if err:
+        return abstain(err)
+    clock_val, clock_conf, clock_err = read_clock(frame)
+    if clock_err:
+        return abstain(clock_err)
+    wind, err = _env_field(frame, 'Wind:', 18, 0, 6, 22, allow_trailing_glyph=True)
+    if err:
+        return abstain(err)
+    temp_raw, err = _env_field(frame, 'Temperature:', 18, 22, 34, SIDEBAR_COLS)
+    if err:
+        return abstain(err)
+    if temp_raw in ('-', '--'):
+        temperature = None
+    else:
+        match = TEMP_READING.match(temp_raw)
+        if not match:
+            return abstain('unknown_temperature')
+        temperature = {'value': float(match[1]), 'unit': match[2].upper()}
+    date_text = frame.side.text(16, 10, SIDEBAR_COLS).strip()
+    time_text = frame.side.text(17, 10, SIDEBAR_COLS).strip()
+    date_match = CLOCK_DATE.match(date_text)
+    return {
+        'place': place,
+        'lighting': lighting,
+        'weather': weather,
+        'moon': moon,
+        'date_text': date_text,
+        'time_text': time_text,
+        'day_number': int(date_match[3]) if date_match else None,
+        'game_time_s': clock_val,
+        'clock_minutes': (int(clock_val) % 86400) // 60,
+        'wind': wind,
+        'temperature': temperature,
+    }, min(0.96, clock_conf or 0.96), None
 
 
 def _field(frame: Frame, label: tuple[str, int, int], c0: int, c1: int) -> tuple[str | None, int, str | None]:

@@ -1,7 +1,7 @@
 """Sealed gameplay sources, safe world framing, and separately sourced evidence."""
 
 import bisect
-import json
+import math
 import subprocess
 from functools import lru_cache
 from pathlib import Path
@@ -9,39 +9,198 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageOps
 
 from .icon_library import place_icon
+from .media_probe import capture_dimensions, image_source, probe_media, video_dimensions
 from .schema import (
-    ContractError, EVIDENCE_RAIL, FPS, HEADER_BAND, PRIMARY_STAGE, PROOF_LAYOUTS, SIZE, STAGE,
-    local_path, number, require, validate_box, validate_crop_sanity,
+    ContractError, EVIDENCE_RAIL, FPS, GUTTER, HEADER_BAND, PRIMARY_STAGE, PROOF_LAYOUTS,
+    SIZE, STAGE, local_path, number, require, validate_box, validate_crop_sanity,
 )
 from .surface_cards import (
-    ART, PIXEL, _drop_shadow, atmosphere, elevated_panel, focus_mask, font, image_source, label,
+    ART, PIXEL, _drop_shadow, atmosphere, elevated_panel, focus_mask, font, label,
     shadow_pad, translucent,
 )
 
 FFMPEG = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"]
+LANCZOS = Image.Resampling.LANCZOS
 
 
-def probe_media(path):
-    canonical = local_path(str(path), ".")
-    return json.loads(subprocess.check_output([
-        "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
-        "-show_streams", "-show_format", "-of", "json", canonical,
-    ]))
+def frame_pill_width(index, total, font_path=None):
+    """Dynamic pixel width for the header `Frame X/Y` counter pill."""
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    pill_text = f"Frame {index + 1}/{total}"
+    return math.ceil(probe.textlength(pill_text, font=font(18, font_path))) + 28
 
 
-@lru_cache(maxsize=32)
-def video_dimensions(path):
-    entry = next((row for row in probe_media(path)["streams"] if row["codec_type"] == "video"), None)
-    require(entry is not None, f"missing video stream in {path}")
-    return entry["width"], entry["height"]
+def _parse_positive_duration(value):
+    if value is None:
+        return None
+    if isinstance(value, str) and value.strip().upper() in ("", "N/A", "NAN", "INF", "-INF"):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed) or parsed <= 0:
+        return None
+    return parsed
 
 
-def capture_dimensions(shot):
-    p = shot["payload"]
-    if p.get("clip_path"):
-        return [video_dimensions(p["clip_path"])]
-    entries = p.get("frames") or [p]
-    return [image_source(entry["image_path"]).size for entry in entries]
+def _video_duration_s(path):
+    info = probe_media(path)
+    stream = next((row for row in info.get("streams", ()) if row.get("codec_type") == "video"), None)
+    require(stream is not None, f"missing video stream in {path}")
+    for candidate in (stream.get("duration"), info.get("format", {}).get("duration")):
+        parsed = _parse_positive_duration(candidate)
+        if parsed is not None:
+            return parsed
+    return 0.0
+
+
+def _read_ffmpeg_frames(cmd, width, height, max_frames, *, exact=False, shot_id="clip"):
+    frame_bytes = width * height * 3
+    frames = []
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+        try:
+            for _ in range(max_frames):
+                raw = proc.stdout.read(frame_bytes)
+                if len(raw) < frame_bytes:
+                    require(not exact, f"{shot_id}: clip stream truncated")
+                    break
+                frames.append(Image.frombytes("RGB", (width, height), raw))
+        finally:
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait()
+    return frames
+
+
+def panel_clip_frames(shot, sample=None):
+    """Decode silent video frames for a video-backed `full_bleed_panel` shot."""
+    payload = shot["payload"]
+    path = local_path(str(payload["video_path"]), ".")
+    width, height = video_dimensions(path)
+    pb = payload.get("video_playback") or {}
+    mode = pb.get("mode", "hold_last")
+    offset = number(pb.get("source_offset_s", 0.0), "video_playback.source_offset_s", 0)
+    speed = number(pb.get("speed", 1.0), "video_playback.speed", None, 4.0)
+    require(speed > 0, "video_playback.speed must be > 0")
+    total_count = shot["end_frame"] - shot["start_frame"]
+    target_idx = None if sample is None else sample - shot["start_frame"]
+    base_cmd = [*FFMPEG, "-protocol_whitelist", "file,pipe", "-noautorotate",
+                "-ss", str(offset), "-i", path, "-map", "0:v:0", "-an"]
+    tail = ["-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", "-"]
+
+    if mode == "trim":
+        filters = f"setpts=PTS/{speed},fps={FPS}"
+        if target_idx is not None:
+            filters += f",select=eq(n\\,{target_idx})"
+            cmd = [*base_cmd, "-vf", filters, "-frames:v", "1", *tail]
+            got = _read_ffmpeg_frames(cmd, width, height, 1, exact=True, shot_id=shot["shot_id"])
+            yield got[0]
+            return
+        cmd = [*base_cmd, "-vf", filters, "-frames:v", str(total_count), *tail]
+        frame_bytes = width * height * 3
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+            try:
+                for _ in range(total_count):
+                    raw = proc.stdout.read(frame_bytes)
+                    require(len(raw) == frame_bytes, f"{shot['shot_id']}: panel clip truncated in trim mode")
+                    yield Image.frombytes("RGB", (width, height), raw)
+            finally:
+                proc.stdout.close()
+                if proc.poll() is None:
+                    proc.terminate()
+                proc.wait()
+        return
+
+    if mode == "slow_stretch":
+        raw_dur = max(0.0, _video_duration_s(path) - offset)
+        require(raw_dur > 0, f"{shot['shot_id']}: panel clip has zero remaining duration")
+        target_dur = total_count / FPS
+        factor = max(0.05, target_dur / raw_dur)
+        stop_dur = max(1.0, target_dur + 1.0)
+        filters = f"setpts={factor:.6f}*PTS,fps={FPS},tpad=stop_mode=clone:stop_duration={stop_dur:.3f}"
+        if target_idx is not None:
+            filters += f",select=eq(n\\,{target_idx})"
+            cmd = [*base_cmd, "-vf", filters, "-frames:v", "1", *tail]
+            got = _read_ffmpeg_frames(cmd, width, height, 1, exact=False, shot_id=shot["shot_id"])
+            if got:
+                yield got[0]
+                return
+            # Fallback to holding the final decoded frame when a rounding edge skips select.
+            fb_cmd = [*base_cmd, "-vf", f"setpts={factor:.6f}*PTS,fps={FPS}", *tail]
+            all_fb = _read_ffmpeg_frames(fb_cmd, width, height, total_count, exact=False, shot_id=shot["shot_id"])
+            require(bool(all_fb), f"{shot['shot_id']}: panel clip yielded no frames")
+            yield all_fb[min(target_idx, len(all_fb) - 1)]
+            return
+        cmd = [*base_cmd, "-vf", filters, "-frames:v", str(total_count), *tail]
+        frame_bytes = width * height * 3
+        last = None
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+            try:
+                for _ in range(total_count):
+                    raw = proc.stdout.read(frame_bytes)
+                    if len(raw) == frame_bytes:
+                        last = Image.frombytes("RGB", (width, height), raw)
+                    require(last is not None, f"{shot['shot_id']}: panel clip yielded no frames")
+                    yield last
+            finally:
+                proc.stdout.close()
+                if proc.poll() is None:
+                    proc.terminate()
+                proc.wait()
+        return
+
+    filters = f"setpts=PTS/{speed},fps={FPS}"
+    if mode == "hold_last":
+        cmd = [*base_cmd, "-vf", filters, "-frames:v", str(total_count), *tail]
+        frame_bytes = width * height * 3
+        last = None
+        emitted = 0
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+            try:
+                for i in range(total_count):
+                    raw = proc.stdout.read(frame_bytes)
+                    if len(raw) == frame_bytes:
+                        last = Image.frombytes("RGB", (width, height), raw)
+                    require(last is not None, f"{shot['shot_id']}: panel clip yielded no frames")
+                    if target_idx is None:
+                        yield last
+                        emitted += 1
+                    elif i == target_idx:
+                        yield last
+                        return
+            finally:
+                proc.stdout.close()
+                if proc.poll() is None:
+                    proc.terminate()
+                proc.wait()
+        if target_idx is not None:
+            require(last is not None, f"{shot['shot_id']}: panel clip yielded no frames")
+            yield last
+        else:
+            for _ in range(total_count - emitted):
+                yield last
+        return
+
+    # mode == "ping_pong"
+    cmd = [*base_cmd, "-vf", filters, "-frames:v", str(total_count), *tail]
+    decoded = _read_ffmpeg_frames(cmd, width, height, total_count, exact=False, shot_id=shot["shot_id"])
+    require(bool(decoded), f"{shot['shot_id']}: panel clip yielded no frames")
+    n = len(decoded)
+    cycle = 1 if n == 1 else 2 * (n - 1)
+
+    def _idx(i):
+        if n == 1:
+            return 0
+        pos = i % cycle
+        return pos if pos < n else cycle - pos
+
+    if target_idx is not None:
+        yield decoded[_idx(target_idx)]
+    else:
+        for i in range(total_count):
+            yield decoded[_idx(i)]
 
 
 def clip_frames(shot, sample=None):
@@ -156,8 +315,7 @@ def _same_path(left, right):
     return Path(left).resolve() == Path(right).resolve()
 
 
-def _render_chip_card(image, layout, chip, theme, x, y, width, max_height, *, alpha=1.0,
-                      elevated=False):
+def _measure_chip_card(chip, theme, max_width, max_height):
     original = image_source(chip["source_path"])
     roi = validate_box(chip["roi"], "proof ROI", original.size)
     source = original.crop(roi)
@@ -165,32 +323,64 @@ def _render_chip_card(image, layout, chip, theme, x, y, width, max_height, *, al
     badge_w = 54 if chip.get("icon_id") else 0
     origin_text = chip.get("origin_label")
     origin_h = 24 if origin_text else 0
-    text_w = max(24, width - 28)
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     callout_face = font(22)
+    max_text_w = max(24, max_width - 28)
     lines = []
     current = ""
     for word in chip["callout"].split():
         candidate = f"{current} {word}".strip()
-        if current and probe.textlength(candidate, font=callout_face) > text_w:
+        if current and probe.textlength(candidate, font=callout_face) > max_text_w:
             lines.append(current)
             current = word
         else:
             current = candidate
     lines.append(current)
-    callout_bbox = probe.multiline_textbbox((0, 0), "\n".join(lines), font=callout_face, spacing=6)
+    callout_joined = "\n".join(lines)
+    callout_bbox = probe.multiline_textbbox((0, 0), callout_joined, font=callout_face, spacing=6)
+    callout_w = math.ceil(callout_bbox[2] - callout_bbox[0])
     callout_h = max(26, callout_bbox[3] - callout_bbox[1])
+    origin_w = 0
+    if origin_text:
+        mono = theme.get("fonts", {}).get("mono")
+        fitted_origin = _fit_single_line(origin_text, font(18, mono), max_text_w)
+        origin_w = math.ceil(probe.textlength(fitted_origin, font=font(18, mono)))
     chrome_h = 12 + origin_h + callout_h + 12
     require(max_height >= 48 + chrome_h, "proof chip exceeds available height budget")
-    max_det_w = max(24, width - 28 - badge_w)
+    max_det_w = max(24, max_width - 28 - badge_w)
     max_det_h = max(24, max_height - chrome_h)
     eff_scale = min(scale, max_det_w / source.width, max_det_h / source.height)
     det_w = max(1, round(source.width * eff_scale))
     det_h = max(1, round(source.height * eff_scale))
-    detail = source.resize((det_w, det_h), PIXEL)
-    card_h = max(48, detail.height) + chrome_h
+    card_w = min(max_width, max(det_w + badge_w, callout_w, origin_w, 96) + 28)
+    card_h = max(48, det_h) + chrome_h
     require(card_h <= max_height, "proof chip exceeds available height budget")
-    box = (x, y, x + width, y + card_h)
+    content_area = det_w * det_h + max(callout_w, origin_w) * (callout_h + origin_h) + (44 * 44 if badge_w else 0)
+    return {
+        "source": source,
+        "card_w": card_w,
+        "card_h": card_h,
+        "det_w": det_w,
+        "det_h": det_h,
+        "eff_scale": eff_scale,
+        "requested_scale": scale,
+        "badge_w": badge_w,
+        "origin_h": origin_h,
+        "origin_text": origin_text,
+        "callout_h": callout_h,
+        "content_area": content_area,
+    }
+
+
+def _render_chip_card(image, layout, chip, theme, x, y, max_width, max_height, *, alpha=1.0,
+                      elevated=False, fixed_width=None):
+    m = _measure_chip_card(chip, theme, max_width, max_height)
+    card_w = fixed_width if fixed_width is not None else m["card_w"]
+    card_h = m["card_h"]
+    eff_scale = m["eff_scale"]
+    resample = LANCZOS if eff_scale < 1.0 else PIXEL
+    detail = m["source"].resize((m["det_w"], m["det_h"]), resample)
+    box = (x, y, x + card_w, y + card_h)
     target = image if alpha >= 1.0 else image.copy()
     if elevated:
         elevated_panel(target, box, fill=(20, 30, 35, 246), outline=(232, 200, 140, 235),
@@ -198,22 +388,32 @@ def _render_chip_card(image, layout, chip, theme, x, y, width, max_height, *, al
     else:
         translucent(target, box, (16, 26, 30, 224), (232, 200, 140, 125), radius=8)
     target.paste(detail, (x + 14, y + 10))
-    if badge_w:
-        place_icon(target, layout, theme, chip["icon_id"], (x + width - 56, y + 10, x + width - 12, y + 54))
+    if m["badge_w"]:
+        place_icon(target, layout, theme, chip["icon_id"], (x + card_w - 56, y + 10, x + card_w - 12, y + 54))
+    text_w = max(24, card_w - 28)
     text_y = y + 12 + max(48, detail.height)
-    if origin_text:
+    if m["origin_text"]:
         mono = theme.get("fonts", {}).get("mono")
-        fitted_origin = _fit_single_line(origin_text, font(18, mono), text_w)
+        fitted_origin = _fit_single_line(m["origin_text"], font(18, mono), text_w)
         label(target, layout, fitted_origin, (x + 14, text_y), 18, ink="#B8C8BE",
               role="proof_origin", font_path=mono)
-        text_y += origin_h
+        text_y += m["origin_h"]
     label(target, layout, chip["callout"], (x + 14, text_y), 22, width=text_w)
     if alpha < 1.0:
         pad = shadow_pad(12, (0, 6)) if elevated else 2
         blend_box = (max(0, box[0] - pad), max(0, box[1] - pad),
                      min(image.width, box[2] + pad), min(image.height, box[3] + pad))
         image.paste(Image.blend(image.crop(blend_box), target.crop(blend_box), alpha), blend_box[:2])
-    layout.append({"rect": list(box), "role": "proof", "magnification": scale})
+    fill_ratio = round(min(1.0, m["content_area"] / max(1, card_w * card_h)), 3)
+    layout.append({
+        "rect": list(box),
+        "role": "proof",
+        "magnification": round(eff_scale, 4),
+        "eff_scale": round(eff_scale, 4),
+        "requested_scale": round(m["requested_scale"], 4),
+        "resample": "lanczos" if eff_scale < 1.0 else "nearest",
+        "content_fill_ratio": fill_ratio,
+    })
     return box
 
 
@@ -248,6 +448,7 @@ def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0)
     proof_layout = payload.get("proof_layout", "split_rail")
     require(proof_layout in PROOF_LAYOUTS, f"invalid proof_layout {proof_layout!r}")
     chips = [row for row in all_chips if row["onset_frame"] <= frame]
+    has_caption = bool(entry.get("caption"))
     if all_chips and proof_layout == "split_rail":
         mode = "split_rail"
         stage_box = PRIMARY_STAGE
@@ -260,7 +461,38 @@ def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0)
 
     target_size = (stage_box[2] - stage_box[0], stage_box[3] - stage_box[1])
     viewport = _warp_pixel_art(world, target_size, motion)
-    vx = stage_box[0] + (target_size[0] - viewport.width) // 2
+    rail_w = 0
+    rail_x0 = EVIDENCE_RAIL[0]
+    rail_slot_h = 0
+    rail_inner_max_w = EVIDENCE_RAIL[2] - EVIDENCE_RAIL[0] - 28
+    rail_gap = 12
+    rail_pad = 14
+    all_rail_measurements = []
+    if mode == "split_rail":
+        avail_bottom = (EVIDENCE_RAIL[3] - 64) if has_caption else EVIDENCE_RAIL[3]
+        avail_h = avail_bottom - EVIDENCE_RAIL[1] - rail_pad * 2 - rail_gap * max(0, len(all_chips) - 1)
+        require(avail_h > 0, "split_rail has too many proof_chips for EVIDENCE_RAIL")
+        rail_slot_h = avail_h // len(all_chips)
+        collapse_chrome = len(all_chips) == 1 and not has_caption
+        chip_max_w = (EVIDENCE_RAIL[2] - EVIDENCE_RAIL[0]) if collapse_chrome else rail_inner_max_w
+        for chip in all_chips:
+            min_h = 48 + 50 + (24 if chip.get("origin_label") else 0)
+            require(rail_slot_h >= min_h,
+                    "split_rail proof_chips exceed EVIDENCE_RAIL vertical budget")
+            all_rail_measurements.append(_measure_chip_card(chip, theme, chip_max_w, rail_slot_h))
+        max_chip_w = max(m["card_w"] for m in all_rail_measurements)
+        cap_w = 0
+        if has_caption:
+            cap_w = min(rail_inner_max_w, math.ceil(ImageDraw.Draw(Image.new("RGB", (1, 1))).textlength(
+                entry["caption"], font=font(22),
+            )) + 8)
+        rail_w = (max_chip_w if collapse_chrome else max(max_chip_w, cap_w) + rail_pad * 2)
+        group_w = viewport.width + GUTTER + rail_w
+        group_x0 = (STAGE[0] + STAGE[2] - group_w) // 2
+        vx = max(STAGE[0], group_x0)
+        rail_x0 = vx + viewport.width + GUTTER
+    else:
+        vx = stage_box[0] + (target_size[0] - viewport.width) // 2
     vy = stage_box[1] + (target_size[1] - viewport.height) // 2
     vp_rect = (vx, vy, vx + viewport.width, vy + viewport.height)
 
@@ -282,8 +514,8 @@ def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0)
               18, font_path=mono)
     if entries:
         pill_x = 410 if entry.get("clock_label") else HEADER_BAND[0]
-        pill_w = 184
-        pill_text = _fit_single_line(f"Frame {index + 1}/{len(entries)}", font(18, mono), pill_w - 28)
+        pill_text = f"Frame {index + 1}/{len(entries)}"
+        pill_w = frame_pill_width(index, len(entries), mono)
         translucent(image, (pill_x, HEADER_BAND[1], pill_x + pill_w, HEADER_BAND[3] - 2),
                     (16, 24, 28, 175), radius=8)
         label(image, layout, pill_text, (pill_x + 14, HEADER_BAND[1] + 6), 18, font_path=mono)
@@ -293,52 +525,91 @@ def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0)
     frame_source_path = entry.get("image_path")
 
     if mode == "split_rail":
-        has_caption = bool(entry.get("caption"))
+        vp_cy = (vp_rect[1] + vp_rect[3]) // 2
         if chips:
-            elevated_panel(image, EVIDENCE_RAIL)
-            layout.append({"rect": list(EVIDENCE_RAIL), "role": "evidence_rail"})
-            rail_x0 = EVIDENCE_RAIL[0] + 16
-            inner_w = EVIDENCE_RAIL[2] - EVIDENCE_RAIL[0] - 32
-            cur_y = EVIDENCE_RAIL[1] + 16
-            bottom_limit = (EVIDENCE_RAIL[3] - 78) if has_caption else (EVIDENCE_RAIL[3] - 16)
-            gap = 14
-            avail_h = bottom_limit - cur_y - gap * (len(all_chips) - 1)
-            require(avail_h > 0, "split_rail has too many proof_chips for EVIDENCE_RAIL")
-            slot_h = avail_h // len(all_chips)
-            for chip in chips:
-                min_h = 48 + 50 + (24 if chip.get("origin_label") else 0)
-                require(slot_h >= min_h,
-                        "split_rail proof_chips exceed EVIDENCE_RAIL vertical budget")
-            for chip in chips:
+            collapse_chrome = len(all_chips) == 1 and not has_caption
+            if collapse_chrome:
+                chip = chips[0]
+                m = _measure_chip_card(chip, theme, rail_w, rail_slot_h)
+                card_y0 = max(STAGE[1], min(STAGE[3] - m["card_h"], vp_cy - m["card_h"] // 2))
                 alpha = min(1.0, (frame - chip["onset_frame"] + 1) / 6.0)
                 chip_box = _render_chip_card(
-                    image, layout, chip, theme, rail_x0, cur_y, inner_w, slot_h, alpha=alpha,
+                    image, layout, chip, theme, rail_x0, card_y0, rail_w, rail_slot_h,
+                    alpha=alpha, elevated=True, fixed_width=rail_w,
                 )
+                layout.append({
+                    "rect": list(chip_box),
+                    "role": "evidence_rail",
+                    "content_bbox": [chip_box[0] + 14, chip_box[1] + 10,
+                                     chip_box[2] - 14, chip_box[3] - 10],
+                    "content_fill_ratio": layout[-1]["content_fill_ratio"],
+                })
                 roi = validate_box(chip["roi"], "proof ROI", image_source(chip["source_path"]).size)
                 clipped = _roi_intersection(roi, vis_box) if _same_path(chip["source_path"], frame_source_path) else None
                 if clipped is not None:
                     roi_screen = _map_roi_to_screen(clipped, vis_box, vp_rect)
                     draw.rectangle(roi_screen, outline=(242, 200, 118), width=2)
                     layout.append({"rect": list(roi_screen), "role": "proof_source_roi"})
-                    mid_x = (vp_rect[2] + EVIDENCE_RAIL[0]) // 2
+                    mid_x = (vp_rect[2] + chip_box[0]) // 2
                     roi_cy = (roi_screen[1] + roi_screen[3]) // 2
                     chip_cy = (chip_box[1] + chip_box[3]) // 2
                     _draw_leader(draw, layout, [
                         (roi_screen[2], roi_cy), (mid_x, roi_cy),
                         (mid_x, chip_cy), (chip_box[0], chip_cy),
                     ])
-                cur_y = chip_box[3] + gap
-        if has_caption:
-            if not chips:
-                elevated_panel(image, (EVIDENCE_RAIL[0], EVIDENCE_RAIL[3] - 76,
-                                       EVIDENCE_RAIL[2], EVIDENCE_RAIL[3]))
-                layout.append({"rect": [EVIDENCE_RAIL[0], EVIDENCE_RAIL[3] - 76,
-                                        EVIDENCE_RAIL[2], EVIDENCE_RAIL[3]], "role": "evidence_rail"})
-            cap_text = _fit_single_line(
-                entry["caption"], font(22), EVIDENCE_RAIL[2] - EVIDENCE_RAIL[0] - 32,
-            )
-            label(image, layout, cap_text, (EVIDENCE_RAIL[0] + 16, EVIDENCE_RAIL[3] - 54),
-                  22, role="caption")
+            else:
+                inner_w = max(24, rail_w - rail_pad * 2)
+                vis_measurements = [_measure_chip_card(c, theme, inner_w, rail_slot_h) for c in chips]
+                stack_h = sum(m["card_h"] for m in vis_measurements) + rail_gap * (len(chips) - 1)
+                cap_h = 46 if has_caption else 0
+                panel_h = min(STAGE[3] - STAGE[1], rail_pad * 2 + stack_h + cap_h)
+                panel_y0 = max(STAGE[1], min(STAGE[3] - panel_h, vp_cy - panel_h // 2))
+                rail_box = (rail_x0, panel_y0, rail_x0 + rail_w, panel_y0 + panel_h)
+                elevated_panel(image, rail_box)
+                content_area = sum(m["card_w"] * m["card_h"] for m in vis_measurements) + (
+                    inner_w * 30 if has_caption else 0
+                )
+                layout.append({
+                    "rect": list(rail_box),
+                    "role": "evidence_rail",
+                    "content_bbox": [rail_box[0] + rail_pad, rail_box[1] + rail_pad,
+                                     rail_box[2] - rail_pad, rail_box[3] - rail_pad],
+                    "content_fill_ratio": round(min(1.0, content_area / max(1, rail_w * panel_h)), 3),
+                })
+                cur_y = panel_y0 + rail_pad
+                for chip in chips:
+                    alpha = min(1.0, (frame - chip["onset_frame"] + 1) / 6.0)
+                    chip_box = _render_chip_card(
+                        image, layout, chip, theme, rail_x0 + rail_pad, cur_y, inner_w, rail_slot_h,
+                        alpha=alpha, fixed_width=inner_w,
+                    )
+                    roi = validate_box(chip["roi"], "proof ROI", image_source(chip["source_path"]).size)
+                    clipped = _roi_intersection(roi, vis_box) if _same_path(chip["source_path"], frame_source_path) else None
+                    if clipped is not None:
+                        roi_screen = _map_roi_to_screen(clipped, vis_box, vp_rect)
+                        draw.rectangle(roi_screen, outline=(242, 200, 118), width=2)
+                        layout.append({"rect": list(roi_screen), "role": "proof_source_roi"})
+                        mid_x = (vp_rect[2] + rail_box[0]) // 2
+                        roi_cy = (roi_screen[1] + roi_screen[3]) // 2
+                        chip_cy = (chip_box[1] + chip_box[3]) // 2
+                        _draw_leader(draw, layout, [
+                            (roi_screen[2], roi_cy), (mid_x, roi_cy),
+                            (mid_x, chip_cy), (chip_box[0], chip_cy),
+                        ])
+                    cur_y = chip_box[3] + rail_gap
+                if has_caption:
+                    cap_text = _fit_single_line(entry["caption"], font(22), inner_w)
+                    label(image, layout, cap_text, (rail_x0 + rail_pad, rail_box[3] - 42),
+                          22, role="caption")
+        elif has_caption:
+            inner_w = max(24, rail_w - rail_pad * 2)
+            panel_h = 64
+            panel_y0 = max(STAGE[1], min(STAGE[3] - panel_h, vp_cy - panel_h // 2))
+            rail_box = (rail_x0, panel_y0, rail_x0 + rail_w, panel_y0 + panel_h)
+            elevated_panel(image, rail_box)
+            layout.append({"rect": list(rail_box), "role": "evidence_rail"})
+            cap_text = _fit_single_line(entry["caption"], font(22), inner_w)
+            label(image, layout, cap_text, (rail_x0 + rail_pad, panel_y0 + 19), 22, role="caption")
     elif mode == "dimmed_callout":
         if chips:
             primary = min(chips, key=lambda c: c["onset_frame"])
@@ -347,29 +618,31 @@ def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0)
                 _roi_intersection(p_roi, vis_box)
                 if _same_path(primary["source_path"], frame_source_path) else None
             )
+            vp_area = max(1, (vp_rect[2] - vp_rect[0]) * (vp_rect[3] - vp_rect[1]))
+            max_proof_area = int(0.35 * vp_area)
+            gap = 12
             roi_screen = None
             place_mode = "right"
             card_top = STAGE[1] + 16
             card_bottom = STAGE[3] - 16
+            anchor_cy = (vp_rect[1] + vp_rect[3]) // 2
             if p_clipped is not None:
                 roi_screen = _map_roi_to_screen(p_clipped, vis_box, vp_rect)
                 focus_mask(image, roi_screen)
                 layout.append({"rect": list(roi_screen), "role": "proof_source_roi"})
-                left_space = roi_screen[0] - 84 - 28
-                right_space = 1196 - roi_screen[2] - 28
+                anchor_cy = (roi_screen[1] + roi_screen[3]) // 2
+                left_space = roi_screen[0] - STAGE[0] - 24
+                right_space = STAGE[2] - roi_screen[2] - 24
                 roi_cx = (roi_screen[0] + roi_screen[2]) / 2.0
                 if max(left_space, right_space) >= 180:
                     if roi_cx >= SIZE[0] / 2.0 and left_space >= 180:
-                        card_w = min(420, left_space)
-                        card_x = 84
+                        max_card_w = min(380, left_space)
                         place_mode = "left"
                     elif right_space >= 180:
-                        card_w = min(420, right_space)
-                        card_x = 1196 - card_w
+                        max_card_w = min(380, right_space)
                         place_mode = "right"
                     else:
-                        card_w = min(420, left_space)
-                        card_x = 84
+                        max_card_w = min(380, left_space)
                         place_mode = "left"
                 else:
                     above_space = roi_screen[1] - STAGE[1] - 16
@@ -378,8 +651,7 @@ def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0)
                         raise ContractError(
                             "dimmed_callout ROI leaves insufficient room for non-overlapping callout; use split_rail"
                         )
-                    card_w = min(420, STAGE[2] - STAGE[0] - 16)
-                    card_x = (SIZE[0] - card_w) // 2
+                    max_card_w = min(400, STAGE[2] - STAGE[0] - 16)
                     if above_space >= below_space:
                         place_mode = "above"
                         card_top = STAGE[1] + 8
@@ -391,25 +663,42 @@ def render_gameplay(shot, frame, theme, colors, source=None, *, motion=(1, 0, 0)
             else:
                 overlay = Image.new("RGBA", image.size, (6, 10, 14, 155))
                 image.paste(Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB"))
-                card_w = 420
-                card_x = 1196 - card_w
+                max_card_w = min(380, STAGE[2] - vp_rect[2] - 24 if STAGE[2] - vp_rect[2] >= 204 else 380)
                 place_mode = "right"
-            draw = ImageDraw.Draw(image)
-            cur_y = card_top
-            gap = 12
-            avail_h = card_bottom - cur_y - gap * (len(all_chips) - 1)
+            avail_h = card_bottom - card_top - gap * (len(all_chips) - 1)
             require(avail_h > 0, "dimmed_callout has too many proof_chips for available area")
             slot_h = avail_h // len(all_chips)
-            for chip in chips:
-                min_h = 48 + 50 + (24 if chip.get("origin_label") else 0)
-                require(slot_h >= min_h,
-                        "dimmed_callout proof_chips exceed available vertical budget")
             ordered_chips = [primary, *(c for c in chips if c is not primary)]
+            # Keep proof area compact relative to viewport area when feasible without under-sizing taller chips.
+            prelim = [_measure_chip_card(chip, theme, max_card_w, slot_h) for chip in ordered_chips]
+            all_min_h = max(48 + 12 + m0["origin_h"] + m0["callout_h"] + 12 for m0 in prelim)
+            capped_slot_h = slot_h
+            for m0 in prelim:
+                if m0["card_w"] * m0["card_h"] > max_proof_area:
+                    target_h = max(all_min_h, max_proof_area // max(1, m0["card_w"]))
+                    capped_slot_h = min(capped_slot_h, target_h)
+            capped_slot_h = min(slot_h, max(all_min_h, capped_slot_h))
+            measured = [_measure_chip_card(c, theme, max_card_w, capped_slot_h) for c in ordered_chips]
+            card_w = max(m["card_w"] for m in measured)
+            stack_h = sum(m["card_h"] for m in measured) + gap * (len(ordered_chips) - 1)
+            if place_mode == "left":
+                card_x = max(STAGE[0], roi_screen[0] - 24 - card_w)
+                cur_y = max(STAGE[1], min(STAGE[3] - stack_h, anchor_cy - stack_h // 2))
+            elif place_mode == "right":
+                if roi_screen is not None:
+                    card_x = min(STAGE[2] - card_w, roi_screen[2] + 24)
+                else:
+                    card_x = min(STAGE[2] - card_w, vp_rect[2] + 24 if vp_rect[2] + 24 + card_w <= STAGE[2] else STAGE[2] - card_w)
+                cur_y = max(STAGE[1], min(STAGE[3] - stack_h, anchor_cy - stack_h // 2))
+            else:
+                card_x = max(STAGE[0], min(STAGE[2] - card_w, (SIZE[0] - card_w) // 2))
+                cur_y = card_bottom - stack_h if place_mode == "above" else card_top
+            draw = ImageDraw.Draw(image)
             for idx, chip in enumerate(ordered_chips):
                 alpha = min(1.0, (frame - chip["onset_frame"] + 1) / 6.0)
                 chip_box = _render_chip_card(
-                    image, layout, chip, theme, card_x, cur_y, card_w, slot_h,
-                    alpha=alpha, elevated=True,
+                    image, layout, chip, theme, card_x, cur_y, max_card_w, capped_slot_h,
+                    alpha=alpha, elevated=True, fixed_width=card_w,
                 )
                 if idx == 0 and roi_screen is not None:
                     roi_cx_i = (roi_screen[0] + roi_screen[2]) // 2

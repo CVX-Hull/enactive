@@ -10,8 +10,6 @@ from pathlib import Path
 import re
 import wave
 
-from PIL import Image, ImageDraw
-
 from .audio_mixer import validate_speech_gains
 from .evidence_adapter import (
     historical_quote_sources,
@@ -21,11 +19,13 @@ from .evidence_adapter import (
     resolve_historical_sessions,
     verify_receipt_file,
 )
+from .media_probe import measure_text_width, video_has_audio
 from .schema import (
     CAMERA_VERBS,
     ENTITY_ID,
     FORMATS,
     FPS,
+    PANEL_VIDEO_FIELDS,
     POLARITIES,
     SAMPLE_RATE,
     SHOT_KINDS,
@@ -44,11 +44,13 @@ from .schema import (
     validate_entity_registry,
     validate_episode_direction,
     validate_exposition_policy,
+    validate_map_environment,
     validate_panel_brief,
+    validate_video_audit_receipt,
+    validate_video_playback,
     write_json,
 )
 from .speech_synthesis import FREEZE_SCHEMA
-from .surface_cards import font
 
 EDITORIAL_PLAN_SCHEMA = "editorial_plan/1"
 SOURCE_MODES = frozenset({"historical", "derived", "synthetic_fixture"})
@@ -107,10 +109,16 @@ def _find_word_index(words: list[dict], phrase: str, turn_id: str) -> int:
     raise ContractError(f"{turn_id}: word anchor phrase not found: {phrase!r}")
 
 
-def _build_subtitles(turn_id: str, words: list[dict], policy: Mapping[str, object]) -> list[dict]:
-    probe_draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+def _build_subtitles(
+    turn_id: str,
+    words: list[dict],
+    policy: Mapping[str, object],
+    *,
+    speaker_role: str | None = None,
+    speaker_name: str | None = None,
+) -> list[dict]:
     size = int(policy.get("font_size", 26))
-    face = font(size, policy.get("font_path"))
+    font_path = policy.get("font_path")
     width = int(policy.get("max_width_px", SUBTITLE[2] - SUBTITLE[0] - 96))
     pause_break_s = float(policy.get("pause_break_s", 0.65))
     no_break_tokens = set(policy.get("no_break_tokens", ()))
@@ -121,7 +129,7 @@ def _build_subtitles(turn_id: str, words: list[dict], policy: Mapping[str, objec
         end = start
         for idx in range(start, len(words)):
             candidate = " ".join([*chunk, words[idx]["word"]])
-            if probe_draw.textlength(candidate, font=face) > width:
+            if measure_text_width(candidate, size, font_path) > width:
                 break
             if chunk and words[idx]["start_s"] - words[idx - 1]["end_s"] > pause_break_s:
                 break
@@ -139,11 +147,17 @@ def _build_subtitles(turn_id: str, words: list[dict], policy: Mapping[str, objec
             end -= 1
         if len(words) - end == 1 and end > start + 3:
             end -= 2
-        groups.append({
+        entry = {
             "start_anchor": _make_anchor(turn_id, "word_start", word_index=start),
             "end_anchor": _make_anchor(turn_id, "word_end", word_index=end - 1),
             "text": " ".join(word["word"] for word in words[start:end]),
-        })
+            "turn_id": turn_id,
+        }
+        if speaker_role is not None:
+            entry["speaker_role"] = speaker_role
+        if speaker_name is not None:
+            entry["speaker_name"] = speaker_name
+        groups.append(entry)
         start = end
     return groups
 
@@ -596,7 +610,15 @@ def compile_editorial_plan(
         elif duration_s is not None and measurements is None:
             accumulate_timing(entry, duration_s)
         if generate_subtitles and words is not None:
-            captions.extend(_build_subtitles(turn_id, words, subtitle_policy))
+            role = speakers[entry["speaker"]]["role"]
+            s_name = (
+                data["contestant"]["display_name"]
+                if role == "contestant"
+                else speakers[entry["speaker"]].get("display_name", "Narrator")
+            )
+            captions.extend(_build_subtitles(
+                turn_id, words, subtitle_policy, speaker_role=role, speaker_name=s_name,
+            ))
 
     if nonempty(data.get("script_path")) or isinstance(data.get("script"), dict):
         script = data["script"] if isinstance(data.get("script"), dict) else read_document(
@@ -930,6 +952,7 @@ def compile_editorial_plan(
                 "callout": raw_shot["callout"],
                 "scale": raw_shot.get("scale", 2),
                 **({"icon_id": raw_shot["icon_id"]} if raw_shot.get("icon_id") else {}),
+                **({"origin_label": raw_shot["origin_label"]} if raw_shot.get("origin_label") else {}),
             }]
             refs.append(ref)
             for extra_chip in raw_shot.get("extra_chips", ()):
@@ -944,6 +967,8 @@ def compile_editorial_plan(
                 }
                 if extra_chip.get("icon_id"):
                     chip["icon_id"] = extra_chip["icon_id"]
+                if extra_chip.get("origin_label"):
+                    chip["origin_label"] = extra_chip["origin_label"]
                 chips.append(chip)
             payload.update(
                 image_path=path,
@@ -1122,6 +1147,15 @@ def compile_editorial_plan(
                 },
                 "segments": segments_out,
             }
+            for env_key in ("environment", "environment_end"):
+                env_val = raw_shot.get(env_key)
+                if env_val is None and isinstance(raw_shot.get("payload"), Mapping):
+                    raw_ms = raw_shot["payload"].get("map_spec")
+                    if isinstance(raw_ms, Mapping):
+                        env_val = raw_ms.get(env_key)
+                if env_val is not None:
+                    validate_map_environment(env_val, f"{raw_shot['shot_id']}.map_spec.{env_key}")
+                    payload["map_spec"][env_key] = copy.deepcopy(dict(env_val))
             for item in raw_shot.get("refs", ()):
                 refs.append(capture_receipt(item["session"], item["capture"])[0])
             attestation = attestation or "illustrated_route"
@@ -1136,6 +1170,86 @@ def compile_editorial_plan(
                         entry["step_anchor"] = resolve_anchor(entry.pop("step"))
                     resolved_items.append(entry)
                 payload[key] = resolved_items
+
+        if kind == "full_bleed_panel":
+            owner_key = raw_shot.get("panel") or raw_shot["shot_id"]
+            panel_video_map = assets.get("panel_video_map") or {}
+            raw_video = (
+                raw_shot.get("video_path")
+                if raw_shot.get("video_path") is not None
+                else payload.get("video_path")
+                if payload.get("video_path") is not None
+                else (panel_video_map.get(raw_shot["panel"]) if "panel" in raw_shot else None)
+            )
+            if raw_video is not None:
+                video_path = _resolve_plan_path(raw_video, root)
+                if source_mode == "historical":
+                    assert_not_capture_alias(video_path, f"{raw_shot['shot_id']} video")
+                video_ref = (
+                    raw_shot.get("video_receipt_ref")
+                    or payload.get("video_receipt_ref")
+                    or f"panel:{owner_key}:video"
+                )
+                if source_mode == "historical":
+                    require(
+                        video_ref.startswith("panel:")
+                        or (not video_ref.startswith(("source:", "op:"))
+                            and receipts.get(video_ref, {}).get("kind") == "artwork"),
+                        f"{raw_shot['shot_id']} video: receipt_ref must be designated artwork",
+                    )
+                lock(video_ref, video_path, kind="artwork")
+                video_sha = receipts[video_ref]["sha256"]
+                art_ref_for_video = payload.get("image_receipt_ref")
+                if art_ref_for_video and art_ref_for_video in receipts:
+                    keyframe_sha = receipts[art_ref_for_video]["sha256"]
+                elif payload.get("image_path"):
+                    keyframe_sha = sha256(_resolve_plan_path(payload["image_path"], root))
+                else:
+                    raise ContractError(f"{raw_shot['shot_id']}: video panel requires image_path keyframe")
+                explicit_kf_sha = (
+                    raw_shot.get("source_keyframe_sha256")
+                    if raw_shot.get("source_keyframe_sha256") is not None
+                    else payload.get("source_keyframe_sha256")
+                )
+                if explicit_kf_sha is not None:
+                    require(explicit_kf_sha == keyframe_sha,
+                            f"{raw_shot['shot_id']}: source_keyframe_sha256 does not match keyframe receipt")
+                audit_rec = (
+                    raw_shot.get("video_audit_receipt")
+                    if raw_shot.get("video_audit_receipt") is not None
+                    else payload.get("video_audit_receipt")
+                    if payload.get("video_audit_receipt") is not None
+                    else (assets.get("panel_video_audits") or {}).get(owner_key)
+                )
+                require(audit_rec is not None,
+                        f"{raw_shot['shot_id']}: video-backed full_bleed_panel requires video_audit_receipt")
+                validate_video_audit_receipt(audit_rec, f"{raw_shot['shot_id']}.video_audit_receipt")
+                require(audit_rec["source_keyframe_sha256"] == keyframe_sha,
+                        f"{raw_shot['shot_id']}: video_audit_receipt keyframe SHA-256 mismatch")
+                require(audit_rec["clip_sha256"] == video_sha,
+                        f"{raw_shot['shot_id']}: video_audit_receipt clip SHA-256 mismatch")
+                require(not video_has_audio(video_path),
+                        f"{raw_shot['shot_id']}: video-backed panel clip must not contain audio streams")
+                playback = (
+                    raw_shot.get("video_playback")
+                    if raw_shot.get("video_playback") is not None
+                    else payload.get("video_playback")
+                )
+                if playback is not None:
+                    validate_video_playback(playback, f"{raw_shot['shot_id']}.video_playback")
+                    payload["video_playback"] = dict(playback)
+                payload.update(
+                    video_path=str(video_path),
+                    video_receipt_ref=video_ref,
+                    source_keyframe_sha256=keyframe_sha,
+                    video_audit_receipt=copy.deepcopy(dict(audit_rec)),
+                )
+                if video_ref not in refs:
+                    refs.append(video_ref)
+            elif any(raw_shot.get(k) is not None or payload.get(k) is not None for k in PANEL_VIDEO_FIELDS):
+                raise ContractError(f"{raw_shot['shot_id']}: full_bleed_panel video fields require video_path")
+        elif any(raw_shot.get(k) is not None or payload.get(k) is not None for k in PANEL_VIDEO_FIELDS):
+            raise ContractError(f"{raw_shot['shot_id']}: panel video fields are only valid on full_bleed_panel")
 
         if kind == "full_bleed_panel" and payload.get("layers") is not None:
             layer_items = payload["layers"]
@@ -1244,14 +1358,27 @@ def compile_editorial_plan(
         })
 
     if "subtitles" in data:
-        captions = [
-            {
-                "start_anchor": resolve_anchor(sub["start"]) if "start" in sub else dict(sub["start_anchor"]),
-                "end_anchor": resolve_anchor(sub["end"]) if "end" in sub else dict(sub["end_anchor"]),
+        captions = []
+        for sub in data["subtitles"]:
+            sa = resolve_anchor(sub["start"]) if "start" in sub else dict(sub["start_anchor"])
+            ea = resolve_anchor(sub["end"]) if "end" in sub else dict(sub["end_anchor"])
+            entry = {
+                "start_anchor": sa,
+                "end_anchor": ea,
                 "text": sub["text"],
             }
-            for sub in data["subtitles"]
-        ]
+            sub_turn_id = sub.get("turn_id") or sa.get("turn_id")
+            if sub_turn_id in turn_index:
+                turn_obj = turn_index[sub_turn_id]
+                role = speakers[turn_obj["speaker"]]["role"]
+                entry["turn_id"] = turn_obj["id"]
+                entry["speaker_role"] = role
+                entry["speaker_name"] = (
+                    data["contestant"]["display_name"]
+                    if role == "contestant"
+                    else speakers[turn_obj["speaker"]].get("display_name", "Narrator")
+                )
+            captions.append(entry)
 
     # In historical mode, enforce reader-issued verification across every shot and registry ref
     # regardless of whether shorthand keys (session/capture/clip_key) or direct payloads were used.
@@ -1300,6 +1427,10 @@ def compile_editorial_plan(
                 resolved_art = _resolve_plan_path(payload["image_path"], root)
                 assert_not_capture_alias(resolved_art, shot_id)
                 payload["image_path"] = str(resolved_art)
+                if payload.get("video_path") is not None:
+                    resolved_vid = _resolve_plan_path(payload["video_path"], root)
+                    assert_not_capture_alias(resolved_vid, f"{shot_id} video")
+                    payload["video_path"] = str(resolved_vid)
                 if isinstance(evidence, dict):
                     for key, val in evidence.items():
                         if key.endswith("_capture"):
@@ -1310,6 +1441,29 @@ def compile_editorial_plan(
                             ref = require_historical_capture(val, shot_id)
                             evidence[key] = receipts[ref]["path"]
                             added_refs.append(ref)
+            elif kind == "terrain_map":
+                map_spec = payload.get("map_spec") or {}
+                for env_key in ("environment", "environment_end"):
+                    env_obj = map_spec.get(env_key)
+                    if env_obj is None:
+                        continue
+                    validate_map_environment(env_obj, f"{shot_id}.map_spec.{env_key}")
+                    env_ref = env_obj.get("source_receipt_ref")
+                    require(nonempty(env_ref),
+                            f"{shot_id}: historical map_spec.{env_key} requires source_receipt_ref")
+                    require(env_ref in all_session_receipts or env_ref in verified_op_receipts,
+                            f"{shot_id}: unverified map_spec.{env_key} source_receipt_ref {env_ref}")
+                    if env_ref in verified_op_receipts:
+                        env_verified = verified_op_receipts[env_ref]
+                    else:
+                        row = all_session_receipts[env_ref]
+                        env_verified = {"path": row["path"], "sha256": row["sha256"]}
+                    env_row = verified_by_path[env_verified["path"]][1]
+                    check_not_excluded(env_verified["path"], env_row["source_id"], shot_id)
+                    require(env_ref not in receipts or receipts[env_ref] == env_verified,
+                            f"inconsistent receipt {env_ref}")
+                    receipts[env_ref] = env_verified
+                    added_refs.append(env_ref)
             if added_refs:
                 shot["receipt_refs"] = list(dict.fromkeys([*shot["receipt_refs"], *added_refs]))
         known_hist_refs = set(all_session_receipts) | verified_op_refs

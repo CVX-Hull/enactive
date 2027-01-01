@@ -5,8 +5,9 @@ from functools import lru_cache
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
-from .schema import require
-from .surface_cards import PIXEL, dashed, image_source, label, translucent
+from .media_probe import image_source
+from .schema import STAGE, require
+from .surface_cards import PIXEL, _measure_wrapped, dashed, font, label, translucent
 
 
 @lru_cache(maxsize=128)
@@ -59,44 +60,79 @@ def _visible(items, frame):
     return [item for item in items if frame >= item.get("onset_frame", 0)]
 
 
+def _icon_chain_specs(items):
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    lbl_font = font(18)
+    item_specs = []
+    for i, item in enumerate(items):
+        text = item.get("label")
+        if text:
+            raw_w = int(np.ceil(probe.textlength(text, font=lbl_font)))
+            lbl_w = min(112, max(36, raw_w + 4))
+            item_w = 50 + lbl_w
+        else:
+            lbl_w = 0
+            item_w = 48 + (26 if i + 1 < len(items) else 0)
+        item_specs.append((item, lbl_w, item_w))
+    return item_specs
+
+
+def icon_chain_width(items):
+    """Exact rendered pixel width of an icon chain bar."""
+    if not items:
+        return 0
+    item_specs = _icon_chain_specs(items)
+    gap = 12
+    inner_w = sum(w for _, _, w in item_specs) + gap * max(0, len(item_specs) - 1)
+    return inner_w + 22
+
+
 def render_icon_chain(image, layout, items, corner, theme, frame, *, top_y=None):
     visible = _visible(items, frame)
     if not visible:
         return
-    has_labels = any(item.get("label") for item in items)
-    stride = 142 if has_labels else 84
-    width = stride * len(items) - (20 if not has_labels else 0) + 18
+    item_specs = _icon_chain_specs(items)
+    gap = 12
+    width = icon_chain_width(items)
     require(width <= 1148, "icon chain exceeds Title-Safe")
-    x = 66 if corner in {"tl", "bl"} else 1214-width
+    x = 66 if corner in {"tl", "bl"} else 1214 - width
     y = top_y if top_y is not None else (446 if corner == "bl" else 42)
-    translucent(image, (x, y, x+width, y+68))
-    for i, item in enumerate(visible):
+    chain_box = (x, y, x + width, y + 68)
+    translucent(image, chain_box)
+    layout.append({"rect": list(chain_box), "role": "icon_chain"})
+    cursor_x = x + 11
+    for i, (item, lbl_w, item_w) in enumerate(item_specs):
+        if frame < item.get("onset_frame", 0):
+            cursor_x += item_w + gap
+            continue
         alpha = min(1.0, (frame - item.get("onset_frame", 0) + 1) / 8.0)
-        left = x+11+i*stride
+        left = cursor_x
         if alpha >= 1.0:
-            translucent(image, (left-2, y+9, left+46, y+57), (34, 45, 47, 210), (225, 200, 148, 85), radius=7)
-            place_icon(image, layout, theme, item["icon_id"], (left+1, y+12, left+43, y+54))
+            translucent(image, (left - 2, y + 9, left + 46, y + 57), (34, 45, 47, 210),
+                        (225, 200, 148, 85), radius=7)
+            place_icon(image, layout, theme, item["icon_id"], (left + 1, y + 12, left + 43, y + 54))
             if item.get("label"):
-                label(image, layout, item["label"], (left+50, y+13), 18, width=79, role="icon_label")
-            elif i+1 < len(visible):
-                label(image, layout, "→", (left+54, y+19), 22, role="icon_label")
+                label(image, layout, item["label"], (left + 50, y + 13), 18, width=lbl_w, role="icon_label")
+            elif i + 1 < len(visible):
+                label(image, layout, "→", (left + 51, y + 19), 22, role="icon_label")
         else:
             dy = round(8 * (1.0 - alpha))
             layer = image.copy()
             before_len = len(layout)
-            translucent(layer, (left-2, y+9+dy, left+46, y+57+dy), (34, 45, 47, 210),
+            translucent(layer, (left - 2, y + 9 + dy, left + 46, y + 57 + dy), (34, 45, 47, 210),
                         (225, 200, 148, 85), radius=7)
-            place_icon(layer, layout, theme, item["icon_id"], (left+1, y+12+dy, left+43, y+54+dy))
+            place_icon(layer, layout, theme, item["icon_id"], (left + 1, y + 12 + dy, left + 43, y + 54 + dy))
             if item.get("label"):
-                label(layer, layout, item["label"], (left+50, y+13+dy), 18, width=79, role="icon_label")
-            elif i+1 < len(visible):
-                label(layer, layout, "→", (left+54, y+19+dy), 22, role="icon_label")
+                label(layer, layout, item["label"], (left + 50, y + 13 + dy), 18, width=lbl_w, role="icon_label")
+            elif i + 1 < len(visible):
+                label(layer, layout, "→", (left + 51, y + 19 + dy), 22, role="icon_label")
             rendered_bottom = max((el["rect"][3] for el in layout[before_len:]), default=y + 64 + dy)
-            rendered_right = max((el["rect"][2] for el in layout[before_len:]), default=left + stride)
+            rendered_right = max((el["rect"][2] for el in layout[before_len:]), default=left + item_w)
             box = (max(0, left - 4), max(0, y + 6 + dy),
-                   min(image.width, max(left + stride, rendered_right + 4)),
+                   min(image.width, max(left + item_w, rendered_right + 4)),
                    min(image.height, max(y + 64 + dy, rendered_bottom + 4)))
             image.paste(Image.blend(image.crop(box), layer.crop(box), alpha), box[:2])
+        cursor_x += item_w + gap
 
 
 def _slot(image, layout, item, box, theme):
@@ -104,6 +140,7 @@ def _slot(image, layout, item, box, theme):
     state = item.get("state", "ready")
     require(state in {"ready", "missing", "target"}, "invalid workbench slot state")
     translucent(image, box, (21, 30, 31, 233))
+    layout.append({"rect": list(box), "role": "workbench_slot"})
     draw = ImageDraw.Draw(image)
     if state == "missing":
         dashed(draw, (x+3, y+3, r-3, b-3), "#EC9B8D")
@@ -118,18 +155,54 @@ def _slot(image, layout, item, box, theme):
 
 
 def render_workbench(image, layout, shot, frame, theme, colors):
+    del colors
     p = shot["payload"]
-    translucent(image, (106, 136, 1174, 523), (16, 24, 26, 214))
-    layout.append({"rect": [106, 136, 1174, 523], "role": "card"})
-    label(image, layout, p.get("title"), (146, 170), 42, width=960,
-          font_path=theme.get("fonts", {}).get("display"))
     slots = [*p.get("slots", []), *p.get("steps", [])]
-    require(len(slots) <= 7, "workbench fits up to seven slots")
-    stride = 976 // max(1, len(slots))
+    n_slots = len(slots)
+    require(n_slots <= 7, "workbench fits up to seven slots")
+    pad_x = 36
+    pad_top = 30
+    pad_bottom = 30
+    title_gap = 24 if p.get("title") and n_slots else 0
+    gap = 32
+    max_panel_w = min(1068, STAGE[2] - STAGE[0])
+    max_inner_w = max_panel_w - pad_x * 2
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    disp_path = theme.get("fonts", {}).get("display")
+    title_w = 0
+    title_h = 0
+    if p.get("title"):
+        _, title_w, title_h = _measure_wrapped(probe, p["title"], font(42, disp_path), max_inner_w, spacing=6)
+    slot_w = min(200, (max_inner_w - gap * max(0, n_slots - 1)) // max(1, n_slots)) if n_slots else 0
+    slot_h = 220 if n_slots else 0
+    row_w = n_slots * slot_w + max(0, n_slots - 1) * gap
+    inner_w = max(title_w, row_w, 260)
+    panel_w = min(max_panel_w, inner_w + pad_x * 2)
+    panel_h = pad_top + title_h + title_gap + slot_h + pad_bottom
+    stage_cx = (STAGE[0] + STAGE[2]) // 2
+    stage_cy = (STAGE[1] + STAGE[3]) // 2
+    px0 = stage_cx - panel_w // 2
+    py0 = max(STAGE[1], min(STAGE[3] - panel_h, stage_cy - panel_h // 2))
+    panel_box = (px0, py0, px0 + panel_w, py0 + panel_h)
+    content_bbox = [px0 + pad_x, py0 + pad_top, px0 + panel_w - pad_x, py0 + panel_h - pad_bottom]
+    panel_area = max(1, panel_w * panel_h)
+    content_area = max(0, (content_bbox[2] - content_bbox[0]) * (content_bbox[3] - content_bbox[1]))
+    translucent(image, panel_box, (16, 24, 26, 214))
+    layout.append({
+        "rect": list(panel_box),
+        "role": "card",
+        "content_bbox": content_bbox,
+        "content_fill_ratio": round(content_area / panel_area, 3),
+    })
+    if p.get("title"):
+        label(image, layout, p.get("title"), (px0 + pad_x, py0 + pad_top), 42,
+              width=panel_w - pad_x * 2, font_path=disp_path)
+    row_x0 = stage_cx - row_w // 2
+    row_y0 = py0 + pad_top + title_h + title_gap
     for index, entry in enumerate(slots):
         if entry["onset_frame"] <= frame:
-            x = 146 + index*stride
-            box = (x, 254, x + min(stride-14, 215), 475)
+            x = row_x0 + index * (slot_w + gap)
+            box = (x, row_y0, x + slot_w, row_y0 + slot_h)
             alpha = min(1.0, (frame - entry["onset_frame"] + 1) / 8.0)
             if alpha >= 1.0:
                 _slot(image, layout, entry, box, theme)

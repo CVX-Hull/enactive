@@ -1,6 +1,7 @@
 """CDDA's declarative cinematic palette, sprites, icon atlas, and HUD regions."""
 
 import copy
+import re
 from pathlib import Path
 
 _FONTS = Path("/System/Library/Fonts/Supplemental")
@@ -131,8 +132,19 @@ _VEHICLE = [
     _shape("polygon", [-13, -9, 11, -9, 17, 0, 11, 9, -13, 9], "#45595F", _INK),
     *[_shape("rectangle", [x, y, x + 8, y + 5], _INK) for x in (-18, 10) for y in (-16, 11)],
 ]
+_WATER_POI = [
+    _shape("ellipse", [-26, -15, 26, 16], "#2E5B6B", _INK, 2),
+    _shape("ellipse", [-19, -9, 19, 10], "#3F7889"),
+    _shape("line", [-12, -2, -2, -2], "#A6D6DE", width=2),
+    _shape("line", [2, 3, 13, 3], "#A6D6DE", width=2),
+    _shape("rectangle", [-6, -21, 6, -5], "#8C6948", _INK, 2),
+    _shape("line", [-3, -19, -3, -7], "#543E29", width=1),
+    _shape("line", [3, -19, 3, -7], "#543E29", width=1),
+]
 _DRAWERS = {
     "house": _HOUSE,
+    "water_poi": _WATER_POI,
+    "lake": _WATER_POI,
     "shelter": [
         _shape("rectangle", [-29, -26, 29, 24], "#939E9B", _INK, 3),
         _shape("rectangle", [-20, -18, 20, 16], "#737F7E", "#B5C0BB"),
@@ -222,3 +234,156 @@ def hud_regions(width, height, *, sidebar_width=320, map_viewport=608):
         "advanced_inventory_right": (pane_split, 0, width, height),
         "map_viewport": (x, y, x + view_width, y + view_height),
     }
+
+
+_CDDA_WEATHER_MAP = {
+    "clear": "clear",
+    "sunny": "clear",
+    "cloudy": "cloudy",
+    "overcast": "overcast",
+    "fog": "fog",
+    "foggy": "fog",
+    "mist": "fog",
+    "drizzle": "drizzle",
+    "light drizzle": "drizzle",
+    "rain": "rain",
+    "raining": "rain",
+    "light rain": "rain",
+    "heavy rain": "rain",
+    "thunderstorm": "storm",
+    "lightning storm": "storm",
+    "acid storm": "storm",
+    "storm": "storm",
+    "squall": "storm",
+    "snow": "snow",
+    "flurries": "snow",
+    "snowstorm": "snow",
+    "blizzard": "snow",
+}
+_CDDA_LIGHTING_MAP = {
+    "bright": "bright",
+    "very bright": "bright",
+    "normal": "dim",
+    "shaded": "dim",
+    "dim": "dim",
+    "cloudy": "dim",
+    "dark": "dark",
+    "very dark": "very_dark",
+    "pitch dark": "very_dark",
+}
+_CDDA_MOON_MAP = {
+    "new moon": "new",
+    "waxing crescent": "waxing_crescent",
+    "first quarter": "first_quarter",
+    "half moon": "first_quarter",
+    "waxing gibbous": "waxing_gibbous",
+    "full moon": "full",
+    "waning gibbous": "waning_gibbous",
+    "last quarter": "last_quarter",
+    "waning crescent": "waning_crescent",
+}
+_CDDA_WIND_MAP = {
+    "calm": "calm",
+    "light air": "breeze",
+    "light breeze": "breeze",
+    "gentle breeze": "breeze",
+    "moderate breeze": "windy",
+    "fresh breeze": "windy",
+    "strong breeze": "windy",
+    "near gale": "gale",
+    "gale": "gale",
+    "strong gale": "gale",
+    "storm": "gale",
+    "hurricane": "gale",
+}
+_TEMP_RE = re.compile(r"^(-?\d+(?:\.\d+)?)\s*([CF])$", re.IGNORECASE)
+
+
+def _time_phase_from_minutes(clock_minutes, lighting_enum):
+    if clock_minutes is not None:
+        m = float(clock_minutes) % 1440.0
+        if 300 <= m < 420:
+            return "dawn"
+        if 420 <= m < 720:
+            return "morning"
+        if 720 <= m < 1020:
+            return "afternoon"
+        if 1020 <= m < 1200:
+            return "dusk"
+        return "night"
+    if lighting_enum in ("dark", "very_dark"):
+        return "night"
+    if lighting_enum == "dim":
+        return "dusk"
+    if lighting_enum == "bright":
+        return "afternoon"
+    return None
+
+
+def cdda_weather_to_environment(raw_obs: dict, *, source_receipt_ref: str) -> dict:
+    """Convert raw CDDA sidebar environment observations into neutral map_spec.environment.
+
+    Never fabricates missing temperature values (`-` or `None` maps to `None`).
+    """
+    if not isinstance(source_receipt_ref, str) or not source_receipt_ref.strip():
+        raise ValueError("source_receipt_ref must be a non-empty string")
+    if not isinstance(raw_obs, dict):
+        raise ValueError("raw_obs must be a dict")
+    weather_raw = str(raw_obs.get("weather") or "").strip().lower()
+    lighting_raw = str(raw_obs.get("lighting") or "").strip().lower()
+    moon_raw = str(raw_obs.get("moon") or "").strip().lower()
+    wind_raw = str(raw_obs.get("wind") or "").strip().lower()
+    weather = _CDDA_WEATHER_MAP.get(weather_raw)
+    if weather_raw and weather is None:
+        raise ValueError(f"unsupported CDDA weather string: {raw_obs.get('weather')!r}")
+    lighting = _CDDA_LIGHTING_MAP.get(lighting_raw)
+    if lighting_raw and lighting is None:
+        raise ValueError(f"unsupported CDDA lighting string: {raw_obs.get('lighting')!r}")
+    moon = _CDDA_MOON_MAP.get(moon_raw)
+    if moon_raw and moon is None:
+        raise ValueError(f"unsupported CDDA moon string: {raw_obs.get('moon')!r}")
+    wind = _CDDA_WIND_MAP.get(wind_raw)
+    if wind_raw and wind is None:
+        raise ValueError(f"unsupported CDDA wind string: {raw_obs.get('wind')!r}")
+    clock_minutes = raw_obs.get("clock_minutes")
+    if clock_minutes is None and raw_obs.get("game_time_s") is not None:
+        clock_minutes = (int(raw_obs["game_time_s"]) % 86400) // 60
+    raw_temp = raw_obs.get("temperature")
+    temperature = None
+    if isinstance(raw_temp, dict) and raw_temp.get("value") is not None:
+        unit = str(raw_temp.get("unit", "")).upper()
+        if unit not in ("C", "F"):
+            raise ValueError(f"invalid temperature unit: {unit!r}")
+        temperature = {"value": float(raw_temp["value"]), "unit": unit}
+    elif isinstance(raw_temp, str):
+        stripped = raw_temp.strip()
+        if stripped not in ("", "-", "--"):
+            match = _TEMP_RE.match(stripped)
+            if not match:
+                raise ValueError(f"unrecognized temperature string: {raw_temp!r}")
+            temperature = {"value": float(match[1]), "unit": match[2].upper()}
+    day_label = None
+    if raw_obs.get("day_number") is not None:
+        day_label = f"Day {int(raw_obs['day_number'])}"
+    elif raw_obs.get("date_text"):
+        m_day = re.search(r"day\s+(\d+)", str(raw_obs["date_text"]), re.IGNORECASE)
+        day_label = f"Day {int(m_day[1])}" if m_day else str(raw_obs["date_text"]).strip()
+    time_label = None
+    if raw_obs.get("time_text"):
+        t_clean = str(raw_obs["time_text"]).strip()
+        m_t = re.match(r"^(\d{1,2}:\d\d):\d\d\s*(AM|PM)$", t_clean, re.IGNORECASE)
+        time_label = f"{m_t[1]} {m_t[2].upper()}" if m_t else t_clean
+    env = {
+        "time_phase": _time_phase_from_minutes(clock_minutes, lighting),
+        "lighting": lighting,
+        "weather": weather,
+        "wind_level": wind,
+        "moon_phase": moon,
+        "clock_minutes": int(clock_minutes) if clock_minutes is not None else None,
+        "day_label": day_label,
+        "time_label": time_label,
+        "place_label": str(raw_obs["place"]).strip() if raw_obs.get("place") else None,
+        "temperature": temperature,
+        "source_receipt_ref": source_receipt_ref,
+    }
+    return env

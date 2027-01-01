@@ -1,20 +1,23 @@
 """Deterministic authored-evidence and rendered-output audits."""
 
 import math
+import os
 import re
 import subprocess
 from pathlib import Path
 
 import numpy as np
 
+from .media_probe import capture_dimensions, image_source, probe_media, video_has_audio
 from .schema import (
-    FPS, FONT_SIZES, GAMEPLAY_KINDS, OVERLAY_KINDS, SAMPLE_RATE, SIZE, SUBTITLE, TITLE_SAFE,
-    ContractError, clock_le, load_timeline, nonempty, read_document, require, sha256,
-    validate_box, validate_crop_sanity, validate_entity_registry, validate_panel_brief, write_json,
+    FPS, FONT_SIZES, GAMEPLAY_KINDS, OVERLAY_KINDS, PANEL_VIDEO_FIELDS, SAMPLE_RATE, SIZE,
+    SUBTITLE, TITLE_SAFE, ContractError, clock_le, load_timeline, nonempty, read_document,
+    require, sha256, validate_box, validate_crop_sanity, validate_entity_registry,
+    validate_panel_brief, validate_video_audit_receipt, write_json,
 )
 
 NEUTRAL_MODULES = (
-    "schema", "timeline_compiler", "audio_mixer", "map_renderer",
+    "schema", "media_probe", "timeline_compiler", "audio_mixer", "map_renderer",
     "icon_library", "surface_cards", "gameplay_view", "visual_compositor",
     "audit_checks", "evidence_adapter", "editorial", "speech_synthesis", "cli",
 )
@@ -481,6 +484,82 @@ def check_receipts(timeline):
                                     f"{shot_id}: panel layer {idx} cannot reuse a raw evidence capture"
                                 )
                                 break
+                if any(payload.get(k) is not None for k in PANEL_VIDEO_FIELDS):
+                    video_path = payload.get("video_path")
+                    video_ref = payload.get("video_receipt_ref")
+                    video_norm = Path(video_path).resolve() if nonempty(video_path) else None
+                    video_meta = receipts.get(video_ref, {}) if nonempty(video_ref) else {}
+                    video_is_art = (
+                        nonempty(video_ref)
+                        and (video_meta.get("kind") == "artwork" or video_ref.startswith("panel:"))
+                    )
+                    if (not video_is_art or video_ref not in verified or video_ref not in refs
+                            or video_norm is None or Path(video_meta["path"]).resolve() != video_norm):
+                        failures.append(
+                            f"{shot_id}: panel video does not match its designated artwork receipt"
+                        )
+                    if video_ref in op_refs:
+                        failures.append(f"{shot_id}: panel video cannot reuse a raw evidence capture")
+                    elif video_norm is not None:
+                        video_stat = None
+                        try:
+                            video_stat = os.stat(video_norm)
+                        except OSError:
+                            pass
+                        capture_candidates = [
+                            (raw, Path(raw)) for raw in raw_captures
+                        ]
+                        for r_ref, r_meta in receipts.items():
+                            if r_ref.startswith(("source:", "op:")) and nonempty(r_meta.get("path")):
+                                capture_candidates.append((r_meta["path"], Path(r_meta["path"])))
+                        for raw, raw_path in capture_candidates:
+                            norm_rel = os.path.normpath(raw).lstrip("/")
+                            resolved_candidates = [raw_path.resolve()] if raw_path.is_absolute() else [
+                                raw_path.resolve(),
+                                (video_norm.parent / raw_path).resolve(),
+                            ]
+                            same = (
+                                any(cand == video_norm for cand in resolved_candidates)
+                                or (not raw_path.is_absolute()
+                                    and video_norm.as_posix().endswith("/" + norm_rel))
+                            )
+                            if not same and video_stat is not None:
+                                for cand in resolved_candidates:
+                                    if cand.is_file():
+                                        try:
+                                            r_stat = os.stat(cand)
+                                            if (r_stat.st_dev, r_stat.st_ino) == (video_stat.st_dev, video_stat.st_ino):
+                                                same = True
+                                                break
+                                        except OSError:
+                                            pass
+                            if same:
+                                failures.append(
+                                    f"{shot_id}: panel video cannot reuse or alias a raw evidence capture"
+                                )
+                                break
+                    art_sha = art_meta.get("sha256")
+                    video_sha = video_meta.get("sha256")
+                    if payload.get("source_keyframe_sha256") is not None and payload["source_keyframe_sha256"] != art_sha:
+                        failures.append(f"{shot_id}: panel source_keyframe_sha256 mismatches keyframe receipt")
+                    audit_rec = payload.get("video_audit_receipt")
+                    if audit_rec is None:
+                        failures.append(f"{shot_id}: video-backed panel missing video_audit_receipt")
+                    else:
+                        try:
+                            validate_video_audit_receipt(audit_rec, f"{shot_id}.video_audit_receipt")
+                            if audit_rec["source_keyframe_sha256"] != art_sha:
+                                failures.append(f"{shot_id}: video_audit_receipt keyframe SHA-256 mismatch")
+                            if audit_rec["clip_sha256"] != video_sha:
+                                failures.append(f"{shot_id}: video_audit_receipt clip SHA-256 mismatch")
+                        except ContractError as exc:
+                            failures.append(str(exc))
+                    if video_norm is not None and video_norm.is_file():
+                        try:
+                            if video_has_audio(video_norm):
+                                failures.append(f"{shot_id}: panel video must not carry an audio stream")
+                        except (OSError, subprocess.SubprocessError) as exc:
+                            failures.append(f"{shot_id}: unable to probe panel video audio streams: {exc}")
             else:
                 paths = filter(None, [
                     payload.get("image_path"), payload.get("clip_path"),
@@ -491,6 +570,15 @@ def check_receipts(timeline):
                 for path in paths:
                     if path not in locked:
                         failures.append(f"{shot_id}: media is not locked by a receipt: {path}")
+        if shot["kind"] == "terrain_map":
+            map_spec = shot["payload"].get("map_spec") or {}
+            for env_key in ("environment", "environment_end"):
+                env_obj = map_spec.get(env_key)
+                if isinstance(env_obj, dict) and nonempty(env_obj.get("source_receipt_ref")):
+                    if env_obj["source_receipt_ref"] not in verified:
+                        failures.append(
+                            f"{shot_id}: map_spec.{env_key} source_receipt_ref is not verified"
+                        )
         backdrop = timeline.get("backdrops", {}).get(shot.get("backdrop_ref"), {})
         if backdrop.get("image_path") and (
             backdrop.get("receipt_ref") not in verified
@@ -511,8 +599,6 @@ def _overlap(a, b):
 
 
 def check_crop_sanity(timeline):
-    from .gameplay_view import capture_dimensions, image_source
-
     failures, ratios = [], []
     for shot in timeline["shots"]:
         if shot["kind"] not in GAMEPLAY_KINDS:
@@ -546,14 +632,109 @@ def check_live_backdrops(timeline):
     return _result("live_backdrops", failures)
 
 
+def check_contestant_voice_presence(timeline, manifest=None):
+    failures, advisories = [], []
+    speakers = timeline.get("speakers", {})
+    turns_by_id = {turn["id"]: turn for turn in timeline.get("speech_turns", ())}
+    policy = timeline.get("exposition_policy")
+    strict_cinema = bool(policy.get("strict_cinema_gate")) if isinstance(policy, dict) else False
+
+    for idx, sub in enumerate(timeline.get("subtitles", ())):
+        role = sub.get("speaker_role")
+        name = sub.get("speaker_name")
+        turn_id = sub.get("turn_id")
+        if role not in {"narrator", "contestant"} or not nonempty(name) or turn_id not in turns_by_id:
+            failures.append(f"subtitle[{idx}]: missing speaker attribution (speaker_role/speaker_name/turn_id)")
+            continue
+        actual_role = speakers.get(turns_by_id[turn_id]["speaker"], {}).get("role")
+        if actual_role != role:
+            failures.append(f"subtitle[{idx}]: speaker_role {role!r} disagrees with turn {turn_id!r} ({actual_role!r})")
+
+    shots = timeline.get("shots", ())
+    shot_starts = [shot["start_s"] for shot in shots]
+    beat_onsets = []
+    for shot in shots:
+        payload = shot.get("payload", {})
+        for key in ("reveals",):
+            beat_onsets.extend(entry["onset_s"] for entry in shot.get(key, ()) if "onset_s" in entry)
+        for key in ("proof_chips", "steps", "slots", "icon_chain", "frames"):
+            beat_onsets.extend(entry["onset_s"] for entry in payload.get(key, ()) if "onset_s" in entry)
+        for seg in payload.get("segments", ()):
+            if "start_frame" in seg:
+                beat_onsets.append(seg["start_frame"] / FPS)
+        if shot["kind"] == "terrain_map":
+            for node in payload.get("map_spec", {}).get("nodes", ()):
+                if "discovery_frame" in node:
+                    beat_onsets.append(node["discovery_frame"] / FPS)
+
+    spf = SAMPLE_RATE // FPS
+    for turn in timeline.get("speech_turns", ()):
+        if speakers.get(turn["speaker"], {}).get("role") != "contestant":
+            continue
+        turn_id = turn["id"]
+        env = turn.get("voice_envelope")
+        if not isinstance(env, list) or not env:
+            failures.append(f"{turn_id}: missing contestant voice_envelope")
+        else:
+            expected_len = max(1, math.ceil(turn["end_sample"] / spf) - math.ceil(turn["start_sample"] / spf))
+            if abs(len(env) - expected_len) > 2:
+                failures.append(f"{turn_id}: voice_envelope length {len(env)} mismatches turn frames ({expected_len})")
+            if any(type(v) not in (int, float) or not math.isfinite(v) or not 0.0 <= v <= 1.0 for v in env):
+                failures.append(f"{turn_id}: voice_envelope values must be finite floats in [0.0, 1.0]")
+            elif len(env) >= 2 and (max(env) - min(env)) <= 0.01:
+                failures.append(f"{turn_id}: voice_envelope must not be constant")
+        start_s = turn["start_s"]
+        nearest_shot = min((abs(start_s - st) for st in shot_starts), default=float("inf"))
+        nearest_beat = min((abs(start_s - bt) for bt in beat_onsets), default=float("inf"))
+        if nearest_shot > 0.35 and nearest_beat > 0.50:
+            msg = (f"{turn_id}: contestant voice onset at {start_s:.2f}s unaligned "
+                   f"(nearest shot {nearest_shot:.2f}s > 0.35s, beat {nearest_beat:.2f}s > 0.50s)")
+            if strict_cinema:
+                failures.append(msg)
+            else:
+                advisories.append(msg)
+
+    if manifest is not None:
+        for shot in manifest.get("shots", ()):
+            shot_id = shot["shot_id"]
+            for state in shot.get("layout_states", ()):
+                elements = state.get("elements", ())
+                subs = [el for el in elements if el["role"] == "subtitle"]
+                tags = [el for el in elements if el["role"] == "speaker_tag" and el.get("surface") != "intro_stage"]
+                meters = [el for el in elements if el["role"] == "voice_meter" and el.get("surface") != "intro_stage"]
+                for sub_el in subs:
+                    s_role = sub_el.get("speaker_role")
+                    if s_role == "narrator":
+                        if tags or meters:
+                            failures.append(f"{shot_id}: contestant speaker_tag/voice_meter leaked onto narrator frame")
+                    elif s_role == "contestant":
+                        if sub_el.get("quoted") is not True:
+                            failures.append(f"{shot_id}: contestant subtitle must be curly-quoted")
+                        if sub_el.get("line_count", 1) > 2:
+                            failures.append(f"{shot_id}: contestant subtitle exceeds 2 wrapped lines")
+                        if not tags or not meters:
+                            failures.append(f"{shot_id}: contestant subtitle missing speaker_tag or voice_meter")
+                        s_rect = sub_el["rect"]
+                        for role_name, group in (("speaker_tag", tags), ("voice_meter", meters)):
+                            for el in group:
+                                r = el["rect"]
+                                if not _inside(r, SUBTITLE):
+                                    failures.append(f"{shot_id}: {role_name} {r} outside SUBTITLE")
+                                v_gap = s_rect[1] - r[3]
+                                if v_gap < 0 or v_gap > 40:
+                                    failures.append(f"{shot_id}: {role_name} vertical distance {v_gap}px outside [0, 40]")
+    return _result("contestant_voice_presence", failures, advisories)
+
+
 def check_layout_and_typography(timeline, manifest=None):
     failures = set()
+    advisories = set()
     for shot in timeline["shots"]:
         for key in ("title_font_px", "body_font_px"):
             if key in shot["payload"] and shot["payload"][key] not in FONT_SIZES:
                 failures.add(f"{shot['shot_id']}: {key} outside typography ladder")
     if manifest is None:
-        return _result("layout_and_typography", sorted(failures))
+        return _result("layout_and_typography", sorted(failures), sorted(advisories))
     if manifest.get("title_safe") != list(TITLE_SAFE):
         failures.add("noncanonical Title-Safe geometry")
     if [shot["shot_id"] for shot in manifest["shots"]] != [shot["shot_id"] for shot in timeline["shots"]]:
@@ -567,9 +748,12 @@ def check_layout_and_typography(timeline, manifest=None):
         for state in shot["layout_states"]:
             placed_text = []
             world_vps = []
+            proof_els = []
             proof_rects = []
             roi_rects = []
+            rail_els = []
             rail_rects = []
+            card_els = []
             for element in state["elements"]:
                 rect = element["rect"]
                 role = element["role"]
@@ -588,9 +772,16 @@ def check_layout_and_typography(timeline, manifest=None):
                 if not _inside(rect, TITLE_SAFE):
                     failures.add(f"{shot_id}: Title-Safe violation {rect}")
                 if role == "proof":
+                    proof_els.append(element)
                     proof_rects.append(rect)
+                    eff_s = element.get("eff_scale")
+                    if eff_s is not None and eff_s < 1.0 and element.get("resample") != "lanczos":
+                        failures.add(f"{shot_id}: proof downscale ({eff_s:.2f}) must use LANCZOS, not NEAREST")
                 elif role == "evidence_rail":
+                    rail_els.append(element)
                     rail_rects.append(rect)
+                elif role == "card":
+                    card_els.append(element)
                 if "font_size" in element:
                     if element["font_size"] not in FONT_SIZES:
                         failures.add(f"{shot_id}: font outside typography ladder")
@@ -600,10 +791,47 @@ def check_layout_and_typography(timeline, manifest=None):
                 if role == "subtitle" and not _inside(rect, SUBTITLE):
                     failures.add(f"{shot_id}: subtitle exceeds band")
             for vp in world_vps:
+                vp_rect = vp["rect"]
+                vp_w = max(1, vp_rect[2] - vp_rect[0])
+                vp_h = max(1, vp_rect[3] - vp_rect[1])
+                vp_area = vp_w * vp_h
                 if vp.get("proof_layout") == "split_rail" or rail_rects:
                     for other in (*proof_rects, *rail_rects):
-                        if _overlap(vp["rect"], other):
+                        if _overlap(vp_rect, other):
                             failures.add(f"{shot_id}: proof or evidence_rail overlaps world_viewport")
+                    for rail in rail_els:
+                        r_w = rail["rect"][2] - rail["rect"][0]
+                        if r_w / vp_w > 1.25:
+                            advisories.add(f"{shot_id}: split_rail width ratio {r_w / vp_w:.2f} (> 1.25)")
+                        fill = rail.get("content_fill_ratio")
+                        if fill is not None and fill < 0.45:
+                            advisories.add(f"{shot_id}: split_rail content fill {fill:.2f} (< 0.45)")
+                elif vp.get("proof_layout") == "dimmed_callout":
+                    for pr in proof_rects:
+                        p_w = max(1, pr[2] - pr[0])
+                        p_h = max(1, pr[3] - pr[1])
+                        if (p_w * p_h) / vp_area > 0.45:
+                            advisories.add(
+                                f"{shot_id}: dimmed_callout proof/viewport ratio {(p_w * p_h) / vp_area:.2f} (> 0.45)"
+                            )
+                        overhang = max(0, vp_rect[0] - pr[0], pr[2] - vp_rect[2])
+                        if overhang > 0.35 * p_w:
+                            advisories.add(
+                                f"{shot_id}: dimmed_callout horizontal overhang {overhang}px (> 35% of card)"
+                            )
+            for card in card_els:
+                cb = card.get("content_bbox")
+                if cb is not None:
+                    cr = card["rect"]
+                    left_p, top_p = cb[0] - cr[0], cb[1] - cr[1]
+                    right_p, bot_p = cr[2] - cb[2], cr[3] - cb[3]
+                    if abs(top_p - bot_p) > 24 or abs(left_p - right_p) > 24:
+                        advisories.add(
+                            f"{shot_id}: card padding asymmetry (L={left_p},R={right_p},T={top_p},B={bot_p})"
+                        )
+                fill = card.get("content_fill_ratio")
+                if fill is not None and fill < 0.35:
+                    advisories.add(f"{shot_id}: card content fill {fill:.2f} (< 0.35)")
             for proof_rect in proof_rects:
                 if any(_overlap(proof_rect, roi_rect) for roi_rect in roi_rects):
                     failures.add(f"{shot_id}: proof overlaps proof_source_roi")
@@ -611,7 +839,7 @@ def check_layout_and_typography(timeline, manifest=None):
                 for right in proof_rects[i + 1:]:
                     if _overlap(left, right):
                         failures.add(f"{shot_id}: overlapping proof chips")
-    return _result("layout_and_typography", sorted(failures))
+    return _result("layout_and_typography", sorted(failures), sorted(advisories))
 
 
 def check_cinema_metrics(manifest, *, strict=False):
@@ -763,6 +991,7 @@ def audit_pre_render(timeline_path, *, output_path=None):
         check_opening_exposition(timeline), check_backdrop_spoilers(timeline),
         check_panel_briefs(timeline), check_receipts(timeline),
         check_crop_sanity(timeline), check_live_backdrops(timeline),
+        check_contestant_voice_presence(timeline),
         check_layout_and_typography(timeline),
     ])
     if output_path is not None:
@@ -772,7 +1001,6 @@ def audit_pre_render(timeline_path, *, output_path=None):
 
 def audit_post_render(timeline_path, mp4_path, manifest, *, master_wav=None, output_path=None):
     from .audio_mixer import measure_audio
-    from .visual_compositor import probe_media
 
     timeline = load_timeline(timeline_path)
     manifest = read_document(manifest)
@@ -802,6 +1030,7 @@ def audit_post_render(timeline_path, mp4_path, manifest, *, master_wav=None, out
     strict_cinema = bool(policy.get("strict_cinema_gate")) if isinstance(policy, dict) else False
     result = _report([
         *audit_pre_render(timeline_path)["checks"],
+        check_contestant_voice_presence(timeline, manifest),
         check_layout_and_typography(timeline, manifest),
         check_cinema_metrics(manifest, strict=strict_cinema),
         check_brightness_envelope(timeline, mp4_path),
