@@ -16,7 +16,7 @@ and back to the fireplace. The chair disappears between observations.
 Terra names the plan, and the narrator leaves room to see what changed.
 The last game screen in the sequence gives the amount of clean water.
 
-The [owner chose the full edit](../decisions/owner-decisions.md#willowdale-full-day-one-2027-01-01)
+The [owner chose the full edit](../decisions/owner-decisions-archive.md#willowdale-full-day-one-2027-01-01)
 after the [matched scenes](2027-01-01-willowdale-scene-pairs-1749.md).
 [#1749](https://github.com/CVX-Hull/enactive/issues/1749) stays open for
 the owner’s judgment of continuity and storytelling. No live recording,

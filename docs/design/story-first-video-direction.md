@@ -101,6 +101,10 @@ Use six `IEZA+S` buses, `NARRATOR`, `GAME_VO`, `EFFECT`, `ZONE`, `AFFECT` and `I
   before camera motion, captions or insets. No shared area means no credit.
   The additional image reads guard against a moving crop on one still
   (R-FALSE-CLAIM). Keep the separate distinct-file cadence check on clips.
+  Both cadence measurements are required in the current `render_manifest/2`
+  even for advisory-only profiles. The post-render reader rejects earlier
+  shapes without inferring values. Historical seals retain their original
+  compiler references.
   Pixel changes can include interface activity, so verify the action,
   timing and chronology against the observations independently.
 - **Truth and delivery.** Run deterministic pre-render and post-render checks (`check_opening_exposition`, `check_narrative_entity_continuity`, `check_verbatim_attribution`, `check_receipts`, `check_contestant_voice_presence`, `check_layout_and_typography`, `check_cinema_metrics`, `check_audio_contract`), plus independent claim-entailment verification and uninterrupted native playback QA before owner viewing.

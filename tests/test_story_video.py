@@ -760,6 +760,10 @@ def test_all_modes_share_animatic_and_encoded_timeline(episode_bundle, theme_pac
         assert preview["cinema_metrics"][key] == manifest["cinema_metrics"][key] == 1
     assert manifest["cinema_metrics"]["icon_count"] == 2
     assert preview["cinema_metrics"]["living_visual_pct"] == 1
+    # Structural requirements also apply to advisory-only cinema profiles.
+    del manifest["cinema_metrics"]["low_cadence_gameplay_pct"]
+    stale = audit.audit_post_render(path, target / "episode.mp4", manifest, master_wav=wav)
+    assert any(row["message"] == "unsupported render manifest" for row in stale["hard_failures"])
 
 
 def test_full_bleed_panel_requires_receipt_for_rendered_image(timeline):

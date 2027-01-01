@@ -1016,7 +1016,10 @@ def audit_post_render(timeline_path, mp4_path, manifest, *, master_wav=None, out
     video = [row for row in media if row["codec_type"] == "video"]
     audio = [row for row in media if row["codec_type"] == "audio"]
     failures = []
-    if manifest.get("schema") != "render_manifest/2":
+    if manifest.get("schema") != "render_manifest/2" or any(
+        manifest["cinema_metrics"].get(key) is None
+        for key in ("low_cadence_gameplay_pct", "max_consecutive_low_cadence_shots")
+    ):
         failures.append("unsupported render manifest")
     if manifest["timeline_sha256"] != sha256(timeline_path) or manifest["mp4_sha256"] != sha256(mp4_path):
         failures.append("render artifact digest mismatch")
