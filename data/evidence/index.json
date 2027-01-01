@@ -3034,6 +3034,24 @@
       },
       "visibility": "private"
     },
+    "m20-willowdale-continuity-1749": {
+      "availability": "present",
+      "bytes": 1504420155,
+      "cited_by": [
+        "docs/acceptance/2027-01-01-willowdale-gameplay-continuity-1749.md",
+        "docs/acceptance/2027-01-01-willowdale-hearth-scene-direction-1749.md",
+        "docs/acceptance/2027-01-01-willowdale-video-model-comparison-1749.md"
+      ],
+      "files": 362,
+      "manifest_sha256": "7b0855762b5fafd5c1a511112de9dcb2b56e307b0634db74bfb212bdd9e67f76",
+      "note": "Selected private Willowdale editing artifacts, native generated outputs, failures, controls, players and gameplay pair. Working scripts, caches and intermediate renders remain in evaluations. Original gameplay and v2 voices remain in their session and Day One seals. Preserve relative sibling names for offline playback.",
+      "sources": {
+        "cinema-backbone-1749": ".runtime/evaluations/cinema-backbone-1749",
+        "i2v-bakeoff-1749": ".runtime/evaluations/i2v-bakeoff-1749",
+        "renderer-spike-1749": ".runtime/evaluations/renderer-spike-1749"
+      },
+      "visibility": "private"
+    },
     "m20-willowdale-ep2-1749": {
       "availability": "present",
       "bytes": 191129619,
