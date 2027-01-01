@@ -34,8 +34,8 @@ only. There was no new inference, spending or weight download.
 
 ### How to see the differences
 
-Open `.runtime/evaluations/cinema-backbone-1749/model_evaluation/index.html`
-from this checkout. Keep it beside the original evaluation folders. The
+Open `.runtime/evidence/m20-willowdale-continuity-1749/cinema-backbone-1749/model_evaluation/index.html`
+from this checkout. Keep it beside the other sealed folders. The
 offline player pairs any two clips from the same test. The local
 `evidence.csv` lists all 68 job records, source paths, returns, audio streams,
 timing and charges where reported. The [hearth study](2027-01-01-willowdale-hearth-scene-direction-1749.md)
@@ -112,7 +112,8 @@ not measured success rates or permission to submit work.
 
 The inspected machine has a 40-core M4 Max GPU and 64 GiB unified memory.
 These are external measurements. [Phosphene's M4 Max 64 GB table](https://phosphene.video/benchmarks/m4-max-64gb/)
-gives the following medians and middle 50% ranges. Runtime, conditioning,
+reports these medians and middle 50% ranges for its rolling 90-day window
+ending 1 January 2027. Runtime, conditioning,
 resolution, memory pressure and settings all matter. The H3 measurements
 include dialogue, and the 576p example is smaller than the 768p hosted take.
 There is no verified timing here for this exact silent image-to-video job.
@@ -120,7 +121,7 @@ There is no verified timing here for this exact silent image-to-video job.
 | Mac preset | Output | Median | Middle half |
 | --- | --- | ---: | ---: |
 | H3 Draft Fast | 15 s · 640×384 | 11m 10s | 9m 10s–13m 20s |
-| H3 Standard Fast | 15 s · 768×448 | 15m 50s | 12m 40s–18m 50s |
+| H3 Standard Fast | 15 s · 768×448 | 15m 50s | 12m 40s–18m 40s |
 | H3 High Fast | 15 s · 1024×576 | 30m 30s | 25m–35m 30s |
 | LTX 2.5 Standard | 5 s · 720p preset | 4m 10s | 3m 30s–4m 50s |
 | LTX 2.5 Standard | 10 s · 720p preset | 9m 10s | 8m–11m 50s |

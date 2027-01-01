@@ -75,6 +75,21 @@ within 1.43 mean absolute levels per frame on a 0–255 scale. This spot
 check of spatial correspondence allows for encoding loss and excludes
 the tracked edit’s labels. It cannot verify the truth of the narration.
 
+## Why the current production check blocks a gameplay majority
+
+Day One v2 enabled strict cinema checks. Its sealed render manifest reports
+37.98% gameplay and at most two consecutive gameplay shots. At `beab6aab`
+I called `check_cinema_metrics` in strict mode using in-memory copies of
+those metrics. The original passed. Changing just the share and run length
+to 45% and three also passed. At 46% and three the share failed. At 45%
+and four the run length failed. These are boundary probes, not new renders.
+
+The checks count both gameplay clips and spotlights regardless of camera
+motion. The current `TRACK` moves along a supplied vector. It does not register
+terrain across captures. The west window trial thus leaves two questions
+open for production, how to judge sustained play and how to follow it
+through the tracked compiler.
+
 ## What the scene cannot settle
 
 Travel offers many visible steps. Crafting often offers a menu, a pause

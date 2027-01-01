@@ -27,7 +27,7 @@ watchability. Six read-only research assignments covered direction, nonfiction
 writing, sound and accessibility, hosted models, local candidates and evaluation.
 The lead checked sources, rendered and assessed the footage.
 
-Local outputs are under `.runtime/evaluations/cinema-backbone-1749/scene_direction/`.
+Local outputs are under `.runtime/evidence/m20-willowdale-continuity-1749/cinema-backbone-1749/scene_direction/`.
 Keep the folder together. The player uses relative paths and makes no network requests.
 
 | Open | What to watch |
@@ -215,8 +215,8 @@ A, C and F. Both requests used base H3, 15 seconds, prompt expansion disabled,
 and a 15-second mono WAV of digital silence for the replacement track. No
 weights, gameplay material or voices were transferred. The two seeds repeat
 the Seedance numbers for bookkeeping. They do not establish shared noise.
-The experiment folder is `.runtime/evaluations/cinema-backbone-1749/hearth_h3/`.
-It contains the request plan, receipts, catalog snapshot and `models.md`.
+The experiment folder is `.runtime/evidence/m20-willowdale-continuity-1749/cinema-backbone-1749/hearth_h3/`.
+It contains the request plan, receipts and `models.md` catalog summary.
 
 Both submissions succeeded on the first attempt. J (3077) took 235 seconds
 and K (1749) took 285 seconds from submission through download and probe.
@@ -266,8 +266,8 @@ capture or end frame went to the provider. No model weights were downloaded.
 The test covers the same action as the earlier models. It does not test
 HappyWan's longer durations, extension mode or Prime variant.
 
-The local experiment folder is `.runtime/evaluations/cinema-backbone-1749/hearth_happywan/`.
-It contains the provider schema, frozen requests and receipts. Published
+The local experiment folder is `.runtime/evidence/m20-willowdale-continuity-1749/cinema-backbone-1749/hearth_happywan/`.
+It contains frozen requests and receipts. Published
 pricing of $0.10 per requested second gives two $1.60 holds, $3.20 total.
 Both completed on the first submission in about 357 seconds each including
 polling, download and probe. The jobs ran concurrently. Neither receipt

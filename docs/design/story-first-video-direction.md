@@ -25,8 +25,14 @@ Leave room for the viewer to see a result before the narrator explains its signi
 
 The offline compiler works from selected observations. Show what the game revealed,
 preserve order and acknowledge gaps. A camera move across one capture supplies no
-additional evidence of play. The [tracked-camera experiment](../acceptance/2027-01-01-willowdale-gameplay-continuity-1749.md)
-runs separately from the compiler. Continuous game-window recording remains unproven.
+additional evidence of play. The compiler’s `TRACK` follows a
+declared travel vector within a shot. The [west window experiment](../acceptance/2027-01-01-willowdale-gameplay-continuity-1749.md)
+matches the terrain across observations outside the compiler. Continuous
+game-window recording remains unproven.
+
+The [strict cinema checks](#balanced-two-pillar-watchability--truth-gate)
+currently prevent a majority-gameplay episode. The gameplay direction
+is an editorial objective. It grants no exemption from the existing checks.
 
 ## Story-first narrative craft and chronological openings
 
@@ -74,7 +80,14 @@ Use six `IEZA+S` buses, `NARRATOR`, `GAME_VO`, `EFFECT`, `ZONE`, `AFFECT` and `I
 
 ## Balanced Two-Pillar Watchability + Truth Gate
 
-- **Watchability and real motion.** Run an animatic and cinema review before full render. Apply the 15-Second Mute Test and Murch's editing priorities (emotion, story, rhythm ahead of spatial continuity). Measure real pixel motion above the subtitle band over an 8-frame (`0.27 s`, `MAD >= 0.22`) sliding window (`moving_frame_pct >= 70%`, `max_static_hold_s <= 6.0 s`, target ASL `4–7 s` with advisory/gate `<= 8.5 s`, `HOLD` share `<= 35%`, `gameplay_clip_min_eff_fps >= 2.0`, balanced raw-capture vs. illustrated share) and hard-gate non-overlapping proof/viewport separation and zero ROI self-occlusion.
+- **Watchability and real motion.** Run an animatic and cinema review before full render. Apply the 15-Second Mute Test and Murch's editing priorities (emotion, story, rhythm ahead of spatial continuity). Measure real pixel motion above the subtitle band over an 8-frame (`0.27 s`, `MAD >= 0.22`) sliding window (`moving_frame_pct >= 70%`, `max_static_hold_s <= 6.0 s`, target ASL `4–7 s` with advisory/gate `<= 8.5 s`, `HOLD` share `<= 35%`, `gameplay_clip_min_eff_fps >= 2.0`, raw gameplay share and run length as specified below) and hard-gate non-overlapping proof/viewport separation and zero ROI self-occlusion.
+- **Current gameplay limits.** With `strict_cinema_gate` enabled, the
+  [post-render audit](../../tools/story_video/audit_checks.py) fails if
+  `gameplay_clip` and `gameplay_spotlight` together exceed 45% of runtime or
+  occur more than three shots in a row. The [compositor](../../tools/story_video/visual_compositor.py)
+  counts shot kinds even when the camera moves or the interface is cropped.
+  The clip frame-rate metric counts distinct source images per second of clip
+  time. Encoded frame rate alone cannot establish that cadence.
 - **Truth and delivery.** Run deterministic pre-render and post-render checks (`check_opening_exposition`, `check_narrative_entity_continuity`, `check_verbatim_attribution`, `check_receipts`, `check_contestant_voice_presence`, `check_layout_and_typography`, `check_cinema_metrics`, `check_audio_contract`), plus independent claim-entailment verification and uninterrupted native playback QA before owner viewing.
 
 The [Stage 3 closeout](../acceptance/2026-12-24-stage2-full-retrospective-closeout-and-cleanup-1475.md) records the accepted Episode One cut and the evidence behind the original standard.
