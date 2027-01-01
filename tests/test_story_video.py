@@ -492,6 +492,15 @@ def test_registered_gameplay_measures_source_not_camera_or_sidebar(tmp_path, the
     failures = audit.check_cinema_metrics({"cinema_metrics": metrics}, strict=True)["hard_failures"]
     assert len(failures) == (0 if world_changes else 2)
 
+    # Hidden observations cannot turn a dissolve or dip into two visible views.
+    for transition, count, first_visible in (("dissolve", 11, 5), ("dip_to_dark", 21, 15)):
+        for onset in (first_visible, first_visible + 1):
+            pair = [captures[0], dict(captures[1], onset_frame=onset)]
+            cut = dict(shots[0], end_frame=30, transition_frames=count, transition_in=transition,
+                       payload={"frames": pair, "camera_path": [[a, b]] * 2})
+            view = _cinema_metrics({"shots": [cut], "total_frames": 30}, [], 0, .72)
+            assert view["low_cadence_gameplay_pct"] == (0 if world_changes and onset > first_visible else 1)
+
     # A single still in a half-second shot also computes as two per second.
     for i, shot in enumerate(shots):
         shot.update(start_frame=15 * i, end_frame=15 * (i + 1))
@@ -522,6 +531,13 @@ def test_tracked_proof_keeps_its_source_visible(pure_bundle, theme_pack):
     _, layout = render_gameplay(resolved, at, theme_pack, {})
     rects = {row["role"]: row["rect"] for row in layout}
     assert not audit._overlap(rects["proof"], rects["proof_source_roi"])
+    chip["roi"] = [32, 150, 99, 165]
+    _, lower = render_gameplay(resolved, at, theme_pack, {})
+    lower.append({"role": "subtitle", "rect": [78, 611, 553, 656]})
+    manifest = {"title_safe": list(audit.TITLE_SAFE), "shots": [
+        {"shot_id": resolved["shot_id"], "layout_states": [{"elements": lower}]}]}
+    failures = audit.check_layout_and_typography({"shots": [resolved]}, manifest)["hard_failures"]
+    assert any("subtitle overlaps proof_source_roi" in reason for reason in failures)
     chip["roi"] = [40, 10, 280, 170]
     with pytest.raises(ContractError, match="cover its source"):
         render_gameplay(resolved, at, theme_pack, {})

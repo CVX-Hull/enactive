@@ -94,7 +94,8 @@ Use six `IEZA+S` buses, `NARRATOR`, `GAME_VO`, `EFFECT`, `ZONE`, `AFFECT` and `I
   `low_cadence_gameplay_pct` and `max_consecutive_low_cadence_shots`.
   Count all gameplay against both ceilings except image clips with a
   registered path, at least two distinct source views in the shot and
-  at least two per second on average. Hash the original pixels common to every crop in the shot,
+  at least two per second on average. Exclude captures that never reach
+  half opacity during a transition. Hash the original pixels common to every crop in the shot,
   before camera motion, captions or insets. No shared area means no credit.
   The additional image reads guard against a moving crop on one still
   (R-FALSE-CLAIM). Keep the separate distinct-file cadence check on clips.

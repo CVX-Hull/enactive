@@ -740,6 +740,7 @@ def check_layout_and_typography(timeline, manifest=None):
         failures.add("manifest shot sequence differs from the compiled timeline")
     background = {"full_bleed_art", "terrain_map", "atmospheric_flank", "world_viewport"}
     guides = {"proof_source_roi", "leader", "viewport_matte"}
+    tracked = {s["shot_id"] for s in timeline["shots"] if "camera_path" in s["payload"]}
     for shot in manifest["shots"]:
         shot_id = shot["shot_id"]
         if not shot["layout_states"]:
@@ -831,9 +832,13 @@ def check_layout_and_typography(timeline, manifest=None):
                 fill = card.get("content_fill_ratio")
                 if fill is not None and fill < 0.35:
                     advisories.add(f"{shot_id}: card content fill {fill:.2f} (< 0.35)")
-            for proof_rect in proof_rects:
-                if any(_overlap(proof_rect, roi_rect) for roi_rect in roi_rects):
-                    failures.add(f"{shot_id}: proof overlaps proof_source_roi")
+            for element in state["elements"] if roi_rects else ():
+                role = element["role"]
+                if role in background or role in guides:
+                    continue
+                if (role == "proof" or shot_id in tracked) and any(
+                        _overlap(element["rect"], roi_rect) for roi_rect in roi_rects):
+                    failures.add(f"{shot_id}: {role} overlaps proof_source_roi")
             for i, left in enumerate(proof_rects):
                 for right in proof_rects[i + 1:]:
                     if _overlap(left, right):

@@ -295,8 +295,15 @@ def _source_progress(shot):
     common = (max(left), max(top), min(right), min(bottom))
     if common[2] <= common[0] or common[3] <= common[1]:
         return False
+    # Do not credit observations hidden by the outgoing shot or dip.
+    # Count a capture only if it reaches at least half opacity.
+    transition = shot.get("transition_frames", 0)
+    threshold = .75 if shot.get("transition_in") == "dip_to_dark" else .5
+    visible_from = shot["start_frame"] + math.ceil(max(0, transition - 1) * threshold)
     distinct = set()
-    for entry in frames:
+    for index, entry in enumerate(frames):
+        if index + 1 < len(frames) and frames[index + 1]["onset_frame"] <= visible_from:
+            continue
         image = image_source(entry["image_path"])
         image = image.crop(common)
         distinct.add(hashlib.sha256(image.tobytes()).digest())
