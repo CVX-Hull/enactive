@@ -1,13 +1,14 @@
 """Pace the encoded cut through one local Gemma 4 session. Record observations, not approval."""
 
 import argparse
+from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
 import time
 
-from .review import review_source
+from .review import WINDOW_SECONDS, _visual_samples, review_source
 from .schema import require, sha256, write_json
 
 FRAME_BYTES = 384 * 216 * 3
@@ -146,6 +147,25 @@ def watch(proc, events, log):
     return [f.result() for f in futures]
 
 
+def missed_intervals(timeline, rows):
+    """Locate views missed between model samples for the companion stereo inspection."""
+    frames = [r["frame"] for r in rows]
+    _, shots = _visual_samples(timeline)
+    gaps = []
+    for shot in shots:
+        for kind, spans in (("shot", [shot]), ("base", shot["base_exposures"]), ("inset", shot["proof_chips"])):
+            for span in spans:
+                start, stop = span["start_frame"], span["end_frame"]
+                i = bisect_left(frames, start)
+                if i < len(frames) and frames[i] < stop and not span["hidden_by_transition"]:
+                    continue
+                frame = span.get("sampled_frame", start)
+                gaps.append(dict(shot_id=shot["shot_id"], kind=kind, start_frame=start, end_frame=stop,
+                                 hidden_by_transition=span["hidden_by_transition"],
+                                 window=1 + frame // (WINDOW_SECONDS * timeline["fps"])))
+    return gaps
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("timeline", "manifest", "episode", "output", "runner", "model", "projector"):
@@ -179,6 +199,7 @@ def main():
         max_release_lag_s=max(r["released_s"] - r["end_s"] for r in rows),
         max_model_lag_s=max(r["evaluated_s"] - r["end_s"] for r in rows),
         last_media_evaluated_s=rows[-1]["evaluated_s"],
+        missed_intervals=missed_intervals(t, rows),
         notes=[r for r in rows if "answer" in r],
     ))
 

@@ -12,7 +12,7 @@ import pytest
 
 from tools.story_video.gameplay_view import FFMPEG
 from tools.story_video.schema import ContractError
-from tools.story_video.watch import FRAME_BYTES, RATE, decode, listen, packets, watch
+from tools.story_video.watch import FRAME_BYTES, RATE, decode, listen, missed_intervals, packets, watch
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg unavailable")
@@ -90,3 +90,17 @@ def test_source_audio_cannot_insert_turn_or_media_markers():
     assert json.loads(notes[100]) == words.decode()
     assert not any(c in notes[100] for c in ("\n", "<", ">"))
     assert json.loads(log.getvalue())["words"] == words.decode()
+
+
+def test_missed_gameplay_and_inset_point_to_review_window():
+    shot = dict(shot_id="room", kind="gameplay_clip", start_frame=0, end_frame=510,
+                transition_frames=0, transition_in="hard_cut", payload={
+                    "frames": [{"onset_frame": f, "image_path": "sample.png"} for f in [0, 482, 486]],
+                    "proof_chips": [{"onset_frame": 502, "source_path": "detail.png"}],
+                })
+    timeline = dict(fps=30, total_frames=510, shots=[shot])
+    rows = [{"frame": f} for f in range(15, 510, 30)]
+    missed = missed_intervals(timeline, rows)
+    assert [(r["kind"], r["start_frame"], r["window"]) for r in missed] == [
+        ("base", 482, 2), ("inset", 502, 2),
+    ]

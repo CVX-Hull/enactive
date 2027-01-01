@@ -165,7 +165,11 @@ of up to four seconds to preserve phrases. It produces short notes and a
 final response in one model context. `inputs.json` records the sources,
 `events.jsonl` records release, submission and synchronized evaluation
 times, `native.log` identifies the loaded libraries, and `observations.json`
-collects the notes. Compare evaluation time
+collects the notes. Its `missed_intervals` list identifies scheduled shots,
+gameplay views and insets without a model sample or fully concealed by a
+transition. Inspect the listed windows in the companion stereo review.
+A sample inside an interval can still be too small or faint to read.
+Compare evaluation time
 with each media endpoint and watch for growing lag. The final opinion
 arrives after playback. A partial file or an unavailable model leaves this
 pass open. Evaluate a change in model or input handling with an
