@@ -3094,6 +3094,20 @@
       },
       "visibility": "private"
     },
+    "m20-willowdale-house-and-voice-1749": {
+      "availability": "present",
+      "bytes": 814984601,
+      "cited_by": [
+        "docs/acceptance/2027-01-01-willowdale-house-and-voice-1749.md"
+      ],
+      "files": 280,
+      "manifest_sha256": "3f806a6b33d9e2b57e0f862535bf8f0cd88dd255241d0b40d5970c505d221bb9",
+      "note": "Willowdale Day One house and voice edit. Full episode, house and supper in episode/release with whole performances, the draft, matched review media, inspection notes and native playback.",
+      "sources": {
+        "episode": ".runtime/evaluations/willowdale-house-and-voice-1749"
+      },
+      "visibility": "private"
+    },
     "m20-willowdale-narrative-pace-1749": {
       "availability": "present",
       "bytes": 2231774922,
