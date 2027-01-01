@@ -147,8 +147,8 @@ def _write_window(directory, window, raw_video, audio, fps, height):
         wav.writeframes(memoryview(audio)[SAMPLE_BYTES * start_sample:SAMPLE_BYTES * end_sample])
 
 
-def prepare_review(timeline_path, manifest_path, episode_path, output_directory):
-    """Return an index of the extracted windows. End frames are exclusive."""
+def review_source(timeline_path, manifest_path, episode_path):
+    """Bind a review to the rendered movie, its timing, and its resolved timeline."""
     manifest = read_document(manifest_path)
     require(manifest.get("schema") == "render_manifest/2", "unsupported render manifest")
     timeline_digest, movie_digest = sha256(timeline_path), sha256(episode_path)
@@ -165,6 +165,14 @@ def prepare_review(timeline_path, manifest_path, episode_path, output_directory)
             "encoded picture timing disagrees with the resolved timeline")
 
     ffmpeg_input = [*FFMPEG, "-xerror", "-protocol_whitelist", "file,pipe", "-i", episode]
+    return timeline, manifest, video, ffmpeg_input
+
+
+def prepare_review(timeline_path, manifest_path, episode_path, output_directory):
+    """Return an index of the extracted windows. End frames are exclusive."""
+    timeline, manifest, video, ffmpeg_input = review_source(timeline_path, manifest_path, episode_path)
+    timeline_digest, movie_digest = manifest["timeline_sha256"], manifest["mp4_sha256"]
+    fps, total = timeline["fps"], timeline["total_frames"]
     # Decode once so adjacent WAVs meet at the same PCM sample.
     audio = subprocess.check_output([
         *ffmpeg_input, "-map", "0:a:0", "-ac", str(CHANNELS),
