@@ -159,7 +159,7 @@ def missed_intervals(timeline, rows):
                 i = bisect_left(frames, start)
                 if i < len(frames) and frames[i] < stop and not span["hidden_by_transition"]:
                     continue
-                frame = span.get("sampled_frame", start)
+                frame = span["sampled_frame"]
                 gaps.append(dict(shot_id=shot["shot_id"], kind=kind, start_frame=start, end_frame=stop,
                                  hidden_by_transition=span["hidden_by_transition"],
                                  window=1 + frame // (WINDOW_SECONDS * timeline["fps"])))

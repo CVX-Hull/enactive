@@ -79,6 +79,7 @@ def _visual_samples(timeline):
             frame = _midpoint(visible, end)
             samples.add(frame)
             shot_samples.add(frame)
+        record["sampled_frame"] = min(shot_samples)
         record["proof_chips"] = []
         for chip in sorted(payload.get("proof_chips", ()), key=lambda chip: chip["onset_frame"], reverse=True):
             onset = chip["onset_frame"]

@@ -104,3 +104,12 @@ def test_missed_gameplay_and_inset_point_to_review_window():
     assert [(r["kind"], r["start_frame"], r["window"]) for r in missed] == [
         ("base", 482, 2), ("inset", 502, 2),
     ]
+
+
+def test_missed_shot_routes_to_thumbnail_across_window_boundary():
+    shot = dict(shot_id="door", kind="full_bleed_panel", start_frame=478, end_frame=492,
+                transition_frames=0, transition_in="hard_cut", payload={"image_path": "door.png"})
+    timeline = dict(fps=30, total_frames=510, shots=[shot])
+    rows = [{"frame": f} for f in range(15, 510, 30)]
+    missed = missed_intervals(timeline, rows)
+    assert [(r["kind"], r["window"]) for r in missed] == [("shot", 2)]
