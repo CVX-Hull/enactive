@@ -641,9 +641,10 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                        f'base: {current}\nrestored-from: {effective_target}\nrestore: {metadata}{claim_trailer}')
             result['version'] = repo.commit_snapshot(target_files, message)
             result['status'] = 'published'
-        except (KnowledgeError, OSError, UnicodeError):
+        except (KnowledgeError, OSError, UnicodeError) as error:
             result['status'], result['version'] = _failed_publication(repo, next_version)
-            result['diagnostics'].append('publication failed')
+            detail = str(error) if 'stale Git index lock' in str(error) else 'publication failed'
+            result['diagnostics'].append(detail)
         if result['status'] == 'rejected':
             result['restore'] = None
         try:

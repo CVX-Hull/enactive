@@ -583,11 +583,23 @@ class Lineage:
                         ), sort_keys=True) + '\n').encode()
                         boundary.atomic_sidecar(curator_done_path, curator_done_payload, durable=True)
                     self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, aborted_sha, False)
+                    self._reclaim_speculative_snapshot(aborted_sha, save_sha)
                     self._write_head(dict(head, claim=None))
             else:
                 self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, aborted_sha, False)
+                self._reclaim_speculative_snapshot(aborted_sha, save_sha)
                 self._write_head(dict(head, claim=None))
             return dict(action='recovered_aborted', **record)
+
+    def _reclaim_speculative_snapshot(self, aborted_sha: str, save_sha: str) -> None:
+        """Remove any speculative snapshot captured for the failed admission's digest once its archive is verified."""
+        if aborted_sha == save_sha:
+            return
+        snapshots = self.path / 'save-snapshots'
+        speculative = snapshots / aborted_sha
+        if boundary._present(speculative) and snapshots == snapshots.resolve():
+            shutil.rmtree(speculative)
+            boundary.sync_directory(snapshots)
 
     def _prepare_aborted_curator(self, config: dict, run_dir: Path, profile: dict):
         curator = config.get('curator')

@@ -934,7 +934,7 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
     'curator-lock-held-through-claim-clear',
     'missing-repo-null-delivered', 'missing-trace-sessions-trailer', 'missing-editorial-history',
     'orphan-baseline-refreshed-after-foreign-commit', 'unpublished-foreign-editorial-does-not-block',
-    'retry-after-own-restore', 'two-successive-recoveries',
+    'retry-after-own-restore', 'two-successive-recoveries', 'stale-index-lock',
 ])
 def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path, mode):
     import shutil
@@ -1131,6 +1131,22 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         assert result['action'] == 'recovered_aborted'
         assert repo.published() == 'v4'
         assert [r['id'] for r in repo.records('v4')] == ['parent-fact']
+        return
+    if mode == 'stale-index-lock':
+        # Simulate a killed Git child leaving .git/index.lock during curator rollback:
+        # recovery must preserve the active claim, report a specific stale-lock error, and
+        # succeed cleanly once the stale lock file is removed.
+        index_lock = repo.path / '.git' / 'index.lock'
+        index_lock.write_bytes(b'')
+        with pytest.raises(ValueError, match='stale Git index lock'):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        assert lineage.read()[0]['claim'] is not None
+        assert repo.published() == 'v2'
+        index_lock.unlink()
+        result = resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        assert result['action'] == 'recovered_aborted'
+        assert lineage.read()[0]['claim'] is None
+        assert repo.published() == 'v3'
         return
     if mode == 'cross-lineage-world-article':
         # A world-scoped article published exclusively by the aborted session can cite facts from
@@ -1866,6 +1882,35 @@ def test_checkpoint_userdir_reuses_existing_verified_snapshot_after_live_mutatio
     (userdir / 'save' / 'world').write_bytes(b'mutated-later')
     assert resume.checkpoint_userdir(lineage, run_dir, userdir, receipt) == save_sha
     assert (lineage.path / 'save-snapshots' / save_sha / 'save' / 'world').read_bytes() == b'clean-save'
+
+
+def test_recover_aborted_reclaims_speculative_snapshot_and_handles_stale_git_lock(tmp_path, aborted_successor):
+    import shutil
+    from harness.curator.knowledge import Repository
+
+    lineage, parent_run, run, userdir = aborted_successor
+    receipt = json.loads((run / 'receipt.json').read_text())
+    aborted_sha = receipt['save_evidence_ref']['sha256']
+    parent_sha = lineage.read()[0]['checkpoint']['save_manifest_sha256']
+    assert aborted_sha != parent_sha
+    # Simulate a speculative snapshot captured for a normal-exit failed_post_actor successor.
+    speculative = lineage.path / 'save-snapshots' / aborted_sha
+    shutil.copytree(userdir, speculative)
+    # Also test stale .git/index.lock in a curator repository preserves active claim and unblocks once cleared.
+    repo = Repository(tmp_path / '.runtime/state/knowledge/stale-lock', 'cdda')
+    repo.ensure()
+    index_lock = repo.path / '.git' / 'index.lock'
+    index_lock.write_bytes(b'')
+    with pytest.raises(ValueError, match='stale Git index lock'):
+        repo.reconcile()
+    index_lock.unlink()
+    repo.reconcile()
+
+    result = resume.recover_aborted_cli(run, 'Reclaim speculative failed snapshot', root=tmp_path)
+    assert result['action'] == 'recovered_aborted'
+    assert not speculative.exists()
+    assert (lineage.path / 'save-snapshots' / parent_sha).is_dir()
+    assert (lineage.path / 'aborted-userdirs' / result['session']).is_dir()
 
 
 def test_editorial_rollback_retry_preserves_subsequent_clean_editorial_commits(tmp_path):

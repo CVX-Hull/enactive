@@ -660,7 +660,10 @@ aborted session when configured, moves the failed admission's userdir to
 `aborted-userdirs/<session>/`, restores and rehashes a copy of the snapshot, and
 durably clears the active claim to mark completion while preserving the parent
 checkpoint and the aborted session directory. If interrupted while the claim is still active,
-rerun with the same package and reason. Prepare a fresh package from the clean
+rerun with the same package and reason; if interruption killed a Git child inside curator
+rollback leaving a stale `.git/index.lock`, recovery preserves the active claim and refuses
+with a stale-lock error—confirm no Git process is running, remove the named `index.lock`
+file, and rerun recovery with the same package and reason. Prepare a fresh package from the clean
 parent with `resume`. Budget space for the restored userdir alongside the
 retained archive. This addresses
 [R-SAVE-LOSS and R-REPEATED-INPUT](../risks.md#operating-risks).

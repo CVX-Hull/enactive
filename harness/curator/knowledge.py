@@ -374,6 +374,7 @@ class Repository:
     def ensure(self) -> str:
         """Create the repository at v0 if absent. Idempotent; returns the published version."""
         _reject_nested_git(self.path)
+        _reject_staged_nonregular(self.path)
         if 'v0' in self._tags():
             version = self.published()
             self.snapshots()
@@ -539,6 +540,12 @@ class Repository:
         """Discard unpublished work and return the writer to the highest tag."""
         _reject_nested_git(self.path)
         _reject_staged_nonregular(self.path)
+        index_lock = self.path / '.git' / 'index.lock'
+        if index_lock.exists() or index_lock.is_symlink():
+            raise KnowledgeError(
+                f'Curator repository has a stale Git index lock at {index_lock} from an interrupted Git process; '
+                'confirm no Git process is running, remove the stale lock file, and rerun recovery with the same package and reason'
+            )
         version = self.published()
         _git(self.path, 'reset', '-q', '--hard', version)
         _git(self.path, 'clean', '-fdxq')

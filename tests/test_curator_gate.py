@@ -3060,6 +3060,9 @@ def test_reconcile_rejects_staged_only_gitlink_before_erasing_evidence(tmp_path)
     before = repo.tag_commit('v0')
     knowledge._git(repo.path, 'update-index', '--add', '--cacheinfo', f'160000,{before},nested')
     with pytest.raises(KnowledgeError, match=r'gitlink \(mode 160000\)'):
+        repo.ensure()
+    assert b'nested' in knowledge._git(repo.path, 'ls-files', '--stage', '-z')
+    with pytest.raises(KnowledgeError, match=r'gitlink \(mode 160000\)'):
         repo.reconcile()
     assert b'nested' in knowledge._git(repo.path, 'ls-files', '--stage', '-z')
     verdict = run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact('seed-fact'))]))
