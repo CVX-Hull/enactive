@@ -113,3 +113,35 @@ def test_missed_shot_routes_to_thumbnail_across_window_boundary():
     rows = [{"frame": f} for f in range(15, 510, 30)]
     missed = missed_intervals(timeline, rows)
     assert [(r["kind"], r["window"]) for r in missed] == [("shot", 2)]
+
+
+def test_hosted_turn_requires_the_right_clip_complete_range_and_both_streams(tmp_path):
+    from tools.story_video.hosted_review import check_read
+
+    clip = tmp_path / "view-016000.mp4"
+    options = dict(StartTime=0, EndTime=14800, ContentLayers=["frames", "audio"], FPS=2)
+    params = dict(Path=str(clip), VideoOptions=options)
+    step = dict(state="DONE", tool_name="read_file", tool_info=dict(parameters=params))
+    check_read(step, clip, 14800)
+    for change in [dict(StartTime=50), dict(EndTime=14700), dict(ContentLayers=["frames"]), dict(FPS=1)]:
+        params["VideoOptions"] = {**options, **change}
+        with pytest.raises(ContractError):
+            check_read(step, clip, 14800)
+    params["VideoOptions"] = options
+    with pytest.raises(ContractError):
+        check_read(step, tmp_path / "wrong.mp4", 14800)
+
+
+def test_hosted_copies_keep_all_frames_and_the_stereo_tail(tmp_path):
+    from tools.story_video.hosted_review import prepare
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg unavailable")
+    clip = tmp_path / "input.mp4"
+    subprocess.run([
+        *FFMPEG, "-f", "lavfi", "-i", "color=red:s=192x108:r=30:duration=16.2",
+        "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=16.2", "-ac", "2",
+        "-c:v", "libx264", "-c:a", "aac", clip,
+    ], check=True)
+    windows = prepare([*FFMPEG, "-i", clip], 486, 30, tmp_path)
+    assert [(w["start_ms"], w["end_ms"]) for w in windows] == [(0, 16000), (16000, 16200)]

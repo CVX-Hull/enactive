@@ -17,8 +17,8 @@ original limits. Input custody and permanent Pause follow the
 The owner also allows bounded endpoint tests with selected retained gameplay images,
 the current player guide and tool declarations. Freeze destinations, context and
 finite allowances before testing. Run eligibility probes without game tools and
-record refusals and missing usage. Unrelated engineering or personal data requires
-separate export approval.
+record refusals and missing usage. The [episode review permission](#episode-review)
+covers edited media. Keep unrelated engineering and personal data out of these tests.
 
 ## Finite gameplay budget delegation
 
@@ -73,6 +73,17 @@ credit limit and opens no study envelope. Anything larger is asked with its pric
 See the [in-force owner decisions](decisions/owner-decisions.md#in-force) for
 specific spending approvals and their conditions. Record other spend outside a
 study in the dated record for that work.
+
+## Episode review
+
+Under the [owner’s delegation](decisions/owner-decisions.md#episode-review-discretion-2027-01-01),
+the lead chooses the review service and sends finished project cuts,
+narration, excerpts, smaller copies and calibration media to existing
+hosted reviewers within available included quota. Exercise that discretion
+without asking again for each file, format, model, review or repeat.
+Record the destination, material, quota and outcome with the review.
+Raw campaign archives, unrelated data, publication, new accounts and paid
+overages stay outside this permission.
 
 ## Project speech
 
