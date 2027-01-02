@@ -3027,3 +3027,71 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             k == 'pre-cut-watermark' and '2 decisions, 0 rewrites, 0 cuts.' in t and ('x' * 400) not in t
             for k, t in req3_tails[-1].lines
         )
+
+        # 71. Non-ASCII strategic-review uses unescaped JSON.stringify and UTF-16 token sizing (not UTF-8 bytes).
+        ws_uni = dict(
+            schema='player-working-state/5', revision=1, cut_count=2, active_unchanged_cuts=2,
+            situation='Check.', recent_closed=[],
+            items=[dict(
+                id='p1', title='Check', status='active', next_action='Go',
+                done_when='Done', ready_when=None, abandon_when='é' * 100, parked_at_cut=None,
+                progress=dict(decisions=2, rewrites=0, cuts=2), refs=[],
+            )],
+        )
+
+        class _UniWsResolver:
+            def working_state(self, rev):
+                return ws_uni
+
+        uni_b0 = replace(pre_hist.boundaries[0], request_id='req-u1', commit_ordinal=1, attempts=[])
+        # Base estimate is ~10 tokens; with hard_limit=160 (~150 tokens headroom), the unescaped UTF-16 notice
+        # is ~91 tokens and MUST fit (whereas escaped json.dumps + UTF-8 bytes would exceed 200 tokens and drop).
+        uni_h = replace(
+            pre_hist, hard_limit=160, unmatched_pre_dispatch_stop=None,
+            boundaries=[uni_b0], update_resolver=_UniWsResolver(),
+        )
+        uni_captured = []
+        with patch('tools.cut_churn_sim.wire_parts', side_effect=lambda h, t, p, e: (uni_captured.append(p.notices), orig_wire_parts(h, t, p, e))[1]):
+            uni_sim_res = simulate(uni_h, pre_enc, (59, 20), wm_cal)
+        assert uni_sim_res['comparison_status'] == 'complete'
+        uni_tails = [n for n in uni_captured[-1] if n.kind == 'tail']
+        assert uni_tails and any(
+            k == 'strategic-review' and ('"' + 'é' * 100 + '"') in t
+            for k, t in uni_tails[-1].lines
+        )
+
+        # 72. Fixed replay preserves last metered billing anchor across an intermediate unmetered attempt.
+        from decimal import Decimal
+        from tools.eviction_prefix_replay import Projection as FixedProjection, projection_size
+        fp = FixedProjection('test-fixed', 59, 20)
+        cal_f = BillingCalibration(Decimal(100), Decimal(4), 100, 1, 1, 1, 1, 1, 1)
+        rates_f = dict(input=Decimal(1), output=Decimal(1), cacheRead=Decimal(1), cacheWrite=Decimal(1))
+        p_a = [text_part('system', 'text', 'sys'), text_part('user', 'text', 'alpha')]
+        p_b = [text_part('system', 'text', 'sys'), text_part('user', 'text', 'beta-changed')]
+        ctx_f = dict(heuristic_tokens=100, tokens=100, usage_tokens=0)
+        proj_f = dict(protected_images=0)
+        # Request 1: metered (establishes previous_billed=p_a, previous_cached=300).
+        fp.evaluate(
+            route=pre_route, blocks=p_a, images=[], observed_size=projection_size(p_a),
+            projection=proj_f, context=ctx_f, cut=None, briefing_tokens=10,
+            usage=dict(cacheRead=100, cacheWrite=200, input=0, output=10),
+            rates=rates_f, calibration=cal_f, payload_bytes=None, omission_increase=False,
+        )
+        assert fp.previous_billed == p_a and fp.previous_cached == 300
+        # Request 2: changed-prefix attempt with NO usage (unmetered retry/error) must NOT clear/advance billing anchor.
+        fp.evaluate(
+            route=pre_route, blocks=p_b, images=[], observed_size=projection_size(p_b),
+            projection=proj_f, context=ctx_f, cut=None, briefing_tokens=10,
+            usage=None, rates=rates_f, calibration=cal_f, payload_bytes=None, omission_increase=False,
+        )
+        assert fp.previous_billed == p_a and fp.previous_cached == 300
+        assert fp.previous == p_b
+        # Request 3: metered retry of p_b compares against previous_billed=p_a (prefix break -> read=100, write=200,
+        # NOT pure append -> write=50).
+        fp.evaluate(
+            route=pre_route, blocks=p_b, images=[], observed_size=projection_size(p_b),
+            projection=proj_f, context=ctx_f, cut=None, briefing_tokens=10,
+            usage=dict(cacheRead=100, cacheWrite=200, input=0, output=10),
+            rates=rates_f, calibration=cal_f, payload_bytes=None, omission_increase=False,
+        )
+        assert fp.totals['write_tokens_saved'] == 0

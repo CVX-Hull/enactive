@@ -972,6 +972,13 @@ def notice_from_lines(at, lines):
     return Notice(at, text_part('user', 'text', text), 'tail', tuple(lines))
 
 
+def notice_tokens(notice: Notice) -> int:
+    """Count notice tokens using UTF-16 code units when text lines are known (matching host.mjs)."""
+    if notice.lines:
+        return tokens(chars('\n'.join(text for _, text in notice.lines)))
+    return tokens(notice.part['bytes'])
+
+
 def attach_tail(history, turns, base, notices, steps, events, *, arm, held, fresh=False, control_active=False):
     """Apply host.mjs tailNotice generation and byte-pressure re-projection."""
     next_steps = dict(steps)
@@ -999,7 +1006,7 @@ def attach_tail(history, turns, base, notices, steps, events, *, arm, held, fres
                               base.briefing, held, arm, prior_usage=0 if fresh else base.prior_usage,
                               uncovered=base.uncovered)
         return replace(reprojected, byte_pressure=reprojected.byte_pressure or base.byte_pressure), next_steps
-    added_tokens = tokens(tail.part['bytes'])
+    added_tokens = notice_tokens(tail)
     return replace(base, notices=with_tail_notices, projected_bytes=with_tail_bytes,
                    tokens=base.tokens + added_tokens, heuristic=base.heuristic + added_tokens), next_steps
 
@@ -1844,8 +1851,8 @@ def project(history, turns, start, preamble, notices, briefing, held, arm, prior
         usage_anchor if usage_anchor is not None else ((len(turns) - 1, prior_usage) if prior_usage else (None, 0))
     )
     heuristic = history.system_tokens + sum(tokens(part['bytes']) for part in preamble)
-    heuristic += sum(tokens(notice.part['bytes']) for notice in notices)
-    trailing = sum(tokens(notice.part['bytes']) for notice in notices
+    heuristic += sum(notice_tokens(notice) for notice in notices)
+    trailing = sum(notice_tokens(notice) for notice in notices
                    if (anchor_at is not None and notice.at >= anchor_at + 1)
                    or (anchor_at is None and notice.at == len(turns)))
     for i in range(start, len(turns)):
@@ -2931,7 +2938,7 @@ def simulate(history, encodings, arm, calibration):
             if isinstance(ws_state, dict):
                 if _active_review_due():
                     cond = ('none set' if active_ws_item.get('abandon_when') is None
-                            else json.dumps(active_ws_item['abandon_when']))
+                            else json.dumps(active_ws_item['abandon_when'], ensure_ascii=False, separators=(',', ':')))
                     unchanged = ws_state.get('active_unchanged_cuts', 0)
                     eligible_advisories.append((
                         'strategic-review',
@@ -2962,10 +2969,10 @@ def simulate(history, encodings, arm, calibration):
                 combined_lines = (*(existing_tail.lines if existing_tail is not None else ()), *eligible_advisories)
                 combined_tail = notice_from_lines(len(turns), combined_lines)
                 added_bytes = combined_tail.part['bytes'] + 32
-                added_tokens = tokens(combined_tail.part['bytes'])
+                added_tokens = notice_tokens(combined_tail)
                 if existing_tail is not None:
                     added_bytes -= existing_tail.part['bytes'] + 32
-                    added_tokens -= tokens(existing_tail.part['bytes'])
+                    added_tokens -= notice_tokens(existing_tail)
                 if (plan.tokens + added_tokens < history.hard_limit
                         and plan.projected_bytes + added_bytes <= DEFAULT_PAYLOAD_LIMIT):
                     if existing_tail is not None:

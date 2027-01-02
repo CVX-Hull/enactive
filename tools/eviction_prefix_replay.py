@@ -667,8 +667,6 @@ class Projection:
             totals['usd_saved'] += (write_usd_saved + charge(usage['input'] - uncached, rates['input'])
                                     + charge(usage['cacheRead'] - read, rates['cacheRead']))
             self.previous_billed, self.previous_cached = parts, previous_cached
-        elif usage is None:
-            self.previous_billed, self.previous_cached = parts, None
         self.previous = parts
         self.sent, self.prompt_delta = sent, prompt_delta
         self.omitted = omitted
