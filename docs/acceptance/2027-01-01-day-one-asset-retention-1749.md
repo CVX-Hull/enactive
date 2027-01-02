@@ -20,7 +20,10 @@ duplicate. This measurement moved or removed no assets.
 ## What occupies space
 
 At `7ece5caa`, the [index](../../data/evidence/index.json) listed
-103 present studies. Full verification passed. For each row below, sum
+103 present studies. `.venv/bin/python -B -m tools.evidence verify --full`
+passed. One-off Python scripts measured the main checkout on 1 January
+before the documentation commit. Sizes use 1 MiB = 1,048,576 bytes.
+For each row below, sum
 regular file sizes in the named scope and count each SHA-256 only once
 to get the distinct bytes. The last column is total minus distinct.
 The scopes overlap. Repeated content does not establish that separate
@@ -32,9 +35,13 @@ disk blocks are allocated or that any file may be removed.
 | Nine present studies starting with `m20-willowdale-` | 2,643 | 1,797 | 8,682.59 | 1,270.63 |
 | [Three complete cuts](../../data/evidence/m20-willowdale-sightlines-1749.sha256) | 710 | 412 | 1,905.79 | 474.80 |
 
-Repeated WAV files accounted for 373.47 MiB inside the three-cut study.
+Applying the same hash grouping to WAV files alone gave 373.47 MiB of
+repeated audio inside the three-cut study.
 The earlier two cuts also contained 226.35 MiB of excerpts alongside
-their full movies. The excerpts are different encodes. These figures
+their full movies. I summed the sizes of `contact.mp4`, `house.mp4`,
+`car.mp4` and `supper.mp4` directly under `comparison/release/` and
+`firelight/release/`, excluding the review windows.
+The excerpts are different encodes. These figures
 describe different kinds of overlap and should not be added together.
 The study preserves all three movies and the corresponding
 reviews, including the reasons for the later edits.
@@ -52,8 +59,8 @@ weaker than a match at the recorded source’s relative path.
 | `.runtime/evaluations/` | 1,979.32 | 770.76 |
 | `.runtime/check-logs/` | 683.01 | 378.70 |
 
-Five compiler module caches under check logs accounted for 321.28 MiB
-in total. They sit beside logs, playback checks and reconstructed
+Files under the five directories named `module-cache` in check
+logs totaled 321.28 MiB. These directories sit beside logs, playback checks and reconstructed
 inputs. A cache name alone says nothing about the adjacent files.
 
 For a stricter check I used the source mappings for the
@@ -76,7 +83,8 @@ all 35 files in `cinema-backbone-1749/director_stage_b/trimmed/` matched
 at their mapped paths. This comparison did not test whether another
 consumer still opens a working path. The
 [retention procedure](../operations/evidence-cleanup.md) governs any removal.
-Working roots can change after this snapshot. Recompute at decision time.
+The working counts are a live snapshot. Check logs in particular grow
+during verification. Recompute at decision time.
 
 ## The asset that a directory cleanup would miss
 
