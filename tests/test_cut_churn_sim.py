@@ -1444,3 +1444,66 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             assert ws_cut_res['held_back'] == {'working-state-cut-invalid': 1}
         finally:
             ws_res.close()
+
+        # 26. Counterfactual adoption of a refused v2 retains v2 coverage on the next recorded v1 boundary.
+        retain_calls = []
+        def retain_resolver(prev_ver, target_ver, ordinal):
+            retain_calls.append((prev_ver, target_ver))
+            return ([text_part('user', 'text', 'v2-update')], (dict(overflow=False, added_facts=[]),))
+        retain_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
+        retain_trace = replace(
+            history(hard_limit=20_000),
+            route=dict(
+                max_context_images=59, context_image_block=20,
+                context_cut=dict(high_mark=4_000, low_mark=2_000, min_free=1),
+                model=dict(contextWindow=24_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            update_resolver=retain_resolver,
+            boundaries=[
+                replace(boundary(), request_id='req-ret-1', version=1,
+                        turn=Turn([], (operation_id(1),), 10_000, []), staged_coverage={1: None}, version_arrived=False),
+                replace(boundary(), request_id='req-ret-2', version=1,
+                        turn=Turn([], (operation_id(2),), 2_000, []),
+                        staged_coverage={1: None, 2: operation_id(1)},
+                        version_arrived=False, refused_candidate_versions=(2,)),
+                replace(boundary(), request_id='req-ret-3', version=1,
+                        turn=Turn([], (operation_id(3),), 4_000, []),
+                        staged_coverage={1: None, 2: operation_id(1)},
+                        version_arrived=False),
+            ],
+        )
+        ret_res = simulate(retain_trace, {}, (59, 10), None)
+        assert ret_res['comparison_status'] == 'complete'
+        assert ret_res['cuts'] == {'target': 1}
+        assert ret_res['held_back'] == {}
+
+        # 27. Successive simulated cuts carry forward advanceWorkingStateCut state on the same recorded ordinal:
+        # revision=8 -> 9 fits in 16,384 bytes (Cut 1 succeeds), while 9 -> 10 overflows 16,384 bytes (Cut 2 holds back).
+        board_8 = {**base_ws, 'cut_count': 8, 'revision': 8}
+        assert len(json.dumps(board_8, separators=(',', ':')).encode('utf-8')) == 16384
+        (actor_dir / 'working-state.json').write_text(json.dumps(board_8, separators=(',', ':')), encoding='utf-8')
+        ws_res2 = SnapshotUpdateResolver.from_actor_dir(actor_dir)
+        try:
+            two_cut_trace = replace(
+                history(hard_limit=5_000),
+                route=dict(
+                    max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                    model=dict(contextWindow=9_000, maxTokens=4_000,
+                               cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+                ),
+                update_resolver=ws_res2,
+                boundaries=[
+                    replace(boundary(), request_id='req-2c-1', version=1, commit_ordinal=8,
+                            turn=Turn([], (operation_id(1),), 14_000, []), attempts=wm_attempts),
+                    replace(boundary(operation_id(1)), request_id='req-2c-2', version=1, commit_ordinal=8,
+                            turn=Turn([], (operation_id(2),), 14_000, []), attempts=wm_attempts),
+                    replace(boundary(operation_id(2)), request_id='req-2c-3', version=1, commit_ordinal=8,
+                            turn=Turn([], (operation_id(3),), 14_000, []), attempts=wm_attempts),
+                ],
+            )
+            two_cut_res = simulate(two_cut_trace, {}, (59, 10), wm_cal)
+            assert two_cut_res['cuts'] == {'rescue': 1}
+            assert two_cut_res['held_back'] == {'working-state-cut-invalid': 1}
+        finally:
+            ws_res2.close()

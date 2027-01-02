@@ -60,6 +60,10 @@ RESETTABLE_NOTICE_KINDS = frozenset({
 DELTA_BUCKETS = ('corrections', 'state_changes', 'flag_changes', 'added_facts', 'claim_updates', 'article_changes')
 CUT_BRIEFING_SNIPPET_CHARS = 240
 CACHE_FIELDS = ('cacheRead', 'cacheWrite')
+# Upper bound for serialized working-state bytes where cut-timing divergence across a recorded
+# update_plan cannot overflow WORKING_STATE_MAX_BYTES (16,384): reserves 6 * 1,040 B for worst-case
+# JSON-escaped recent_closed rows plus 21 * 16 B for integer counters.
+WORKING_STATE_SAFE_DIVERGED_BYTES = 9_800
 
 
 @dataclass(frozen=True)
@@ -156,15 +160,16 @@ for await (const line of rl) {
   const rawWs = req.wsPath ? load(req.wsPath) : null;
   const ws = rawWs && rawWs.state ? rawWs.state : rawWs;
   if (req.kind === 'validate_ws_cut') {
-    if (!ws || !Array.isArray(ws.items)) {
-      process.stdout.write(JSON.stringify({ valid: true }) + '\\n');
+    const targetWs = req.wsState || ws;
+    if (!targetWs || !Array.isArray(targetWs.items)) {
+      process.stdout.write(JSON.stringify({ valid: true, state: null }) + '\\n');
     } else {
       try {
-        advanceWorkingStateCut(ws, req.accrued || 0);
-        process.stdout.write(JSON.stringify({ valid: true }) + '\\n');
+        const nextState = advanceWorkingStateCut(targetWs, req.accrued || 0);
+        process.stdout.write(JSON.stringify({ valid: true, state: nextState }) + '\\n');
       } catch (err) {
         if (err instanceof WorkingStateError) {
-          process.stdout.write(JSON.stringify({ valid: false }) + '\\n');
+          process.stdout.write(JSON.stringify({ valid: false, state: null }) + '\\n');
         } else {
           throw err;
         }
@@ -205,7 +210,8 @@ class SnapshotUpdateResolver:
         self._cache: dict[tuple[int, int, int], tuple[list, tuple] | None] = {}
         self._changes_since_cache: dict[tuple[int, int, int], dict | None] = {}
         self._ws_cache: dict[int, dict | None] = {}
-        self._ws_cut_cache: dict[tuple[int, int], bool] = {}
+        self._ws_cause_cache: dict[int, str | None] = {}
+        self._ws_cut_cache: dict[tuple[int, int], tuple[bool, dict | None]] = {}
         self._proc: subprocess.Popen | None = None
 
     @classmethod
@@ -394,29 +400,53 @@ class SnapshotUpdateResolver:
         value = json.loads(raw).get('tokens')
         return value if type(value) is int else None
 
-    def validate_working_state_cut(self, revision: int, accrued: int = 0) -> bool:
-        cache_key = (revision, accrued)
-        if cache_key in self._ws_cut_cache:
-            return self._ws_cut_cache[cache_key]
-        ws_path = self._working_state_path(revision)
-        if ws_path is None:
-            self._ws_cut_cache[cache_key] = True
-            return True
+    def commit_cause(self, revision: int) -> str | None:
+        if revision in self._ws_cause_cache:
+            return self._ws_cause_cache[revision]
+        path = self.working_state_files.get(revision)
+        if path is None:
+            self._ws_cause_cache[revision] = None
+            return None
+        try:
+            doc = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            self._ws_cause_cache[revision] = None
+            return None
+        cause = doc.get('cause') if isinstance(doc, dict) and isinstance(doc.get('cause'), str) else None
+        self._ws_cause_cache[revision] = cause
+        return cause
+
+    def advance_working_state_cut(self, revision: int, accrued: int = 0,
+                                  *, state: dict | None = None) -> tuple[bool, dict | None]:
+        if state is None:
+            cache_key = (revision, accrued)
+            if cache_key in self._ws_cut_cache:
+                return self._ws_cut_cache[cache_key]
+            ws_path = self._working_state_path(revision)
+            if ws_path is None:
+                self._ws_cut_cache[cache_key] = (True, None)
+                return (True, None)
+            payload = dict(kind='validate_ws_cut', wsPath=str(ws_path), accrued=accrued)
+        else:
+            cache_key = None
+            payload = dict(kind='validate_ws_cut', wsState=state, accrued=accrued)
         proc = self._ensure_proc()
         assert proc.stdin is not None and proc.stdout is not None
-        proc.stdin.write(json.dumps(dict(
-            kind='validate_ws_cut',
-            wsPath=str(ws_path),
-            accrued=accrued,
-        )) + '\n')
+        proc.stdin.write(json.dumps(payload) + '\n')
         proc.stdin.flush()
         raw = proc.stdout.readline()
         if not raw:
             err = proc.stderr.read() if proc.stderr else ''
             raise EvaluationError(f'working-state cut validation failed: {err.strip()}')
-        valid = bool(json.loads(raw).get('valid', True))
-        self._ws_cut_cache[cache_key] = valid
-        return valid
+        parsed = json.loads(raw)
+        res = (bool(parsed.get('valid', True)), parsed.get('state'))
+        if cache_key is not None:
+            self._ws_cut_cache[cache_key] = res
+        return res
+
+    def validate_working_state_cut(self, revision: int, accrued: int = 0,
+                                   *, state: dict | None = None) -> bool:
+        return self.advance_working_state_cut(revision, accrued, state=state)[0]
 
 
 def parse_envelope_json(text):
@@ -1339,11 +1369,25 @@ def simulate(history, encodings, arm, calibration):
     prev_recorded_announced = last_cut_version
     accrued_active_decisions = 0
     last_ws_ordinal = history.boundaries[0].commit_ordinal if history.boundaries else 0
+    carried_ws_state: dict | None = None
+    sim_cuts_count = 0
+    recorded_cuts_count = 0
+    ws_diverged = False
+    ws_unreconstructable = False
+    prev_recorded_cut = False
     for boundary in history.boundaries:
         if boundary.turn is not None:
             turns.append(boundary.turn)
             if boundary.commit_ordinal != last_ws_ordinal:
                 accrued_active_decisions = 0
+                cause_reader = getattr(history.update_resolver, 'commit_cause', None)
+                cause = cause_reader(boundary.commit_ordinal) if callable(cause_reader) else None
+                if not ws_diverged:
+                    carried_ws_state = None
+                elif cause == 'cut' or (cause is None and prev_recorded_cut and boundary.commit_ordinal == (last_ws_ordinal or 0) + 1):
+                    pass
+                else:
+                    ws_unreconstructable = True
                 last_ws_ordinal = boundary.commit_ordinal
             else:
                 accrued_active_decisions += 1
@@ -1354,7 +1398,11 @@ def simulate(history, encodings, arm, calibration):
         ]
         advisory_events = [(kind, text) for kind, text in boundary.tail_lines if kind in OPTIONAL_ADVISORIES]
 
+        ws_plan_meta: dict[str, object] = {'next_state': None, 'indeterminate': False}
+
         def plan_candidate(include_updates, cand_boundary, *, drop_target_premises=False):
+            ws_plan_meta['next_state'] = None
+            ws_plan_meta['indeterminate'] = False
             cand_notices = list(notices)
             if include_updates:
                 deltas = cand_boundary.update_deltas or (None,) * len(cand_boundary.update_parts)
@@ -1376,22 +1424,43 @@ def simulate(history, encodings, arm, calibration):
                     (k, t) for k, t in cand_boundary.tail_lines if k not in {'premise-degraded', 'parked-recheck'}))
                 if drop_target_premises else cand_boundary
             )
+            ws_cut_advancer = getattr(history.update_resolver, 'advance_working_state_cut', None)
             ws_cut_check = getattr(history.update_resolver, 'validate_working_state_cut', None)
             ws_ord = cand_boundary.commit_ordinal if cand_boundary.commit_ordinal is not None else cand_boundary.revision
+
+            def _check_ws_cut() -> bool:
+                if ws_unreconstructable:
+                    ws_reader = getattr(history.update_resolver, 'working_state', None)
+                    rec_ws = ws_reader(ws_ord) if callable(ws_reader) else None
+                    if (isinstance(rec_ws, dict)
+                            and len(json.dumps(rec_ws, separators=(',', ':')).encode('utf-8'))
+                            <= WORKING_STATE_SAFE_DIVERGED_BYTES):
+                        return True
+                    ws_plan_meta['indeterminate'] = True
+                    return True
+                if callable(ws_cut_advancer):
+                    valid, next_state = ws_cut_advancer(ws_ord, accrued_active_decisions, state=carried_ws_state)
+                    if valid:
+                        ws_plan_meta['next_state'] = next_state
+                    return valid
+                return ws_cut_check(ws_ord, accrued_active_decisions)
+
             return search_cut(
                 history, turns, cand_orig, cand_for_search, omitted, arm, demand, held_search, cut_revision,
                 base_notices=base_notices, notice_steps=notice_steps, last_cut_version=last_cut_version,
                 changes_since_resolver=getattr(history.update_resolver, 'changes_since', None),
                 ws_cut_validator=(
-                    (lambda: ws_cut_check(ws_ord, accrued_active_decisions))
-                    if callable(ws_cut_check) else None
+                    _check_ws_cut if (callable(ws_cut_advancer) or callable(ws_cut_check)) else None
                 ),
             )
 
         def held_view():
             if boundary.staged_coverage:
                 held_ver = max((v for v in boundary.staged_coverage if v <= last_delivered_version), default=-1)
-                held_cov = (held_ver, boundary.staged_coverage.get(held_ver))
+                if held_ver < last_delivered_version and last_delivered_coverage[0] >= held_ver:
+                    held_cov = last_delivered_coverage
+                else:
+                    held_cov = (held_ver, boundary.staged_coverage.get(held_ver))
             else:
                 held_cov = last_delivered_coverage
             return replace(
@@ -1409,6 +1478,14 @@ def simulate(history, encodings, arm, calibration):
         if boundary.recorded_cut.get('outcome') == 'cut' or bool(boundary.update_parts):
             prev_recorded_announced = boundary.version
         candidate_advance = arrived or bool(boundary.update_parts)
+        already_ahead = (
+            last_delivered_version is not None
+            and (
+                boundary.version < last_delivered_version
+                or (candidate_advance and boundary.version <= last_delivered_version
+                    and prev_recorded_before < last_delivered_version)
+            )
+        )
         held_stale = (
             not candidate_advance
             and last_delivered_version is not None
@@ -1416,6 +1493,7 @@ def simulate(history, encodings, arm, calibration):
         )
         baseline_diverged = (
             candidate_advance
+            and not already_ahead
             and (
                 (last_delivered_version is not None and last_delivered_version < prev_recorded_before)
                 or (last_announced_version is not None and prev_recorded_announced_before is not None
@@ -1475,6 +1553,11 @@ def simulate(history, encodings, arm, calibration):
                 break
         if refused_adopted:
             pass
+        elif already_ahead:
+            active_boundary = held_view()
+            cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
+                include_updates=False, cand_boundary=active_boundary, drop_target_premises=False)
+            update_accepted = False
         elif baseline_diverged:
             reconstructed = (
                 history.update_resolver(last_announced_version, boundary.version, ws_lookup)
@@ -1541,6 +1624,10 @@ def simulate(history, encodings, arm, calibration):
                 indeterminate_reason = 'skipped-cut-version-advance'
                 break
         plan, demand, held_search, event = cand_plan, cand_demand, cand_held_search, cand_event
+        if ws_plan_meta['indeterminate']:
+            indeterminate_from = boundary.request_id
+            indeterminate_reason = 'diverged-working-state-cut'
+            break
         uncertain_at_boundary = max(plan.uncertain_updates, cand_uncertain)
         uncertain_carried_updates += uncertain_at_boundary
         if uncertain_at_boundary:
@@ -1557,9 +1644,13 @@ def simulate(history, encodings, arm, calibration):
             if event is not None:
                 cut_events[boundary.request_id] = event
         applied = plan.start != start
+        recorded_cut_here = boundary.recorded_cut.get('outcome') == 'cut'
         if applied:
             cut_revision += 1
+            sim_cuts_count += 1
             accrued_active_decisions = 0
+            if ws_plan_meta['next_state'] is not None:
+                carried_ws_state = ws_plan_meta['next_state']
             last_cut_version = active_boundary.version
             last_delivered_version = active_boundary.version
             last_announced_version = active_boundary.version
@@ -1567,6 +1658,9 @@ def simulate(history, encodings, arm, calibration):
             last_delivered_briefing = active_boundary.fresh_briefing
             last_delivered_payload = active_boundary.briefing_payload
         else:
+            if recorded_cut_here and carried_ws_state is None:
+                ws_reader = getattr(history.update_resolver, 'working_state', None)
+                carried_ws_state = ws_reader(ws_lookup) if callable(ws_reader) else None
             if update_accepted:
                 last_delivered_version = max(last_delivered_version or -1, active_boundary.version)
                 if active_boundary.update_parts:
@@ -1574,6 +1668,10 @@ def simulate(history, encodings, arm, calibration):
                 last_delivered_coverage = active_boundary.coverage
                 last_delivered_briefing = active_boundary.fresh_briefing
                 last_delivered_payload = active_boundary.briefing_payload
+        if recorded_cut_here:
+            recorded_cuts_count += 1
+        ws_diverged = sim_cuts_count != recorded_cuts_count
+        prev_recorded_cut = recorded_cut_here
         # Carry forward the exact step recorded by attach_tail before warning text was added.
         next_steps = dict(plan.tail_steps)
         notices = list(plan.notices)
@@ -1596,12 +1694,12 @@ def simulate(history, encodings, arm, calibration):
             ]
             if watermark_eligible and not has_recorded_watermark:
                 ws_reader = getattr(history.update_resolver, 'working_state', None)
-                ws_state = ws_reader(ws_lookup) if callable(ws_reader) else None
+                ws_state = carried_ws_state if carried_ws_state is not None else (ws_reader(ws_lookup) if callable(ws_reader) else None)
                 eligible_advisories.insert(0, ('pre-cut-watermark', pre_cut_watermark_text(ws_state)))
             has_recorded_strategic = any(kind == 'strategic-review' for kind, _ in advisory_events)
             if applied and not has_recorded_strategic:
                 ws_reader = getattr(history.update_resolver, 'working_state', None)
-                ws_state = ws_reader(ws_lookup) if callable(ws_reader) else None
+                ws_state = carried_ws_state if carried_ws_state is not None else (ws_reader(ws_lookup) if callable(ws_reader) else None)
                 items = (ws_state.get('items') if isinstance(ws_state, dict) else None) or []
                 has_active = any(isinstance(item, dict) and item.get('status') == 'active' for item in items)
                 if not has_active:
