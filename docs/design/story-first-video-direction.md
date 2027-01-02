@@ -18,6 +18,18 @@ the declared asset root or theme file so a clean build can use the sealed inputs
 - The Chronicle/Video UI stays parked under [#143](https://github.com/CVX-Hull/enactive/issues/143). The tracked offline compiler lives in `tools/story_video/` ([#1499](https://github.com/CVX-Hull/enactive/issues/1499)), with renderer-agnostic media probing and font metrics isolated in `tools/story_video/media_probe.py` so `editorial.py` remains free of renderer imports. It reads sealed current `campaign-run/20` sessions via `harness/evaluation/core/sources.py` and indexed legacy archive sessions via `harness/historical/`, verifies historical contestant quotes (`GAME_VO`) directly from sealed session traces and commits, compiles declarative `editorial_plan/1` JSON to `episode_direction/2` and `resolved_timeline/2`, plans turn-ID-keyed speech gains, and resolves synthesis credentials lazily through `tools/credentials.py`.
 - The standard applies across games. Game-general narrative, visual, motion and truth rules stay in `tools/story_video/` and this standard; game-specific craft and visual bindings stay isolated in each game's binding module (`tools/story_video/cdda_binding.py` for CDDA). [#191](https://github.com/CVX-Hull/enactive/issues/191)
 
+## Episode numbering
+
+[Number episodes within each campaign](../decisions/owner-decisions.md#campaign-episode-numbering-2027-01-01).
+Include the campaign name wherever a number alone could be ambiguous.
+The Morgan Hale film belongs to a separate campaign. Willowdale Episode 1
+is *Day One: Out of the Dark*. Its next chapter is Willowdale Episode 2.
+
+Historical records use project-wide numbers. In those records “Episode Two”
+for Willowdale refers to the first chapter and its earlier edits, and
+“Episode Three” refers to the proposed follow-on. Keep original study names,
+citations, file paths and sealed media intact. A recut keeps its episode number.
+
 ## Gameplay and continuity
 
 For [Willowdale](../decisions/owner-decisions.md#willowdale-gameplay-led-edit-2027-01-01), let actual play carry the action.
@@ -257,4 +269,4 @@ storage and review time. They reduce the risk of claiming a cut was reviewed
 from sparse stills or an automated pass alone (R-FALSE-CLAIM). The reader
 does not score pacing or certify viewing. Its window size only packages media.
 
-The [Stage 3 closeout](../acceptance/2026-12-24-stage2-full-retrospective-closeout-and-cleanup-1475.md) records the accepted Episode One cut and the evidence behind the original standard.
+The [Stage 3 closeout](../acceptance/2026-12-24-stage2-full-retrospective-closeout-and-cleanup-1475.md) records the accepted Morgan Hale cut and the evidence behind the original standard.
