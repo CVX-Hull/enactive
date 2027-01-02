@@ -1140,6 +1140,7 @@ def simulate(history, encodings, arm, calibration):
     notice_steps = {}
     last_cut_version = history.boundaries[0].version if history.boundaries else None
     last_delivered_version = last_cut_version
+    last_announced_version = last_cut_version
     last_delivered_coverage = history.boundaries[0].coverage if history.boundaries else (-1, None)
     last_delivered_briefing = history.boundaries[0].fresh_briefing if history.boundaries else 0
     last_delivered_payload = history.boundaries[0].briefing_payload if history.boundaries else None
@@ -1164,6 +1165,7 @@ def simulate(history, encodings, arm, calibration):
     cut_marks = route_cut_marks(history.route)
     watermark_floor = int(cut_marks['high_mark'] * PRE_CUT_WATERMARK_RATIO) if cut_marks is not None else None
     prev_recorded_version = history.boundaries[0].version if history.boundaries else -1
+    prev_recorded_announced = last_cut_version
     for boundary in history.boundaries:
         if boundary.turn is not None:
             turns.append(boundary.turn)
@@ -1214,11 +1216,14 @@ def simulate(history, encodings, arm, calibration):
             )
 
         prev_recorded_before = prev_recorded_version
+        prev_recorded_announced_before = prev_recorded_announced
         arrived = (
             boundary.version_arrived if boundary.version_arrived is not None
             else (bool(boundary.update_parts) or boundary.version > prev_recorded_version)
         )
         prev_recorded_version = boundary.version
+        if boundary.recorded_cut.get('outcome') == 'cut' or bool(boundary.update_parts):
+            prev_recorded_announced = boundary.version
         candidate_advance = arrived or bool(boundary.update_parts)
         held_stale = (
             not candidate_advance
@@ -1227,15 +1232,17 @@ def simulate(history, encodings, arm, calibration):
         )
         baseline_diverged = (
             candidate_advance
-            and last_delivered_version is not None
-            and last_delivered_version < prev_recorded_before
+            and (
+                (last_delivered_version is not None and last_delivered_version < prev_recorded_before)
+                or (last_announced_version is not None and prev_recorded_announced_before is not None
+                    and last_announced_version != prev_recorded_announced_before)
+            )
         )
         def fits_update_plan(candidate_plan):
             context_window = history.hard_limit + history.max_tokens
             return (
                 not candidate_plan.blocked
                 and candidate_plan.tokens < history.hard_limit
-                and candidate_plan.projected_bytes <= DEFAULT_PAYLOAD_LIMIT
                 and (history.context_reserve_tokens <= 0
                      or candidate_plan.tokens + history.context_reserve_tokens < context_window)
             )
@@ -1244,7 +1251,7 @@ def simulate(history, encodings, arm, calibration):
         cand_uncertain = 0
         if baseline_diverged:
             reconstructed = (
-                history.update_resolver(last_delivered_version, boundary.version, ws_lookup)
+                history.update_resolver(last_announced_version, boundary.version, ws_lookup)
                 if history.update_resolver is not None else None
             )
             if reconstructed is None:
@@ -1279,7 +1286,7 @@ def simulate(history, encodings, arm, calibration):
             active_boundary = boundary
             used_resolved_update = False
             if needs_recorded_cut_update and history.update_resolver is not None:
-                reconstructed = history.update_resolver(last_delivered_version, boundary.version, ws_lookup)
+                reconstructed = history.update_resolver(last_announced_version, boundary.version, ws_lookup)
                 if reconstructed is None:
                     skipped_cut_version_advances += 1
                     indeterminate_from = boundary.request_id
@@ -1328,12 +1335,15 @@ def simulate(history, encodings, arm, calibration):
             cut_revision += 1
             last_cut_version = active_boundary.version
             last_delivered_version = active_boundary.version
+            last_announced_version = active_boundary.version
             last_delivered_coverage = active_boundary.coverage
             last_delivered_briefing = active_boundary.fresh_briefing
             last_delivered_payload = active_boundary.briefing_payload
         else:
             if update_accepted:
                 last_delivered_version = max(last_delivered_version or -1, active_boundary.version)
+                if active_boundary.update_parts:
+                    last_announced_version = max(last_announced_version or -1, active_boundary.version)
                 last_delivered_coverage = active_boundary.coverage
                 last_delivered_briefing = active_boundary.fresh_briefing
                 last_delivered_payload = active_boundary.briefing_payload

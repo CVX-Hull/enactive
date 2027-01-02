@@ -1164,3 +1164,46 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     nc_res = simulate(no_cut_img_history, {}, (30, 10), None)
     assert nc_res['retained_images']['p95'] == 22
     assert nc_res['cuts'] == {}
+
+    # 16. Skipping a recorded v2 cut with an empty incremental update keeps announced version at v1,
+    # so the next v3 arrival reconstructs from v1 -> v3 rather than reusing recorded v2 -> v3.
+    empty_v2_calls = []
+    def empty_v2_resolver(prev_ver, target_ver, ordinal):
+        empty_v2_calls.append((prev_ver, target_ver))
+        if target_ver == 2:
+            return ([], ())
+        return ([text_part('user', 'text', 'v1-to-v3')], (dict(overflow=False, added_facts=[]),))
+    empty_v2_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
+    empty_v2_trace = replace(
+        skipped_trace,
+        boundaries=[
+            *skipped_trace.boundaries[:11],
+            replace(skipped_trace.boundaries[11], version=3, version_arrived=True,
+                    update_parts=[text_part('user', 'text', 'recorded-v2-to-v3')],
+                    update_deltas=(dict(overflow=False, added_facts=[]),)),
+        ],
+        update_resolver=empty_v2_resolver,
+    )
+    empty_v2_res = simulate(empty_v2_trace, {}, (59, 10), None)
+    assert empty_v2_res['comparison_status'] == 'complete'
+    assert empty_v2_calls == [(1, 2), (1, 3)]
+
+    # 17. Update selection does not reject an update on payload byte limit; post-selection check stops on body-size.
+    from tools.cut_churn_sim import DEFAULT_PAYLOAD_LIMIT
+    oversize_update = text_part('user', 'text', 'u' * 2_000)
+    byte_stop_history = replace(
+        history(hard_limit=200_000),
+        fixed_bytes=DEFAULT_PAYLOAD_LIMIT - 500,
+        boundaries=[
+            replace(boundary(), request_id='req-bs-1', version=1,
+                    turn=Turn([], (operation_id(1),), 10, [(10, [('prot-1', 100, 20)])]),
+                    staged_coverage={1: None}, version_arrived=False),
+            replace(boundary(operation_id(1)), request_id='req-bs-2', version=2,
+                    turn=Turn([], (operation_id(2),), 10, []),
+                    update_parts=[oversize_update], staged_coverage={1: None, 2: operation_id(1)},
+                    version_arrived=True),
+        ],
+    )
+    bs_res = simulate(byte_stop_history, {}, (59, 10), None)
+    assert bs_res['stop_reason'] == 'body-size'
+    assert bs_res['blocked_at'] == 'req-bs-2'
