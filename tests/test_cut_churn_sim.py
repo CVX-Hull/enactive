@@ -4134,11 +4134,30 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         finally:
             st_res.close()
 
-        # 92. CLI main() passes unresolved paths to read_path() so symlinked inputs are rejected.
+        # 92. CLI main() passes unresolved paths to read_path() so symlinked inputs are rejected with
+        # the symlink-specific diagnostic (not a missing-manifest error on the resolved target).
+        import io
+        from contextlib import redirect_stderr
         sym_target = Path(td) / 'sym-target-dir'
         sym_target.mkdir()
         sym_input = Path(td) / 'sym-input-link'
         sym_input.symlink_to(sym_target, target_is_directory=True)
-        with pytest.raises(SystemExit) as sym_exit:
-            main([str(sym_input)])
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf):
+            with pytest.raises(SystemExit) as sym_exit:
+                main([str(sym_input)])
         assert sym_exit.value.code == 2
+        assert 'must not be a symbolic link' in err_buf.getvalue()
+
+        # 93. Without knowledge-updates.jsonl, SnapshotUpdateResolver refuses unverified post-opening
+        # knowledge/vN.json files so missing update ledgers cannot bypass cryptographic verification.
+        no_ledger_actor = Path(td) / 'no-ledger-run' / 'actors' / 'actor-1'
+        (no_ledger_actor / 'knowledge').mkdir(parents=True)
+        (no_ledger_actor / 'delivered-knowledge.json').write_text(json.dumps(kv_v0), encoding='utf-8')
+        (no_ledger_actor / 'knowledge' / 'v1.json').write_text(json.dumps(kv_v1), encoding='utf-8')
+        no_ledger_res = SnapshotUpdateResolver.from_actor_dir(no_ledger_actor)
+        try:
+            assert no_ledger_res._knowledge_path(0) == no_ledger_actor / 'delivered-knowledge.json'
+            assert no_ledger_res._knowledge_path(1) is None
+        finally:
+            no_ledger_res.close()

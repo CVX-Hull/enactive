@@ -686,25 +686,6 @@ class SnapshotUpdateResolver:
                 if ver_num not in invalid_versions:
                     knowledge_files[ver_num] = target
                     knowledge_entries[ver_num] = entry
-        else:
-            for folder in (run / 'curator-runner' / 'delivered', directory / 'knowledge'):
-                if folder.is_dir():
-                    for path in sorted(folder.iterdir()):
-                        match = version_re.match(path.name)
-                        if not (match and path.is_file() and not path.is_symlink()):
-                            continue
-                        ver_num = int(match.group(1))
-                        try:
-                            doc = json.loads(path.read_text(encoding='utf-8'))
-                        except (OSError, UnicodeDecodeError, ValueError):
-                            continue
-                        if (not isinstance(doc, dict)
-                                or doc.get('schema') != 'delivered-knowledge/7'
-                                or version_number(doc.get('version')) != ver_num):
-                            continue
-                        if opening_repo_id is not None and doc.get('repository_id') not in (None, opening_repo_id):
-                            continue
-                        knowledge_files[ver_num] = path
         working_state_files: dict[int, Path] = {}
         commits_dir = run / 'working-state-commits'
         if commits_dir.is_dir():
