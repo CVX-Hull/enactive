@@ -397,32 +397,35 @@ for await (const line of rl) {
           const removedFactIds = (Array.isArray(prior.refs) ? prior.refs : [])
             .filter((r) => r.kind === 'fact_id' && !nextRefKeys.has(`fact_id:${r.id}`))
             .map((r) => r.id);
-          const nextFactIds = (Array.isArray(item.refs) ? item.refs : [])
-            .filter((r) => r.kind === 'fact_id')
-            .map((r) => r.id);
-          if (removedFactIds.length && nextFactIds.length) {
+          const nextFactIdSet = new Set(
+            (Array.isArray(item.refs) ? item.refs : [])
+              .filter((r) => r.kind === 'fact_id')
+              .map((r) => r.id),
+          );
+          if (removedFactIds.length && nextFactIdSet.size) {
             if (!req.recPath) {
               ok = false;
               break;
             }
-            const recK = load(req.recPath);
-            const recReplaced = recK?.history?.replaced ?? {};
+            const recEv = makeEvidence(load(req.recPath), req);
             for (const oldId of removedFactIds) {
-              const by = Array.isArray(recReplaced[oldId]?.by) ? recReplaced[oldId].by : [];
-              for (const newId of nextFactIds) {
-                if (!by.includes(newId)) continue;
-                try {
-                  const probe = ev.pin({ kind: 'fact_id', id: oldId }, true);
-                  if (probe.id !== newId) {
-                    ok = false;
-                    break;
-                  }
-                } catch {
+              let recPin;
+              try {
+                recPin = recEv.pin({ kind: 'fact_id', id: oldId }, true);
+              } catch {
+                continue;
+              }
+              if (!nextFactIdSet.has(recPin.id)) continue;
+              try {
+                const probe = ev.pin({ kind: 'fact_id', id: oldId }, true);
+                if (probe.id !== recPin.id) {
                   ok = false;
                   break;
                 }
+              } catch {
+                ok = false;
+                break;
               }
-              if (!ok) break;
             }
             if (!ok) break;
           }

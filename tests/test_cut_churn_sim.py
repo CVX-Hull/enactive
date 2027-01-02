@@ -3847,10 +3847,22 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
                 ended=[], retracted=[], retirement_evidence_candidates={},
             ),
         )
+        k_ev4_split = dict(
+            empty_knowledge(), version='v4', commit='6' * 40, repository_id='2' * 40,
+            facts=[
+                _valid_fact('fact-v2', 'Door is pried open.', 2),
+                _valid_fact('fact-v3', 'Door frame is splintered.', 3),
+            ],
+            history=dict(
+                replaced={'fact-v1': dict(by=['fact-v2', 'fact-v3'], premise='stale', reason='corrected')},
+                ended=[], retracted=[], retirement_evidence_candidates={},
+            ),
+        )
         (rr_dir / 'v0.json').write_text(json.dumps(k_ev0), encoding='utf-8')
         (rr_dir / 'v1.json').write_text(json.dumps(k_ev1), encoding='utf-8')
         (rr_dir / 'v2.json').write_text(json.dumps(k_ev2_repl), encoding='utf-8')
         (rr_dir / 'v3.json').write_text(json.dumps(dict(k_ev1_both, version='v3')), encoding='utf-8')
+        (rr_dir / 'v4.json').write_text(json.dumps(k_ev4_split), encoding='utf-8')
         # Verify every synthetic snapshot passes the real host validateKnowledge validator.
         import subprocess as _sp
         k_mjs = Path(__file__).resolve().parents[1] / 'tools' / 'player_host' / 'knowledge.mjs'
@@ -3865,12 +3877,16 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
                 ),
                 str(k_mjs),
                 str(rr_dir / 'v0.json'), str(rr_dir / 'v1.json'),
-                str(rr_dir / 'v2.json'), str(rr_dir / 'v3.json'),
+                str(rr_dir / 'v2.json'), str(rr_dir / 'v3.json'), str(rr_dir / 'v4.json'),
             ],
             check=True,
         )
         rr_res = SnapshotUpdateResolver(
-            {0: rr_dir / 'v0.json', 1: rr_dir / 'v1.json', 2: rr_dir / 'v2.json', 3: rr_dir / 'v3.json'}, {},
+            {
+                0: rr_dir / 'v0.json', 1: rr_dir / 'v1.json', 2: rr_dir / 'v2.json',
+                3: rr_dir / 'v3.json', 4: rr_dir / 'v4.json',
+            },
+            {},
         )
         try:
             ok_pin, ws_ev1_pinned = rr_res.validate_plan_refs(1, ws_ev0, ws_ev1)
@@ -3915,5 +3931,11 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
                 3, ws_ev1_both, ws_ev2_replaced, reaffirmed_ids=None, recorded_version=2,
             )
             assert ok_repl_existing is False
+            # Split replacement (fact-v1 -> [fact-v2, fact-v3], two live successors on v4): host cannot
+            # reaffirm fact-v1 on v4, so dropping fact-v1 while keeping fact-v2 is unambiguous -> valid!
+            ok_split_drop, st_split = rr_res.validate_plan_refs(
+                3, ws_ev1_both, ws_ev2_replaced, reaffirmed_ids=None, recorded_version=4,
+            )
+            assert ok_split_drop is True and st_split is not None
         finally:
             rr_res.close()
