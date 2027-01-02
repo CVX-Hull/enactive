@@ -141,7 +141,7 @@ class StoreError(ValueError):
 
 
 def read_versions(repository: Path) -> list[dict]:
-    """Every curator-knowledge/7 snapshot: facts and articles separately, with its byte size."""
+    """Every curator-knowledge/8 snapshot: facts and articles separately, with its byte size."""
     repository = Path(repository)
     try:
         history = Repository(repository.parent, repository.name).snapshots()
@@ -154,7 +154,7 @@ def read_versions(repository: Path) -> list[dict]:
         with history.reading():
             for tag in history:
                 files = history[tag]
-                message = f'{repository} {tag}: unsupported knowledge schema: expected curator-knowledge/7; start a new repository'
+                message = f'{repository} {tag}: unsupported knowledge schema: expected curator-knowledge/8; start a new repository'
                 if 'knowledge.json' not in files:
                     raise StoreError(message)
                 try:

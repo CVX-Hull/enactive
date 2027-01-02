@@ -15,6 +15,7 @@ export const CONTRACTS = Object.freeze({
   "CAMPAIGN_RUN": "campaign-run/20",
   "PLAYER_DRIVER": "player-driver/12",
   "CAMPAIGN_RECEIPT": "campaign-receipt/11",
+  "LINEAGE_RECOVERY": "lineage-recovery/1",
   "PLAYER_HOST": "player-host/20",
   "PLAYER_HOST_INPUTS": "player-host-inputs/10",
   "DELIVERED_KNOWLEDGE": "delivered-knowledge/7",
@@ -36,7 +37,8 @@ export const CONTRACTS = Object.freeze({
   "CURATOR_GATE": "curator-gate/3",
   "CURATOR_COVERAGE": "curator-coverage/2",
   "CONTAINER_INDEX": "container-index/1",
-  "CONTAINER_MANIFEST": "container-manifest/1"
+  "CONTAINER_MANIFEST": "container-manifest/1",
+  "CURATOR_DRAFT_MANIFEST": "curator-draft-manifest/2"
 });
 
 export const SPECTATOR_VIEW = CONTRACTS.SPECTATOR_VIEW;
@@ -54,6 +56,7 @@ export const COMPUTER_RECEIPT = CONTRACTS.COMPUTER_RECEIPT;
 export const CAMPAIGN_RUN = CONTRACTS.CAMPAIGN_RUN;
 export const PLAYER_DRIVER = CONTRACTS.PLAYER_DRIVER;
 export const CAMPAIGN_RECEIPT = CONTRACTS.CAMPAIGN_RECEIPT;
+export const LINEAGE_RECOVERY = CONTRACTS.LINEAGE_RECOVERY;
 export const PLAYER_HOST = CONTRACTS.PLAYER_HOST;
 export const PLAYER_HOST_INPUTS = CONTRACTS.PLAYER_HOST_INPUTS;
 export const DELIVERED_KNOWLEDGE = CONTRACTS.DELIVERED_KNOWLEDGE;
@@ -76,6 +79,7 @@ export const CURATOR_GATE = CONTRACTS.CURATOR_GATE;
 export const CURATOR_COVERAGE = CONTRACTS.CURATOR_COVERAGE;
 export const CONTAINER_INDEX = CONTRACTS.CONTAINER_INDEX;
 export const CONTAINER_MANIFEST = CONTRACTS.CONTAINER_MANIFEST;
+export const CURATOR_DRAFT_MANIFEST = CONTRACTS.CURATOR_DRAFT_MANIFEST;
 
 export const PLAYER_HOST_TELEMETRY = 20;
 export const MAX_SOURCE_IMAGE_BYTES = 16777216;

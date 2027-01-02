@@ -38,7 +38,7 @@ def _current_schema_dir(root: Path) -> Path:
     for source in (Path(check.__file__).resolve().parents[2]/'schemas').glob('curator-*.json'):
         text = source.read_text(encoding='utf-8')
         for old, new in (('curator-fact/7', 'curator-fact/8'), ('curator-submission/4', 'curator-submission/5'),
-                         ('curator-knowledge/7', 'curator-knowledge/7')):
+                         ('curator-knowledge/7', 'curator-knowledge/8')):
             text = text.replace(old, new)
         document = json.loads(text)
         order = document.get('$defs', {}).get('position', {}).get('properties', {}).get('order')
@@ -74,14 +74,14 @@ def _add_frame(self, sid, number, step, *, actor='actor-1', order_index=1):
 
 @pytest.fixture(autouse=True)
 def current_contracts(monkeypatch, tmp_path_factory):
-    """Run the shared synthetic builders and the checks under `curator-knowledge/7` and `curator-fact/8`."""
+    """Run the shared synthetic builders and the checks under `curator-knowledge/8` and `curator-fact/8`."""
     from jsonschema import Draft202012Validator
 
     directory = _current_schema_dir(tmp_path_factory.mktemp('schemas'))
     monkeypatch.setattr(check, '_SCHEMA_DIR', directory)
     check._validator.cache_clear()
     monkeypatch.setattr(synthetic, 'SCHEMA_DIR', directory)
-    monkeypatch.setattr(synthetic, 'KNOWLEDGE_SCHEMA', 'curator-knowledge/7')
+    monkeypatch.setattr(synthetic, 'KNOWLEDGE_SCHEMA', 'curator-knowledge/8')
     monkeypatch.setattr(synthetic, 'FACT_SCHEMA', 'curator-fact/8')
     monkeypatch.setattr(synthetic, '_FACT_VALIDATOR', Draft202012Validator(
         json.loads((directory/'curator-fact.schema.json').read_text(encoding='utf-8'))))
@@ -175,7 +175,7 @@ def test_repointed_historical_tag_with_identical_snapshot_is_rejected(tmp_path):
     assert restore(repo, expected_base='v1', target='v0')['version'] == 'v2'
     snapshots, _, _, _ = _history(repo)
     tree = git(repo, 'rev-parse', 'v1^{tree}').strip()
-    replacement = knowledge._git(repo.path, 'commit-tree', tree, '-p', 'v0', '-m', 'different commit').decode().strip()
+    replacement = knowledge._git(repo.path, 'commit-tree', tree, '-p', 'v0', '-m', 'different commit\n\ntrace-sessions: []').decode().strip()
     git(repo, 'update-ref', 'refs/tags/v1', replacement)
     assert repo.snapshot('v1') == snapshots['v1']
     assert_history_rejected(repo, tmp_path, 'v2', 'consecutive commit history')
@@ -235,11 +235,11 @@ def test_gate_and_restore_reject_bad_layout_in_an_older_tag(tmp_path, symlink, r
     else:
         extra.write_bytes(b'extra')
     knowledge._git(repo.path, 'add', '-A')
-    knowledge._git(repo.path, 'commit', '-m', 'invalid snapshot')
+    knowledge._git(repo.path, 'commit', '-m', 'invalid snapshot\n\ntrace-sessions: []')
     knowledge._git(repo.path, 'tag', 'v2')
     extra.unlink()
     knowledge._git(repo.path, 'add', '-A')
-    knowledge._git(repo.path, 'commit', '-m', 'valid snapshot after invalid history')
+    knowledge._git(repo.path, 'commit', '-m', 'valid snapshot after invalid history\n\ntrace-sessions: []')
     knowledge._git(repo.path, 'tag', 'v3')
     assert_history_rejected(repo, tmp_path, 'v3', f'v2: {reason}')
 
@@ -251,8 +251,8 @@ def test_gate_and_restore_reject_a_forged_record_origin_in_an_older_tag(tmp_path
     _history(repo)
     record = repo.records()[0] | origin
     check.validate_snapshot([record], repo.provenance(), repo.game, 'v2')
-    assert repo.commit({'facts.jsonl': (json.dumps(record) + '\n').encode()}, 'invalid origin') == 'v2'
-    assert repo.commit_snapshot(original, 'valid snapshot after invalid history') == 'v3'
+    assert repo.commit({'facts.jsonl': (json.dumps(record) + '\n').encode()}, 'invalid origin\n\ntrace-sessions: []') == 'v2'
+    assert repo.commit_snapshot(original, 'valid snapshot after invalid history\n\ntrace-sessions: []') == 'v3'
     assert_history_rejected(repo, tmp_path, 'v3', 'v2: invalid record origin')
 
 
@@ -260,7 +260,7 @@ def test_cold_history_schema_dedup_still_checks_cross_snapshot_provenance(tmp_pa
     repo = seeded(tmp_path)
     original_fact_bytes = repo.snapshot('v1')['facts.jsonl']
     empty_prov = json.dumps({'frames': {}, 'sessions': {}, 'branches': {}, 'restores': []}).encode()
-    assert repo.commit({'facts.jsonl': original_fact_bytes, 'provenance.json': empty_prov}, 'dropped provenance') == 'v2'
+    assert repo.commit({'facts.jsonl': original_fact_bytes, 'provenance.json': empty_prov}, 'dropped provenance\n\ntrace-sessions: []') == 'v2'
     assert_history_rejected(repo, tmp_path, 'v2', 'has no recorded provenance')
 
 
@@ -315,7 +315,7 @@ def test_misplaced_parent_header_after_committer_is_rejected(tmp_path):
         'author Test <test@example.com> 1700000000 +0000\n'
         'committer Test <test@example.com> 1700000000 +0000\n'
         f'parent {v0}\n\n'
-        'misplaced parent\n'
+        'misplaced parent\n\ntrace-sessions: []\n'
     ).encode()
     forged = subprocess.run(
         ['git', '-C', str(repo.path), 'hash-object', '-t', 'commit', '--literally', '-w', '--stdin'],
@@ -411,7 +411,7 @@ def test_historical_session_label_conflict_after_restore_is_rejected(tmp_path):
     _history(repo)
     provenance = dict(repo.provenance(), sessions={SEALED: labels(world='different')})
     check.validate_snapshot([], provenance, repo.game, 'v3')
-    assert repo.commit({'provenance.json': json.dumps(provenance).encode()}, 'conflicting session labels') == 'v3'
+    assert repo.commit({'provenance.json': json.dumps(provenance).encode()}, 'conflicting session labels\n\ntrace-sessions: []') == 'v3'
     assert_history_rejected(repo, tmp_path, 'v3', 'different recorded labels')
 
 
@@ -436,7 +436,7 @@ def test_restore_refuses_missing_or_unsupported_payload(tmp_path):
     before = snapshot(repo)
     assert restore(repo, expected_base='v1', target='v12')['status'] == 'rejected'
     assert snapshot(repo) == before
-    repo.commit({'programs/unsupported.py': b'pass\n'}, 'unsupported program')
+    repo.commit({'programs/unsupported.py': b'pass\n'}, 'unsupported program\n\ntrace-sessions: []')
     before = snapshot(repo)
     assert restore(repo, expected_base='v2', target='v0')['status'] == 'rejected'
     assert snapshot(repo) == before
@@ -473,7 +473,8 @@ def test_restore_cli_accepts_only_version_selection(tmp_path):
     baseline = repo.snapshot('v0')
     # The subprocess uses the checkout's schemas. Use a coverage-only revision so this
     # CLI test is independent of the migrated fact schema supplied by the pytest fixture.
-    assert repo.commit_snapshot(baseline | {'coverage.json': json.dumps(COVERAGE).encode()}, 'Seed coverage') == 'v1'
+    assert repo.commit_snapshot(baseline | {'coverage.json': json.dumps(COVERAGE).encode()},
+                                'Seed coverage\n\ntrace-sessions: []') == 'v1'
     result = subprocess.run([sys.executable, '-m', 'harness.curator.gate', 'restore', str(repo.path.parent),
                              '--game', repo.game, '--expected-base', 'v1', '--target', 'v0'],
                             capture_output=True, text=True, check=True)
@@ -619,7 +620,7 @@ def test_an_unknown_restore_row_holding_its_tagged_sequence_lets_later_writers_p
 def test_restore_refuses_a_record_absent_from_its_claimed_publication(tmp_path):
     repo = seeded(tmp_path)
     record = dict(repo.records()[0], published_in='v0')
-    repo.commit({'facts.jsonl': (json.dumps(record) + '\n').encode()}, 'invalid publication reference')
+    repo.commit({'facts.jsonl': (json.dumps(record) + '\n').encode()}, 'invalid publication reference\n\ntrace-sessions: []')
     before = snapshot(repo)
     result = restore(repo, expected_base='v2', target='v2')
     assert result['status'] == 'rejected' and snapshot(repo) == before
@@ -638,7 +639,7 @@ def test_restoring_a_tag_preserves_its_record_ages_and_exact_bytes(tmp_path):
     repo = seeded(tmp_path)
     odd_bytes = {name: b' \n' + data + b'\n ' for name, data in repo.snapshot('v1').items()
                  if name in ('facts.jsonl', 'provenance.json', 'coverage.json')}
-    assert repo.commit(odd_bytes, 'different JSON whitespace') == 'v2'
+    assert repo.commit(odd_bytes, 'different JSON whitespace\n\ntrace-sessions: []') == 'v2'
     original = repo.snapshot('v2')
     _history(repo)
     newer = run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact('f2'))],
@@ -659,7 +660,7 @@ def test_ensure_is_idempotent_and_starts_at_v0(tmp_path):
     assert repo.published() == 'v0'
     assert repo.records() == []
     assert json.loads((repo.path / 'knowledge.json').read_text()) == {
-        'schema': 'curator-knowledge/7', 'game': 'cdda'}
+        'schema': 'curator-knowledge/8', 'game': 'cdda'}
     assert repo.provenance() == {'frames': {}, 'frame_clocks': {}, 'sessions': {}, 'branches': {}, 'restores': []}
     assert 'ontology/types.json' not in repo.snapshot('v0')
     assert not (repo.path / 'programs').exists() and not (repo.path / 'tests').exists()
@@ -885,7 +886,7 @@ def test_collect_refuses_linked_and_special_drafts_and_promote_validates_ids(tmp
     (source / 'inner' / 'k').symlink_to(secret / 'key')
     (source / 'plain').mkdir()
     (source / 'plain' / 'notes.md').write_text('ok')
-    report = drafts.collect(source, 'sess', {})
+    report = drafts.collect(source, 'sess', {}, trace_sessions=('trace-1',))
     assert report['created'] == ['plain']
     assert sorted(r['id'] for r in report['refused']) == ['inner', 'linked']
     stored = sorted(p.name for p in (tmp_path / 'state' / 'drafts').iterdir())
@@ -902,11 +903,11 @@ def test_an_aborted_collect_does_not_age_drafts(tmp_path):
     source = tmp_path / 'ws'
     (source / 'plan').mkdir(parents=True)
     (source / 'plan' / 'n').write_text('1')
-    drafts.collect(source, 's0', {})
+    drafts.collect(source, 's0', {}, trace_sessions=('trace-0',))
     before = drafts.checkout(tmp_path / 'ws2')
-    assert drafts.collect(tmp_path / 'ws2', 's1', before, age=False)['aged'] == []
+    assert drafts.collect(tmp_path / 'ws2', 's1', before, age=False, trace_sessions=('trace-1',))['aged'] == []
     assert drafts.list()[0]['lifecycle']['untouched_sessions'] == 0
-    assert drafts.collect(tmp_path / 'ws2', 's2', before)['aged'] == ['plan']
+    assert drafts.collect(tmp_path / 'ws2', 's2', before, trace_sessions=('trace-2',))['aged'] == ['plan']
 
 
 def test_the_brief_escapes_names_the_curator_chose(tmp_path):
@@ -1029,7 +1030,7 @@ def test_an_unreadable_file_refuses_only_its_draft(tmp_path):
     (source / 'open').mkdir()
     (source / 'open' / 'f').write_text('y')
     try:
-        report = drafts.collect(source, 'sess', {})
+        report = drafts.collect(source, 'sess', {}, trace_sessions=('trace-1',))
     finally:
         os.chmod(source / 'locked' / 'f', 0o600)
     assert report['created'] == ['open'] and [r['id'] for r in report['refused']] == ['locked']
@@ -1121,7 +1122,7 @@ def old_contract_repository(tmp_path):
     repo = make_repo(tmp_path)
     old = {'schema': 'curator-fact/2', 'id': 'old', 'type': 'mechanic', 'statement': 's', 'scope': {'game': 'cdda'},
            'citations': ['frame-1'], 'published_in': 'v1', 'session': 'x'}
-    repo.commit({'facts.jsonl': (json.dumps(old) + '\n').encode()}, 'Publish v1')
+    repo.commit({'facts.jsonl': (json.dumps(old) + '\n').encode()}, 'Publish v1\n\ntrace-sessions: []')
     return repo
 
 
@@ -1178,14 +1179,14 @@ def test_a_bad_stamp_from_the_runner_publishes_nothing(tmp_path, stamp):
     assert snapshot(repo) == before
 
 
-@pytest.mark.parametrize('schema', ['curator-knowledge/3', 'curator-knowledge/4', 'curator-knowledge/5', None])
+@pytest.mark.parametrize('schema', ['curator-knowledge/3', 'curator-knowledge/4', 'curator-knowledge/5', 'curator-knowledge/7', None])
 def test_repository_refuses_other_layout_schemas_for_every_reader_and_writer(tmp_path, schema):
     repo = make_repo(tmp_path)
     repo.commit({'knowledge.json': json.dumps(dict(schema=schema, game='cdda')).encode()}, 'foreign layout')
     before = snapshot(repo)
-    for action in [repo.ensure, repo.published, repo.records, repo.provenance,
+    for action in [repo.ensure, repo.published, repo.snapshots, repo.records, repo.provenance,
                    lambda: repo.export('v1', tmp_path/'export'), lambda: repo.commit({}, 'forbidden')]:
-        with pytest.raises(KnowledgeError, match='expected curator-knowledge/7; start a new repository'):
+        with pytest.raises(KnowledgeError, match='expected curator-knowledge/8; start a new repository'):
             action()
     verdict = run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact('seed-fact'))], base_version='v1'))
     assert not (verdict['status'] == 'published') and 'start a new repository' in verdict['diagnostics'][0]
@@ -1212,16 +1213,17 @@ def test_run_session_refuses_invalid_session_selection(tmp_path, options, expect
     ('wrong-trace', 'hygiene trace must be the last admission'),
     ('old-record', 'curator-fact/8'),
     ('old-layout-file', 'unsupported snapshot layout'),
-    ('old-layout', 'expected curator-knowledge/7; start a new repository'),
+    ('old-layout', 'expected curator-knowledge/8; start a new repository'),
 ])
 def test_session_preparation_refuses_invalid_grooming_inputs_before_starting_a_host(tmp_path, monkeypatch, problem, expected):
     from tests.test_trace_projection import make_long_session
 
     repo = make_repo(tmp_path) if problem == 'no-admission' else seeded(tmp_path)
     if problem == 'old-record':
-        repo.commit({'facts.jsonl': (json.dumps(fact(schema='curator-fact/5'))+'\n').encode()}, 'old record')
+        repo.commit({'facts.jsonl': (json.dumps(fact(schema='curator-fact/5'))+'\n').encode()},
+                    'old record\n\ntrace-sessions: []')
     elif problem == 'old-layout-file':
-        repo.commit({'ontology/types.json': b'[]'}, 'obsolete layout file')
+        repo.commit({'ontology/types.json': b'[]'}, 'obsolete layout file\n\ntrace-sessions: []')
     if problem == 'old-layout':
         repo.commit({'knowledge.json': json.dumps(dict(schema='curator-knowledge/2', game='cdda')).encode()}, 'old layout')
     trace = make_long_session(tmp_path/'evidence', name='other' if problem == 'wrong-trace' else 's1')
@@ -1832,7 +1834,7 @@ def test_a_changed_transition_aligns_on_the_earliest_proving_frame_and_refuses_m
     assert rows['phone-off']['valid_to']['step'] == 153
     assert rows['phone-on']['valid_from']['step'] == 153 and rows['phone-on']['valid_to']['step'] == 155
     assert rows['phone-on']['scope']['ruleset'] == 'standard'
-    assert json.loads(repo._show('v3', 'knowledge.json'))['schema'] == 'curator-knowledge/7'
+    assert json.loads(repo._show('v3', 'knowledge.json'))['schema'] == 'curator-knowledge/8'
 
 
 @pytest.mark.parametrize(('identity', 'premise', 'original', 'use'), [
@@ -2391,7 +2393,7 @@ def test_draft_manifest_reservation_is_ascii_case_insensitive(tmp_path, name):
     submitted = tmp_path/'submitted'/'draft'
     submitted.mkdir(parents=True)
     (submitted / name).write_text('reserved')
-    report = drafts.collect(submitted.parent, 'curator', {})
+    report = drafts.collect(submitted.parent, 'curator', {}, trace_sessions=('trace-1',))
     assert report['created'] == [] and report['refused'][0]['id'] == 'draft'
     assert not (drafts.root / 'draft').exists()
     assert containers.digest({name: b'reserved'}) == containers.digest({})
@@ -2399,7 +2401,7 @@ def test_draft_manifest_reservation_is_ascii_case_insensitive(tmp_path, name):
     (submitted / name).unlink()
     (submitted / 'trace').mkdir()
     (submitted / 'trace' / name).write_text('nested')
-    assert drafts.collect(submitted.parent, 'curator', {})['created'] == ['draft']
+    assert drafts.collect(submitted.parent, 'curator', {}, trace_sessions=('trace-1',))['created'] == ['draft']
     checkout = tmp_path/'checkout'
     drafts.checkout(checkout)
     assert not (checkout / 'draft' / name).exists()
@@ -3014,3 +3016,163 @@ def test_game_scoped_subject_title_and_world_exit_are_checked_while_ambiguous_ru
                     body=[dict(text='Every race starts at 06:00:00.', facts=['clean-game'])], scope={}, tags=[], links=[])
     res_rev = publish(repo, tmp_path, [exit_rev], base='v4', name='world-exit-rev')
     assert res_rev['status'] == 'rejected' and any('lead' in d and 'raw screen coordinate' in d for d in res_rev['diagnostics'])
+
+
+@pytest.mark.parametrize('existing', [False, True])
+@pytest.mark.parametrize('git_name', ['.git', '.GIT'])
+def test_nested_git_metadata_refuses_initialization_or_publication(tmp_path, existing, git_name):
+    repo = Repository(tmp_path / 'knowledge', 'cdda')
+    if existing:
+        repo.ensure()
+    nested = repo.path / 'nested' / git_name
+    nested.mkdir(parents=True)
+    with pytest.raises(KnowledgeError, match='gitlink.*160000'):
+        repo.ensure()
+    if existing:
+        with pytest.raises(KnowledgeError, match='gitlink.*160000'):
+            repo.commit({'new.txt': b'new data'}, 'Would stage a nested repository')
+        assert repo.published() == 'v0'
+        assert not (repo.path / 'new.txt').exists()
+    else:
+        assert not (repo.path / '.git').exists()
+
+
+def test_publish_rejects_gitlink_at_the_index_boundary(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    before = repo.tag_commit('v0')
+    git = knowledge._git
+
+    def add_with_gitlink(path, *args):
+        result = git(path, *args)
+        if args == ('add', '-A'):
+            git(path, 'update-index', '--add', '--cacheinfo', f'160000,{before},nested')
+        return result
+
+    monkeypatch.setattr(knowledge, '_git', add_with_gitlink)
+    with pytest.raises(KnowledgeError, match=r'gitlink \(mode 160000\)'):
+        repo.commit({'new.txt': b'new data'}, 'Would publish a gitlink')
+    assert repo.published() == 'v0'
+    assert git(repo.path, 'rev-parse', 'HEAD').strip().decode() == before
+    assert b'nested' not in git(repo.path, 'ls-files', '--stage', '-z')
+
+
+def test_reconcile_rejects_staged_only_gitlink_before_erasing_evidence(tmp_path):
+    repo = make_repo(tmp_path)
+    before = repo.tag_commit('v0')
+    knowledge._git(repo.path, 'update-index', '--add', '--cacheinfo', f'160000,{before},nested')
+    with pytest.raises(KnowledgeError, match=r'gitlink \(mode 160000\)'):
+        repo.ensure()
+    assert b'nested' in knowledge._git(repo.path, 'ls-files', '--stage', '-z')
+    with pytest.raises(KnowledgeError, match=r'gitlink \(mode 160000\)'):
+        repo.reconcile()
+    assert b'nested' in knowledge._git(repo.path, 'ls-files', '--stage', '-z')
+    verdict = run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact('seed-fact'))]))
+    assert verdict['status'] == 'rejected'
+    assert any('gitlink (mode 160000)' in d for d in verdict['diagnostics'])
+    assert repo.published() == 'v0'
+    assert b'nested' in knowledge._git(repo.path, 'ls-files', '--stage', '-z')
+
+
+def test_gate_journal_is_synced_on_submission_and_before_restore_tag_publication(tmp_path, monkeypatch):
+    from harness.curator import gate as gate_module
+
+    repo = make_repo(tmp_path)
+    events: list[str] = []
+    real_fsync = os.fsync
+    real_sync_dir = gate_module.sync_directory
+    real_commit_snapshot = Repository.commit_snapshot
+
+    def tracking_fsync(fd):
+        st_fd = os.fstat(fd)
+        candidates = [repo.state / 'gate.jsonl', *repo.state.glob('.gate.jsonl.tmp.*')]
+        for cand in candidates:
+            if cand.exists():
+                st_cand = cand.stat()
+                if (st_fd.st_dev, st_fd.st_ino) == (st_cand.st_dev, st_cand.st_ino):
+                    events.append('fsync:gate.jsonl')
+                    break
+        return real_fsync(fd)
+
+    def tracking_sync_dir(path):
+        if Path(path) == repo.state:
+            events.append('sync_dir:state')
+        return real_sync_dir(path)
+
+    def tracking_commit_snapshot(self, files, message):
+        events.append('commit_snapshot')
+        return real_commit_snapshot(self, files, message)
+
+    monkeypatch.setattr(gate_module.os, 'fsync', tracking_fsync)
+    monkeypatch.setattr(gate_module, 'sync_directory', tracking_sync_dir)
+    monkeypatch.setattr(Repository, 'commit_snapshot', tracking_commit_snapshot)
+
+    # 1. Submission verdict append must fsync gate.jsonl (atomically) and sync repo.state.
+    published = publish(repo, tmp_path, [change_fact('f1')])
+    assert published['status'] == 'published' and published['version'] == 'v1'
+    assert events == ['fsync:gate.jsonl', 'sync_dir:state']
+
+    # 2. restore() must sync gate.jsonl + repo.state BEFORE commit_snapshot, and after append.
+    events.clear()
+    restored = restore(repo, expected_base='v1', target='v0')
+    assert restored['status'] == 'published' and restored['version'] == 'v2'
+    commit_idx = events.index('commit_snapshot')
+    assert events[:commit_idx] == ['fsync:gate.jsonl', 'sync_dir:state']
+    assert events[commit_idx + 1:] == ['fsync:gate.jsonl', 'sync_dir:state']
+
+    # 3. restore_aborted_session() must also sync gate.jsonl + repo.state BEFORE commit_snapshot, and after append.
+    aborted_sid = 'a' * 32
+    pub2 = publish(repo, tmp_path, [change_fact('f2', citations=[f'{aborted_sid}-1'])],
+                   base='v2', name='aborted-sub',
+                   frames=[f'{aborted_sid}-1'],
+                   session_labels={aborted_sid: labels()})
+    assert pub2['status'] == 'published' and pub2['version'] == 'v3'
+
+    # 4. A rejected restore_aborted_session (e.g. stale index.lock) whose atomic journal write is interrupted
+    # leaves gate.jsonl intact (no torn tail) so removing index.lock and retrying succeeds cleanly.
+    index_lock = repo.path / '.git' / 'index.lock'
+    index_lock.write_bytes(b'')
+    real_replace = os.replace
+    with pytest.MonkeyPatch.context() as crash_patch:
+        def interrupted_replace(src, dst):
+            if Path(dst) == repo.state / 'gate.jsonl':
+                raise OSError('simulated crash before atomic journal rename')
+            return real_replace(src, dst)
+        crash_patch.setattr(gate_module.os, 'replace', interrupted_replace)
+        interrupted = gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid, claim_id='c' * 32)
+        assert interrupted['status'] == 'unknown'
+        assert any('stale Git index lock' in d for d in interrupted['diagnostics'])
+    assert not list(repo.state.glob('.gate.jsonl.tmp.*'))
+    index_lock.unlink()
+
+    class _UnreachableRepo:
+        def __getattr__(self, name):
+            raise AssertionError(f'repository attribute {name!r} accessed before ID validation')
+
+    for bad_id in ('', '\n' + 'c' * 32, 'c' * 32 + '\n', 'not-hex', 'C' * 32):
+        with pytest.raises(KnowledgeError, match='claim_id'):
+            gate_module.restore_aborted_session(
+                _UnreachableRepo(), target='v2', session_id=aborted_sid, claim_id=bad_id,
+            )
+        with pytest.raises(KnowledgeError, match='session_id'):
+            gate_module.restore_aborted_session(
+                _UnreachableRepo(), target='v2', session_id=bad_id, claim_id='c' * 32,
+            )
+        with pytest.raises(ValueError, match='claim_id'):
+            gate_module.verify_recovery_tag(
+                _UnreachableRepo(), 'v4', '0' * 40, bad_id, status='published', session_id=aborted_sid,
+            )
+        with pytest.raises(ValueError, match='session_id'):
+            gate_module.verify_recovery_tag(
+                _UnreachableRepo(), 'v4', '0' * 40, 'c' * 32, status='published', session_id=bad_id,
+            )
+
+    events.clear()
+    aborted_res = gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid, claim_id='c' * 32)
+    assert aborted_res['status'] == 'published' and aborted_res['version'] == 'v4'
+    commit_idx = events.index('commit_snapshot')
+    assert events[:commit_idx] == ['fsync:gate.jsonl', 'sync_dir:state']
+    assert events[commit_idx + 1:] == ['fsync:gate.jsonl', 'sync_dir:state']
+    # Ordinary operator restore of the rolled-back aborted tag v3 must be rejected as invalidated by v4.
+    republish_aborted = gate_module.restore(repo, expected_base='v4', target='v3')
+    assert republish_aborted['status'] == 'rejected'
+    assert 'recovery-invalidated target' in republish_aborted['diagnostics']

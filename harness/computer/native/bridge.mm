@@ -14,6 +14,7 @@
 #include <cmath>
 #include <climits>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -29,8 +30,9 @@
 struct InterposeEntry { const void *substitute; const void *original; };
 
 namespace {
-struct InheritedChannel { int lock=-1, socket=-1; std::string session; };
-InheritedChannel &inherited() { static InheritedChannel value; return value; }
+void flushStageOnExit() noexcept;
+struct InheritedChannel { int lock=-1, socket=-1, stage[2]={-1,-1}; std::string session; bool atexitRegistered=false; };
+InheritedChannel &inherited() { static InheritedChannel *value=new InheritedChannel(); return *value; }
 int descriptor(const char *value) {
     if(!value || !*value) return -1;
     char *end=nullptr; errno=0; long fd=strtol(value,&end,10);
@@ -42,11 +44,24 @@ __attribute__((constructor)) void inheritChannel() noexcept {
     const char *path=getenv("ENACTIVE_COMPUTER_LOCK_FILE"), *token=getenv("ENACTIVE_COMPUTER_SESSION");
     int lock=descriptor(getenv("ENACTIVE_COMPUTER_LOCK_FD"));
     int channel=descriptor(getenv("ENACTIVE_COMPUTER_FD"));
+    int stage[2]={descriptor(getenv("ENACTIVE_COMPUTER_STAGE_FD_0")),
+                  descriptor(getenv("ENACTIVE_COMPUTER_STAGE_FD_1"))};
     // Close-on-exec applies even when a malformed launch refuses automation.
     bool contained=true;
     for(int fd : {lock,channel}) if(fd>=3) {
         int flags=fcntl(fd,F_GETFD);
         if(flags<0 || fcntl(fd,F_SETFD,flags|FD_CLOEXEC)!=0) contained=false;
+    }
+    bool stageValid=stage[0]>=3 && stage[1]>=3 && stage[0]!=stage[1];
+    struct stat segments[2]={};
+    for(int i=0;i<2;++i) {
+        int fd=stage[i];
+        if(fd<3) continue;
+        int flags=fcntl(fd,F_GETFD), status=fcntl(fd,F_GETFL);
+        if(flags<0 || fcntl(fd,F_SETFD,flags|FD_CLOEXEC)!=0 || fd==lock || fd==channel ||
+                status<0 || (status&O_APPEND)!=0 || (status&O_ACCMODE)==O_RDONLY ||
+                fstat(fd,&segments[i])!=0 || !S_ISREG(segments[i].st_mode) ||
+                segments[i].st_uid!=getuid() || segments[i].st_size!=0) stageValid=false;
     }
     if(!contained || lock<3 || channel<3 || lock==channel || !path || !token || strlen(token)!=32 ||
             strspn(token,"0123456789abcdef")!=32 || getenv("ENACTIVE_COMPUTER_DIR") || getenv("CDDA_HARNESS_DIR")) return;
@@ -54,6 +69,8 @@ __attribute__((constructor)) void inheritChannel() noexcept {
     if(fstat(lock,&held)!=0 || lstat(path,&named)!=0 || !S_ISREG(held.st_mode) ||
             !S_ISREG(named.st_mode) || held.st_uid!=getuid() || named.st_uid!=getuid() ||
             held.st_dev!=named.st_dev || held.st_ino!=named.st_ino) return;
+    for(const auto &segment : segments)
+        if(segment.st_dev==held.st_dev && segment.st_ino==held.st_ino) stageValid=false;
     // flock on the inherited descriptor alone could acquire an unlocked file.
     // An independent startup reference must instead see the existing exclusion.
     int probe=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC); if(probe<0) return;
@@ -70,7 +87,15 @@ __attribute__((constructor)) void inheritChannel() noexcept {
     int flags=fcntl(channel,F_GETFL), yes=1;
     if(flags<0 || fcntl(channel,F_SETFL,flags|O_NONBLOCK)!=0 ||
             setsockopt(channel,SOL_SOCKET,SO_NOSIGPIPE,&yes,sizeof yes)!=0) return;
-    try { inherited().session=token; inherited().lock=lock; inherited().socket=channel; } catch(...) {}
+    try {
+        inherited().session=token; inherited().lock=lock; inherited().socket=channel;
+        if(stageValid && (segments[0].st_dev!=segments[1].st_dev || segments[0].st_ino!=segments[1].st_ino)) {
+            inherited().stage[0]=stage[0]; inherited().stage[1]=stage[1];
+        }
+        // Register before main() so exit handlers registered by the application
+        // or SDL run while takeover observation is still active.
+        if(std::atexit(flushStageOnExit)==0) inherited().atexitRegistered=true;
+    } catch(...) {}
 }
 constexpr size_t MaxFrame = 64 * 1024 * 1024;
 constexpr long long MaxInteger = 9007199254740991LL;
@@ -125,40 +150,49 @@ void copyAscii(char *dst, size_t cap, NSString *value) noexcept {
     if(!CFStringGetCString((__bridge CFStringRef)value,dst,(CFIndex)cap,kCFStringEncodingASCII)) dst[0]='\0';
 }
 // Process-lifetime fixed-size best-effort ring drained off SDL callbacks by a
-// detached writer. File I/O never runs under the bridge mutex, on an input/Pause
-// callback, or on native exit; enqueue uses try_lock and drops on contention/overflow.
+// writer. Enqueue uses try_lock and drops on contention/overflow. Only normal
+// process exit waits for the writer, outside the bridge mutex.
+#ifndef ENACTIVE_STAGE_SEGMENT_MAX_BYTES
+#define ENACTIVE_STAGE_SEGMENT_MAX_BYTES (2u * 1024u * 1024u)
+#endif
 struct StageLogger {
     static constexpr size_t SlotCount = 256;
     static constexpr size_t SlotSize = 256;
-    static constexpr size_t MaxBytes = 4 * 1024 * 1024;
+    static constexpr size_t SegmentMaxBytes = ENACTIVE_STAGE_SEGMENT_MAX_BYTES;
+    static constexpr size_t MarkerSize = 128;
+    static_assert(SegmentMaxBytes >= 2*MarkerSize+SlotSize, "stage segment cannot fit one event");
     std::atomic<bool> active{false};
+    std::atomic<uint64_t> dropped{0};
     std::mutex lock;
     std::condition_variable cv;
     char slots[SlotCount][SlotSize]{};
     size_t lengths[SlotCount]{};
     size_t head=0, count=0;
-    bool started=false;
+    bool finishing=false;
+    char shutdown[SlotSize]{};
+    size_t shutdownLength=0;
+    std::thread writer;
     // Owned exclusively by the writer thread.
     size_t bytesWritten=0;
-    bool capped=false, failed=false;
+    unsigned segment=0;
+    uint64_t sequence=0;
     bool enabled() const noexcept { return active.load(std::memory_order_relaxed); }
     void start() noexcept {
-        if(started) return;
-        struct stat st={};
-        if(fstat(STDERR_FILENO,&st)!=0 || !S_ISREG(st.st_mode)) return;
+        if(inherited().stage[0]<3 || inherited().stage[1]<3) return;
         try {
-            started=true;
             active.store(true,std::memory_order_relaxed);
-            std::thread([this] { drain(); }).detach();
+            writer=std::thread([this] { drain(); });
         } catch(...) {
             active.store(false,std::memory_order_relaxed);
-            started=false;
         }
     }
     void enqueue(const char *line, size_t len) noexcept {
-        if(!enabled() || len==0 || len>SlotSize) return;
+        if(!enabled()) return;
         std::unique_lock<std::mutex> guard(lock,std::try_to_lock);
-        if(!guard.owns_lock() || count==SlotCount) return;
+        if(!guard.owns_lock() || count==SlotCount || len==0 || len>SlotSize) {
+            dropped.fetch_add(1,std::memory_order_relaxed);
+            return;
+        }
         size_t idx=(head+count)%SlotCount;
         std::memcpy(slots[idx],line,len);
         lengths[idx]=len;
@@ -166,42 +200,78 @@ struct StageLogger {
         guard.unlock();
         cv.notify_one();
     }
+    void finish(bool takeover, uint64_t generation) noexcept {
+        if(!writer.joinable()) return;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            int len=std::snprintf(shutdown,sizeof(shutdown),
+                "enactive-bridge-stage {\"ev\":\"shutdown\",\"takeover\":%d,\"gen\":%llu,\"dropped\":%llu,"
+                "\"mono_ms\":%lld,\"wall_ms\":%lld,\"session\":\"%s\"}\n",
+                takeover?1:0,(unsigned long long)generation,
+                (unsigned long long)dropped.load(std::memory_order_relaxed),
+                monotonicMS(),nowMS(),inherited().session.c_str());
+            if(len>0 && (size_t)len<sizeof(shutdown)) shutdownLength=(size_t)len;
+            finishing=true;
+        }
+        cv.notify_one();
+        writer.join();
+    }
     bool writeAll(const char *data, size_t len) noexcept {
         size_t off=0;
         while(off<len) {
-            ssize_t w=::write(STDERR_FILENO,data+off,len-off);
+            ssize_t w=::write(inherited().stage[segment],data+off,len-off);
             if(w>0) { off+=(size_t)w; bytesWritten+=(size_t)w; }
             else if(w<0 && errno==EINTR) continue;
             else return false;
         }
         return true;
     }
-    void drain() noexcept {
-        static constexpr char trunc[]="enactive-bridge-stage {\"ev\":\"truncated\",\"cap_bytes\":4194304}\n";
-        static constexpr size_t truncLen=sizeof(trunc)-1;
+    bool marker(const char *event) noexcept {
+        char line[MarkerSize];
+        int len=std::snprintf(line,sizeof(line),
+            "enactive-bridge-stage {\"ev\":\"%s\",\"sequence\":%llu,\"dropped\":%llu}\n",
+            event,(unsigned long long)sequence,(unsigned long long)dropped.load(std::memory_order_relaxed));
+        return len>0 && (size_t)len<sizeof(line) && writeAll(line,(size_t)len);
+    }
+    bool openSegment() noexcept {
+        int fd=inherited().stage[segment];
+        bytesWritten=0;
+        return ftruncate(fd,0)==0 && lseek(fd,0,SEEK_SET)==0 && marker("segment");
+    }
+    bool drainSegments() noexcept {
+        if(!openSegment()) return false;
         char local[SlotSize];
         for(;;) {
             size_t len=0;
+            bool final=false;
             {
                 std::unique_lock<std::mutex> guard(lock);
-                cv.wait(guard,[&] { return count>0; });
-                len=lengths[head];
-                std::memcpy(local,slots[head],len);
-                head=(head+1)%SlotCount;
-                --count;
+                cv.wait(guard,[&] { return count>0 || finishing; });
+                if(count==0) {
+                    final=true;
+                    len=shutdownLength;
+                    std::memcpy(local,shutdown,len);
+                } else {
+                    len=lengths[head];
+                    std::memcpy(local,slots[head],len);
+                    head=(head+1)%SlotCount;
+                    --count;
+                }
             }
-            if(failed || capped) continue;
-            if(bytesWritten+len+truncLen>MaxBytes) {
-                if(!writeAll(trunc,truncLen)) failed=true;
-                capped=true;
-                active.store(false,std::memory_order_relaxed);
-                continue;
+            if(len==0) return false;
+            if(bytesWritten+len+MarkerSize>SegmentMaxBytes) {
+                if(!marker("rotated")) return false;
+                segment=1-segment;
+                ++sequence;
+                if(!openSegment()) return false;
             }
-            if(!writeAll(local,len)) {
-                failed=true;
-                active.store(false,std::memory_order_relaxed);
-            }
+            if(!writeAll(local,len)) return false;
+            if(final) return true;
         }
+    }
+    void drain() noexcept {
+        drainSegments();
+        active.store(false,std::memory_order_relaxed);
     }
 };
 StageLogger &stageLog() { static StageLogger *logger=new StageLogger(); return *logger; }
@@ -217,6 +287,7 @@ struct Bridge {
     long long expiresMonotonic=0, continueMonotonic=0;
     SDL_Renderer *renderer=nullptr; SDL_Window *window=nullptr; Uint32 windowID=0;
     uint64_t generation=0, captureID=0; long long presented=0;
+    std::atomic<bool> takeoverSeen{false}, shutdownEmitted{false};
     NSDictionary *currentGeometry=nil, *latestFrame=nil, *request=nil;
     int windowPixelsW=0, windowPixelsH=0;
     std::vector<Uint8> pixels; std::vector<SDL_Event> stages; size_t next=0; unsigned emitted=0;
@@ -227,14 +298,24 @@ struct Bridge {
         if(takeover && !human) { ++generation; human=true; }
         if(!paused) error=why;
         paused=true; dirty=dirty || changed;
-        if(takeover) { pointer=false; modifiers=KMOD_NONE; }
+        if(takeover) {
+            takeoverSeen.store(true,std::memory_order_relaxed);
+            char idBuf[33]{};
+            const char *rid=activeReceiptId[0]?activeReceiptId:nullptr;
+            if(!rid && request) { copyAscii(idBuf,sizeof(idBuf),request[@"id"]); if(idBuf[0]) rid=idBuf; }
+            char extra[96];
+            std::snprintf(extra,sizeof(extra),",\"gen\":%llu,\"cause\":\"%s\"",
+                (unsigned long long)generation,[why isEqual:@"Physical drag takeover"]?"drag":"input");
+            logStage("takeover",rid,extra);
+            pointer=false; modifiers=KMOD_NONE;
+        }
     }
     void init() {
         if(initialized) return; initialized=true;
         if(inherited().socket<3 || inherited().lock<3) return;
         channel=inherited().socket;
         session=[NSString stringWithUTF8String:inherited().session.c_str()]; enabled=true;
-        stageLog().start();
+        if(inherited().atexitRegistered || std::atexit(flushStageOnExit)==0) stageLog().start();
     }
     void logStage(const char *ev, const char *reqId, const char *extra="") noexcept {
         if(!stageLog().enabled()) return;
@@ -246,7 +327,7 @@ struct Bridge {
             : std::snprintf(line,sizeof(line),
                 "enactive-bridge-stage {\"ev\":\"%s\",\"id\":null%s,\"mono_ms\":%lld,\"wall_ms\":%lld}\n",
                 ev,extra?extra:"",monotonicMS(),nowMS());
-        if(n>0 && (size_t)n<sizeof(line)) stageLog().enqueue(line,(size_t)n);
+        stageLog().enqueue(line,n>0 && (size_t)n<sizeof(line)?(size_t)n:0);
     }
     void state() { dirty=true; }
     void fence() {
@@ -584,9 +665,9 @@ struct Bridge {
             case SDL_FINGERDOWN: case SDL_FINGERUP: case SDL_FINGERMOTION:
                 pause(@"Physical input takeover",true); break;
             case SDL_WINDOWEVENT:
-                if(e.window.windowID==windowID && e.window.event==SDL_WINDOWEVENT_CLOSE) { lost=true; pause(@"Bound window closing"); }
+                if(e.window.windowID==windowID && e.window.event==SDL_WINDOWEVENT_CLOSE) { lost=true; pause(@"Bound window closing",true); }
                 break;
-            case SDL_QUIT: lost=true; pause(@"Application quit"); break;
+            case SDL_QUIT: lost=true; pause(@"Application quit",true); break;
         }
         state();
     }
@@ -596,7 +677,23 @@ struct Bridge {
         channelFault(why);
     }
 };
-Bridge &bridge() { static Bridge b; return b; }
+Bridge &bridge() { static Bridge *b=new Bridge(); return *b; }
+void flushStageOnExit() noexcept {
+    @autoreleasepool {
+        auto &b=bridge();
+        bool takeover;
+        uint64_t generation;
+        {
+            std::lock_guard<std::recursive_mutex> guard(b.mutex);
+            if(b.shutdownEmitted.exchange(true,std::memory_order_acq_rel)) return;
+            b.enabled=false;
+            stageLog().active.store(false,std::memory_order_relaxed);
+            takeover=b.takeoverSeen.load(std::memory_order_relaxed);
+            generation=b.generation;
+        }
+        stageLog().finish(takeover,generation);
+    }
+}
 NSString *message(const std::exception &e) { return [NSString stringWithUTF8String:e.what()]?:@"Native exception"; }
 void containFault(NSString *why) noexcept {
     @try {
@@ -643,11 +740,29 @@ extern "C" void computer_destroy_window(SDL_Window *window) {
     SDL_DestroyWindow(window);
 }
 extern "C" int computer_poll(SDL_Event *event) {
+    {
+        auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex);
+        if(b.shutdownEmitted.load(std::memory_order_acquire)) return 0;
+    }
     // Always ask the real queue first, including the explicit stage-empty call.
     int real=SDL_PollEvent(event);
-    if(real) { if(event) guarded([&] { auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex); b.init(); b.physical(*event); b.pump(); }); return real; }
+    if(real) {
+        bool deliver=true;
+        guarded([&] {
+            auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex);
+            if(b.shutdownEmitted.load(std::memory_order_acquire)) { deliver=false; return; }
+            if(event) { b.init(); b.physical(*event); b.pump(); }
+        });
+        return deliver ? real : 0;
+    }
     if(!event) return 0;
-    int result=0; guarded([&] { auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex); result=b.poll(event); }); return result;
+    int result=0;
+    guarded([&] {
+        auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex);
+        if(b.shutdownEmitted.load(std::memory_order_acquire)) return;
+        result=b.poll(event);
+    });
+    return result;
 }
 extern "C" Uint32 computer_mouse(int *x,int *y) {
     Uint32 actual=SDL_GetMouseState(x,y); auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex);

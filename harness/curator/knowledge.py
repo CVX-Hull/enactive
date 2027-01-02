@@ -11,21 +11,26 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
 from typing import BinaryIO
 
+from harness.finish_up import sync_directory
 from harness.jsonio import strict_loads
+from harness.watch_terminal import MAX_SAFE_INT
 
-SCHEMA = 'curator-knowledge/7'
+SCHEMA = 'curator-knowledge/8'
 BRANCH = 'main'
 IDENTITY = ('-c', 'user.name=enactive-gate', '-c', 'user.email=gate@localhost',
-            '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=/dev/null')
+            '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
+            '-c', 'core.fsync=all')
 _VERSION = re.compile(r'v(0|[1-9][0-9]*)')
 _OID = re.compile(rb'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 _SCHEMA_ERROR = f'unsupported knowledge schema: expected {SCHEMA}; start a new repository'
+_RESTORE_KEYS = {'seq', 'wall', 'target_version'}
 
 
 class KnowledgeError(ValueError):
@@ -71,6 +76,56 @@ def _safe(relative: str) -> PurePosixPath:
     return path
 
 
+def _sync_file(path: Path) -> None:
+    if path.is_file() and not path.is_symlink():
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _sync_published_tag(repo_path: Path, tag: str) -> None:
+    git_dir = repo_path / '.git'
+    for candidate in (
+        git_dir / 'refs' / 'tags' / tag,
+        git_dir / 'refs' / 'heads' / BRANCH,
+        git_dir / 'packed-refs',
+        git_dir / 'HEAD',
+    ):
+        _sync_file(candidate)
+    for directory in (
+        git_dir / 'refs' / 'tags',
+        git_dir / 'refs' / 'heads',
+        git_dir / 'refs',
+        git_dir,
+    ):
+        if directory.is_dir() and not directory.is_symlink():
+            sync_directory(directory)
+
+
+def _reject_nested_git(path: Path) -> None:
+    def fail(error):
+        raise error
+
+    if not os.path.lexists(path):
+        return
+    for directory, children, files in os.walk(path, onerror=fail):
+        if Path(directory) == path:
+            children[:] = [name for name in children if name.casefold() != '.git']
+        elif any(name.casefold() == '.git' for name in (*children, *files)) or os.path.lexists(Path(directory) / '.git'):
+            raise KnowledgeError(f'Nested Git metadata could create a gitlink (mode 160000): {Path(directory) / ".git"}')
+
+
+def _reject_staged_nonregular(path: Path) -> None:
+    if not (path / '.git').exists():
+        return
+    for entry in _git(path, 'ls-files', '--stage', '-z').split(b'\0'):
+        if entry and (mode := entry.split(b' ', 1)[0]) != b'100644':
+            detail = 'gitlink (mode 160000)' if mode == b'160000' else f'non-regular mode {mode.decode()}'
+            raise KnowledgeError(f'Knowledge publication refused staged {detail}')
+
+
 class _GitObjects:
     """Read raw objects from one Git process, checking the hash of each distinct object."""
 
@@ -106,6 +161,28 @@ class _GitObjects:
             raise KnowledgeError(f'unexpected Git object type for {oid.decode()}')
         return body
 
+    def read_root_file(self, tree_oid: bytes, filename: str) -> bytes | None:
+        """Read one regular top-level file from a Git tree without expanding subdirectories."""
+        tree = self.read(tree_oid, b'tree')
+        if not tree:
+            raise KnowledgeError('unsupported snapshot layout')
+        width = len(tree_oid) // 2
+        cursor = 0
+        target = filename.encode('utf-8')
+        while cursor < len(tree):
+            end = tree.find(b'\0', cursor)
+            if end < 0 or end + 1 + width > len(tree):
+                raise KnowledgeError('invalid Git tree entry')
+            mode, sep, raw = tree[cursor:end].partition(b' ')
+            cursor = end + 1 + width
+            if not sep:
+                raise KnowledgeError('invalid Git tree entry')
+            if raw == target:
+                if mode != b'100644':
+                    detail = ' (gitlink 160000)' if mode == b'160000' else ''
+                    raise KnowledgeError('snapshot contains a non-regular file' + detail)
+                return self.read(tree[end + 1:cursor].hex().encode(), b'blob')
+        return None
     def snapshot(self, oid: bytes) -> dict[str, bytes]:
         files: dict[str, bytes] = {}
         self._read_tree(oid, '', files)
@@ -136,7 +213,8 @@ class _GitObjects:
             elif mode == b'100644':
                 files[prefix + name] = self.read(child, b'blob')
             else:
-                raise KnowledgeError('snapshot contains a non-regular file')
+                detail = ' (gitlink 160000)' if mode == b'160000' else ''
+                raise KnowledgeError('snapshot contains a non-regular file' + detail)
 
 
 @contextmanager
@@ -159,6 +237,230 @@ def _knowledge_metadata(data: bytes) -> dict:
     if not isinstance(metadata, dict) or metadata.get('schema') != SCHEMA:
         raise KnowledgeError(_SCHEMA_ERROR)
     return metadata
+
+
+def _restore_record(value: object) -> bool:
+    """The durable `{seq, wall, target_version}` of one restore publication."""
+    return (isinstance(value, dict) and set(value) == _RESTORE_KEYS
+            and type(value['seq']) is int and 1 <= value['seq'] <= MAX_SAFE_INT
+            and type(value['wall']) in (int, float) and 0 < value['wall'] < math.inf
+            and type(value['target_version']) is int and 0 <= value['target_version'] <= MAX_SAFE_INT)
+
+
+def tagged_restore(message: bytes) -> tuple[str | None, dict | None]:
+    """Recover the restore record from the immutable commit reached by a published tag."""
+    target = None
+    record = None
+    try:
+        lines = message.decode().splitlines()
+    except UnicodeDecodeError as error:
+        raise KnowledgeError('tagged restore metadata is missing or invalid') from error
+    for line in lines:
+        if line.startswith('restored-from: '):
+            target = line.removeprefix('restored-from: ')
+        elif line.startswith('restore: '):
+            try:
+                record = strict_loads(line.removeprefix('restore: '), KnowledgeError)
+            except (ValueError, RecursionError) as error:
+                raise KnowledgeError('tagged restore metadata is missing or invalid') from error
+    if target is not None and (not _VERSION.fullmatch(target) or not _restore_record(record)
+                               or record['target_version'] != int(target[1:])):
+        raise KnowledgeError('tagged restore metadata is missing or invalid')
+    if target is None and record is not None:
+        raise KnowledgeError('tagged restore metadata has no target')
+    return target, record
+
+
+def _validate_trace_attribution(version: str, message: str,
+                                tree_by_version: Mapping[str, bytes] | None = None) -> None:
+    """Require software-owned trace-sessions attribution on every non-restore v1+ publication,
+    and require every restore tag's tree to match its target tag's tree."""
+    target, record = tagged_restore(message.encode('utf-8'))
+    if target is not None and record is not None:
+        if int(target[1:]) >= _number(version):
+            raise KnowledgeError(f'{version}: tagged restore target {target} is not earlier than {version}')
+        if tree_by_version is not None:
+            if target not in tree_by_version or tree_by_version[version] != tree_by_version[target]:
+                raise KnowledgeError(f'{version}: tagged restore tree differs from target {target}')
+        return
+    lines = message.splitlines()
+    trailer = next((line.removeprefix('trace-sessions: ') for line in lines if line.startswith('trace-sessions: ')), None)
+    if trailer is None:
+        raise KnowledgeError(f'{version}: publication lacks required trace-sessions attribution')
+    try:
+        value = strict_loads(trailer, KnowledgeError)
+    except (ValueError, RecursionError) as error:
+        raise KnowledgeError(f'{version}: tagged trace-sessions metadata is invalid') from error
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
+        raise KnowledgeError(f'{version}: tagged trace-sessions metadata is invalid')
+
+
+def _message_session_ids(message: str) -> tuple[str | None, list[str]]:
+    """Extract software-owned `session:` and `trace-sessions:` identifiers from a publication commit."""
+    session_id = None
+    trace_sessions: list[str] = []
+    for line in message.splitlines():
+        if line.startswith('session: '):
+            value = line.removeprefix('session: ').strip()
+            if value:
+                session_id = value
+        elif line.startswith('trace-sessions: '):
+            try:
+                parsed = strict_loads(line.removeprefix('trace-sessions: '), KnowledgeError)
+            except (ValueError, RecursionError):
+                parsed = None
+            if isinstance(parsed, list):
+                trace_sessions = [item for item in parsed if isinstance(item, str) and item]
+    return session_id, trace_sessions
+
+
+def _message_recovered_session(message: str) -> str | None:
+    """Extract software-owned `recovered-session:` from an aborted-session recovery restore commit."""
+    for line in message.splitlines():
+        if line.startswith('recovered-session: '):
+            value = line.removeprefix('recovered-session: ').strip()
+            if value:
+                return value
+    return None
+
+
+def recovery_invalidated(snapshots: LazySnapshots) -> tuple[dict[str, str], dict[str, str]]:
+    """Return `(invalidated_versions, recovered_sessions)` from verified Git tag history.
+
+    `invalidated_versions` maps every tag rolled back by an aborted-session recovery restore,
+    any later restore tag that directly or transitively restored an invalidated version, and
+    any later publication attributed to a recovered session to the recovery tag that invalidated it.
+    `recovered_sessions` maps each recovered session ID to its recovery tag."""
+    invalidated: dict[str, str] = {}
+    recovered_sessions: dict[str, str] = {}
+    for version in sorted(snapshots, key=_number):
+        if _number(version) < 1:
+            continue
+        message = snapshots.commit_message(version)
+        target, record = tagged_restore(message.encode('utf-8'))
+        if target is not None and record is not None:
+            has_claim = any(
+                line.startswith('recovery-claim: ') and line.removeprefix('recovery-claim: ').strip()
+                for line in message.splitlines()
+            )
+            if has_claim:
+                for num in range(_number(target) + 1, _number(version)):
+                    ver = f'v{num}'
+                    invalidated[ver] = version
+                    ver_msg = snapshots.commit_message(ver)
+                    if tagged_restore(ver_msg.encode('utf-8'))[0] is None:
+                        sess, trace_sids = _message_session_ids(ver_msg)
+                        for sid in (sess, *trace_sids):
+                            if sid:
+                                recovered_sessions.setdefault(sid, version)
+                rec_sid = _message_recovered_session(message)
+                if rec_sid:
+                    recovered_sessions[rec_sid] = version
+            elif target in invalidated:
+                invalidated[version] = invalidated[target]
+            continue
+        sess, trace_sids = _message_session_ids(message)
+        for sid in (sess, *trace_sids):
+            if sid and sid in recovered_sessions:
+                invalidated[version] = recovered_sessions[sid]
+                break
+    return invalidated, recovered_sessions
+
+
+def recovery_invalidated_versions(snapshots: LazySnapshots) -> dict[str, str]:
+    """Return `{version: recovery_tag}` for every tag invalidated by an aborted-session recovery."""
+    return recovery_invalidated(snapshots)[0]
+
+
+def recovery_invalidated_sessions(snapshots: LazySnapshots) -> dict[str, str]:
+    """Return `{session_id: recovery_tag}` for every session invalidated by an aborted-session recovery."""
+    return recovery_invalidated(snapshots)[1]
+
+
+def read_recovered_sessions(state_dir: Path) -> dict[str, str]:
+    """Read durable repository-boundary recovered session markers (`recovered-sessions.json`)."""
+    path = state_dir / 'recovered-sessions.json'
+    if not path.exists():
+        return {}
+    if path.is_symlink() or not path.is_file():
+        raise KnowledgeError('recovered-sessions marker must be a regular file')
+    try:
+        data = strict_loads(path.read_bytes(), KnowledgeError)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise KnowledgeError(f'unreadable recovered-sessions marker: {error}') from error
+    if (not isinstance(data, dict) or data.get('schema') != 'curator-recovered-sessions/1'
+            or not isinstance(data.get('sessions'), dict)
+            or any(not isinstance(k, str) or not k or not isinstance(v, str) or not v
+                   for k, v in data['sessions'].items())):
+        raise KnowledgeError('invalid recovered-sessions marker')
+    return dict(data['sessions'])
+
+
+def record_recovered_session(state_dir: Path, session_id: str, marker: str) -> None:
+    """Persist a recovered session identity atomically at the curator repository boundary."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    sessions = read_recovered_sessions(state_dir)
+    if sessions.get(session_id) == marker:
+        return
+    sessions[session_id] = marker
+    payload = (json.dumps({'schema': 'curator-recovered-sessions/1', 'sessions': dict(sorted(sessions.items()))},
+                          indent=2, sort_keys=True) + '\n').encode('utf-8')
+    path = state_dir / 'recovered-sessions.json'
+    tmp = state_dir / f'.recovered-sessions-{os.getpid()}.tmp'
+    with tmp.open('wb') as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(tmp, path)
+    sync_directory(state_dir)
+
+
+def read_recovery_in_progress(state_dir: Path) -> dict[str, str] | None:
+    """Read durable repository-boundary rollback reservation (`recovery-in-progress.json`), if present."""
+    path = state_dir / 'recovery-in-progress.json'
+    if not path.exists():
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise KnowledgeError('recovery-in-progress marker must be a regular file')
+    try:
+        data = strict_loads(path.read_bytes(), KnowledgeError)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise KnowledgeError(f'unreadable recovery-in-progress marker: {error}') from error
+    if (not isinstance(data, dict) or data.get('schema') != 'curator-recovery-in-progress/1'
+            or not isinstance(data.get('session_id'), str) or not data['session_id']
+            or not isinstance(data.get('target'), str) or not _VERSION.fullmatch(data['target'])
+            or (data.get('claim_id') is not None and (not isinstance(data['claim_id'], str) or not data['claim_id']))):
+        raise KnowledgeError('invalid recovery-in-progress marker')
+    return data
+
+
+def write_recovery_in_progress(state_dir: Path, *, claim_id: str | None, session_id: str, target: str) -> None:
+    """Atomically reserve the repository before publishing either half of an aborted-session rollback."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(dict(
+        schema='curator-recovery-in-progress/1',
+        claim_id=claim_id,
+        session_id=session_id,
+        target=target,
+    ), indent=2, sort_keys=True) + '\n').encode('utf-8')
+    path = state_dir / 'recovery-in-progress.json'
+    tmp = state_dir / f'.recovery-in-progress-{os.getpid()}.tmp'
+    with tmp.open('wb') as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(tmp, path)
+    sync_directory(state_dir)
+
+
+def clear_recovery_in_progress(state_dir: Path) -> None:
+    """Clear the rollback reservation after both Git and editorial rollback halves have completed."""
+    path = state_dir / 'recovery-in-progress.json'
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    sync_directory(state_dir)
 
 
 def parse_records(data: bytes) -> list[dict]:
@@ -234,8 +536,35 @@ class Repository:
         self.path = Path(root) / game
         self.state = Path(root) / f'{game}.state'
         self._validated_history = None
+        self._verified_schema_commit: bytes | None = None
+
+    def _verify_repo_path(self) -> None:
+        """Reject symlinked repository/state directories or redirected Git worktrees/gitdirs."""
+        for candidate in (self.path.parent, self.path, self.state):
+            if candidate.is_symlink():
+                raise KnowledgeError(f'{candidate}: symlinked knowledge repository path is not allowed')
+        git_entry = self.path / '.git'
+        if git_entry.is_symlink() or (git_entry.exists() and not git_entry.is_dir()):
+            raise KnowledgeError(f'{git_entry}: knowledge repository .git must be a plain directory')
+        if git_entry.is_dir():
+            toplevel = Path(_git(self.path, 'rev-parse', '--show-toplevel').decode('utf-8').removesuffix('\n')).resolve()
+            expected_root = self.path.resolve()
+            if toplevel != expected_root:
+                raise KnowledgeError(f'{self.path}: Git worktree {toplevel} does not match configured repository path')
+            git_dir = Path(_git(self.path, 'rev-parse', '--absolute-git-dir').decode('utf-8').removesuffix('\n')).resolve()
+            expected_git = git_entry.resolve()
+            if git_dir != expected_git:
+                raise KnowledgeError(f'{self.path}: Git directory {git_dir} does not match configured repository .git')
+            common_dir = Path(
+                _git(self.path, 'rev-parse', '--path-format=absolute', '--git-common-dir').decode('utf-8').removesuffix('\n')
+            ).resolve()
+            if common_dir != expected_git:
+                raise KnowledgeError(
+                    f'{self.path}: Git common directory {common_dir} does not match configured repository .git'
+                )
 
     def _tags(self) -> list[str]:
+        self._verify_repo_path()
         if not (self.path / '.git').exists():
             return []
         out = _git(self.path, 'tag', '--list', 'v*').decode('utf-8')
@@ -243,8 +572,14 @@ class Repository:
 
     def ensure(self) -> str:
         """Create the repository at v0 if absent. Idempotent; returns the published version."""
+        self._verify_repo_path()
+        _reject_nested_git(self.path)
+        _reject_staged_nonregular(self.path)
         if 'v0' in self._tags():
-            return self.published()
+            version = self.published()
+            self.snapshots()
+            self.snapshot(version)
+            return version
         self.path.mkdir(parents=True, exist_ok=True)
         if not (self.path / '.git').exists():
             _git(self.path, 'init', '-q', '-b', BRANCH)
@@ -280,30 +615,33 @@ class Repository:
         self._check_schema(version)
         return version
 
-    def _check_schema(self, version: str) -> None:
+    def _check_schema(self, version: str, *, tag: str | None = None) -> None:
         try:
             data = self._show(version, 'knowledge.json')
         except KnowledgeError as error:
             raise KnowledgeError(_SCHEMA_ERROR) from error
         _knowledge_metadata(data)
+        label = tag if tag is not None else (version if _VERSION.fullmatch(version) else None)
+        if label is not None and _number(label) >= 1:
+            ref = f'refs/tags/{version}' if tag is None else version
+            msg = _git(self.path, 'show', '-s', '--format=%B', ref).decode('utf-8', 'replace')
+            target, record = tagged_restore(msg.encode('utf-8'))
+            if target is not None and record is not None:
+                if int(target[1:]) >= _number(label):
+                    raise KnowledgeError(f'{label}: tagged restore target {target} is not earlier than {label}')
+                cur_tree = _git(self.path, 'rev-parse', '--verify', f'{ref}^{{tree}}').strip()
+                tgt_tree = _git(self.path, 'rev-parse', '--verify', f'refs/tags/{target}^{{tree}}').strip()
+                if cur_tree != tgt_tree:
+                    raise KnowledgeError(f'{label}: tagged restore tree differs from target {target}')
+            else:
+                _validate_trace_attribution(label, msg)
 
     def _show(self, version: str, relative: str) -> bytes:
         return _git(self.path, 'show', f'{version}:{relative}')
 
     def export(self, version: str, dest: Path) -> None:
         """Write the files at `version` into the new directory `dest`, without `.git`."""
-        version = self._resolve(version)
-        dest = Path(dest)
-        if dest.exists():
-            raise KnowledgeError(f'export destination exists: {dest}')
-        names = _git(self.path, 'ls-tree', '-r', '-z', '--name-only', version)
-        dest.mkdir(parents=True)
-        for raw in names.decode('utf-8').split('\0'):
-            if not raw:
-                continue
-            target = dest.joinpath(*_safe(raw).parts)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(self._show(version, raw))
+        self.export_snapshot(self.snapshot(version), dest)
 
     def export_snapshot(self, files: dict[str, bytes], dest: Path) -> None:
         """Write an already-verified snapshot mapping into the new directory `dest`, without `.git`."""
@@ -365,6 +703,7 @@ class Repository:
         """Read version tags by object ID and verify the chain of published commits.
 
         Only commit objects are read; each tag's snapshot bytes stay in Git until a caller asks for them."""
+        self._verify_repo_path()
         if not (self.path / '.git').exists():
             return [], {}
         refs = _git(self.path, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags', 'refs/replace')
@@ -397,10 +736,55 @@ class Repository:
                     raise KnowledgeError(f'incompatible history at {version}: {error}') from error
                 verified.append((version, oid, headers[0][5:]))
                 parents = [oid]
+            if verified:
+                latest_oid = verified[-1][1]
+                if self._verified_schema_commit != latest_oid:
+                    for _, _, tree in verified:
+                        meta_bytes = objects.read_root_file(tree, 'knowledge.json')
+                        if meta_bytes is None:
+                            raise KnowledgeError(_SCHEMA_ERROR)
+                        _knowledge_metadata(meta_bytes)
+                    self._verified_schema_commit = latest_oid
+                tree_by_version = {ver: tree for ver, _, tree in verified}
+                for version, _, _ in verified:
+                    if _number(version) >= 1:
+                        _validate_trace_attribution(version, messages[version], tree_by_version)
         return verified, messages
+
+    def _check_stale_git_locks(self, tag: str | None = None) -> None:
+        git_dir = self.path / '.git'
+        index_lock = git_dir / 'index.lock'
+        if index_lock.exists() or index_lock.is_symlink():
+            raise KnowledgeError(
+                f'Curator repository has a stale Git index lock at {index_lock} from an interrupted Git process; '
+                'confirm no Git process is running, remove the stale lock file, and rerun recovery with the same package and reason'
+            )
+        ref_locks: list[Path] = []
+        for candidate in (git_dir / 'HEAD.lock', git_dir / 'packed-refs.lock'):
+            if candidate.exists() or candidate.is_symlink():
+                ref_locks.append(candidate)
+        if tag is not None:
+            tag_lock = git_dir / 'refs' / 'tags' / f'{tag}.lock'
+            if tag_lock.exists() or tag_lock.is_symlink():
+                ref_locks.append(tag_lock)
+        refs_dir = git_dir / 'refs'
+        if refs_dir.is_dir() and not refs_dir.is_symlink():
+            for lock_path in sorted(refs_dir.rglob('*.lock')):
+                if lock_path not in ref_locks:
+                    ref_locks.append(lock_path)
+        if ref_locks:
+            first_lock = ref_locks[0]
+            raise KnowledgeError(
+                f'Curator repository has a stale Git ref lock at {first_lock} from an interrupted Git process; '
+                'confirm no Git process is running, remove the stale lock file, and rerun recovery with the same package and reason'
+            )
 
     def reconcile(self) -> None:
         """Discard unpublished work and return the writer to the highest tag."""
+        self._verify_repo_path()
+        _reject_nested_git(self.path)
+        _reject_staged_nonregular(self.path)
+        self._check_stale_git_locks()
         version = self.published()
         _git(self.path, 'reset', '-q', '--hard', version)
         _git(self.path, 'clean', '-fdxq')
@@ -412,22 +796,54 @@ class Repository:
         self._publish(files, message, next_version, delete=set(current) - set(files))
         return next_version
 
+    def sync_tag(self, tag: str) -> None:
+        """Durably sync a published Git tag ref and its enclosing ref directories."""
+        _sync_published_tag(self.path, tag)
+
+    def _reject_symlink_target(self, relative: Path) -> None:
+        cursor = self.path
+        for part in relative.parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise KnowledgeError(f'{cursor}: symlink inside knowledge repository is not allowed')
+
     def _publish(self, files: dict[str, bytes], message: str, tag: str, *, delete: set[str] = frozenset()) -> None:
+        self._verify_repo_path()
+        _reject_nested_git(self.path)
+        _reject_staged_nonregular(self.path)
+        self._check_stale_git_locks(tag)
         targets = {_safe(name): data for name, data in files.items()}
+        delete_paths = [_safe(name) for name in delete]
+        for relative in delete_paths:
+            self._reject_symlink_target(relative)
+        for relative in targets:
+            self._reject_symlink_target(relative)
         try:
             head = _git(self.path, 'rev-parse', '--verify', '-q', 'HEAD').decode().strip()
         except KnowledgeError:
             head = None
         try:
-            for name in delete:
-                self.path.joinpath(*_safe(name).parts).unlink()
+            for relative in delete_paths:
+                self.path.joinpath(*relative.parts).unlink()
             for relative, data in targets.items():
                 target = self.path.joinpath(*relative.parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
+                self._reject_symlink_target(relative)
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+                try:
+                    with os.fdopen(fd, 'wb') as stream:
+                        stream.write(data)
+                except BaseException:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    raise
             _git(self.path, 'add', '-A')
+            _reject_staged_nonregular(self.path)
             _git(self.path, 'commit', '-q', '--no-verify', '-m', message)
             _git(self.path, 'tag', tag)
+            _sync_published_tag(self.path, tag)
         except BaseException:
             # A tag may have been created even if the tagging command reported failure.
             # Never reset the branch away from a known published commit.

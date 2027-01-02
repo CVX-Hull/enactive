@@ -312,7 +312,8 @@ directory — including actor directories, stray files, or symlinks — exists; 
 alone does not block recovery once the shared game lock, `supervisor-live.lock`, and loopback
 gateway/viewer port probes are clear). Once closeout reaches terminal publication without Pause winning, any non-planned
 outcome publishes `failed_pre_actor` (zero actor dirs) or `failed_post_actor`. The supervisor commits
-the planned terminal, checkpoints the plan and advances the lineage head under the game lock before
+the planned terminal, checkpoints the plan, snapshots the verified userdir under
+`save-snapshots/<save_manifest_sha256>/` and advances the lineage head under the game lock before
 its final cleanup reaps auxiliary processes (viewer and `caffeinate`); if reaping an owned auxiliary
 group later raises, the committed terminal and advanced checkpoint remain intact while the cleanup
 refusal stays visible.
@@ -322,6 +323,7 @@ refusal stays visible.
 | Verified clean terminal with deferred lineage advancement | The supervisor waits briefly for the game lock after publishing the terminal. If advancement still fails, the terminal and receipt remain available and the claim stays active. Once the supervisor exits and the game lock is free, use [campaign resume advance](campaign-run.md#clean-stop-resume) to verify the evidence and advance the checkpoint. |
 | Stranded `starting` or pre-spawn `active` claim after a supervisor crash | [campaign resume recover](campaign-run.md#clean-stop-resume) clears it once the shared game lock, `supervisor-live.lock`, and loopback gateway/viewer port probes pass, together with the pre-spawn artifact absence checks on `starting` claims or unpublished terminals (an `active` claim with a verified matching `failed_pre_actor` terminal skips the artifact-absence check). |
 | Verified zero-actor `failed_pre_actor` terminal holding a claim | [campaign resume abandon](campaign-run.md#clean-stop-resume) releases it; prepare a fresh package. |
+| Verified non-Pause `failed_post_actor` terminal holding a claim (with `native-diagnostics/2` proving takeover-free native shutdown) | [campaign resume recover-aborted](campaign-run.md#clean-stop-resume) archives the aborted userdir, restores the verified parent snapshot without advancing the checkpoint and releases the claim; otherwise the lineage stays fenced. |
 | `paused` terminal | No recovery: the lineage is permanently fenced. Start a fresh lineage. |
 
 Generic stopping needs no Save, model reply or normal native exit. The player

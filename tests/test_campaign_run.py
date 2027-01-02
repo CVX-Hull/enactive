@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import socket
 import threading
 from types import SimpleNamespace
@@ -166,8 +167,11 @@ def test_save_stream_is_ordered_and_exactly_hash_bound(tmp_path):
     assert ref['sha256'] == file_sha256(path)
     assert ref['manifest_bytes'] == path.stat().st_size
     assert ref['file_count'] == 2
-    assert [json.loads(line)['path'] for line in path.read_bytes().splitlines()] == ['a/x', 'z']
-    assert json.loads(path.read_bytes().splitlines()[0])['sha256'] == hashlib.sha256(b'x').hexdigest()
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    assert rows[0] == {'schema': 'save-manifest/2'}
+    assert [row['path'] for row in rows[1:]] == ['a', 'a/x', 'z']
+    assert rows[1] == dict(kind='dir', path='a')
+    assert rows[2] == dict(kind='file', path='a/x', size=1, sha256=hashlib.sha256(b'x').hexdigest(), executable=False)
 
 
 def test_require_launch_refuses_non_empty_fresh_save_root_under_lock(tmp_path):
@@ -200,12 +204,14 @@ def test_require_launch_resume_verifies_non_empty_save_manifest_under_lock(tmp_p
     save_file = tmp_path / 'user' / 'save' / 'existing-world' / 'world.sav'
     save_file.parent.mkdir(parents=True)
     save_file.write_bytes(b'original-save-bytes')
-    rows = b''.join(campaign_run._save_rows(tmp_path / 'user'))
+    rows = b''.join(row for _, row in campaign_run.userdir_manifest(tmp_path / 'user'))
     expected_manifest = directory / campaign_run.EXPECTED_SAVE_MANIFEST
     expected_manifest.write_bytes(rows)
     save_sha = hashlib.sha256(rows).hexdigest()
     profile['initial_files'][str(expected_manifest)] = file_sha256(expected_manifest)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    snapshot = lineage.path / 'save-snapshots' / save_sha
+    shutil.copytree(tmp_path / 'user', snapshot)
     head, _ = lineage.read()
     checkpoint = dict(session='d' * 32, parent_checkpoint_sha256=None, closeout_sha256='e' * 64,
                       save_manifest_sha256=save_sha, board_tip=None)
@@ -223,7 +229,11 @@ def test_require_launch_resume_verifies_non_empty_save_manifest_under_lock(tmp_p
                          admission_token_sha256=hashlib.sha256(token.encode()).hexdigest()))
         campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, token)
         save_file.write_bytes(b'tampered-save-bytes')
-        with pytest.raises(ValueError, match='Prepared saves differ from the frozen parent checkpoint'):
+        with pytest.raises(ValueError, match='userdir differs from save manifest'):
+            campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, token)
+        save_file.write_bytes(b'original-save-bytes')
+        (snapshot / 'extra').mkdir()
+        with pytest.raises(ValueError, match='userdir differs from save manifest'):
             campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, token)
 
 
@@ -363,7 +373,7 @@ RELEASE_TOKEN = '7' * 64
 
 def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024', origin=NATIVE_EOF_REASON,
               returncode=0, pause=False, supervisor_exit=None, supervisor_owned=True, release=None,
-              bound_token=None):
+              bound_token=None, after_capture=None, takeover_free=True, closeout_takeover_free=None):
     """Run the custodian over a synthetic target whose real store `operations` populates."""
     curator = dict(schema='curator-runner-config/5', arm='terra',
                    knowledge_root=str(tmp_path / '.runtime/state/knowledge/stand-in'))
@@ -405,9 +415,15 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
 
         def close(self, before_unlock):
             custody_closed()
+            self.native_takeover_free_through_exit = takeover_free
+            self.native_closeout_takeover_free = (
+                takeover_free if closeout_takeover_free is None else closeout_takeover_free
+            )
             self.receipt = dict(native_absence_verified=True, normal_native_exit_zero=returncode == 0,
                                 native=dict(returncode=returncode, signals=[]))
             before_unlock(self.receipt)
+            if after_capture is not None:
+                after_capture(Path(target['userdir']))
             return self.receipt
 
     class Runtime:
@@ -421,7 +437,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
         def ready(self, port):
             return dict(schema=COMPUTER_READY, session=SESSION, pid=44, viewer_url=f'http://127.0.0.1:{port}/')
 
-        def stop(self, _reason):
+        def stop(self, _reason, *, automatic=False, preserve_automatic=False, cause='other'):
             pass
 
         def close(self):
@@ -500,10 +516,74 @@ def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path,
     assert request['last_operation'] is None and request['drain_deadline_wall'] > receipt['ended_at']
     assert set(receipt['custody']) == set(campaign_run.CLEAN_CUSTODY)
     diag = json.loads((directory / 'native-diagnostics.json').read_bytes())
-    assert diag['schema'] == 'native-diagnostics/1' and diag['session'] == SESSION
+    assert diag['schema'] == 'native-diagnostics/2' and diag['session'] == SESSION
     assert diag['native_cleanup']['native_returncode'] == 0
     assert diag['native_cleanup']['native_signals'] == []
     assert diag['first_fence'] is None
+    assert diag['native_takeover_free_through_exit'] is False
+    assert diag['aborted_userdir_sha256'] == receipt['save_evidence_ref']['sha256']
+
+
+def test_custodian_binds_failed_tree_before_releasing_game_lock(tmp_path, monkeypatch):
+    def change_after_unlock(userdir):
+        (userdir / 'operator-world').mkdir()
+
+    directory, receipt, _ = custodian(tmp_path, monkeypatch, returncode=1, after_capture=change_after_unlock)
+    assert receipt['outcome'] == 'incomplete' and receipt['custody']['native_absence_verified'] is True
+    diagnostics = json.loads((directory / 'native-diagnostics.json').read_bytes())
+    assert diagnostics['aborted_userdir_sha256'] == receipt['save_evidence_ref']['sha256']
+    userdir = Path(json.loads((directory / 'manifest.json').read_bytes())['target']['userdir'])
+    with pytest.raises(ValueError, match='differs from save manifest'):
+        campaign_run.verify_userdir_digest(userdir, diagnostics['aborted_userdir_sha256'])
+
+
+def test_quit_eof_with_pending_native_request_refuses_clean_closeout_when_stage_records_takeover(tmp_path, monkeypatch):
+    from harness.computer.channel import NATIVE_EOF_REASON
+    from harness.computer.launch import stage_takeover_free_through_exit
+    from tools.campaign_player import finish_interruption
+
+    class _PendingEofChannel:
+        stopped = threading.Event()
+        stopped_by_native_eof = True
+
+        def stop_origin(self):
+            return dict(reason=NATIVE_EOF_REASON, source='native')
+
+    _PendingEofChannel.stopped.set()
+    # Simulate bridge stage log recording a physical takeover (takeover=1) before exit 0.
+    stage_dir = tmp_path / 'takeover-eof'
+    stage_dir.mkdir()
+    req_id = '7' * 32
+    (stage_dir / 'bridge-stage-0.log').write_text(
+        'enactive-bridge-stage {"ev":"segment","sequence":0,"dropped":0}\n'
+        f'enactive-bridge-stage {{"ev":"claim","id":"{req_id}","kind":"input","rem_ms":5000,"cont_ms":15000,"mono_ms":10,"wall_ms":10}}\n'
+        f'enactive-bridge-stage {{"ev":"shutdown","session":"{SESSION}","takeover":1,"gen":1,"dropped":0,"mono_ms":20,"wall_ms":20}}\n',
+        encoding='utf-8',
+    )
+    (stage_dir / 'bridge-stage-1.log').touch()
+    takeover_free = stage_takeover_free_through_exit(stage_dir, SESSION)
+    assert takeover_free is False
+    # With normal exit 0 but takeover_free=False, close_native() returns False so Quit-EOF is NOT excused.
+    interruption = finish_interruption(
+        _PendingEofChannel(), accepted_finish=True, native_exit_zero=lambda: True and takeover_free,
+    )
+    assert interruption is not None
+    assert interruption['reason'] == 'Input permanently fenced outside accepted host cleanup'
+    # Contrast: takeover=0, gen=0, dropped=0 excuses clean Quit-EOF.
+    clean_dir = tmp_path / 'clean-eof'
+    clean_dir.mkdir()
+    (clean_dir / 'bridge-stage-0.log').write_text(
+        'enactive-bridge-stage {"ev":"segment","sequence":0,"dropped":0}\n'
+        f'enactive-bridge-stage {{"ev":"claim","id":"{req_id}","kind":"input","rem_ms":5000,"cont_ms":15000,"mono_ms":10,"wall_ms":10}}\n'
+        f'enactive-bridge-stage {{"ev":"shutdown","session":"{SESSION}","takeover":0,"gen":0,"dropped":0,"mono_ms":20,"wall_ms":20}}\n',
+        encoding='utf-8',
+    )
+    (clean_dir / 'bridge-stage-1.log').touch()
+    clean_takeover_free = stage_takeover_free_through_exit(clean_dir, SESSION)
+    assert clean_takeover_free is True
+    assert finish_interruption(
+        _PendingEofChannel(), accepted_finish=True, native_exit_zero=lambda: True and clean_takeover_free,
+    ) is None
 
 
 def _ownership(token=RELEASE_TOKEN):
@@ -734,3 +814,47 @@ def test_native_diagnostics_write_failure_preserves_clean_closeout(tmp_path, mon
     assert settled_closeout(driver, receipt) is True
     assert planned(directory, receipt) is True
     assert not (directory / 'native-diagnostics.json').exists()
+
+
+def test_late_physical_takeover_after_finish_refuses_clean_closeout_and_lossy_trace_does_not_strand(tmp_path, monkeypatch):
+    # Late physical takeover after finish acceptance must downgrade clean closeout even with normal exit 0,
+    # and must NOT pre-capture a full userdir copy into save-snapshots while still sealing save_evidence_ref.
+    takeover_dir, receipt, driver = custodian(tmp_path / 'late-takeover', monkeypatch, takeover_free=False)
+    assert receipt['outcome'] == driver['outcome'] == 'incomplete'
+    assert receipt['save_evidence_ref'] is not None
+    takeover_key = json.loads((takeover_dir / 'manifest.json').read_text())['lineage']['key']
+    takeover_snaps = tmp_path / 'late-takeover' / '.runtime' / 'state' / 'lineages' / takeover_key / 'save-snapshots'
+    assert not (takeover_snaps / receipt['save_evidence_ref']['sha256']).exists()
+
+    # One dropped diagnostic trace row with clean shutdown attestation (takeover=0, gen=0) allows clean closeout
+    # AND pre-captures the verified save snapshot under exclusive native custody before unlock,
+    # while keeping strict lossless recovery attestation False.
+    from harness.computer.launch import stage_takeover_free_through_exit
+    stage_dir = tmp_path / 'lossy-stage'
+    stage_dir.mkdir()
+    (stage_dir / 'bridge-stage-0.log').write_text(
+        'enactive-bridge-stage {"ev":"segment","sequence":0,"dropped":0}\n'
+        'enactive-bridge-stage {"ev":"shutdown","session":"' + SESSION + '","takeover":0,"gen":0,"dropped":1,"mono_ms":100,"wall_ms":100}\n',
+        encoding='utf-8',
+    )
+    (stage_dir / 'bridge-stage-1.log').touch()
+    assert stage_takeover_free_through_exit(stage_dir, SESSION, require_lossless=True) is False
+    assert stage_takeover_free_through_exit(stage_dir, SESSION, require_lossless=False) is True
+    lossy_dir, lossy_receipt, lossy_driver = custodian(
+        tmp_path / 'lossy-clean', monkeypatch, takeover_free=False, closeout_takeover_free=True,
+    )
+    assert lossy_receipt['outcome'] == lossy_driver['outcome'] == 'orderly_stop'
+    lossy_key = json.loads((lossy_dir / 'manifest.json').read_text())['lineage']['key']
+    lossy_snaps = tmp_path / 'lossy-clean' / '.runtime' / 'state' / 'lineages' / lossy_key / 'save-snapshots'
+    assert (lossy_snaps / lossy_receipt['save_evidence_ref']['sha256']).is_dir()
+
+    # Custodian closeout fence is recognized as a non-takeover automatic fence, unlike operator Pause.
+    local, peer = socket.socketpair()
+    ch = NativeChannel(local, SESSION, 44)
+    try:
+        ch.stop('Custodian closeout', preserve_automatic=True, cause='custodian_closeout')
+        assert campaign_run.non_takeover_fence(ch.first_fence()) is True
+        assert ch.automatic_fence_pause_id() is not None
+    finally:
+        ch.close()
+        peer.close()

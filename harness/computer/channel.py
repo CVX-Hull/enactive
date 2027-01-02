@@ -6,6 +6,7 @@ therefore do not wait on the custodian's evidence storage.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 import select
 import socket
 import struct
@@ -19,6 +20,52 @@ from .protocol import (COLLECTION_MARGIN_SECONDS, ControlError, NoDispatch, MAX_
 
 PAUSE_SEND_SECONDS = .25
 NATIVE_EOF_REASON = 'Native receive failed: Native channel EOF'
+TAKEOVER_REASONS = (
+    'Physical input takeover',
+    'Physical drag takeover',
+    'Bound window closing',
+    'Application quit',
+)
+
+
+NON_TAKEOVER_FENCE_CAUSES = frozenset({
+    'native_eof', 'receipt_timeout', 'native_receipt_stop', 'operation_incomplete', 'fault', 'custodian_closeout',
+})
+_FENCE_REQUIRED = frozenset({'cause', 'reason', 'requested_wall', 'requested_monotonic'})
+_FENCE_ALLOWED = _FENCE_REQUIRED | {'native_takeover_observed'}
+
+
+def _finite_number(value: object, *, positive: bool = False) -> bool:
+    if type(value) is float:
+        return math.isfinite(value) and (value > 0 if positive else value >= 0)
+    if type(value) is int:
+        try:
+            finite = math.isfinite(float(value))
+        except OverflowError:
+            return False
+        return finite and (value > 0 if positive else value >= 0)
+    return False
+
+
+def non_takeover_fence(fence: object) -> bool:
+    """Screen the channel observation before consulting positive native exit evidence."""
+    if not isinstance(fence, dict):
+        return False
+    keys = set(fence)
+    if not (_FENCE_REQUIRED <= keys <= _FENCE_ALLOWED):
+        return False
+    cause = fence['cause']
+    reason = fence['reason']
+    return (
+        isinstance(cause, str)
+        and cause in NON_TAKEOVER_FENCE_CAUSES
+        and fence.get('native_takeover_observed', False) is False
+        and isinstance(reason, str)
+        and bool(reason)
+        and reason not in TAKEOVER_REASONS
+        and _finite_number(fence['requested_wall'], positive=True)
+        and _finite_number(fence['requested_monotonic'], positive=False)
+    )
 
 
 @dataclass
@@ -54,7 +101,9 @@ class NativeChannel:
         self._pending: dict[str, _Pending] = {}
         self._normal: str | None = None
         self._pause_id: str | None = None
+        self._pause_automatic: bool = False
         self._target: dict[str, Any] | None = None
+        self._native_takeover_observed = False
         self._fault: str | None = None
         self.stop_reason: str | None = None
         self._stop_cause: str | None = None
@@ -135,9 +184,10 @@ class NativeChannel:
         with self._stop_origin_lock:
             return self._stop_cause == 'native_eof'
 
-    def stop(self, reason: str) -> dict[str, Any]:
+    def stop(self, reason: str, *, automatic: bool = False, preserve_automatic: bool = False,
+             cause: str = 'other') -> dict[str, Any]:
         """Fence first; never wait on the executor, evidence store or reader."""
-        self._latch_stop(reason)
+        self._latch_stop(reason, cause=cause)
         deadline = time.monotonic() + PAUSE_SEND_SECONDS
         if not self._send_lock.acquire(timeout=PAUSE_SEND_SECONDS):
             self._write_half_close()
@@ -146,8 +196,16 @@ class NativeChannel:
         try:
             if self._pause_id is None and not self.closed.is_set() and not self._write_closed.is_set():
                 identity = self.allocate_id()
+                with self._stop_origin_lock:
+                    first_cause = self._stop_cause
+                effective_automatic = bool(automatic) or (
+                    bool(preserve_automatic)
+                    and first_cause in NON_TAKEOVER_FENCE_CAUSES
+                    and self.cancel_reason() is None
+                )
                 with self._condition:
                     self._pause_id = identity
+                    self._pause_automatic = effective_automatic
                     pending = self._pending[identity] = _Pending()
                     self._condition.notify_all()
                 expires = int(time.time() * 1000) + 5000
@@ -183,12 +241,23 @@ class NativeChannel:
 
     def first_fence(self) -> dict[str, Any] | None:
         """Operator-only first fence cause and chronology; None until input is fenced."""
-        with self._stop_origin_lock:
+        with self._condition, self._stop_origin_lock:
             if self._stop_started_monotonic is None:
                 return None
-            return dict(cause=self._stop_cause, reason=self.stop_reason,
-                        requested_wall=self.stop_started_wall,
-                        requested_monotonic=self._stop_started_monotonic)
+            fence = dict(cause=self._stop_cause, reason=self.stop_reason,
+                         requested_wall=self.stop_started_wall,
+                         requested_monotonic=self._stop_started_monotonic)
+            if self._native_takeover_observed:
+                fence['native_takeover_observed'] = True
+            return fence
+
+    def automatic_fence_pause_id(self) -> str | None:
+        """Exact wire pause ID issued by an automatic safety fence (send provenance), never operator Pause."""
+        with self._condition, self._stop_origin_lock:
+            if (self._pause_automatic and not self._native_takeover_observed
+                    and self._stop_cause in NON_TAKEOVER_FENCE_CAUSES):
+                return self._pause_id
+            return None
 
     def _fail(self, reason: str, *, cause: str = 'fault') -> None:
         with self._condition:
@@ -198,7 +267,7 @@ class NativeChannel:
             # before the request can latch its fallback stop reason.
             self._latch_stop(reason, cause=cause)
             self._condition.notify_all()
-        self.stop(reason)
+        self.stop(reason, automatic=True)
 
     def request(self, kind: str, value: dict[str, Any] | None, deadline: float
                 ) -> tuple[dict[str, Any], bytes | None]:
@@ -252,7 +321,8 @@ class NativeChannel:
             raise
         except (OSError, ValueError) as exc:
             self._fail('Native publication/collection failed: ' + type(exc).__name__)
-        self.stop('Native delivery unresolved; original collection only')
+        self._latch_stop('Native delivery unresolved; original collection only', cause='receipt_timeout')
+        self.stop('Native delivery unresolved; original collection only', automatic=True)
         return dict(schema='computer-transport/2', id=identity, session=self.session,
                     disposition='unknown', emitted_events=None,
                     reason=self.fault or self.stop_reason or 'Original native receipt deadline exhausted',
@@ -288,8 +358,10 @@ class NativeChannel:
             value = state(value, session=self.session, pid=self.pid)
             with self._condition:
                 self._target = value
+                if value['takeover_generation'] > 0 or value['error'] in TAKEOVER_REASONS:
+                    self._native_takeover_observed = True
                 if value['paused']:
-                    self._latch_stop(value['error'] or 'Native Pause')
+                    self._latch_stop(value['error'] or 'Native Pause', cause='native_pause')
                 self._condition.notify_all()
             return
         if kind != 'receipt':
@@ -307,9 +379,11 @@ class NativeChannel:
             if pending is None or pending.reply is not None:
                 raise ControlError('Native receipt is unsolicited or repeated')
             pending.reply, pending.png = value, png or None
+            if value['reason'] in TAKEOVER_REASONS:
+                self._native_takeover_observed = True
             pending.timing.update(receipt_received_wall=received_wall,receipt_received_monotonic=received_monotonic)
             if value['disposition'] in ('partial', 'unknown'):
-                self._latch_stop(value['reason'])
+                self._latch_stop(value['reason'], cause='native_receipt_stop')
             self._condition.notify_all()
 
     def _receive(self) -> None:
@@ -357,7 +431,7 @@ class NativeChannel:
                 self._condition.notify_all()
 
     def close(self) -> None:
-        self.stop('Custodian closed; no rearm')
+        self.stop('Custodian closed; no rearm', preserve_automatic=True)
         self.closed.set()
         try:
             self.connection.shutdown(socket.SHUT_RDWR)

@@ -3,7 +3,7 @@
 A draft is work in progress the curator carries between sessions. Software, not the curator,
 lists drafts, surfaces open and stale ones, renews a draft a session writes to, ages the
 others, and archives one that is abandoned or promoted. Each draft is a directory with a
-`container-manifest/1` manifest (kind `draft`) kept beside its files, outside the workspace.
+`curator-draft-manifest/2` manifest (kind `draft`) kept beside its files, outside the workspace.
 
 Lifecycle: `open` → `stale` after STALE_AFTER untouched sessions → `abandoned` after
 ABANDON_AFTER more, then archived. A write renews it to `open`. A submission accepted with
@@ -22,7 +22,7 @@ import stat
 import sys
 from tempfile import TemporaryDirectory, mkdtemp
 
-from harness.contracts import CONTAINER_MANIFEST
+from harness.contracts import CURATOR_DRAFT_MANIFEST
 from harness.finish_up import sync_directory
 
 STALE_AFTER = 3
@@ -201,7 +201,14 @@ class Drafts:
         sync_directory(state)
 
     def _manifest(self, draft_id: str) -> dict:
-        return json.loads((self.root/draft_id/'manifest.json').read_text())
+        from harness.trace.sidecar import ManifestError, validate_curator_draft
+
+        manifest = json.loads((self.root/draft_id/'manifest.json').read_text())
+        try:
+            validate_curator_draft(manifest, bucket='drafts', draft_id=draft_id)
+        except ManifestError as exc:
+            raise UnsafeTree(f'draft {draft_id!r} manifest invalid: {exc}') from exc
+        return manifest
 
     @staticmethod
     def _manifest_bytes(manifest: dict) -> bytes:
@@ -221,25 +228,130 @@ class Drafts:
             os.replace(staged, target / 'manifest.json')
             sync_directory(target)
 
-    def _archive(self, draft_id: str) -> None:
-        (self.root / draft_id).rename(self.archive / draft_id)
-        sync_directory(self.archive)
-        sync_directory(self.root)
+    def _sync_tree(self, directory: Path) -> None:
+        def fail(exc: OSError) -> None:
+            raise exc
 
-    def list(self, states=('open', 'stale')) -> list[dict]:
+        for current, _, names in os.walk(directory, topdown=False, onerror=fail):
+            for name in names:
+                with (Path(current) / name).open('rb') as stream:
+                    os.fsync(stream.fileno())
+            sync_directory(Path(current))
+
+    def _verified_archived(self, draft_id: str) -> tuple[dict, dict[str, bytes]] | None:
+        from harness.trace.sidecar import ManifestError, validate_curator_draft
+
+        target = self.archive / draft_id
+        manifest_path = target / 'manifest.json'
+        if not manifest_path.is_file():
+            return None
+        try:
+            raw = manifest_path.read_text(encoding='utf-8')
+            manifest = json.loads(raw)
+            validate_curator_draft(manifest, bucket='drafts-archive', draft_id=draft_id)
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError, ManifestError) as exc:
+            raise UnsafeTree(f'archived draft {draft_id!r} manifest invalid: {exc}') from exc
+        files = {
+            k: v for k, v in read_tree(target, limit=MAX_DRAFT_BYTES * 2).items()
+            if not _reserved_manifest(k)
+        }
+        return manifest, files
+
+    def _retire_active_dir(self, draft_id: str) -> None:
+        source = self.root / draft_id
+        retired_parent = Path(mkdtemp(dir=self.staging, prefix='tmp-'))
+        retired = retired_parent / draft_id
+        source.rename(retired)
+        sync_directory(self.root)
+        sync_directory(retired_parent)
+        sync_directory(self.staging)
+        shutil.rmtree(retired_parent)
+        sync_directory(self.staging)
+
+    def reconcile_archived(self) -> list[str]:
+        """Verify archive durability and finish retiring any active copy already archived."""
+        retired: list[str] = []
+        for directory in sorted(p for p in self.root.iterdir() if p.is_dir()):
+            draft_id = directory.name
+            verified = self._verified_archived(draft_id)
+            if verified is None:
+                continue
+            _, archived_files = verified
+            active_files = {
+                k: v for k, v in read_tree(directory, limit=MAX_DRAFT_BYTES * 2).items()
+                if not _reserved_manifest(k)
+            }
+            if digest(archived_files) != digest(active_files):
+                raise UnsafeTree(f'cannot retire active draft {draft_id!r}: archived payload differs')
+            # Ensure the archive directory and its files are durable before removing the active copy.
+            self._sync_tree(self.archive / draft_id)
+            sync_directory(self.archive)
+            self._retire_active_dir(draft_id)
+            retired.append(draft_id)
+        return retired
+
+    def _archive_with_manifest(self, draft_id: str, manifest: dict) -> None:
+        """Atomically publish the terminal archived draft before removing the active directory.
+
+        Never writes an archived lifecycle state into `drafts/`, so a crash at any point leaves
+        both `drafts/` and `drafts-archive/` readable with valid bucket/state pairs.
+        """
+        source = self.root / draft_id
+        target = self.archive / draft_id
+        files = {
+            k: v for k, v in read_tree(source, limit=MAX_DRAFT_BYTES * 2).items()
+            if not _reserved_manifest(k)
+        }
+        payload = files | {'manifest.json': self._manifest_bytes(manifest)}
+        if target.exists():
+            verified = self._verified_archived(draft_id)
+            if verified is None:
+                raise UnsafeTree(f'cannot archive draft {draft_id!r}: archive already exists')
+            _, existing = verified
+            if digest(existing) != digest(files):
+                raise UnsafeTree(f'cannot archive draft {draft_id!r}: archive already exists')
+            self._sync_tree(target)
+            sync_directory(self.archive)
+        else:
+            write_generation(payload, target, self.staging)
+            sync_directory(self.archive)
+        # Move the active directory out of `drafts/` into staging atomically before recursive
+        # deletion so a mid-delete crash can never leave a half-deleted active draft in `drafts/`.
+        self._retire_active_dir(draft_id)
+
+    @staticmethod
+    def _touches_excluded(manifest: dict, excluded: set[str]) -> bool:
+        if not excluded:
+            return False
+        prov = manifest.get('provenance') or {}
+        touched = set(prov.get('sessions') or ()) | set(prov.get('trace_sessions') or ())
+        return bool(touched & excluded)
+
+    def list(self, states=('open', 'stale'), *, excluded_sessions=(),
+             require_trace_sessions: bool = False) -> list[dict]:
+        excluded = set(excluded_sessions)
         out = []
         for directory in sorted(p for p in self.root.iterdir() if p.is_dir()):
+            if self._verified_archived(directory.name) is not None:
+                continue
             manifest = self._manifest(directory.name)
-            if manifest['lifecycle']['state'] in states:
+            if manifest['lifecycle']['state'] not in states:
+                continue
+            if require_trace_sessions and not (manifest['provenance'].get('trace_sessions') or ()):
+                raise UnsafeTree(f'draft {directory.name!r} lacks required trace_sessions attribution')
+            if not self._touches_excluded(manifest, excluded):
                 out.append(manifest)
         return out
 
-    def checkout(self, target: Path) -> dict[str, str]:
+    def checkout(self, target: Path, *, excluded_sessions=(),
+                 require_trace_sessions: bool = False) -> dict[str, str]:
         """Copy open and stale drafts into a workspace's `drafts/`; returns their digests."""
         from harness.trace.projection import excluded_evidence
 
+        self.reconcile_archived()
         before = {}
-        for manifest in self.list():
+        for manifest in self.list(excluded_sessions=excluded_sessions,
+                                  require_trace_sessions=require_trace_sessions):
             draft_id = manifest['id']
             files = {k: v for k, v in read_tree(self.root/draft_id, limit=MAX_DRAFT_BYTES * 2).items()
                      if not _reserved_manifest(k)}
@@ -249,7 +361,25 @@ class Drafts:
             before[draft_id] = digest(files)
         return before
 
-    def collect(self, source: Path, session_id: str, before: dict[str, str], *, age: bool = True) -> dict:
+    def invalidate_sessions(self, excluded_sessions) -> list[str]:
+        """Persistently archive active drafts touching recovered sessions as abandoned."""
+        self.reconcile_archived()
+        excluded = set(excluded_sessions)
+        if not excluded:
+            return []
+        invalidated = []
+        for directory in sorted(p for p in self.root.iterdir() if p.is_dir()):
+            draft_id = directory.name
+            manifest = self._manifest(draft_id)
+            if not self._touches_excluded(manifest, excluded):
+                continue
+            manifest['lifecycle'] = dict(manifest['lifecycle'], state='abandoned')
+            self._archive_with_manifest(draft_id, manifest)
+            invalidated.append(draft_id)
+        return invalidated
+
+    def collect(self, source: Path, session_id: str, before: dict[str, str], *, age: bool = True,
+                trace_sessions=(), excluded_sessions=()) -> dict:
         """Bring a workspace's drafts back after a session; renew, create, age and archive.
 
         `source` and every draft are read through directory descriptors without following a
@@ -260,6 +390,9 @@ class Drafts:
         """
         from harness.trace.projection import excluded_evidence
 
+        self.reconcile_archived()
+
+        excluded = set(excluded_sessions)
         report = dict(created=[], renewed=[], aged=[], stale=[], abandoned=[], refused=[])
         parent = open_directory(source)
         try:
@@ -269,6 +402,10 @@ class Drafts:
                 if not DRAFT_ID.fullmatch(draft_id) or (self.archive/draft_id).exists():
                     report['refused'].append(dict(id=draft_id, reason='invalid or already-archived draft id'))
                     continue
+                if excluded and (self.root / draft_id / 'manifest.json').is_file():
+                    if self._touches_excluded(self._manifest(draft_id), excluded):
+                        report['refused'].append(dict(id=draft_id, reason='draft invalidated by aborted-session recovery'))
+                        continue
                 try:
                     files = read_tree(draft_id, dir_fd=parent, limit=MAX_DRAFT_BYTES)
                 except UnsafeTree as exc:
@@ -282,23 +419,29 @@ class Drafts:
                     continue
                 if digest(files) == before.get(draft_id):
                     continue
-                self._renew(draft_id, files, session_id, report)
+                self._renew(draft_id, files, session_id, report, trace_sessions=trace_sessions)
         finally:
             os.close(parent)
         if age:
             self._age(report)
         return report
 
-    def _renew(self, draft_id: str, files: dict[str, bytes], session_id: str, report: dict) -> None:
+    def _renew(self, draft_id: str, files: dict[str, bytes], session_id: str, report: dict, *,
+               trace_sessions=()) -> None:
         """Replace a draft's files with the staged copy and mark it open (created or renewed)."""
         existing = (self.root/draft_id/'manifest.json').is_file()
         manifest = self._manifest(draft_id) if existing else dict(
-            schema=CONTAINER_MANIFEST, id=draft_id, kind='draft', owner_role='curator',
+            schema=CURATOR_DRAFT_MANIFEST, id=draft_id, kind='draft', owner_role='curator',
             inputs=dict(created_by_session=session_id), pinned={}, budgets=dict(max_bytes=MAX_DRAFT_BYTES),
-            lifecycle={}, provenance=dict(sessions=[]), retention=dict(
+            lifecycle={}, provenance=dict(sessions=[], trace_sessions=[]), retention=dict(
                 policy=f'stale after {STALE_AFTER} untouched sessions, abandoned after {ABANDON_AFTER} more'))
         manifest['lifecycle'] = dict(state='open', untouched_sessions=0, last_touched_session=session_id)
         manifest['provenance']['sessions'].append(session_id)
+        existing_trace = list(manifest['provenance'].get('trace_sessions') or ())
+        for sid in trace_sessions:
+            if isinstance(sid, str) and sid and sid not in existing_trace:
+                existing_trace.append(sid)
+        manifest['provenance']['trace_sessions'] = existing_trace
         write_generation(files | {'manifest.json': self._manifest_bytes(manifest)},
                          self.root / draft_id, self.staging)
         report['renewed' if existing else 'created'].append(draft_id)
@@ -319,19 +462,23 @@ class Drafts:
                 report['abandoned'].append(draft_id)
             else:
                 report['aged'].append(draft_id)
-            self._write(draft_id, manifest)
             if life['state'] == 'abandoned':
-                self._archive(draft_id)
+                self._archive_with_manifest(draft_id, manifest)
+            else:
+                self._write(draft_id, manifest)
 
-    def promote(self, draft_ids, session_id: str) -> list[str]:
+    def promote(self, draft_ids, session_id: str, *, excluded_sessions=()) -> list[str]:
+        self.reconcile_archived()
+        excluded = set(excluded_sessions)
         promoted = []
         for draft_id in draft_ids:
             if (not isinstance(draft_id, str) or not DRAFT_ID.fullmatch(draft_id)
                     or not (self.root/draft_id/'manifest.json').is_file()):
                 continue
             manifest = self._manifest(draft_id)
+            if self._touches_excluded(manifest, excluded):
+                continue
             manifest['lifecycle'] = dict(manifest['lifecycle'], state='promoted', promoted_by_session=session_id)
-            self._write(draft_id, manifest)
-            self._archive(draft_id)
+            self._archive_with_manifest(draft_id, manifest)
             promoted.append(draft_id)
         return promoted

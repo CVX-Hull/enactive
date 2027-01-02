@@ -154,7 +154,7 @@ def supervised(run, profile, lineage, broker, caps, monkeypatch, root):
     profile['port'] = guard.free_loopback_port()
     monkeypatch.setattr(guard, 'ROOT', root)
     monkeypatch.setattr(guard, 'read_lineage_config', lambda *_, **__: lineage.read_config())
-    monkeypatch.setattr(guard, 'preflight', lambda *_, **__: (profile, {}, {}))
+    monkeypatch.setattr(guard, 'preflight', lambda *_, **__: (profile, {}, profile['target']))
     monkeypatch.setattr(guard, '_broker', lambda *_, **__: (broker, caps, time.time() + 1000))
 
 
@@ -450,7 +450,7 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
             outcome='orderly_stop', finish_up=None, actor_count=0, actor_index_sha256=file_sha256(index),
             settled_through=0, last_actor=None, operation_tail=None, terminal_unacknowledged_input=None))
         save = run / 'save-manifest.jsonl'
-        save.touch()
+        save.write_bytes(b'{"schema":"save-manifest/2"}\n')
         receipt |= dict(driver_ref=dict(ref='driver.json', sha256=file_sha256(driver), actor_count=0),
                         save_evidence_ref=dict(ref=save.name, sha256=file_sha256(save)),
                         spend=dict(reported_usd='0', observed_attempts=0, unreported_attempts=0, complete=True))
@@ -577,6 +577,7 @@ time.sleep(float(sys.argv[3]))
         assert recovered['action'] == 'advanced'
         head = lineage.read()[0]
         assert head['claim'] is None and head['checkpoint']['session'] == SESSION
+        assert (lineage.path / 'save-snapshots' / head['checkpoint']['save_manifest_sha256']).is_dir()
         assert resume.advance_deferred_cli(run, root=tmp_path) == dict(
             action='already_advanced', checkpoint_sha256=head['checkpoint_sha256'])
         return
@@ -629,7 +630,9 @@ time.sleep(float(sys.argv[3]))
     assert not supervisor_live(run)
     if finishing:
         assert terminal['outcome'] == 'orderly_stop'
-        assert lineage.read()[0]['claim'] is None
+        head, _ = lineage.read()
+        assert head['claim'] is None
+        assert (lineage.path / 'save-snapshots' / head['checkpoint']['save_manifest_sha256']).is_dir()
     else:
         assert child_sealed.is_set() and relay_failed.is_set()
         broker.revoke_all.assert_called_once()
@@ -664,7 +667,7 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
         outcome='orderly_stop', finish_up=None, actor_count=0, actor_index_sha256=file_sha256(index),
         settled_through=0, last_actor=None, operation_tail=None, terminal_unacknowledged_input=None))
     save = run / 'save-manifest.jsonl'
-    save.touch()
+    save.write_bytes(b'{"schema":"save-manifest/2"}\n')
     receipt = dict(schema='campaign-receipt/11', session=SESSION, manifest_sha256=digest, outcome='orderly_stop',
         started_at='2026-01-01T00:00:00Z', ended_at='2026-01-01T00:01:00Z', custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
                      input_authority_revoked=True), pause=False,
@@ -706,7 +709,9 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
 def test_planned_closeout_admits_only_a_verified_terminal_quit_input(tmp_path, driver_changes, receipt_changes,
                                                                      returncode, planned):
     run = tmp_path / 'run'
-    put(run / 'manifest.json', dict(schema='campaign-run/20', session=SESSION))
+    userdir = tmp_path / 'user'
+    userdir.mkdir()
+    put(run / 'manifest.json', dict(schema='campaign-run/20', session=SESSION, target=dict(userdir=str(userdir))))
     sealed_with_driver(run, settled_through=68, tail=QUIT_TAIL, terminal_input=quit_eof_record(),
                        driver_changes=driver_changes, receipt_changes=receipt_changes)
     receipt = json.loads((run / 'receipt.json').read_bytes())
@@ -1511,6 +1516,10 @@ def test_resume_refuses_pre_cutover_working_state(tmp_path, resume_launched):
     raw = json.dumps(dict(session=SESSION, state=state)).encode()
     identity = sha256(raw).hexdigest()
     (commits / f'{identity}.json').write_bytes(raw)
+    from tools.campaign_resume import checkpoint_userdir
+
+    with lineage.game_locked():
+        checkpoint_userdir(lineage, run, tmp_path / 'user', json.loads((run / 'receipt.json').read_bytes()))
     lineage.advance_on_closeout(run, closeout_sha256=file_sha256(run / WATCH_TERMINAL_FILE),
         save_manifest_sha256=file_sha256(run / 'save-manifest.jsonl'),
         board_tip=dict(ordinal=1, commit_sha256=identity, state_sha256=sha256(json.dumps(state).encode()).hexdigest()))

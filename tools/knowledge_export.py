@@ -8,13 +8,18 @@ from contextlib import contextmanager, nullcontext
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
 
 from harness.curator import check, temporal
 from harness.contracts import valid_world_label
-from harness.curator.knowledge import KnowledgeError, LazySnapshots, Repository, _knowledge_metadata, parse_records
+from harness.curator.knowledge import (
+    KnowledgeError, LazySnapshots, Repository, _knowledge_metadata, _message_session_ids,
+    parse_records, read_recovered_sessions, read_recovery_in_progress, recovery_invalidated_sessions,
+    recovery_invalidated_versions, tagged_restore,
+)
 from harness.jsonio import canonical, strict_loads
 from harness.player.knowledge import EMPTY_HISTORY, SCHEMA, _classified, _valid as valid_delivery, empty
 from harness.trace.projection import valid_context
@@ -176,7 +181,47 @@ class _Snapshot(temporal.Snapshot):
 
 class _TargetView(temporal.BranchView):
     def __init__(self, history: LazySnapshots, game: str, version: str, world: str | None,
-                 lineage: str | None, context: dict):
+                 lineage: str | None, context: dict, *, recovered_sessions: dict[str, str] | None = None):
+        invalidated = recovery_invalidated_versions(history)
+        if version in invalidated:
+            raise ValueError(
+                f'knowledge version {version} was invalidated by aborted-session recovery {invalidated[version]}'
+            )
+        recovered = {**(recovered_sessions or {}), **recovery_invalidated_sessions(history)}
+        if recovered and version != 'v0':
+            msg = history.commit_message(version)
+            if tagged_restore(msg.encode('utf-8'))[0] is None:
+                sess, trace_sids = _message_session_ids(msg)
+                for sid in (sess, *trace_sids):
+                    if sid and sid in recovered:
+                        raise ValueError(
+                            f'knowledge version {version} attributes publication to recovered session {sid} '
+                            f'({recovered[sid]})'
+                        )
+            snap_files = history[version]
+            prov = strict_loads(snap_files['provenance.json'].decode('utf-8'))
+            for frame_id in ((prov.get('frames') or {}) if isinstance(prov, dict) else ()):
+                if isinstance(frame_id, str):
+                    for sid, tag in recovered.items():
+                        if frame_id.startswith(f'{sid}-'):
+                            raise ValueError(
+                                f'knowledge version {version} contains frame provenance from recovered session '
+                                f'{sid} ({tag})'
+                            )
+            for row in parse_records(snap_files['facts.jsonl']):
+                if row.get('record') != 'fact':
+                    continue
+                if row.get('published_in') in invalidated:
+                    raise ValueError(
+                        f'knowledge version {version} contains fact from invalidated version {row.get("published_in")}'
+                    )
+                for citation in row.get('citations') or ():
+                    if isinstance(citation, str):
+                        for sid, tag in recovered.items():
+                            if citation.startswith(f'{sid}-'):
+                                raise ValueError(
+                                    f'knowledge version {version} cites recovered session {sid} ({tag})'
+                                )
         self.published_snapshots, self.game = history, game
         self.world, self.lineage, self.context = world, lineage, context
         self.internal = {}
@@ -782,8 +827,14 @@ def _alias_sessions(delivered: dict, snapshot: _Snapshot, assigned: dict[str, st
 def _target(repository: Path | Repository, version: str, world: str | None,
             lineage: str | None, context: dict) -> Iterator[_TargetView]:
     repo = repository if isinstance(repository, Repository) else Repository(repository.parent, repository.name)
+    in_progress = read_recovery_in_progress(repo.state)
+    if in_progress is not None:
+        raise ValueError(
+            f'aborted-session recovery rollback for session {in_progress["session_id"]} is still in progress'
+        )
+    recovered = read_recovered_sessions(repo.state)
     with repo.snapshots().reading() as snapshots:
-        yield _TargetView(snapshots, repo.game, version, world, lineage, context)
+        yield _TargetView(snapshots, repo.game, version, world, lineage, context, recovered_sessions=recovered)
 
 
 def published(repository: Path | Repository, version: str, *, world: str | None = None,
@@ -797,50 +848,110 @@ def published(repository: Path | Repository, version: str, *, world: str | None 
     return delivered
 
 
+DEFAULT_RUNTIME = Path(__file__).resolve().parents[1] / '.runtime'
+
+
+def validate_live_knowledge_repository(repository: Path, runtime: Path) -> Path:
+    """Require package exports to read a direct Git repository under `<runtime>/state/knowledge`."""
+    if '..' in Path(repository).parts:
+        raise ValueError(f'Knowledge repository path must not contain parent traversal: {repository}')
+    raw_base = Path(os.path.abspath(runtime / 'state' / 'knowledge'))
+    knowledge_base = (runtime / 'state' / 'knowledge').resolve()
+    if not knowledge_base.is_dir():
+        raise ValueError(
+            f'Knowledge repository {repository} cannot be exported: '
+            f'no live curator repository root at {knowledge_base}'
+        )
+    supplied = Path(os.path.abspath(repository))
+    if supplied.is_relative_to(raw_base):
+        check_base = raw_base
+    elif supplied.is_relative_to(knowledge_base):
+        check_base = knowledge_base
+    else:
+        raise ValueError(
+            f'Knowledge repository {repository} must live under {knowledge_base} '
+            'so launch preflight can verify it against aborted-session recovery'
+        )
+    if supplied == check_base:
+        raise ValueError(
+            f'Knowledge repository {repository} must live under {knowledge_base} '
+            'so launch preflight can verify it against aborted-session recovery'
+        )
+    cursor = check_base
+    for part in supplied.relative_to(check_base).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError(f'Knowledge repository path must not traverse symbolic links: {cursor}')
+    resolved = supplied.resolve()
+    if resolved == knowledge_base or not resolved.parent.is_relative_to(knowledge_base):
+        raise ValueError(
+            f'Knowledge repository {repository} must live under {knowledge_base} '
+            'so launch preflight can verify it against aborted-session recovery'
+        )
+    git_dir = resolved / '.git'
+    if not git_dir.is_dir() or git_dir.is_symlink():
+        raise ValueError(f'Knowledge repository {resolved} must be a direct git repository')
+    Repository(resolved.parent, resolved.name)._verify_repo_path()
+    return resolved
+
+
 def export(package: Path, knowledge: dict | Path | Repository, *, version: str | None = None,
-           world: str | None = None, lineage: str | None = None, context: dict | None = None) -> dict:
+           world: str | None = None, lineage: str | None = None, context: dict | None = None,
+           runtime: Path | None = None) -> dict:
     """Freeze a tagged repository view or an already public knowledge file (including the empty file)."""
     world, lineage, context = target_labels(world, lineage, context)
     excluded = 0
     if isinstance(knowledge, dict):
         _validate_delivery(knowledge)
+        repo_lock = nullcontext()
         view = nullcontext()
     else:
         if version is None:
             raise ValueError('exporting a repository requires a version')
-        view = _target(knowledge, version, world, lineage, context)
-    with view as target:
-        if target is not None:
-            knowledge, excluded = target.knowledge()
+        if runtime is not None:
+            repo_path = knowledge.path if isinstance(knowledge, Repository) else Path(knowledge)
+            validated = validate_live_knowledge_repository(repo_path, runtime)
+            if not isinstance(knowledge, Repository):
+                knowledge = validated
+        repo_obj = knowledge if isinstance(knowledge, Repository) else Repository(knowledge.parent, knowledge.name)
+        from harness.curator.gate import hold_repository_lock
+        # Hold the shared repository lock across snapshot read AND package write so a concurrent
+        # aborted-session recovery rollback cannot invalidate `version` mid-export.
+        repo_lock = hold_repository_lock(repo_obj, shared=True, error_cls=ValueError)
+        view = _target(repo_obj, version, world, lineage, context)
+    with repo_lock:
+        with view as target:
+            if target is not None:
+                knowledge, excluded = target.knowledge()
 
-        record = draw_record(knowledge)
-        delivered = _project(knowledge, record, target=target)
-        full = knowledge
-        aliases = {}
-        if target is not None:
-            # The private file carries the same projection; copy it before the public aliasing rewrites it.
-            full = copy.deepcopy(delivered)
-            aliases = _alias_sessions(delivered, target.snapshot)
-            # The private map resolves both files. Private-only sessions get aliases after the public ones.
-            aliases = _alias_sessions(full, target.snapshot, aliases)
-    _validate_delivery(delivered)
-    _validate_delivery(full)
+            record = draw_record(knowledge)
+            delivered = _project(knowledge, record, target=target)
+            full = knowledge
+            aliases = {}
+            if target is not None:
+                # The private file carries the same projection; copy it before the public aliasing rewrites it.
+                full = copy.deepcopy(delivered)
+                aliases = _alias_sessions(delivered, target.snapshot)
+                # The private map resolves both files. Private-only sessions get aliases after the public ones.
+                aliases = _alias_sessions(full, target.snapshot, aliases)
+        _validate_delivery(delivered)
+        _validate_delivery(full)
 
-    package.mkdir(parents=True, exist_ok=True)
-    (package / 'private').mkdir(exist_ok=True)
+        package.mkdir(parents=True, exist_ok=True)
+        (package / 'private').mkdir(exist_ok=True)
 
-    def write(name: str, value: dict) -> str:
-        data = (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + '\n').encode()
-        with (package / name).open('xb') as stream:
-            stream.write(data)
-        return hashlib.sha256(data).hexdigest()
+        def write(name: str, value: dict) -> str:
+            data = (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + '\n').encode()
+            with (package / name).open('xb') as stream:
+                stream.write(data)
+            return hashlib.sha256(data).hexdigest()
 
-    delivered_sha256 = write('delivered-knowledge.json', delivered)
-    selection = dict(world=world, lineage=lineage, context=context, session_aliases=aliases,
-                     excluded_unknown_axis=excluded, delivered_sha256=delivered_sha256)
-    return {'delivered-knowledge.json': delivered_sha256,
-            'private/knowledge-full.json': write('private/knowledge-full.json', dict(full, selection=selection)),
-            'private/units.json': write('private/units.json', record)}
+        delivered_sha256 = write('delivered-knowledge.json', delivered)
+        selection = dict(world=world, lineage=lineage, context=context, session_aliases=aliases,
+                         excluded_unknown_axis=excluded, delivered_sha256=delivered_sha256)
+        return {'delivered-knowledge.json': delivered_sha256,
+                'private/knowledge-full.json': write('private/knowledge-full.json', dict(full, selection=selection)),
+                'private/units.json': write('private/units.json', record)}
 
 
 def _context_arguments(values: list[str]) -> dict:
@@ -870,17 +981,25 @@ def main(argv=None) -> None:
     parser.add_argument('repository', type=Path, nargs='?')
     parser.add_argument('--version')
     parser.add_argument('--package', type=Path, required=True)
+    parser.add_argument('--runtime', type=Path, default=DEFAULT_RUNTIME,
+                        help='Project runtime root whose state/knowledge tree owns the exported repository')
     parser.add_argument('--empty', action='store_true')
     args = parser.parse_args(argv)
     if args.empty:
         if args.repository or args.version:
             parser.error('--empty takes no repository or version')
         value = empty()
+        export_runtime = None
     else:
         if args.repository is None or args.version is None:
             parser.error('Select repository and --version, or --empty')
-        value = args.repository
-    print(json.dumps(export(args.package, value, version=args.version, **target(args)), sort_keys=True))
+        try:
+            value = validate_live_knowledge_repository(args.repository, args.runtime)
+        except ValueError as exc:
+            parser.error(str(exc))
+        export_runtime = args.runtime
+    print(json.dumps(export(args.package, value, version=args.version, runtime=export_runtime, **target(args)),
+                     sort_keys=True))
 
 
 if __name__ == '__main__':

@@ -41,18 +41,24 @@ socket type; retain the locked reference for the native lifetime. Set both FDs
 close-on-exec before application main, the socket nonblocking and `SO_NOSIGPIPE`.
 Never `LOCK_UN` a shared inherited reference. The parent closes its child socket
 copy after spawn. The host/MCP inherits no native FD. Only the player host receives its selected provider credential; MCP and the game do not.
-After startup, no bridge filesystem checks, environment polling or file opens
-occur in SDL callbacks. When `STDERR_FILENO` is an already-open regular file
-(checked once via `fstat` at startup, such as `native-console.log`), the bridge
-queues bounded operator-only `enactive-bridge-stage` JSON lines through a fixed
-in-memory ring drained off SDL callbacks by a detached process-lifetime writer
-(capped at 4 MiB including the truncation marker; best-effort drop and error
-handling, normal exit discards any unwritten tail, readers tolerate an
-incomplete trailing line on write error or exit, never pausing input, stalling
-callbacks, or delaying exit) on request claim, SDL event emission, receipt
-queueing, receipt flush completion, and channel fault (null ID when idle), keyed
-by native request ID with monotonic and wall milliseconds. EOF/protocol failure
-permanently fences automation.
+The custodian opens two exclusive `0600` stage logs in the session directory and
+passes them as `ENACTIVE_COMPUTER_STAGE_FD_0` and `ENACTIVE_COMPUTER_STAGE_FD_1`.
+At startup the bridge sets close-on-exec and accepts the pair only with distinct
+descriptors and inodes, separate from the lock inode and socket, for empty, writable,
+non-append regular files owned by its user. SDL callbacks enqueue operator-only
+`enactive-bridge-stage` JSON lines in a fixed ring. A background writer drains it.
+It alternates `bridge-stage-0.log` and `bridge-stage-1.log` at 2 MiB per segment
+including markers, truncating the older file when opening the next segment.
+Opening `segment` and closing `rotated` markers record the segment sequence and
+cumulative contention and overflow drops. Entries record request claim, SDL
+event emission, receipt queueing, receipt flush completion, channel fault and
+physical takeover with native request ID (null when idle) and monotonic and wall
+milliseconds. Each `takeover` row gives the generation as `gen` and a cause of
+`input` or `drag`. On normal process shutdown, the exit handler joins the writer
+after it drains the queue and appends one final `shutdown` row with `session`,
+`takeover` (sticky 0 or 1), `gen`, `dropped`, `mono_ms` and `wall_ms`. A forced
+exit, invalid FD pair or write failure can leave the final proof absent.
+EOF or protocol failure permanently fences automation.
 
 Environment: `ENACTIVE_COMPUTER_FD`, `ENACTIVE_COMPUTER_SESSION`,
 `ENACTIVE_COMPUTER_LOCK_FD`, `ENACTIVE_COMPUTER_LOCK_FILE`.
@@ -135,11 +141,37 @@ no replay or authority reconstruction after restart. User Pause bypasses executo
 and DB waits. Cleanup closes the channel and terminates/reaps exact owned children.
 Normal native exit 0 is sampled **before** forced cleanup, separately from Save claims.
 The custodian writes an operator-only `native-diagnostics.json`
-(`native-diagnostics/1`: `schema`, `session`, `first_fence`, `native_cleanup`)
+(`native-diagnostics/2`: `schema`, `session`, `first_fence`, `automatic_fence_pause_id`,
+`native_cleanup`, `native_takeover_free_through_exit`, `aborted_userdir_sha256`)
 alongside `receipt.json` capturing the first input-fence cause and chronology
-(`cause`, `reason`, `requested_wall`, `requested_monotonic`) and native cleanup
-return code and signals without widening `campaign-receipt/11`'s closed
+(`cause`, `reason`, `requested_wall`, `requested_monotonic`), the exact wire Pause
+request ID issued only by an automatic non-takeover safety fence (`receipt_timeout`,
+`native_receipt_stop`, `operation_incomplete`, `fault`, `native_eof`, or `custodian_closeout`,
+recorded at send provenance; null otherwise),
+and native cleanup return code and signals without widening `campaign-receipt/11`'s closed
 `custody` flags, mutating custody on sidecar write failure, or reaching LLM-visible surfaces.
+`first_fence` is null until input is fenced. Its first cause is
+`receipt_timeout` when the native receipt deadline expires, `native_pause`
+for an unsolicited paused native state, `native_receipt_stop` for a partial or
+unknown native receipt, `operation_incomplete` for a partial or unknown operation
+outcome fenced by the custodian, `fault` for a channel fault, `native_eof` for receive
+EOF, `custodian_closeout` for the custodian's own closeout fence after accepted finish,
+or `other` for another stop such as operator Pause or custodian cancellation.
+If a native state or receipt reported a physical takeover, the diagnostic also includes
+`native_takeover_observed: true` even when an earlier event caused the first fence.
+The takeover-free flag is true only after the native child is reaped and its group
+is absent. Both stage files must parse as a complete retained rotation sequence
+with no drops, takeover rows, or unexpected Pause claims (only the exact
+`automatic_fence_pause_id` for an automatic non-takeover fence is permitted) and a final
+`shutdown` for this session with `takeover: 0` and `gen: 0`. The first fence must identify
+one of the non-takeover fence causes listed above, with no takeover reason or observed
+takeover. Missing, incomplete or contradictory evidence yields
+false. Recovery rechecks the retained logs under that strict lossless zero-drop rule, while clean
+closeout and Quit-EOF require the same non-takeover fence and intact `shutdown` custody attestation
+(`takeover: 0`, `gen: 0`) without stranding on dropped best-effort diagnostic trace rows. The custodian uses the same inventory
+digest as `save_evidence_ref` for `aborted_userdir_sha256`. It captures this digest
+after verified native absence and before releasing the game lock, regardless of
+the eventual supervisor outcome. The value is null when that capture fails.
 
 Public input is 1..32 key/text/click/wait actions. The public `key` schema and runtime
 validation use the same [grammar](../../harness/computer/protocol.py), which accepts one

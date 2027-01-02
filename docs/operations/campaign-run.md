@@ -207,6 +207,9 @@ stay listed as `evicted`; a later read of one returns that state rather than an 
 ### Freeze delivered knowledge
 
 Before hashing the package, run `python -m tools.knowledge_export REPOSITORY --version vN --package DIR`.
+`REPOSITORY` must be a direct live curator Git repository under `.runtime/state/knowledge/`
+(or `<runtime>/state/knowledge/` when passing `--runtime`) so no-curator launch preflight can
+verify the frozen tag against aborted-session recovery.
 Pass `--world WORLD` with the exact value of `labels.world`, `--lineage LINEAGE`
 with `labels.lineage`, and `--context KEY=VALUE` for each declared run-wide axis in
 `context`. The exporter selects every current record whose scope is satisfied by that target
@@ -378,7 +381,10 @@ and open the gateway URL printed by the supervisor.
 The custodian takes shared exclusion and writes `started.json` before native/DB
 creation. Native inherits the exact shared-lock descriptor/socket, retaining
 exclusion for its own lifetime. After native absence is verified, the custodian writes the ordered `save-manifest.jsonl`
-of the prepared userdir while it still holds the launch lock, and `receipt.json` binds it as
+of the prepared userdir while it still holds the launch lock. The first line is the
+`{"schema":"save-manifest/2"}` header, and subsequent rows are sorted by relative path.
+A directory, including an empty one, has `kind: "dir"` and `path`. A file has
+`kind: "file"`, `path`, `size`, `executable` (boolean) and `sha256`. The receipt binds the manifest as
 `save_evidence_ref`. A resumed successor freezes `expected-save-manifest.jsonl` in
 `initial_files`. Under the launch lock, the custodian verifies the checkpoint, head and active
 launch claim, and that the prepared saves hash to the parent checkpoint's `save_manifest_sha256`,
@@ -544,14 +550,25 @@ to `last_actor`, with native-channel EOF, non-partial delivery, and signal-free
 native exit code `0`). The lock-captured save manifest must be bound to the sealed custodian
 receipt (`save_evidence_ref`).
 
-A lineage's `lineage-head/4` is created with its `lineage-config/3` and moves only by closeout
+A lineage's `lineage-head/5` is created with its `lineage-config/3` and gains a checkpoint only by clean closeout
 (see [lineage checkpoints](migration.md#lineage-checkpoints)); there is no conversion of a
-retained predecessor. After a claimed run closes cleanly, the supervisor advances
+retained predecessor. On a normal, non-paused native exit (`returncode == 0` with no signals),
+the custodian (`tools/campaign_run.py`) makes a best-effort pre-capture of the receipt-bound
+private snapshot at `save-snapshots/<save_manifest_sha256>/` under the lineage while it still
+holds the shared game lock (recording any pre-capture error without invalidating the already-sealed
+save manifest). After a claimed run closes cleanly, the supervisor advances
 the head (`advance_on_closeout`); if that advancement was deferred, run
 `campaign_resume advance` (below). Advancement verifies the retained closeout records
-(terminal, receipt, driver record, save manifest and final plan commit) and preserves native
-saves without touching them; before native launch of the successor, the custodian
-(`tools/campaign_run.py`) verifies the live userdir save inventory against
+(terminal, receipt, driver record, save manifest and final plan commit). Under the
+shared game lock, if `save-snapshots/<save_manifest_sha256>/` already exists, advancement
+verifies and reuses that receipt-bound snapshot even if the live userdir later drifted; only
+when the snapshot is missing does advancement verify the live userdir against the receipt-bound
+manifest and copy, sync and rehash it before publishing `save-snapshots/<save_manifest_sha256>/`.
+After a durable head advance, it can prune the previous snapshot when the save digest changes.
+The snapshot uses space for one full userdir and a second copy during advancement.
+Resume preparation requires the current checkpoint's verified snapshot.
+Before native launch of the successor, the custodian
+(`tools/campaign_run.py`) verifies the snapshot again and the live userdir inventory against
 `expected-save-manifest.jsonl` and the parent checkpoint's `save_manifest_sha256`, and verifies
 the successor's frozen `working-state.json` against the parent checkpoint's `board_tip`
 under `.runtime/state/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`.
@@ -561,7 +578,7 @@ The lineage key is the first 32 hex characters of SHA-256 over canonical JSON
 `[world, lineage]`. Print it with
 `python -m tools.lineage_head key --world WORLD --lineage LINEAGE`.
 Under `.runtime/state/lineages/KEY/`, `config.json` is the immutable `lineage-config/3`, `head.json` is the
-active `lineage-head/4` and `lineage.lock` serializes changes. The head holds the configuration digest, the
+active `lineage-head/5` and `lineage.lock` serializes changes. The head holds the configuration digest, the
 latest `checkpoint` and its digest (null until the first clean closeout), and at most one launch
 `claim`. A checkpoint pins the clean `session`, its parent checkpoint digest, the closeout (terminal)
 digest, the save-manifest digest and the plan commit (`board_tip`). Plan commits are kept under `board-commits/`. A launch claim binds one
@@ -610,16 +627,54 @@ cost of an inventory recheck and one package-bound launch claim per checkpoint.
 | --- | --- |
 | `python -m tools.campaign_resume abandon --package SUCCESSOR` | Release an active claim after a verified `failed_pre_actor` terminal. Refuses a different terminal outcome or evidence that contradicts zero-actor close-out. |
 | `python -m tools.campaign_resume recover --package PACKAGE` | Clear a stranded `starting` claim or an `active` claim when no terminal sidecar exists (or a matching `cancelled_starting`/`failed_pre_actor` terminal already exists). Refuses while the shared game lock or `supervisor-live.lock` is held, while the loopback gateway or published viewer port is listening, and — on `starting` or an unpublished terminal — if `pause-requested.json`, `session.sqlite3`, `receipt.json`, or any non-directory `actors` path or nonempty `actors/` directory (actor directories, stray files, or symlinks) exists (`native-process.json` alone does not block recovery). |
-| `python -m tools.campaign_resume advance --run RUN` | Complete deferred checkpoint advancement after a verified `completed` or `orderly_stop` terminal. Refuses while the supervisor holds `supervisor-live.lock`, or if terminal, receipt, driver or plan evidence fails verification. Repeating the command for the current checkpoint while no successor claim exists returns `already_advanced`. |
+| `python -m tools.campaign_resume recover-aborted --package SUCCESSOR --reason TEXT` | Restore the last clean checkpoint after an active successor ends in a verified [non-Pause post-actor failure](#recovering-an-aborted-successor). |
+| `python -m tools.campaign_resume advance --run RUN` | Complete deferred checkpoint advancement after a verified `completed` or `orderly_stop` terminal. Refuses while the supervisor holds `supervisor-live.lock`, or if the closeout evidence or save snapshot fails verification. Repeating the command for the current checkpoint while no successor claim exists returns `already_advanced`. |
 
-All three commands refuse while the shared game lock is held. The supervisor holds
+These commands require the shared game lock. The supervisor holds
 `supervisor-live.lock` for its full run lifetime. The lock file may remain after
 exit. After abandonment or pre-spawn recovery, prepare a fresh package against the
 current lineage head.
 
 For supervised play the runner starts whenever the lineage configuration names a curator. An
 explicit `--curator-runner` file is optional and must match the frozen
-`curator-runner-config.json` byte for byte; it is refused when the lineage names no curator.
+`curator-runner-config.json` byte for byte. The supervisor requires a configured curator for this flag.
+
+### Recovering an aborted successor
+
+`recover-aborted` takes the shared game lock and then the lineage lock. It verifies
+the active claim against the successor manifest, watch-start and `failed_post_actor`
+terminal. The supervisor, gateway, viewer and any recorded native process group
+must be absent. The terminal and bound receipt must show no Pause, and the
+receipt must establish native absence, revoked input authority and quiescent
+deciding hosts. Recovery requires positive session-bound
+[native shutdown proof](../contracts/computer-control.md#computer-operations-and-custody)
+and, when the lineage configures a curator, rolls back any curator publications from
+the aborted session via `harness.curator.gate.restore_aborted_session`, treating the
+version bound in `delivered-knowledge.json` as a lower bound (preserving unrelated
+publications before the aborted session's first publication, rolling back to the
+immediate predecessor of that first aborted publication, and refusing fail-closed if
+another session or operator restore intervened at or after it) before restoring the
+verified parent snapshot.
+
+The clean parent must have a verified userdir snapshot and a resolvable Board tip
+when present. The live userdir and the archive must support a same-filesystem
+rename. Recovery checks the live userdir against `aborted_userdir_sha256`, which
+must match the terminal-bound receipt's save digest, before any archive rename.
+A changed tree blocks recovery. Recovery writes the durable `lineage-recovery/1`
+recovery-intent record at `recoveries/<claim_id>.json` before curator rollback or
+userdir renames (so a refused rollback leaves the intent record beside the still-active
+claim for inspection or matching retry), rolls back curator publications from the
+aborted session when configured, moves the failed admission's userdir to
+`aborted-userdirs/<session>/`, restores and rehashes a copy of the snapshot, and
+durably clears the active claim to mark completion while preserving the parent
+checkpoint and the aborted session directory. If interrupted while the claim is still active,
+rerun with the same package and reason; if interruption killed a Git child inside curator
+rollback leaving a stale `.git/index.lock` or `.git/` ref lock (such as `refs/tags/<version>.lock`),
+recovery preserves the active claim and refuses with a stale-lock error—confirm no Git process is
+running, remove the named lock file, and rerun recovery with the same package and reason. Prepare a fresh package from the clean
+parent with `resume`. Budget space for the restored userdir alongside the
+retained archive. This addresses
+[R-SAVE-LOSS and R-REPEATED-INPUT](../risks.md#operating-risks).
 
 ### Spend authorization
 

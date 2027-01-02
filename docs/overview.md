@@ -15,15 +15,17 @@ operator-initiated pause and resume carrying over game knowledge and prior goals
 and the non-blocking latency constraints. Emergency Pause permanently fences automation
 and terminates the supervised admission; it is strictly terminal and never resumes. CLI Request
 finish-up (`finish-up-request/1`) asks the deciding player to wrap up. Clean-stop CLI Resume verifies the predecessor (either a fully settled tail or a verified Quit-EOF closeout whose sole unsettled operation is the final actor's terminal input cut off by a normal status-0 exit, never fabricating receipts and distinct from Emergency Pause) against the
-lineage's atomic-CAS head under `.runtime/state/lineages/<key>/` (`lineage-head/4` beside its
+lineage's atomic-CAS head under `.runtime/state/lineages/<key>/` (`lineage-head/5` beside its
 `lineage-config/3`) and prints the proposed lineage binding for packaging a fresh run (with
-verified checkpoint bytes, published knowledge and a receipt-bound
+verified checkpoint snapshot, published knowledge and a receipt-bound
 working state); at launch the supervisor acquires the exclusive two-phase launch claim,
 runs a bounded pre-admission readiness handshake for the viewer, custodian and any configured
 curator before releasing Actor 1 and opening broker dispatch (keeping ADR 008 mid-run isolation
 once admitted), and draws on one rolling spend envelope in `.runtime/state/spend-authorizations/<id>/ledger.sqlite3`
 (`spend-authorization/4`, settled by the supervisor-owned spend broker with no per-admission
 slices or background sub-caps).
+An explicit aborted-successor recovery can restore that snapshot after a verified
+takeover-free native exit when the live userdir still matches failed closeout.
 [Pause and timeout](operations/pause-timeout.md) ·
 [Campaign procedure](operations/campaign-run.md#clean-stop-resume). CDDA is the first actual
 target; no second game or unattended survival service is qualified.
@@ -138,7 +140,7 @@ contract versions are in the [acceptance index](acceptance/index.md). “Live-ve
 synthetic run. “No confirmed effect” means a study looked for a benefit and did not
 confirm one. “Unqualified” means the evidence does not establish the outcome, or the
 question is parked. The current live contracts are `campaign-run/20`, `player-host/20`,
-`player-working-state/5`, `curator-knowledge/7`, `curator-fact/8`, `delivered-knowledge/7`
+`player-working-state/5`, `curator-knowledge/8`, `curator-fact/8`, `delivered-knowledge/7`
 and `spectator-view/18`.
 
 | Subject | Standing | What the evidence shows | What it does not show |
