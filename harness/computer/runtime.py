@@ -152,8 +152,8 @@ class ComputerRuntime:
         if target is None or target['window_id'] == 0 or target['paused']:
             raise ControlError('Owned mechanical target is not available')
 
-    def stop(self, reason: str = 'Operator Pause') -> dict[str, Any]:
-        return self.channel.stop(reason)
+    def stop(self, reason: str = 'Operator Pause', *, automatic: bool = False) -> dict[str, Any]:
+        return self.channel.stop(reason, automatic=automatic)
 
     def stop_actor(self, token: str, reason: str) -> dict[str, Any]:
         # A lost handoff response/cancel must still fence the currently sealed
@@ -355,7 +355,7 @@ class ComputerRuntime:
                 # Partial or unknown delivery permanently fences input before the
                 # serialized operation is released, whatever the native disposition was.
                 if result['status'] in ('partial', 'unknown'):
-                    self.stop(f"Input {result['status']}: {result['reason']}"[:600])
+                    self.stop(f"Input {result['status']}: {result['reason']}"[:600], automatic=True)
                 self._finish(result)
             return result, png
 

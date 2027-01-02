@@ -432,7 +432,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
         def ready(self, port):
             return dict(schema=COMPUTER_READY, session=SESSION, pid=44, viewer_url=f'http://127.0.0.1:{port}/')
 
-        def stop(self, _reason):
+        def stop(self, _reason, *, automatic=False):
             pass
 
         def close(self):

@@ -67,6 +67,7 @@ class NativeChannel:
         self._pending: dict[str, _Pending] = {}
         self._normal: str | None = None
         self._pause_id: str | None = None
+        self._pause_automatic: bool = False
         self._target: dict[str, Any] | None = None
         self._native_takeover_observed = False
         self._fault: str | None = None
@@ -149,7 +150,7 @@ class NativeChannel:
         with self._stop_origin_lock:
             return self._stop_cause == 'native_eof'
 
-    def stop(self, reason: str) -> dict[str, Any]:
+    def stop(self, reason: str, *, automatic: bool = False) -> dict[str, Any]:
         """Fence first; never wait on the executor, evidence store or reader."""
         self._latch_stop(reason)
         deadline = time.monotonic() + PAUSE_SEND_SECONDS
@@ -162,6 +163,7 @@ class NativeChannel:
                 identity = self.allocate_id()
                 with self._condition:
                     self._pause_id = identity
+                    self._pause_automatic = bool(automatic)
                     pending = self._pending[identity] = _Pending()
                     self._condition.notify_all()
                 expires = int(time.time() * 1000) + 5000
@@ -208,9 +210,9 @@ class NativeChannel:
             return fence
 
     def automatic_fence_pause_id(self) -> str | None:
-        """Exact wire pause ID issued by an automatic receipt-timeout fence, never operator Pause."""
+        """Exact wire pause ID issued by an automatic safety fence (send provenance), never operator Pause."""
         with self._condition, self._stop_origin_lock:
-            if self._stop_cause == 'receipt_timeout' and not self._native_takeover_observed:
+            if self._pause_automatic and not self._native_takeover_observed:
                 return self._pause_id
             return None
 
@@ -277,7 +279,7 @@ class NativeChannel:
         except (OSError, ValueError) as exc:
             self._fail('Native publication/collection failed: ' + type(exc).__name__)
         self._latch_stop('Native delivery unresolved; original collection only', cause='receipt_timeout')
-        self.stop('Native delivery unresolved; original collection only')
+        self.stop('Native delivery unresolved; original collection only', automatic=True)
         return dict(schema='computer-transport/2', id=identity, session=self.session,
                     disposition='unknown', emitted_events=None,
                     reason=self.fault or self.stop_reason or 'Original native receipt deadline exhausted',
