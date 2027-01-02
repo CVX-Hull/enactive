@@ -506,23 +506,12 @@ class Lineage:
             if not isinstance(target, dict) or not isinstance(target.get('userdir'), str):
                 raise ValueError('Recovery manifest has no prepared userdir')
             userdir = boundary._project_path(boundary.target_userdir(target), self.runtime.parent)
-            if game_lock_path(self.runtime).is_relative_to(userdir):
-                raise ValueError('Prepared userdir contains the shared game lock')
             config = self._read_config(head)
-            protected = [
-                sessions,
-                self.path.parent,
-                self.runtime / 'state/knowledge',
-                self.runtime / 'state/spend',
-                self.runtime / 'state/journal',
-                self.runtime / 'evidence',
-            ]
-            curator_cfg = config.get('curator') if isinstance(config, dict) else None
-            if isinstance(curator_cfg, dict) and isinstance(curator_cfg.get('knowledge_root'), str):
-                protected.append(Path(curator_cfg['knowledge_root']).resolve())
-            for evidence in protected:
-                if userdir.is_relative_to(evidence) or evidence.is_relative_to(userdir):
-                    raise ValueError('Prepared userdir overlaps protected runtime state or evidence')
+            curator_target = self._prepare_aborted_curator(config, run_dir, profile)
+            knowledge_root = curator_target[0].path.parent if curator_target is not None else None
+            from tools.campaign_package import verify_userdir_isolated
+            verify_userdir_isolated(userdir, root=self.runtime.parent, player_store=profile.get('player_store'),
+                                    knowledge_root=knowledge_root, error_cls=ValueError)
 
             archives = self.path / 'aborted-userdirs'
             recoveries = self.path / 'recoveries'
@@ -543,7 +532,6 @@ class Lineage:
             if recorded and boundary._bytes(record_path) != record_bytes:
                 raise ValueError('Existing lineage recovery record differs from this recovery')
             self._preflight_aborted_userdir(userdir, archive, save_sha, aborted_sha, recorded)
-            curator_target = self._prepare_aborted_curator(config, run_dir, profile)
             if recorded:
                 boundary.sync_directory(recoveries)
             else:

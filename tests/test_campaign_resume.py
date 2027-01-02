@@ -1833,6 +1833,39 @@ def test_verify_target_rejects_userdir_overlapping_lineage_snapshot(tmp_path):
     target_k = {**target, 'argv': [str(exe), '--userdir', str(knowledge_root)], 'userdir': str(knowledge_root)}
     with pytest.raises(ControlError, match='Prepared userdir overlaps protected runtime state or evidence'):
         verify_target(target_k, initial_files, root=tmp_path)
+    spend_dir = runtime / 'state' / 'spend-authorizations' / 'auth-1'
+    spend_dir.mkdir(parents=True)
+    target_s = {**target, 'argv': [str(exe), '--userdir', str(spend_dir)], 'userdir': str(spend_dir)}
+    with pytest.raises(ControlError, match='Prepared userdir overlaps protected runtime state or evidence'):
+        verify_target(target_s, initial_files, root=tmp_path)
+    from tools.campaign_package import verify_userdir_isolated
+    isolated_user = tmp_path / 'dedicated-user'
+    isolated_user.mkdir()
+    with pytest.raises(ControlError, match='Prepared userdir overlaps the selected player store'):
+        verify_userdir_isolated(isolated_user, root=tmp_path, player_store=isolated_user / 'journal.sqlite3')
+
+
+def test_checkpoint_userdir_reuses_existing_verified_snapshot_after_live_mutation(tmp_path):
+    from tools.lineage_head import Lineage
+
+    runtime = tmp_path / '.runtime'
+    lineage = Lineage(runtime, 'a' * 32)
+    lineage.path.mkdir(parents=True)
+    userdir = tmp_path / 'user'
+    (userdir / 'save').mkdir(parents=True)
+    (userdir / 'save' / 'world').write_bytes(b'clean-save')
+    run_dir = tmp_path / 'run'
+    run_dir.mkdir()
+    manifest = run_dir / 'save-manifest.jsonl'
+    manifest.write_bytes(b''.join(row for _, row in resume.userdir_manifest(userdir)))
+    save_sha = file_sha256(manifest)
+    receipt = dict(save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=save_sha))
+    # First capture (e.g. custodian before_unlock) publishes the verified snapshot.
+    assert resume.checkpoint_userdir(lineage, run_dir, userdir, receipt) == save_sha
+    # Simulate live userdir mutation after lock release before deferred advance runs.
+    (userdir / 'save' / 'world').write_bytes(b'mutated-later')
+    assert resume.checkpoint_userdir(lineage, run_dir, userdir, receipt) == save_sha
+    assert (lineage.path / 'save-snapshots' / save_sha / 'save' / 'world').read_bytes() == b'clean-save'
 
 
 def test_editorial_rollback_retry_preserves_subsequent_clean_editorial_commits(tmp_path):

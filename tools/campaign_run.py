@@ -27,14 +27,15 @@ from harness.trace.stores import DRAIN_REQUEST, drain_request, sealed
 from harness.watch_terminal import ADVANCE_ELIGIBLE_OUTCOMES, RECEIPT_SCHEMA, is_hex64, read_watch_start
 from tools.campaign_package import (
     DELIVERED_DIRECTORY, EXPECTED_SAVE_MANIFEST, ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config,
-    verify_fresh_save_root, verify_target,
+    verify_fresh_save_root, verify_target, verify_userdir_isolated,
 )
 from tools.campaign_player import run_hosts
 from tools.campaign_resume import (
-    CLEAN_CUSTODY, atomic_sidecar, read_lineage_board_commit, target_userdir, userdir_manifest,
-    settled_closeout, verified_checkpoint_snapshot, verify_terminal_input_in_store, verify_userdir_digest,
+    CLEAN_CUSTODY, _present, atomic_sidecar, read_lineage_board_commit, settled_closeout, staged_userdir,
+    target_userdir, userdir_manifest, verified_checkpoint_snapshot, verify_terminal_input_in_store,
+    verify_userdir_digest,
 )
-from tools.lineage_head import Lineage, supervisor_live_binding
+from tools.lineage_head import Lineage, _mkdir, supervisor_live_binding
 from tools.source_index import board_source_pins, read_board
 from tools.spend_broker import validate_broker_url
 from tools.player_working_state import empty_working_state
@@ -95,12 +96,15 @@ def _require_launch(directory, profile, target, manifest_sha, lineage, root, adm
             raise ValueError('Lineage checkpoint changed before native launch')
         parent = head['checkpoint']
         lineage_config = lineage._read_config(head)
-    curator_cfg = lineage_config.get('curator') if isinstance(lineage_config, dict) else None
-    if isinstance(curator_cfg, dict) and isinstance(curator_cfg.get('knowledge_root'), str):
-        userdir = target_userdir(target)
-        knowledge_root = Path(curator_cfg['knowledge_root']).resolve()
-        if userdir.is_relative_to(knowledge_root) or knowledge_root.is_relative_to(userdir):
-            raise ValueError('Prepared userdir overlaps configured curator knowledge root')
+    knowledge_root = None
+    if isinstance(lineage_config, dict) and lineage_config.get('curator') is not None:
+        curator_cfg_path = directory / 'curator-runner-config.json'
+        if curator_cfg_path.is_file() and not curator_cfg_path.is_symlink():
+            curator_doc = json.loads(curator_cfg_path.read_text(encoding='utf-8'))
+            if isinstance(curator_doc, dict) and isinstance(curator_doc.get('knowledge_root'), str):
+                knowledge_root = curator_doc['knowledge_root']
+    verify_userdir_isolated(target_userdir(target), root=root, player_store=profile.get('player_store'),
+                            knowledge_root=knowledge_root, error_cls=ValueError)
     if parent:
         expected = directory / EXPECTED_SAVE_MANIFEST
         save_sha = parent['save_manifest_sha256']
@@ -270,10 +274,28 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
             print(f'campaign_run: {name}: {type(exc).__name__}: {str(exc)[:500]}', file=sys.stderr)
             return None
 
-    def capture(_cleanup):
+    def capture(cleanup):
         nonlocal save_ref
         if reserved:
-            save_ref = _save_evidence(directory, target_userdir(target))
+            userdir = target_userdir(target)
+            save_ref = _save_evidence(directory, userdir)
+            native = cleanup.get('native', {}) if isinstance(cleanup, dict) else {}
+            normal = (cleanup.get('normal_native_exit_zero') is True and native.get('returncode') == 0
+                      and not native.get('signals'))
+            if normal and not stopped.is_set():
+                # Capture the clean save snapshot while native custody lock is still held so
+                # deferred closeout advancement cannot be stranded by post-unlock userdir edits.
+                snapshots = lineage.path / 'save-snapshots'
+                _mkdir(snapshots)
+                sync_directory(lineage.path)
+                save_sha = save_ref['sha256']
+                snap_target = snapshots / save_sha
+                if _present(snap_target):
+                    verify_userdir_digest(snap_target, save_sha)
+                else:
+                    with staged_userdir(userdir, snapshots / f'.stage-{save_sha}', save_sha) as stage:
+                        stage.rename(snap_target)
+                sync_directory(snapshots)
 
     def close_native():
         cleanup = attempt('native_cleanup', lambda: owner.close(before_unlock=capture))

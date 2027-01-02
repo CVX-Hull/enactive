@@ -189,6 +189,33 @@ def verify_fresh_save_root(target: dict) -> None:
         )
 
 
+def verify_userdir_isolated(
+    userdir: Path, *, root: Path, player_store: str | Path | None = None,
+    knowledge_root: str | Path | None = None, error_cls: type[Exception] = ControlError,
+) -> None:
+    """Refuse any userdir that overlaps the game lock, runtime/evidence/spend/curator state, or player store."""
+    runtime = (root / '.runtime').resolve()
+    if game_lock_path(runtime).is_relative_to(userdir):
+        raise error_cls('Prepared userdir contains the shared game lock')
+    protected = [
+        runtime / 'state' / 'computer-sessions',
+        runtime / 'state' / 'lineages',
+        runtime / 'state' / 'knowledge',
+        runtime / 'state' / 'spend-authorizations',
+        runtime / 'state' / 'journal',
+        runtime / 'evidence',
+    ]
+    if knowledge_root is not None:
+        protected.append(Path(knowledge_root).resolve())
+    for path in protected:
+        if userdir.is_relative_to(path) or path.is_relative_to(userdir):
+            raise error_cls('Prepared userdir overlaps protected runtime state or evidence')
+    if player_store is not None:
+        store = Path(player_store).resolve()
+        if store.is_relative_to(userdir) or userdir.is_relative_to(store):
+            raise error_cls('Prepared userdir overlaps the selected player store')
+
+
 def verify_target(target: object, initial_files: dict, *, root: Path | None = None) -> dict:
     """Verify the bound prepared-target descriptor against the bytes and paths it names.
 
@@ -209,19 +236,7 @@ def verify_target(target: object, initial_files: dict, *, root: Path | None = No
         raise ControlError('Target argv[0] must be a frozen initial file')
     canonical_directory(target['cwd'], base)
     userdir = canonical_directory(target['userdir'], base)
-    runtime = (base / '.runtime').resolve()
-    if game_lock_path(runtime).is_relative_to(userdir):
-        raise ControlError('Prepared userdir contains the shared game lock')
-    for protected in (
-        runtime / 'state' / 'computer-sessions',
-        runtime / 'state' / 'lineages',
-        runtime / 'state' / 'knowledge',
-        runtime / 'state' / 'spend',
-        runtime / 'state' / 'journal',
-        runtime / 'evidence',
-    ):
-        if userdir.is_relative_to(protected) or protected.is_relative_to(userdir):
-            raise ControlError('Prepared userdir overlaps protected runtime state or evidence')
+    verify_userdir_isolated(userdir, root=base, error_cls=ControlError)
     _bind_launch(target, launched, base)
     if type(target['env']) is not dict or any(key not in TARGET_ENV or not isinstance(value, str) or len(value) > 8192
                                               for key, value in target['env'].items()):
@@ -374,6 +389,13 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
     player = Path(profile['player_store'])
     if not player.is_absolute() or player != player.resolve() or not player.is_relative_to(base) or player.is_symlink():
         raise ControlError('Selected mutable store must be canonical and project-local')
+    knowledge_root = None
+    if config['curator'] is not None:
+        curator_doc = read_json(directory / 'curator-runner-config.json', 65536)
+        if isinstance(curator_doc, dict) and isinstance(curator_doc.get('knowledge_root'), str):
+            knowledge_root = curator_doc['knowledge_root']
+    verify_userdir_isolated(Path(target['userdir']), root=base, player_store=player,
+                            knowledge_root=knowledge_root, error_cls=ControlError)
     route=read_json(directory/'route.json',1048576)
     if type(route) is not dict or route.get('schema')!=HOST_SCHEMA:
         raise ControlError('Unsupported player host route; old routes are inert history')

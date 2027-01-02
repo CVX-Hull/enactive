@@ -534,22 +534,23 @@ def staged_userdir(source: Path, stage: Path, expected: str):
 
 
 def checkpoint_userdir(lineage, run_dir: Path, userdir: Path, receipt: dict) -> str:
-    """Publish the verified clean save snapshot while the caller owns the game lock."""
+    """Publish or verify the receipt-bound clean save snapshot while the caller owns the game lock."""
     from tools.lineage_head import _mkdir
 
     _verify_save_manifest(run_dir, receipt)
     save_sha = receipt['save_evidence_ref']['sha256']
-    verify_userdir_digest(userdir, save_sha)
     snapshots = lineage.path / 'save-snapshots'
-    _mkdir(snapshots)
-    sync_directory(lineage.path)
     target = snapshots / save_sha
     if _present(target):
         verify_userdir_digest(target, save_sha)
+        sync_directory(snapshots)
     else:
+        verify_userdir_digest(userdir, save_sha)
+        _mkdir(snapshots)
+        sync_directory(lineage.path)
         with staged_userdir(userdir, snapshots / f'.stage-{save_sha}', save_sha) as stage:
             stage.rename(target)
-    sync_directory(snapshots)
+        sync_directory(snapshots)
     return save_sha
 
 
