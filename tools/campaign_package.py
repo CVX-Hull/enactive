@@ -208,7 +208,13 @@ def verify_target(target: object, initial_files: dict, *, root: Path | None = No
     if file_sha256(launched) != initial_files.get(argv[0]):
         raise ControlError('Target argv[0] must be a frozen initial file')
     canonical_directory(target['cwd'], base)
-    canonical_directory(target['userdir'], base)
+    userdir = canonical_directory(target['userdir'], base)
+    runtime = (base / '.runtime').resolve()
+    if game_lock_path(runtime).is_relative_to(userdir):
+        raise ControlError('Prepared userdir contains the shared game lock')
+    for evidence in (runtime / 'state' / 'computer-sessions', runtime / 'state' / 'lineages'):
+        if userdir.is_relative_to(evidence) or evidence.is_relative_to(userdir):
+            raise ControlError('Prepared userdir overlaps session or lineage evidence')
     _bind_launch(target, launched, base)
     if type(target['env']) is not dict or any(key not in TARGET_ENV or not isinstance(value, str) or len(value) > 8192
                                               for key, value in target['env'].items()):

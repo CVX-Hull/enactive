@@ -87,11 +87,11 @@ def read_history(state: Path) -> bytes:
     return (generation / LEDGER).read_bytes() if generation.exists() else b''
 
 
-def latest_resolutions(state: Path) -> dict[str, dict]:
-    """Latest editorial outcome by hint ID, ordered by ledger position."""
+def _parse_ledger(data: bytes) -> dict[str, dict]:
+    """Validate and index every row of a hint-resolution/2 ledger."""
     rows = {}
     validator = _validator('hint-resolution', 'row')
-    for line in read_history(state).splitlines(keepends=True):
+    for line in data.splitlines(keepends=True):
         if not line.endswith(b'\n'):
             raise ValueError('Invalid hint resolution ledger row')
         row = strict_loads(line)
@@ -101,6 +101,11 @@ def latest_resolutions(state: Path) -> dict[str, dict]:
         rows.pop(row['hint_id'], None)
         rows[row['hint_id']] = row
     return rows
+
+
+def latest_resolutions(state: Path) -> dict[str, dict]:
+    """Latest editorial outcome by hint ID, ordered by ledger position."""
+    return _parse_ledger(read_history(state))
 
 
 def validate_queue(queue: dict) -> dict:
@@ -260,6 +265,30 @@ def _editorial_references_aborted(state: Path, session_id: str, rolled_back_vers
     return False
 
 
+def _validate_editorial_baseline(baseline: object, session_id: str, *,
+                                 expected_history_len: int | None = None) -> tuple[bytes, bytes]:
+    if (not isinstance(baseline, dict)
+            or set(baseline) != {'present', 'ledger', 'queue', 'history_len'}
+            or type(baseline['present']) is not bool
+            or type(baseline['ledger']) is not str
+            or type(baseline['queue']) is not str
+            or type(baseline['history_len']) is not int
+            or baseline['history_len'] < 0
+            or (expected_history_len is not None and baseline['history_len'] != expected_history_len)):
+        raise ValueError(f'invalid or mismatched editorial baseline for aborted session {session_id}')
+    if baseline['present']:
+        ledger_bytes = baseline['ledger'].encode('utf-8')
+        queue_bytes = baseline['queue'].encode('utf-8')
+        _parse_ledger(ledger_bytes)
+        validate_queue(strict_loads(queue_bytes))
+        return ledger_bytes, queue_bytes
+    if baseline['ledger'] != '' or baseline['queue'] != '':
+        raise ValueError(f'invalid absent editorial baseline for aborted session {session_id}')
+    empty_queue = dict(schema=DELAYED_OUTCOME_QUEUE, max_open=MAX_OPEN, max_history=MAX_HISTORY,
+                       max_age_windows=MAX_AGE_WINDOWS, open=[], history=[])
+    return b'', (canonical(empty_queue) + '\n').encode('utf-8')
+
+
 def plan_aborted_editorial_rollback(state: Path, session_id: str, rolled_back_versions: set[str], *,
                                     claim_id: str | None = None) -> tuple[str, dict | None]:
     """Read-only check determining whether `.editorial/` can be rolled back for `session_id`.
@@ -294,11 +323,7 @@ def plan_aborted_editorial_rollback(state: Path, session_id: str, rolled_back_ve
         if not baseline_path.is_file():
             raise ValueError(f'missing editorial baseline for aborted session {session_id}')
         baseline = strict_loads(baseline_path.read_bytes())
-        if (not isinstance(baseline, dict)
-                or set(baseline) != {'present', 'ledger', 'queue', 'history_len'}
-                or type(baseline['history_len']) is not int
-                or baseline['history_len'] != first_commit):
-            raise ValueError(f'invalid or mismatched editorial baseline for aborted session {session_id}')
+        _validate_editorial_baseline(baseline, session_id, expected_history_len=first_commit)
         return 'restore', baseline
     if _editorial_references_aborted(state, session_id, rolled_back_versions):
         raise ValueError(f'editorial state references aborted session {session_id} without a recoverable baseline')
@@ -317,15 +342,8 @@ def apply_aborted_editorial_rollback(state: Path, session_id: str, action: str, 
     assert baseline is not None
     from .containers import discard_staging, write_generation
 
+    ledger_bytes, queue_bytes = _validate_editorial_baseline(baseline, session_id)
     discard_staging(state)
-    if baseline['present']:
-        ledger_bytes = baseline['ledger'].encode('utf-8')
-        queue_bytes = baseline['queue'].encode('utf-8')
-    else:
-        empty_queue = dict(schema=DELAYED_OUTCOME_QUEUE, max_open=MAX_OPEN, max_history=MAX_HISTORY,
-                           max_age_windows=MAX_AGE_WINDOWS, open=[], history=[])
-        ledger_bytes = b''
-        queue_bytes = (canonical(empty_queue) + '\n').encode('utf-8')
     history_bytes = editorial_history_bytes(state, rollback=(session_id, claim_id))
     write_generation({LEDGER: ledger_bytes, QUEUE: queue_bytes, BASELINE_HISTORY: history_bytes},
                      generation, state)

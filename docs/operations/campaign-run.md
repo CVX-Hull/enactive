@@ -378,9 +378,10 @@ and open the gateway URL printed by the supervisor.
 The custodian takes shared exclusion and writes `started.json` before native/DB
 creation. Native inherits the exact shared-lock descriptor/socket, retaining
 exclusion for its own lifetime. After native absence is verified, the custodian writes the ordered `save-manifest.jsonl`
-of the prepared userdir while it still holds the launch lock. Rows are sorted by relative
-path. A directory, including an empty one, has `kind: "dir"` and `path`. A file has
-`kind: "file"`, `path`, `size` and `sha256`. The receipt binds the manifest as
+of the prepared userdir while it still holds the launch lock. The first line is the
+`{"schema":"save-manifest/2"}` header, and subsequent rows are sorted by relative path.
+A directory, including an empty one, has `kind: "dir"` and `path`. A file has
+`kind: "file"`, `path`, `size`, `executable` (boolean) and `sha256`. The receipt binds the manifest as
 `save_evidence_ref`. A resumed successor freezes `expected-save-manifest.jsonl` in
 `initial_files`. Under the launch lock, the custodian verifies the checkpoint, head and active
 launch claim, and that the prepared saves hash to the parent checkpoint's `save_manifest_sha256`,

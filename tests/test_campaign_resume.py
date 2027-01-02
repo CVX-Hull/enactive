@@ -1798,3 +1798,58 @@ def test_recover_aborted_rejects_bogus_receipt_outcome(tmp_path, aborted_success
     put(run / 'watch-terminal.json', term)
     with pytest.raises(ValueError, match='Recovery requires a bound non-Pause receipt'):
         resume.recover_aborted_cli(run, 'Bogus receipt outcome must fail closed', root=tmp_path)
+
+
+def test_verify_target_rejects_userdir_overlapping_lineage_snapshot(tmp_path):
+    from harness.computer.protocol import ControlError
+    from harness.prepared_app import game_lock_path
+    from tools.campaign_package import verify_target
+
+    runtime = tmp_path / '.runtime'
+    snap = runtime / 'state' / 'lineages' / ('a' * 32) / 'save-snapshots' / ('b' * 64)
+    snap.mkdir(parents=True)
+    exe = tmp_path / 'bin' / 'cdda'
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b'#!/bin/sh\n')
+    adapter = tmp_path / 'bin' / 'adapter.dylib'
+    adapter.write_bytes(b'adapter')
+    lock = game_lock_path(runtime)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_bytes(b'')
+    target = dict(
+        executable=dict(path=str(exe), sha256=file_sha256(exe)),
+        adapter=dict(path=str(adapter), sha256=file_sha256(adapter)),
+        argv=[str(exe), '--userdir', str(snap)],
+        cwd=str(tmp_path),
+        userdir=str(snap),
+        env={},
+        lock=str(lock.resolve()),
+    )
+    initial_files = {str(exe): file_sha256(exe)}
+    with pytest.raises(ControlError, match='Prepared userdir overlaps session or lineage evidence'):
+        verify_target(target, initial_files, root=tmp_path)
+
+
+def test_editorial_baseline_preflight_rejects_invalid_queue_before_mutation(tmp_path):
+    from harness.curator import hint_resolutions, session as curator_session
+    from harness.curator.knowledge import Repository
+
+    repo = Repository(tmp_path / 'knowledge', 'cdda')
+    repo.ensure()
+    aborted = 'ab' * 16
+    q0 = hint_resolutions.read_queue(repo.state)
+    curator_session._commit_editorial(repo.state, [], q0, trace_sessions=(aborted,))
+    baseline_path = repo.state / hint_resolutions.BASELINES / f'{aborted}.json'
+    bad = json.loads(baseline_path.read_text())
+    bad['present'] = True
+    bad['queue'] = '{}'
+    baseline_path.write_text(json.dumps(bad), encoding='utf-8')
+    with pytest.raises(ValueError, match='Invalid delayed outcome queue'):
+        hint_resolutions.plan_aborted_editorial_rollback(repo.state, aborted, set())
+    with pytest.raises(ValueError, match='Invalid delayed outcome queue'):
+        hint_resolutions.apply_aborted_editorial_rollback(repo.state, aborted, 'restore', bad)
+    # Also reject non-boolean present or non-empty absent payload.
+    bad_absent = {**bad, 'present': False, 'queue': '{}'}
+    baseline_path.write_text(json.dumps(bad_absent), encoding='utf-8')
+    with pytest.raises(ValueError, match='invalid absent editorial baseline'):
+        hint_resolutions.plan_aborted_editorial_rollback(repo.state, aborted, set())
