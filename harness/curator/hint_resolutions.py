@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from .knowledge import Repository
 
 EDITORIAL = '.editorial'
+BASELINES = 'editorial-baselines'
+BASELINE_HISTORY = 'history.jsonl'
 LEDGER = 'hint-resolutions.jsonl'
 QUEUE = 'delayed-outcomes.json'
 PROPOSALS = 'hint-resolutions.json'
@@ -116,10 +118,142 @@ def atomic_write(path: Path, text: str) -> None:
         temporary = Path(stream.name)
         try:
             stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
             stream.close()
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def _baseline_history_rows(state: Path) -> list[dict]:
+    path = state / BASELINES / BASELINE_HISTORY
+    if not path.exists():
+        return []
+    rows = []
+    for line in path.read_bytes().splitlines(keepends=True):
+        if not line.endswith(b'\n'):
+            raise ValueError('Incomplete editorial baseline history row')
+        if line.strip():
+            row = strict_loads(line)
+            if not isinstance(row, dict) or row.get('action') not in ('commit', 'rollback'):
+                raise ValueError('Invalid editorial baseline history row')
+            rows.append(row)
+    return rows
+
+
+def record_editorial_commit(state: Path, trace_sessions: Sequence[str]) -> None:
+    """Capture a pre-session editorial baseline once per gameplay session and log the commit."""
+    sessions = sorted(set(trace_sessions))
+    baselines = state / BASELINES
+    baselines.mkdir(parents=True, exist_ok=True)
+    if len(sessions) == 1:
+        tsid = sessions[0]
+        baseline_path = baselines / f'{tsid}.json'
+        if not baseline_path.exists():
+            generation = state / EDITORIAL
+            if generation.exists():
+                snapshot = dict(
+                    present=True,
+                    ledger=read_history(state).decode('utf-8'),
+                    queue=(generation / QUEUE).read_text(encoding='utf-8'),
+                )
+            else:
+                snapshot = dict(present=False, ledger='', queue='')
+            atomic_write(baseline_path, canonical(snapshot, sort_keys=True) + '\n')
+    entry = dict(action='commit', trace_sessions=sessions)
+    with (baselines / BASELINE_HISTORY).open('a', encoding='utf-8') as handle:
+        handle.write(canonical(entry, sort_keys=True) + '\n')
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _editorial_references_aborted(state: Path, session_id: str, rolled_back_versions: set[str]) -> bool:
+    if not (state / EDITORIAL).exists():
+        return False
+    prefix = f'{session_id}-'
+    for row in latest_resolutions(state).values():
+        if row.get('publication_version') in rolled_back_versions:
+            return True
+        if any(isinstance(s, str) and s.startswith(prefix) for s in (row.get('source_ids') or ())):
+            return True
+    queue = read_queue(state)
+    for row in (*queue['open'], *queue['history']):
+        if row.get('resolved_in_version') in rolled_back_versions:
+            return True
+        if any(isinstance(s, str) and s.startswith(prefix) for s in (row.get('source_ids') or ())):
+            return True
+        if any(isinstance(s, str) and s.startswith(prefix) for s in (row.get('resolved_citations') or ())):
+            return True
+    return False
+
+
+def plan_aborted_editorial_rollback(state: Path, session_id: str, rolled_back_versions: set[str], *,
+                                    claim_id: str | None = None) -> tuple[str, dict | None]:
+    """Read-only check determining whether `.editorial/` can be rolled back for `session_id`.
+
+    Returns `('noop', None)` when `session_id` made no unrolled editorial changes (or this
+    `claim_id` already completed its rollback), or `('restore', baseline_dict)` when restoring
+    `session_id`'s pre-session editorial baseline is safe. Raises `ValueError` fail-closed if
+    another session committed editorial state after `session_id` or unbaselined aborted
+    editorial references exist.
+    """
+    rows = _baseline_history_rows(state)
+    last_claim_rollback = None
+    if claim_id is not None:
+        for idx, row in enumerate(rows):
+            if row.get('action') == 'rollback' and row.get('session_id') == session_id and row.get('claim_id') == claim_id:
+                last_claim_rollback = idx
+    if last_claim_rollback is not None:
+        later_commits = [r for r in rows[last_claim_rollback + 1:] if r.get('action') == 'commit']
+        if later_commits:
+            raise ValueError(f'editorial state received commits after recovery rollback for claim {claim_id}')
+        return 'noop', None
+    first_commit = None
+    for idx, row in enumerate(rows):
+        if row.get('action') == 'commit' and session_id in (row.get('trace_sessions') or ()):
+            first_commit = idx
+            break
+    if first_commit is not None:
+        for row in rows[first_commit:]:
+            if row.get('action') == 'commit' and row.get('trace_sessions') != [session_id]:
+                raise ValueError(f'editorial state has commits from another session after {session_id}')
+        baseline_path = state / BASELINES / f'{session_id}.json'
+        if not baseline_path.is_file():
+            raise ValueError(f'missing editorial baseline for aborted session {session_id}')
+        baseline = strict_loads(baseline_path.read_bytes())
+        if not isinstance(baseline, dict) or set(baseline) != {'present', 'ledger', 'queue'}:
+            raise ValueError(f'invalid editorial baseline for aborted session {session_id}')
+        return 'restore', baseline
+    if _editorial_references_aborted(state, session_id, rolled_back_versions):
+        raise ValueError(f'editorial state references aborted session {session_id} without a recoverable baseline')
+    return 'noop', None
+
+
+def apply_aborted_editorial_rollback(state: Path, session_id: str, action: str, baseline: dict | None, *,
+                                     claim_id: str | None = None) -> None:
+    """Atomically apply a preflighted editorial rollback under the repository writer lock."""
+    if action == 'noop':
+        return
+    assert baseline is not None
+    from .containers import discard_staging, write_generation
+    import shutil
+
+    generation = state / EDITORIAL
+    discard_staging(state)
+    if baseline['present']:
+        write_generation({LEDGER: baseline['ledger'].encode('utf-8'),
+                          QUEUE: baseline['queue'].encode('utf-8')},
+                         generation, state)
+    elif generation.exists():
+        shutil.rmtree(generation)
+    baselines = state / BASELINES
+    baselines.mkdir(parents=True, exist_ok=True)
+    entry = dict(action='rollback', session_id=session_id, claim_id=claim_id)
+    with (baselines / BASELINE_HISTORY).open('a', encoding='utf-8') as handle:
+        handle.write(canonical(entry, sort_keys=True) + '\n')
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def collect(directory: Path, refused: list[Refusal]) -> list[dict]:

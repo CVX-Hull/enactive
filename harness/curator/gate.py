@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import fcntl
 import json
 import math
+import os
 from pathlib import Path
 import re
 import time
@@ -17,7 +18,7 @@ from harness.contracts import CURATOR_COVERAGE as COVERAGE, CURATOR_GATE as VERD
 from harness.jsonio import strict_loads
 from harness.watch_terminal import MAX_SAFE_INT
 
-from . import check, temporal
+from . import check, hint_resolutions, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
 from .knowledge import SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata, parse_records
 
@@ -133,28 +134,63 @@ def _tagged_recovery_claim(message: bytes) -> str | None:
     return None
 
 
+def _read_journal_prefix(repo: Repository) -> tuple[list[dict], int, bool]:
+    """Read valid journal rows; report `(rows, valid_end_offset, has_torn_tail)` when only the
+    very last line is incomplete or corrupted so `_recovered_journal` can repair a torn restore append."""
+    path = repo.state / 'gate.jsonl'
+    rows: list[dict] = []
+    offset = 0
+    try:
+        with path.open('rb') as stream:
+            data = stream.read()
+    except FileNotFoundError:
+        return [], 0, False
+    except OSError as error:
+        raise KnowledgeError('unsupported active gate journal; use fresh state') from error
+    lines = data.splitlines(keepends=True)
+    for idx, line in enumerate(lines):
+        is_last = idx == len(lines) - 1
+        if not line.endswith(b'\n'):
+            if is_last:
+                return rows, offset, True
+            raise KnowledgeError('unsupported active gate journal; use fresh state')
+        if line.strip():
+            try:
+                row = strict_loads(line)
+                _validate_verdict(row, len(rows) + 1)
+            except (ValueError, RecursionError, UnicodeError) as error:
+                if is_last:
+                    return rows, offset, True
+                raise KnowledgeError('unsupported active gate journal; use fresh state') from error
+            rows.append(row)
+        offset += len(line)
+    return rows, offset, False
+
+
 def _recovered_journal(repo: Repository) -> list[dict]:
     """The journal, with the newest tag's restore row appended first when a writer stopped between tagging that
-    restore and appending its row. Called under the writer lock before every append, so at most the newest tag can
-    lack its row. The tag's recorded `seq` is the position its restore was allocated: when a row already holds
-    that position it must be this restore's own row (same operation and restore record, `published`, or
-    `unknown` when the writer could not confirm the tag), and when the position is vacant it is the next journal
-    position and the recovered row is appended there; any other state is incompatible. The next restore therefore
-    never reuses a tagged sequence."""
-    rows = journal(repo)
+    restore and appending its row (or left a torn trailing line while appending it). Called under the writer
+    lock before every append, so at most the newest tag can lack its row."""
+    rows, valid_offset, torn_tail = _read_journal_prefix(repo)
     if not (repo.path / '.git').exists():
+        if torn_tail:
+            raise KnowledgeError('unsupported active gate journal; use fresh state')
         return rows
     current = _git(repo.path, 'for-each-ref', '--sort=-v:refname', '--count=1', '--format=%(refname:strip=2)',
                    'refs/tags/v*').decode().strip()
     if not _VERSION.fullmatch(current):
+        if torn_tail:
+            raise KnowledgeError('unsupported active gate journal; use fresh state')
         return rows
     message = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{current}')
     target, record = tagged_restore(message)
     if target is None:
+        if torn_tail:
+            raise KnowledgeError('unsupported active gate journal; use fresh state')
         return rows
     fields = dict(line.split(': ', 1) for line in message.decode().splitlines() if ': ' in line)
     seq = record['seq']
-    if seq <= len(rows):
+    if not torn_tail and seq <= len(rows):
         held = rows[seq - 1]
         if (held['operation'] == 'restore' and held['status'] in ('published', 'unknown')
                 and held['operation_id'] == fields.get('operation') and held['restore'] == record
@@ -170,8 +206,20 @@ def _recovered_journal(repo: Repository) -> list[dict]:
         _validate_verdict(row, record['seq'])
     except ValueError as error:
         raise KnowledgeError(f'{current}: tagged restore commit cannot be recovered') from error
-    with (repo.state / 'gate.jsonl').open('a', encoding='utf-8') as handle:
-        handle.write(json.dumps(row, ensure_ascii=False) + '\n')
+    journal_path = repo.state / 'gate.jsonl'
+    encoded = (json.dumps(row, ensure_ascii=False) + '\n').encode('utf-8')
+    if torn_tail:
+        with journal_path.open('r+b') as handle:
+            handle.seek(valid_offset)
+            handle.truncate(valid_offset)
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+    else:
+        with journal_path.open('ab') as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
     return [*rows, row]
 
 
@@ -435,59 +483,69 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         current_num = int(current[1:])
         if current_num < target_num:
             raise KnowledgeError(f'current version {current} precedes target {target}')
-        if current_num == target_num:
-            return dict(schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
-                        base_version=current, restored_from=target, version=current,
-                        submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
-        session_prefix = f'{session_id}-'
-        prior_sessions: dict[str, dict] = {}
-        for num in range(0, target_num + 1):
-            prov = strict_loads(snapshots[f'v{num}']['provenance.json'].decode('utf-8'), KnowledgeError)
-            for sid, meta in (prov.get('sessions') or {}).items():
-                prior_sessions.setdefault(sid, meta)
-        for num in range(target_num + 1, current_num + 1):
-            ver, prev_ver = f'v{num}', f'v{num - 1}'
-            msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
-            restored_target = tagged_restore(msg)[0]
-            if restored_target is not None:
-                if (claim_id is not None and _tagged_recovery_claim(msg) == claim_id
-                        and restored_target == target):
-                    if num == current_num and target_files == current_files:
-                        return dict(schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
-                                    base_version=current, restored_from=target, version=current,
-                                    submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
-                    raise KnowledgeError(f'{ver}: subsequent publication followed recovery restore for claim {claim_id}')
-                raise KnowledgeError(f'{ver}: intervening restore cannot be overwritten by aborted-session recovery')
-            trace_sessions = _tagged_trace_sessions(msg)
-            if trace_sessions != [session_id]:
-                raise KnowledgeError(
-                    f'{ver}: publication is not attributed exclusively to aborted session {session_id}')
-            prev_prov = strict_loads(snapshots[prev_ver]['provenance.json'].decode('utf-8'), KnowledgeError)
-            cur_prov = strict_loads(snapshots[ver]['provenance.json'].decode('utf-8'), KnowledgeError)
-            prev_sessions = prev_prov.get('sessions') or {}
-            cur_sessions = cur_prov.get('sessions') or {}
-            for sid, meta in prev_sessions.items():
-                if sid != session_id and cur_sessions.get(sid) != meta:
-                    raise KnowledgeError(f'{ver}: modified or deleted provenance for session {sid}')
-            for sid, meta in cur_sessions.items():
-                if sid != session_id and prev_sessions.get(sid) != meta and prior_sessions.get(sid) != meta:
-                    raise KnowledgeError(f'{ver}: contains publication from another session {sid}')
-            prev_frames = prev_prov.get('frames') or {}
-            cur_frames = cur_prov.get('frames') or {}
-            for fid, meta in prev_frames.items():
-                if not fid.startswith(session_prefix) and cur_frames.get(fid) != meta:
-                    raise KnowledgeError(f'{ver}: modified or deleted frame provenance {fid}')
-            for fid, meta in cur_frames.items():
-                if not fid.startswith(session_prefix) and prev_frames.get(fid) != meta:
-                    raise KnowledgeError(f'{ver}: contains frame from another session {fid}')
-            for row in parse_records(snapshots[ver]['facts.jsonl']):
-                if row.get('published_in') == ver and row.get('record') == 'fact':
-                    for citation in row.get('citations') or ():
-                        if not isinstance(citation, str):
-                            raise KnowledgeError(f'{ver}: fact cites non-string frame')
-                        if not citation.startswith(session_prefix) and citation not in prev_frames:
-                            raise KnowledgeError(f'{ver}: fact cites frame outside aborted session')
-        if target_files == current_files:
+        rolled_back_versions = {f'v{num}' for num in range(target_num + 1, current_num + 1)}
+        already_restored = current_num == target_num
+        if not already_restored:
+            session_prefix = f'{session_id}-'
+            prior_sessions: dict[str, dict] = {}
+            for num in range(0, target_num + 1):
+                prov = strict_loads(snapshots[f'v{num}']['provenance.json'].decode('utf-8'), KnowledgeError)
+                for sid, meta in (prov.get('sessions') or {}).items():
+                    prior_sessions.setdefault(sid, meta)
+            for num in range(target_num + 1, current_num + 1):
+                ver, prev_ver = f'v{num}', f'v{num - 1}'
+                msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
+                restored_target = tagged_restore(msg)[0]
+                if restored_target is not None:
+                    if (claim_id is not None and _tagged_recovery_claim(msg) == claim_id
+                            and restored_target == target):
+                        if num == current_num and target_files == current_files:
+                            already_restored = True
+                            break
+                        raise KnowledgeError(f'{ver}: subsequent publication followed recovery restore for claim {claim_id}')
+                    raise KnowledgeError(f'{ver}: intervening restore cannot be overwritten by aborted-session recovery')
+                trace_sessions = _tagged_trace_sessions(msg)
+                if trace_sessions != [session_id]:
+                    raise KnowledgeError(
+                        f'{ver}: publication is not attributed exclusively to aborted session {session_id}')
+                prev_prov = strict_loads(snapshots[prev_ver]['provenance.json'].decode('utf-8'), KnowledgeError)
+                cur_prov = strict_loads(snapshots[ver]['provenance.json'].decode('utf-8'), KnowledgeError)
+                prev_sessions = prev_prov.get('sessions') or {}
+                cur_sessions = cur_prov.get('sessions') or {}
+                for sid, meta in prev_sessions.items():
+                    if sid != session_id and cur_sessions.get(sid) != meta:
+                        raise KnowledgeError(f'{ver}: modified or deleted provenance for session {sid}')
+                for sid, meta in cur_sessions.items():
+                    if sid != session_id and prev_sessions.get(sid) != meta and prior_sessions.get(sid) != meta:
+                        raise KnowledgeError(f'{ver}: contains publication from another session {sid}')
+                prev_frames = prev_prov.get('frames') or {}
+                cur_frames = cur_prov.get('frames') or {}
+                for fid, meta in prev_frames.items():
+                    if not fid.startswith(session_prefix) and cur_frames.get(fid) != meta:
+                        raise KnowledgeError(f'{ver}: modified or deleted frame provenance {fid}')
+                for fid, meta in cur_frames.items():
+                    if not fid.startswith(session_prefix) and prev_frames.get(fid) != meta:
+                        raise KnowledgeError(f'{ver}: contains frame from another session {fid}')
+                for row in parse_records(snapshots[ver]['facts.jsonl']):
+                    if row.get('published_in') == ver and row.get('record') == 'fact':
+                        for citation in row.get('citations') or ():
+                            if not isinstance(citation, str):
+                                raise KnowledgeError(f'{ver}: fact cites non-string frame')
+                            if not citation.startswith(session_prefix) and citation not in prev_frames:
+                                raise KnowledgeError(f'{ver}: fact cites frame outside aborted session')
+        try:
+            editorial_action, editorial_baseline = hint_resolutions.plan_aborted_editorial_rollback(
+                repo.state, session_id, rolled_back_versions, claim_id=claim_id,
+            )
+        except (OSError, ValueError, RecursionError) as error:
+            raise KnowledgeError(f'editorial rollback check failed: {error}') from error
+        if already_restored or target_files == current_files:
+            try:
+                hint_resolutions.apply_aborted_editorial_rollback(
+                    repo.state, session_id, editorial_action, editorial_baseline, claim_id=claim_id,
+                )
+            except (OSError, ValueError, RecursionError) as error:
+                raise KnowledgeError(f'editorial rollback failed: {error}') from error
             return dict(schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
                         base_version=current, restored_from=target, version=current,
                         submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
@@ -512,9 +570,18 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         try:
             with (repo.state / 'gate.jsonl').open('a', encoding='utf-8') as handle:
                 handle.write(json.dumps(result, ensure_ascii=False) + '\n')
+                handle.flush()
+                os.fsync(handle.fileno())
         except OSError:
             result['status'] = 'unknown'
             result['diagnostics'].append('result reporting failed')
+        if result['status'] == 'published':
+            try:
+                hint_resolutions.apply_aborted_editorial_rollback(
+                    repo.state, session_id, editorial_action, editorial_baseline, claim_id=claim_id,
+                )
+            except (OSError, ValueError, RecursionError) as error:
+                raise KnowledgeError(f'editorial rollback failed: {error}') from error
         return result
 
 

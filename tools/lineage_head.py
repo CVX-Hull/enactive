@@ -561,7 +561,13 @@ class Lineage:
         files = profile.get('files')
         if not isinstance(files, dict) or files.get('delivered-knowledge.json') != file_sha256(delivered_path):
             raise ValueError('Frozen delivered-knowledge.json disagrees with recovery manifest')
-        delivered = boundary.read_json_object(delivered_path, 'delivered-knowledge/7')
+        from harness.player.contracts import PlayerError
+        from harness.player.knowledge import Knowledge
+
+        try:
+            delivered = Knowledge(delivered_path).value
+        except (OSError, ValueError, RecursionError, PlayerError) as exc:
+            raise ValueError(f'Frozen delivered-knowledge.json is invalid: {exc}') from exc
 
         from harness.curator.knowledge import Repository
         from tools.curator_host import live_runner

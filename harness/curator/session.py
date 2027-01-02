@@ -366,9 +366,12 @@ def _stage_workbench(workspace: Path) -> None:
     shutil.copyfile(hint_resolutions.SCHEMAS / name, schemas / name)
 
 
-def _commit_editorial(state: Path, rows: list[dict], queue: dict) -> None:
+def _commit_editorial(state: Path, rows: list[dict], queue: dict,
+                      trace_sessions: tuple[str, ...] = ()) -> None:
     """Publish the resolution history and its derived queue under the session lock."""
     hint_resolutions.validate_queue(queue)
+    if trace_sessions:
+        hint_resolutions.record_editorial_commit(state, trace_sessions)
     generation = state / hint_resolutions.EDITORIAL
     history = hint_resolutions.read_history(state)
     additions = ''.join(canonical(row) + '\n' for row in rows).encode()
@@ -729,7 +732,8 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                 current_queue, session_id, session_kind, player_hints,
                 worlds or {}, prior, rows, facts, set(window_frames),
                 active_world=active_world, age=not prefix_closeout)
-            _commit_editorial(repo.state, rows, queue)
+            trace_session_ids = tuple(sorted(getattr(window_frames, 'sessions', ())))
+            _commit_editorial(repo.state, rows, queue, trace_sessions=trace_session_ids)
             editorial_rows = rows
             delayed = summary
         except (OSError, ValueError, RecursionError) as exc:

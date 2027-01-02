@@ -924,7 +924,8 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
 @pytest.mark.parametrize('mode', [
     'clean', 'userdir-drift', 'missing-save-manifest', 'preexisting-archive', 'operator-restore',
     'operator-restore-same-bytes', 'missing-repo', 'hygiene-retag', 'restated-supersession',
-    'cross-lineage-world-article', 'retry-after-own-restore', 'two-successive-recoveries',
+    'cross-lineage-world-article', 'editorial-rollback', 'large-delivered-knowledge',
+    'torn-gate-journal', 'retry-after-own-restore', 'two-successive-recoveries',
 ])
 def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path, mode):
     import shutil
@@ -997,9 +998,21 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
     run = parent_run.with_name('aborted')
     run.mkdir()
     (run / 'curator-runner-config.json').write_bytes(curator_cfg_path.read_bytes())
-    delivered = dict(schema='delivered-knowledge/7', version='v1', commit=repo.tag_commit('v1'),
-                     repository_id='r', coverage=None, facts=[], articles=[], frame_clocks={}, history={})
-    put(run / 'delivered-knowledge.json', delivered)
+    delivered = dict(
+        schema='delivered-knowledge/7', version='v1', commit=repo.tag_commit('v1'),
+        repository_id='0' * 40,
+        coverage=dict(schema='curator-coverage/2', session='s01', actor='actor-1', last_step=1),
+        facts=[], articles=[], frame_clocks={},
+        history=dict(replaced={}, ended=[], retracted=[], retirement_evidence_candidates={}),
+        archive=dict(records=[]),
+    )
+    if mode == 'large-delivered-knowledge':
+        # Pad valid JSON past 1 MiB to match real large delivered-knowledge/7 exports.
+        (run / 'delivered-knowledge.json').write_text(
+            json.dumps(delivered) + (' ' * (1_150_000)) + '\n', encoding='utf-8',
+        )
+    else:
+        put(run / 'delivered-knowledge.json', delivered)
     with socket.socket() as gw:
         gw.bind(('127.0.0.1', 0))
         port = gw.getsockname()[1]
@@ -1182,6 +1195,69 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         assert [r['id'] for r in repo.records('v3')] == ['parent-fact']
         assert (userdir / 'save/parent').read_bytes() == b'clean'
         return
+    if mode == 'torn-gate-journal':
+        # Simulate a crash that leaves a torn partial trailing line in gate.jsonl after tagging v3.
+        first = gate.restore_aborted_session(
+            repo, target='v1', session_id=aborted_session, lineage='l', claim_id=binding['claim_id'],
+        )
+        assert first['status'] == 'published' and first['version'] == 'v3'
+        journal_path = repo.state / 'gate.jsonl'
+        raw = journal_path.read_bytes()
+        lines = raw.splitlines(keepends=True)
+        journal_path.write_bytes(b''.join(lines[:-1]) + lines[-1][:25])
+        result = resume.recover_aborted_cli(run, 'Roll back after torn gate append', root=tmp_path)
+        assert result['action'] == 'recovered_aborted'
+        assert repo.published() == 'v3'
+        assert gate.journal(repo)[-1]['version'] == 'v3'
+        assert (userdir / 'save/parent').read_bytes() == b'clean'
+        return
+    if mode == 'editorial-rollback':
+        # Parent seeds open question q1; aborted admission resolves q1 against v2 and seeds q2.
+        # Recovery must restore .editorial/ so q1 is open again and q2 is removed.
+        from harness.curator import hint_resolutions, session as curator_session
+        parent_hint = dict(
+            hint_id='1' * 32, kind='question', about=['shelter'], text='Where is clean water?',
+            source_ids=[f'{parent_session}-1'],
+        )
+        q0 = hint_resolutions.read_queue(repo.state)
+        r_parent, f_parent = hint_resolutions.resolve(
+            repo, 's01', (parent_hint,), [], {}, [], worlds={'1' * 32: 'w'}, active_world='w',
+            session_kind='admission', queue=q0,
+        )
+        q1, _ = hint_resolutions.advance(
+            q0, 's01', 'admission', (parent_hint,), {'1' * 32: 'w'}, {}, r_parent, f_parent,
+            {f'{parent_session}-1'}, active_world='w',
+        )
+        curator_session._commit_editorial(repo.state, r_parent, q1, trace_sessions=(parent_session,))
+        assert [row['hint_id'] for row in hint_resolutions.read_queue(repo.state)['open']] == ['1' * 32]
+        aborted_hint = dict(
+            hint_id='2' * 32, kind='question', about=['shelter'], text='Question from aborted timeline?',
+            source_ids=[f'{aborted_session}-1'],
+        )
+        prior = hint_resolutions.latest_resolutions(repo.state)
+        q_cur = hint_resolutions.read_queue(repo.state)
+        proposal = dict(
+            hint_id='1' * 32, about=['shelter'], outcome='incorporated',
+            publication_version='v2', fact_ids=['aborted-fact'],
+        )
+        r_aborted, f_aborted = hint_resolutions.resolve(
+            repo, 's02', (aborted_hint,), [proposal], prior, [], worlds={'2' * 32: 'w'}, active_world='w',
+            session_kind='admission', queue=q_cur,
+        )
+        q2, _ = hint_resolutions.advance(
+            q_cur, 's02', 'admission', (aborted_hint,), {'2' * 32: 'w'}, prior, r_aborted, f_aborted,
+            {f'{aborted_session}-1'}, active_world='w',
+        )
+        curator_session._commit_editorial(repo.state, r_aborted, q2, trace_sessions=(aborted_session,))
+        assert [row['hint_id'] for row in hint_resolutions.read_queue(repo.state)['open']] == ['2' * 32]
+        result = resume.recover_aborted_cli(run, 'Roll back aborted admission and editorial state', root=tmp_path)
+        assert result['action'] == 'recovered_aborted'
+        assert repo.published() == 'v3'
+        restored_q = hint_resolutions.read_queue(repo.state)
+        assert [row['hint_id'] for row in restored_q['open']] == ['1' * 32]
+        assert '2' * 32 not in {row['hint_id'] for row in restored_q['open'] + restored_q['history']}
+        assert hint_resolutions.latest_resolutions(repo.state)['1' * 32]['outcome'] == 'open'
+        return
     if mode == 'missing-repo':
         shutil.rmtree(repo.path)
         with pytest.raises(ValueError, match='Curator repository is missing'):
@@ -1228,8 +1304,14 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         run_b = parent_run.with_name('aborted-b')
         run_b.mkdir()
         (run_b / 'curator-runner-config.json').write_bytes(curator_cfg_path.read_bytes())
-        delivered_b = dict(schema='delivered-knowledge/7', version='v3', commit=repo.tag_commit('v3'),
-                           repository_id='r', coverage=None, facts=[], articles=[], frame_clocks={}, history={})
+        delivered_b = dict(
+            schema='delivered-knowledge/7', version='v3', commit=repo.tag_commit('v3'),
+            repository_id='0' * 40,
+            coverage=dict(schema='curator-coverage/2', session='s01', actor='actor-1', last_step=1),
+            facts=[], articles=[], frame_clocks={},
+            history=dict(replaced={}, ended=[], retracted=[], retirement_evidence_candidates={}),
+            archive=dict(records=[]),
+        )
         put(run_b / 'delivered-knowledge.json', delivered_b)
         put(run_b / 'manifest.json', dict(schema=resume.MANIFEST_SCHEMA, session=aborted_b,
             source_commit='f' * 40, target=dict(userdir=str(userdir)), port=port,
