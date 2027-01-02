@@ -447,19 +447,32 @@ for await (const line of rl) {
               break;
             }
           } else if (!reaffirmedKnown && !provenNotReaffirmed.has(item.id)) {
-            // Host telemetry omits args.reaffirm_refs; if reaffirming this retained ref against
-            // this arm's adopted knowledge would fail or alter its pinned target/stamp, fail closed.
-            try {
-              const probe = ev.pin(pinInput, true);
-              if (probe.id !== ref.id || JSON.stringify(probe.stamp ?? null) !== JSON.stringify(ref.stamp ?? null)) {
+            // Host telemetry omits args.reaffirm_refs. First check whether the recorded host could
+            // have reaffirmed this ref (producing the same ref.id); if not, it was an ordinary
+            // retention and no counterfactual reaffirmation probe is needed.
+            let recCouldReaffirm = true;
+            if (req.recPath) {
+              const recEv = makeEvidence(load(req.recPath), req);
+              try {
+                const recPin = recEv.pin(pinInput, true);
+                if (recPin.id !== ref.id) recCouldReaffirm = false;
+              } catch {
+                recCouldReaffirm = false;
+              }
+            }
+            if (recCouldReaffirm) {
+              try {
+                const probe = ev.pin(pinInput, true);
+                if (probe.id !== ref.id || JSON.stringify(probe.stamp ?? null) !== JSON.stringify(ref.stamp ?? null)) {
+                  ok = false;
+                  break;
+                }
+              } catch {
                 ok = false;
                 break;
               }
-              nextRefs.push(ref);
-            } catch {
-              ok = false;
-              break;
             }
+            nextRefs.push(ref);
           } else {
             nextRefs.push(ref);
           }
@@ -1312,7 +1325,8 @@ def capacity_warning_line(room, *, first, has_handoff, control_active=False, has
 
 
 def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, accrued: int,
-                                 reaffirmed_ids=None) -> dict | None:
+                                 reaffirmed_ids=None, *,
+                                 keep_carried_for_validation: bool = False) -> dict | None:
     """Apply a recorded update_plan transition (prev_rec -> next_rec) onto a counterfactual arm's carried board."""
     if not all(isinstance(d, dict) and isinstance(d.get('items'), list) and 'cut_count' in d and 'revision' in d
                for d in (carried, prev_rec, next_rec)):
@@ -1381,9 +1395,7 @@ def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, 
                 retained_on_rec = p_rec is not None and p_rec.get('track') == rec_ref.get('track')
                 rec_stamp_unchanged = retained_on_rec and p_rec.get('stamp') == rec_ref.get('stamp')
                 if retained_on_arm and rec_stamp_unchanged and not explicitly_reaffirmed:
-                    if p_carried == rec_ref:
-                        reconciled_refs.append(p_carried)
-                    elif proven_not_reaffirmed:
+                    if p_carried == rec_ref or proven_not_reaffirmed or keep_carried_for_validation:
                         reconciled_refs.append(p_carried)
                     else:
                         return None
@@ -3057,6 +3069,7 @@ def simulate(history, encodings, arm, calibration):
                                 _reconcile_update_plan_state(
                                     carried_ws_state, prev_step_ws, next_step_ws, step_acc,
                                     reaffirmed_ids=history.plan_reaffirmed_ids.get(ord_i),
+                                    keep_carried_for_validation=(last_delivered_version != prev_recorded_version),
                                 )
                                 if carried_ws_state is not None else None
                             )
@@ -3113,15 +3126,31 @@ def simulate(history, encodings, arm, calibration):
                 new_blocks = list(boundary.turn.blocks)
                 new_results = list(boundary.turn.results)
                 plan_fail_reason = None
+                prev_validated_state = None
+                prev_validated_changed = False
                 for block_idx, batch_res_idx, flat_res_idx, up_ord, up_omitted, up_issued in boundary.turn.update_plan_slots:
-                    arm_state = eff_ws_by_ordinal.get(up_ord) if up_ord is not None else None
-                    prev_arm_state = prev_ws_by_ordinal.get(up_ord) if up_ord is not None else None
+                    rec_prev_ws = ws_reader_fn(up_ord - 1) if (callable(ws_reader_fn) and isinstance(up_ord, int) and up_ord > 0) else None
+                    rec_next_ws = ws_reader_fn(up_ord) if (callable(ws_reader_fn) and isinstance(up_ord, int)) else None
+                    if prev_validated_changed and prev_validated_state is not None:
+                        prev_arm_state = prev_validated_state
+                        arm_state = _reconcile_update_plan_state(
+                            prev_arm_state, rec_prev_ws, rec_next_ws, 0,
+                            reaffirmed_ids=history.plan_reaffirmed_ids.get(up_ord),
+                            keep_carried_for_validation=(last_delivered_version != prev_recorded_version),
+                        )
+                        if arm_state is None:
+                            plan_fail_reason = 'diverged-working-state-plan'
+                            break
+                        eff_ws_by_ordinal[up_ord] = arm_state
+                        if up_ord == last_ws_ordinal:
+                            carried_ws_state = arm_state
+                    else:
+                        arm_state = eff_ws_by_ordinal.get(up_ord) if up_ord is not None else None
+                        prev_arm_state = prev_ws_by_ordinal.get(up_ord) if up_ord is not None else None
                     if last_delivered_version != prev_recorded_version:
                         if not callable(validate_refs_fn) or arm_state is None or last_delivered_version is None:
                             plan_fail_reason = 'diverged-update-plan-evidence'
                             break
-                        rec_prev_ws = ws_reader_fn(up_ord - 1) if (callable(ws_reader_fn) and isinstance(up_ord, int) and up_ord > 0) else None
-                        rec_next_ws = ws_reader_fn(up_ord) if (callable(ws_reader_fn) and isinstance(up_ord, int)) else None
                         rec_prev_act = _active_item(rec_prev_ws)
                         rec_next_act = _active_item(rec_next_ws)
                         proven_not_reaffirmed = (
@@ -3147,8 +3176,10 @@ def simulate(history, encodings, arm, calibration):
                             arm_state = validated_state
                             eff_ws_by_ordinal[up_ord] = arm_state
                             ws_diverged = True
+                            prev_validated_changed = True
                             if up_ord == last_ws_ordinal:
                                 carried_ws_state = arm_state
+                    prev_validated_state = arm_state
                     new_text = (
                         plan_proj_fn(last_delivered_version, arm_state, up_omitted, issued_sources=up_issued)
                         if callable(plan_proj_fn) and arm_state is not None and last_delivered_version is not None

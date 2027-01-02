@@ -3937,5 +3937,105 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
                 3, ws_ev1_both, ws_ev2_replaced, reaffirmed_ids=None, recorded_version=4,
             )
             assert ok_split_drop is True and st_split is not None
+            # Retained fact-v1 under recorded split replacement v4 (where recorded host cannot reaffirm
+            # fact-v1) against counterfactual v2 (where reaffirming WOULD rewrite fact-v1 -> fact-v2):
+            # ordinary retention is unambiguous -> valid!
+            ok_split_retain, st_split_retain = rr_res.validate_plan_refs(
+                2, ws_ev1_pinned, ws_ev2_retained, reaffirmed_ids=None, recorded_version=4,
+            )
+            assert ok_split_retain is True and st_split_retain is not None
         finally:
             rr_res.close()
+
+        # 90. Two sequential update_plan calls in a single response (pinning then retaining a state_key
+        # whose reading differs between recorded v1 and counterfactual v0) chain the validated arm stamp
+        # from the first update into the second so simulation completes cleanly.
+        sk_dir = Path(td) / 'two-update-plan-same-turn'
+        sk_dir.mkdir()
+        k_sk0 = dict(
+            empty_knowledge(), version='v0', commit='1' * 40, repository_id='2' * 40,
+            facts=[dict(
+                _valid_fact('sk-reading-0', 'Water jug holds 2 units.', 1),
+                statement_kind='state', state_key='water-level',
+            )],
+        )
+        k_sk1 = dict(
+            empty_knowledge(), version='v1', commit='3' * 40, repository_id='2' * 40,
+            facts=[dict(
+                _valid_fact('sk-reading-1', 'Water jug holds 5 units.', 2),
+                statement_kind='state', state_key='water-level',
+            )],
+        )
+        (sk_dir / 'v0.json').write_text(json.dumps(k_sk0), encoding='utf-8')
+        (sk_dir / 'v1.json').write_text(json.dumps(k_sk1), encoding='utf-8')
+        _sp.run(
+            [
+                'node', '--input-type=module', '-e',
+                (
+                    "import { readFileSync } from 'node:fs';"
+                    "import { pathToFileURL } from 'node:url';"
+                    "const { validateKnowledge } = await import(pathToFileURL(process.argv[1]).href);"
+                    "for (const p of process.argv.slice(2)) validateKnowledge(JSON.parse(readFileSync(p, 'utf8')));"
+                ),
+                str(k_mjs), str(sk_dir / 'v0.json'), str(sk_dir / 'v1.json'),
+            ],
+            check=True,
+        )
+        sk_probe_res = SnapshotUpdateResolver({0: sk_dir / 'v0.json', 1: sk_dir / 'v1.json'}, {})
+        try:
+            ws_sk0 = dict(
+                schema='player-working-state/5', cut_count=0, active_unchanged_cuts=0, revision=0,
+                next_id=1, aim=None, situation='Start.', items=[], recent_closed=[],
+            )
+            ws_sk1_unpinned = dict(
+                schema='player-working-state/5', cut_count=0, active_unchanged_cuts=0, revision=1,
+                next_id=2, aim=None, situation='Pinned water-level.',
+                items=[dict(
+                    id='p1', text='Track water', status='active',
+                    ready_when=None, abandon_when=None, parked_at_cut=None,
+                    progress=dict(decisions=0, rewrites=0, cuts=0),
+                    refs=[dict(kind='state_key', id='water-level', track='value')],
+                )],
+                recent_closed=[],
+            )
+            ok_sk1, ws_sk1_rec = sk_probe_res.validate_plan_refs(1, ws_sk0, ws_sk1_unpinned)
+            assert ok_sk1 is True and ws_sk1_rec is not None
+            ws_sk2_rec = dict(ws_sk1_rec, revision=2, situation='Retained water-level in second call.')
+            sk_plan1 = sk_probe_res.plan_projection(1, ws_sk1_rec)
+            sk_plan2 = sk_probe_res.plan_projection(1, ws_sk2_rec)
+            assert sk_plan1 is not None and sk_plan2 is not None
+        finally:
+            sk_probe_res.close()
+        (sk_dir / 'ws0.json').write_text(json.dumps(ws_sk0), encoding='utf-8')
+        (sk_dir / 'ws1.json').write_text(json.dumps(dict(ordinal=1, cause='update_plan', state=ws_sk1_rec)), encoding='utf-8')
+        (sk_dir / 'ws2.json').write_text(json.dumps(dict(ordinal=2, cause='update_plan', state=ws_sk2_rec)), encoding='utf-8')
+        sk_resolver = SnapshotUpdateResolver(
+            {0: sk_dir / 'v0.json', 1: sk_dir / 'v1.json'},
+            {0: sk_dir / 'ws0.json', 1: sk_dir / 'ws1.json', 2: sk_dir / 'ws2.json'},
+            opening_ordinal=0, opening_version=0,
+        )
+        try:
+            sk_part1 = dict(text_part('tool', 'tool_result_text', sk_plan1), tool_call_id='sk-up-1', tool='update_plan')
+            sk_part2 = dict(text_part('tool', 'tool_result_text', sk_plan2), tool_call_id='sk-up-2', tool='update_plan')
+            sk_turn_two = Turn(
+                [text_part('assistant', 'text', 'two plan updates'),
+                 Batch([Result(sk_part1, [], []), Result(sk_part2, [], [])])],
+                (), 16, [(epr_chars(sk_plan1), []), (epr_chars(sk_plan2), [])],
+                update_plan_slots=((1, 0, 0, 1, (), ()), (1, 1, 1, 2, (), ())),
+            )
+            sk_b0 = replace(pre_hist.boundaries[0], request_id='sk-r1', version=0, commit_ordinal=0,
+                            staged_coverage={0: None}, version_arrived=False, attempts=[])
+            sk_b1 = replace(sk_b0, request_id='sk-r2', version=1, commit_ordinal=0,
+                            turn=Turn([text_part('assistant', 'text', 'a' * 206_500)], (operation_id(72),), 206_500, [(0, [])]),
+                            update_parts=[big_upd], staged_coverage={0: None, 1: operation_id(72)}, version_arrived=True)
+            sk_b2 = replace(sk_b0, request_id='sk-r3', version=1, commit_ordinal=2,
+                            turn=sk_turn_two, update_parts=[], staged_coverage={0: None, 1: operation_id(72)}, version_arrived=False)
+            sk_h = replace(
+                pre_hist, hard_limit=110_000, context_reserve_tokens=50_000, max_tokens=1_000,
+                opening_version=0, unmatched_pre_dispatch_stop=None,
+                boundaries=[sk_b0, sk_b1, sk_b2], update_resolver=sk_resolver,
+            )
+            sk_res = simulate(sk_h, pre_enc, (59, 20), wm_cal)
+            assert sk_res['comparison_status'] == 'complete', sk_res
+        finally:
+            sk_resolver.close()
