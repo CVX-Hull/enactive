@@ -19,7 +19,7 @@ from harness.watch_terminal import MAX_SAFE_INT
 
 from . import check, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
-from .knowledge import SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata
+from .knowledge import SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata, parse_records
 
 _COVERAGE_KEYS = {'schema', 'session', 'actor', 'last_step'}
 
@@ -374,6 +374,95 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
             if next_version:
                 result['status'], result['version'] = _failed_publication(repo, next_version)
             result['diagnostics'].append(failure)
+        if result['status'] == 'rejected':
+            result['restore'] = None
+        try:
+            with (repo.state / 'gate.jsonl').open('a', encoding='utf-8') as handle:
+                handle.write(json.dumps(result, ensure_ascii=False) + '\n')
+        except OSError:
+            result['status'] = 'unknown'
+            result['diagnostics'].append('result reporting failed')
+        return result
+
+
+def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
+                            lineage: str | None = None) -> dict:
+    """Atomically verify that every publication after `target` came only from `session_id`
+    (with no intervening operator restore or foreign provenance change) and restore `target`
+    while holding the repository writer lock."""
+    if not isinstance(target, str) or not _VERSION.fullmatch(target):
+        raise KnowledgeError('restore target must be a version tag')
+    if not isinstance(session_id, str) or len(session_id) != 32:
+        raise KnowledgeError('restore session_id must be a 32-hex identifier')
+    repo.state.mkdir(parents=True, exist_ok=True)
+    with (repo.state / 'lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise KnowledgeError('Another curator session holds this repository') from error
+        position = len(_recovered_journal(repo)) + 1
+        current = repo.published()
+        snapshots, _, _, _ = _history(repo)
+        if target not in snapshots:
+            raise KnowledgeError(f'unknown target {target}')
+        target_files = snapshots[target]
+        current_files = snapshots[current]
+        if target_files == current_files:
+            return dict(schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
+                        base_version=current, restored_from=target, version=current,
+                        submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
+        target_num = int(target[1:])
+        current_num = int(current[1:])
+        if current_num <= target_num:
+            raise KnowledgeError(f'current version {current} does not follow target {target}')
+        session_prefix = f'{session_id}-'
+        for num in range(target_num + 1, current_num + 1):
+            ver, prev_ver = f'v{num}', f'v{num - 1}'
+            msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
+            if tagged_restore(msg)[0] is not None:
+                raise KnowledgeError(f'{ver}: intervening restore cannot be overwritten by aborted-session recovery')
+            prev_prov = strict_loads(snapshots[prev_ver]['provenance.json'].decode('utf-8'), KnowledgeError)
+            cur_prov = strict_loads(snapshots[ver]['provenance.json'].decode('utf-8'), KnowledgeError)
+            prev_sessions = prev_prov.get('sessions') or {}
+            cur_sessions = cur_prov.get('sessions') or {}
+            for sid, meta in prev_sessions.items():
+                if sid != session_id and cur_sessions.get(sid) != meta:
+                    raise KnowledgeError(f'{ver}: modified or deleted provenance for session {sid}')
+            for sid, meta in cur_sessions.items():
+                if sid != session_id and prev_sessions.get(sid) != meta:
+                    raise KnowledgeError(f'{ver}: contains publication from another session {sid}')
+            prev_frames = prev_prov.get('frames') or {}
+            cur_frames = cur_prov.get('frames') or {}
+            for fid, meta in prev_frames.items():
+                if not fid.startswith(session_prefix) and cur_frames.get(fid) != meta:
+                    raise KnowledgeError(f'{ver}: modified or deleted frame provenance {fid}')
+            for fid, meta in cur_frames.items():
+                if not fid.startswith(session_prefix) and prev_frames.get(fid) != meta:
+                    raise KnowledgeError(f'{ver}: contains frame from another session {fid}')
+            for row in parse_records(snapshots[ver]['facts.jsonl']):
+                if row.get('published_in') == ver:
+                    row_lineages = row.get('lineages') or []
+                    if lineage is not None and any(lin != lineage for lin in row_lineages):
+                        raise KnowledgeError(f'{ver}: contains record for another lineage')
+                    if row.get('record') == 'fact':
+                        for citation in row.get('citations') or ():
+                            if not isinstance(citation, str) or not citation.startswith(session_prefix):
+                                raise KnowledgeError(f'{ver}: fact cites frame outside aborted session')
+        result = dict(schema=VERDICT, operation='restore', operation_id=uuid.uuid4().hex,
+                      status='rejected', base_version=current, restored_from=target, version=None,
+                      submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
+        next_version = f'v{current_num + 1}'
+        try:
+            repo.reconcile()
+            result['restore'] = dict(seq=position, wall=time.time(), target_version=target_num)
+            metadata = json.dumps(result['restore'])
+            message = (f'Restore {target} as {next_version}\n\noperation: {result["operation_id"]}\n'
+                       f'base: {current}\nrestored-from: {target}\nrestore: {metadata}')
+            result['version'] = repo.commit_snapshot(target_files, message)
+            result['status'] = 'published'
+        except (KnowledgeError, OSError, UnicodeError):
+            result['status'], result['version'] = _failed_publication(repo, next_version)
+            result['diagnostics'].append('publication failed')
         if result['status'] == 'rejected':
             result['restore'] = None
         try:

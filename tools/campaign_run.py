@@ -54,7 +54,7 @@ def _save_evidence(directory, userdir):
             for entry, line in userdir_manifest(userdir):
                 stream.write(line)
                 digest.update(line)
-                count += entry['kind'] == 'file'
+                count += entry.get('kind') == 'file'
                 total += len(line)
             stream.flush()
             os.fsync(stream.fileno())

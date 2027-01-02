@@ -509,8 +509,6 @@ class Lineage:
             boundary.sync_directory(self.path)
             if userdir.parent.stat().st_dev != archives.stat().st_dev:
                 raise ValueError('Prepared userdir and aborted-userdirs must share a filesystem')
-            config = self._read_config(head)
-            self._restore_aborted_curator(config, run_dir, profile, claim)
             archive = archives / claim['session']
             record_path = recoveries / f'{claim["claim_id"]}.json'
             record = dict(schema=LINEAGE_RECOVERY, lineage_key=self.key, claim_id=claim['claim_id'],
@@ -522,18 +520,24 @@ class Lineage:
             recorded = boundary._present(record_path)
             if recorded and boundary._bytes(record_path) != record_bytes:
                 raise ValueError('Existing lineage recovery record differs from this recovery')
-            self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, aborted_sha, recorded)
+            self._preflight_aborted_userdir(userdir, archive, save_sha, aborted_sha, recorded)
+            config = self._read_config(head)
+            curator_target = self._prepare_aborted_curator(config, run_dir, profile)
             if recorded:
                 boundary.sync_directory(recoveries)
             else:
                 boundary.atomic_sidecar(record_path, record_bytes, durable=True)
+            if curator_target is not None:
+                repo, target_version, lineage_label = curator_target
+                self._execute_aborted_curator_restore(repo, target_version, claim['session'], lineage_label)
+            self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, aborted_sha, False)
             self._write_head(dict(head, claim=None))
             return dict(action='recovered_aborted', **record)
 
-    def _restore_aborted_curator(self, config: dict, run_dir: Path, profile: dict, claim: dict) -> None:
+    def _prepare_aborted_curator(self, config: dict, run_dir: Path, profile: dict):
         curator = config.get('curator')
         if curator is None:
-            return
+            return None
         curator_cfg_path = run_dir / 'curator-runner-config.json'
         if curator_cfg_path.is_symlink() or not curator_cfg_path.is_file():
             raise ValueError('Recovery requires the frozen curator-runner-config.json')
@@ -547,50 +551,50 @@ class Lineage:
             raise ValueError('Frozen delivered-knowledge.json disagrees with recovery manifest')
         delivered = boundary.read_json_object(delivered_path, 'delivered-knowledge/7')
 
-        from harness.curator import gate
-        from harness.curator.knowledge import KnowledgeError, Repository
+        from harness.curator.knowledge import Repository
         from tools.curator_host import live_runner
 
         curator_cfg = live_runner.read_config(curator_cfg_path, self.runtime)
         repo = Repository(curator_cfg['knowledge_root'], curator_cfg['binding_id'])
         if 'v0' not in repo._tags():
-            return
+            if delivered.get('version') is not None:
+                raise ValueError('Curator repository is missing while frozen delivered-knowledge.json names a version')
+            return None
         target = delivered.get('version') or 'v0'
         if not isinstance(target, str) or target not in repo._tags():
             raise ValueError(f'Pre-aborted curator version {target!r} is missing from repository')
         if delivered.get('version') is not None and repo.tag_commit(target) != delivered.get('commit'):
             raise ValueError('Curator target commit disagrees with frozen delivered-knowledge.json')
-        current = repo.published()
-        if repo.snapshot(current) == repo.snapshot(target):
-            return
-        if int(current[1:]) <= int(target[1:]):
-            raise ValueError(f'Curator repository version {current} precedes pre-aborted version {target}')
-        before_prov = repo.provenance(target)
-        after_prov = repo.provenance(current)
-        before_sessions = before_prov.get('sessions') or {}
-        after_sessions = after_prov.get('sessions') or {}
-        for session_id, meta in after_sessions.items():
-            if session_id != claim['session'] and before_sessions.get(session_id) != meta:
-                raise ValueError('Curator repository received publications from another session after parent checkpoint')
-        before_frames = before_prov.get('frames') or {}
-        after_frames = after_prov.get('frames') or {}
-        session_prefix = f'{claim["session"]}-'
-        for frame_id, meta in after_frames.items():
-            if not frame_id.startswith(session_prefix) and before_frames.get(frame_id) != meta:
-                raise ValueError('Curator repository received frames from another session after parent checkpoint')
         lineage_label = (profile.get('labels') or {}).get('lineage')
-        target_num = int(target[1:])
-        for row in repo.records(current):
-            if int(row['published_in'][1:]) > target_num:
-                row_lineages = row.get('lineages') or []
-                if lineage_label is not None and any(lin != lineage_label for lin in row_lineages):
-                    raise ValueError('Curator repository received records for another lineage after parent checkpoint')
+        return repo, target, lineage_label
+
+    @staticmethod
+    def _execute_aborted_curator_restore(repo, target: str, session_id: str, lineage_label: str | None) -> None:
+        from harness.curator import gate
+        from harness.curator.knowledge import KnowledgeError
+
         try:
-            verdict = gate.restore(repo, expected_base=current, target=target)
+            verdict = gate.restore_aborted_session(repo, target=target, session_id=session_id, lineage=lineage_label)
         except KnowledgeError as exc:
             raise ValueError(f'Curator rollback failed: {exc}') from exc
         if verdict.get('status') not in ('published', 'unchanged'):
             raise ValueError(f'Curator rollback failed: {verdict.get("diagnostics")}')
+
+    @staticmethod
+    def _preflight_aborted_userdir(userdir, archive, save_sha, aborted_sha, recorded):
+        archived = boundary._present(archive)
+        if archived and not stat.S_ISDIR(archive.lstat().st_mode):
+            raise ValueError('Aborted userdir archive must be a real directory')
+        if archived:
+            boundary.verify_userdir_digest(archive, aborted_sha)
+        live = boundary._present(userdir)
+        if recorded and archived and live:
+            boundary.verify_userdir_digest(userdir, save_sha)
+            return
+        if not archived:
+            if not (live and stat.S_ISDIR(userdir.lstat().st_mode)):
+                raise ValueError('Aborted userdir is missing or is not a real directory')
+            boundary.verify_userdir_digest(userdir, aborted_sha)
 
     @staticmethod
     def _verify_aborted_custody(run_dir, claim, gateway_port, viewer_port):

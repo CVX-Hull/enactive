@@ -851,6 +851,7 @@ def test_empty_directories_change_digest_and_survive_restore(tmp_path):
     digest = resume.userdir_digest(userdir)
     assert baseline != digest
     assert list(resume.userdir_manifest(userdir)) == [
+        (dict(schema='save-manifest/2'), b'{"schema":"save-manifest/2"}\n'),
         (dict(kind='dir', path='empty'), b'{"kind":"dir","path":"empty"}\n')]
     with resume.staged_userdir(userdir, tmp_path / 'restore', digest) as restored:
         assert (restored / 'empty').is_dir()
@@ -896,7 +897,7 @@ def test_verify_save_manifest_rejects_retired_file_only_inventory(tmp_path, laun
     receipt = read(run / 'receipt.json')
     receipt['save_evidence_ref'] = dict(ref='save-manifest.jsonl', sha256=file_sha256(save))
     put(run / 'receipt.json', receipt)
-    with pytest.raises(ValueError, match='current save inventory format'):
+    with pytest.raises(ValueError, match='save-manifest/2'):
         resume.read_closeout_driver(run, receipt, expected_outcome='orderly_stop', verify_save=True)
 
 
@@ -919,7 +920,9 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
     assert campaign_supervision._planned(receipt, FakeChild(), run) is False
 
 
-def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path):
+@pytest.mark.parametrize('mode', ['clean', 'userdir-drift', 'operator-restore', 'missing-repo'])
+def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path, mode):
+    import shutil
     from harness.curator import gate
     from harness.curator.knowledge import Repository
     from tools.curator_host import live_runner
@@ -1032,6 +1035,25 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         claim_id=binding['claim_id'], manifest_sha256=digest, outcome='failed_post_actor', ended_at=20.0,
         receipt_sha256=file_sha256(run / 'receipt.json'), receipt_ref='receipt.json',
         pause_requested=False, reason='native timeout'))
+
+    if mode == 'userdir-drift':
+        (userdir / 'save/drift').write_bytes(b'out-of-band')
+        with pytest.raises(ValueError, match='differs from save manifest'):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        # Refused recovery must not mutate the curator repository.
+        assert repo.published() == 'v2'
+        return
+    if mode == 'operator-restore':
+        assert gate.restore(repo, expected_base='v2', target='v0')['version'] == 'v3'
+        with pytest.raises(ValueError, match='intervening restore'):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        assert repo.published() == 'v3'
+        return
+    if mode == 'missing-repo':
+        shutil.rmtree(repo.path)
+        with pytest.raises(ValueError, match='Curator repository is missing'):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        return
 
     result = resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
     assert result['action'] == 'recovered_aborted'

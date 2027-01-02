@@ -16,7 +16,7 @@ import stat
 import tempfile
 
 from harness.contracts import CAMPAIGN_RUN as MANIFEST_SCHEMA
-from harness.contracts import PLAYER_WORKING_STATE
+from harness.contracts import PLAYER_WORKING_STATE, SAVE_MANIFEST_SCHEMA
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.protocol import START_SCHEMA, read_json
 from harness.computer.store import durable_progress
@@ -224,8 +224,12 @@ def _verify_save_manifest(directory: Path, receipt: dict) -> None:
     path = directory / save['ref']
     if path.is_symlink() or not path.is_file() or file_sha256(path) != save['sha256']:
         raise ValueError('Bound save manifest is missing or differs from the verified receipt')
+    expected_header = (canonical(dict(schema=SAVE_MANIFEST_SCHEMA), sort_keys=True) + '\n').encode()
     previous_path = None
     with path.open('rb') as stream:
+        header = stream.readline()
+        if header != expected_header:
+            raise ValueError(f'Bound save manifest is not a current {SAVE_MANIFEST_SCHEMA} inventory')
         for raw in stream:
             if not raw.endswith(b'\n'):
                 raise ValueError('Bound save manifest has an unterminated row')
@@ -246,7 +250,7 @@ def _verify_save_manifest(directory: Path, receipt: dict) -> None:
             else:
                 valid = False
             if not valid or raw != (canonical(entry, sort_keys=True) + '\n').encode():
-                raise ValueError('Bound save manifest is not in the current save inventory format')
+                raise ValueError(f'Bound save manifest is not a current {SAVE_MANIFEST_SCHEMA} inventory')
             if previous_path is not None and entry['path'] <= previous_path:
                 raise ValueError('Bound save manifest paths are not strictly sorted')
             previous_path = entry['path']
@@ -433,9 +437,11 @@ def _userdir_entries(userdir: Path) -> list[dict]:
 
 
 def userdir_manifest(userdir: Path):
-    """Yield each canonical inventory row and its exact persisted bytes."""
+    """Yield the `save-manifest/2` header and each canonical inventory row with its exact bytes."""
     if userdir != userdir.resolve():
         raise ValueError(f'{userdir}: expected a canonical, symlink-free userdir')
+    header = dict(schema=SAVE_MANIFEST_SCHEMA)
+    yield header, (canonical(header, sort_keys=True) + '\n').encode()
     for entry in _userdir_entries(userdir):
         yield entry, (canonical(entry, sort_keys=True) + '\n').encode()
 

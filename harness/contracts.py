@@ -22,6 +22,7 @@ CAMPAIGN_RUN = 'campaign-run/20'
 PLAYER_DRIVER = 'player-driver/12'
 PLAYER_COMPUTER_OPERATION = 'player-computer-operation/2'
 CAMPAIGN_RECEIPT = 'campaign-receipt/11'
+SAVE_MANIFEST_SCHEMA = 'save-manifest/2'
 LINEAGE_RECOVERY = 'lineage-recovery/1'
 PLAYER_HOST = 'player-host/20'
 PLAYER_HOST_TELEMETRY = 20

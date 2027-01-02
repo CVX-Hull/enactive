@@ -450,7 +450,7 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
             outcome='orderly_stop', finish_up=None, actor_count=0, actor_index_sha256=file_sha256(index),
             settled_through=0, last_actor=None, operation_tail=None, terminal_unacknowledged_input=None))
         save = run / 'save-manifest.jsonl'
-        save.touch()
+        save.write_bytes(b'{"schema":"save-manifest/2"}\n')
         receipt |= dict(driver_ref=dict(ref='driver.json', sha256=file_sha256(driver), actor_count=0),
                         save_evidence_ref=dict(ref=save.name, sha256=file_sha256(save)),
                         spend=dict(reported_usd='0', observed_attempts=0, unreported_attempts=0, complete=True))
@@ -667,7 +667,7 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
         outcome='orderly_stop', finish_up=None, actor_count=0, actor_index_sha256=file_sha256(index),
         settled_through=0, last_actor=None, operation_tail=None, terminal_unacknowledged_input=None))
     save = run / 'save-manifest.jsonl'
-    save.touch()
+    save.write_bytes(b'{"schema":"save-manifest/2"}\n')
     receipt = dict(schema='campaign-receipt/11', session=SESSION, manifest_sha256=digest, outcome='orderly_stop',
         started_at='2026-01-01T00:00:00Z', ended_at='2026-01-01T00:01:00Z', custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
                      input_authority_revoked=True), pause=False,
