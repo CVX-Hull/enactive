@@ -722,7 +722,7 @@ def calibrate_billing(actors):
             completion = actor.completions.get(request_id)
             response = completion.fields if completion else {}
             usage = response['usage'] if response.get('usage_available') else None
-            if usage is None:
+            if usage is None or prompt_size(usage) <= 0:
                 continue
             parts = manifest['parts']
             if previous_parts is not None:

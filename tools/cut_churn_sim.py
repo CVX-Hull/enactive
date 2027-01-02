@@ -957,6 +957,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     actor_header = actor.events[0].fields
     last_turn_request = None
     previous_tail = []
+    previous_recorded_notice = None
     previous_update_keys = []
     pending_refused_candidates = []
     pending_detector_events = []
@@ -1191,10 +1192,15 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         stripped_prefix = 0
         supersedes_pending_tail = False
         if turn is None and boundaries and not cut.get('removed_turns'):
-            # A control-only boundary supersedes the prior pending tail (host.mjs:2761)
-            # and can carry the prior context a second time.
-            supersedes_pending_tail = control_active
+            # A control-only boundary can carry the prior context a second time.
+            # When the previous boundary's tail was NOT already sent in the shared prefix,
+            # orderly-stop supersession popped that pending tail (host.mjs:2761).
             stripped_prefix = common_prefix(previous_tail, tail)
+            prior_tail_kept = (
+                previous_recorded_notice is not None
+                and previous_recorded_notice in tail[:stripped_prefix]
+            )
+            supersedes_pending_tail = control_active and not prior_tail_kept
             tail = tail[stripped_prefix:]
         previous_tail = recorded_tail
         lines = notice_lines.get(logical, [])
@@ -1206,6 +1212,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                 tail_lines = tuple((line['kind'], line['text']) for line in lines)
                 recorded_notice = notice
                 tail.remove(notice)
+        previous_recorded_notice = recorded_notice
 
         update_parts = []
         update_deltas = []
@@ -1731,6 +1738,7 @@ def simulate(history, encodings, arm, calibration):
     pending_recurrence: dict | None = None
     redacted_error_run: tuple[str, int] | None = None
     redacted_error_ambiguous = False
+    evaluated_cut_boundaries = 0
 
     for boundary in history.boundaries:
         if boundary.turn is not None:
@@ -2156,6 +2164,7 @@ def simulate(history, encodings, arm, calibration):
             held_edge = None
             if event is not None:
                 cut_events[boundary.request_id] = event
+        evaluated_cut_boundaries += 1
         applied = plan.start != start
         pending_stall_notice = None
         recorded_cut_here = boundary.recorded_cut.get('outcome') == 'cut'
@@ -2359,10 +2368,11 @@ def simulate(history, encodings, arm, calibration):
                     if raw_total > 0:
                         usage_anchor = (len(turns), prompt + bill['output']) if (raw_prompt > 0 and prompt > 0) else None
 
-    for boundary in history.boundaries[:len(retained)]:
+    for boundary in history.boundaries[:evaluated_cut_boundaries]:
         recorded_cut = cut_record(boundary.recorded_cut)
         if recorded_cut is not None:
             recorded_events[boundary.request_id] = recorded_cut
+    for boundary in history.boundaries[:len(retained)]:
         for attempt in boundary.attempts:
             reported = attempt.response.get('reported_cost_usd')
             has_usage = bool(attempt.response.get('usage_available') and attempt.response.get('usage'))

@@ -2159,3 +2159,68 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         res_diff = simulate(h_diff, enc_diff, (59, 10), wm_cal)
         assert res_diff['comparison_status'] == 'indeterminate'
         assert res_diff['indeterminate_reason'] == 'unreconstructable-detector-notice'
+
+        # 48. Orderly-stop during retry backoff keeps a tail notice already present in the sent manifest
+        # (matching host.mjs:2875 clearing pendingTailNotice on dispatch).
+        sr_notice_text = 'There is no active item. Consider whether to set an active item or continue gathering evidence.'
+        sr_part = text_part('user', 'text', sr_notice_text)
+        stop_part = text_part('user', 'text', 'Automation control: orderly stop requested.')
+        backoff_actor = SimpleNamespace(
+            route=dup_actor.route, mcp=None,
+            manifests={
+                'req-1': dict(parts=[*base_parts, sr_part]),
+                'req-2': dict(parts=[*base_parts, sr_part, stop_part]),
+            },
+            completions={},
+            events=[
+                _ev('actor-start', dict(actor_id='actor-1', session='0' * 32)),
+                _ev('request-start', dict(request_id='req-1', logical_request_id='req-1', payload_bytes=300)),
+                _ev('context-estimate', dict(request_id='req-1', tokens=120, heuristic_tokens=120)),
+                _ev('tail-notice', dict(request_id='req-1', lines=[dict(kind='strategic-review', text=sr_notice_text)])),
+                _ev('context-manifest', dict(request_id='req-1')),
+                _ev('control-accepted', dict(request_id='req-1', control_id='c1')),
+                _ev('request-start', dict(request_id='req-2', logical_request_id='req-2', payload_bytes=400)),
+                _ev('context-estimate', dict(request_id='req-2', tokens=150, heuristic_tokens=150)),
+                _ev('context-manifest', dict(request_id='req-2')),
+            ],
+        )
+        bo_hist, _ = reconstruct(backoff_actor, assignment_chars=0)
+        assert bo_hist.boundaries[1].supersedes_pending_tail is False
+
+        # 49. calibrate_billing excludes zero-prompt attempts from both break-read floor and predecessor selection.
+        from tools.eviction_prefix_replay import calibrate_billing
+        p_a = [dict(index=0, role='system', kind='text', bytes=40, sha256='1' * 64)]
+        p_b = [dict(index=0, role='system', kind='text', bytes=40, sha256='2' * 64)]
+        zp_actor = SimpleNamespace(
+            manifests={'r1': dict(parts=p_a), 'r2': dict(parts=p_b), 'r3': dict(parts=p_a)},
+            completions={
+                'r1': SimpleNamespace(fields=dict(usage_available=True, usage=dict(input=50, output=5, cacheRead=25, cacheWrite=25))),
+                'r2': SimpleNamespace(fields=dict(usage_available=True, usage=dict(input=0, output=0, cacheRead=0, cacheWrite=0))),
+                'r3': SimpleNamespace(fields=dict(usage_available=True, usage=dict(input=50, output=5, cacheRead=25, cacheWrite=25))),
+            },
+        )
+        zp_cal = calibrate_billing([zp_actor])
+        assert zp_cal.system_prompt_cache_floor == 0 and zp_cal.prefix_break_samples == 0 and zp_cal.append_samples == 1
+
+        # 50. Calibration evaluates recorded cut/held-back events on the blocking boundary too (no false mismatch).
+        block_cal_trace = replace(
+            history(hard_limit=500),
+            route=dict(
+                max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                model=dict(contextWindow=1_000, maxTokens=500,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            update_resolver=RejectCutResolver(),
+            boundaries=[
+                replace(boundary(), request_id='req-bc-1',
+                        turn=Turn([], (operation_id(1),), 200, [])),
+                replace(boundary(), request_id='req-bc-2',
+                        turn=Turn([], (operation_id(2),), 5_000, []),
+                        recorded_cut=dict(outcome='held-back', reason='working-state-cut-invalid')),
+            ],
+        )
+        bc_res = simulate(block_cal_trace, {}, (59, 20), None)
+        assert bc_res['blocked_at'] == 'req-bc-2'
+        assert bc_res['held_back'] == {'working-state-cut-invalid': 1}
+        assert bc_res['calibration']['held_back_errors'] == 0
+        assert bc_res['calibration']['cut_errors'] == 0
