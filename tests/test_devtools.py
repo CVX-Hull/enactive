@@ -312,6 +312,24 @@ class DevToolTests(unittest.TestCase):
         process.assert_called_once_with(["fixture"], cwd=check.ROOT, check=True, input=b"source")
         self.assertIn("Command elapsed: 2.50s", output.getvalue())
 
+    def test_pytest_lane_only_discards_its_own_successful_fixtures(self):
+        script = """
+from pathlib import Path
+import sys
+base = Path(sys.argv[-1].removeprefix('--basetemp='))
+assert base.name.startswith('pytest-') and not list(base.iterdir())
+(base / 'generated').touch()
+sys.exit(int(sys.argv[1]))
+"""
+        with patch.object(check, "ROOT", self.root), patch.object(check, "_log_directory", None), \
+                redirect_stdout(io.StringIO()):
+            with self.assertRaises(subprocess.CalledProcessError):
+                check.run([sys.executable, "-c", script, "1"], lane="pytest")
+            retained, = check._log_directory.glob("pytest-*")
+            check.run([sys.executable, "-c", script, "0"], lane="pytest")
+            self.assertEqual(list(check._log_directory.glob("pytest-*")), [retained])
+            self.assertTrue((retained / "generated").is_file())
+
     def test_failed_command_output_is_kept_and_its_log_path_reported(self):
         output, success = io.StringIO(), io.StringIO()
         script = "import sys; print('first line'); print('assertion detail', file=sys.stderr); sys.exit(3)"

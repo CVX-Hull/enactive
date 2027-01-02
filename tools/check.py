@@ -25,6 +25,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 from harness.contracts import CONTRACTS, GENERATED_PATH, check_generated
 from tools.ci import BROWSER_SUITES, COMPONENT_TESTS
+from tools.storage_jobs import remove_scratch
 
 
 def _document_parsers():
@@ -245,6 +246,11 @@ def run(command: list[str], *, lane: str | None = None, env: dict[str, str] | No
             failed = False
             return
         path = _log_path(command)
+        fixtures = None
+        if lane == "pytest":
+            # pytest clears its base directory on startup. Never reuse a path.
+            fixtures = Path(tempfile.mkdtemp(prefix="pytest-", dir=path.parent))
+            command = [*command, f"--basetemp={fixtures}"]
         environment = {**os.environ, **(env or {}), "PYTHONUNBUFFERED": "1"}
         with path.open("xb") as log:
             process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -277,6 +283,8 @@ def run(command: list[str], *, lane: str | None = None, env: dict[str, str] | No
             raise subprocess.CalledProcessError(returncode, command)
         if output.error:
             raise output.error
+        if fixtures is not None and drained:
+            remove_scratch(fixtures)
         failed = False
     finally:
         notes.append(f"{label}Command elapsed: {time.perf_counter() - started:.2f}s")

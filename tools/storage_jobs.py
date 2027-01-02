@@ -87,21 +87,26 @@ def _successful(job: int, name: str) -> bool:
         return handle.read(len(expected) + 1) == expected
 
 
-def _remove_job(root: int, name: str, job: int) -> None:
+def remove_scratch(path: str | Path, *, parent: int | None = None) -> None:
+    """Remove a completed command's private tree without following links."""
     if not shutil.rmtree.avoids_symlink_attacks:
         raise OSError("symlink-resistant directory removal is unavailable")
-    if not os.path.samestat(os.stat(name, dir_fd=root, follow_symlinks=False), os.fstat(job)):
-        raise OSError("job directory was replaced")
     try:
-        shutil.rmtree("scratch", dir_fd=job)
+        shutil.rmtree(path, dir_fd=parent)
     except PermissionError:
         # copytree can preserve sealed directory modes. Only adjust owned
         # directories opened inside scratch, never symlinks or linked files.
-        for _, _, _, fd in os.fwalk("scratch", dir_fd=job, follow_symlinks=False):
+        for _, _, _, fd in os.fwalk(path, dir_fd=parent, follow_symlinks=False):
             info = os.fstat(fd)
             if info.st_uid == os.geteuid() and not info.st_mode & stat.S_IWUSR:
                 os.fchmod(fd, stat.S_IMODE(info.st_mode) | stat.S_IWUSR)
-        shutil.rmtree("scratch", dir_fd=job)
+        shutil.rmtree(path, dir_fd=parent)
+
+
+def _remove_job(root: int, name: str, job: int) -> None:
+    if not os.path.samestat(os.stat(name, dir_fd=root, follow_symlinks=False), os.fstat(job)):
+        raise OSError("job directory was replaced")
+    remove_scratch("scratch", parent=job)
     os.unlink("result.json", dir_fd=job)
     os.rmdir(name, dir_fd=root)
 
