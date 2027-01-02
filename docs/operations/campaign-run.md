@@ -640,9 +640,12 @@ receipt must establish native absence, revoked input authority and quiescent
 deciding hosts. Recovery requires positive session-bound
 [native shutdown proof](../contracts/computer-control.md#computer-operations-and-custody)
 and, when the lineage configures a curator, rolls back any curator publications from
-the aborted session via `harness.curator.gate.restore_aborted_session` to the pre-aborted version
-bound in `delivered-knowledge.json` (refusing fail-closed if another session published
-to the repository after that version) before restoring the verified parent snapshot.
+the aborted session via `harness.curator.gate.restore_aborted_session`, treating the
+version bound in `delivered-knowledge.json` as a lower bound (preserving unrelated
+publications before the aborted session's first publication, rolling back to the
+immediate predecessor of that first aborted publication, and refusing fail-closed if
+another session or operator restore intervened at or after it) before restoring the
+verified parent snapshot.
 
 The clean parent must have a verified userdir snapshot and a resolvable Board tip
 when present. The live userdir and the archive must support a same-filesystem

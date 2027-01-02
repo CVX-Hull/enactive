@@ -476,6 +476,8 @@ def _verify_clean_after_recovery(repo: Repository, snapshots: Mapping[str, dict[
     current_num = int(current[1:])
     if current_num < version_num:
         raise ValueError(f'Current curator version {current} precedes recovery tag {recovery_version}')
+    repo.sync_tag(recovery_version)
+    sync_directory(repo.state)
     aborted_versions: set[str] = set()
     for num in range(1, version_num + 1):
         ver = f'v{num}'
@@ -633,6 +635,8 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         except (OSError, ValueError, RecursionError) as error:
             raise KnowledgeError(f'editorial rollback check failed: {error}') from error
         if already_restored or target_files == current_files:
+            repo.sync_tag(current)
+            sync_directory(repo.state)
             try:
                 hint_resolutions.apply_aborted_editorial_rollback(
                     repo.state, session_id, editorial_action, editorial_baseline, claim_id=claim_id,

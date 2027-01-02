@@ -449,6 +449,10 @@ class Repository:
         self._publish(files, message, next_version, delete=set(current) - set(files))
         return next_version
 
+    def sync_tag(self, tag: str) -> None:
+        """Durably sync a published Git tag ref and its enclosing ref directories."""
+        _sync_published_tag(self.path, tag)
+
     def _publish(self, files: dict[str, bytes], message: str, tag: str, *, delete: set[str] = frozenset()) -> None:
         _reject_nested_git(self.path)
         targets = {_safe(name): data for name, data in files.items()}

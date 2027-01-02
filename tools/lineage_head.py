@@ -688,8 +688,14 @@ class Lineage:
         terminal, receipt = verify_watch_terminal_on_disk(run_dir, **_binding(claim), fsync_dir=True)
         if terminal['outcome'] != 'failed_post_actor' or terminal['pause_requested'] is not False:
             raise ValueError('Recovery requires a non-Pause failed_post_actor terminal')
+        from harness.contracts import CAMPAIGN_RECEIPT
         custody = receipt.get('custody') if receipt is not None else None
-        if (receipt is None or receipt.get('pause') is not False or not isinstance(custody, dict)
+        if (receipt is None or receipt.get('schema') != CAMPAIGN_RECEIPT
+                or set(receipt) != boundary.RECEIPT_FIELDS
+                or receipt.get('session') != claim['session']
+                or receipt.get('manifest_sha256') != claim['manifest_sha256']
+                or receipt.get('outcome') != 'failed_post_actor'
+                or receipt.get('pause') is not False or not isinstance(custody, dict)
                 or any(custody.get(fact) is not True for fact in
                        ('native_absence_verified', 'input_authority_revoked', 'deciding_hosts_quiescent'))):
             raise ValueError('Recovery requires a bound non-Pause receipt with verified custody')

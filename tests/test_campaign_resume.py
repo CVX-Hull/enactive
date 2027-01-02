@@ -639,7 +639,9 @@ def aborted_successor(tmp_path, launched):
     (userdir / 'save/parent').write_bytes(b'mutated after failed input')
     (run / 'save-manifest.jsonl').write_bytes(b''.join(row for _, row in resume.userdir_manifest(userdir)))
     aborted_sha = file_sha256(run / 'save-manifest.jsonl')
-    put(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=session, manifest_sha256=digest, pause=False,
+    put(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=session, manifest_sha256=digest,
+                                  started_at=1.0, ended_at=10.0, outcome='failed_post_actor', pause=False,
+                                  driver_ref=None, store_seal=None, spend=None,
                                   save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=aborted_sha),
                                   custody=dict(native_absence_verified=True, input_authority_revoked=True,
                                                deciding_hosts_quiescent=True)))
@@ -1038,7 +1040,9 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
     assert publish('v1', 's02', 'aborted-fact', 'Abandoned world fact', aborted_session, 's02', 2, 's01') == 'v2'
     assert [r['id'] for r in repo.records('v2')] == ['parent-fact', 'aborted-fact']
 
-    put(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=aborted_session, manifest_sha256=digest, pause=False,
+    put(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=aborted_session, manifest_sha256=digest,
+                                  started_at=1.0, ended_at=20.0, outcome='failed_post_actor', pause=False,
+                                  driver_ref=None, store_seal=None, spend=None,
                                   save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=aborted_sha),
                                   custody=dict(native_absence_verified=True, input_authority_revoked=True,
                                                deciding_hosts_quiescent=True)))
@@ -1603,7 +1607,9 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         assert publish('v3', 's03', 'aborted-b-fact', 'Second abandoned fact', aborted_b, 's03', 3, 's01') == 'v4'
         # Confirm _merge_sessions reintroduced admission A's reserved session into v4 provenance.
         assert aborted_session in repo.provenance('v4')['sessions']
-        put(run_b / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=aborted_b, manifest_sha256=digest_b, pause=False,
+        put(run_b / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=aborted_b, manifest_sha256=digest_b,
+                                        started_at=21.0, ended_at=30.0, outcome='failed_post_actor', pause=False,
+                                        driver_ref=None, store_seal=None, spend=None,
                                         save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=aborted_b_sha),
                                         custody=dict(native_absence_verified=True, input_authority_revoked=True,
                                                      deciding_hosts_quiescent=True)))
@@ -1663,3 +1669,15 @@ def test_save_manifest_roundtrips_newline_in_filenames(tmp_path):
     digest = file_sha256(manifest)
     resume._verify_save_manifest(tmp_path, dict(save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=digest)))
     resume.verify_userdir_digest(userdir, digest)
+
+
+def test_recover_aborted_rejects_incomplete_receipt(tmp_path, aborted_successor):
+    lineage, parent_run, run, userdir = aborted_successor
+    receipt = json.loads((run / 'receipt.json').read_text())
+    receipt.pop('started_at')
+    put(run / 'receipt.json', receipt)
+    term = json.loads((run / 'watch-terminal.json').read_text())
+    term['receipt_sha256'] = file_sha256(run / 'receipt.json')
+    put(run / 'watch-terminal.json', term)
+    with pytest.raises(ValueError, match='Recovery requires a bound non-Pause receipt'):
+        resume.recover_aborted_cli(run, 'Incomplete receipt must fail closed', root=tmp_path)
