@@ -833,25 +833,50 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     ]
     b_rec = replace(
         boundary(operation_id(10)),
+        version=2,
         recorded_cut={'outcome': 'cut', 'cut_result': 'complete', 'uncovered_turns': 0},
         recorded_cut_preamble=rec_preamble,
         recorded_cut_start=5,
+        recorded_cut_version=2,
     )
     assert cut_preamble(history(), b_rec, 5, 0) == rec_preamble
     assert cut_preamble(history(), b_rec, 6, 0) != rec_preamble
+    # Holding v1 must not reuse a recorded v2 cut preamble even at the same cut position.
+    assert cut_preamble(history(), replace(b_rec, version=1), 5, 0) != rec_preamble
 
-    # 6b4. Same-batch reused tool_call_id matches sent images to ordered occurrences, and
+    # 6b4. Same-batch reused tool_call_id matches sent images to ordered occurrences (including
+    # a text-only result followed by an image result sharing the same ID), and
     # decode_projection(..., requires_bridge=False) preserves genuine assistant BRIDGE_PART text.
     same_batch_parts = [tr, tr, IMAGE_HEADER_PART, sent_img, sent_img]
     sb_blocks, sb_slots = decode_projection(same_batch_parts, content, requires_bridge=False)
     assert len(sb_blocks) == 1 and len(sb_blocks[0].results) == 2
     assert len(sb_blocks[0].results[0].images) == 1 and len(sb_blocks[0].results[1].images) == 1
     assert len(sb_slots) == 2
+    tr_text_only = dict(text_part('tool', 'tool_result_text', 'text only no image'), tool_call_id=call_id)
+    mixed_blocks, mixed_slots = decode_projection([tr_text_only, tr, IMAGE_HEADER_PART, sent_img], content, requires_bridge=False)
+    assert len(mixed_blocks[0].results[0].images) == 0 and len(mixed_blocks[0].results[1].images) == 1
+    assert len(mixed_slots) == 1
     user_after = text_part('user', 'text', 'notice')
     non_bridge_blocks, _ = decode_projection([tr, BRIDGE_PART, user_after], {}, requires_bridge=False)
     assert len(non_bridge_blocks) == 3
     assert non_bridge_blocks[0].bridge is None
     assert non_bridge_blocks[1] == BRIDGE_PART
+
+    # 6b5. Indeterminate baseline calibration compares only the simulated prefix range.
+    indet_baseline = replace(
+        div_trace,
+        route=dict(max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                   model=dict(contextWindow=111_000, maxTokens=1_000,
+                              cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1))),
+        boundaries=[
+            *div_trace.boundaries[:2],
+            replace(div_trace.boundaries[2], recorded_cut={'outcome': 'cut', 'cut_result': 'complete', 'removed_turns': 1}),
+        ],
+    )
+    indet_cal = simulate(indet_baseline, {}, (59, 20), None)
+    assert indet_cal['comparison_status'] == 'indeterminate'
+    assert indet_cal['calibration']['cut_errors'] == 0
+    assert indet_cal['calibration']['usd_error'] == '0'
 
     # 6c. When an update_resolver supplies the counterfactual update on a skipped cut, simulation completes
     # and passes boundary.commit_ordinal (distinct from non-cut plan revision) for board lookup.

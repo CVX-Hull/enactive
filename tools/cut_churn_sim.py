@@ -99,6 +99,7 @@ class Boundary:
     commit_ordinal: int | None = None
     recorded_cut_preamble: list | None = None
     recorded_cut_start: int | None = None
+    recorded_cut_version: int | None = None
 
 
 @dataclass
@@ -679,6 +680,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
         non_sys_head = [part for part in head if part.get('role') != 'system']
         recorded_cut_preamble = non_sys_head[:2] if (cut.get('outcome') == 'cut' and len(non_sys_head) >= 2) else None
         recorded_cut_start = removed_turns if cut.get('outcome') == 'cut' else None
+        recorded_cut_version = version if cut.get('outcome') == 'cut' else None
         boundaries.append(Boundary(
             logical, turn, attempt_rows, tail, update_parts,
             coverage, version, revision, cut_restored or control_active, fresh_briefing, cut,
@@ -689,6 +691,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
             staged_coverage=dict(staged), version_arrived=version_arrived,
             commit_ordinal=commit_ordinal,
             recorded_cut_preamble=recorded_cut_preamble, recorded_cut_start=recorded_cut_start,
+            recorded_cut_version=recorded_cut_version,
         ))
         if pending_cut_ordinal is not None:
             commit_ordinal = pending_cut_ordinal
@@ -804,6 +807,7 @@ def cut_preamble(history, boundary, end, uncovered):
     # matches the recorded replacement boundary and uncovered count.
     if (boundary.recorded_cut_preamble is not None
             and boundary.recorded_cut_start == end
+            and boundary.recorded_cut_version == boundary.version
             and boundary.recorded_cut.get('uncovered_turns', 0) == uncovered):
         return boundary.recorded_cut_preamble
     # Otherwise use the available briefing size and a bounded estimate for the replacement marker.
@@ -1028,26 +1032,6 @@ def simulate(history, encodings, arm, calibration):
     indeterminate_reason = None
     blocked_at = None
     stop_reason = None
-    for boundary in history.boundaries:
-        recorded_cut = cut_record(boundary.recorded_cut)
-        if recorded_cut is not None:
-            recorded_events[boundary.request_id] = recorded_cut
-        for attempt in boundary.attempts:
-            reported = attempt.response.get('reported_cost_usd')
-            has_usage = bool(attempt.response.get('usage_available') and attempt.response.get('usage'))
-            if reported is not None:
-                cost = Decimal(reported)
-                recorded['usd'] += cost
-                if has_usage:
-                    modeled_recorded_usd += cost
-                else:
-                    unmodeled_cost_attempts += 1
-                    unmodeled_cost_usd += cost
-            elif not has_usage and attempt.response:
-                unmodeled_cost_attempts += 1
-            if has_usage:
-                for field in CACHE_FIELDS:
-                    recorded[field] += attempt.response['usage'][field]
 
     threshold = history.context_reserve_tokens - history.max_tokens
     watermark_floor = int(CUT_MARKS['high_mark'] * PRE_CUT_WATERMARK_RATIO)
@@ -1294,6 +1278,27 @@ def simulate(history, encodings, arm, calibration):
                 if attempt is boundary.attempts[-1] and attempt.response.get('stop_reason') not in {'error', 'aborted'}:
                     # Mirror host.mjs contextTokens: anchor on usage only when prompt-side tokens > 0.
                     usage_anchor = (len(turns), prompt + bill['output']) if (raw_prompt > 0 and prompt > 0) else None
+
+    for boundary in history.boundaries[:len(retained)]:
+        recorded_cut = cut_record(boundary.recorded_cut)
+        if recorded_cut is not None:
+            recorded_events[boundary.request_id] = recorded_cut
+        for attempt in boundary.attempts:
+            reported = attempt.response.get('reported_cost_usd')
+            has_usage = bool(attempt.response.get('usage_available') and attempt.response.get('usage'))
+            if reported is not None:
+                cost = Decimal(reported)
+                recorded['usd'] += cost
+                if has_usage:
+                    modeled_recorded_usd += cost
+                else:
+                    unmodeled_cost_attempts += 1
+                    unmodeled_cost_usd += cost
+            elif not has_usage and attempt.response:
+                unmodeled_cost_attempts += 1
+            if has_usage:
+                for field in CACHE_FIELDS:
+                    recorded[field] += attempt.response['usage'][field]
 
     def distribution(values):
         return dict(mean=round(mean(values), 2), p95=sorted(values)[ceil(.95 * len(values)) - 1]) if values else None

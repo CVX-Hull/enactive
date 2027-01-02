@@ -206,18 +206,50 @@ def decode_projection(parts, result_content, *, requires_bridge=None):
             by_call = defaultdict(list)
             for r in results:
                 by_call[r.part['tool_call_id']].append(r)
-            call_cursor = defaultdict(int)
+            sent_by_call = defaultdict(list)
             while end < len(parts) and parts[end].get('state') == 'sent':
-                sent_part = parts[end]
-                cid = sent_part['tool_call_id']
-                candidates = by_call[cid]
-                cursor = call_cursor[cid]
-                while (cursor + 1 < len(candidates)
-                       and any(img['image_index'] >= sent_part['image_index'] for img in candidates[cursor].images)):
-                    cursor += 1
-                call_cursor[cid] = cursor
-                candidates[cursor].images.append(sent_part)
+                sent_by_call[parts[end]['tool_call_id']].append(parts[end])
                 end += 1
+            for cid, sent_list in sent_by_call.items():
+                candidates = by_call[cid]
+                if len(candidates) == 1:
+                    candidates[0].images.extend(sent_list)
+                    continue
+                runs = []
+                for sent_part in sent_list:
+                    if not runs or sent_part['image_index'] <= runs[-1][-1]['image_index']:
+                        runs.append([sent_part])
+                    else:
+                        runs[-1].append(sent_part)
+
+                def _matches(res, run):
+                    combined = sorted([*res.images, *run], key=lambda p: p['image_index'])
+                    if len({p['image_index'] for p in combined}) != len(combined):
+                        return False
+                    key = (cid, tuple(map(image_ref, combined)))
+                    obs_omitted = {image_slot_key(p, res.occurrence) for p in combined if p['state'] == 'omitted'}
+                    for cand in reversed(result_content.get(key, ())):
+                        probe = Result(res.part, combined, cand, res.occurrence)
+                        if probe.render(obs_omitted)[0][0] == res.part:
+                            return True
+                    return False
+
+                def _assign(r_idx, c_idx, chosen):
+                    if r_idx == len(runs):
+                        return chosen
+                    run = runs[r_idx]
+                    for pos in range(c_idx, len(candidates) - (len(runs) - r_idx) + 1):
+                        if _matches(candidates[pos], run):
+                            found = _assign(r_idx + 1, pos + 1, [*chosen, pos])
+                            if found is not None:
+                                return found
+                    return None
+
+                matched = _assign(0, 0, [])
+                if matched is None:
+                    raise ValueError(f'no matching tool result for {cid}')
+                for pos, run in zip(matched, runs):
+                    candidates[pos].images.extend(run)
         for result in results:
             result.images.sort(key=lambda p: p['image_index'])
             if result.images:
