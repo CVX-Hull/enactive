@@ -643,11 +643,14 @@ def aborted_successor(tmp_path, launched):
                                   custody=dict(native_absence_verified=True, input_authority_revoked=True,
                                                deciding_hosts_quiescent=True)))
     stage = run / 'bridge-stage-0.log'
+    auto_pause_id = 'e' * 32
     write_stage_segment(stage, dict(ev='segment', sequence=0, dropped=0),
+                        dict(ev='claim', id=auto_pause_id, kind='pause', rem_ms=5000, cont_ms=15000, mono_ms=1, wall_ms=1),
                         dict(ev='shutdown', session=session, takeover=0, gen=0, dropped=0, mono_ms=1, wall_ms=2))
     (run / 'bridge-stage-1.log').touch()
     put(run / 'native-diagnostics.json', dict(schema='native-diagnostics/2', session=session,
         first_fence=dict(cause='receipt_timeout', reason='Native delivery unresolved; original collection only'),
+        automatic_fence_pause_id=auto_pause_id,
         native_cleanup=None, native_takeover_free_through_exit=True,
         aborted_userdir_sha256=aborted_sha))
     put(run / 'watch-terminal.json', dict(schema=WATCH_TERMINAL_SCHEMA, session=session, claim_id=binding['claim_id'],
@@ -767,27 +770,30 @@ def test_recover_aborted_refuses_unverified_state(tmp_path, aborted_successor, m
 
 
 @pytest.mark.parametrize('fault', ['missing-flag', 'null-flag', 'false-flag', 'missing-shutdown',
-                                   'wrong-session', 'takeover', 'unknown-fence'])
+                                   'wrong-session', 'takeover', 'wrong-pause-id', 'unknown-fence'])
 def test_receipt_timeout_requires_positive_session_bound_shutdown(tmp_path, aborted_successor, fault):
     lineage, _, run, userdir = aborted_successor
     path = run / 'native-diagnostics.json'
     diagnostics = read(path)
     stage = run / 'bridge-stage-0.log'
-    header, shutdown = stage.read_text().splitlines(keepends=True)
+    header, *middle, shutdown = stage.read_text().splitlines(keepends=True)
     if fault == 'missing-flag':
         diagnostics.pop('native_takeover_free_through_exit')
     elif fault in ('null-flag', 'false-flag'):
         diagnostics['native_takeover_free_through_exit'] = None if fault == 'null-flag' else False
     elif fault == 'missing-shutdown':
-        stage.write_text(header)
+        stage.write_text(header + ''.join(middle))
     elif fault == 'wrong-session':
-        stage.write_text(header + shutdown.replace(diagnostics['session'], 'ab' * 16))
+        stage.write_text(header + ''.join(middle) + shutdown.replace(diagnostics['session'], 'ab' * 16))
     elif fault == 'takeover':
-        stage.write_text(header + 'enactive-bridge-stage '
+        stage.write_text(header + ''.join(middle) + 'enactive-bridge-stage '
                          '{"ev":"takeover","id":null,"gen":1,"cause":"drag","mono_ms":1,"wall_ms":2}\n'
                          + shutdown)
+    elif fault == 'wrong-pause-id':
+        diagnostics['automatic_fence_pause_id'] = 'f' * 32
     else:
         diagnostics['first_fence']['cause'] = 'other'
+        diagnostics['automatic_fence_pause_id'] = None
     put(path, diagnostics)
     head, _ = lineage.read()
     with pytest.raises(ValueError, match='positive native shutdown proof'):

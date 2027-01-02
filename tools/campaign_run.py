@@ -394,10 +394,17 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
                 atomic_sidecar(directory / 'receipt.json', receipt, durable=True)
                 try:
                     first_fence = owner.channel.first_fence() if owner.channel is not None and hasattr(owner.channel, 'first_fence') else None
+                    auto_pause_id = (
+                        owner.channel.automatic_fence_pause_id()
+                        if owner.channel is not None and hasattr(owner.channel, 'automatic_fence_pause_id') else None
+                    )
+                    if not isinstance(auto_pause_id, str):
+                        auto_pause_id = None
                     native_diagnostics = dict(
                         schema=NATIVE_DIAGNOSTICS_SCHEMA,
                         session=session,
                         first_fence=first_fence,
+                        automatic_fence_pause_id=auto_pause_id,
                         native_cleanup=diagnostics.get('native_cleanup'),
                         native_takeover_free_through_exit=(
                             diagnostics.get('native_takeover_free_through_exit') is True

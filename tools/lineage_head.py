@@ -554,8 +554,13 @@ class Lineage:
         fence = diagnostics.get('first_fence')
         if diagnostics.get('session') != claim['session']:
             raise ValueError('Invalid native diagnostics for recovery')
+        auto_pause_id = diagnostics.get('automatic_fence_pause_id')
+        if auto_pause_id is not None and (
+                not is_hex32(auto_pause_id) or not isinstance(fence, dict)
+                or fence.get('cause') != 'receipt_timeout'):
+            raise ValueError('Invalid automatic fence pause ID in native diagnostics')
         if (not non_takeover_fence(fence) or diagnostics.get('native_takeover_free_through_exit') is not True
-                or not stage_takeover_free_through_exit(run_dir, claim['session'])):
+                or not stage_takeover_free_through_exit(run_dir, claim['session'], allowed_pause_id=auto_pause_id)):
             raise ValueError('Recovery requires positive native shutdown proof without Pause or takeover')
         aborted_sha = diagnostics.get('aborted_userdir_sha256')
         save_ref = receipt.get('save_evidence_ref')

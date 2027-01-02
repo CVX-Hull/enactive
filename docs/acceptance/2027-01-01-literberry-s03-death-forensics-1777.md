@@ -6,11 +6,11 @@ date: '2027-01-01'
 scope: '$0 forensic diagnosis of Literberry s03 feral-human death (Owen Meyer, #1743 / #1777 / #445)'
 ---
 
-# Literberry `s03` death forensics: avoidable chase tactics across `s02`/`s03`, zero harness or bridge defect
+# Literberry `s03` death forensics: chase tactics across `s02`/`s03`, no harness or bridge defect found in inspected records
 
 ## At a glance
 
-**Verdict: Owen Meyer's death `146` game-seconds into `m19-wilderness-1743-678d4765-s03` (`Spring, day 62, 9:13:13 AM`, total survival `25.22` game-hours, `1` kill) resulted primarily from avoidable tactical errors compounded across `s02` and `s03` — not `s03` spawn RNG, not a UI/harness/bridge fault, and not a context-cut drop.** Direct inspection of sealed `s03` databases, host traces, working-state commits, and `72` retained `sources/` PNG frames (`$0` API spend) shows:
+**Verdict: Owen Meyer's death `146` game-seconds into `m19-wilderness-1743-678d4765-s03` (`Spring, day 62, 9:13:13 AM`, total survival `25.22` game-hours, `1` kill) followed an inherited chase, stamina exhaustion, and fatal pipe hit, with no harness, bridge, or context-cut defect found in the inspected records; that alternate tactics would have been survivable is inferred rather than tested.** Direct inspection of sealed `s03` databases, host traces, working-state commits, and `72` retained `sources/` PNG frames (`$0` API spend) shows:
 
 1. **Inherited compromised chase state from `s02`:** `s03` opened (`op_seq 6`, `9:10:47 AM`) in a forest northeast of `Lunenburg` with full HP (`|||||`), `Str 8 / Dex 8 / Int 8 / Per 7`, `Wield: pointy stick` (non-reach), `Weight: 41.9/99.2 lbs` (`hiking backpack` + `messenger bag`, `39+10` torso encumbrance), three visible stamina bars (`Stam |||..`), `Move 0(R)` (shifting to `Move 124(W)` when walking at `ops 14–16`), and `feral mechanic 35 NE` / `zombie 34 NE` visible after an `s02` field-building approach; the pursuing `feral human` (`18 E` at `s02` close) reappeared at `19 E` on `op_seq 16`.
 2. **Compounded tactical errors inside `s03`:**

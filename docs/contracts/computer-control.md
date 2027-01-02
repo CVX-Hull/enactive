@@ -141,11 +141,12 @@ no replay or authority reconstruction after restart. User Pause bypasses executo
 and DB waits. Cleanup closes the channel and terminates/reaps exact owned children.
 Normal native exit 0 is sampled **before** forced cleanup, separately from Save claims.
 The custodian writes an operator-only `native-diagnostics.json`
-(`native-diagnostics/2`: `schema`, `session`, `first_fence`, `native_cleanup`,
-`native_takeover_free_through_exit`, `aborted_userdir_sha256`)
+(`native-diagnostics/2`: `schema`, `session`, `first_fence`, `automatic_fence_pause_id`,
+`native_cleanup`, `native_takeover_free_through_exit`, `aborted_userdir_sha256`)
 alongside `receipt.json` capturing the first input-fence cause and chronology
-(`cause`, `reason`, `requested_wall`, `requested_monotonic`) and native cleanup
-return code and signals without widening `campaign-receipt/11`'s closed
+(`cause`, `reason`, `requested_wall`, `requested_monotonic`), the exact wire Pause
+request ID issued only by an automatic `receipt_timeout` fence (null otherwise),
+and native cleanup return code and signals without widening `campaign-receipt/11`'s closed
 `custody` flags, mutating custody on sidecar write failure, or reaching LLM-visible surfaces.
 `first_fence` is null until input is fenced. Its first cause is
 `receipt_timeout` when the native receipt deadline expires, `native_pause`
@@ -156,8 +157,9 @@ If a native state or receipt reported a physical takeover, the diagnostic also i
 `native_takeover_observed: true` even when an earlier event caused the first fence.
 The takeover-free flag is true only after the native child is reaped and its group
 is absent. Both stage files must parse as a complete retained rotation sequence
-with no drops, takeover rows or Pause claims and a final `shutdown` for this
-session with `takeover: 0` and `gen: 0`. The first fence must identify EOF, receipt
+with no drops, takeover rows, or unexpected Pause claims (only the exact
+`automatic_fence_pause_id` for a `receipt_timeout` fence is permitted) and a final
+`shutdown` for this session with `takeover: 0` and `gen: 0`. The first fence must identify EOF, receipt
 timeout, a partial or unknown native receipt, or a channel fault, with no takeover
 reason or observed takeover. Missing, incomplete or contradictory evidence yields
 false. Recovery rechecks the retained logs. The custodian uses the same inventory
