@@ -2750,12 +2750,19 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
         projected_ids.append(draft_id)
         return orig_projection(manifest, directory, draft_id)
 
+    from harness.viewer.catalog import ViewError
     with patch.object(viewer_curator, 'draft_projection', side_effect=spy_projection):
         first_page = viewer_drafts((('paged', page_repo.state),), 'paged', 0, 1, None)
         assert [r['id'] for r in first_page['items']] == ['a']
         assert projected_ids == ['a']
         projected_ids.clear()
         page_resp = viewer_drafts((('paged', page_repo.state),), 'paged', 1, 1, first_page['snapshot']['sha256'])
-    assert page_resp['source_status'] == 'available'
-    assert [r['id'] for r in page_resp['items']] == ['b']
-    assert projected_ids == ['b']
+        assert page_resp['source_status'] == 'available'
+        assert [r['id'] for r in page_resp['items']] == ['b']
+        assert projected_ids == ['b']
+        # Stale snapshot digest fails with 409 source_changed BEFORE any draft_projection runs.
+        projected_ids.clear()
+        with pytest.raises(ViewError) as stale_err:
+            viewer_drafts((('paged', page_repo.state),), 'paged', 1, 1, '0' * 64)
+        assert stale_err.value.status == 409 and stale_err.value.code == 'source_changed'
+        assert projected_ids == []

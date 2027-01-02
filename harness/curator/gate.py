@@ -668,7 +668,7 @@ def _verify_clean_after_recovery(repo: Repository, snapshots: Mapping[str, dict[
 
 
 def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
-                            lineage: str | None = None, claim_id: str | None = None,
+                            claim_id: str, lineage: str | None = None,
                             _locked: bool = False) -> dict:
     """Atomically verify that every publication after `target` came only from `session_id`
     (with no intervening operator restore or foreign provenance change) and restore `target`
@@ -677,7 +677,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         raise KnowledgeError('restore target must be a version tag')
     if not isinstance(session_id, str) or len(session_id) != 32:
         raise KnowledgeError('restore session_id must be a 32-hex identifier')
-    if claim_id is not None and (not isinstance(claim_id, str) or not claim_id.strip()):
+    if not isinstance(claim_id, str) or not claim_id.strip():
         raise KnowledgeError('restore claim_id must be a non-empty string')
     _verify_state_and_repo(repo)
     repo.state.mkdir(parents=True, exist_ok=True)
@@ -828,7 +828,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
             _sync_journal(repo)
             result['restore'] = dict(seq=position, wall=time.time(), target_version=effective_target_num)
             metadata = json.dumps(result['restore'])
-            claim_trailer = f'\nrecovery-claim: {claim_id}' if claim_id is not None else ''
+            claim_trailer = f'\nrecovery-claim: {claim_id}'
             recovered_trailer = f'\nrecovered-session: {session_id}'
             message = (f'Restore {effective_target} as {next_version}\n\noperation: {result["operation_id"]}\n'
                        f'base: {current}\nrestored-from: {effective_target}\nrestore: {metadata}'

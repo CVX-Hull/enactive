@@ -288,7 +288,7 @@ def draft_projection(manifest, directory, draft_id):
                 max_bytes=max_bytes, retention_policy=_safe(policy))
 
 
-def read_drafts(root, after, limit, *, select=None):
+def read_drafts(root, after, limit, *, select=None, digest=None):
     """Fingerprint the configured manifests in bucket and ID order and keep only the requested page."""
     sha = hashlib.sha256()
     size = total = lineage = 0
@@ -363,6 +363,7 @@ def read_drafts(root, after, limit, *, select=None):
     snapshot = dict(sha256=sha.hexdigest(), bytes=size)
     if failure is not None:
         return failure, snapshot, [], 0, 0
+    check_snapshot(digest, snapshot)
     for bucket, draft_id, expected_snap in page_keys:
         status, current_snap, data = read_rooted(root, bucket, draft_id, 'manifest.json')
         if status != 'available' or current_snap != expected_snap:
@@ -379,7 +380,7 @@ def drafts(sources, label, after, limit, digest):
     path = snapshot_source(sources, label, after, digest)
     try:
         with opened_directory(path) as root:
-            status, snapshot, rows, total, _ = read_drafts(root, after, limit)
+            status, snapshot, rows, total, _ = read_drafts(root, after, limit, digest=digest)
     except FileNotFoundError:
         status, snapshot, rows, total = 'missing', None, [], 0
     except OSError:

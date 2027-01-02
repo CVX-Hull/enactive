@@ -3138,15 +3138,22 @@ def test_gate_journal_is_synced_on_submission_and_before_restore_tag_publication
                 raise OSError('simulated crash before atomic journal rename')
             return real_replace(src, dst)
         crash_patch.setattr(gate_module.os, 'replace', interrupted_replace)
-        interrupted = gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid)
+        interrupted = gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid, claim_id='c' * 32)
         assert interrupted['status'] == 'unknown'
         assert any('stale Git index lock' in d for d in interrupted['diagnostics'])
     assert not list(repo.state.glob('.gate.jsonl.tmp.*'))
     index_lock.unlink()
 
+    with pytest.raises(KnowledgeError, match='claim_id'):
+        gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid, claim_id='')
+
     events.clear()
-    aborted_res = gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid)
+    aborted_res = gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid, claim_id='c' * 32)
     assert aborted_res['status'] == 'published' and aborted_res['version'] == 'v4'
     commit_idx = events.index('commit_snapshot')
     assert events[:commit_idx] == ['fsync:gate.jsonl', 'sync_dir:state']
     assert events[commit_idx + 1:] == ['fsync:gate.jsonl', 'sync_dir:state']
+    # Ordinary operator restore of the rolled-back aborted tag v3 must be rejected as invalidated by v4.
+    republish_aborted = gate_module.restore(repo, expected_base='v4', target='v3')
+    assert republish_aborted['status'] == 'rejected'
+    assert 'recovery-invalidated target' in republish_aborted['diagnostics']
