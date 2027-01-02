@@ -364,6 +364,7 @@ class Repository:
         self.path = Path(root) / game
         self.state = Path(root) / f'{game}.state'
         self._validated_history = None
+        self._verified_schema_commit: bytes | None = None
 
     def _tags(self) -> list[str]:
         if not (self.path / '.git').exists():
@@ -527,10 +528,13 @@ class Repository:
                 verified.append((version, oid, headers[0][5:]))
                 parents = [oid]
             if verified:
-                latest_meta = objects.read_root_file(verified[-1][2], 'knowledge.json')
-                if latest_meta is None:
-                    raise KnowledgeError(_SCHEMA_ERROR)
-                _knowledge_metadata(latest_meta)
+                latest_oid, latest_tree = verified[-1][1], verified[-1][2]
+                if self._verified_schema_commit != latest_oid:
+                    latest_meta = objects.read_root_file(latest_tree, 'knowledge.json')
+                    if latest_meta is None:
+                        raise KnowledgeError(_SCHEMA_ERROR)
+                    _knowledge_metadata(latest_meta)
+                    self._verified_schema_commit = latest_oid
                 for version, _, _ in verified:
                     if _number(version) >= 1:
                         _validate_trace_attribution(version, messages[version])

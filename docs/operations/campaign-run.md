@@ -549,14 +549,18 @@ receipt (`save_evidence_ref`).
 
 A lineage's `lineage-head/5` is created with its `lineage-config/3` and gains a checkpoint only by clean closeout
 (see [lineage checkpoints](migration.md#lineage-checkpoints)); there is no conversion of a
-retained predecessor. After a claimed run closes cleanly, the supervisor advances
+retained predecessor. On a normal, non-paused native exit (`returncode == 0` with no signals),
+the custodian (`tools/campaign_run.py`) captures, verifies, syncs and publishes the receipt-bound
+private snapshot at `save-snapshots/<save_manifest_sha256>/` under the lineage while it still
+holds the shared game lock. After a claimed run closes cleanly, the supervisor advances
 the head (`advance_on_closeout`); if that advancement was deferred, run
 `campaign_resume advance` (below). Advancement verifies the retained closeout records
 (terminal, receipt, driver record, save manifest and final plan commit). Under the
-shared game lock it verifies the live userdir against the receipt-bound manifest,
-then copies, syncs and rehashes it before publishing a private snapshot at
-`save-snapshots/<save_manifest_sha256>/` under the lineage. After a durable head
-advance, it can prune the previous snapshot when the save digest changes.
+shared game lock, if `save-snapshots/<save_manifest_sha256>/` already exists, advancement
+verifies and reuses that receipt-bound snapshot even if the live userdir later drifted; only
+when the snapshot is missing does advancement verify the live userdir against the receipt-bound
+manifest and copy, sync and rehash it before publishing `save-snapshots/<save_manifest_sha256>/`.
+After a durable head advance, it can prune the previous snapshot when the save digest changes.
 The snapshot uses space for one full userdir and a second copy during advancement.
 Resume preparation requires the current checkpoint's verified snapshot.
 Before native launch of the successor, the custodian

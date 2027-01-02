@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import time
 import uuid
 
@@ -197,6 +198,32 @@ def _recovered_journal(repo: Repository) -> list[dict]:
     return [*rows, row]
 
 
+def _append_journal(repo: Repository, record: Mapping[str, object]) -> None:
+    """Durably append one validated gate verdict row to `gate.jsonl`."""
+    repo.state.mkdir(parents=True, exist_ok=True)
+    with (repo.state / 'gate.jsonl').open('a', encoding='utf-8') as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + '\n')
+        handle.flush()
+        os.fsync(handle.fileno())
+    sync_directory(repo.state)
+
+
+def _sync_journal(repo: Repository) -> None:
+    """Sync an existing `gate.jsonl` and its directory before publishing a restore tag."""
+    path = repo.state / 'gate.jsonl'
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except FileNotFoundError:
+        return
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise KnowledgeError('unsupported active gate journal; use fresh state')
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    sync_directory(repo.state)
+
+
 def _text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
@@ -368,10 +395,8 @@ def gate(repo: Repository, submission_dir: Path, *, session_id: str,
         if attempted_version is not None:
             verdict['status'], verdict['version'] = _failed_publication(repo, attempted_version)
         diagnostics.append(f'publication failed: {error}')
-    repo.state.mkdir(parents=True, exist_ok=True)
     try:
-        with (repo.state / 'gate.jsonl').open('a', encoding='utf-8') as handle:
-            handle.write(json.dumps(verdict, ensure_ascii=False) + '\n')
+        _append_journal(repo, verdict)
     except OSError:
         verdict['status'] = 'unknown'
         diagnostics.append('result reporting failed')
@@ -411,6 +436,7 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
             if target_files == current_files:
                 result['status'], result['version'] = 'unchanged', current
             else:
+                _sync_journal(repo)
                 next_version = f'v{int(current[1:]) + 1}'
                 result['restore'] = dict(seq=position, wall=time.time(), target_version=int(target[1:]))
                 metadata = json.dumps(result['restore'])
@@ -425,8 +451,7 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
         if result['status'] == 'rejected':
             result['restore'] = None
         try:
-            with (repo.state / 'gate.jsonl').open('a', encoding='utf-8') as handle:
-                handle.write(json.dumps(result, ensure_ascii=False) + '\n')
+            _append_journal(repo, result)
         except OSError:
             result['status'] = 'unknown'
             result['diagnostics'].append('result reporting failed')
@@ -634,6 +659,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         next_version = f'v{current_num + 1}'
         try:
             repo.reconcile()
+            _sync_journal(repo)
             result['restore'] = dict(seq=position, wall=time.time(), target_version=effective_target_num)
             metadata = json.dumps(result['restore'])
             claim_trailer = f'\nrecovery-claim: {claim_id}' if claim_id is not None else ''
@@ -648,11 +674,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         if result['status'] == 'rejected':
             result['restore'] = None
         try:
-            with (repo.state / 'gate.jsonl').open('a', encoding='utf-8') as handle:
-                handle.write(json.dumps(result, ensure_ascii=False) + '\n')
-                handle.flush()
-                os.fsync(handle.fileno())
-            sync_directory(repo.state)
+            _append_journal(repo, result)
         except OSError:
             result['status'] = 'unknown'
             result['diagnostics'].append('result reporting failed')

@@ -3070,3 +3070,62 @@ def test_reconcile_rejects_staged_only_gitlink_before_erasing_evidence(tmp_path)
     assert any('gitlink (mode 160000)' in d for d in verdict['diagnostics'])
     assert repo.published() == 'v0'
     assert b'nested' in knowledge._git(repo.path, 'ls-files', '--stage', '-z')
+
+
+def test_gate_journal_is_synced_on_submission_and_before_restore_tag_publication(tmp_path, monkeypatch):
+    from harness.curator import gate as gate_module
+
+    repo = make_repo(tmp_path)
+    events: list[str] = []
+    real_fsync = os.fsync
+    real_sync_dir = gate_module.sync_directory
+    real_commit_snapshot = Repository.commit_snapshot
+
+    def tracking_fsync(fd):
+        journal_path = repo.state / 'gate.jsonl'
+        if journal_path.exists():
+            st_fd = os.fstat(fd)
+            st_journal = journal_path.stat()
+            if (st_fd.st_dev, st_fd.st_ino) == (st_journal.st_dev, st_journal.st_ino):
+                events.append('fsync:gate.jsonl')
+        return real_fsync(fd)
+
+    def tracking_sync_dir(path):
+        if Path(path) == repo.state:
+            events.append('sync_dir:state')
+        return real_sync_dir(path)
+
+    def tracking_commit_snapshot(self, files, message):
+        events.append('commit_snapshot')
+        return real_commit_snapshot(self, files, message)
+
+    monkeypatch.setattr(gate_module.os, 'fsync', tracking_fsync)
+    monkeypatch.setattr(gate_module, 'sync_directory', tracking_sync_dir)
+    monkeypatch.setattr(Repository, 'commit_snapshot', tracking_commit_snapshot)
+
+    # 1. Submission verdict append must fsync gate.jsonl and sync repo.state.
+    published = publish(repo, tmp_path, [change_fact('f1')])
+    assert published['status'] == 'published' and published['version'] == 'v1'
+    assert events == ['fsync:gate.jsonl', 'sync_dir:state']
+
+    # 2. restore() must sync gate.jsonl + repo.state BEFORE commit_snapshot, and after append.
+    events.clear()
+    restored = restore(repo, expected_base='v1', target='v0')
+    assert restored['status'] == 'published' and restored['version'] == 'v2'
+    commit_idx = events.index('commit_snapshot')
+    assert events[:commit_idx] == ['fsync:gate.jsonl', 'sync_dir:state']
+    assert events[commit_idx + 1:] == ['fsync:gate.jsonl', 'sync_dir:state']
+
+    # 3. restore_aborted_session() must also sync gate.jsonl + repo.state BEFORE commit_snapshot, and after append.
+    aborted_sid = 'a' * 32
+    pub2 = publish(repo, tmp_path, [change_fact('f2', citations=[f'{aborted_sid}-1'])],
+                   base='v2', name='aborted-sub',
+                   frames=[f'{aborted_sid}-1'],
+                   session_labels={aborted_sid: labels()})
+    assert pub2['status'] == 'published' and pub2['version'] == 'v3'
+    events.clear()
+    aborted_res = gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid)
+    assert aborted_res['status'] == 'published' and aborted_res['version'] == 'v4'
+    commit_idx = events.index('commit_snapshot')
+    assert events[:commit_idx] == ['fsync:gate.jsonl', 'sync_dir:state']
+    assert events[commit_idx + 1:] == ['fsync:gate.jsonl', 'sync_dir:state']
