@@ -10,13 +10,15 @@ from harness.watch_terminal import (
     RECEIPT_SCHEMA, WATCH_START_SCHEMA, WATCH_TERMINAL_SCHEMA, verify_watch_terminal_on_disk,
 )
 from tools import lineage_head as heads
-from tools.campaign_resume import atomic_sidecar
+from tools.campaign_resume import atomic_sidecar, userdir_manifest
 
 SESSION = 'a' * 32
 CLAIM = 'b' * 32
 MANIFEST = 'c' * 64
 BOUND = dict(session=SESSION, claim_id=CLAIM, manifest_sha256=MANIFEST)
-CLOSEOUT = dict(closeout_sha256='d' * 64, save_manifest_sha256='e' * 64, board_tip=None)
+EMPTY_SAVE_MANIFEST = b'{"schema":"save-manifest/2"}\n'
+EMPTY_SAVE_SHA = hashlib.sha256(EMPTY_SAVE_MANIFEST).hexdigest()
+CLOSEOUT = dict(closeout_sha256='d' * 64, save_manifest_sha256=EMPTY_SAVE_SHA, board_tip=None)
 
 
 def config(key):
@@ -66,23 +68,43 @@ def launch(lineage, run, **kwargs):
     )
 
 
-def seal_run(run: Path, outcome='completed', *, receipt=False):
+def seal_run(run: Path, outcome='completed', *, receipt=False, binding=BOUND, lineage=None, payload: bytes | None = None):
     digest = None
     if receipt:
-        atomic_sidecar(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=SESSION, manifest_sha256=MANIFEST))
+        if payload is None:
+            save_bytes = EMPTY_SAVE_MANIFEST
+            save_sha = EMPTY_SAVE_SHA
+            if lineage is not None:
+                (lineage.path / 'save-snapshots' / save_sha).mkdir(parents=True, exist_ok=True)
+        else:
+            stage = run / '.fixture-userdir'
+            stage.mkdir(exist_ok=True)
+            (stage / 'save').write_bytes(payload)
+            save_bytes = b''.join(row for _, row in userdir_manifest(stage))
+            save_sha = hashlib.sha256(save_bytes).hexdigest()
+            if lineage is not None:
+                snap = lineage.path / 'save-snapshots' / save_sha
+                snap.mkdir(parents=True, exist_ok=True)
+                (snap / 'save').write_bytes(payload)
+        (run / 'save-manifest.jsonl').write_bytes(save_bytes)
+        atomic_sidecar(run / 'receipt.json', dict(
+            schema=RECEIPT_SCHEMA, session=binding['session'], manifest_sha256=binding['manifest_sha256'],
+            save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=save_sha),
+        ))
         digest = file_sha256(run / 'receipt.json')
     atomic_sidecar(run / 'watch-terminal.json', dict(
-        schema=WATCH_TERMINAL_SCHEMA, **BOUND, outcome=outcome, ended_at=59.0,
+        schema=WATCH_TERMINAL_SCHEMA, **binding, outcome=outcome, ended_at=59.0,
         receipt_sha256=digest, receipt_ref='receipt.json' if digest else None,
         pause_requested=outcome == 'paused', reason=None,
     ))
+    return file_sha256(run / 'save-manifest.jsonl') if receipt else None
 
 
 def test_genesis_freezes_config_and_rejects_changed_bytes(lineage_run):
     lineage, _ = lineage_run
     settings = config(lineage.key)
     digest = lineage.write_config(settings)
-    assert lineage.read()[0] == dict(schema='lineage-head/4', lineage_key=lineage.key,
+    assert lineage.read()[0] == dict(schema='lineage-head/5', lineage_key=lineage.key,
                                      config_sha256=digest, checkpoint_sha256=None, checkpoint=None, claim=None)
     assert lineage.read_config() == settings
     for change in (dict(labels={}), dict(contracts={}), dict(finish_up={'grace_seconds': True})):
@@ -224,7 +246,7 @@ def test_recovery_keeps_ambiguous_launch_fenced(lineage_run, artifact, starting)
 def test_advance_requires_verified_terminal(lineage_run, outcome):
     lineage, run = lineage_run
     launch(lineage, run)
-    seal_run(run, outcome, receipt=True)
+    seal_run(run, outcome, receipt=True, lineage=lineage)
     path = run / 'watch-terminal.json'
     terminal = path.read_bytes()
     path.unlink()
@@ -297,8 +319,8 @@ def test_current_lineage_refuses_old_versions_and_retired_settings(lineage_run):
             heads.validate_lineage_config(dict(current, **{retired: None}))
 
     head, _ = lineage.read()
-    with pytest.raises(ValueError, match='lineage-head/4'):
-        heads.validate_head(dict(head, schema='lineage-head/3'))
+    with pytest.raises(ValueError, match='lineage-head/5'):
+        heads.validate_head(dict(head, schema='lineage-head/4'))
 
 
 def test_curator_drain_default_is_frozen_at_420_seconds(tmp_path):
@@ -309,3 +331,42 @@ def test_curator_drain_default_is_frozen_at_420_seconds(tmp_path):
     assert frozen['curator']['drain_seconds'] == 420
     assert 'drain_seconds' not in settings['curator']
     assert lineage.write_config(settings) == lineage.write_config(frozen) == digest
+
+
+@pytest.mark.parametrize('changed', [True, False])
+def test_save_snapshot_prune_follows_durable_head_advance(lineage_run, monkeypatch, changed):
+    lineage, run = lineage_run
+    launch(lineage, run)
+    first_sha = seal_run(run, receipt=True, lineage=lineage)
+    lineage.advance_on_closeout(run, **CLOSEOUT)
+    snapshots = lineage.path / 'save-snapshots'
+    original = snapshots / first_sha
+    assert original.is_dir()
+    successor = run.with_name('successor')
+    successor.mkdir()
+    binding = dict(session='ab' * 16, claim_id='bc' * 16, manifest_sha256='cd' * 32)
+    lineage.launch_start_two_phase(successor, **binding, viewer_port=None, source_commit='f' * 40)
+    save_sha = seal_run(successor, receipt=True, binding=binding, lineage=lineage,
+                        payload=b'successor-state' if changed else None)
+    evidence = dict(CLOSEOUT, save_manifest_sha256=save_sha)
+
+    # Missing or tampered replacement snapshot must fail before writing head or pruning parent.
+    if changed:
+        (snapshots / save_sha / 'save').write_bytes(b'corrupted')
+        with pytest.raises(ValueError, match='differs from save manifest'):
+            lineage.advance_on_closeout(successor, **evidence)
+        assert original.is_dir()
+        (snapshots / save_sha / 'save').write_bytes(b'successor-state')
+
+    def fail(_):
+        raise OSError('injected head write failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lineage, '_write_head', fail)
+        with pytest.raises(OSError, match='head write failure'):
+            lineage.advance_on_closeout(successor, **evidence)
+    assert original.is_dir()
+    new_head = lineage.advance_on_closeout(successor, **evidence)
+    assert new_head['checkpoint']['save_manifest_sha256'] == save_sha
+    assert (snapshots / save_sha).is_dir()
+    assert original.exists() is not changed

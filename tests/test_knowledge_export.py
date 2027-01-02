@@ -196,9 +196,43 @@ def test_published_export_refuses_old_or_invalid_records_even_if_retired(tmp_pat
     record = dict(schema='curator-fact/8', record='fact', scope={'game': 'game'}, retired={})
     repo = Repository(tmp_path, 'game')
     repo.ensure()
-    version = repo.commit({'facts.jsonl': (json.dumps(record | fields) + '\n').encode()}, 'Publish invalid record')
+    version = repo.commit({'facts.jsonl': (json.dumps(record | fields) + '\n').encode()},
+                          'Publish invalid record\n\ntrace-sessions: []')
     with pytest.raises(KnowledgeError, match='invalid record'):
         published(repo, version)
+
+
+def test_published_export_refuses_legacy_schema_and_missing_trace_sessions(tmp_path):
+    from harness.curator.knowledge import KnowledgeError, Repository
+    from tools.knowledge_export import export, published
+
+    # 1. curator-knowledge/7 repository is refused by live export with S-MIGRATION message.
+    legacy = Repository(tmp_path / 'legacy', 'cdda')
+    legacy.ensure()
+    legacy.commit({'knowledge.json': json.dumps({'schema': 'curator-knowledge/7', 'game': 'cdda'}).encode()},
+                  'Legacy v1')
+    with pytest.raises(KnowledgeError, match='expected curator-knowledge/8; start a new repository'):
+        published(legacy, 'v1')
+    with pytest.raises(KnowledgeError, match='expected curator-knowledge/8; start a new repository'):
+        export(tmp_path / 'pkg-legacy', legacy, version='v1')
+
+    # 2. curator-knowledge/8 repository missing trace-sessions on v1 is refused by live export.
+    unattributed = Repository(tmp_path / 'unattributed', 'cdda')
+    unattributed.ensure()
+    unattributed.commit({'coverage.json': b'{}'}, 'Missing trailer')
+    with pytest.raises(KnowledgeError, match='trace-sessions'):
+        published(unattributed, 'v1')
+    with pytest.raises(KnowledgeError, match='trace-sessions'):
+        export(tmp_path / 'pkg-unattributed', unattributed, version='v1')
+
+    # 3. Malformed restore trailers cannot bypass trace-sessions attribution in live export.
+    forged_restore = Repository(tmp_path / 'forged-restore', 'cdda')
+    forged_restore.ensure()
+    forged_restore.commit({'coverage.json': b'{}'}, 'Forged restore\n\nrestored-from: not-a-tag\nrestore: not-json')
+    with pytest.raises(KnowledgeError, match='tagged restore metadata|Invalid JSON'):
+        published(forged_restore, 'v1')
+    with pytest.raises(KnowledgeError, match='tagged restore metadata|Invalid JSON'):
+        export(tmp_path / 'pkg-forged', forged_restore, version='v1')
 
 
 def test_batched_snapshots_pin_versions_and_commit_ids(tmp_path):
@@ -206,11 +240,11 @@ def test_batched_snapshots_pin_versions_and_commit_ids(tmp_path):
 
     repo = Repository(tmp_path, 'game')
     repo.ensure()
-    repo.commit({'coverage.json': b'{}'}, 'Add coverage')
+    repo.commit({'coverage.json': b'{}'}, 'Add coverage\n\ntrace-sessions: []')
     snapshots = repo.snapshots()
     first = repo.tag_commit('v0')
     second = repo.tag_commit('v1')
-    repo.commit({'coverage.json': b'{"updated":true}'}, 'Change coverage')
+    repo.commit({'coverage.json': b'{"updated":true}'}, 'Change coverage\n\ntrace-sessions: []')
 
     with snapshots.reading() as reader:
         assert list(reader) == ['v0', 'v1']
@@ -463,10 +497,20 @@ def test_post_fork_parent_falsity_stays_out_of_inherited_view(tmp_path):
 
 
 def test_export_cli_freezes_the_repeatable_context_and_lineage(tmp_path, two_worlds):
+    import shutil
     package = tmp_path/'package'
     world, lineage = two_worlds['worlds'][0], two_worlds['lineages'][0]
-    main([str(two_worlds['repo_path']), '--version', two_worlds['version'], '--package', str(package),
-          '--world', world, '--lineage', lineage, '--context', 'ruleset=standard', '--context', 'difficulty=hard'])
+    runtime = tmp_path / 'runtime'
+    live_repo = runtime / 'state' / 'knowledge' / two_worlds['repo_path'].name
+    live_repo.parent.mkdir(parents=True)
+    shutil.copytree(two_worlds['repo_path'], live_repo)
+    # CLI refuses a readable repository outside <runtime>/state/knowledge/ so packages match preflight.
+    with pytest.raises(SystemExit):
+        main([str(two_worlds['repo_path']), '--version', two_worlds['version'], '--package', str(tmp_path / 'bad-pkg'),
+              '--runtime', str(runtime), '--world', world, '--lineage', lineage])
+    main([str(live_repo), '--version', two_worlds['version'], '--package', str(package),
+          '--runtime', str(runtime), '--world', world, '--lineage', lineage,
+          '--context', 'ruleset=standard', '--context', 'difficulty=hard'])
     value = json.loads((package/'private/knowledge-full.json').read_text())
     assert value['selection']['context'] == {'ruleset': 'standard', 'difficulty': 'hard'}
     assert value['selection']['lineage'] == lineage
@@ -1048,3 +1092,15 @@ def test_anchor_display_prefers_latest_reading_then_unsuperseded_archive_subject
     display = _TargetView._anchor_displays(facts, archive)
     assert [display(key) for key in ('door-state', 'bare-key', 'gone-state', 'missing-key')] == [
         'new door', 'bare key', 'later', 'missing key']
+
+
+def test_repository_export_leaves_no_directory_for_a_gitlink(tmp_path):
+    from harness.curator.knowledge import KnowledgeError, Repository
+    from tests.test_live_runner_gitlink import poison_v0
+
+    repo = Repository(tmp_path / 'knowledge', 'cdda')
+    poison_v0(repo)
+    destination = tmp_path / 'export'
+    with pytest.raises(KnowledgeError, match='snapshot contains a non-regular file.*gitlink 160000'):
+        repo.export('v0', destination)
+    assert not destination.exists()

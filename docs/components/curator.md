@@ -25,7 +25,7 @@ world-scoped articles, all carrying `scope.ruleset == "standard"`,
 [live validation #963](../acceptance/2026-11-25-wave3-wave4-live-validation-963.md))
 and one multi-day standard-build campaign
 ([#998](../acceptance/2026-11-26-multi-day-standard-build-campaign-998.md)).
-The current `curator-knowledge/7` store uses `curator-fact/8` facts and article revisions.
+The current `curator-knowledge/8` store uses `curator-fact/8` facts and article revisions.
 Dated facts keep support tied to witnessed use. Keyed projections track current readings.
 Grooming and hygiene can extract an observation from documented history on a verified
 publication lineage. Player delivery uses `delivered-knowledge/7`, with an archive for
@@ -51,7 +51,7 @@ flowchart LR
   end
   W -->|"Submission"| G["Gate, curator-gate/3<br/>Pure checks, scopes, fixed point"]
   W -.->|"Optional resolutions/<br/>curator-hint-resolutions/1"| E["Editorial state (outside curator-fact/8)<br/>hint-resolution/2 & delayed-outcome-queue/1"]
-  G -->|"Publishes"| K["Knowledge repository<br/>curator-knowledge/7, curator-fact/8<br/>Version tag vN"]
+  G -->|"Publishes"| K["Knowledge repository<br/>curator-knowledge/8, curator-fact/8<br/>Version tag vN"]
   G -.->|"Verifies accepted publication"| E
   O["Operator restore<br/>of a compatible snapshot"] --> G
   K -->|"Runner exports confirmed live version,<br/>for package world, lineage and context"| D["delivered/vN.json"]

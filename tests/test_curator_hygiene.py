@@ -399,6 +399,7 @@ def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeyp
 
     class Repository:
         path = tmp_path
+        state = tmp_path / 'fixture-game.state'
 
         def ensure(self):
             pass
@@ -441,9 +442,12 @@ def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeyp
     def repository(root, game):
         assert (root, game) == (tmp_path, 'fixture-game')
         return repo
+    from contextlib import nullcontext
     monkeypatch.setattr(live_runner, 'read_config', lambda *_: config)
     monkeypatch.setattr(live_runner, 'Repository', repository)
+    monkeypatch.setattr(live_runner, 'hold_repository_lock', lambda *_, **__: nullcontext())
     monkeypatch.setattr(live_runner, 'journal', lambda *_: None)
+    monkeypatch.setattr(live_runner, 'published_history', lambda *_: [])
     monkeypatch.setenv('ENACTIVE_CURATOR_BROKER_URL', 'http://127.0.0.1:9876/cap/' + 'a' * 64)
     monkeypatch.setattr(live_runner, 'delivery_target', lambda *_, **__: (False, None, None, None, None))
     from types import SimpleNamespace

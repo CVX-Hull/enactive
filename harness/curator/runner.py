@@ -308,7 +308,7 @@ class TagLook:
             oid = _git(self.repo.path, 'rev-parse', '--revs-only', '--no-flags', ref).decode().strip()
             if not oid:
                 break
-            self.repo._check_schema(oid)
+            self.repo._check_schema(oid, tag=tag)
             provenance = json.loads(self.repo._show(oid, 'provenance.json'))
             target, record = tagged_restore(_git(self.repo.path, 'show', '-s', '--format=%B', oid))
             row = restores.pop(tag, None)

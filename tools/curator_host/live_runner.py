@@ -22,7 +22,7 @@ if __package__ in (None, ''):
 from harness.evaluation.registry import BINDINGS, DEFAULT_BINDING
 from harness.contracts import COVERAGE_REFUSAL_REASONS, coverage_delivery_key, wall_seconds  # noqa: E402
 from harness.curator import hint_resolutions, hygiene as curator_hygiene  # noqa: E402
-from harness.curator.gate import journal  # noqa: E402
+from harness.curator.gate import hold_repository_lock, journal, published_history  # noqa: E402
 from harness.curator.knowledge import KnowledgeError, Repository  # noqa: E402
 from harness.curator.runner import (  # noqa: E402
     COVERAGE_DELIVERY_FILE,
@@ -114,9 +114,44 @@ def read_config(path: Path, runtime: Path) -> dict:
     binding_id = data.get('binding_id', DEFAULT_BINDING)
     if not isinstance(binding_id, str) or binding_id not in BINDINGS:
         raise ConfigError(f'unknown game binding {binding_id!r}')
-    knowledge = _path(data['knowledge_root'], 'knowledge_root')
-    if Path(runtime).resolve()/'state/knowledge' not in knowledge.parents:
-        raise ConfigError(f'knowledge_root must be inside {Path(runtime).resolve()/"state/knowledge"}')
+    raw_val = data.get('knowledge_root')
+    if not isinstance(raw_val, str) or not raw_val.strip():
+        raise ConfigError('knowledge_root must be a non-empty string')
+    raw_input = Path(raw_val)
+    if '..' in raw_input.parts:
+        raise ConfigError(f'knowledge_root must not contain parent traversal: {raw_val}')
+    raw_boundary = Path(os.path.abspath(Path(runtime) / 'state/knowledge'))
+    boundary = Path(runtime).resolve() / 'state/knowledge'
+    raw_knowledge = Path(os.path.abspath(raw_input if raw_input.is_absolute() else ROOT / raw_input))
+    if raw_knowledge.is_relative_to(raw_boundary):
+        check_base = raw_boundary
+    elif raw_knowledge.is_relative_to(boundary):
+        check_base = boundary
+    else:
+        raise ConfigError(f'knowledge_root must be inside {boundary}')
+    if raw_knowledge == check_base:
+        raise ConfigError(f'knowledge_root must be inside {boundary}')
+    cursor = check_base
+    for part in raw_knowledge.relative_to(check_base).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ConfigError(f'knowledge_root must not traverse symbolic links: {cursor}')
+    knowledge = raw_knowledge.resolve()
+    if boundary not in knowledge.parents:
+        raise ConfigError(f'knowledge_root must be inside {boundary}')
+    for directory in (knowledge, *knowledge.parents):
+        if os.path.lexists(directory / '.git'):
+            raise ConfigError(f'knowledge_root is inside a Git repository at {directory}')
+        if directory == boundary:
+            break
+    game_dir = knowledge / binding_id
+    state_dir = knowledge / f'{binding_id}.state'
+    for candidate in (game_dir, state_dir):
+        if candidate.is_symlink():
+            raise ConfigError(f'{candidate} must not be a symlink')
+    game_git = game_dir / '.git'
+    if game_git.is_symlink() or (os.path.lexists(game_git) and not game_git.is_dir()):
+        raise ConfigError(f'{game_git} must be a plain directory')
     if data['arm'] not in host_runtime.ARMS:
         raise ConfigError(f'unknown arm {data["arm"]!r}; choose one of {", ".join(sorted(host_runtime.ARMS))}')
     arm = host_runtime.ARMS[data['arm']]
@@ -588,8 +623,18 @@ def main(argv: list[str] | None = None) -> int:
             enabled, world, lineage, context, session = delivery_target(run, session_id=args.session,
                                                                          root=args.runtime_root.resolve().parent)
             repo = Repository(config['knowledge_root'], config['binding_id'])
-            journal(repo)
-            repo.ensure()
+            from harness.curator.knowledge import read_recovery_in_progress
+            with hold_repository_lock(repo, shared=False, error_cls=KnowledgeError):
+                in_progress = read_recovery_in_progress(repo.state)
+                if in_progress is not None:
+                    raise KnowledgeError(
+                        f'aborted-session recovery rollback for session {in_progress["session_id"]} '
+                        'is still in progress'
+                    )
+                journal(repo)
+                hint_resolutions.validate_editorial_generation(repo.state)
+                repo.ensure()
+                published_history(repo)
             directory.mkdir(mode=0o700, exist_ok=True)
             reader = LiveReader(run, directory, config['settings'])
             sessions = Sessions(directory, config, repo, os.environ['ENACTIVE_CURATOR_BROKER_URL'],

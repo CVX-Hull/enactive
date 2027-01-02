@@ -77,6 +77,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     session = os.environ['ENACTIVE_COMPUTER_SESSION']
     wire = socket.socket(fileno=int(os.environ['ENACTIVE_COMPUTER_FD']))
+    stage_fd_raw = os.environ.get('ENACTIVE_COMPUTER_STAGE_FD_0')
+    stage_fd = int(stage_fd_raw) if stage_fd_raw is not None else None
+    if stage_fd is not None:
+        os.write(stage_fd, b'enactive-bridge-stage {"ev":"segment","sequence":0,"dropped":0}\n')
     save = args.userdir / 'save' / 'fixture.sav'
     save.parent.mkdir(parents=True, exist_ok=True)
     save.touch()
@@ -90,33 +94,44 @@ def main(argv=None) -> int:
         return dict(schema=COMPUTER_RECEIPT, id=identity, session=session, disposition='delivered',
                     emitted_events=events, reason=reason, frame=frame)
 
-    with wire, wire.makefile('rb') as stream:
-        for request in frames(stream):
-            kind, identity, value = request['kind'], request['id'], request['input']
-            if kind == 'observe':
-                captures += 1
-                image = png(WIDTH, HEIGHT, captures + inputs, realistic=args.realistic_png)
-                frame = dict(name=f'frame-{captures}.png', capture_id=captures, presented_ms=int(time.time() * 1000),
-                             width=WIDTH, height=HEIGHT, window_width=WIDTH, window_height=HEIGHT,
-                             viewport=[0, 0, WIDTH, HEIGHT])
-                wire.sendall(encode_packet('receipt', receipt(identity, frame=frame), image))
-            elif kind == 'input':
-                typed = value.get('key') or value.get('text') or value.get('type')
-                with save.open('a') as record:
-                    record.write(f'{typed}\n')
-                    record.flush()
-                    os.fsync(record.fileno())
-                if value.get('type') == 'key' and value.get('key') == args.quit_key:
-                    return 0  # saved and quit: the wire closes before any receipt
-                inputs += 1
-                wire.sendall(encode_packet('receipt', receipt(identity, events=1)))
-            elif kind == 'pause':
-                wire.sendall(encode_packet('receipt', receipt(identity, reason='Paused')))
-                wire.sendall(encode_packet('state', dict(target, paused=True, error='Native Pause')))
-            else:
-                wire.sendall(encode_packet('receipt', dict(receipt(identity), disposition='rejected',
-                                                           reason=f'Unsupported request {kind}')))
-    return 0
+    try:
+        with wire, wire.makefile('rb') as stream:
+            for request in frames(stream):
+                kind, identity, value = request['kind'], request['id'], request['input']
+                if kind == 'observe':
+                    captures += 1
+                    image = png(WIDTH, HEIGHT, captures + inputs, realistic=args.realistic_png)
+                    frame = dict(name=f'frame-{captures}.png', capture_id=captures, presented_ms=int(time.time() * 1000),
+                                 width=WIDTH, height=HEIGHT, window_width=WIDTH, window_height=HEIGHT,
+                                 viewport=[0, 0, WIDTH, HEIGHT])
+                    wire.sendall(encode_packet('receipt', receipt(identity, frame=frame), image))
+                elif kind == 'input':
+                    typed = value.get('key') or value.get('text') or value.get('type')
+                    with save.open('a') as record:
+                        record.write(f'{typed}\n')
+                        record.flush()
+                        os.fsync(record.fileno())
+                    if value.get('type') == 'key' and value.get('key') == args.quit_key:
+                        return 0  # saved and quit: the wire closes before any receipt
+                    inputs += 1
+                    wire.sendall(encode_packet('receipt', receipt(identity, events=1)))
+                elif kind == 'pause':
+                    wire.sendall(encode_packet('receipt', receipt(identity, reason='Paused')))
+                    wire.sendall(encode_packet('state', dict(target, paused=True, error='Native Pause')))
+                else:
+                    wire.sendall(encode_packet('receipt', dict(receipt(identity), disposition='rejected',
+                                                               reason=f'Unsupported request {kind}')))
+        return 0
+    finally:
+        if stage_fd is not None:
+            now_ms = int(time.time() * 1000)
+            mono_ms = int(time.monotonic() * 1000)
+            line = (f'enactive-bridge-stage {{"ev":"shutdown","session":"{session}",'
+                    f'"takeover":0,"gen":0,"dropped":0,"mono_ms":{mono_ms},"wall_ms":{now_ms}}}\n')
+            try:
+                os.write(stage_fd, line.encode('utf-8'))
+            except OSError:
+                pass
 
 
 if __name__ == '__main__':

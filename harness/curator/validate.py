@@ -22,8 +22,8 @@ def validate(workspace: Path, submission: str | None, backing: Path | None = Non
     knowledge = backing
     context = json.loads((knowledge / 'validation-context.json').read_bytes())
     metadata = json.loads((knowledge / 'knowledge.json').read_bytes())
-    if metadata['schema'] != 'curator-knowledge/7':
-        raise ValueError('expected curator-knowledge/7')
+    if metadata['schema'] != 'curator-knowledge/8':
+        raise ValueError('expected curator-knowledge/8')
     records = [json.loads(line) for line in (knowledge / 'facts.jsonl').read_text(encoding='utf-8').split('\n')
                if line.strip()]
     provenance = json.loads((knowledge / 'provenance.json').read_bytes())

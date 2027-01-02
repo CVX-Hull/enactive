@@ -1,4 +1,4 @@
-"""Shared, Git-free submission and snapshot checks for curator knowledge (`curator-knowledge/7`)."""
+"""Shared, Git-free submission and snapshot checks for curator knowledge (`curator-knowledge/8`)."""
 
 from __future__ import annotations
 

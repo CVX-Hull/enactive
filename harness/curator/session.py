@@ -366,15 +366,20 @@ def _stage_workbench(workspace: Path) -> None:
     shutil.copyfile(hint_resolutions.SCHEMAS / name, schemas / name)
 
 
-def _commit_editorial(state: Path, rows: list[dict], queue: dict) -> None:
-    """Publish the resolution history and its derived queue under the session lock."""
+def _commit_editorial(state: Path, rows: list[dict], queue: dict,
+                      trace_sessions: tuple[str, ...] = ()) -> None:
+    """Publish the resolution history, derived queue, and commit attribution atomically under the session lock."""
     hint_resolutions.validate_queue(queue)
+    if trace_sessions:
+        hint_resolutions.capture_editorial_baseline(state, trace_sessions)
     generation = state / hint_resolutions.EDITORIAL
     history = hint_resolutions.read_history(state)
+    history_bytes = hint_resolutions.editorial_history_bytes(state, commit_sessions=trace_sessions)
     additions = ''.join(canonical(row) + '\n' for row in rows).encode()
     discard_staging(state)
     write_generation({hint_resolutions.LEDGER: history + additions,
-                      hint_resolutions.QUEUE: (canonical(queue) + '\n').encode()},
+                      hint_resolutions.QUEUE: (canonical(queue) + '\n').encode(),
+                      hint_resolutions.BASELINE_HISTORY: history_bytes},
                      generation, state)
 
 
@@ -386,38 +391,30 @@ def run_session(repo: Repository, trace_sessions: list[Path], config: SessionCon
     if session_kind == 'hygiene' and not window.full:
         raise SessionError(f'{session_kind} takes the last admission citations, not a window')
     session_id = session_id or uuid.uuid4().hex[:16]
-    repo.state.mkdir(parents=True, exist_ok=True)
-    lock = (repo.state/'lock').open('w')
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError as exc:
-        lock.close()
-        raise SessionError('Another curator session holds this repository') from exc
-    record_dir = repo.state/'sessions'/session_id
-    cleanup: list[str] = []
-    try:
-        gate_journal(repo)
-        record_dir.mkdir(parents=True)
-        if projector is None:
-            def projector(sessions, out):
-                return project(sessions, out, journal=journal)
-        return _run(repo, trace_sessions, config, projector, window, session_id, record_dir, session_kind)
-    finally:
-        for name in (session_id, f'{session_id}.home', f'{session_id}.backing'):
-            target = repo.state/'workspaces'/name
-            try:
-                _remove(target)
-            except OSError as exc:
-                cleanup.append(f'{target.name}: {_error(exc)}')
-        if cleanup and record_dir.is_dir():
-            try:
-                (record_dir/'cleanup-failed.json').write_text(json.dumps(cleanup, indent=1))
-            except OSError:
-                pass
+    from .gate import hold_repository_lock
+    with hold_repository_lock(repo, error_cls=SessionError):
+        record_dir = repo.state/'sessions'/session_id
+        cleanup: list[str] = []
         try:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            gate_journal(repo)
+            hint_resolutions.validate_editorial_generation(repo.state)
+            record_dir.mkdir(parents=True)
+            if projector is None:
+                def projector(sessions, out):
+                    return project(sessions, out, journal=journal)
+            return _run(repo, trace_sessions, config, projector, window, session_id, record_dir, session_kind)
         finally:
-            lock.close()
+            for name in (session_id, f'{session_id}.home', f'{session_id}.backing'):
+                target = repo.state/'workspaces'/name
+                try:
+                    _remove(target)
+                except OSError as exc:
+                    cleanup.append(f'{target.name}: {_error(exc)}')
+            if cleanup and record_dir.is_dir():
+                try:
+                    (record_dir/'cleanup-failed.json').write_text(json.dumps(cleanup, indent=1))
+                except OSError:
+                    pass
 
 
 def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, projector, window: Window,
@@ -442,6 +439,14 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         home.mkdir()
         home = home.resolve()
         version = repo.published()
+        from .knowledge import (
+            read_recovered_sessions, read_recovery_in_progress, recovery_invalidated_sessions,
+        )
+        in_progress = read_recovery_in_progress(repo.state)
+        if in_progress is not None:
+            raise SessionError(
+                f'aborted-session recovery rollback for session {in_progress["session_id"]} is still in progress'
+            )
         snapshots, reserved_ids, reservations, reserved_state_keys = _history(repo)
         base_files = snapshots[version]
         records = [strict_loads(line, KnowledgeError) for line in base_files['facts.jsonl'].decode('utf-8').split('\n')
@@ -463,6 +468,15 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
             coverage = window_coverage(window, [p.name for p in trace_sessions], trace_manifest)
         window_frames = positions(workspace/'trace', trace_manifest, provenance['frames'], reservations)
         labels = window_frames.sessions
+        recovered_sessions = {
+            **read_recovered_sessions(repo.state),
+            **recovery_invalidated_sessions(snapshots),
+        }
+        for sid in (session_id, *sorted(labels)):
+            if sid in recovered_sessions:
+                raise SessionError(
+                    f'session {sid} was invalidated by aborted-session recovery {recovered_sessions[sid]}'
+                )
         context = dict(base_version=version, session_id=session_id, reserved_ids=sorted(reserved_ids),
                        reserved_state_keys=sorted(reserved_state_keys),
                        reserved_sessions=reservations, session_kind=session_kind, window_frames=window_frames,
@@ -496,8 +510,11 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         for name in WRITABLE:
             (workspace/name).mkdir()
         drafts = Drafts(repo.state)
-        before = drafts.checkout(workspace/'drafts')
-        open_drafts = drafts.list()
+        drafts.invalidate_sessions(recovered_sessions)
+        before = drafts.checkout(workspace/'drafts', excluded_sessions=recovered_sessions,
+                                 require_trace_sessions=True)
+        open_drafts = drafts.list(excluded_sessions=recovered_sessions,
+                                  require_trace_sessions=True)
         for entry in trace_manifest['sessions']:
             for hint in window_hints(workspace/'trace', dict(sessions=[entry])):
                 player_hints[hint['hint_id']] = hint
@@ -679,9 +696,39 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f'close-out: removing partial submissions: {_error(exc)}')
         aborted = aborted or bool(errors)
+        recovered_blocked = False
+        recovered_sessions: dict[str, str] = {}
+        if window_frames is not None:
+            try:
+                from .knowledge import (
+                    read_recovered_sessions, read_recovery_in_progress, recovery_invalidated_sessions,
+                )
+                in_progress = read_recovery_in_progress(repo.state)
+                if in_progress is not None:
+                    raise ValueError(
+                        f'aborted-session recovery rollback for session {in_progress["session_id"]} '
+                        'is still in progress'
+                    )
+                recovered_sessions = {
+                    **read_recovered_sessions(repo.state),
+                    **recovery_invalidated_sessions(repo.snapshots()),
+                }
+                for sid in (session_id, *sorted(getattr(window_frames, 'sessions', ()))):
+                    if sid in recovered_sessions:
+                        raise ValueError(
+                            f'session {sid} was invalidated by aborted-session recovery {recovered_sessions[sid]}'
+                        )
+            except (OSError, ValueError, KnowledgeError) as exc:
+                recovered_blocked = True
+                errors.append(f'close-out: recovered trace guard: {_error(exc)}')
+        aborted = aborted or bool(errors)
         try:
-            if drafts is not None and _plain_directory(workspace/'drafts'):
-                draft_report = drafts.collect(workspace/'drafts', session_id, before or {}, age=not aborted and not prefix_closeout)
+            if not recovered_blocked and drafts is not None and _plain_directory(workspace/'drafts'):
+                trace_sids = tuple(sorted(getattr(window_frames, 'sessions', ()))) if window_frames is not None else ()
+                draft_report = drafts.collect(workspace/'drafts', session_id, before or {},
+                                              age=not aborted and not prefix_closeout,
+                                              trace_sessions=trace_sids,
+                                              excluded_sessions=recovered_sessions)
         except Exception as exc:  # noqa: BLE001
             errors.append(f'close-out: drafts: {_error(exc)}')
         aborted = aborted or bool(errors)
@@ -705,7 +752,8 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                                    coverage=coverage, session_kind=session_kind, session_labels=window_frames.sessions)
                     verdicts.append(verdict)
                     if verdict['status'] == 'published' and verdict['operation'] == 'submission':
-                        drafts.promote(verdict.get('from_drafts', []), session_id)
+                        drafts.promote(verdict.get('from_drafts', []), session_id,
+                                       excluded_sessions=recovered_sessions)
                     if verdict['status'] == 'unknown':
                         break
                 except Exception as exc:  # noqa: BLE001
@@ -715,6 +763,18 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
     delayed = None
     if collectable and not aborted and manifest is not None:
         try:
+            from .knowledge import read_recovered_sessions, recovery_invalidated_sessions
+
+            trace_session_ids = tuple(sorted(getattr(window_frames, 'sessions', ())))
+            recovered_sessions = {
+                **read_recovered_sessions(repo.state),
+                **recovery_invalidated_sessions(repo.snapshots()),
+            }
+            for sid in (session_id, *trace_session_ids):
+                if sid in recovered_sessions:
+                    raise ValueError(
+                        f'session {sid} was invalidated by aborted-session recovery {recovered_sessions[sid]}'
+                    )
             proposals = []
             if not errors and _plain_directory(workspace/'resolutions'):
                 editorial_refusals = []
@@ -729,7 +789,7 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                 current_queue, session_id, session_kind, player_hints,
                 worlds or {}, prior, rows, facts, set(window_frames),
                 active_world=active_world, age=not prefix_closeout)
-            _commit_editorial(repo.state, rows, queue)
+            _commit_editorial(repo.state, rows, queue, trace_sessions=trace_session_ids)
             editorial_rows = rows
             delayed = summary
         except (OSError, ValueError, RecursionError) as exc:

@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator
 from harness.contracts import CURATOR_COVERAGE, CURATOR_GATE, DELAYED_OUTCOME_QUEUE, HINT_RESOLUTION, hint_excerpt
 from harness.evaluation.core.sources import MAX_JSON_FILE_BYTES
 from harness.jsonio import strict_loads
-from harness.trace.sidecar import ManifestError, validate
+from harness.trace.sidecar import DRAFT_BUCKETS, ManifestError, validate, validate_curator_draft
 from harness.watch_terminal import MAX_SAFE_INT
 from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError, public
 
@@ -271,17 +271,10 @@ def _text_list(values: list[str]) -> dict:
     return dict(items=items, omitted=max(0, len(values) - LIST_LIMIT), values_omitted=sum(v is None for v in items))
 
 
-DRAFT_BUCKETS = {'drafts': ('active', ('open', 'stale')),
-                 'drafts-archive': ('archived', ('promoted', 'abandoned'))}
-
-
 def draft_projection(manifest, directory, draft_id):
-    validate(manifest)
-    bucket, states = DRAFT_BUCKETS[directory]
+    validate_curator_draft(manifest, bucket=directory, draft_id=draft_id)
+    bucket, _ = DRAFT_BUCKETS[directory]
     life = manifest['lifecycle']
-    if (manifest['kind'] != 'draft' or manifest['owner_role'] != 'curator' or manifest['id'] != draft_id
-            or not DRAFT.fullmatch(draft_id) or life['state'] not in states):
-        raise ValueError('draft identity or lifecycle')
     created = manifest['inputs']['created_by_session']
     touched = life['last_touched_session']
     promoted = life.get('promoted_by_session')
@@ -289,28 +282,31 @@ def draft_projection(manifest, directory, draft_id):
     untouched = life['untouched_sessions']
     max_bytes = manifest['budgets']['max_bytes']
     policy = manifest['retention']['policy']
-    if (not all(isinstance(v, str) for v in (created, touched, policy))
-            or (promoted is not None and not isinstance(promoted, str))
-            or ((life['state'] == 'promoted') != (promoted is not None))
-            or not isinstance(sessions, list) or not all(isinstance(v, str) for v in sessions)
-            or not all(type(v) is int and 0 <= v <= 2**53 - 1 for v in (untouched, max_bytes))):
-        raise ValueError('draft metadata')
     return dict(id=draft_id, bucket=bucket, state=life['state'], untouched_sessions=untouched,
                 created_by_session=_safe(created), last_touched_session=_safe(touched),
                 promoted_by_session=_safe(promoted), sessions=_text_list(sessions),
                 max_bytes=max_bytes, retention_policy=_safe(policy))
 
 
-def read_drafts(root, after, limit, *, select=None):
+def read_drafts(root, after, limit, *, select=None, digest=None):
     """Fingerprint the configured manifests in bucket and ID order and keep only the requested page."""
     sha = hashlib.sha256()
     size = total = lineage = 0
     rows = []
     failure = None
-    for bucket in sorted(DRAFT_BUCKETS):
+    # Scan `drafts` first and `drafts-archive` second, parsing and validating each manifest
+    # immediately and retaining only compact fingerprint + selection metadata (no raw bytes, no
+    # full session lists, and no unrequested row projections). Then resolve archive precedence by
+    # draft ID and materialize only the requested page (`after .. after + limit`). Because archival
+    # publishes `drafts-archive/<id>` before retiring `drafts/<id>`, scanning active before archive
+    # guarantees a concurrent publication can never surface the same draft ID twice.
+    scanned: dict[str, list[tuple[str, dict, str | None, bool]]] = {}
+    for bucket in ('drafts', 'drafts-archive'):
+        bucket_rows: list[tuple[str, dict, str | None, bool]] = []
         try:
             entries = rooted_entries(root, bucket)
         except FileNotFoundError:
+            scanned[bucket] = bucket_rows
             continue
         for draft_id, entry in entries:
             if not (stat.S_ISDIR(entry.st_mode) or stat.S_ISLNK(entry.st_mode)):
@@ -320,31 +316,63 @@ def read_drafts(root, after, limit, *, select=None):
                 continue
             if status == 'unreadable':
                 return status, None, [], 0, 0
-            sha.update(json.dumps((bucket, draft_id, snapshot['sha256'], snapshot['bytes']),
-                                  separators=(',', ':')).encode() + b'\n')
-            size += snapshot['bytes']
             if status == 'too_large':
-                failure = status
+                bucket_rows.append((draft_id, snapshot, status, False))
                 continue
             try:
                 manifest = json.loads(data or b'')
             except (ValueError, RecursionError):
-                failure = failure or 'malformed'
+                bucket_rows.append((draft_id, snapshot, 'malformed', False))
                 continue
             try:
-                row = draft_projection(manifest, bucket, draft_id)
+                validate_curator_draft(manifest, bucket=bucket, draft_id=draft_id)
+                if select is None:
+                    selected = True
+                else:
+                    life = manifest['lifecycle']
+                    selector = dict(
+                        created_by_session=_safe(manifest['inputs']['created_by_session']),
+                        last_touched_session=_safe(life['last_touched_session']),
+                        promoted_by_session=_safe(life.get('promoted_by_session')),
+                    )
+                    selected = bool(select(selector, manifest['provenance']['sessions']))
             except (ValueError, TypeError, KeyError):
-                failure = failure or 'unsupported'
+                bucket_rows.append((draft_id, snapshot, 'unsupported', False))
+                continue
+            bucket_rows.append((draft_id, snapshot, None, selected))
+        scanned[bucket] = bucket_rows
+    archived_ids = {draft_id for draft_id, _, _, _ in scanned['drafts-archive']}
+    page_keys: list[tuple[str, str, dict]] = []
+    for bucket in sorted(DRAFT_BUCKETS):
+        for draft_id, snapshot, item_failure, selected in scanned.get(bucket, ()):
+            if bucket == 'drafts' and draft_id in archived_ids:
+                # Durable archive is authoritative when both active and archived copies are present.
+                continue
+            sha.update(json.dumps((bucket, draft_id, snapshot['sha256'], snapshot['bytes']),
+                                  separators=(',', ':')).encode() + b'\n')
+            size += snapshot['bytes']
+            if item_failure is not None:
+                failure = item_failure if item_failure == 'too_large' else (failure or item_failure)
                 continue
             lineage += 1
-            if select is not None and not select(row, manifest['provenance']['sessions']):
+            if not selected:
                 continue
             if after <= total < after + limit:
-                rows.append(row)
+                page_keys.append((bucket, draft_id, snapshot))
             total += 1
     snapshot = dict(sha256=sha.hexdigest(), bytes=size)
     if failure is not None:
         return failure, snapshot, [], 0, 0
+    check_snapshot(digest, snapshot)
+    for bucket, draft_id, expected_snap in page_keys:
+        status, current_snap, data = read_rooted(root, bucket, draft_id, 'manifest.json')
+        if status != 'available' or current_snap != expected_snap:
+            return 'unreadable', None, [], 0, 0
+        try:
+            manifest = json.loads(data or b'')
+            rows.append(draft_projection(manifest, bucket, draft_id))
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return 'unreadable', None, [], 0, 0
     return 'available' if lineage else 'empty', snapshot, rows, total, lineage
 
 
@@ -352,7 +380,7 @@ def drafts(sources, label, after, limit, digest):
     path = snapshot_source(sources, label, after, digest)
     try:
         with opened_directory(path) as root:
-            status, snapshot, rows, total, _ = read_drafts(root, after, limit)
+            status, snapshot, rows, total, _ = read_drafts(root, after, limit, digest=digest)
     except FileNotFoundError:
         status, snapshot, rows, total = 'missing', None, [], 0
     except OSError:

@@ -21,6 +21,7 @@ counts, are interpretive like every value these tools report, and give no verdic
 | `control-summary` | `control-analysis/1` | Per `computer-session/3` database: original native dispositions and the timing distributions between intent, send and receipt. |
 | `python -m tools.memory_screen_checks` | text, or `--json`; `schedule` writes `curator-coverage-schedule/2` (`/1` for a sealed historical run) | Four [subcommands](#memory-screen-checks) for the [coverage-gated cut](player-host.md#coverage-gated-context-cut): `store`, `replay`, `cut` and `schedule`. |
 | `python -m tools.offline_replay` | `offline-replay-manifest/2` input; per-run JSON/Markdown outputs | [Offline replay](#offline-replay-offline-replay-manifest2) of sealed gameplay moments against pinned provider routes under a spend-broker ceiling. |
+| `python -m tools.cut_churn_sim` | JSON/Markdown report (`--json-out`, `--markdown-out`) | Offline `$0` simulation of dynamic context-cut and `max_context_images` eviction churn across sealed `campaign-run/20` traces against recorded curator coverage timelines. |
 
 ### Offline replay (`offline-replay-manifest/2`)
 
@@ -244,7 +245,7 @@ tokens, with the same image treatment.
 packed objects and tags) through the knowledge repository's read-only snapshot reader
 without modifying the repository. It reports each version's session, its facts and
 articles (all and current), its bytes and the facts whose text matches a pattern. It
-reads `curator-knowledge/7` repositories of `curator-fact/8` records only, so it refuses
+reads `curator-knowledge/8` repositories of `curator-fact/8` records only, so it refuses
 older stores.
 
 **`replay`** reports, for a known loss, the request that returned the frame at which play

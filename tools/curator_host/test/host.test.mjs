@@ -1427,9 +1427,9 @@ test('curator-host/3 transport', async t => {
 test('the live instructions name only the current curator contracts', () => {
   const read = name => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), 'utf8');
   const prompt = read('prompt.md'), grooming = read('grooming.md');
-  for (const name of ['curator-submission/5', 'curator-fact/8', 'curator-knowledge/7']) assert.ok(prompt.includes(name), name);
+  for (const name of ['curator-submission/5', 'curator-fact/8', 'curator-knowledge/8']) assert.ok(prompt.includes(name), name);
   assert.ok(grooming.includes('curator-submission/5') && grooming.includes('curator-fact/8'));
-  for (const retired of ['curator-submission/4', 'curator-fact/7', 'curator-knowledge/6', 'admission citations']) {
+  for (const retired of ['curator-submission/4', 'curator-fact/7', 'curator-knowledge/6', 'curator-knowledge/7', 'admission citations']) {
     assert.ok(!prompt.includes(retired) && !grooming.includes(retired), retired);
   }
   assert.match(prompt, /\[session_ordinal, actor_ordinal, op_seq\]/);
