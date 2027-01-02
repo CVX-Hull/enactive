@@ -26,8 +26,8 @@ The Morgan Hale film belongs to a separate campaign. Willowdale Episode 1
 is *Day One: Out of the Dark*. Its next chapter is Willowdale Episode 2.
 
 Historical records use project-wide numbers. In those records “Episode Two”
-for Willowdale refers to the first chapter and its earlier edits, and
-“Episode Three” refers to the proposed follow-on. Keep original study names,
+for Willowdale covers the original multi-day cut and the later Day One edits.
+The old “Episode Three” refers to the proposed follow-on. Keep original study names,
 citations, file paths and sealed media intact. A recut keeps its episode number.
 
 ## Gameplay and continuity
