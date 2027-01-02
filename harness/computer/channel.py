@@ -19,6 +19,19 @@ from .protocol import (COLLECTION_MARGIN_SECONDS, ControlError, NoDispatch, MAX_
 
 PAUSE_SEND_SECONDS = .25
 NATIVE_EOF_REASON = 'Native receive failed: Native channel EOF'
+TAKEOVER_REASONS = ('Physical input takeover', 'Physical drag takeover')
+
+
+def non_takeover_fence(fence: object) -> bool:
+    """Screen the channel observation before consulting positive native exit evidence."""
+    return (
+        isinstance(fence, dict)
+        and fence.get('cause') in ('native_eof', 'receipt_timeout', 'native_receipt_stop', 'fault')
+        and fence.get('native_takeover_observed', False) is False
+        and isinstance(fence.get('reason'), str)
+        and bool(fence['reason'])
+        and fence['reason'] not in TAKEOVER_REASONS
+    )
 
 
 @dataclass
@@ -55,6 +68,7 @@ class NativeChannel:
         self._normal: str | None = None
         self._pause_id: str | None = None
         self._target: dict[str, Any] | None = None
+        self._native_takeover_observed = False
         self._fault: str | None = None
         self.stop_reason: str | None = None
         self._stop_cause: str | None = None
@@ -189,7 +203,7 @@ class NativeChannel:
             fence = dict(cause=self._stop_cause, reason=self.stop_reason,
                          requested_wall=self.stop_started_wall,
                          requested_monotonic=self._stop_started_monotonic)
-            if self._target is not None and self._target['takeover_generation'] > 0:
+            if self._native_takeover_observed:
                 fence['native_takeover_observed'] = True
             return fence
 
@@ -292,6 +306,8 @@ class NativeChannel:
             value = state(value, session=self.session, pid=self.pid)
             with self._condition:
                 self._target = value
+                if value['takeover_generation'] > 0 or value['error'] in TAKEOVER_REASONS:
+                    self._native_takeover_observed = True
                 if value['paused']:
                     self._latch_stop(value['error'] or 'Native Pause', cause='native_pause')
                 self._condition.notify_all()
@@ -311,6 +327,8 @@ class NativeChannel:
             if pending is None or pending.reply is not None:
                 raise ControlError('Native receipt is unsolicited or repeated')
             pending.reply, pending.png = value, png or None
+            if value['reason'] in TAKEOVER_REASONS:
+                self._native_takeover_observed = True
             pending.timing.update(receipt_received_wall=received_wall,receipt_received_monotonic=received_monotonic)
             if value['disposition'] in ('partial', 'unknown'):
                 self._latch_stop(value['reason'], cause='native_receipt_stop')

@@ -14,7 +14,8 @@ import time
 from uuid import uuid4
 
 from harness.contracts import LINEAGE_RECOVERY, valid_world_label
-from harness.computer.launch import group_alive
+from harness.computer.channel import non_takeover_fence
+from harness.computer.launch import NATIVE_DIAGNOSTICS_SCHEMA, group_alive, stage_takeover_free_through_exit
 from harness.computer.protocol import validate_storage_policy
 from harness.jsonio import canonical, file_sha256, strict_loads
 from harness.prepared_app import game_lock_path
@@ -27,7 +28,7 @@ from harness.watch_terminal import (
 )
 from tools import campaign_resume as boundary
 
-LINEAGE_HEAD_SCHEMA = 'lineage-head/4'
+LINEAGE_HEAD_SCHEMA = 'lineage-head/5'
 LINEAGE_CONFIG_SCHEMA = 'lineage-config/3'
 SUPERVISOR_LIVE_LOCK = 'supervisor-live.lock'
 DEFAULT_DRAIN_SECONDS = 420
@@ -486,10 +487,9 @@ class Lineage:
             start = read_watch_start(run_dir, **_binding(claim))
             if start['source_commit'] != profile.get('source_commit'):
                 raise ValueError('Recovery watch-start does not match the frozen source commit')
-            self._verify_aborted_custody(run_dir, claim, profile.get('port'), start['viewer_port'])
+            aborted_sha = self._verify_aborted_custody(run_dir, claim, profile.get('port'), start['viewer_port'])
             save_sha = parent['save_manifest_sha256']
-            snapshot = self.path / 'save-snapshots' / save_sha
-            boundary.verify_userdir_digest(snapshot, save_sha)
+            snapshot = boundary.verified_checkpoint_snapshot(self, parent)
             if parent['board_tip'] is not None:
                 boundary.read_lineage_board_commit(self, parent['board_tip'])
             target = profile.get('target')
@@ -520,7 +520,7 @@ class Lineage:
             recorded = boundary._present(record_path)
             if recorded and boundary._bytes(record_path) != record_bytes:
                 raise ValueError('Existing lineage recovery record differs from this recovery')
-            self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, recorded)
+            self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, aborted_sha, recorded)
             if recorded:
                 boundary.sync_directory(recoveries)
             else:
@@ -550,22 +550,27 @@ class Lineage:
                 or any(custody.get(fact) is not True for fact in
                        ('native_absence_verified', 'input_authority_revoked', 'deciding_hosts_quiescent'))):
             raise ValueError('Recovery requires a bound non-Pause receipt with verified custody')
-        diagnostics = boundary.read_json_object(run_dir / 'native-diagnostics.json', 'native-diagnostics/1')
+        diagnostics = boundary.read_json_object(run_dir / 'native-diagnostics.json', NATIVE_DIAGNOSTICS_SCHEMA)
         fence = diagnostics.get('first_fence')
-        if (diagnostics.get('session') != claim['session'] or 'first_fence' not in diagnostics
-                or (fence is not None and (not isinstance(fence, dict) or not isinstance(fence.get('cause'), str)))):
+        if diagnostics.get('session') != claim['session']:
             raise ValueError('Invalid native diagnostics for recovery')
-        # A physical takeover can finish the active request with a partial
-        # receipt before the bridge can publish the unsolicited paused state.
-        if fence is not None and (fence['cause'] == 'native_pause' or fence.get('native_takeover_observed') is True
-                                  or fence.get('reason') in ('Physical input takeover', 'Physical drag takeover')):
-            raise ValueError('Native Pause or takeover prevents aborted recovery')
+        if (not non_takeover_fence(fence) or diagnostics.get('native_takeover_free_through_exit') is not True
+                or not stage_takeover_free_through_exit(run_dir, claim['session'])):
+            raise ValueError('Recovery requires positive native shutdown proof without Pause or takeover')
+        aborted_sha = diagnostics.get('aborted_userdir_sha256')
+        save_ref = receipt.get('save_evidence_ref')
+        if (not is_hex64(aborted_sha) or not isinstance(save_ref, dict)
+                or save_ref.get('sha256') != aborted_sha):
+            raise ValueError('Recovery requires a bound aborted userdir digest')
+        return aborted_sha
 
     @staticmethod
-    def _restore_aborted_userdir(userdir, archive, snapshot, save_sha, recorded):
+    def _restore_aborted_userdir(userdir, archive, snapshot, save_sha, aborted_sha, recorded):
         archived = boundary._present(archive)
         if archived and not stat.S_ISDIR(archive.lstat().st_mode):
             raise ValueError('Aborted userdir archive must be a real directory')
+        if archived:
+            boundary.verify_userdir_digest(archive, aborted_sha)
         live = boundary._present(userdir)
         if recorded and not (archived and live):
             raise ValueError('Recorded recovery is missing its archive or restored userdir')
@@ -574,6 +579,7 @@ class Lineage:
                 raise ValueError('Aborted userdir is missing or is not a real directory')
             with boundary.staged_userdir(snapshot, archive.with_name(f'.stage-{archive.name}'), save_sha) as stage:
                 if not archived:
+                    boundary.verify_userdir_digest(userdir, aborted_sha)
                     userdir.rename(archive)
                 boundary.sync_directory(archive.parent)
                 boundary.sync_directory(userdir.parent)

@@ -378,7 +378,9 @@ and open the gateway URL printed by the supervisor.
 The custodian takes shared exclusion and writes `started.json` before native/DB
 creation. Native inherits the exact shared-lock descriptor/socket, retaining
 exclusion for its own lifetime. After native absence is verified, the custodian writes the ordered `save-manifest.jsonl`
-of the prepared userdir while it still holds the launch lock, and `receipt.json` binds it as
+of the prepared userdir while it still holds the launch lock. Rows are sorted by relative
+path. A directory, including an empty one, has `kind: "dir"` and `path`. A file has
+`kind: "file"`, `path`, `size` and `sha256`. The receipt binds the manifest as
 `save_evidence_ref`. A resumed successor freezes `expected-save-manifest.jsonl` in
 `initial_files`. Under the launch lock, the custodian verifies the checkpoint, head and active
 launch claim, and that the prepared saves hash to the parent checkpoint's `save_manifest_sha256`,
@@ -544,7 +546,7 @@ to `last_actor`, with native-channel EOF, non-partial delivery, and signal-free
 native exit code `0`). The lock-captured save manifest must be bound to the sealed custodian
 receipt (`save_evidence_ref`).
 
-A lineage's `lineage-head/4` is created with its `lineage-config/3` and gains a checkpoint only by clean closeout
+A lineage's `lineage-head/5` is created with its `lineage-config/3` and gains a checkpoint only by clean closeout
 (see [lineage checkpoints](migration.md#lineage-checkpoints)); there is no conversion of a
 retained predecessor. After a claimed run closes cleanly, the supervisor advances
 the head (`advance_on_closeout`); if that advancement was deferred, run
@@ -555,8 +557,9 @@ then copies, syncs and rehashes it before publishing a private snapshot at
 `save-snapshots/<save_manifest_sha256>/` under the lineage. After a durable head
 advance, it can prune the previous snapshot when the save digest changes.
 The snapshot uses space for one full userdir and a second copy during advancement.
+Resume preparation requires the current checkpoint's verified snapshot.
 Before native launch of the successor, the custodian
-(`tools/campaign_run.py`) verifies the live userdir save inventory against
+(`tools/campaign_run.py`) verifies the snapshot again and the live userdir inventory against
 `expected-save-manifest.jsonl` and the parent checkpoint's `save_manifest_sha256`, and verifies
 the successor's frozen `working-state.json` against the parent checkpoint's `board_tip`
 under `.runtime/state/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`.
@@ -566,7 +569,7 @@ The lineage key is the first 32 hex characters of SHA-256 over canonical JSON
 `[world, lineage]`. Print it with
 `python -m tools.lineage_head key --world WORLD --lineage LINEAGE`.
 Under `.runtime/state/lineages/KEY/`, `config.json` is the immutable `lineage-config/3`, `head.json` is the
-active `lineage-head/4` and `lineage.lock` serializes changes. The head holds the configuration digest, the
+active `lineage-head/5` and `lineage.lock` serializes changes. The head holds the configuration digest, the
 latest `checkpoint` and its digest (null until the first clean closeout), and at most one launch
 `claim`. A checkpoint pins the clean `session`, its parent checkpoint digest, the closeout (terminal)
 digest, the save-manifest digest and the plan commit (`board_tip`). Plan commits are kept under `board-commits/`. A launch claim binds one
@@ -634,12 +637,15 @@ the active claim against the successor manifest, watch-start and `failed_post_ac
 terminal. The supervisor, gateway, viewer and any recorded native process group
 must be absent. The terminal and bound receipt must show no Pause, and the
 receipt must establish native absence, revoked input authority and quiescent
-deciding hosts. The command refuses a Pause marker, missing native diagnostics,
-or native diagnostics that show Pause or physical takeover.
+deciding hosts. Recovery requires positive session-bound
+[native shutdown proof](../contracts/computer-control.md#computer-operations-and-custody)
+with no Pause or physical takeover.
 
 The clean parent must have a verified userdir snapshot and a resolvable Board tip
 when present. The live userdir and the archive must support a same-filesystem
-rename. Recovery moves the failed admission's userdir to
+rename. Recovery checks the live userdir against `aborted_userdir_sha256`, which
+must match the terminal-bound receipt's save digest, before any archive rename.
+A changed tree blocks recovery. Recovery moves the failed admission's userdir to
 `aborted-userdirs/<session>/`, restores and rehashes a copy of the snapshot, and
 writes the durable `lineage-recovery/1` record at `recoveries/<claim_id>.json`.
 It then clears the active claim, preserving the parent checkpoint and the

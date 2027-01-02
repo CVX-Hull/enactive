@@ -14,10 +14,11 @@ import threading
 import time
 
 from harness.application import Application
-from harness.computer.launch import OwnedTarget
+from harness.computer.channel import non_takeover_fence
+from harness.computer.launch import NATIVE_DIAGNOSTICS_SCHEMA, OwnedTarget
 from harness.computer.runtime import ComputerRuntime
 from harness.finish_up import sync_directory
-from harness.jsonio import canonical, file_sha256
+from harness.jsonio import file_sha256
 from harness.player.journal import Journal
 from harness.player.knowledge import Knowledge
 from harness.player.source_index import SourceIndex
@@ -30,8 +31,8 @@ from tools.campaign_package import (
 )
 from tools.campaign_player import run_hosts
 from tools.campaign_resume import (
-    CLEAN_CUSTODY, _userdir_entries, atomic_sidecar, read_lineage_board_commit, target_userdir,
-    settled_closeout, verify_terminal_input_in_store,
+    CLEAN_CUSTODY, atomic_sidecar, read_lineage_board_commit, target_userdir, userdir_manifest,
+    settled_closeout, verified_checkpoint_snapshot, verify_terminal_input_in_store, verify_userdir_digest,
 )
 from tools.lineage_head import Lineage, supervisor_live_binding
 from tools.source_index import board_source_pins, read_board
@@ -39,11 +40,6 @@ from tools.spend_broker import validate_broker_url
 from tools.player_working_state import empty_working_state
 
 ADMISSION_POLL_SECONDS = 0.05
-
-
-def _save_rows(userdir):
-    for entry in _userdir_entries(userdir):
-        yield (canonical(entry, sort_keys=True) + '\n').encode()
 
 
 def _save_evidence(directory, userdir):
@@ -55,10 +51,10 @@ def _save_evidence(directory, userdir):
     try:
         with temporary.open('xb') as stream:
             os.fchmod(stream.fileno(), 0o600)
-            for line in _save_rows(userdir):
+            for entry, line in userdir_manifest(userdir):
                 stream.write(line)
                 digest.update(line)
-                count += 1
+                count += entry['kind'] == 'file'
                 total += len(line)
             stream.flush()
             os.fsync(stream.fileno())
@@ -100,10 +96,10 @@ def _require_launch(directory, profile, target, manifest_sha, lineage, root, adm
         parent = head['checkpoint']
     if parent:
         expected = directory / EXPECTED_SAVE_MANIFEST
-        digest = hashlib.sha256()
-        for line in _save_rows(target_userdir(target)):
-            digest.update(line)
-        if digest.hexdigest() != parent['save_manifest_sha256'] or file_sha256(expected) != digest.hexdigest():
+        save_sha = parent['save_manifest_sha256']
+        verified_checkpoint_snapshot(lineage, parent)
+        verify_userdir_digest(target_userdir(target), save_sha)
+        if file_sha256(expected) != save_sha:
             raise ValueError('Prepared saves differ from the frozen parent checkpoint')
         _, board = read_board(directory / 'working-state.json')
         if (tip := parent['board_tip']) is not None:
@@ -291,6 +287,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
             channel_cleanup_error=cleanup.get('channel_cleanup_error'),
             before_unlock_error=cleanup.get('before_unlock_error'),
         )
+        diagnostics['native_takeover_free_through_exit'] = cleanup.get('native_takeover_free_through_exit') is True
         if 'before_unlock_error' in cleanup:
             custody['save_evidence_error'] = cleanup['before_unlock_error']
         return normal and not stopped.is_set()
@@ -398,10 +395,16 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
                 try:
                     first_fence = owner.channel.first_fence() if owner.channel is not None and hasattr(owner.channel, 'first_fence') else None
                     native_diagnostics = dict(
-                        schema='native-diagnostics/1',
+                        schema=NATIVE_DIAGNOSTICS_SCHEMA,
                         session=session,
                         first_fence=first_fence,
                         native_cleanup=diagnostics.get('native_cleanup'),
+                        native_takeover_free_through_exit=(
+                            diagnostics.get('native_takeover_free_through_exit') is True
+                            and non_takeover_fence(first_fence)),
+                        # The supervisor can classify any receipt as failed_post_actor.
+                        # Capture its tree before releasing custody, regardless of reported outcome.
+                        aborted_userdir_sha256=save_ref['sha256'] if save_ref else None,
                     )
                     atomic_sidecar(directory / 'native-diagnostics.json', native_diagnostics, durable=True)
                 except Exception as exc:

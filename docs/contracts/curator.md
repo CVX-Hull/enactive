@@ -1024,7 +1024,7 @@ A change to a format here migrates its readers and writers in the same change
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes, `provider-error` exit `75`, `broker-refusal` `retry_after`, continuation notes and failed `tool-call` diagnostics |
 | `tools/curator_host/runtime.py` | Gate results and session summary `tool_failures` and `finish_diagnostics` |
 | `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/5` and `curator-fact/8` shapes to the curator (including interleaved `hygiene`) |
-| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/20`, `lineage-head/4` checkpoint fields and Wake-boundary fenced prompt rendering |
+| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/20`, `lineage-head/5` checkpoint fields and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/7` validation, `player-knowledge/5` reads and compact query hits, flat `part_of` article hubs, stale-premise grouping, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
 | `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps (`spectator-view/18`) and delivered snapshots |

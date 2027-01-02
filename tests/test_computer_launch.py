@@ -1,10 +1,11 @@
 """Owned process cleanup and one-shot reservation; no game qualification."""
 import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -17,6 +18,46 @@ def owner(path):
     path.mkdir()
     return OwnedTarget(path, 'a'*32, dict(argv=[sys.executable, '-c', 'pass'],
         cwd=str(path), env={}), path/'bridge.dylib', path.parent/'shared.lock')
+
+
+def write_stage_segment(path, *events):
+    path.write_bytes(b''.join(b'enactive-bridge-stage ' + json.dumps(event, separators=(',', ':')).encode() + b'\n'
+                              for event in events))
+
+
+@pytest.mark.parametrize('fault', [None, 'unreaped', 'missing-shutdown', 'missing-segment', 'truncated',
+                                   'drops', 'takeover', 'pause', 'unknown-fence', 'replaced-session'])
+def test_close_requires_reaped_child_and_lossless_native_shutdown(tmp_path, monkeypatch, fault):
+    selected = owner(tmp_path / 'launch')
+    selected.reserve()
+    selected.process = Mock()
+    selected.channel = Mock()
+    selected.channel.first_fence.return_value = dict(
+        cause='other' if fault == 'unknown-fence' else 'receipt_timeout', reason='Receipt deadline expired')
+    absent = fault != 'unreaped'
+    monkeypatch.setattr(launch, 'close_group', lambda *_, **__: dict(
+        process_absent=absent, group_absent=absent, normal_exit_zero_before_forced_signal=False))
+    # Exercise rotation too. The sticky shutdown event covers overwritten segments.
+    older = selected.directory / 'bridge-stage-1.log'
+    newer = selected.directory / 'bridge-stage-0.log'
+    write_stage_segment(older, dict(ev='segment', sequence=3, dropped=0),
+                        dict(ev='rotated', sequence=3, dropped=int(fault == 'drops')))
+    events = [dict(ev='segment', sequence=4, dropped=0),
+              dict(ev='claim', id='1' * 32, kind='pause' if fault == 'pause' else 'input',
+                   rem_ms=200, cont_ms=400, mono_ms=1, wall_ms=2),
+              dict(ev='receipt_queued', id='1' * 32, disp='delivered', em=1, bytes=50, mono_ms=2, wall_ms=3)]
+    if fault == 'takeover':
+        events.append(dict(ev='takeover', id=None, gen=1, cause='input', mono_ms=3, wall_ms=4))
+    if fault != 'missing-shutdown':
+        events.append(dict(ev='shutdown', session='b' * 32 if fault == 'replaced-session' else selected.session,
+                           takeover=0, gen=0, dropped=0, mono_ms=4, wall_ms=5))
+    write_stage_segment(newer, *events)
+    if fault == 'truncated':
+        newer.write_bytes(newer.read_bytes()[:-1])
+    if fault == 'missing-segment':
+        older.unlink()
+    receipt = selected.close()
+    assert receipt['native_takeover_free_through_exit'] is (fault is None)
 
 
 def test_marker_precedes_launch_and_cannot_be_reopened(tmp_path):

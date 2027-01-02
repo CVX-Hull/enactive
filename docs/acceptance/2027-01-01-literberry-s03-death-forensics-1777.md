@@ -34,11 +34,12 @@ scope: '$0 forensic diagnosis of Literberry s03 feral-human death (Owen Meyer, #
 | `154–160` (`-5534`..`-5942`) | `9:13:01–9:13:13` | Walk/step into `young tree` (`op 156`) | Dodge locked out by low stamina; `Move 229–230(W)`; fatal pipe hit to torso at `op 160` (`Structural Integrity` lost; all `.....`). |
 | `161` (`-6071`) | `9:13:13 AM` | `wait` | Memorial: `Owen Meyer · Survived: 1d 1h 13m · Kills: 1`. |
 
-## Implications for future multi-day play
+## Findings from the third admission
 
-- **No harness or bridge defect blocks future default-stat `168 h` runs** once `#1777` ships recoverable clean-Resume continuity and rotating bridge stage logs.
-- **Unresolved tactical knowledge gaps:** `s03`'s `delivered-knowledge.json` held zero entries on tree LOS/rock-throw penetration, diagonal movement keys (queried under chase pressure at `request-30`), `pointy stick` vs `long pointy stick` reach (`request-155`), or medical/painkiller items — natural candidates for organic curation on future runs (with zero lead gameplay hints).
+- The inspected `s03` evidence shows no harness or bridge defect contributing to this death. Owen's survival in this run ended at `25.22` game-hours.
+- The opening `delivered-knowledge.json` (`v86`) included `long-pointy-stick-recipe-and-reach`, which records that a wielded long pointy stick can make reach attacks. Owen wielded the non-reach `pointy stick` in `s03` and asked about reach at `request-155`.
+- The export included general survey and movement-mode controls. It gave no specific guidance on tree line of sight or whether trees stop thrown rocks, diagonal movement keys (queried at `request-30`), or medical and painkiller items.
 
 ## Evidence and limits
 
-Primary sealed evidence: `.runtime/evidence/m19-wilderness-1743-678d4765-s03` (`data/evidence/m19-wilderness-1743-678d4765-s03.sha256`, `72` PNGs directly inspected alongside `session.sqlite3`, `player.sqlite3`, `host.jsonl`, `working-state-commits/v149–v156.json`, `delivered-knowledge.json`, `receipt.json`, and `native-diagnostics.json`). Related closeout: [Milestone `#19` closeout](2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md).
+Primary sealed evidence: `.runtime/evidence/m19-wilderness-1743-678d4765-s03/run/` (`data/evidence/m19-wilderness-1743-678d4765-s03.sha256`, `72` PNGs directly inspected alongside `session.sqlite3`, `player.sqlite3`, `host.jsonl`, `working-state-commits/v149–v156.json`, `delivered-knowledge.json`, `receipt.json`, and `native-diagnostics.json`). Related closeout: [Milestone `#19` closeout](2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md).

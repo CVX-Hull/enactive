@@ -10,10 +10,11 @@ import pytest
 from harness.computer.protocol import START_SCHEMA
 from harness.finish_up import FINISH_UP_REQUEST, FINISH_UP_SCHEMA, read_finish_up_request
 from harness.contracts import LINEAGE_RECOVERY
-from harness.jsonio import canonical, file_sha256
+from harness.jsonio import file_sha256
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.watch_terminal import DRIVER_SCHEMA, RECEIPT_SCHEMA, WATCH_TERMINAL_SCHEMA
-from tests.test_lineage_head import CLAIM, CLOSEOUT, SESSION, config
+from tests.test_computer_launch import write_stage_segment
+from tests.test_lineage_head import CLAIM, SESSION, config
 from tools import campaign_resume as resume, lineage_head
 from tools.campaign_player import _actor_prompt
 from tools.player_working_state import empty_working_state, serialize_working_state
@@ -121,9 +122,8 @@ def test_resume_freezes_binding_only_after_verified_advance(tmp_path, launched):
     sealed_with_driver(run)
     with pytest.raises(ValueError, match='launch claim'):
         resume.prepare_resume(run, root=tmp_path)
-    closeout = dict(CLOSEOUT, closeout_sha256=file_sha256(run / 'watch-terminal.json'),
-                    save_manifest_sha256=file_sha256(run / 'save-manifest.jsonl'))
-    head = lineage.advance_on_closeout(run, **closeout)
+    resume.advance_deferred_cli(run, root=tmp_path)
+    head, _ = lineage.read()
     binding = resume.prepare_resume(run, root=tmp_path)
     assert binding == dict(key=lineage.key, config_sha256=head['config_sha256'],
                            parent_checkpoint_sha256=head['checkpoint_sha256'], claim_id=binding['claim_id'])
@@ -259,7 +259,7 @@ def sealed_with_driver(run, outcome='orderly_stop', *, settled_through=69, tail=
     index.write_bytes(b'')
     save = run / 'save-manifest.jsonl'
     userdir = resume.target_userdir(read(run / 'manifest.json')['target'])
-    save.write_text(''.join(canonical(entry, sort_keys=True) + '\n' for entry in resume._userdir_entries(userdir)))
+    save.write_bytes(b''.join(row for _, row in resume.userdir_manifest(userdir)))
     tail = dict(QUIT_TAIL, op_seq=settled_through) if tail is None else tail
     if terminal_input is not None and write_store:
         _write_sealed_quit_store(run, settled_through=settled_through, tail=tail, duplicate_intent=duplicate_intent,
@@ -636,15 +636,23 @@ def aborted_successor(tmp_path, launched):
     lineage.launch_start_two_phase(run, session=session, claim_id=binding['claim_id'], manifest_sha256=digest,
                                    viewer_port=None, source_commit='f' * 40)
     (run / 'actors/actor-1').mkdir(parents=True)
+    (userdir / 'save/parent').write_bytes(b'mutated after failed input')
+    aborted_sha = resume.userdir_digest(userdir)
     put(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=session, manifest_sha256=digest, pause=False,
+                                  save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=aborted_sha),
                                   custody=dict(native_absence_verified=True, input_authority_revoked=True,
                                                deciding_hosts_quiescent=True)))
-    put(run / 'native-diagnostics.json', dict(schema='native-diagnostics/1', session=session,
-                                             first_fence=dict(cause='receipt_timeout'), native_cleanup=None))
+    stage = run / 'bridge-stage-0.log'
+    write_stage_segment(stage, dict(ev='segment', sequence=0, dropped=0),
+                        dict(ev='shutdown', session=session, takeover=0, gen=0, dropped=0, mono_ms=1, wall_ms=2))
+    (run / 'bridge-stage-1.log').touch()
+    put(run / 'native-diagnostics.json', dict(schema='native-diagnostics/2', session=session,
+        first_fence=dict(cause='receipt_timeout', reason='Native delivery unresolved; original collection only'),
+        native_cleanup=None, native_takeover_free_through_exit=True,
+        aborted_userdir_sha256=aborted_sha))
     put(run / 'watch-terminal.json', dict(schema=WATCH_TERMINAL_SCHEMA, session=session, claim_id=binding['claim_id'],
         manifest_sha256=digest, outcome='failed_post_actor', ended_at=10.0, pause_requested=False,
         receipt_sha256=file_sha256(run / 'receipt.json'), receipt_ref='receipt.json', reason='Fixture failure'))
-    (userdir / 'save/parent').write_bytes(b'mutated after failed input')
     return lineage, parent_run, run, userdir
 
 
@@ -725,7 +733,7 @@ def test_recover_aborted_refuses_unverified_state(tmp_path, aborted_successor, m
             first_fence=dict(cause='native_receipt_stop', reason='Physical input takeover')))
     elif fault == 'late-takeover':
         put(diagnostics, read(diagnostics) | dict(
-            first_fence=dict(cause='receipt_timeout', native_takeover_observed=True)))
+            first_fence=dict(cause='receipt_timeout', reason='Receipt timeout', native_takeover_observed=True)))
     elif fault == 'diagnostics-symlink':
         diagnostics.rename(run / 'diagnostics-copy.json')
         diagnostics.symlink_to('diagnostics-copy.json')
@@ -756,6 +764,84 @@ def test_recover_aborted_refuses_unverified_state(tmp_path, aborted_successor, m
     assert lineage.read()[0] == head
     assert (userdir / 'save/parent').read_bytes() == b'mutated after failed input'
     assert not (lineage.path / 'aborted-userdirs' / head['claim']['session']).exists()
+
+
+@pytest.mark.parametrize('fault', ['missing-flag', 'null-flag', 'false-flag', 'missing-shutdown',
+                                   'wrong-session', 'takeover', 'unknown-fence'])
+def test_receipt_timeout_requires_positive_session_bound_shutdown(tmp_path, aborted_successor, fault):
+    lineage, _, run, userdir = aborted_successor
+    path = run / 'native-diagnostics.json'
+    diagnostics = read(path)
+    stage = run / 'bridge-stage-0.log'
+    header, shutdown = stage.read_text().splitlines(keepends=True)
+    if fault == 'missing-flag':
+        diagnostics.pop('native_takeover_free_through_exit')
+    elif fault in ('null-flag', 'false-flag'):
+        diagnostics['native_takeover_free_through_exit'] = None if fault == 'null-flag' else False
+    elif fault == 'missing-shutdown':
+        stage.write_text(header)
+    elif fault == 'wrong-session':
+        stage.write_text(header + shutdown.replace(diagnostics['session'], 'ab' * 16))
+    elif fault == 'takeover':
+        stage.write_text(header + 'enactive-bridge-stage '
+                         '{"ev":"takeover","id":null,"gen":1,"cause":"drag","mono_ms":1,"wall_ms":2}\n'
+                         + shutdown)
+    else:
+        diagnostics['first_fence']['cause'] = 'other'
+    put(path, diagnostics)
+    head, _ = lineage.read()
+    with pytest.raises(ValueError, match='positive native shutdown proof'):
+        resume.recover_aborted_cli(run, 'Keep verified continuity', root=tmp_path)
+    assert lineage.read()[0] == head
+    assert (userdir / 'save/parent').read_bytes() == b'mutated after failed input'
+    assert not (lineage.path / 'aborted-userdirs').exists()
+
+
+def test_recover_aborted_refuses_userdir_changed_after_closeout(tmp_path, aborted_successor):
+    lineage, _, run, userdir = aborted_successor
+    head, _ = lineage.read()
+    switched_world = userdir / 'save/other-world'
+    switched_world.write_bytes(b'operator save')
+    with pytest.raises(ValueError, match='userdir differs from save manifest'):
+        resume.recover_aborted_cli(run, 'Keep verified continuity', root=tmp_path)
+    assert switched_world.read_bytes() == b'operator save'
+    assert (userdir / 'save/parent').read_bytes() == b'mutated after failed input'
+    assert not (lineage.path / 'aborted-userdirs' / head['claim']['session']).exists()
+    assert lineage.read()[0] == head
+
+
+def test_empty_directories_change_digest_and_survive_restore(tmp_path):
+    userdir = tmp_path / 'user'
+    userdir.mkdir()
+    baseline = resume.userdir_digest(userdir)
+    (userdir / 'empty').mkdir()
+    digest = resume.userdir_digest(userdir)
+    assert baseline != digest
+    assert list(resume.userdir_manifest(userdir)) == [
+        (dict(kind='dir', path='empty'), b'{"kind":"dir","path":"empty"}\n')]
+    with resume.staged_userdir(userdir, tmp_path / 'restore', digest) as restored:
+        assert (restored / 'empty').is_dir()
+        resume.verify_userdir_digest(restored, digest)
+        (restored / 'empty').rmdir()
+        with pytest.raises(ValueError, match='differs from save manifest'):
+            resume.verify_userdir_digest(restored, digest)
+
+
+@pytest.mark.parametrize('damage', ['missing', 'extra-directory'])
+def test_prepare_resume_requires_verified_snapshot(tmp_path, launched, damage):
+    lineage, run = launched
+    sealed_with_driver(run)
+    resume.advance_deferred_cli(run, root=tmp_path)
+    checkpoint = lineage.read()[0]['checkpoint']
+    snapshot = lineage.path / 'save-snapshots' / checkpoint['save_manifest_sha256']
+    if damage == 'missing':
+        snapshot.rmdir()
+        error, pattern = FileNotFoundError, 'save-snapshots'
+    else:
+        (snapshot / 'extra').mkdir()
+        error, pattern = ValueError, 'differs from save manifest'
+    with pytest.raises(error, match=pattern):
+        resume.prepare_resume(run, root=tmp_path)
 
 
 def test_deferred_advance_refuses_live_save_drift(tmp_path, launched):

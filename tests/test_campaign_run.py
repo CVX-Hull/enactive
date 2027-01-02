@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import socket
 import threading
 from types import SimpleNamespace
@@ -166,8 +167,10 @@ def test_save_stream_is_ordered_and_exactly_hash_bound(tmp_path):
     assert ref['sha256'] == file_sha256(path)
     assert ref['manifest_bytes'] == path.stat().st_size
     assert ref['file_count'] == 2
-    assert [json.loads(line)['path'] for line in path.read_bytes().splitlines()] == ['a/x', 'z']
-    assert json.loads(path.read_bytes().splitlines()[0])['sha256'] == hashlib.sha256(b'x').hexdigest()
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    assert [row['path'] for row in rows] == ['a', 'a/x', 'z']
+    assert rows[0] == dict(kind='dir', path='a')
+    assert rows[1] == dict(kind='file', path='a/x', size=1, sha256=hashlib.sha256(b'x').hexdigest())
 
 
 def test_require_launch_refuses_non_empty_fresh_save_root_under_lock(tmp_path):
@@ -200,12 +203,14 @@ def test_require_launch_resume_verifies_non_empty_save_manifest_under_lock(tmp_p
     save_file = tmp_path / 'user' / 'save' / 'existing-world' / 'world.sav'
     save_file.parent.mkdir(parents=True)
     save_file.write_bytes(b'original-save-bytes')
-    rows = b''.join(campaign_run._save_rows(tmp_path / 'user'))
+    rows = b''.join(row for _, row in campaign_run.userdir_manifest(tmp_path / 'user'))
     expected_manifest = directory / campaign_run.EXPECTED_SAVE_MANIFEST
     expected_manifest.write_bytes(rows)
     save_sha = hashlib.sha256(rows).hexdigest()
     profile['initial_files'][str(expected_manifest)] = file_sha256(expected_manifest)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    snapshot = lineage.path / 'save-snapshots' / save_sha
+    shutil.copytree(tmp_path / 'user', snapshot)
     head, _ = lineage.read()
     checkpoint = dict(session='d' * 32, parent_checkpoint_sha256=None, closeout_sha256='e' * 64,
                       save_manifest_sha256=save_sha, board_tip=None)
@@ -223,7 +228,11 @@ def test_require_launch_resume_verifies_non_empty_save_manifest_under_lock(tmp_p
                          admission_token_sha256=hashlib.sha256(token.encode()).hexdigest()))
         campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, token)
         save_file.write_bytes(b'tampered-save-bytes')
-        with pytest.raises(ValueError, match='Prepared saves differ from the frozen parent checkpoint'):
+        with pytest.raises(ValueError, match='userdir differs from save manifest'):
+            campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, token)
+        save_file.write_bytes(b'original-save-bytes')
+        (snapshot / 'extra').mkdir()
+        with pytest.raises(ValueError, match='userdir differs from save manifest'):
             campaign_run._require_launch(directory, profile, profile['target'], manifest_sha, lineage, tmp_path, token)
 
 
@@ -363,7 +372,7 @@ RELEASE_TOKEN = '7' * 64
 
 def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024', origin=NATIVE_EOF_REASON,
               returncode=0, pause=False, supervisor_exit=None, supervisor_owned=True, release=None,
-              bound_token=None):
+              bound_token=None, after_capture=None):
     """Run the custodian over a synthetic target whose real store `operations` populates."""
     curator = dict(schema='curator-runner-config/5', arm='terra',
                    knowledge_root=str(tmp_path / '.runtime/state/knowledge/stand-in'))
@@ -408,6 +417,8 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
             self.receipt = dict(native_absence_verified=True, normal_native_exit_zero=returncode == 0,
                                 native=dict(returncode=returncode, signals=[]))
             before_unlock(self.receipt)
+            if after_capture is not None:
+                after_capture(Path(target['userdir']))
             return self.receipt
 
     class Runtime:
@@ -500,10 +511,25 @@ def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path,
     assert request['last_operation'] is None and request['drain_deadline_wall'] > receipt['ended_at']
     assert set(receipt['custody']) == set(campaign_run.CLEAN_CUSTODY)
     diag = json.loads((directory / 'native-diagnostics.json').read_bytes())
-    assert diag['schema'] == 'native-diagnostics/1' and diag['session'] == SESSION
+    assert diag['schema'] == 'native-diagnostics/2' and diag['session'] == SESSION
     assert diag['native_cleanup']['native_returncode'] == 0
     assert diag['native_cleanup']['native_signals'] == []
     assert diag['first_fence'] is None
+    assert diag['native_takeover_free_through_exit'] is False
+    assert diag['aborted_userdir_sha256'] == receipt['save_evidence_ref']['sha256']
+
+
+def test_custodian_binds_failed_tree_before_releasing_game_lock(tmp_path, monkeypatch):
+    def change_after_unlock(userdir):
+        (userdir / 'operator-world').mkdir()
+
+    directory, receipt, _ = custodian(tmp_path, monkeypatch, returncode=1, after_capture=change_after_unlock)
+    assert receipt['outcome'] == 'incomplete' and receipt['custody']['native_absence_verified'] is True
+    diagnostics = json.loads((directory / 'native-diagnostics.json').read_bytes())
+    assert diagnostics['aborted_userdir_sha256'] == receipt['save_evidence_ref']['sha256']
+    userdir = Path(json.loads((directory / 'manifest.json').read_bytes())['target']['userdir'])
+    with pytest.raises(ValueError, match='differs from save manifest'):
+        campaign_run.verify_userdir_digest(userdir, diagnostics['aborted_userdir_sha256'])
 
 
 def _ownership(token=RELEASE_TOKEN):

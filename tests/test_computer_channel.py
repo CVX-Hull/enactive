@@ -407,6 +407,11 @@ def test_receipt_timeout_latches_before_pause_and_keeps_original_collection():
         with channel._condition:
             assert channel._condition.wait_for(lambda: channel.target() == takeover, timeout=2)
         assert channel.first_fence() == dict(first, native_takeover_observed=True)
+        later_state = dict(takeover, paused=False, takeover_generation=0, error='')
+        right.sendall(encode_packet('state', later_state))
+        with channel._condition:
+            assert channel._condition.wait_for(lambda: channel.target() == later_state, timeout=2)
+        assert channel.first_fence() == dict(first, native_takeover_observed=True)
     finally:
         channel.close()
         right.close()

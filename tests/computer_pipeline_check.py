@@ -18,13 +18,13 @@ from harness.player.journal import Journal
 from tests.computer_native_check import arguments,exclusion,records
 
 
-def check_stage_tail(directory):
+def check_stage_tail(directory, session):
     prefix = b'enactive-bridge-stage '
     segments = []
     for index in range(2):
         data = (directory / f'bridge-stage-{index}.log').read_bytes()
         assert len(data) <= 2 * 1024 * 1024
-        # Native exit may discard queued lines or leave an incomplete write.
+        assert not data or data.endswith(b'\n')
         rows = [json.loads(line.removeprefix(prefix)) for line in data.split(b'\n')[:-1]]
         if rows:
             header = rows[0]
@@ -33,6 +33,10 @@ def check_stage_tail(directory):
             segments.append(rows)
     segments.sort(key=lambda rows: rows[0]['sequence'])
     assert segments and any('id' in row for rows in segments for row in rows)
+    shutdown = segments[-1][-1]
+    assert shutdown['ev'] == 'shutdown' and shutdown['session'] == session
+    assert shutdown['takeover'] == shutdown['gen'] == 0
+    assert shutdown['dropped'] >= segments[-1][0]['dropped']
     if len(segments) == 2:
         older, newer = segments
         assert older[-1]['ev'] == 'rotated'
@@ -84,7 +88,7 @@ def check(options):
         ending=call('computer_input',dict(actions=[dict(type='key',key='ESC',modifiers=[])]))
         assert ending['seq'] > sealed['seq'] > moved['seq']
         owner.process.wait(timeout=5)
-        report['stage_segments'] = check_stage_tail(options.output)
+        report['stage_segments'] = check_stage_tail(options.output, session)
         if os.environ.get('ENACTIVE_EXPECT_STAGE_ROTATION') == '1':
             assert len(report['stage_segments']) == 2, report['stage_segments']
         report.update(passed=True,initial_source=source,initial_png_sha256=hashlib.sha256(png).hexdigest(),

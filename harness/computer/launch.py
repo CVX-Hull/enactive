@@ -14,9 +14,90 @@ import time
 from typing import Any, Callable
 
 from harness.finish_up import sync_directory
+from harness.jsonio import strict_loads
 
-from .channel import NativeChannel
+from .channel import NativeChannel, non_takeover_fence
 from .protocol import DEFAULT_STORAGE_POLICY, START_SCHEMA, ControlError, canonical, validate_storage_policy
+
+NATIVE_DIAGNOSTICS_SCHEMA = 'native-diagnostics/2'
+_STAGE_LIMIT = 2 * 1024 * 1024
+_STAGE_PREFIX = b'enactive-bridge-stage '
+_STAGE_FIELDS = {
+    'claim': {'kind', 'rem_ms', 'cont_ms'},
+    'emit': {'i', 'n', 'em', 'type', 'clean'},
+    'receipt_queued': {'disp', 'em', 'bytes'},
+    'receipt_flushed': {'bytes'},
+    'fault': {'sending', 'tx_off', 'tx_len'},
+}
+
+
+def _stage_segment(path: Path, session: str) -> tuple[int, str] | None:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError('Expected a regular stage segment')
+        data = stream.read(_STAGE_LIMIT + 1)
+    if not data:
+        return None  # The second segment is empty until the first rotation.
+    if len(data) > _STAGE_LIMIT or not data.endswith(b'\n'):
+        raise ValueError('Truncated or oversized stage segment')
+    sequence = None
+    last = None
+    for line in data.split(b'\n')[:-1]:
+        if len(line) >= 256 or not line.startswith(_STAGE_PREFIX):
+            raise ValueError('Invalid stage line')
+        row = strict_loads(line[len(_STAGE_PREFIX):])
+        if not isinstance(row, dict) or last in ('rotated', 'shutdown'):
+            raise ValueError('Invalid stage chronology')
+        event = row.get('ev')
+        if sequence is None or event == 'rotated':
+            if (event != ('segment' if sequence is None else 'rotated')
+                    or set(row) != {'ev', 'sequence', 'dropped'}
+                    or type(row['sequence']) is not int or row['sequence'] < 0
+                    or sequence not in (None, row['sequence'])
+                    or type(row['dropped']) is not int or row['dropped'] != 0):
+                raise ValueError('Invalid or lossy stage marker')
+            sequence = row['sequence']
+        else:
+            if any(type(row.get(key)) is not int or row[key] < 0 for key in ('mono_ms', 'wall_ms')):
+                raise ValueError('Missing stage timestamps')
+            if event == 'shutdown':
+                if (set(row) != {'ev', 'session', 'takeover', 'gen', 'dropped', 'mono_ms', 'wall_ms'}
+                        or row['session'] != session or any(
+                            type(row[key]) is not int or row[key] != 0 for key in ('takeover', 'gen', 'dropped'))):
+                    raise ValueError('Shutdown does not establish a lossless takeover-free session')
+            else:
+                fields = _STAGE_FIELDS.get(event)
+                common = {'ev', 'id', 'mono_ms', 'wall_ms'}
+                if event == 'claim' and row.get('stale') is True:
+                    common.add('stale')
+                if (fields is None or set(row) != common | fields
+                        or (event == 'claim' and row['kind'] not in ('observe', 'input'))):
+                    raise ValueError('Unexpected or disqualifying stage event')
+                identity = row['id']
+                if not (event == 'fault' and identity is None) and (
+                        not isinstance(identity, str) or len(identity) != 32
+                        or any(char not in '0123456789abcdef' for char in identity)):
+                    raise ValueError('Invalid stage request ID')
+                if any(type(row[key]) is not (str if key in ('kind', 'disp') else int) for key in fields):
+                    raise ValueError('Invalid stage event fields')
+        last = event
+    return sequence, last
+
+
+def stage_takeover_free_through_exit(directory: Path, session: str) -> bool:
+    """Verify the retained stage segments and the native process's final, sticky proof."""
+    try:
+        first, second = (_stage_segment(directory / f'bridge-stage-{index}.log', session)
+                         for index in range(2))
+        if first == (0, 'shutdown') and second is None:
+            return True
+        if first is None or second is None or first[0] % 2 != 0 or second[0] % 2 != 1:
+            return False
+        older, newer = sorted((first, second))
+        return older[1] == 'rotated' and newer == (older[0] + 1, 'shutdown')
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def group_alive(pgid: int) -> bool:
@@ -172,7 +253,8 @@ class OwnedTarget:
             return self.receipt
         self._closed=True
         result=dict(schema='computer-cleanup/1',session=self.session,
-                    native_absence_verified=self.process is None,normal_native_exit_zero=False)
+                    native_absence_verified=self.process is None,normal_native_exit_zero=False,
+                    native_takeover_free_through_exit=False)
         try:
             if self.channel is not None:
                 try:
@@ -184,6 +266,11 @@ class OwnedTarget:
                 result['native']=cleanup
                 result['native_absence_verified']=cleanup['process_absent'] and cleanup['group_absent']
                 result['normal_native_exit_zero']=cleanup['normal_exit_zero_before_forced_signal']
+                result['native_takeover_free_through_exit'] = (
+                    result['native_absence_verified'] and self.channel is not None
+                    and 'channel_cleanup_error' not in result
+                    and non_takeover_fence(self.channel.first_fence())
+                    and stage_takeover_free_through_exit(self.directory, self.session))
         finally:
             try:
                 if self.console is not None:

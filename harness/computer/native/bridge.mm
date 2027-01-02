@@ -68,6 +68,8 @@ __attribute__((constructor)) void inheritChannel() noexcept {
     if(fstat(lock,&held)!=0 || lstat(path,&named)!=0 || !S_ISREG(held.st_mode) ||
             !S_ISREG(named.st_mode) || held.st_uid!=getuid() || named.st_uid!=getuid() ||
             held.st_dev!=named.st_dev || held.st_ino!=named.st_ino) return;
+    for(const auto &segment : segments)
+        if(segment.st_dev==held.st_dev && segment.st_ino==held.st_ino) stageValid=false;
     // flock on the inherited descriptor alone could acquire an unlocked file.
     // An independent startup reference must instead see the existing exclusion.
     int probe=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC); if(probe<0) return;
@@ -144,8 +146,8 @@ void copyAscii(char *dst, size_t cap, NSString *value) noexcept {
     if(!CFStringGetCString((__bridge CFStringRef)value,dst,(CFIndex)cap,kCFStringEncodingASCII)) dst[0]='\0';
 }
 // Process-lifetime fixed-size best-effort ring drained off SDL callbacks by a
-// detached writer. File I/O never runs under the bridge mutex, on an input/Pause
-// callback, or on native exit; enqueue uses try_lock and drops on contention/overflow.
+// writer. Enqueue uses try_lock and drops on contention/overflow. Only normal
+// process exit waits for the writer, outside the bridge mutex.
 #ifndef ENACTIVE_STAGE_SEGMENT_MAX_BYTES
 #define ENACTIVE_STAGE_SEGMENT_MAX_BYTES (2u * 1024u * 1024u)
 #endif
@@ -162,28 +164,28 @@ struct StageLogger {
     char slots[SlotCount][SlotSize]{};
     size_t lengths[SlotCount]{};
     size_t head=0, count=0;
-    bool started=false;
+    bool finishing=false;
+    char shutdown[SlotSize]{};
+    size_t shutdownLength=0;
+    std::thread writer;
     // Owned exclusively by the writer thread.
     size_t bytesWritten=0;
     unsigned segment=0;
     uint64_t sequence=0;
     bool enabled() const noexcept { return active.load(std::memory_order_relaxed); }
     void start() noexcept {
-        if(started) return;
         if(inherited().stage[0]<3 || inherited().stage[1]<3) return;
         try {
-            started=true;
             active.store(true,std::memory_order_relaxed);
-            std::thread([this] { drain(); }).detach();
+            writer=std::thread([this] { drain(); });
         } catch(...) {
             active.store(false,std::memory_order_relaxed);
-            started=false;
         }
     }
     void enqueue(const char *line, size_t len) noexcept {
-        if(!enabled() || len==0 || len>SlotSize) return;
+        if(!enabled()) return;
         std::unique_lock<std::mutex> guard(lock,std::try_to_lock);
-        if(!guard.owns_lock() || count==SlotCount) {
+        if(!guard.owns_lock() || count==SlotCount || len==0 || len>SlotSize) {
             dropped.fetch_add(1,std::memory_order_relaxed);
             return;
         }
@@ -193,6 +195,22 @@ struct StageLogger {
         ++count;
         guard.unlock();
         cv.notify_one();
+    }
+    void finish(bool takeover, uint64_t generation) noexcept {
+        if(!writer.joinable()) return;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            int len=std::snprintf(shutdown,sizeof(shutdown),
+                "enactive-bridge-stage {\"ev\":\"shutdown\",\"takeover\":%d,\"gen\":%llu,\"dropped\":%llu,"
+                "\"mono_ms\":%lld,\"wall_ms\":%lld,\"session\":\"%s\"}\n",
+                takeover?1:0,(unsigned long long)generation,
+                (unsigned long long)dropped.load(std::memory_order_relaxed),
+                monotonicMS(),nowMS(),inherited().session.c_str());
+            if(len>0 && (size_t)len<sizeof(shutdown)) shutdownLength=(size_t)len;
+            finishing=true;
+        }
+        cv.notify_one();
+        writer.join();
     }
     bool writeAll(const char *data, size_t len) noexcept {
         size_t off=0;
@@ -221,14 +239,22 @@ struct StageLogger {
         char local[SlotSize];
         for(;;) {
             size_t len=0;
+            bool final=false;
             {
                 std::unique_lock<std::mutex> guard(lock);
-                cv.wait(guard,[&] { return count>0; });
-                len=lengths[head];
-                std::memcpy(local,slots[head],len);
-                head=(head+1)%SlotCount;
-                --count;
+                cv.wait(guard,[&] { return count>0 || finishing; });
+                if(count==0) {
+                    final=true;
+                    len=shutdownLength;
+                    std::memcpy(local,shutdown,len);
+                } else {
+                    len=lengths[head];
+                    std::memcpy(local,slots[head],len);
+                    head=(head+1)%SlotCount;
+                    --count;
+                }
             }
+            if(len==0) return false;
             if(bytesWritten+len+MarkerSize>SegmentMaxBytes) {
                 if(!marker("rotated")) return false;
                 segment=1-segment;
@@ -236,6 +262,7 @@ struct StageLogger {
                 if(!openSegment()) return false;
             }
             if(!writeAll(local,len)) return false;
+            if(final) return true;
         }
     }
     void drain() noexcept {
@@ -244,6 +271,7 @@ struct StageLogger {
     }
 };
 StageLogger &stageLog() { static StageLogger *logger=new StageLogger(); return *logger; }
+void flushStageOnExit() noexcept;
 struct Bridge {
     std::recursive_mutex mutex;
     bool initialized=false, enabled=false, paused=false, lost=false, yieldEmpty=false, pointer=false, human=false;
@@ -256,6 +284,7 @@ struct Bridge {
     long long expiresMonotonic=0, continueMonotonic=0;
     SDL_Renderer *renderer=nullptr; SDL_Window *window=nullptr; Uint32 windowID=0;
     uint64_t generation=0, captureID=0; long long presented=0;
+    std::atomic<bool> takeoverSeen{false}, shutdownEmitted{false};
     NSDictionary *currentGeometry=nil, *latestFrame=nil, *request=nil;
     int windowPixelsW=0, windowPixelsH=0;
     std::vector<Uint8> pixels; std::vector<SDL_Event> stages; size_t next=0; unsigned emitted=0;
@@ -266,14 +295,21 @@ struct Bridge {
         if(takeover && !human) { ++generation; human=true; }
         if(!paused) error=why;
         paused=true; dirty=dirty || changed;
-        if(takeover) { pointer=false; modifiers=KMOD_NONE; }
+        if(takeover) {
+            takeoverSeen.store(true,std::memory_order_relaxed);
+            char extra[96];
+            std::snprintf(extra,sizeof(extra),",\"gen\":%llu,\"cause\":\"%s\"",
+                (unsigned long long)generation,[why isEqual:@"Physical drag takeover"]?"drag":"input");
+            logStage("takeover",nullptr,extra);
+            pointer=false; modifiers=KMOD_NONE;
+        }
     }
     void init() {
         if(initialized) return; initialized=true;
         if(inherited().socket<3 || inherited().lock<3) return;
         channel=inherited().socket;
         session=[NSString stringWithUTF8String:inherited().session.c_str()]; enabled=true;
-        stageLog().start();
+        if(std::atexit(flushStageOnExit)==0) stageLog().start();
     }
     void logStage(const char *ev, const char *reqId, const char *extra="") noexcept {
         if(!stageLog().enabled()) return;
@@ -285,7 +321,7 @@ struct Bridge {
             : std::snprintf(line,sizeof(line),
                 "enactive-bridge-stage {\"ev\":\"%s\",\"id\":null%s,\"mono_ms\":%lld,\"wall_ms\":%lld}\n",
                 ev,extra?extra:"",monotonicMS(),nowMS());
-        if(n>0 && (size_t)n<sizeof(line)) stageLog().enqueue(line,(size_t)n);
+        stageLog().enqueue(line,n>0 && (size_t)n<sizeof(line)?(size_t)n:0);
     }
     void state() { dirty=true; }
     void fence() {
@@ -636,6 +672,22 @@ struct Bridge {
     }
 };
 Bridge &bridge() { static Bridge b; return b; }
+void flushStageOnExit() noexcept {
+    @autoreleasepool {
+        auto &b=bridge();
+        if(b.shutdownEmitted.exchange(true)) return;
+        bool takeover;
+        uint64_t generation;
+        {
+            std::lock_guard<std::recursive_mutex> guard(b.mutex);
+            b.enabled=false;
+            stageLog().active.store(false,std::memory_order_relaxed);
+            takeover=b.takeoverSeen.load(std::memory_order_relaxed);
+            generation=b.generation;
+        }
+        stageLog().finish(takeover,generation);
+    }
+}
 NSString *message(const std::exception &e) { return [NSString stringWithUTF8String:e.what()]?:@"Native exception"; }
 void containFault(NSString *why) noexcept {
     @try {

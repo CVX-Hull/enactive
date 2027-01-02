@@ -1516,6 +1516,10 @@ def test_resume_refuses_pre_cutover_working_state(tmp_path, resume_launched):
     raw = json.dumps(dict(session=SESSION, state=state)).encode()
     identity = sha256(raw).hexdigest()
     (commits / f'{identity}.json').write_bytes(raw)
+    from tools.campaign_resume import checkpoint_userdir
+
+    with lineage.game_locked():
+        checkpoint_userdir(lineage, run, tmp_path / 'user', json.loads((run / 'receipt.json').read_bytes()))
     lineage.advance_on_closeout(run, closeout_sha256=file_sha256(run / WATCH_TERMINAL_FILE),
         save_manifest_sha256=file_sha256(run / 'save-manifest.jsonl'),
         board_tip=dict(ordinal=1, commit_sha256=identity, state_sha256=sha256(json.dumps(state).encode()).hexdigest()))

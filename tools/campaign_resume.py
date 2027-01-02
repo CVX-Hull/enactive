@@ -378,8 +378,10 @@ def _userdir_entries(userdir: Path) -> list[dict]:
     entries = []
     for directory, subdirectories, files, fd in os.fwalk(userdir, onerror=fail):
         for name in subdirectories:
+            path = Path(directory) / name
             if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
-                raise ValueError(f'{Path(directory) / name}: userdir contains a symlink')
+                raise ValueError(f'{path}: userdir contains a symlink')
+            entries.append(dict(kind='dir', path=path.relative_to(userdir).as_posix()))
         for name in files:
             path = Path(directory) / name
             file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
@@ -391,18 +393,36 @@ def _userdir_entries(userdir: Path) -> list[dict]:
                 if (identity(before) != identity(os.fstat(stream.fileno()))
                         or identity(before) != identity(os.stat(name, dir_fd=fd, follow_symlinks=False))):
                     raise ValueError(f'{path}: file changed during save manifest capture')
-            entries.append(dict(path=path.relative_to(userdir).as_posix(), size=before.st_size, sha256=digest))
+            entries.append(dict(kind='file', path=path.relative_to(userdir).as_posix(),
+                                size=before.st_size, sha256=digest))
     return sorted(entries, key=lambda entry: entry['path'])
 
 
-def verify_userdir_digest(userdir: Path, expected: str) -> None:
+def userdir_manifest(userdir: Path):
+    """Yield each canonical inventory row and its exact persisted bytes."""
     if userdir != userdir.resolve():
         raise ValueError(f'{userdir}: expected a canonical, symlink-free userdir')
-    digest = hashlib.sha256()
     for entry in _userdir_entries(userdir):
-        digest.update((canonical(entry, sort_keys=True) + '\n').encode())
-    if digest.hexdigest() != expected:
+        yield entry, (canonical(entry, sort_keys=True) + '\n').encode()
+
+
+def userdir_digest(userdir: Path) -> str:
+    digest = hashlib.sha256()
+    for _, row in userdir_manifest(userdir):
+        digest.update(row)
+    return digest.hexdigest()
+
+
+def verify_userdir_digest(userdir: Path, expected: str) -> None:
+    if userdir_digest(userdir) != expected:
         raise ValueError(f'{userdir}: userdir differs from save manifest {expected}')
+
+
+def verified_checkpoint_snapshot(lineage, checkpoint: dict) -> Path:
+    save_sha = checkpoint['save_manifest_sha256']
+    snapshot = lineage.path / 'save-snapshots' / save_sha
+    verify_userdir_digest(snapshot, save_sha)
+    return snapshot
 
 
 @contextmanager
@@ -515,6 +535,7 @@ def prepare_resume(run: Path, *, root: Path = ROOT) -> dict:
                 or checkpoint['parent_checkpoint_sha256'] != profile['lineage']['parent_checkpoint_sha256']
                 or head['config_sha256'] != profile['lineage']['config_sha256']):
             raise ValueError('Verified predecessor does not match the current checkpoint')
+        verified_checkpoint_snapshot(lineage, checkpoint)
         if checkpoint['board_tip'] is not None:
             read_lineage_board_commit(lineage, checkpoint['board_tip'])
         return dict(key=lineage.key, config_sha256=head['config_sha256'],
@@ -644,6 +665,7 @@ def advance_deferred_cli(run: Path, *, root: Path = ROOT) -> dict:
         if head['claim'] is None and checkpoint is not None and checkpoint['session'] == profile['session']:
             if checkpoint['closeout_sha256'] != terminal_sha256:
                 raise ValueError('Verified terminal digest disagrees with committed lineage checkpoint')
+            verified_checkpoint_snapshot(lineage, checkpoint)
             return dict(action='already_advanced', checkpoint_sha256=head['checkpoint_sha256'])
         if terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES or receipt is None:
             raise ValueError(f'Cannot advance from {terminal["outcome"]} terminal')

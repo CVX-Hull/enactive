@@ -83,7 +83,7 @@ def test_genesis_freezes_config_and_rejects_changed_bytes(lineage_run):
     lineage, _ = lineage_run
     settings = config(lineage.key)
     digest = lineage.write_config(settings)
-    assert lineage.read()[0] == dict(schema='lineage-head/4', lineage_key=lineage.key,
+    assert lineage.read()[0] == dict(schema='lineage-head/5', lineage_key=lineage.key,
                                      config_sha256=digest, checkpoint_sha256=None, checkpoint=None, claim=None)
     assert lineage.read_config() == settings
     for change in (dict(labels={}), dict(contracts={}), dict(finish_up={'grace_seconds': True})):
@@ -298,8 +298,8 @@ def test_current_lineage_refuses_old_versions_and_retired_settings(lineage_run):
             heads.validate_lineage_config(dict(current, **{retired: None}))
 
     head, _ = lineage.read()
-    with pytest.raises(ValueError, match='lineage-head/4'):
-        heads.validate_head(dict(head, schema='lineage-head/3'))
+    with pytest.raises(ValueError, match='lineage-head/5'):
+        heads.validate_head(dict(head, schema='lineage-head/4'))
 
 
 def test_curator_drain_default_is_frozen_at_420_seconds(tmp_path):

@@ -44,17 +44,20 @@ copy after spawn. The host/MCP inherits no native FD. Only the player host recei
 The custodian opens two exclusive `0600` stage logs in the session directory and
 passes them as `ENACTIVE_COMPUTER_STAGE_FD_0` and `ENACTIVE_COMPUTER_STAGE_FD_1`.
 At startup the bridge sets close-on-exec and accepts the pair only with distinct
-descriptors and files, separate from the lock and socket, for empty, writable,
+descriptors and inodes, separate from the lock inode and socket, for empty, writable,
 non-append regular files owned by its user. SDL callbacks enqueue operator-only
-`enactive-bridge-stage` JSON lines in a fixed ring. A detached writer drains it.
+`enactive-bridge-stage` JSON lines in a fixed ring. A background writer drains it.
 It alternates `bridge-stage-0.log` and `bridge-stage-1.log` at 2 MiB per segment
 including markers, truncating the older file when opening the next segment.
 Opening `segment` and closing `rotated` markers record the segment sequence and
 cumulative contention and overflow drops. Entries record request claim, SDL
-event emission, receipt queueing, receipt flush completion and channel fault
-(null ID when idle) with native request ID and monotonic and wall milliseconds.
-Readers tolerate an incomplete trailing line. Writes are best effort and exit
-can discard the unwritten queue. With an invalid pair, stage logging is disabled.
+event emission, receipt queueing, receipt flush completion, channel fault and
+physical takeover with native request ID (null when idle) and monotonic and wall
+milliseconds. Each `takeover` row gives the generation as `gen` and a cause of
+`input` or `drag`. On normal process shutdown, the exit handler joins the writer
+after it drains the queue and appends one final `shutdown` row with `session`,
+`takeover` (sticky 0 or 1), `gen`, `dropped`, `mono_ms` and `wall_ms`. A forced
+exit, invalid FD pair or write failure can leave the final proof absent.
 EOF or protocol failure permanently fences automation.
 
 Environment: `ENACTIVE_COMPUTER_FD`, `ENACTIVE_COMPUTER_SESSION`,
@@ -138,7 +141,8 @@ no replay or authority reconstruction after restart. User Pause bypasses executo
 and DB waits. Cleanup closes the channel and terminates/reaps exact owned children.
 Normal native exit 0 is sampled **before** forced cleanup, separately from Save claims.
 The custodian writes an operator-only `native-diagnostics.json`
-(`native-diagnostics/1`: `schema`, `session`, `first_fence`, `native_cleanup`)
+(`native-diagnostics/2`: `schema`, `session`, `first_fence`, `native_cleanup`,
+`native_takeover_free_through_exit`, `aborted_userdir_sha256`)
 alongside `receipt.json` capturing the first input-fence cause and chronology
 (`cause`, `reason`, `requested_wall`, `requested_monotonic`) and native cleanup
 return code and signals without widening `campaign-receipt/11`'s closed
@@ -148,8 +152,18 @@ return code and signals without widening `campaign-receipt/11`'s closed
 for an unsolicited paused native state, `native_receipt_stop` for a partial or
 unknown native receipt, `fault` for a channel fault, `native_eof` for receive
 EOF, or `other` for another stop such as custodian cancellation.
-If native state reported a physical takeover, the diagnostic also includes
+If a native state or receipt reported a physical takeover, the diagnostic also includes
 `native_takeover_observed: true` even when an earlier event caused the first fence.
+The takeover-free flag is true only after the native child is reaped and its group
+is absent. Both stage files must parse as a complete retained rotation sequence
+with no drops, takeover rows or Pause claims and a final `shutdown` for this
+session with `takeover: 0` and `gen: 0`. The first fence must identify EOF, receipt
+timeout, a partial or unknown native receipt, or a channel fault, with no takeover
+reason or observed takeover. Missing, incomplete or contradictory evidence yields
+false. Recovery rechecks the retained logs. The custodian uses the same inventory
+digest as `save_evidence_ref` for `aborted_userdir_sha256`. It captures this digest
+after verified native absence and before releasing the game lock, regardless of
+the eventual supervisor outcome. The value is null when that capture fails.
 
 Public input is 1..32 key/text/click/wait actions. The public `key` schema and runtime
 validation use the same [grammar](../../harness/computer/protocol.py), which accepts one
