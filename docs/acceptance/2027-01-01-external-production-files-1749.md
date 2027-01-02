@@ -58,9 +58,13 @@ the exact member name. Verify the recovered bytes against the digest.
 
 I identified 34 abandoned pytest garbage directories and two old
 numbered runs with dead lock owners. They held 154,395 regular files
-totaling 6,894,188,215 bytes. I checked test names against repository
-functions, parameterized cases, older revisions and the fixture factory
-names. Pytest can rename garbage directories between scans.
+totaling 6,894,188,215 bytes. Of 7,800 test directories, 7,675 matched the first pass
+against current test names. I checked remaining name prefixes against
+parameterized cases and earlier revisions. Four used the former
+`test_page_scan_reads_only_tra` prefix removed in `ba5ae54b`.
+The remaining fixture groups were schema, story-video and TLS scratch.
+These are ownership inferences from grouped names and run context.
+The inventory retained counts, without a per-case classification. Pytest can rename garbage directories between scans.
 I tracked the directory identities across those renames, excluded live
 owners and open files, isolated just those 36 trees and rechecked the
 counts before removing them without following links. These were disposable

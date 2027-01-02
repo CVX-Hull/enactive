@@ -220,7 +220,7 @@ def test_a_hand_back_that_mentions_a_quota_is_not_a_refusal(stand_ins, tmp_path)
     assert delegate.refusal(["usage limit"], "", "warming up\nYou have hit your usage limit.") == "You have hit your usage limit."
 
 
-def test_changed_paths_are_listed_whole(stand_ins):
+def test_changed_paths_are_listed_whole(stand_ins, monkeypatch):
     worktree = stand_ins.worktree
     (worktree / "tracked.txt").write_text("one")
     (worktree / "old name.txt").write_text("moved")
@@ -231,6 +231,8 @@ def test_changed_paths_are_listed_whole(stand_ins):
     subprocess.run(["git", "-C", str(worktree), "mv", "old name.txt", "new name.txt"], check=True)
     (worktree / "untracked.txt").write_text("new")
     assert sorted(delegate.uncommitted(worktree)) == ["new name.txt", "old name.txt", "tracked.txt", "untracked.txt"]
+    # Model a directory outside any repository even when pytest is project-local.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(worktree.parent.parent.resolve()))
     assert delegate.uncommitted(worktree.parent) is None
 
 
@@ -527,7 +529,8 @@ def test_read_only_catches_deleted_git_staged_edit_and_subdir_worktree(stand_ins
                                owned_paths=["sub"])
     assert res_inter["outcome"] == "unexpected_edits" and res_inter["unexpected_edits"]["paths"] == ["outside.txt"]
 
-    # 4. Deleted .git during a read-only run must be caught, not silently skipped.
+    # 4. Losing the nested repository must not switch the comparison to its parent.
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     rm_git = script(tmp_path / "rm_git", "import shutil\nshutil.rmtree('.git')\nprint(json.dumps({'result': 'ok'}))")
     stand_ins.definitions["coding_agents"]["rm_git"] = {
         "name": "RmGit", "version": [sys.executable, "-c", "print('1.0')"], "refusals": [],

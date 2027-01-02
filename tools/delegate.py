@@ -105,12 +105,17 @@ def staged_blobs(worktree: Path) -> dict[str, str]:
     return entries
 
 
-def snapshot(worktree: Path) -> tuple[str, Path, dict[str, tuple[str, str | None, tuple[str, str | None]]]] | None:
+def snapshot(worktree: Path, *, expected_root: Path | None = None) -> tuple[str, Path, dict[str, tuple[str, str | None, tuple[str, str | None]]]] | None:
     top = (git(worktree, "rev-parse", "--show-toplevel") or "").strip()
-    statuses = uncommitted(worktree)
-    if not top or statuses is None:
+    if not top:
         return None
     repo_root = Path(top).resolve()
+    # If a nested checkout disappeared, Git may have found its parent.
+    if expected_root is not None and repo_root != expected_root:
+        return None
+    statuses = uncommitted(worktree)
+    if statuses is None:
+        return None
     head = (git(worktree, "rev-parse", "--verify", "HEAD") or "").strip()
     staged = staged_blobs(repo_root)
     return head, repo_root, {name: (code, staged.get(name), content_digest(repo_root, name))
@@ -345,7 +350,7 @@ def start(definitions: dict, *, coding_agent: str, model: str, effort: str, role
         result |= {"outcome": "failed_start", "detail": str(error)}
         return write_reports(out, result, head_before, check)
     result["wall_seconds"] = round(time.monotonic() - began)
-    after = snapshot(worktree)
+    after = snapshot(worktree, expected_root=before[1] if before is not None else None)
     result["exit_code"] = exit_code
     (out / "stdout.txt").write_text(stdout, encoding="utf-8")
     (out / "stderr.txt").write_text(stderr, encoding="utf-8")

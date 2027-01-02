@@ -126,7 +126,7 @@ scratch before another large render. No pressure reading authorizes deletion.
    When a generator delivers to a host-managed location such as `.gemini`,
    copy only the selected project files into the checkout and verify the
    copy. Record origin, permissions and generation settings alongside
-   each selected input. For [external cleanup](../decisions/owner-decisions.md#external-working-files-2027-01-01),
+   each selected input. For an authorized external cleanup,
    identify project ownership from the workspace and production records.
    Follow the original-removal rule above before retiring a closed working
    copy. Preserve host conversations, their logs and shared state.

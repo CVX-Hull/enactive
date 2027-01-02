@@ -218,7 +218,9 @@ locator commands; keep headless Antigravity briefs no-shell unless re-verified.
   confines a read-only role, so after the run `tools/delegate.py` compares a Git worktree
   snapshot taken before it with one taken after (covering `HEAD`, new commits and every
   path each commit touches, tracked/untracked working-tree files, and staged index
-  entries). On a reviewer, explorer or locator any Git-visible change is unexpected; on a
+  entries). Losing the starting repository root counts as an unexpected edit,
+  even if Git discovers an enclosing checkout. On a reviewer, explorer or
+  locator any Git-visible change is unexpected. On a
   worker, `--owned-paths` names the worktree-relative paths it may change and any path
   outside them (including in intermediate commits) is unexpected. The check is not
   adversarial and never reverts: it ignores gitignored paths (such as `.runtime/`,
