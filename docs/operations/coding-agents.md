@@ -362,7 +362,12 @@ Trust and activation are per user and are not automated here.
 
 For [hosted film review](../design/story-first-video-direction.md#hosted-review)
 use the signed-in Antigravity CLI with Gemini Helium High. Check `agy usage`
-and `agy models` first. Set `cut` to the release directory and `work` to a
+and `agy models` first. Start in a clean shell. The reader also drops the
+delegate launcher’s listed billing and key overrides. Plan mode still
+advertises other tools. Check the trace for exactly one read of the named
+file per turn. Any other action invalidates that run. A five-minute
+turn timeout stops a hung provider and preserves partial evidence
+(R-PROVIDER-FAILURE). Set `cut` to the release directory and `work` to a
 private working directory. This sends the episode in chronological windows.
 The delegate launcher handles a single handoff. Here the reader needs a
 persistent conversation with timed requests and media tool receipts.

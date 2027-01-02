@@ -119,11 +119,12 @@ def test_hosted_turn_requires_the_right_clip_complete_range_and_both_streams(tmp
     from tools.story_video.hosted_review import check_read
 
     clip = tmp_path / "view-016000.mp4"
-    options = dict(StartTime=0, EndTime=14800, ContentLayers=["frames", "audio"], FPS=2)
+    options = dict(StartTime=0, EndTime=14800, MediaResolution="low", ContentLayers=["frames", "audio"], FPS=2)
     params = dict(Path=str(clip), VideoOptions=options)
     step = dict(state="DONE", tool_name="read_file", tool_info=dict(parameters=params))
     check_read(step, clip, 14800)
-    for change in [dict(StartTime=50), dict(EndTime=14700), dict(ContentLayers=["frames"]), dict(FPS=1)]:
+    for change in [dict(StartTime=50), dict(EndTime=14700), dict(ContentLayers=["frames"]), dict(FPS=1),
+                   dict(MediaResolution="high")]:
         params["VideoOptions"] = {**options, **change}
         with pytest.raises(ContractError):
             check_read(step, clip, 14800)
@@ -145,3 +146,16 @@ def test_hosted_copies_keep_all_frames_and_the_stereo_tail(tmp_path):
     ], check=True)
     windows = prepare([*FFMPEG, "-i", clip], 486, 30, tmp_path)
     assert [(w["start_ms"], w["end_ms"]) for w in windows] == [(0, 16000), (16000, 16200)]
+
+
+def test_hosted_turn_rejects_a_repeated_read(tmp_path):
+    from tools.story_video.hosted_review import review
+
+    window = dict(name="view.mp4", start_ms=0, end_ms=1)
+    options = dict(StartTime=0, EndTime=1, ContentLayers=["frames", "audio"], FPS=2, MediaResolution="low")
+    params = dict(Path=str(tmp_path / window["name"]), VideoOptions=options)
+    step = dict(state="DONE", step_type="tool", tool_name="read_file", tool_info=dict(parameters=params))
+    reply = json.dumps(dict(event="step_update", step_update=step)) + "\n"
+    proc = SimpleNamespace(stdout=io.StringIO(reply * 2), stdin=io.StringIO())
+    with pytest.raises(ContractError, match="repeated media read"):
+        review(proc, tmp_path, [window], io.StringIO(), "model", "route")
