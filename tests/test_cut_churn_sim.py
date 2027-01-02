@@ -1938,3 +1938,82 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         one_turn_res = simulate(one_turn_trace, {}, (59, 20), None)
         assert ws_calls == []
         assert one_turn_res['held_back'].get('working-state-cut-invalid', 0) == 0
+
+        # 42. Stall detector resets on counterfactual cuts so a recorded 3-error stall is NOT injected
+        # after only one post-cut error (matching host.mjs:2611 resetStall).
+        err_ev = ('tool_result', 'computer_input', None, '["computer_input","failed"]', None, None, None)
+        stall_line = ('stall-detected', 'Stall detected: computer_input returned the same error 3 times. Reassess the situation or update the plan.')
+        stall_trace = replace(
+            history(hard_limit=20_000),
+            route=dict(
+                max_context_images=59, context_image_block=20,
+                context_cut=dict(high_mark=4_000, low_mark=1_500, min_free=1),
+                model=dict(contextWindow=24_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            has_detector_trace=True,
+            boundaries=[
+                replace(boundary(), request_id='req-st-1',
+                        turn=Turn([], (operation_id(1),), 2_000, []),
+                        detector_events=(err_ev,)),
+                replace(boundary(operation_id(1)), request_id='req-st-2',
+                        turn=Turn([], (operation_id(2),), 16_000, []),
+                        detector_events=(err_ev,)),  # counterfactual cut happens here -> resets stall streak!
+                replace(boundary(operation_id(2)), request_id='req-st-3',
+                        turn=Turn([], (operation_id(3),), 1_000, []),
+                        detector_events=(err_ev,),
+                        tail_lines=(stall_line,)),   # recorded had no cut at req-st-2, so emitted stall here
+            ],
+        )
+        stall_clean = replace(stall_trace, boundaries=[
+            stall_trace.boundaries[0],
+            stall_trace.boundaries[1],
+            replace(stall_trace.boundaries[2], tail_lines=()),
+        ])
+        assert simulate(stall_trace, {}, (59, 10), None)['prompt_tokens'] == (
+            simulate(stall_clean, {}, (59, 10), None)['prompt_tokens']
+        )
+
+        # 43. Recurrence detector resets on counterfactual cuts so a recorded recurrence-cue is NOT carried
+        # across a counterfactual cut (matching host.mjs:2612 resetRecurrence).
+        multi_actions = [dict(type='key', key='a'), dict(type='key', key='b')]
+        rec_ev = ('tool_result', 'computer_input', None, None, multi_actions, 'loop', '0' * 12)
+        rec_line = ('recurrence-cue', 'Recent input shapes repeated: {}. No active item. This pattern alone cannot establish a stall. Check observed progress and decide whether to change course.')
+        rec_trace = replace(
+            history(hard_limit=20_000),
+            route=dict(
+                max_context_images=59, context_image_block=20,
+                context_cut=dict(high_mark=4_000, low_mark=1_500, min_free=1),
+                model=dict(contextWindow=24_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            has_detector_trace=True,
+            boundaries=[
+                replace(boundary(), request_id='req-rc-1',
+                        turn=Turn([], (operation_id(1),), 2_000, []),
+                        detector_events=(rec_ev,) * 6),
+                replace(boundary(operation_id(1)), request_id='req-rc-2',
+                        turn=Turn([], (operation_id(2),), 16_000, []),
+                        detector_events=(rec_ev,) * 5),  # counterfactual cut resets recurrence window!
+                replace(boundary(operation_id(2)), request_id='req-rc-3',
+                        turn=Turn([], (operation_id(3),), 1_000, []),
+                        detector_events=(rec_ev,),
+                        tail_lines=(rec_line,)),
+            ],
+        )
+        rec_clean = replace(rec_trace, boundaries=[
+            rec_trace.boundaries[0],
+            rec_trace.boundaries[1],
+            replace(rec_trace.boundaries[2], tail_lines=()),
+        ])
+        assert simulate(rec_trace, {}, (59, 10), None)['prompt_tokens'] == (
+            simulate(rec_clean, {}, (59, 10), None)['prompt_tokens']
+        )
+
+        # 44. Without detector trace inputs, a recorded stall/recurrence notice after cut divergence
+        # marks the boundary indeterminate instead of guessing.
+        no_det_trace = replace(stall_trace, has_detector_trace=False)
+        no_det_res = simulate(no_det_trace, {}, (59, 10), None)
+        assert no_det_res['comparison_status'] == 'indeterminate'
+        assert no_det_res['indeterminate_from'] == 'req-st-3'
+        assert no_det_res['indeterminate_reason'] == 'unreconstructable-detector-notice'

@@ -62,6 +62,104 @@ CUT_BRIEFING_SNIPPET_CHARS = 240
 CACHE_FIELDS = ('cacheRead', 'cacheWrite')
 ACTIVE_UNCHANGED_REVIEW_CUTS = 2
 ACTIVE_SPAN_REVIEW_CUTS = 4
+STALL_REPEAT_LIMIT = 3
+RECURRENCE_WINDOW = 12
+_HEX64 = re.compile(r'^[a-f0-9]{64}$')
+
+
+def _action_token(action: dict) -> str:
+    kind = action['type']
+    if kind == 'key':
+        mods = sorted(action.get('modifiers') or ())
+        return f'k:{",".join(mods)}:{action.get("key")}'
+    if kind == 'text':
+        return f't:{action["text"][:24]}'
+    return 'w' if kind == 'wait' else kind
+
+
+def _ranked_shapes(window: list[dict]) -> list[tuple[str, int]]:
+    counts: dict[str, int] = {}
+    for row in window:
+        shape = row['shape']
+        counts[shape] = counts.get(shape, 0) + 1
+    return sorted(counts.items(), key=lambda kv: -kv[1])
+
+
+class _StallTracker:
+    """Exact port of host.mjs trackStall/resetStall."""
+
+    def __init__(self) -> None:
+        self.streak: tuple[str, int] | None = None
+        self.previous_capture: str | None = None
+
+    def reset(self) -> None:
+        self.streak = None
+        self.previous_capture = None
+
+    def record(self, tool_name: str, capture: str | None, error_sig: str | None) -> str | None:
+        unchanged = tool_name == 'computer_input' and capture is not None and capture == self.previous_capture
+        signature = error_sig if error_sig is not None else (capture if unchanged else None)
+        if capture is not None:
+            self.previous_capture = capture
+        if signature is not None:
+            count = self.streak[1] + 1 if (self.streak is not None and self.streak[0] == signature) else 1
+            self.streak = (signature, count)
+        else:
+            self.streak = None
+        if self.streak is not None and self.streak[1] == STALL_REPEAT_LIMIT:
+            if error_sig is not None:
+                return (f'Stall detected: {tool_name} returned the same error {STALL_REPEAT_LIMIT} times. '
+                        'Reassess the situation or update the plan.')
+            return (f'Stall detected: {STALL_REPEAT_LIMIT} consecutive computer_input calls left the capture '
+                    'unchanged. Reassess the situation or update the plan.')
+        return None
+
+
+class _RecurrenceTracker:
+    """Exact port of host.mjs createRecurrenceTracker."""
+
+    def __init__(self) -> None:
+        self.window: list[dict] = []
+        self.cooldown: int = 0
+
+    def reset(self) -> None:
+        self.window.clear()
+        self.cooldown = 0
+
+    def record(self, actions, intent, source_digest: str | None) -> dict | None:
+        if self.cooldown:
+            self.cooldown -= 1
+        if not isinstance(actions, list) or not all(
+            isinstance(a, dict) and isinstance(a.get('type'), str)
+            and (a['type'] != 'text' or isinstance(a.get('text'), str))
+            and (a['type'] != 'key' or a.get('modifiers') is None or isinstance(a.get('modifiers'), list))
+            for a in actions
+        ):
+            return None
+        tokens_list = [_action_token(a) for a in actions]
+        non_wait = [_action_token(a) for a in actions if a['type'] != 'wait']
+        self.window.append({
+            'shape': '|'.join(tokens_list),
+            'isMulti': len(set(non_wait)) > 1,
+            'intent': intent[:80] if isinstance(intent, str) else None,
+            'sourceDigest': source_digest,
+        })
+        if len(self.window) > RECURRENCE_WINDOW:
+            self.window.pop(0)
+        if len(self.window) < RECURRENCE_WINDOW or self.cooldown:
+            return None
+        multi = [row for row in self.window if row['isMulti']]
+        if len(multi) < 8:
+            return None
+        top = _ranked_shapes(self.window)[:3]
+        if sum(c for _, c in top) < 10 or sum(c for _, c in _ranked_shapes(multi)[:2]) < 7:
+            return None
+        self.cooldown = RECURRENCE_WINDOW
+        return {
+            'shapes': [[shape[:70], count] for shape, count in top],
+            'intents': list(dict.fromkeys(row['intent'] for row in self.window if row['intent']))[-2:],
+            'source_digests': list(dict.fromkeys(row['sourceDigest'] for row in self.window if row['sourceDigest']))[-2:],
+        }
 
 
 @dataclass(frozen=True)
@@ -118,6 +216,7 @@ class Boundary:
     recorded_cut_prev_version: int | None = None
     recorded_cut_prev_start: int | None = None
     refused_candidate_versions: tuple[int, ...] = ()
+    detector_events: tuple = ()
 
 
 @dataclass
@@ -136,6 +235,7 @@ class History:
     has_handoff: bool = True
     update_resolver: object = None
     plan_reaffirmed_ids: dict = field(default_factory=dict)
+    has_detector_trace: bool = False
 
 
 _NODE_UPDATE_SCRIPT = """
@@ -857,6 +957,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     previous_tail = []
     previous_update_keys = []
     pending_refused_candidates = []
+    pending_detector_events = []
     plan_reaffirmed_ids = {}
     route = actor.route
 
@@ -883,6 +984,71 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                 last_batch_seq_ids[1].append((cid, seq_idx))
             if refs:
                 content[(cid, refs)].append(items)
+            # Capture stall/recurrence detector inputs matching host.mjs:2134-2198.
+            result_obj = row.get('result') or {}
+            rec_obj = result_obj.get('structuredContent') if isinstance(result_obj.get('structuredContent'), dict) else None
+            raw_content = result_obj.get('content') or []
+            first_text = next(
+                (p.get('text') for p in raw_content if isinstance(p, dict) and p.get('type') == 'text'
+                 and isinstance(p.get('text'), str)),
+                None,
+            )
+            parsed_text = None
+            if first_text is not None:
+                try:
+                    parsed = json.loads(first_text)
+                    if isinstance(parsed, dict):
+                        parsed_text = parsed
+                except ValueError:
+                    pass
+            is_err = result_obj.get('isError') is True
+            tname = row.get('tool')
+            completed_op = (
+                tname in ('computer_observe', 'computer_input')
+                and isinstance(rec_obj, dict)
+                and rec_obj.get('schema') == 'player-computer-operation/2'
+                and rec_obj.get('status') == 'completed'
+                and tname == f"computer_{rec_obj.get('kind')}"
+                and rec_obj.get('actor_id') == actor_header.get('actor_id')
+                and rec_obj.get('session') == actor_header.get('session')
+            )
+            origin = rec_obj if completed_op else (parsed_text if not is_err else None)
+            cap_sha = None
+            if (tname in ('computer_observe', 'computer_input', 'computer_result')
+                    and isinstance(origin, dict)
+                    and origin.get('schema') == 'player-computer-operation/2'
+                    and origin.get('status') == 'completed'):
+                src_obj = origin.get('source')
+                raw_sha = src_obj.get('sha256') if isinstance(src_obj, dict) else None
+                if isinstance(raw_sha, str) and _HEX64.fullmatch(raw_sha):
+                    cap_sha = raw_sha
+            err_sig = None
+            if is_err or (isinstance(rec_obj, dict) and rec_obj.get('status') in ('refused', 'rejected', 'failed')):
+                err_rec = rec_obj if isinstance(rec_obj, dict) else parsed_text
+                err_msg = None
+                if isinstance(err_rec, dict):
+                    for key in ('error_code', 'code', 'reason'):
+                        if err_rec.get(key) is not None:
+                            err_msg = err_rec[key]
+                            break
+                if err_msg is None:
+                    err_msg = first_text if first_text is not None else 'tool-error'
+                err_sig = json.dumps([tname, err_msg], ensure_ascii=False, separators=(',', ':'))
+            in_actions = in_intent = in_digest12 = None
+            if tname == 'computer_input':
+                s_rows = tool_starts[request_id].get(cid)
+                s_row = next((s for s in reversed(s_rows) if isinstance(s, dict)), None) if s_rows else None
+                s_args = s_row.get('arguments') if isinstance(s_row, dict) and isinstance(s_row.get('arguments'), dict) else None
+                if s_args is not None:
+                    in_actions = s_args.get('actions')
+                    in_intent = s_args.get('intent')
+                if completed_op and isinstance(rec_obj.get('source'), dict):
+                    raw_d = rec_obj['source'].get('sha256')
+                    if isinstance(raw_d, str) and _HEX64.fullmatch(raw_d):
+                        in_digest12 = raw_d[:12]
+            pending_detector_events.append(
+                ('tool_result', tname, cap_sha, err_sig, in_actions, in_intent, in_digest12)
+            )
         elif kind == 'tool-refused':
             cid = row.get('tool_call_id')
             if cid is not None:
@@ -895,6 +1061,9 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                     last_batch_seq_ids = (request_id, [(cid, seq_idx)])
                 else:
                     last_batch_seq_ids[1].append((cid, seq_idx))
+                pending_detector_events.append(
+                    ('tool_refused', row.get('tool'), cid, row.get('reason'))
+                )
         elif kind == 'assistant-text':
             narrations[request_id] = row
             if row.get('text') == 'I have processed the tool results.' and last_batch_seq_ids is not None:
@@ -919,6 +1088,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                     commit_ordinal = ordinal
                     pending_cut_ordinal = None
                     if row.get('cause') == 'update_plan':
+                        pending_detector_events.append(('reset',))
                         cid = row.get('tool_call_id')
                         starts_for_call = tool_starts[request_id].get(cid) if cid is not None else None
                         start_row = (
@@ -1076,6 +1246,25 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         recorded_cut_version = version if is_recorded_cut else None
         recorded_cut_prev_version = prev_recorded_cut_version if is_recorded_cut else None
         recorded_cut_prev_start = prev_recorded_cut_start if is_recorded_cut else None
+        # Resolve any tool_refused entries against the manifest's tool_result_text sha256 so distinct
+        # refusal bodies for the same tool/reason are distinguished exactly as host.mjs trackStall does.
+        resolved_detector_events = []
+        if pending_detector_events:
+            refusal_hashes = defaultdict(list)
+            for part in attempt_rows[0].parts:
+                if part.get('kind') == 'tool_result_text' and part.get('tool_call_id') is not None:
+                    refusal_hashes[part['tool_call_id']].append(part.get('sha256'))
+            for ev in pending_detector_events:
+                if ev[0] == 'tool_refused':
+                    _, tname, cid, reason = ev
+                    h_list = refusal_hashes.get(cid)
+                    sig_key = f'sha256:{h_list[-1]}' if h_list else f'reason:{reason}'
+                    resolved_detector_events.append(
+                        ('tool_refused', tname, json.dumps([tname, sig_key], ensure_ascii=False, separators=(',', ':')))
+                    )
+                else:
+                    resolved_detector_events.append(ev)
+        pending_detector_events.clear()
         boundaries.append(Boundary(
             logical, turn, attempt_rows, tail, update_parts,
             coverage, version, revision, cut_restored or control_active, fresh_briefing, cut,
@@ -1090,6 +1279,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             recorded_cut_prev_version=recorded_cut_prev_version,
             recorded_cut_prev_start=recorded_cut_prev_start,
             refused_candidate_versions=tuple(sorted(pending_refused_candidates, reverse=True)),
+            detector_events=tuple(resolved_detector_events),
         ))
         pending_refused_candidates.clear()
         if is_recorded_cut:
@@ -1108,7 +1298,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                    fixed_bytes, model['contextWindow'] - model['maxTokens'], route, boundaries,
                    context_reserve_tokens=route.get('context_reserve_tokens', 0),
                    max_tokens=model['maxTokens'], has_handoff=has_handoff,
-                   plan_reaffirmed_ids=plan_reaffirmed_ids), encodings
+                   plan_reaffirmed_ids=plan_reaffirmed_ids, has_detector_trace=True), encodings
 
 
 @dataclass
@@ -1506,6 +1696,10 @@ def simulate(history, encodings, arm, calibration):
         (opening_active['id'], ((opening_active.get('progress') or {}).get('cuts', 0) // ACTIVE_SPAN_REVIEW_CUTS) * ACTIVE_SPAN_REVIEW_CUTS)
         if opening_active is not None and isinstance(opening_active.get('id'), str) else None
     )
+    stall_tracker = _StallTracker()
+    recurrence_tracker = _RecurrenceTracker()
+    pending_stall_notice: str | None = None
+    pending_recurrence: dict | None = None
 
     for boundary in history.boundaries:
         if boundary.turn is not None:
@@ -1581,10 +1775,39 @@ def simulate(history, encodings, arm, calibration):
             else:
                 accrued_active_decisions += 1
         base_notices = list(notices)
+        if history.has_detector_trace:
+            for dev in boundary.detector_events:
+                if dev[0] == 'reset':
+                    stall_tracker.reset()
+                    recurrence_tracker.reset()
+                    pending_stall_notice = None
+                    pending_recurrence = None
+                elif dev[0] == 'tool_result':
+                    _, tname, cap_sha, err_sig, in_actions, in_intent, in_digest12 = dev
+                    if tname == 'computer_input' and in_actions is not None:
+                        rec_hit = recurrence_tracker.record(in_actions, in_intent, in_digest12)
+                        if rec_hit is not None:
+                            pending_recurrence = rec_hit
+                    stall_hit = stall_tracker.record(tname, cap_sha, err_sig)
+                    if stall_hit is not None:
+                        pending_stall_notice = stall_hit
+                elif dev[0] == 'tool_refused':
+                    _, tname, err_sig = dev
+                    stall_hit = stall_tracker.record(tname, None, err_sig)
+                    if stall_hit is not None:
+                        pending_stall_notice = stall_hit
+        elif ws_diverged and any(k in ('stall-detected', 'recurrence-cue') for k, _ in boundary.tail_lines):
+            indeterminate_from = boundary.request_id
+            indeterminate_reason = 'unreconstructable-detector-notice'
+            break
         mandatory_events = [
             (kind, text) for kind, text in boundary.tail_lines
-            if kind not in OPTIONAL_ADVISORIES and (threshold <= 0 or kind != 'context-capacity')
+            if kind not in OPTIONAL_ADVISORIES
+            and (threshold <= 0 or kind != 'context-capacity')
+            and (not history.has_detector_trace or kind != 'stall-detected')
         ]
+        if history.has_detector_trace and pending_stall_notice is not None:
+            mandatory_events.append(('stall-detected', pending_stall_notice))
         advisory_events = [(kind, text) for kind, text in boundary.tail_lines if kind in OPTIONAL_ADVISORIES]
 
         ws_plan_meta: dict[str, object] = {'next_state': None, 'indeterminate': False}
@@ -1873,12 +2096,16 @@ def simulate(history, encodings, arm, calibration):
             if event is not None:
                 cut_events[boundary.request_id] = event
         applied = plan.start != start
+        pending_stall_notice = None
         recorded_cut_here = boundary.recorded_cut.get('outcome') == 'cut'
         if applied:
             cut_revision += 1
             sim_cuts_count += 1
             accrued_active_decisions = 0
             reviewed_without_active = False
+            stall_tracker.reset()
+            recurrence_tracker.reset()
+            pending_recurrence = None
             if ws_plan_meta['next_state'] is not None:
                 carried_ws_state = ws_plan_meta['next_state']
             last_cut_version = active_boundary.version
@@ -1956,6 +2183,7 @@ def simulate(history, encodings, arm, calibration):
                 (kind, text) for kind, text in advisory_events
                 if (kind != 'pre-cut-watermark' or watermark_eligible)
                 and (not applied or kind != 'recurrence-cue')
+                and (not history.has_detector_trace or kind != 'recurrence-cue')
                 and (kind != 'strategic-review' or _strategic_eligible(text))
             ]
             if watermark_eligible and not has_recorded_watermark:
@@ -1977,6 +2205,14 @@ def simulate(history, encodings, arm, calibration):
                         f'abandon_when: {cond}. Reassess observed capability gains, obstacles, alternatives, and '
                         'whether this item and its abandon_when still serve the aim.',
                     ))
+            if history.has_detector_trace and pending_recurrence is not None:
+                eligible_advisories.append((
+                    'recurrence-cue',
+                    f'Recent input shapes repeated: '
+                    f'{json.dumps(pending_recurrence, ensure_ascii=False, separators=(",", ":"))}. '
+                    f'{live_progress_text(ws_state, accrued_active_decisions)} '
+                    'This pattern alone cannot establish a stall. Check observed progress and decide whether to change course.',
+                ))
             if eligible_advisories:
                 existing_tail = (notices[-1] if notices and notices[-1].at == len(turns) and notices[-1].kind == 'tail'
                                  else None)
@@ -1996,6 +2232,8 @@ def simulate(history, encodings, arm, calibration):
                                    tokens=plan.tokens + added_tokens, heuristic=plan.heuristic + added_tokens)
                     if any(kind == 'pre-cut-watermark' for kind, _ in eligible_advisories):
                         next_steps['pre-cut-watermark'] = 1
+                    if any(kind == 'recurrence-cue' for kind, _ in eligible_advisories):
+                        pending_recurrence = None
                     if any(kind == 'strategic-review' for kind, _ in eligible_advisories):
                         if active_ws_item is not None and isinstance(active_ws_item.get('id'), str):
                             reviewed_active = (
