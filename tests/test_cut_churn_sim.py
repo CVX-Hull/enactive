@@ -3903,5 +3903,17 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             # Without recorded_version, a removed+added fact_id under unknown reaffirmation also fails closed.
             ok_repl_no_rec, _ = rr_res.validate_plan_refs(3, ws_ev1_pinned, ws_ev2_replaced, reaffirmed_ids=None)
             assert ok_repl_no_rec is False
+            # Even when the replacement fact-v2 was ALREADY pinned alongside fact-v1 in prevWs,
+            # keeping+reaffirming only fact-v1 produces [fact-v2] on recorded v2 but [fact-v1] on v3 -> fails closed.
+            ws_ev1_both = dict(
+                ws_ev1_pinned,
+                items=[dict(ws_ev1_pinned['items'][0], refs=[
+                    dict(kind='fact_id', id='fact-v1'), dict(kind='fact_id', id='fact-v2'),
+                ])],
+            )
+            ok_repl_existing, _ = rr_res.validate_plan_refs(
+                3, ws_ev1_both, ws_ev2_replaced, reaffirmed_ids=None, recorded_version=2,
+            )
+            assert ok_repl_existing is False
         finally:
             rr_res.close()

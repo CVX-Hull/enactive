@@ -397,10 +397,10 @@ for await (const line of rl) {
           const removedFactIds = (Array.isArray(prior.refs) ? prior.refs : [])
             .filter((r) => r.kind === 'fact_id' && !nextRefKeys.has(`fact_id:${r.id}`))
             .map((r) => r.id);
-          const addedFactIds = (Array.isArray(item.refs) ? item.refs : [])
-            .filter((r) => r.kind === 'fact_id' && !priorRefs.has(`fact_id:${r.id}`))
+          const nextFactIds = (Array.isArray(item.refs) ? item.refs : [])
+            .filter((r) => r.kind === 'fact_id')
             .map((r) => r.id);
-          if (removedFactIds.length && addedFactIds.length) {
+          if (removedFactIds.length && nextFactIds.length) {
             if (!req.recPath) {
               ok = false;
               break;
@@ -409,7 +409,7 @@ for await (const line of rl) {
             const recReplaced = recK?.history?.replaced ?? {};
             for (const oldId of removedFactIds) {
               const by = Array.isArray(recReplaced[oldId]?.by) ? recReplaced[oldId].by : [];
-              for (const newId of addedFactIds) {
+              for (const newId of nextFactIds) {
                 if (!by.includes(newId)) continue;
                 try {
                   const probe = ev.pin({ kind: 'fact_id', id: oldId }, true);
