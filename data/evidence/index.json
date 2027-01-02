@@ -2128,6 +2128,20 @@
       },
       "visibility": "private"
     },
+    "external-production-files-1749": {
+      "availability": "present",
+      "bytes": 60876528,
+      "cited_by": [
+        "docs/acceptance/2027-01-01-external-production-files-1749.md"
+      ],
+      "files": 2,
+      "manifest_sha256": "010301bfb51f74ba04781f8e279ec234542d514b604489bc51fa4e78c5e4bfa9",
+      "note": "Inventory of project Antigravity working outputs and temporary episode QA files. Each entry lists SHA-256, a path below the local evidence store and an optional ZIP member. Retain all referenced studies. Host sessions remain separate.",
+      "sources": {
+        "history": ".runtime/ephemeral/checks/external-cleanup/payload"
+      },
+      "visibility": "private"
+    },
     "failover-routing-probe-309": {
       "availability": "removed",
       "bytes": 92962,

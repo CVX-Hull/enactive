@@ -11,6 +11,14 @@ Start with the changed [responsibility](architecture.md), then the exact
 [Testing standards](standards/testing.md) and [protected CI policy](workflows/ci-profiles.md#protected-ci-profiles)
 own mandatory checks. This page explains selection, not a passing-run inventory.
 
+The checker gives pytest a fresh private `--basetemp` directory beside
+the [check log](operations/evidence-cleanup.md#evidence-retention-and-cleanup).
+It removes that directory after pytest succeeds and its output pipe closes.
+A failure, interruption or undrained pipe keeps the fixtures for inspection.
+Direct pytest calls still use pytest’s own defaults. For focused runs with
+large fixtures, use a fresh [disposable job](operations/evidence-cleanup.md#disposable-commands),
+for example `.venv/bin/python -m tools.storage run focused -- .venv/bin/python -m pytest -q tests/test_storage.py`.
+
 ## What the test families add
 
 | Layer | Representative current assertions | Limit |

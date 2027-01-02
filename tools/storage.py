@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
@@ -19,19 +20,29 @@ GIB = 1024**3
 def _usage(path: Path) -> Counter:
     # Logical bytes count each file name once, even on copy-on-write volumes.
     sizes = Counter(files=0, links=0, bytes=0)
-    pending = [path]
-    while pending:
-        item = pending.pop()
-        try:
-            info = item.lstat()
-            if stat.S_ISDIR(info.st_mode):
-                pending.extend(item.iterdir())
-            elif stat.S_ISREG(info.st_mode):
-                sizes.update(files=1, bytes=info.st_size)
-            elif stat.S_ISLNK(info.st_mode):
-                sizes.update(links=1)
-        except FileNotFoundError:  # scratch may disappear during a survey
-            continue
+    def count(info: os.stat_result) -> None:
+        if stat.S_ISREG(info.st_mode):
+            sizes.update(files=1, bytes=info.st_size)
+        elif stat.S_ISLNK(info.st_mode):
+            sizes.update(links=1)
+
+    def on_error(error: OSError) -> None:
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    try:
+        top = path.lstat()
+        count(top)
+        if stat.S_ISDIR(top.st_mode):
+            # The native long-path fixture exceeds macOS's absolute path limit.
+            for _, dirs, files, fd in os.fwalk(path, onerror=on_error, follow_symlinks=False):
+                for name in dirs + files:
+                    try:
+                        count(os.stat(name, dir_fd=fd, follow_symlinks=False))
+                    except FileNotFoundError:  # scratch may disappear mid-survey
+                        continue
+    except FileNotFoundError:
+        pass
     return sizes
 
 
