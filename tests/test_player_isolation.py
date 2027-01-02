@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 FORBIDDEN = ('harness.evaluation', 'harness/evaluation', 'harness.viewer', 'harness/viewer',
-             '.runtime/evaluations', 'data/evaluation')
+             '.runtime/state/evaluations', 'data/evaluation')
 
 
 def player_files():

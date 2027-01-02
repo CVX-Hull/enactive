@@ -488,7 +488,7 @@ def package(study: str, sessions: Sequence[str], cited_by: list[str], note: str,
         bundles = _session_bundles(sessions, store)
     except READ_ERRORS as exc:
         raise PackageError(f'Unreadable session bundle: {exc}') from exc
-    staging = (staging_root or boundary.ROOT/'.runtime'/'evidence-staging')/f'{study}-{uuid.uuid4().hex[:8]}'
+    staging = (staging_root or boundary.ROOT/'.runtime'/'ephemeral/evidence-staging')/f'{study}-{uuid.uuid4().hex[:8]}'
     staging.mkdir(parents=True)
     try:
         receipts = staging/'bundle'/RECEIPTS

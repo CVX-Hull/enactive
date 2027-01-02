@@ -188,7 +188,7 @@ def live_package(root: Path, *, curator: dict | None = None, live: bool = False,
     run, profile = package(root, world=WORLD, lineage=LINEAGE, curator=curator, live=live,
                            name='rehearsal-resumed' if predecessor else 'rehearsal', knowledge=knowledge,
                            drain_seconds=drain_seconds)
-    (root / '.runtime/user').mkdir(parents=True, exist_ok=True)
+    (root / '.runtime/state/user').mkdir(parents=True, exist_ok=True)
     routing = dict(only=['stand-in'], order=['stand-in'], allow_fallbacks=False, require_parameters=True)
     route = dict(json.loads((run / 'route.json').read_bytes()), max_context_images=24, context_image_block=6,
                  context_reserve_tokens=4096, request_timeout_seconds=60, model=dict(
@@ -202,9 +202,9 @@ def live_package(root: Path, *, curator: dict | None = None, live: bool = False,
     launcher = root / '.runtime/transport-target.sh'
     launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(TARGET))} "$@"\n')
     launcher.chmod(0o755)
-    bind_target(profile, executable=launcher, argv=[str(launcher), '--userdir', str(root / '.runtime/user'),
+    bind_target(profile, executable=launcher, argv=[str(launcher), '--userdir', str(root / '.runtime/state/user'),
                 '--startup-delay-ms', '150', *(['--realistic-png'] if realistic else [])],
-                cwd=root, userdir=root / '.runtime/user')
+                cwd=root, userdir=root / '.runtime/state/user')
     if predecessor is not None:
         profile['session'] = RESUMED_SESSION
         profile['authorization'] = dict(profile['authorization'], id='fixture-resumed-envelope')
@@ -478,7 +478,7 @@ def assert_closeout(run, profile, terminal, launched):
 def assess_closeout(root, run, session):
     commands = [
         ('tools.evaluate', 'evaluate-run', str(run), '--binding', 'cdda',
-         '--root', str(root / '.runtime/evaluations')),
+         '--root', str(root / '.runtime/state/evaluations')),
         ('tools.run_ledger', '--ledger', str(root / 'fixture-ledger.jsonl'), 'record', str(run), '--study', '1239'),
     ]
     (root / 'fixture-ledger.jsonl').touch()
@@ -506,7 +506,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         assert use_browser, 'ENACTIVE_REQUIRE_BROWSER=1 requires Puppeteer and an installed Chrome binary'
     player = Player()
     ports = gateway_ports(monkeypatch)
-    runs_dir = tmp_path / '.runtime/computer-sessions'
+    runs_dir = tmp_path / '.runtime/state/computer-sessions'
 
     def live_checks(run, profile, launched, ended, *, sibling=None):
         session = profile['session']
@@ -560,7 +560,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         predecessor_state = (run1 / 'actors/actor-2/working-state-final.json').read_bytes()
         stale_situation = json.loads(predecessor_state)['situation']
         assert stale_situation == f'Native Quit confirmation delivery unknown, operation {quit_input["operation"]}; no replay.'
-        assert (tmp_path / '.runtime/user/save/fixture.sav').read_text() == 'j\nq\n'
+        assert (tmp_path / '.runtime/state/user/save/fixture.sav').read_text() == 'j\nq\n'
         head1 = lineage.read()[0]
         assert head1['claim'] is None and head1['checkpoint']['session'] == SESSION
         assert head1['checkpoint']['board_tip'] == driver1['board_tip']
@@ -632,7 +632,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
     head2 = lineage.read()[0]
     assert head2['claim'] is None and head2['checkpoint']['session'] == RESUMED_SESSION
     assert head2['checkpoint']['board_tip'] == driver2['board_tip']
-    assert (tmp_path / '.runtime/user/save/fixture.sav').read_text() == 'j\nq\nk\nq\n'
+    assert (tmp_path / '.runtime/state/user/save/fixture.sav').read_text() == 'j\nq\nk\nq\n'
     assess_closeout(tmp_path, run2, RESUMED_SESSION)
 
 
@@ -666,7 +666,7 @@ def test_macos_seatbelt_curator_dress_rehearsal(tmp_path, monkeypatch):
 
     with OpenRouterStandIn(player=single_actor_player, curator=tracked_curator, usage=long_context) as stand_in:
         curator = dict(schema='curator-runner-config/5', arm='terra', service_tier='default',
-                       knowledge_root=str(tmp_path / '.runtime/knowledge/dress-curator'),
+                       knowledge_root=str(tmp_path / '.runtime/state/knowledge/dress-curator'),
                        upstream=stand_in.origin, trigger_steps=20, ceiling_steps=20,
                        poll_seconds=.1, watch_seconds=.1, hygiene=dict(enabled=False))
         run, profile = live_package(tmp_path, curator=curator, live=True)
@@ -698,7 +698,7 @@ def test_macos_seatbelt_curator_dress_rehearsal(tmp_path, monkeypatch):
     assert final_status['covered_prefix']['settled_through'] == settled
     from harness.curator.knowledge import Repository
 
-    assert (Repository(tmp_path / '.runtime/knowledge/dress-curator', 'cdda').state / 'gate.jsonl').is_file()
+    assert (Repository(tmp_path / '.runtime/state/knowledge/dress-curator', 'cdda').state / 'gate.jsonl').is_file()
     assert final_status['publication_count'] >= 1 and final_status['latest_version'] >= 1
     assert all(process.poll() is not None and not group_alive(process.pid) for process in launched.values())
     head = lineage.read()[0]
@@ -716,13 +716,13 @@ def test_macos_seatbelt_and_compiled_sdl_dress_rehearsal(tmp_path, monkeypatch):
         main_root = (ROOT / common.stdout.strip()).resolve().parent
         if main_root not in roots:
             roots.append(main_root)
-    resources = next((r / '.runtime/Cataclysm.app/Contents/Resources' for r in roots
-                      if (r / '.runtime/Cataclysm.app/Contents/Resources').is_dir()), None)
+    resources = next((r / '.runtime/cache/Cataclysm.app/Contents/Resources' for r in roots
+                      if (r / '.runtime/cache/Cataclysm.app/Contents/Resources').is_dir()), None)
     head_sha = _head()
-    build_dir = next((r / '.runtime/computer-builds' / head_sha for r in roots
-                      if (r / '.runtime/computer-builds' / head_sha / 'build.json').is_file()
-                      and (r / '.runtime/computer-builds' / head_sha / 'fixture').is_file()
-                      and (r / '.runtime/computer-builds' / head_sha / 'bridge.dylib').is_file()), None)
+    build_dir = next((r / '.runtime/cache/computer-builds' / head_sha for r in roots
+                      if (r / '.runtime/cache/computer-builds' / head_sha / 'build.json').is_file()
+                      and (r / '.runtime/cache/computer-builds' / head_sha / 'fixture').is_file()
+                      and (r / '.runtime/cache/computer-builds' / head_sha / 'bridge.dylib').is_file()), None)
     if build_dir is None or resources is None:
         pytest.skip(f'no compiled macOS SDL build for exact HEAD {head_sha[:8]} or prepared Cataclysm.app resources')
     build_meta = json.loads((build_dir / 'build.json').read_bytes())
@@ -766,14 +766,14 @@ def test_macos_seatbelt_and_compiled_sdl_dress_rehearsal(tmp_path, monkeypatch):
 
     with OpenRouterStandIn(player=sdl_player, curator=tracked_curator, usage=long_context) as stand_in:
         curator = dict(schema='curator-runner-config/5', arm='terra', service_tier='default',
-                       knowledge_root=str(tmp_path / '.runtime/knowledge/dress-sdl'),
+                       knowledge_root=str(tmp_path / '.runtime/state/knowledge/dress-sdl'),
                        upstream=stand_in.origin, trigger_steps=20, ceiling_steps=20,
                        poll_seconds=.1, watch_seconds=.1, hygiene=dict(enabled=False))
         run, profile = live_package(tmp_path, curator=curator, live=True)
         # Rebind the prepared target to the exact-HEAD compiled SDL fixture + bridge.dylib.
         bind_target(profile, executable=fixture_bin, adapter=bridge_lib,
                     argv=[str(fixture_bin), str(run / 'sdl-events.jsonl'), '--hidden', '--exit-after-ms', '30000'],
-                    cwd=tmp_path / '.runtime/user', userdir=tmp_path / '.runtime/user',
+                    cwd=tmp_path / '.runtime/state/user', userdir=tmp_path / '.runtime/state/user',
                     env=dict(DYLD_FRAMEWORK_PATH=str(resources), DYLD_LIBRARY_PATH=str(resources)))
         selected = {k: v for k, v in profile.items()
                     if k not in ('schema', 'lineage', 'storage', 'recovery', 'finish_up')}

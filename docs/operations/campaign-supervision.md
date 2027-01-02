@@ -66,7 +66,7 @@ flowchart TB
   L -->|"One session at a time"| X
   H -->|"Model requests"| B
   X -->|"Model requests"| B
-  D["Spend ledger, spend-authorization/4<br/>.runtime/spend-authorizations/ID/ledger.sqlite3"]
+  D["Spend ledger, spend-authorization/4<br/>.runtime/state/spend-authorizations/ID/ledger.sqlite3"]
   B -->|"Holds and settles each request<br/>Retains unresolved exposure"| D
 ```
 
@@ -118,7 +118,7 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    Freeze the plan. On Resume,
    check the [verified closure and digest](campaign-run.md#clean-stop-resume).
 2. Supply the selected route's credential: export its environment variable, or
-   map it to your own keychain item in the git-ignored `.runtime/credentials.json`
+   map it to your own keychain item in the git-ignored `.runtime/state/credentials.json`
    ([setup](../setup.md#install-the-generic-gameplay-host)). The supervisor uses
    `tools/credentials.py` to read a mapped item only when the variable is unset or empty, and
    gives the value only to its own spend broker; every child receives capability URLs,
@@ -126,7 +126,7 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
 3. Invoke from the selected checkout through engineering command permissions:
 
    ```sh
-   .venv/bin/python -m tools.campaign_supervision --run .runtime/computer-sessions/SELECTED
+   .venv/bin/python -m tools.campaign_supervision --run .runtime/state/computer-sessions/SELECTED
    ```
 
    Add `--runs DIR` to let the viewer list archived run directories beside the live run.

@@ -11,7 +11,7 @@ from unicodedata import category
 from harness.computer.protocol import read_json
 
 ROOT = Path(__file__).resolve().parents[1]
-CREDENTIALS = ROOT / '.runtime' / 'credentials.json'
+CREDENTIALS = ROOT / '.runtime' / 'state/credentials.json'
 
 
 def _read_entries(mapping: Path) -> dict:

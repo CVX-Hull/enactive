@@ -44,14 +44,14 @@ full messages, including co-author trailers, before publication.
 With an existing `uv` executable:
 
 ```sh
-UV_CACHE_DIR="$PWD/.cache/uv" UV_PYTHON_DOWNLOADS=never uv pip install --no-config --default-index https://pypi.org/simple --python .venv/bin/python --require-hashes -r requirements-dev.lock
+UV_CACHE_DIR="$PWD/.runtime/cache/uv" UV_PYTHON_DOWNLOADS=never uv pip install --no-config --default-index https://pypi.org/simple --python .venv/bin/python --require-hashes -r requirements-dev.lock
 ```
 
 Or bootstrap pip inside the local environment:
 
 ```sh
 .venv/bin/python -m ensurepip
-.venv/bin/python -m pip --isolated install --index-url https://pypi.org/simple --cache-dir "$PWD/.cache/pip" --require-hashes -r requirements-dev.lock
+.venv/bin/python -m pip --isolated install --index-url https://pypi.org/simple --cache-dir "$PWD/.runtime/cache/pip" --require-hashes -r requirements-dev.lock
 ```
 
 Installation needs network; checks never install dependencies.
@@ -61,7 +61,7 @@ Installation needs network; checks never install dependencies.
 Install the selected player host adapter from its pinned npm lock.
 
 ```sh
-npm --userconfig /dev/null --cache "$PWD/.cache/npm" --prefix tools/player_host ci --ignore-scripts --no-audit --no-fund
+npm --userconfig /dev/null --cache "$PWD/.runtime/cache/npm" --prefix tools/player_host ci --ignore-scripts --no-audit --no-fund
 ```
 
 For the pinned route, its credential variable and dedicated host configuration,
@@ -73,7 +73,7 @@ then looks up a mapped item in the macOS Keychain. Keep plaintext keys out of
 files, arguments and logs. Store the key as a generic password
 (`security add-generic-password -s YOUR_ITEM -a "$USER" -w` prompts for it).
 Map the credential variable in the frozen `route.json` to your item in the checkout's
-git-ignored `.runtime/credentials.json`.
+git-ignored `.runtime/state/credentials.json`.
 
 ```json
 {"YOUR_ROUTE_KEY_VARIABLE": {"keychain_service": "YOUR_ITEM"}}
@@ -108,7 +108,7 @@ explicit project-local paths and refuses to overwrite the output:
 ## Install the viewer test browser
 
 ```sh
-npm --userconfig /dev/null --cache "$PWD/.cache/npm" ci --ignore-scripts --no-audit --no-fund
+npm --userconfig /dev/null --cache "$PWD/.runtime/cache/npm" ci --ignore-scripts --no-audit --no-fund
 node_modules/.bin/puppeteer browsers install chrome
 ```
 
@@ -150,7 +150,7 @@ Build the sole current adapter with the prepared local frameworks and a fresh
 project-local output directory:
 
 ```sh
-.venv/bin/python tools/build_computer.py --resources "$PWD/.runtime/Cataclysm.app/Contents/Resources" --output "$PWD/.runtime/computer-builds/SELECTED_FRESH_BUILD"
+.venv/bin/python tools/build_computer.py --resources "$PWD/.runtime/cache/Cataclysm.app/Contents/Resources" --output "$PWD/.runtime/cache/computer-builds/SELECTED_FRESH_BUILD"
 ```
 
 This builds `bridge.dylib` and the native fixture, retaining commands/source/output

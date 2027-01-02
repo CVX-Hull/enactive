@@ -1,5 +1,5 @@
 [tool.ruff]
-cache-dir = ".cache/ruff"
+cache-dir = ".runtime/cache/ruff"
 
 [tool.ruff.lint]
 select = ["E9", "F63", "F7", "F82"]
@@ -81,6 +81,7 @@ source_modules = ["harness.server"]
 forbidden_modules = ["harness.__main__", "tools"]
 
 [tool.pytest.ini_options]
+cache_dir = ".runtime/cache/pytest"
 addopts = "--strict-markers"
 testpaths = ["tests"]
 

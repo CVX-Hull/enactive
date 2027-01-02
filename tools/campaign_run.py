@@ -311,7 +311,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
         memory = Journal(player_path)
         if stopped.is_set():
             raise ValueError('Cancelled before native launch')
-        (effective_root / '.runtime' / 'logs').mkdir(parents=True, exist_ok=True)
+        (effective_root / '.runtime' / 'ephemeral/logs').mkdir(parents=True, exist_ok=True)
         # The waiter may see EOF before start() has installed a channel or written
         # the process marker. This thread still owns the exact child and closes it.
         channel = owner.start()

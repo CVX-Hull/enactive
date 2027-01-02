@@ -3918,6 +3918,20 @@
       },
       "visibility": "private"
     },
+    "production-working-files-1749": {
+      "availability": "present",
+      "bytes": 679044504,
+      "cited_by": [
+        "docs/acceptance/2027-01-01-runtime-migration-1749.md"
+      ],
+      "files": 2,
+      "manifest_sha256": "a4ffd5ca914395eb60fd91a921d73c64ebcfaf5ee2fbabe0dd3aa8a1368e93b7",
+      "note": "Private inventory maps original relative paths to SHA-256 and either an existing study/member or zip:member in originals.zip. Includes check outputs and production work. Excludes the separate image-cap-1751 replay state. Keep all referenced studies.",
+      "sources": {
+        "history": ".runtime/evaluations+check-logs"
+      },
+      "visibility": "private"
+    },
     "ready-delivery-retirement": {
       "availability": "removed",
       "bytes": 7824545,
@@ -5207,6 +5221,20 @@
       "note": "Offline #1615 replay, frozen plan, baseline checks, focused host tests, one-off analysis and local timing samples at 9fb4f647. Canonical PNGs and host traces remain in the original #1589 seals.",
       "sources": {
         ".": ".runtime/lossless-1615@9fb4f647"
+      },
+      "visibility": "private"
+    },
+    "willowdale-production-inputs-1749": {
+      "availability": "present",
+      "bytes": 637940,
+      "cited_by": [
+        "docs/acceptance/2027-01-01-runtime-migration-1749.md"
+      ],
+      "files": 4,
+      "manifest_sha256": "df923b45c96e64e6b2d48f3cdfcd717a5f737d94fc33a7ad487cf38b29c1a710",
+      "note": "Offline Day One recipe derived from m20-willowdale-sightlines-1749. Icon sheet from .runtime/evaluations/video-story-first-1475/stage2_v3_assets. Uses sealed speech, panels, beds and game captures plus the recorded system fonts.",
+      "sources": {
+        "recipe": ".runtime/ephemeral/checks/storage-migration/recipe"
       },
       "visibility": "private"
     },

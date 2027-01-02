@@ -39,7 +39,7 @@ from tools.spend_broker import ProviderRoute, SpendBroker
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_HINT = (
     "tools/curator_host/node_modules is missing; install the host's packages first: "
-    'npm --userconfig /dev/null --cache "$PWD/.cache/npm" --prefix tools/curator_host ci '
+    'npm --userconfig /dev/null --cache "$PWD/.runtime/cache/npm" --prefix tools/curator_host ci '
     "--ignore-scripts --no-audit --no-fund (docs/setup.md)"
 )
 native = pytest.mark.skipif(sys.platform != 'darwin' or not Path(sandbox.SANDBOX_EXEC).exists(),
@@ -1014,7 +1014,7 @@ def live_hygiene_world(tmp_path):
     (directory/'snapshots').mkdir(parents=True)
     reader = LiveReader(run.directory, directory, Settings(trigger_steps=5, ceiling_steps=5))
     read = reader(0, 5)
-    repo = Repository(tmp_path/'knowledge'/'live', 'cdda')
+    repo = Repository(tmp_path/'state/knowledge'/'live', 'cdda')
     repo.ensure()
 
     def fact(identity, *numbers):
@@ -1048,7 +1048,7 @@ def live_hygiene_config(tmp_path, upstream):
 
     path = tmp_path/'runner.json'
     path.write_text(json.dumps(dict(
-        schema='curator-runner-config/5', arm='terra', knowledge_root=str(tmp_path/'knowledge'/'live'),
+        schema='curator-runner-config/5', arm='terra', knowledge_root=str(tmp_path/'state/knowledge'/'live'),
         upstream=upstream, service_tier='default', trigger_steps=5, ceiling_steps=5,
         host=dict(max_output_tokens=4096, request_timeout_seconds=30),
         hygiene=dict(max_requests=8, wall_seconds=90))))
@@ -1232,7 +1232,7 @@ def test_live_hygiene_handles_evicted_frame_before_later_citation_or_first_op(tm
     (directory/'snapshots').mkdir(parents=True)
     reader = LiveReader(run.directory, directory, Settings(trigger_steps=5, ceiling_steps=5))
     read = reader(0, 6)
-    repo = Repository(tmp_path/'knowledge'/'live', 'cdda')
+    repo = Repository(tmp_path/'state/knowledge'/'live', 'cdda')
     repo.ensure()
     if case == 'session_first_evicted':
         out = tmp_path/'prior-trace'

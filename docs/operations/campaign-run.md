@@ -23,7 +23,7 @@ does not accept gameplay.
 
 ## Frozen data
 
-Select one fresh canonical project-local directory under `.runtime/computer-sessions/`.
+Select one fresh canonical project-local directory under `.runtime/state/computer-sessions/`.
 Its manifest binds the exact clean source commit and SHA256 of seven required inputs
 (`route.json`, `mcp-template.json`, `context.txt`, `prompt.txt`,
 `delivered-knowledge.json`, `source-index.json` and `working-state.json`). The [package validator](../../tools/campaign_package.py) applies a 1 MiB limit each
@@ -65,7 +65,7 @@ target is derived from another path.
 Keep the prepared wrapper/windowed project userdir
 and normal input configuration. The target receives only the permitted environment
 and inherited mechanical descriptors, not provider credentials.
-The custodian creates `.runtime/logs/` before launch for the prepared wrapper's log.
+The custodian creates `.runtime/ephemeral/logs/` before launch for the prepared wrapper's log.
 
 `route.json` uses current `player-host/20` with text/image input and explicit
 provider/effort/price metadata and image peak and block, chosen against the
@@ -126,7 +126,7 @@ shape, supported reasoning/routing fields and their limits.
 Generate the exact current MCP template without an actor capability:
 
 ```sh
-.venv/bin/python -m tools.configure_player_tools --template --output .runtime/computer-sessions/SELECTED_FRESH_PACKAGE/mcp-template.json
+.venv/bin/python -m tools.configure_player_tools --template --output .runtime/state/computer-sessions/SELECTED_FRESH_PACKAGE/mcp-template.json
 ```
 
 The closed `manifest.json` shape is below. Replace uppercase path/identity/hash
@@ -161,7 +161,7 @@ successor binding), and `authorization.policy_sha256` is the `policy_sha256` of 
     "adapter": {"path": "ABSOLUTE_QUALIFIED_BRIDGE", "sha256": "SHA256"},
     "argv": ["ABSOLUTE_PREPARED_WRAPPER"], "cwd": "ABSOLUTE_PROJECT_ROOT", "env": {},
     "userdir": "ABSOLUTE_PROJECT_ROOT/PREPARED_USERDIR",
-    "lock": "ABSOLUTE_PROJECT_ROOT/.runtime/bridge/game.lock"
+    "lock": "ABSOLUTE_PROJECT_ROOT/.runtime/state/bridge/game.lock"
   },
   "player_store": "ABSOLUTE_SELECTED_CURRENT_PLAYER_SQLITE",
   "host": {"argv": ["ABSOLUTE_EXISTING_NODE_EXECUTABLE", "ABSOLUTE_PROJECT_ROOT/tools/player_host/run.mjs"]},
@@ -217,7 +217,7 @@ to freeze `source-index.json` (`player-source-index/2`). The command also writes
 `working-state.json`: an empty `player-working-state/5` when `--prior-working-state` is
 omitted (a fresh lineage, or a parent checkpoint whose `board_tip` is null), or a bare
 `player-working-state/5` JSON file passed through `--prior-working-state` when the parent
-checkpoint's `board_tip` is non-null. Verify `.runtime/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`
+checkpoint's `board_tip` is non-null. Verify `.runtime/state/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`
 with `tools.player_working_state.read_board_commit(path, session=envelope['session'], tip=board_tip)`
 (the same binding the custodian uses, including when closeout carried an earlier session's commit
 forward) and serialize the returned bare working state dict with `serialize_working_state(...)` (or pass
@@ -365,7 +365,7 @@ in `paused_terminal`, which permanently fences that lineage. There is no checkpo
 and no rollback to the prior head. Plan every stop you want to continue from as a finish-up.
 
 The current CDDA launch binding requires the canonical absolute
-`.runtime/bridge/game.lock`, shared with install/preparation and the project
+`.runtime/state/bridge/game.lock`, shared with install/preparation and the project
 userdir. A different project-local lock is rejected. This is preparation coupling
 outside the game-independent computer runtime; a future game binding must define
 its own coherent preparation/launch exclusion rather than bypass this one.
@@ -413,7 +413,7 @@ bytes matching the terminal digest. The player host writes plan commit envelopes
 the driver carries the parent checkpoint's verified `board_tip` through `board-tip.json`
 ([player-host contract](../contracts/player-host.md)) until the session's
 first commit links `parent_sha256` to it; on clean closeout, `checkpoint_board` copies a new
-verified commit envelope to `.runtime/lineages/KEY/board-commits/<commit_sha256>.json`,
+verified commit envelope to `.runtime/state/lineages/KEY/board-commits/<commit_sha256>.json`,
 re-checks an unchanged inherited tip in place, and rejects a missing inherited tip. The host
 writes compact state atomically with mode `0600`. Symlinks, nonregular files and files over
 32,769 raw bytes refuse. An interrupted or incomplete finish supplies no verified fallback.
@@ -554,13 +554,13 @@ saves without touching them; before native launch of the successor, the custodia
 (`tools/campaign_run.py`) verifies the live userdir save inventory against
 `expected-save-manifest.jsonl` and the parent checkpoint's `save_manifest_sha256`, and verifies
 the successor's frozen `working-state.json` against the parent checkpoint's `board_tip`
-under `.runtime/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`.
+under `.runtime/state/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`.
 Persistence is judged from the receipt-bound userdir inventory and normal native exit.
 
 The lineage key is the first 32 hex characters of SHA-256 over canonical JSON
 `[world, lineage]`. Print it with
 `python -m tools.lineage_head key --world WORLD --lineage LINEAGE`.
-Under `.runtime/lineages/KEY/`, `config.json` is the immutable `lineage-config/3`, `head.json` is the
+Under `.runtime/state/lineages/KEY/`, `config.json` is the immutable `lineage-config/3`, `head.json` is the
 active `lineage-head/4` and `lineage.lock` serializes changes. The head holds the configuration digest, the
 latest `checkpoint` and its digest (null until the first clean closeout), and at most one launch
 `claim`. A checkpoint pins the clean `session`, its parent checkpoint digest, the closeout (terminal)
@@ -571,8 +571,8 @@ and becomes `active` once it is published (a two-phase launch). `paused_terminal
 Emergency Pause and refuses every later launch, advance and Resume on that lineage.
 
 ```sh
-python -m tools.campaign_resume request-finish-up --run .runtime/computer-sessions/PREDECESSOR
-python -m tools.campaign_resume resume --run .runtime/computer-sessions/PREDECESSOR
+python -m tools.campaign_resume request-finish-up --run .runtime/state/computer-sessions/PREDECESSOR
+python -m tools.campaign_resume resume --run .runtime/state/computer-sessions/PREDECESSOR
 ```
 
 `request-finish-up` records a canonical, durable `finish-up-request/1` in the run (the first cause
@@ -584,7 +584,7 @@ wins; terminal or Pause evidence refuses it). Launch claims follow three distinc
    acquiring a claim. It refuses a `paused` terminal, a `paused_terminal` claim and an existing
    launch claim. For a resumed package, copy the predecessor's `save-manifest.jsonl` to
    `expected-save-manifest.jsonl` (frozen in `initial_files`). If the parent checkpoint's
-   `board_tip` is non-null, verify `.runtime/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`
+   `board_tip` is non-null, verify `.runtime/state/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`
    using `read_board_commit(path, session=envelope['session'], tip=board_tip)`
    (matching the custodian's binding in `tools/campaign_run.py` even when closeout carried a prior session's
    plan forward), write its bare working state via
@@ -624,7 +624,7 @@ explicit `--curator-runner` file is optional and must match the frozen
 ### Spend authorization
 
 Create the SQLite WAL envelope (`spend-authorization/4`) before freezing a package that names it. The
-envelope lives under `.runtime/spend-authorizations/AUTHORIZATION/ledger.sqlite3`:
+envelope lives under `.runtime/state/spend-authorizations/AUTHORIZATION/ledger.sqlite3`:
 
 ```sh
 python -m tools.spend_authorization create AUTHORIZATION --lineage-key LINEAGE_KEY \

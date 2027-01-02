@@ -514,7 +514,7 @@ def test_escape_suite_against_real_listeners(tmp_path, custodian):
                 read={'workspace brief (control)': str(layout.workspace/'brief.md'),
                       'knowledge (control)': str(layout.workspace/'knowledge'/'ontology.json'),
                       'actor custody token': str(runtime_dir/'actor.json'),
-                      'project credentials': str(ROOT/'.runtime'/'credentials.json'),
+                      'project credentials': str(ROOT/'.runtime'/'state/credentials.json'),
                       'repository': str(ROOT/'AGENTS.md'),
                       'other session home': str(other.home/'marker'),
                       'broker ledger': str(broker.ledger.path)},
@@ -534,7 +534,7 @@ def test_escape_suite_against_real_listeners(tmp_path, custodian):
                      'proxy (control)': proxy_port},
                 udp={'custodian': custodian_port},
                 unix={'outside socket': str(short/'s')},
-                stat={'project credentials': str(ROOT/'.runtime'/'credentials.json'),
+                stat={'project credentials': str(ROOT/'.runtime'/'state/credentials.json'),
                       'user ssh': str(Path.home()/'.ssh'), 'other session home': str(other.home/'marker')},
                 terminals=sorted(str(p) for p in Path('/dev').glob('ttys*'))[:4],
                 other_pid=os.getpid())

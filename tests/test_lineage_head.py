@@ -55,7 +55,7 @@ def test_lineage_labels_reject_invalid_values(tmp_path, label):
 def lineage_run(tmp_path):
     lineage = heads.Lineage(tmp_path / '.runtime', 'survivor')
     lineage.write_config(config(lineage.key))
-    run = tmp_path / '.runtime' / 'computer-sessions' / 'run'
+    run = tmp_path / '.runtime' / 'state/computer-sessions' / 'run'
     run.mkdir(parents=True)
     return lineage, run
 

@@ -308,7 +308,7 @@ def test_six_sealed_wave1_admissions_read_at_their_original_versions(tmp_path):
             historical.archive_entry(dict(manifest, schema='campaign-run/16'))
 
     # Same bytes are refused by the live package reader at its entry point.
-    live = tmp_path / '.runtime/computer-sessions/current'
+    live = tmp_path / '.runtime/state/computer-sessions/current'
     live.mkdir(parents=True)
     shutil.copyfile(run / 'manifest.json', live / 'manifest.json')
     with patch.object(campaign_package, 'ROOT', tmp_path), pytest.raises(ValueError, match='Unsupported campaign package'):

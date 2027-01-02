@@ -10,6 +10,10 @@ review_trigger: 'Offline video engine updates, #143 reopening, or owner storytel
 
 ## At a glance
 
+Use the [production storage procedure](../operations/evidence-cleanup.md#managing-working-files)
+for generated assets, working renders and releases. Record paths relative to
+the declared asset root or theme file so a clean build can use the sealed inputs.
+
 - This page holds the standing game-general Story-First Video Storytelling Standard settled on 24 December 2026 ([Stage 3 acceptance](../decisions/owner-decisions.md#video-story-first-1475-stage3-acceptance-and-consolidated-standard-2026-12-24)) and strengthened on 31 December 2026 after the `#1749` Stage 3 viewing audits ([serialization and cinema upgrade](../decisions/owner-decisions.md#willowdale-ep2-serialization-and-cinema-upgrade-2026-12-31), [v3 craft upgrade and Stage 0 decoupling](../decisions/owner-decisions.md#story-video-v3-craft-stage0-decoupling-and-i2v-bakeoff-2026-12-31)).
 - The Chronicle/Video UI stays parked under [#143](https://github.com/CVX-Hull/enactive/issues/143). The tracked offline compiler lives in `tools/story_video/` ([#1499](https://github.com/CVX-Hull/enactive/issues/1499)), with renderer-agnostic media probing and font metrics isolated in `tools/story_video/media_probe.py` so `editorial.py` remains free of renderer imports. It reads sealed current `campaign-run/20` sessions via `harness/evaluation/core/sources.py` and indexed legacy archive sessions via `harness/historical/`, verifies historical contestant quotes (`GAME_VO`) directly from sealed session traces and commits, compiles declarative `editorial_plan/1` JSON to `episode_direction/2` and `resolved_timeline/2`, plans turn-ID-keyed speech gains, and resolves synthesis credentials lazily through `tools/credentials.py`.
 - The standard applies across games. Game-general narrative, visual, motion and truth rules stay in `tools/story_video/` and this standard; game-specific craft and visual bindings stay isolated in each game's binding module (`tools/story_video/cdda_binding.py` for CDDA). [#191](https://github.com/CVX-Hull/enactive/issues/191)

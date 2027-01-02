@@ -844,11 +844,13 @@ def test_the_player_view_refuses_malformed_or_oversized_compact_query_results():
 # Gate 9: the #924 queries on test-only projections of sealed files into `delivered-knowledge/7`.
 
 def _sealed(corpus: str) -> Path:
-    """The sealed file, or a skip when this checkout holds no store. A clone recorded as holding the store
-    (`enactive.evidenceStore = expected`) fails instead when the file is missing, so a lost store or a lost sealed
-    file cannot pass Gate 9 as a skip."""
-    from tools.evidence import default_store, store_expected
+    """An explicitly retired corpus is unavailable. Losing a retained one remains a failure."""
+    from tools.evidence import default_store, read_index, store_expected
     from tools.knowledge_retrieval_benchmark import CORPORA
+    study = Path(CORPORA[corpus]).parts[0]
+    entry = read_index()['studies'][study]
+    if entry['availability'] == 'removed':
+        pytest.skip(f"sealed {corpus} retired from the evidence store: {entry['removed']}")
     store_root = default_store()
     path = store_root / CORPORA[corpus]
     if not path.is_file():

@@ -30,7 +30,7 @@ class PlayerHostAdapterTests(unittest.TestCase):
         # runs to its timeout and its Node processes outlive it. Fail at once and say what to install.
         self.assertTrue((package / "node_modules").is_dir(),
             "tools/player_host/node_modules is missing; install the host's packages first: "
-            'npm --userconfig /dev/null --cache "$PWD/.cache/npm" --prefix tools/player_host ci '
+            'npm --userconfig /dev/null --cache "$PWD/.runtime/cache/npm" --prefix tools/player_host ci '
             "--ignore-scripts --no-audit --no-fund (docs/setup.md)")
         environment = {**os.environ, "ENACTIVE_TEST_PYTHON": sys.executable}
         # Its own process group, so a timeout stops the per-file Node processes too, not only their parent.

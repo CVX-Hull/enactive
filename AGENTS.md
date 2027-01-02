@@ -52,7 +52,9 @@ Explorers/reviewers never send game inputs.
   [C-LLM-SURFACES](docs/controls.md) when changing an LLM-visible prompt, tool
   description or schema, trust fence, or wire projection.
 - New dependencies, saves, caches and outputs stay project-local or in explicitly
-  recorded owned temporary builds. No global installs/profiles/application changes.
+  recorded owned temporary builds. Follow the [runtime layout](docs/environment.md#owned-resources)
+  and [production storage procedure](docs/operations/evidence-cleanup.md#managing-working-files).
+  No global installs/profiles/application changes.
 - Verify public commit identities and full messages, including co-author trailers,
   before pushing. Use explicitly configured repository-local identity; never infer
   the maintainer's public identity from the Mac account or publish its local email.

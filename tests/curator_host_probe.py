@@ -71,7 +71,7 @@ def tool_results(body) -> list[str]:
 
 def main(binary: str, out: str, mode: str = 'text') -> int:
     seen = []
-    secret = Path(__file__).resolve().parents[1]/'.runtime'/'credentials.json'
+    secret = Path(__file__).resolve().parents[1]/'.runtime'/'state/credentials.json'
     command = (f'echo written > scratch/from-bash && cat scratch/from-bash && '
                f'(head -c 1 "{secret}" >/dev/null 2>&1 && echo SECRET-READABLE || echo secret-denied) && '
                f'(ls ~/../.. >/dev/null 2>&1 && echo LISTED-USERS || echo users-denied)')

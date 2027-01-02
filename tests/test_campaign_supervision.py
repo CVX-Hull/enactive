@@ -419,7 +419,7 @@ def test_supervised_direct_pause_uses_shared_arbiter_and_private_fence_applies_o
 ])
 def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tmp_path, monkeypatch, phase):
     curator = dict(arm='terra', schema='curator-runner-config/5',
-                   knowledge_root=str(tmp_path / '.runtime/knowledge/fixture'))
+                   knowledge_root=str(tmp_path / '.runtime/state/knowledge/fixture'))
     run, profile = package(tmp_path, curator=curator if phase in ('planned-drain', 'clean', 'clean-fsync-failure') else None)
     digest = file_sha256(run / 'manifest.json')
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
@@ -744,12 +744,12 @@ def test_supervised_viewer_receives_only_the_evaluation_root(tmp_path, monkeypat
     guard.run_supervised(run, popen=spawn)
     [viewer] = [argv for argv in seen if 'harness.viewer' in argv]
     assert not any(argument.startswith('--sleep') for argument in viewer)
-    assert viewer[viewer.index('--root') + 1] == str(tmp_path / '.runtime' / 'evaluations')
+    assert viewer[viewer.index('--root') + 1] == str(tmp_path / '.runtime' / 'state/evaluations')
 
 
 def _handshake(tmp_path, monkeypatch, *, curator=False):
     """A package bound to stand-in services, with the gateway port published for Pause and probes."""
-    config = dict(arm='terra', schema='curator-runner-config/5', knowledge_root=str(tmp_path / '.runtime/knowledge/f'))
+    config = dict(arm='terra', schema='curator-runner-config/5', knowledge_root=str(tmp_path / '.runtime/state/knowledge/f'))
     run, profile = package(tmp_path, curator=config if curator else None)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
     broker = stand_in_broker()
@@ -911,7 +911,7 @@ def test_supervision_rejects_commitment_stop_at_or_below_concurrent_hold_floor_b
     runtime = live_runner.host_runtime
     arm = next(name for name, spec in runtime.ARMS.items() if spec.model == TERRA and spec.flex_provider)
     curator_cfg = dict(
-        schema=live_runner.CONFIG_SCHEMA, knowledge_root=str(tmp_path / '.runtime/knowledge/fixture'),
+        schema=live_runner.CONFIG_SCHEMA, knowledge_root=str(tmp_path / '.runtime/state/knowledge/fixture'),
         arm=arm, service_tier='flex', flex_escalation={}, upstream='http://127.0.0.1:9',
         host={**runtime.HOST_DEFAULTS, 'max_output_tokens': 16_384},
     )

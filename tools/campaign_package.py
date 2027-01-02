@@ -88,7 +88,7 @@ def freeze_manifest(directory: Path, selected: dict, config: dict, *, root: Path
     """Publish a prepared campaign and its lineage policy without acquiring a launch claim."""
     root = ROOT if root is None else root
     directory = directory.resolve(strict=True)
-    if not directory.is_relative_to(root / '.runtime/computer-sessions'):
+    if not directory.is_relative_to(root / '.runtime/state/computer-sessions'):
         raise ControlError('Select a project-local computer session package')
     if directory.name == 'run' or PACKAGE_NAME.fullmatch(directory.name) is None:
         raise ControlError('Package directory name must be a bounded identifier ([A-Za-z0-9][A-Za-z0-9._-]{0,79}) and not "run"')
@@ -247,7 +247,7 @@ def _bounds(profile: dict) -> None:
 def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict, dict, str]:
     base = ROOT if root is None else root.resolve(strict=True)
     directory=directory.resolve(strict=True)
-    if not directory.is_relative_to(base/'.runtime/computer-sessions') or directory.is_symlink():
+    if not directory.is_relative_to(base/'.runtime/state/computer-sessions') or directory.is_symlink():
         raise ControlError('Select a fresh explicit project-local computer session package')
     if directory.name == 'run' or PACKAGE_NAME.fullmatch(directory.name) is None:
         raise ControlError('Package directory name must be a bounded identifier ([A-Za-z0-9][A-Za-z0-9._-]{0,79}) and not "run"')

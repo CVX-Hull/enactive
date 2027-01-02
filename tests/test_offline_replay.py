@@ -652,7 +652,7 @@ def test_keyboard_interrupt_revokes_created_ledger(tmp_path: Path):
             provider_override=_synthetic_live_provider(),
             credential_loader=interrupt_cred,
         )
-    auth_dirs = list((runtime_root / 'spend-authorizations').iterdir())
+    auth_dirs = list((runtime_root / 'state/spend-authorizations').iterdir())
     assert len(auth_dirs) == 1
     assert Ledger(auth_dirs[0] / 'ledger.sqlite3').status()['revoked'] is True
 

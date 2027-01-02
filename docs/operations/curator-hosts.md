@@ -35,7 +35,7 @@ on a scratch envelope. The token counts and price are synthetic.
 - **One turn.** It sends one upstream `/v1/messages` streaming request, and the broker
   swaps in the key.
 - **Bash tool turn.** The stand-in asks for a command that writes `scratch/`, reads
-  `.runtime/credentials.json` and lists `~/../..`; only the write may succeed.
+  `.runtime/state/credentials.json` and lists `~/../..`; only the write may succeed.
 - **Footprint.** A run leaves no surviving process.
 
 The home contents, tool result, time and memory the probe observed are in
@@ -82,7 +82,7 @@ coding-agent application. The [live curator runner](../../tools/curator_host/liv
 during play.
 
 **Install** (project-local, nothing global):
-`npm --userconfig /dev/null --cache .cache/npm ci --ignore-scripts --no-audit --no-fund --prefix tools/curator_host`.
+`npm --userconfig /dev/null --cache .runtime/cache/npm ci --ignore-scripts --no-audit --no-fund --prefix tools/curator_host`.
 Node tests: `cd tools/curator_host && npm test`.
 
 **What a session is.**

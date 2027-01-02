@@ -42,7 +42,7 @@ before relying on them.
 ## Knowledge repository (`curator-knowledge/7`)
 
 One Git repository per game lives under a project-local root, by default
-`.runtime/knowledge/`
+`.runtime/state/knowledge/`
 ([decision](../decisions/owner-decisions.md#knowledge-repository-local-and-sealed-per-study)).
 
 | Path | Holds |

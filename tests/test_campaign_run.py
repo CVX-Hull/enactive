@@ -39,7 +39,7 @@ CAPS = {'player': 'http://127.0.0.1:12345/cap/' + '1' * 64}
 
 def package(root, *, world='fixture-world', lineage='fixture-lineage', context=None, knowledge=None,
             live=False, name='selected', curator=None, drain_seconds=30):
-    directory = root / '.runtime/computer-sessions' / name
+    directory = root / '.runtime/state/computer-sessions' / name
     directory.mkdir(parents=True)
     for artifact in ('native', 'library', 'options', 'interpreter', 'adapter'):
         (root / artifact).write_bytes(artifact.encode())
@@ -366,11 +366,11 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
               bound_token=None):
     """Run the custodian over a synthetic target whose real store `operations` populates."""
     curator = dict(schema='curator-runner-config/5', arm='terra',
-                   knowledge_root=str(tmp_path / '.runtime/knowledge/stand-in'))
+                   knowledge_root=str(tmp_path / '.runtime/state/knowledge/stand-in'))
     directory, profile = package(tmp_path, curator=curator)
     (directory / 'curator-runner').mkdir()
-    (tmp_path / '.runtime/user').mkdir()
-    (tmp_path / '.runtime/user/save').write_bytes(b'save')
+    (tmp_path / '.runtime/state/user').mkdir()
+    (tmp_path / '.runtime/state/user/save').write_bytes(b'save')
     target = profile['target']
     route = json.loads((directory / 'route.json').read_bytes())
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])

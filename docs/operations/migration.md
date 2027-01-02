@@ -16,7 +16,7 @@ Before changing a deployment:
 
 1. Close writers and verify exact owned native/host/MCP cleanup. Never migrate under a live actor/game.
 2. Preserve original saves, SQLite/JSON/PNG, configuration, source checkpoint and binary bytes as inert evidence. Keep failed/abandoned chains intact.
-3. Select current coherent source, current adapter/native bytes and normal project-local input settings. Freeze a fresh explicit `campaign-run/20` package under `.runtime/computer-sessions/`.
+3. Select current coherent source, current adapter/native bytes and normal project-local input settings. Freeze a fresh explicit `campaign-run/20` package under `.runtime/state/computer-sessions/`.
 4. Use a fresh `computer-session/3` store and launch marker. A selected partial directory refuses even with no DB; do not delete markers to rearm it.
 5. Select a `player-journal/3` store (`user_version=3`); a supported journal can span fresh native-child sessions. Unsupported or unrecognized nonempty stores are refused before native launch without conversion.
 6. Requalify the affected native/gameplay boundary. Earlier test/demo results remain bound to their source and cannot qualify the replacement.
@@ -84,7 +84,7 @@ manifests are refused rather than converted
 
 There is no conversion of an older checkpoint. `python -m tools.lineage_head key --world W
 --lineage L` prints a lineage's key. A lineage starts from a fresh `lineage-config/3` and
-`lineage-head/4` under `.runtime/lineages/<key>/`, and the head moves by one compare-and-swap
+`lineage-head/4` under `.runtime/state/lineages/<key>/`, and the head moves by one compare-and-swap
 per clean closeout (`advance_on_closeout`), only from a sealed `completed` or `orderly_stop`
 terminal whose receipt and plan tip verify. A head, receipt
 (`campaign-receipt/8` and older), driver (`player-driver/8` and older) or manifest

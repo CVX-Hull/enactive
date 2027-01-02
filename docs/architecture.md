@@ -127,13 +127,13 @@ system on `campaign-run/20` ([decision](decisions/owner-decisions.md#grooming-po
 no Sleep worker, `'sleep'` spend lane, Sleep supervision stage, lineage `notes_tip` or
 player Notes input remains. Sealed historical records stay readable only through `harness/historical/`.
 
-Fresh session stores live under `.runtime/computer-sessions/`. A selected player
+Fresh session stores live under `.runtime/state/computer-sessions/`. A selected player
 journal may span fresh native-child sessions.
 
 The campaign tools keep the active clean checkpoint and its immutable
-`lineage-head/4` history (beside its `lineage-config/3`) under `.runtime/lineages/<key>/`.
+`lineage-head/4` history (beside its `lineage-config/3`) under `.runtime/state/lineages/<key>/`.
 Preparing or releasing a successor claim uses the shared game lock before the lineage lock. A
-separate SQLite WAL ledger at `.runtime/spend-authorizations/<id>/ledger.sqlite3` holds the single
+separate SQLite WAL ledger at `.runtime/state/spend-authorizations/<id>/ledger.sqlite3` holds the single
 rolling `spend-authorization/4` envelope, which the supervisor-owned `tools/spend_broker.py`
 draws on by transient holds for every lane. A frozen package binds the envelope and, for a
 successor, the claimed parent head.

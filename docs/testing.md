@@ -38,7 +38,7 @@ source changes require full regression before merge. Checks never install packag
 Use [one complete profile](workflows/ci-profiles.md#jobs-of-the-check) for
 the integrated candidate. For a focused browser check use
 `PYTHON="$PWD/.venv/bin/python" node tests/test_viewer.cjs`.
-When the checker prints a failure log path, open it under `.runtime/check-logs/`.
+When the checker prints a failure log path, open it under `.runtime/ephemeral/checks/`.
 Routine checks, including the pre-commit hook, validate the tracked evidence index
 and manifests and check each indexed study directory when the store is present.
 Run `python -m tools.evidence verify` for the retained file set, total bytes, and

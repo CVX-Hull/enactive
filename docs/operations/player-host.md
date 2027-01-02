@@ -204,7 +204,7 @@ for attached sessions. The host advertises optional `about` and `kind` on
 From `tools/player_host/`, install and test with project-local dependencies:
 
 ```sh
-npm --userconfig /dev/null --cache ../../.cache/npm ci --ignore-scripts --no-audit --no-fund
+npm --userconfig /dev/null --cache ../../.runtime/cache/npm ci --ignore-scripts --no-audit --no-fund
 ENACTIVE_TEST_PYTHON=/absolute/project/.venv/bin/python npm test
 ```
 

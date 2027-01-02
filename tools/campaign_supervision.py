@@ -754,7 +754,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         # Pre-admission readiness (ADR 008 governs only after release): one bounded deadline before Actor 1.
         deadline = clock.monotonic() + readiness_timeout_seconds
         viewer = launch('viewer', [sys.executable, '-m', 'harness.viewer', '--run', str(directory),
-            '--root', str(runtime / 'evaluations'), '--port', str(port), '--host', '127.0.0.1',
+            '--root', str(runtime / 'state/evaluations'), '--port', str(port), '--host', '127.0.0.1',
             *(['--runs', str(runs)] if runs is not None else []),
             *(['--binding', config['binding_id']] if config is not None else []),
             *[arg for value in curator_results for arg in ('--curator-results', value)],

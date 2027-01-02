@@ -6,7 +6,7 @@ import shlex
 
 
 def game_lock_path(runtime: Path) -> Path:
-    return runtime / 'bridge' / 'game.lock'
+    return runtime / 'state/bridge' / 'game.lock'
 
 
 @contextmanager
@@ -27,12 +27,12 @@ def game_lock(runtime: Path):
 
 def prepared_executable(root: Path) -> Path:
     """The installed game binary the prepared wrapper executes."""
-    return root.resolve() / ".runtime" / "Cataclysm.app" / "Contents" / "Resources" / "cataclysm-tiles"
+    return root.resolve() / ".runtime" / "cache/Cataclysm.app" / "Contents" / "Resources" / "cataclysm-tiles"
 
 
 def prepared_userdir(root: Path) -> Path:
     """The project userdir the prepared wrapper passes to the game."""
-    return root.resolve() / ".runtime" / "user"
+    return root.resolve() / ".runtime" / "state/user"
 
 
 def wrapper_source(root: Path) -> str:
@@ -50,7 +50,7 @@ def wrapper_source(root: Path) -> str:
         # Protected /bin/sh strips inherited DYLD variables on macOS. The
         # computer launcher supplies and validates this non-DYLD library path.
         'export DYLD_INSERT_LIBRARIES="$ENACTIVE_COMPUTER_LIBRARY"\n'
-        f"mkdir -p {shlex.quote(str(runtime / 'logs'))}\n"
+        f"mkdir -p {shlex.quote(str(runtime / 'ephemeral/logs'))}\n"
         f"exec ./{shlex.quote(executable.name)} --userdir {shlex.quote(str(prepared_userdir(root)) + '/')} "
-        f">>{shlex.quote(str(runtime / 'logs' / 'game.log'))} 2>&1\n"
+        f">>{shlex.quote(str(runtime / 'ephemeral/logs' / 'game.log'))} 2>&1\n"
     )

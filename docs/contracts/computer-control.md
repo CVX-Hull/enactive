@@ -19,7 +19,7 @@ public call and hint journals and game interpretation. The composition service
 connects them; player assertions never grant input custody or certify a save.
 All game-specific preparation stays outside the computer package.
 
-Start a fresh explicit session under `.runtime/computer-sessions/`, with a new
+Start a fresh explicit session under `.runtime/state/computer-sessions/`, with a new
 `computer-session/3` SQLite store and exclusive launch marker **before** DB/native
 creation. A selected partial directory refuses even without a DB. Never scan or
 drain old inboxes or unrelated retained sessions. The runtime rejects versions
