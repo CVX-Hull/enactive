@@ -3181,6 +3181,34 @@
       },
       "visibility": "private"
     },
+    "m21-cut-churn-and-challengers-1776": {
+      "availability": "present",
+      "bytes": 537538,
+      "cited_by": [
+        "docs/acceptance/2027-01-02-cut-churn-and-broad-challenger-screen-1776.md"
+      ],
+      "files": 18,
+      "manifest_sha256": "6c35006066184f23a3d18fb2d1138ebd2268523acd58ce4701960175fd0cce29",
+      "note": "Milestone 21 #1776: 12-sitting cut-churn simulation (#1695 s01-s03, Willowdale s01-s06, Literberry s01-s03; merged main b46fc1c6) and live four-challenger multimodal offline replay screen (merged main 8eb92631).",
+      "sources": {
+        ".": ".runtime/ephemeral/jobs/m21-challenger-screen-1776"
+      },
+      "visibility": "private"
+    },
+    "m21-willowdale-ep2-road-pilot-1771": {
+      "availability": "present",
+      "bytes": 230369861,
+      "cited_by": [
+        "docs/acceptance/2027-01-02-willowdale-ep2-road-pilot-1771.md"
+      ],
+      "files": 80,
+      "manifest_sha256": "cf0041bd43904c63c0340c060084b5d53089e3ed39daebd440d5e8024b3f6bc4",
+      "note": "Milestone 21 #1771: Willowdale Episode 2 s03-s06 inventory and s04 road-encounter pilot Pass 1 and Pass 2 cuts, frozen TTS turns, pre/post audits, and hosted narrated AV reviews (produced on 8eb92631), plus hosted muted video-only review (added and sealed at b46fc1c6).",
+      "sources": {
+        ".": ".runtime/ephemeral/jobs/willowdale-ep2-road-pilot-1771"
+      },
+      "visibility": "private"
+    },
     "malvern-trunk-paired-replay-829": {
       "availability": "removed",
       "bytes": 36002169,

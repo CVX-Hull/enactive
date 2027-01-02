@@ -14,6 +14,8 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2027-01-02 | [Willowdale Episode 2 (`s03`–`s06`) inventory and `s04` road-encounter pilot (`#1771`)](2027-01-02-willowdale-ep2-road-pilot-1771.md) | study | Willowdale Episode 2 (s03-s06) source inventory and s04 road-encounter pilot QA cut with two passes, hosted narrated AV reviews, and independent muted video-only review (#1771) | historical |
+| 2027-01-02 | [Cut-churn simulation and four-challenger multimodal replay screen (`#1776`)](2027-01-02-cut-churn-and-broad-challenger-screen-1776.md) | study | Offline 12-sitting cut-churn simulation on merged main b46fc1c6 (59/20 vs 59/10 vs 30/10) and live <=$5.00 four-challenger multimodal offline replay screen on merged main 8eb92631 (#1776, #164) | historical |
 | 2027-01-01 | [Willowdale video models by production use](2027-01-01-willowdale-video-model-comparison-1749.md) | study | Hosted-only and local-capable video models across 64 retained Willowdale clips, including Mac feasibility and costs (#1749) | historical |
 | 2027-01-01 | [Keeping the chair and the fire in sight](2027-01-01-willowdale-sightlines-1749.md) | study | Willowdale Day One action framing, narration and hosted review of three complete cuts (#1749, #143) | historical |
 | 2027-01-01 | [Willowdale Day One — two scenes told through play](2027-01-01-willowdale-scene-pairs-1749.md) | study | Willowdale Day One west window and interrupted water matched edits (#1749, #143) | historical |
