@@ -201,6 +201,8 @@ class Turn:
     assistant_chars: int
     results: list  # (text characters, [(slot, wire bytes, marker characters), ...])
     ambiguous_binding: bool = False
+    update_plan_slots: tuple = ()
+    bound_result_order: tuple = ()
 
 
 @dataclass
@@ -277,7 +279,7 @@ const wsPath = process.env.SIM_WS_MJS;
 const { updateDelivery, cutKnowledge, openingBriefing } = await import(pathToFileURL(knowledgePath).href);
 const {
   boardEvidence, boardSeeds, classifySourcePins, diffPremiseEvaluations, emptyWorkingState,
-  evaluateWorkingState, advanceWorkingStateCut, WorkingStateError,
+  evaluateWorkingState, advanceWorkingStateCut, planProjection, WorkingStateError,
 } = await import(pathToFileURL(wsPath).href);
 const makeEvidence = (target, req) => {
   const issued = new Set(Array.isArray(req.issuedSources) ? req.issuedSources : []);
@@ -360,6 +362,19 @@ for await (const line of rl) {
       briefing_chars: briefing.text.length,
       briefing_payload: briefingPayload,
     }) + '\\n');
+  } else if (req.kind === 'plan_projection') {
+    const k = load(req.nextPath);
+    const targetWs = req.wsState || ws;
+    const omitted = Array.isArray(req.omitted) ? req.omitted : [];
+    if (!targetWs || !Array.isArray(targetWs.items)) {
+      process.stdout.write(JSON.stringify({ text: null }) + '\\n');
+    } else {
+      const result = {
+        working_state: planProjection(targetWs, makeEvidence(k, req)),
+        ...(omitted.length ? { omitted } : {}),
+      };
+      process.stdout.write(JSON.stringify({ text: JSON.stringify(result) }) + '\\n');
+    }
   } else if (req.kind === 'premise_notices') {
     const prev = load(req.prevPath);
     const next = load(req.nextPath);
@@ -405,6 +420,7 @@ class SnapshotUpdateResolver:
         self._ws_cache: dict[int, dict | None] = {}
         self._ws_cause_cache: dict[int, str | None] = {}
         self._ws_cut_cache: dict[tuple[int, int], tuple[bool, dict | None]] = {}
+        self._plan_projection_cache: dict[tuple, str | None] = {}
         self._proc: subprocess.Popen | None = None
 
     @classmethod
@@ -657,6 +673,40 @@ class SnapshotUpdateResolver:
             issued_sources=issued_sources,
         )
         return b_chars, b_payload
+
+    def plan_projection(self, version: int | None, state: dict | None,
+                        omitted: tuple[str, ...] = (), *,
+                        issued_sources: tuple[str, ...] = ()) -> str | None:
+        if version is None or state is None or not isinstance(state, dict):
+            return None
+        next_path = self.knowledge_files.get(version)
+        if next_path is None:
+            return None
+        state_key = json.dumps(state, sort_keys=True, separators=(',', ':'))
+        cache_key = (version, state_key, omitted, issued_sources)
+        if cache_key in self._plan_projection_cache:
+            return self._plan_projection_cache[cache_key]
+        proc = self._ensure_proc()
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(dict(
+            kind='plan_projection',
+            nextPath=str(next_path),
+            wsState=state,
+            omitted=list(omitted),
+            session=self.session,
+            indexedSources=list(self.indexed_sources),
+            availableSources=list(self.available_sources),
+            issuedSources=list(issued_sources),
+        )) + '\n')
+        proc.stdin.flush()
+        raw = proc.stdout.readline()
+        if not raw:
+            err = proc.stderr.read() if proc.stderr else ''
+            raise EvaluationError(f'plan projection reconstruction failed: {err.strip()}')
+        text = json.loads(raw).get('text')
+        result = text if isinstance(text, str) else None
+        self._plan_projection_cache[cache_key] = result
+        return result
 
     def premise_notices(self, prev_version: int | None, target_version: int, revision: int,
                         *, state: dict | None = None,
@@ -1159,7 +1209,7 @@ def _bind_call_results(manifest_results, rows):
     return bound_rows, bound_indices, False
 
 
-def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings):
+def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings, update_plan_meta=None):
     operations, results, assistant = [], [], []
     by_call = defaultdict(list)
     for block in blocks:
@@ -1169,14 +1219,23 @@ def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings):
         for result in block.results:
             by_call[result.part['tool_call_id']].append(result)
     bound_by_call = {}
+    bound_indices_by_call = {}
     bound_starts = dict(tool_starts)
     ambiguous_binding = False
     call_counts = Counter(
         part['tool_call_id'] for part in assistant if part.get('kind') == 'tool_call'
     )
+    assistant_tools_by_call = defaultdict(list)
+    for part in assistant:
+        if part.get('kind') == 'tool_call' and part.get('tool_call_id') is not None:
+            tname = part.get('tool')
+            assistant_tools_by_call[part['tool_call_id']].append(
+                tname if isinstance(tname, str) and tname else None
+            )
     for call_id, manifest_results in by_call.items():
         b_rows, b_indices, amb = _bind_call_results(manifest_results, tool_results.get(call_id))
         bound_by_call[call_id] = b_rows
+        bound_indices_by_call[call_id] = b_indices
         if amb:
             ambiguous_binding = True
         if call_counts[call_id] == len(manifest_results):
@@ -1190,14 +1249,37 @@ def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings):
                 for idx in b_indices
             ]
     seen = Counter()
-    for block in blocks:
+    update_plan_slots = []
+    bound_result_order = []
+    for block_idx, block in enumerate(blocks):
         if not isinstance(block, Batch):
             continue
-        for result in block.results:
+        for batch_res_idx, result in enumerate(block.results):
             call_id = result.part['tool_call_id']
             idx = seen[call_id]
             seen[call_id] += 1
             row = bound_by_call[call_id][idx]
+            r_idx = bound_indices_by_call[call_id][idx]
+            part_tool = result.part.get('tool')
+            if not (isinstance(part_tool, str) and part_tool):
+                call_tools = assistant_tools_by_call.get(call_id) or []
+                if idx < len(call_tools) and call_tools[idx]:
+                    part_tool = call_tools[idx]
+                else:
+                    non_empty = {t for t in call_tools if t}
+                    part_tool = next(iter(non_empty)) if len(non_empty) == 1 else None
+            bound_result_order.append((call_id, r_idx, part_tool, result.part.get('sha256')))
+            flat_res_idx = len(results)
+            if (isinstance(row, dict) and row.get('tool') == 'update_plan'
+                    and not (row.get('result') or {}).get('isError')):
+                meta = (update_plan_meta or {}).get((call_id, r_idx))
+                if meta is not None:
+                    up_ord, up_omitted, up_issued = meta
+                else:
+                    raw_om = (row.get('result') or {}).get('omitted')
+                    up_omitted = tuple(x for x in raw_om if isinstance(x, str)) if isinstance(raw_om, list) else ()
+                    up_ord, up_issued = None, ()
+                update_plan_slots.append((block_idx, batch_res_idx, flat_res_idx, up_ord, up_omitted, up_issued))
             if row and row['tool'] in OPERATION_TOOLS:
                 operation = operation_from_result(row, actor)
                 if operation is not None:
@@ -1216,6 +1298,8 @@ def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings):
     return Turn(
         blocks, tuple(operations), assistant_chars(assistant, bound_starts, narration),
         results, ambiguous_binding=ambiguous_binding,
+        update_plan_slots=tuple(update_plan_slots),
+        bound_result_order=tuple(bound_result_order),
     )
 
 
@@ -1311,6 +1395,10 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     previous_update_keys = []
     pending_refused_candidates = []
     pending_detector_events = []
+    pending_tool_detector_by_key = {}
+    pending_reset_before_key = set()
+    pending_update_plan_commit = {}
+    update_plan_meta = defaultdict(dict)
     plan_reaffirmed_ids = {}
     recent_calls: list[str] = []
     recent_reads: list[str] = []
@@ -1472,29 +1560,36 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                     raw_d = rec_obj['source'].get('sha256')
                     if isinstance(raw_d, str) and _HEX64.fullmatch(raw_d):
                         in_digest12 = raw_d[:12]
+            r_idx = len(tool_results[request_id][cid]) - 1
             if history_err and err_sig is None:
-                pending_detector_events.append(
-                    ('history_error', tname, cid, seq_idx)
-                )
+                det_ev = ('history_error', tname, cid, seq_idx)
             else:
-                pending_detector_events.append(
-                    ('tool_result', tname, cap_sha, err_sig, in_actions, in_intent, in_digest12)
-                )
+                det_ev = ('tool_result', tname, cap_sha, err_sig, in_actions, in_intent, in_digest12)
+            pending_detector_events.append(det_ev)
+            pending_tool_detector_by_key[(request_id, cid, r_idx)] = det_ev
+            if tname == 'update_plan' and not is_err:
+                up_ord = pending_update_plan_commit.pop((request_id, cid), None)
+                if up_ord is not None:
+                    pending_reset_before_key.add((request_id, cid, r_idx))
+                raw_om = result_obj.get('omitted')
+                om_tup = tuple(x for x in raw_om if isinstance(x, str)) if isinstance(raw_om, list) else ()
+                update_plan_meta[request_id][(cid, r_idx)] = (up_ord, om_tup, tuple(issued_sources))
         elif kind == 'tool-refused':
             cid = row.get('tool_call_id')
             if cid is not None:
                 tool_results[request_id][cid].append(None)
                 if len(tool_starts[request_id][cid]) < len(tool_results[request_id][cid]):
                     tool_starts[request_id][cid].append(None)
+                r_idx = len(tool_results[request_id][cid]) - 1
                 seq_idx = len(ordered_results[cid])
                 ordered_results[cid].append(((), None))
                 if last_batch_seq_ids is None or last_batch_seq_ids[0] != request_id:
                     last_batch_seq_ids = (request_id, [(cid, seq_idx)])
                 else:
                     last_batch_seq_ids[1].append((cid, seq_idx))
-                pending_detector_events.append(
-                    ('tool_refused', row.get('tool'), cid, seq_idx, row.get('reason'))
-                )
+                det_ev = ('tool_refused', row.get('tool'), cid, seq_idx, row.get('reason'))
+                pending_detector_events.append(det_ev)
+                pending_tool_detector_by_key[(request_id, cid, r_idx)] = det_ev
         elif kind == 'assistant-text':
             narrations[request_id] = row
             if row.get('text') == 'I have processed the tool results.' and last_batch_seq_ids is not None:
@@ -1525,6 +1620,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                     if row.get('cause') == 'update_plan':
                         pending_detector_events.append(('reset',))
                         cid = row.get('tool_call_id')
+                        if cid is not None:
+                            pending_update_plan_commit[(request_id, cid)] = ordinal
                         starts_for_call = tool_starts[request_id].get(cid) if cid is not None else None
                         start_row = (
                             next((s for s in reversed(starts_for_call) if isinstance(s, dict)), None)
@@ -1606,9 +1703,11 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         if count < retained_turns or count > retained_turns + 1:
             raise ValueError(f'{request_id}: cannot place assistant turns in the recorded manifest')
         turn = None
+        turn_request_id = last_turn_request
         if count > retained_turns:
             turn = make_turn(surviving[-1], tool_starts[last_turn_request], tool_results[last_turn_request],
-                             narrations.get(last_turn_request, {}), actor_header, encodings)
+                             narrations.get(last_turn_request, {}), actor_header, encodings,
+                             update_plan_meta=update_plan_meta.get(last_turn_request))
             recorded_assistant_turns.append([block for block in surviving[-1] if not isinstance(block, Batch)])
         retained_turns = count
         last_turn_request = request_id
@@ -1697,10 +1796,41 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         recorded_cut_version = version if is_recorded_cut else None
         recorded_cut_prev_version = prev_recorded_cut_version if is_recorded_cut else None
         recorded_cut_prev_start = prev_recorded_cut_start if is_recorded_cut else None
-        # Resolve any tool_refused entries against the manifest's tool_result_text sha256 so distinct
-        # refusal bodies for the same tool/reason are distinguished exactly as host.mjs trackStall does.
+        # Replay detector events in exact manifest tool-result occurrence order so SDK-generated
+        # pre-dispatch tool errors (which have no host tool-result/tool-refused telemetry) are
+        # interleaved accurately with host tool events, matching host.mjs:3238 trackStall.
         resolved_detector_events = []
-        if pending_detector_events:
+        if turn is not None and turn.bound_result_order and not turn.ambiguous_binding:
+            for cid, r_idx, part_tool, part_sha in turn.bound_result_order:
+                key = (turn_request_id, cid, r_idx) if r_idx is not None else None
+                if key is not None and key in pending_tool_detector_by_key:
+                    if key in pending_reset_before_key:
+                        resolved_detector_events.append(('reset',))
+                    ev = pending_tool_detector_by_key[key]
+                    if ev[0] == 'tool_refused':
+                        _, tname, _, _, reason = ev
+                        sig_key = f'sha256:{part_sha}' if isinstance(part_sha, str) and part_sha else f'reason:{reason}'
+                        resolved_detector_events.append(
+                            ('tool_refused', tname, json.dumps([tname, sig_key], ensure_ascii=False, separators=(',', ':')))
+                        )
+                    elif ev[0] == 'history_error':
+                        _, tname, _, _ = ev
+                        if isinstance(part_sha, str) and part_sha:
+                            resolved_detector_events.append(
+                                ('history_error', tname, json.dumps([tname, f'sha256:{part_sha}'], ensure_ascii=False, separators=(',', ':')))
+                            )
+                        else:
+                            resolved_detector_events.append(('history_error', tname, None))
+                    else:
+                        resolved_detector_events.append(ev)
+                else:
+                    if isinstance(part_tool, str) and part_tool and isinstance(part_sha, str) and part_sha:
+                        resolved_detector_events.append(
+                            ('sdk_error', part_tool, json.dumps([part_tool, f'sha256:{part_sha}'], ensure_ascii=False, separators=(',', ':')))
+                        )
+                    else:
+                        resolved_detector_events.append(('sdk_error_unresolved', part_tool))
+        elif pending_detector_events:
             refusal_hashes = defaultdict(list)
             for part in attempt_rows[0].parts:
                 if part.get('kind') == 'tool_result_text' and part.get('tool_call_id') is not None:
@@ -1732,6 +1862,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                 else:
                     resolved_detector_events.append(ev)
         pending_detector_events.clear()
+        pending_tool_detector_by_key.clear()
+        pending_reset_before_key.clear()
         boundaries.append(Boundary(
             logical, turn, attempt_rows, tail, update_parts,
             coverage, version, revision, cut_restored or control_active, fresh_briefing, cut,
@@ -2342,6 +2474,7 @@ def simulate(history, encodings, arm, calibration):
     pending_recurrence: dict | None = None
     redacted_error_run: tuple[str, int] | None = None
     redacted_error_ambiguous = False
+    last_error_kind: tuple[str, str] | None = None
     evaluated_cut_boundaries = 0
 
     for boundary in history.boundaries:
@@ -2375,6 +2508,7 @@ def simulate(history, encodings, arm, calibration):
                 else:
                     plan_accrued = accrued_active_decisions + 1
                     accrued_active_decisions = 0
+                eff_ws_by_ordinal: dict[int, dict | None] = {}
                 if callable(ws_reader_fn) and isinstance(prev_ord, int) and isinstance(curr_ord, int) and curr_ord > prev_ord:
                     applied_plan_accrued = False
                     for ord_i in range(prev_ord + 1, curr_ord + 1):
@@ -2404,6 +2538,7 @@ def simulate(history, encodings, arm, calibration):
                                 indeterminate_reason = 'diverged-working-state-plan'
                                 break
                         eff_next_ws = carried_ws_state if (ws_diverged and carried_ws_state is not None) else next_step_ws
+                        eff_ws_by_ordinal[ord_i] = eff_next_ws
                         next_act = _active_item(eff_next_ws)
                         if prev_act is not None or next_act is not None:
                             reviewed_without_active = False
@@ -2430,7 +2565,39 @@ def simulate(history, encodings, arm, calibration):
                 if indeterminate_from is not None:
                     break
             else:
+                eff_ws_by_ordinal = {}
                 accrued_active_decisions += 1
+            if boundary.turn.update_plan_slots and (
+                ws_diverged or last_delivered_version != prev_recorded_version
+            ):
+                plan_proj_fn = getattr(history.update_resolver, 'plan_projection', None)
+                new_blocks = list(boundary.turn.blocks)
+                new_results = list(boundary.turn.results)
+                plan_failed = False
+                for block_idx, batch_res_idx, flat_res_idx, up_ord, up_omitted, up_issued in boundary.turn.update_plan_slots:
+                    arm_state = eff_ws_by_ordinal.get(up_ord) if up_ord is not None else None
+                    new_text = (
+                        plan_proj_fn(last_delivered_version, arm_state, up_omitted, issued_sources=up_issued)
+                        if callable(plan_proj_fn) and arm_state is not None and last_delivered_version is not None
+                        else None
+                    )
+                    if new_text is None:
+                        plan_failed = True
+                        break
+                    orig_batch = new_blocks[block_idx]
+                    orig_res = orig_batch.results[batch_res_idx]
+                    new_part = dict(orig_res.part, **text_part('tool', 'tool_result_text', new_text))
+                    updated_res = replace(orig_res, part=new_part)
+                    updated_batch_results = list(orig_batch.results)
+                    updated_batch_results[batch_res_idx] = updated_res
+                    new_blocks[block_idx] = replace(orig_batch, results=updated_batch_results)
+                    _, orig_imgs = new_results[flat_res_idx]
+                    new_results[flat_res_idx] = (chars(new_text), orig_imgs)
+                if plan_failed:
+                    indeterminate_from = boundary.request_id
+                    indeterminate_reason = 'diverged-update-plan-result'
+                    break
+                turns[-1] = replace(boundary.turn, blocks=new_blocks, results=new_results)
         if boundary.supersedes_pending_tail and notices and notices[-1].at == len(turns) and notices[-1].kind == 'tail':
             # Mirror host.mjs:2761: orderly-stop supersession removes the previous pending tail
             # before appending the control message and recomputing non-advisory tail events.
@@ -2445,9 +2612,12 @@ def simulate(history, encodings, arm, calibration):
                     pending_recurrence = None
                     redacted_error_run = None
                     redacted_error_ambiguous = False
+                    last_error_kind = None
                 elif dev[0] == 'tool_result':
                     _, tname, cap_sha, err_sig, in_actions, in_intent, in_digest12 = dev
                     redacted_error_run = None
+                    if err_sig is not None and last_error_kind == ('sdk_error', tname):
+                        redacted_error_ambiguous = True
                     if tname == 'computer_input' and in_actions is not None:
                         rec_hit = recurrence_tracker.record(in_actions, in_intent, in_digest12)
                         if rec_hit is not None:
@@ -2455,14 +2625,31 @@ def simulate(history, encodings, arm, calibration):
                     stall_hit = stall_tracker.record(tname, cap_sha, err_sig)
                     if stall_hit is not None:
                         pending_stall_notice = stall_hit
+                    last_error_kind = ('tool_result', tname) if err_sig is not None else None
                 elif dev[0] == 'tool_refused':
                     _, tname, err_sig = dev
                     redacted_error_run = None
                     stall_hit = stall_tracker.record(tname, None, err_sig)
                     if stall_hit is not None:
                         pending_stall_notice = stall_hit
+                    last_error_kind = None
+                elif dev[0] == 'sdk_error':
+                    _, tname, err_sig = dev
+                    redacted_error_run = None
+                    if last_error_kind == ('tool_result', tname):
+                        redacted_error_ambiguous = True
+                    else:
+                        stall_hit = stall_tracker.record(tname, None, err_sig)
+                        if stall_hit is not None:
+                            pending_stall_notice = stall_hit
+                    last_error_kind = ('sdk_error', tname)
+                elif dev[0] == 'sdk_error_unresolved':
+                    redacted_error_ambiguous = True
+                    stall_tracker.streak = None
+                    last_error_kind = None
                 elif dev[0] == 'history_error':
                     _, tname, err_sig = dev
+                    last_error_kind = None
                     if redacted_error_run is not None and redacted_error_run[0] == tname:
                         redacted_error_run = (tname, redacted_error_run[1] + 1)
                     else:

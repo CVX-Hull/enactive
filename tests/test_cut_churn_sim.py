@@ -3204,3 +3204,195 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert mb_res['comparison_status'] == 'indeterminate'
         assert mb_res['indeterminate_reason'] == 'missing-cut-briefing'
         assert mb_res['indeterminate_from'] == 'mb-2'
+
+        # 78. SDK-generated pre-dispatch tool errors (missing host tool-result/tool-refused telemetry) are
+        # interleaved in exact manifest occurrence order during stall replay:
+        # (a) An unknown-tool error between the 2nd and 3rd identical logged errors breaks the streak
+        #     so replay does NOT emit a false stall notice;
+        # (b) Three consecutive identical unknown-tool SDK errors emit the exact stall notice;
+        # (c) An SDK error missing tool identity (or adjacent to a host tool-result error on the same
+        #     tool name) fails closed as indeterminate (`unreconstructable-detector-notice`).
+        sdk_dir = Path(td) / 'sdk-error-repro' / 'actors' / 'actor-1'
+        sdk_dir.mkdir(parents=True)
+        sdk_sys = text_part('system', 'text', 'sys')
+        sdk_open = text_part('user', 'text', 'open')
+        sdk_asst1 = text_part('assistant', 'text', 'try tools')
+        sdk_tc1 = dict(text_part('assistant', 'tool_call', '{"id":"c1","name":"computer_input"}'), tool_call_id='c1', tool='computer_input')
+        sdk_tc2 = dict(text_part('assistant', 'tool_call', '{"id":"c2","name":"computer_input"}'), tool_call_id='c2', tool='computer_input')
+        sdk_tc3 = dict(text_part('assistant', 'tool_call', '{"id":"c3","name":"bogus_tool"}'), tool_call_id='c3', tool='bogus_tool')
+        sdk_tc4 = dict(text_part('assistant', 'tool_call', '{"id":"c4","name":"computer_input"}'), tool_call_id='c4', tool='computer_input')
+        sdk_tr1 = dict(text_part('tool', 'tool_result_text', 'MCP isError: true\n{"error_code":"boom"}'), tool_call_id='c1', tool='computer_input')
+        sdk_tr2 = dict(text_part('tool', 'tool_result_text', 'MCP isError: true\n{"error_code":"boom"}'), tool_call_id='c2', tool='computer_input')
+        sdk_tr3 = dict(text_part('tool', 'tool_result_text', 'Tool "bogus_tool" not found'), tool_call_id='c3', tool='bogus_tool')
+        sdk_tr4 = dict(text_part('tool', 'tool_result_text', 'MCP isError: true\n{"error_code":"boom"}'), tool_call_id='c4', tool='computer_input')
+        sdk_p1 = [dict(p, index=i) for i, p in enumerate([sdk_sys, sdk_open])]
+        sdk_p2 = [dict(p, index=i) for i, p in enumerate([
+            sdk_sys, sdk_open, sdk_asst1, sdk_tc1, sdk_tc2, sdk_tc3, sdk_tc4,
+            sdk_tr1, sdk_tr2, sdk_tr3, sdk_tr4,
+        ])]
+        (sdk_dir / 'm1.json').write_text(json.dumps(dict(parts=sdk_p1)), encoding='utf-8')
+        (sdk_dir / 'm2.json').write_text(json.dumps(dict(parts=sdk_p2)), encoding='utf-8')
+        sdk_events = [
+            dict(type='host-start', telemetry_version=HOST_TELEMETRY, actor_id='actor-1', session='e' * 32,
+                 **{k: v for k, v in pre_route.items() if k != 'model'}),
+            dict(type='request-start', purpose='player', request_id='r1', logical_request_id='r1', payload_bytes=400),
+            dict(type='context-estimate', request_id='r1', heuristic_tokens=100, tokens=100),
+            dict(type='context-manifest', request_id='r1', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(sdk_p1), parts=sdk_p1, omitted_image_indexes=[]),
+            dict(type='request-complete', purpose='player', request_id='r1', usage_available=False),
+            dict(type='tool-start', request_id='r1', tool_call_id='c1', tool='computer_input', arguments=dict(intent='a')),
+            dict(type='tool-result', request_id='r1', tool_call_id='c1', tool='computer_input',
+                 result=dict(isError=True, content=[dict(type='text', text='{"error_code":"boom"}')])),
+            dict(type='tool-start', request_id='r1', tool_call_id='c2', tool='computer_input', arguments=dict(intent='b')),
+            dict(type='tool-result', request_id='r1', tool_call_id='c2', tool='computer_input',
+                 result=dict(isError=True, content=[dict(type='text', text='{"error_code":"boom"}')])),
+            # c3 has NO host tool-start / tool-result / tool-refused (SDK-generated unknown-tool error).
+            dict(type='tool-start', request_id='r1', tool_call_id='c4', tool='computer_input', arguments=dict(intent='d')),
+            dict(type='tool-result', request_id='r1', tool_call_id='c4', tool='computer_input',
+                 result=dict(isError=True, content=[dict(type='text', text='{"error_code":"boom"}')])),
+            dict(type='request-start', purpose='player', request_id='r2', logical_request_id='r2', payload_bytes=900),
+            dict(type='context-estimate', request_id='r2', heuristic_tokens=200, tokens=200),
+            dict(type='context-manifest', request_id='r2', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(sdk_p2), parts=sdk_p2, omitted_image_indexes=[]),
+            dict(type='request-complete', purpose='player', request_id='r2', usage_available=False),
+            dict(type='settled', spent_usd='0', reason='done'),
+        ]
+        (sdk_dir / 'host.jsonl').write_text('\n'.join(json.dumps(e) for e in sdk_events) + '\n', encoding='utf-8')
+        sdk_actor = read_actor(sdk_dir / 'host.jsonl', pre_route, None)
+        sdk_hist, sdk_enc = reconstruct(sdk_actor)
+        assert [ev[0] for ev in sdk_hist.boundaries[1].detector_events] == [
+            'tool_result', 'tool_result', 'sdk_error', 'tool_result',
+        ]
+        sdk_captured = []
+        with patch('tools.cut_churn_sim.wire_parts', side_effect=lambda h, t, p, e: (sdk_captured.append(p.notices), orig_wire_parts(h, t, p, e))[1]):
+            sdk_res = simulate(sdk_hist, sdk_enc, (59, 20), wm_cal)
+        assert sdk_res['comparison_status'] == 'complete'
+        assert not any(
+            k == 'stall-detected'
+            for notice in sdk_captured[-1] for k, _ in notice.lines
+        )
+        # (b) Three identical SDK errors emit the exact stall notice.
+        sdk3_b1 = replace(
+            sdk_hist.boundaries[1],
+            detector_events=(
+                ('sdk_error', 'bogus_tool', '["bogus_tool","sha256:deadbeef"]'),
+                ('sdk_error', 'bogus_tool', '["bogus_tool","sha256:deadbeef"]'),
+                ('sdk_error', 'bogus_tool', '["bogus_tool","sha256:deadbeef"]'),
+            ),
+        )
+        sdk3_captured = []
+        with patch('tools.cut_churn_sim.wire_parts', side_effect=lambda h, t, p, e: (sdk3_captured.append(p.notices), orig_wire_parts(h, t, p, e))[1]):
+            sdk3_res = simulate(replace(sdk_hist, boundaries=[sdk_hist.boundaries[0], sdk3_b1]), sdk_enc, (59, 20), wm_cal)
+        assert sdk3_res['comparison_status'] == 'complete'
+        assert any(
+            k == 'stall-detected' and 'bogus_tool returned the same error 3 times' in txt
+            for notice in sdk3_captured[-1] for k, txt in notice.lines
+        )
+        # (c) Unresolved SDK error (missing tool name) fails closed as indeterminate.
+        sdk_unk_b1 = replace(
+            sdk_hist.boundaries[1],
+            detector_events=(
+                ('tool_result', 'computer_input', None, '["computer_input","boom"]', None, None, None),
+                ('sdk_error_unresolved', None),
+            ),
+        )
+        sdk_unk_res = simulate(replace(sdk_hist, boundaries=[sdk_hist.boundaries[0], sdk_unk_b1]), sdk_enc, (59, 20), wm_cal)
+        assert sdk_unk_res['comparison_status'] == 'indeterminate'
+        assert sdk_unk_res['indeterminate_reason'] == 'unreconstructable-detector-notice'
+
+        # 79. Shifted cuts re-render later update_plan tool results from the arm's reconciled state and
+        # evidence via Node planProjection (updating bytes & sha256), and fail closed as
+        # `diverged-update-plan-result` when reconstruction is unavailable.
+        from tools.eviction_prefix_replay import chars as epr_chars
+        up_dir = Path(td) / 'diverged-update-plan'
+        up_dir.mkdir()
+        k_up = dict(empty_knowledge(), version='v0', commit='1' * 40, repository_id='2' * 40)
+        (up_dir / 'v0.json').write_text(json.dumps(k_up), encoding='utf-8')
+        ws_up0 = dict(
+            schema='player-working-state/5', revision=0, cut_count=0, active_unchanged_cuts=0,
+            situation='Opening.', recent_closed=[],
+            items=[dict(
+                id='p1', title='Explore', status='active', next_action='Walk east',
+                done_when='Reach road', ready_when=None, abandon_when=None, parked_at_cut=None,
+                progress=dict(decisions=0, rewrites=0, cuts=0), refs=[],
+            )],
+        )
+        ws_up1_cut = dict(
+            ws_up0, revision=1, cut_count=1, active_unchanged_cuts=1,
+            items=[dict(ws_up0['items'][0], progress=dict(decisions=1, rewrites=0, cuts=1))],
+        )
+        ws_up2_plan = dict(
+            ws_up1_cut, revision=2, cut_count=1, active_unchanged_cuts=0,
+            situation='Updated after move.',
+            items=[dict(ws_up1_cut['items'][0], next_action='Enter cabin',
+                        progress=dict(decisions=2, rewrites=1, cuts=1))],
+        )
+        (up_dir / 'ws0.json').write_text(json.dumps(dict(ordinal=0, cause='opening', state=ws_up0)), encoding='utf-8')
+        (up_dir / 'ws1.json').write_text(json.dumps(dict(ordinal=1, cause='cut', state=ws_up1_cut)), encoding='utf-8')
+        (up_dir / 'ws2.json').write_text(json.dumps(dict(ordinal=2, cause='update_plan', state=ws_up2_plan)), encoding='utf-8')
+        up_resolver = SnapshotUpdateResolver(
+            {0: up_dir / 'v0.json'},
+            {0: up_dir / 'ws0.json', 1: up_dir / 'ws1.json', 2: up_dir / 'ws2.json'},
+            opening_ordinal=0, opening_version=0,
+        )
+        try:
+            rec_plan_text = up_resolver.plan_projection(0, ws_up2_plan)
+            assert isinstance(rec_plan_text, str) and '"revision":2' in rec_plan_text and '"cuts":1' in rec_plan_text
+            rec_plan_part = dict(text_part('tool', 'tool_result_text', rec_plan_text),
+                                 tool_call_id='up-1', tool='update_plan')
+            up_batch = Batch([Result(rec_plan_part, [], [])])
+            up_turn_cut = Turn([text_part('assistant', 'text', 'a' * 1400)], (operation_id(60),), 1400, [(0, [])])
+            up_turn_plan = Turn(
+                [text_part('assistant', 'text', 'update plan'), up_batch],
+                (),
+                11,
+                [(epr_chars(rec_plan_text), [])],
+                update_plan_slots=((1, 0, 0, 2, (), ()),),
+            )
+            up_route = {**pre_route, 'context_cut': {'high_mark': 1000, 'low_mark': 200, 'min_free': 10}}
+            up_b0 = replace(pre_hist.boundaries[0], request_id='up-r1', version=0, commit_ordinal=0, attempts=[])
+            up_b1 = replace(up_b0, request_id='up-r2', turn=up_turn_cut, version=0, commit_ordinal=0,
+                            recorded_cut=dict(outcome='cut', cut_result='target', removed_turns=1, uncovered_turns=0))
+            up_b2 = replace(up_b0, request_id='up-r3', turn=up_turn_plan, version=0, commit_ordinal=2,
+                            recorded_cut={})
+            up_h = replace(
+                pre_hist, route=up_route, opening_version=0, unmatched_pre_dispatch_stop=None,
+                boundaries=[up_b0, up_b1, up_b2], update_resolver=up_resolver,
+            )
+            # Arm skips the recorded cut at up-r2 (min_free=10 > 1 turn), so ws_diverged=True when
+            # up-r3 runs update_plan; the arm's reconciled state has revision=1, cuts=0 (not revision=2, cuts=1).
+            up_captured_parts = []
+            with patch('tools.cut_churn_sim.wire_parts', side_effect=lambda h, t, p, e: (
+                up_captured_parts.append(orig_wire_parts(h, t, p, e)), up_captured_parts[-1]
+            )[1]):
+                up_res = simulate(up_h, pre_enc, (59, 20), wm_cal)
+            assert up_res['comparison_status'] == 'complete'
+            plan_parts_out = [p for p in up_captured_parts[-1] if p.get('tool_call_id') == 'up-1']
+            assert len(plan_parts_out) == 1
+            reconciled_expected = dict(
+                ws_up0, revision=1, cut_count=0, active_unchanged_cuts=0,
+                situation='Updated after move.',
+                items=[dict(ws_up0['items'][0], next_action='Enter cabin',
+                            progress=dict(decisions=2, rewrites=1, cuts=0))],
+            )
+            expected_div_text = up_resolver.plan_projection(0, reconciled_expected)
+            assert expected_div_text is not None and expected_div_text != rec_plan_text
+            expected_div_part = dict(rec_plan_part, **text_part('tool', 'tool_result_text', expected_div_text))
+            assert plan_parts_out[0] == expected_div_part
+            assert plan_parts_out[0]['sha256'] != rec_plan_part['sha256']
+        finally:
+            up_resolver.close()
+
+        # Without knowledge snapshot / plan_projection capability, diverged update_plan fails closed.
+        class _NoPlanProjResolver:
+            def working_state(self, rev):
+                return {0: ws_up0, 1: ws_up1_cut, 2: ws_up2_plan}.get(rev)
+
+            def commit_cause(self, rev):
+                return {0: 'opening', 1: 'cut', 2: 'update_plan'}.get(rev)
+
+        up_fail_res = simulate(
+            replace(up_h, update_resolver=_NoPlanProjResolver()), pre_enc, (59, 20), wm_cal,
+        )
+        assert up_fail_res['comparison_status'] == 'indeterminate'
+        assert up_fail_res['indeterminate_reason'] == 'diverged-update-plan-result'
