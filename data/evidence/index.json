@@ -3183,29 +3183,29 @@
     },
     "m21-cut-churn-and-challengers-1776": {
       "availability": "present",
-      "bytes": 528641,
+      "bytes": 537538,
       "cited_by": [
         "docs/acceptance/2027-01-02-cut-churn-and-broad-challenger-screen-1776.md"
       ],
       "files": 18,
-      "manifest_sha256": "cb252034c5a4e736ecc0487462155695e5eff6985325c6b489c9d198a7139278",
-      "note": "Milestone 21 #1776: 12-sitting cut-churn simulation and live four-challenger multimodal offline replay screen on merged main 8eb92631.",
+      "manifest_sha256": "6c35006066184f23a3d18fb2d1138ebd2268523acd58ce4701960175fd0cce29",
+      "note": "Milestone 21 #1776: 12-sitting cut-churn simulation (#1695 s01-s03, Willowdale s01-s06, Literberry s01-s03; merged main b46fc1c6) and live four-challenger multimodal offline replay screen (merged main 8eb92631).",
       "sources": {
-        ".": ".runtime/ephemeral/jobs/m21-challenger-screen-1776@8eb92631"
+        ".": ".runtime/ephemeral/jobs/m21-challenger-screen-1776@b46fc1c6"
       },
       "visibility": "private"
     },
     "m21-willowdale-ep2-road-pilot-1771": {
       "availability": "present",
-      "bytes": 222876466,
+      "bytes": 230369861,
       "cited_by": [
         "docs/acceptance/2027-01-02-willowdale-ep2-road-pilot-1771.md"
       ],
-      "files": 73,
-      "manifest_sha256": "0c70dc74aaaa1a9feedf0311b60866561d37af4595822eba26d5cd4f7ec66210",
-      "note": "Milestone 21 #1771: Willowdale Episode 2 s03-s06 inventory and s04 road-encounter pilot Pass 1 and Pass 2 cuts, frozen TTS turns, pre/post audits, and hosted AV reviews.",
+      "files": 80,
+      "manifest_sha256": "cf0041bd43904c63c0340c060084b5d53089e3ed39daebd440d5e8024b3f6bc4",
+      "note": "Milestone 21 #1771: Willowdale Episode 2 s03-s06 inventory and s04 road-encounter pilot Pass 1 and Pass 2 cuts, frozen TTS turns, pre/post audits, hosted narrated AV reviews, and hosted muted video-only review.",
       "sources": {
-        ".": ".runtime/ephemeral/jobs/willowdale-ep2-road-pilot-1771@8eb92631"
+        ".": ".runtime/ephemeral/jobs/willowdale-ep2-road-pilot-1771@b46fc1c6"
       },
       "visibility": "private"
     },
