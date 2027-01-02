@@ -966,7 +966,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     assert non_bridge_blocks[1] == BRIDGE_PART
 
     # 6b5. Partial/indeterminate baseline calibration reports full recorded counts, marks complete=False,
-    # and counts unevaluated recorded cuts as differences rather than falsely reporting zero errors.
+    # and computes cut_errors strictly over the evaluated prefix (not unevaluated tail cuts).
     indet_baseline = replace(
         div_trace,
         route=dict(max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
@@ -984,7 +984,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     assert indet_cal['calibration']['total_boundaries'] == 3
     assert indet_cal['calibration']['recorded_cuts_evaluated'] == {}
     assert indet_cal['calibration']['recorded_cuts'] == {'complete': 1}
-    assert indet_cal['calibration']['cut_errors'] == 1
+    assert indet_cal['calibration']['cut_errors'] == 0
     assert indet_cal['calibration']['usd_error'] == '0'
 
     # 6c. When an update_resolver supplies the counterfactual update on a skipped cut, simulation completes
@@ -2246,7 +2246,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert pc_res['calibration']['complete'] is False
         assert pc_res['calibration']['evaluated_boundaries'] == 2
         assert pc_res['calibration']['total_boundaries'] == 3
-        assert pc_res['calibration']['cut_errors'] == 1
+        assert pc_res['calibration']['cut_errors'] == 0
         assert pc_res['calibration']['recorded_cuts'] == {'target': 1}
         assert pc_res['calibration']['recorded_cuts_evaluated'] == {}
 
@@ -2278,8 +2278,40 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
                        payload_bytes=None, omission_increase=False)
         proj_arm.evaluate(blocks=p_sys, usage=dict(input=50, output=5, cacheRead=100, cacheWrite=50), **eval_kw)
         assert proj_arm.previous_cached == 150
-        # Zero-prompt attempt with different parts must NOT invent cacheRead=100 or clobber previous_cached!
+        # Zero-prompt attempt with different parts must NOT invent cacheRead=100, clobber previous_cached,
+        # or double-count prefix_rewrites on a subsequent identical request (A -> B zero-prompt -> B = 1 rewrite).
         proj_arm.evaluate(blocks=p_other, usage=dict(input=0, output=0, cacheRead=0, cacheWrite=0), **eval_kw)
         assert proj_arm.previous_cached == 150
         assert proj_arm.totals['usage_mismatches'] == 0
         assert proj_arm.totals['usd_saved'] == 0
+        proj_arm.evaluate(blocks=p_other, usage=dict(input=50, output=5, cacheRead=100, cacheWrite=50), **eval_kw)
+        assert proj_arm.totals['prefix_rewrites'] == 1
+
+        # 55. Counterfactual knowledge candidate evaluates its own premise-degraded notices before fit check.
+        def cand_prem_resolver(prev_ver, target_ver, ordinal):
+            return ([text_part('user', 'text', 'v2-small')], (dict(overflow=False, added_facts=[]),))
+        cand_prem_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
+        cand_prem_resolver.premise_notices = lambda prev_ver, target_ver, ordinal, *, state=None: [
+            ('premise-degraded', 'Active premise degraded for p1: ' + ('d' * 10_000)),
+        ]
+        prem_cand_trace = replace(
+            history(hard_limit=110_000),
+            context_reserve_tokens=50_000,
+            max_tokens=1_000,
+            update_resolver=cand_prem_resolver,
+            boundaries=[
+                replace(boundary(), request_id='req-pc-1', version=1,
+                        turn=Turn([], (operation_id(1),), 206_500, []),
+                        staged_coverage={1: None}, version_arrived=False),
+                replace(boundary(operation_id(1)), request_id='req-pc-2', version=3,
+                        turn=Turn([], (operation_id(2),), 350, []),
+                        update_parts=[text_part('user', 'text', 'x' * 7_000)],
+                        staged_coverage={1: None, 2: None, 3: None},
+                        version_arrived=True,
+                        refused_candidate_versions=(2,)),
+            ],
+        )
+        # Because v2 carries a 10k-char premise-degraded notice, it fails reserve and must NOT be adopted.
+        prem_cand_res = simulate(prem_cand_trace, {}, (59, 10), None)
+        assert prem_cand_res['comparison_status'] == 'complete'
+        assert prem_cand_res['reconstructed_counterfactual_updates'] == 0

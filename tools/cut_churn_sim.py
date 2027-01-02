@@ -248,7 +248,23 @@ import { pathToFileURL } from 'node:url';
 const knowledgePath = process.env.SIM_KNOWLEDGE_MJS;
 const wsPath = process.env.SIM_WS_MJS;
 const { updateDelivery, cutKnowledge, openingBriefing } = await import(pathToFileURL(knowledgePath).href);
-const { boardSeeds, emptyWorkingState, advanceWorkingStateCut, WorkingStateError } = await import(pathToFileURL(wsPath).href);
+const {
+  boardEvidence, boardSeeds, diffPremiseEvaluations, emptyWorkingState,
+  evaluateWorkingState, advanceWorkingStateCut, WorkingStateError,
+} = await import(pathToFileURL(wsPath).href);
+const formatPremiseNotice = (event) => {
+  const labels = {
+    'premise-degraded': 'Active premise degraded for',
+    'parked-recheck': 'Review ready_when for parked item',
+    'resume-degraded': 'Carried premise degraded on opening for',
+  };
+  const before = event.previous_status
+    ? `${event.previous_status} (${event.previous_witness_summary.slice(0, 150)}) → ` : '';
+  return [
+    event.kind,
+    `${labels[event.kind]} ${event.item_id}: ${event.ref.kind} ${event.ref.id}: ${before}${event.status} (${event.witness_summary.slice(0, 150)}).`,
+  ];
+};
 const cache = new Map();
 const load = (p) => {
   if (!cache.has(p)) cache.set(p, JSON.parse(readFileSync(p, 'utf8')));
@@ -292,6 +308,19 @@ for await (const line of rl) {
       changes_since: changesSince.empty ? {} : changesSince,
       briefing_chars: briefing.text.length,
     }) + '\\n');
+  } else if (req.kind === 'premise_notices') {
+    const prev = load(req.prevPath);
+    const next = load(req.nextPath);
+    const targetWs = req.wsState || ws;
+    if (!targetWs || !Array.isArray(targetWs.items) || !targetWs.items.some((i) => Array.isArray(i.refs) && i.refs.length)) {
+      process.stdout.write(JSON.stringify({ notices: [] }) + '\\n');
+    } else {
+      const events = diffPremiseEvaluations(
+        evaluateWorkingState(targetWs, boardEvidence(prev)),
+        evaluateWorkingState(targetWs, boardEvidence(next)),
+      ).map(formatPremiseNotice);
+      process.stdout.write(JSON.stringify({ notices: events }) + '\\n');
+    }
   } else {
     const prev = load(req.prevPath);
     const next = load(req.nextPath);
@@ -314,6 +343,7 @@ class SnapshotUpdateResolver:
         self._cache: dict[tuple[int, int, int], tuple[list, tuple] | None] = {}
         self._changes_since_cache: dict[tuple[int, int, int], dict | None] = {}
         self._cut_briefing_chars_cache: dict[tuple[int, int, int], int | None] = {}
+        self._premise_notices_cache: dict[tuple[int, int, int], list[tuple[str, str]] | None] = {}
         self._ws_cache: dict[int, dict | None] = {}
         self._ws_cause_cache: dict[int, str | None] = {}
         self._ws_cut_cache: dict[tuple[int, int], tuple[bool, dict | None]] = {}
@@ -516,6 +546,39 @@ class SnapshotUpdateResolver:
         b_chars = parsed.get('briefing_chars')
         self._cut_briefing_chars_cache[cache_key] = b_chars if type(b_chars) is int else None
         return self._cut_briefing_chars_cache[cache_key]
+
+    def premise_notices(self, prev_version: int | None, target_version: int, revision: int,
+                        *, state: dict | None = None) -> list[tuple[str, str]] | None:
+        prev_key = -1 if prev_version is None else prev_version
+        if prev_key == target_version:
+            return []
+        cache_key = (prev_key, target_version, revision)
+        if state is None and cache_key in self._premise_notices_cache:
+            return self._premise_notices_cache[cache_key]
+        prev_path = self.knowledge_files.get(prev_key)
+        next_path = self.knowledge_files.get(target_version)
+        if prev_path is None or next_path is None:
+            if state is None:
+                self._premise_notices_cache[cache_key] = None
+            return None
+        ws_path = self._working_state_path(revision) if state is None else None
+        proc = self._ensure_proc()
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(dict(
+            kind='premise_notices',
+            prevPath=str(prev_path), nextPath=str(next_path),
+            wsPath=str(ws_path) if ws_path is not None else None,
+            wsState=state,
+        )) + '\n')
+        proc.stdin.flush()
+        raw = proc.stdout.readline()
+        if not raw:
+            err = proc.stderr.read() if proc.stderr else ''
+            raise EvaluationError(f'premise notice reconstruction failed: {err.strip()}')
+        notices = [tuple(pair) for pair in (json.loads(raw).get('notices') or ())]
+        if state is None:
+            self._premise_notices_cache[cache_key] = notices
+        return notices
 
     def opening_briefing_tokens(self, opening_version: int, revision: int) -> int | None:
         next_path = self.knowledge_files.get(opening_version)
@@ -1949,7 +2012,7 @@ def simulate(history, encodings, arm, calibration):
 
         ws_plan_meta: dict[str, object] = {'next_state': None, 'indeterminate': False}
 
-        def plan_candidate(include_updates, cand_boundary, *, drop_target_premises=False):
+        def plan_candidate(include_updates, cand_boundary, *, drop_target_premises=False, premise_override=None):
             ws_plan_meta['next_state'] = None
             ws_plan_meta['indeterminate'] = False
             cand_notices = list(notices)
@@ -1960,19 +2023,27 @@ def simulate(history, encodings, arm, calibration):
             cand_notices.extend(Notice(len(turns), part, 'plain') for part in cand_boundary.notice_parts)
             cand_base = project(history, turns, start, preamble, cand_notices, briefing, omitted, arm,
                                 usage_anchor=usage_anchor)
-            cand_events = (
-                [(k, t) for k, t in mandatory_events if k not in {'premise-degraded', 'parked-recheck'}]
-                if drop_target_premises else mandatory_events
-            )
+            if premise_override is not None:
+                cand_events = [
+                    *[(k, t) for k, t in mandatory_events if k not in {'premise-degraded', 'parked-recheck'}],
+                    *premise_override,
+                ]
+                cand_tail_lines = tuple([
+                    *[(k, t) for k, t in cand_boundary.tail_lines if k not in {'premise-degraded', 'parked-recheck'}],
+                    *premise_override,
+                ])
+                cand_for_search = replace(cand_boundary, tail_lines=cand_tail_lines)
+            elif drop_target_premises:
+                cand_events = [(k, t) for k, t in mandatory_events if k not in {'premise-degraded', 'parked-recheck'}]
+                cand_for_search = replace(cand_boundary, tail_lines=tuple(
+                    (k, t) for k, t in cand_boundary.tail_lines if k not in {'premise-degraded', 'parked-recheck'}))
+            else:
+                cand_events = mandatory_events
+                cand_for_search = cand_boundary
             cand_orig, cand_steps = attach_tail(
                 history, turns, cand_base, cand_notices, notice_steps, cand_events,
                 arm=arm, held=omitted, fresh=False, control_active=cand_boundary.control_active)
             cand_orig = replace(cand_orig, tail_steps=cand_steps)
-            cand_for_search = (
-                replace(cand_boundary, tail_lines=tuple(
-                    (k, t) for k, t in cand_boundary.tail_lines if k not in {'premise-degraded', 'parked-recheck'}))
-                if drop_target_premises else cand_boundary
-            )
             ws_cut_advancer = getattr(history.update_resolver, 'advance_working_state_cut', None)
             ws_cut_check = getattr(history.update_resolver, 'validate_working_state_cut', None)
             ws_ord = cand_boundary.commit_ordinal if cand_boundary.commit_ordinal is not None else cand_boundary.revision
@@ -2090,6 +2161,19 @@ def simulate(history, encodings, arm, calibration):
             if ver < boundary.version and candidate_advance
         ]
 
+        def resolve_candidate_premises(prev_ver, target_ver):
+            premise_fn = getattr(history.update_resolver, 'premise_notices', None)
+            if callable(premise_fn):
+                return premise_fn(prev_ver, target_ver, ws_lookup, state=carried_ws_state)
+            board_now = carried_ws_state if carried_ws_state is not None else (
+                ws_reader_fn(ws_lookup) if callable(ws_reader_fn) else None
+            )
+            if isinstance(board_now, dict) and any(
+                isinstance(it, dict) and it.get('refs') for it in (board_now.get('items') or ())
+            ):
+                return None
+            return []
+
         def try_candidates(versions):
             nonlocal active_boundary, cand_plan, cand_demand, cand_held_search, cand_event
             nonlocal update_accepted, reconstructed_counterfactual_updates, cand_uncertain
@@ -2104,6 +2188,11 @@ def simulate(history, encodings, arm, calibration):
                     indeterminate_from = boundary.request_id
                     indeterminate_reason = 'unreconstructable-refused-candidate'
                     return False
+                cand_premises = resolve_candidate_premises(last_delivered_version, cand_ver)
+                if cand_premises is None:
+                    indeterminate_from = boundary.request_id
+                    indeterminate_reason = 'unreconstructable-refused-candidate'
+                    return False
                 rec_parts, rec_deltas = reconstructed
                 if boundary.staged_coverage:
                     c_ver = max((v for v in boundary.staged_coverage if v <= cand_ver), default=-1)
@@ -2115,7 +2204,9 @@ def simulate(history, encodings, arm, calibration):
                     update_parts=rec_parts, update_deltas=rec_deltas, briefing_payload=None,
                 )
                 trial_plan, trial_demand, trial_held_search, trial_event = plan_candidate(
-                    include_updates=bool(rec_parts), cand_boundary=trial_boundary)
+                    include_updates=bool(rec_parts), cand_boundary=trial_boundary,
+                    premise_override=cand_premises,
+                )
                 cand_uncertain = max(cand_uncertain, trial_plan.uncertain_updates)
                 if fits_update_plan(trial_plan):
                     active_boundary = trial_boundary
@@ -2149,10 +2240,18 @@ def simulate(history, encodings, arm, calibration):
                 indeterminate_reason = 'diverged-update-baseline'
                 break
             reconstructed_counterfactual_updates += 1
+            cand_premises = resolve_candidate_premises(last_delivered_version, boundary.version)
+            if cand_premises is None:
+                diverged_update_baselines += 1
+                indeterminate_from = boundary.request_id
+                indeterminate_reason = 'diverged-update-baseline'
+                break
             rec_parts, rec_deltas = reconstructed
             active_boundary = replace(boundary, update_parts=rec_parts, update_deltas=rec_deltas)
             cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
-                include_updates=bool(rec_parts), cand_boundary=active_boundary)
+                include_updates=bool(rec_parts), cand_boundary=active_boundary,
+                premise_override=cand_premises,
+            )
             cand_uncertain = max(cand_uncertain, cand_plan.uncertain_updates)
             update_accepted = True
             if not fits_update_plan(cand_plan):
@@ -2484,7 +2583,7 @@ def simulate(history, encodings, arm, calibration):
     )
     if arm == BASELINE:
         matches_route = (history.route['max_context_images'], history.route['context_image_block']) == arm
-        keys = cut_events.keys() | recorded_events.keys()
+        keys = cut_events.keys() | recorded_events_evaluated.keys()
         total_boundaries = len(history.boundaries)
         cal_complete = (
             evaluated_cut_boundaries == total_boundaries
@@ -2499,13 +2598,14 @@ def simulate(history, encodings, arm, calibration):
             recorded_cuts=tally(recorded_events, 'cut'), recorded_held_back=tally(recorded_events, 'held-back'),
             recorded_cuts_evaluated=tally(recorded_events_evaluated, 'cut'),
             recorded_held_back_evaluated=tally(recorded_events_evaluated, 'held-back'),
-            cut_errors=sum(cut_events.get(key) != recorded_events.get(key) for key in keys
-                           if any(events.get(key, (None,))[0] == 'cut' for events in (cut_events, recorded_events))),
-            held_back_errors=sum(cut_events.get(key) != recorded_events.get(key) for key in keys
+            cut_errors=sum(cut_events.get(key) != recorded_events_evaluated.get(key) for key in keys
+                           if any(events.get(key, (None,))[0] == 'cut'
+                                  for events in (cut_events, recorded_events_evaluated))),
+            held_back_errors=sum(cut_events.get(key) != recorded_events_evaluated.get(key) for key in keys
                                  if any(events.get(key, (None,))[0] == 'held-back'
-                                        for events in (cut_events, recorded_events))),
-            event_differences={key: dict(recorded=recorded_events.get(key), simulated=cut_events.get(key))
-                               for key in sorted(keys) if recorded_events.get(key) != cut_events.get(key)},
+                                        for events in (cut_events, recorded_events_evaluated))),
+            event_differences={key: dict(recorded=recorded_events_evaluated.get(key), simulated=cut_events.get(key))
+                               for key in sorted(keys) if recorded_events_evaluated.get(key) != cut_events.get(key)},
             recorded_usd=str(recorded['usd']),
             modeled_recorded_usd=str(modeled_recorded_usd),
             modeled_estimated_usd=str(modeled_estimated_usd),

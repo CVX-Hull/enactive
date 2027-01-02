@@ -563,6 +563,7 @@ class Projection:
     encodings: dict | None = None
     totals: Counter = field(default_factory=Counter)
     previous: list[dict] | None = None
+    previous_billed: list[dict] | None = None
     previous_cached: int | None = None
     sent: set = field(default_factory=set)
     omitted: set = field(default_factory=set)
@@ -648,9 +649,11 @@ class Projection:
         totals['cuts_without_coverage_count'] += uncovered_turns is None
         totals['uncovered_turns_lost'] += uncovered_turns or 0
         if usage is not None and prompt_size(usage) > 0:
+            billing_append = (None if self.previous_billed is None
+                              else common_prefix(self.previous_billed, parts) == len(self.previous_billed))
             write, uncached, read = estimate_usage(
                 usage, image_delta, text_delta, calibration,
-                pure_append=pure_append, previous_cached=self.previous_cached)
+                pure_append=billing_append, previous_cached=self.previous_cached)
             previous_cached = read + write
             if self.name == 'baseline':
                 totals['usage_mismatches'] += (write, uncached, read) != (
@@ -663,9 +666,10 @@ class Projection:
                 totals['omission_group_write_usd_saved'] += write_usd_saved
             totals['usd_saved'] += (write_usd_saved + charge(usage['input'] - uncached, rates['input'])
                                     + charge(usage['cacheRead'] - read, rates['cacheRead']))
-            self.previous, self.previous_cached = parts, previous_cached
+            self.previous_billed, self.previous_cached = parts, previous_cached
         elif usage is None:
-            self.previous, self.previous_cached = parts, None
+            self.previous_billed, self.previous_cached = parts, None
+        self.previous = parts
         self.sent, self.prompt_delta = sent, prompt_delta
         self.omitted = omitted
         return parts, indices, blocked
