@@ -114,6 +114,9 @@ def read_config(path: Path, runtime: Path) -> dict:
     binding_id = data.get('binding_id', DEFAULT_BINDING)
     if not isinstance(binding_id, str) or binding_id not in BINDINGS:
         raise ConfigError(f'unknown game binding {binding_id!r}')
+    raw_knowledge = Path(data['knowledge_root']) if isinstance(data.get('knowledge_root'), str) else None
+    if raw_knowledge is not None and raw_knowledge.is_symlink():
+        raise ConfigError('knowledge_root must not be a symlink')
     knowledge = _path(data['knowledge_root'], 'knowledge_root')
     boundary = Path(runtime).resolve() / 'state/knowledge'
     if boundary not in knowledge.parents:
@@ -123,6 +126,14 @@ def read_config(path: Path, runtime: Path) -> dict:
             raise ConfigError(f'knowledge_root is inside a Git repository at {directory}')
         if directory == boundary:
             break
+    game_dir = knowledge / binding_id
+    state_dir = knowledge / f'{binding_id}.state'
+    for candidate in (game_dir, state_dir):
+        if candidate.is_symlink():
+            raise ConfigError(f'{candidate} must not be a symlink')
+    game_git = game_dir / '.git'
+    if game_git.is_symlink() or (os.path.lexists(game_git) and not game_git.is_dir()):
+        raise ConfigError(f'{game_git} must be a plain directory')
     if data['arm'] not in host_runtime.ARMS:
         raise ConfigError(f'unknown arm {data["arm"]!r}; choose one of {", ".join(sorted(host_runtime.ARMS))}')
     arm = host_runtime.ARMS[data['arm']]

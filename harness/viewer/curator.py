@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator
 from harness.contracts import CURATOR_COVERAGE, CURATOR_GATE, DELAYED_OUTCOME_QUEUE, HINT_RESOLUTION, hint_excerpt
 from harness.evaluation.core.sources import MAX_JSON_FILE_BYTES
 from harness.jsonio import strict_loads
-from harness.trace.sidecar import ManifestError, validate
+from harness.trace.sidecar import DRAFT_BUCKETS, ManifestError, validate, validate_curator_draft
 from harness.watch_terminal import MAX_SAFE_INT
 from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError, public
 
@@ -271,17 +271,10 @@ def _text_list(values: list[str]) -> dict:
     return dict(items=items, omitted=max(0, len(values) - LIST_LIMIT), values_omitted=sum(v is None for v in items))
 
 
-DRAFT_BUCKETS = {'drafts': ('active', ('open', 'stale')),
-                 'drafts-archive': ('archived', ('promoted', 'abandoned'))}
-
-
 def draft_projection(manifest, directory, draft_id):
-    validate(manifest)
-    bucket, states = DRAFT_BUCKETS[directory]
+    validate_curator_draft(manifest, bucket=directory, draft_id=draft_id)
+    bucket, _ = DRAFT_BUCKETS[directory]
     life = manifest['lifecycle']
-    if (manifest['kind'] != 'draft' or manifest['owner_role'] != 'curator' or manifest['id'] != draft_id
-            or not DRAFT.fullmatch(draft_id) or life['state'] not in states):
-        raise ValueError('draft identity or lifecycle')
     created = manifest['inputs']['created_by_session']
     touched = life['last_touched_session']
     promoted = life.get('promoted_by_session')
@@ -289,12 +282,6 @@ def draft_projection(manifest, directory, draft_id):
     untouched = life['untouched_sessions']
     max_bytes = manifest['budgets']['max_bytes']
     policy = manifest['retention']['policy']
-    if (not all(isinstance(v, str) for v in (created, touched, policy))
-            or (promoted is not None and not isinstance(promoted, str))
-            or ((life['state'] == 'promoted') != (promoted is not None))
-            or not isinstance(sessions, list) or not all(isinstance(v, str) for v in sessions)
-            or not all(type(v) is int and 0 <= v <= 2**53 - 1 for v in (untouched, max_bytes))):
-        raise ValueError('draft metadata')
     return dict(id=draft_id, bucket=bucket, state=life['state'], untouched_sessions=untouched,
                 created_by_session=_safe(created), last_touched_session=_safe(touched),
                 promoted_by_session=_safe(promoted), sessions=_text_list(sessions),

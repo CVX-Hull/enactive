@@ -2592,3 +2592,48 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     assert [(r['id'], r['bucket'], r['state']) for r in interleaved_resp['items']] == [
         ('guarded', 'archived', 'abandoned'),
     ]
+
+    # 20. A promoted archive missing `promoted_by_session` fails shared draft validation in both
+    # reconcile_archived() (preserving the active copy) and the spectator.
+    bad_prom = json.loads((bad_arch_drafts.root / 'guarded' / 'manifest.json').read_text(encoding='utf-8'))
+    bad_prom['lifecycle']['state'] = 'promoted'
+    bad_prom['lifecycle'].pop('promoted_by_session', None)
+    (bad_arch_drafts.archive / 'guarded' / 'manifest.json').write_text(json.dumps(bad_prom), encoding='utf-8')
+    with pytest.raises(containers.UnsafeTree, match='manifest invalid'):
+        bad_arch_drafts.reconcile_archived()
+    assert (bad_arch_drafts.root / 'guarded' / 'memo.md').read_text(encoding='utf-8') == 'verified active copy'
+    prom_resp = viewer_drafts((('prom', bad_arch_repo.state),), 'prom', 0, 20, None)
+    assert prom_resp['source_status'] == 'unsupported' and prom_resp['items'] == []
+
+    # 21. Symlinked game repository under <knowledge_root>/<game> is rejected by both live_runner
+    # config validation and Repository recovery/reconcile so recovery can never mutate an external repo.
+    sym_rt = tmp_path / 'sym-rt'
+    ext_repo = Repository(tmp_path / 'external-target', 'cdda')
+    ext_repo.ensure()
+    (ext_repo.path / 'untracked.txt').write_text('precious outside data', encoding='utf-8')
+    sym_kroot = sym_rt / 'state' / 'knowledge' / 'redirected'
+    sym_kroot.mkdir(parents=True)
+    (sym_kroot / 'cdda').symlink_to(ext_repo.path, target_is_directory=True)
+    sym_cfg_path = tmp_path / 'sym-curator-cfg.json'
+    sym_cfg_path.write_text(json.dumps(dict(
+        schema=live_runner.CONFIG_SCHEMA, arm='terra',
+        knowledge_root=str(sym_kroot), binding_id='cdda',
+    )), encoding='utf-8')
+    with pytest.raises(live_runner.ConfigError, match='symlink'):
+        live_runner.read_config(sym_cfg_path, sym_rt)
+    sym_repo = Repository(sym_kroot, 'cdda')
+    from harness.curator.knowledge import KnowledgeError
+    with pytest.raises(KnowledgeError, match='symlink'):
+        sym_repo.reconcile()
+    with pytest.raises(KnowledgeError, match='symlink'):
+        curator_gate.restore_aborted_session(sym_repo, target='v0', session_id=aborted_sid, claim_id='claim-sym')
+    assert (ext_repo.path / 'untracked.txt').read_text(encoding='utf-8') == 'precious outside data'
+
+    # 22. Operation-level automatic fence (`operation_incomplete`) qualifies as a non-takeover fence
+    # and preserves automatic_fence_pause_id for recovery.
+    from harness.computer.channel import NON_TAKEOVER_FENCE_CAUSES, non_takeover_fence
+    assert 'operation_incomplete' in NON_TAKEOVER_FENCE_CAUSES
+    assert non_takeover_fence(dict(
+        cause='operation_incomplete', reason='Input partial: stale rejection',
+        requested_wall=1.0, requested_monotonic=1.0,
+    )) is True

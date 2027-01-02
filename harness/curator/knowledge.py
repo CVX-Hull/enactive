@@ -538,7 +538,26 @@ class Repository:
         self._validated_history = None
         self._verified_schema_commit: bytes | None = None
 
+    def _verify_repo_path(self) -> None:
+        """Reject symlinked repository/state directories or redirected Git worktrees/gitdirs."""
+        for candidate in (self.path.parent, self.path, self.state):
+            if candidate.is_symlink():
+                raise KnowledgeError(f'{candidate}: symlinked knowledge repository path is not allowed')
+        git_entry = self.path / '.git'
+        if git_entry.is_symlink() or (git_entry.exists() and not git_entry.is_dir()):
+            raise KnowledgeError(f'{git_entry}: knowledge repository .git must be a plain directory')
+        if git_entry.is_dir():
+            toplevel = Path(_git(self.path, 'rev-parse', '--show-toplevel').decode('utf-8').strip()).resolve()
+            expected_root = self.path.resolve()
+            if toplevel != expected_root:
+                raise KnowledgeError(f'{self.path}: Git worktree {toplevel} does not match configured repository path')
+            git_dir = Path(_git(self.path, 'rev-parse', '--absolute-git-dir').decode('utf-8').strip()).resolve()
+            expected_git = git_entry.resolve()
+            if git_dir != expected_git:
+                raise KnowledgeError(f'{self.path}: Git directory {git_dir} does not match configured repository .git')
+
     def _tags(self) -> list[str]:
+        self._verify_repo_path()
         if not (self.path / '.git').exists():
             return []
         out = _git(self.path, 'tag', '--list', 'v*').decode('utf-8')
@@ -546,6 +565,7 @@ class Repository:
 
     def ensure(self) -> str:
         """Create the repository at v0 if absent. Idempotent; returns the published version."""
+        self._verify_repo_path()
         _reject_nested_git(self.path)
         _reject_staged_nonregular(self.path)
         if 'v0' in self._tags():
@@ -753,6 +773,7 @@ class Repository:
 
     def reconcile(self) -> None:
         """Discard unpublished work and return the writer to the highest tag."""
+        self._verify_repo_path()
         _reject_nested_git(self.path)
         _reject_staged_nonregular(self.path)
         self._check_stale_git_locks()
@@ -772,6 +793,7 @@ class Repository:
         _sync_published_tag(self.path, tag)
 
     def _publish(self, files: dict[str, bytes], message: str, tag: str, *, delete: set[str] = frozenset()) -> None:
+        self._verify_repo_path()
         _reject_nested_git(self.path)
         _reject_staged_nonregular(self.path)
         self._check_stale_git_locks(tag)

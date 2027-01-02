@@ -201,15 +201,13 @@ class Drafts:
         sync_directory(state)
 
     def _manifest(self, draft_id: str) -> dict:
-        from harness.trace.sidecar import ManifestError, validate
+        from harness.trace.sidecar import ManifestError, validate_curator_draft
 
         manifest = json.loads((self.root/draft_id/'manifest.json').read_text())
         try:
-            validate(manifest)
+            validate_curator_draft(manifest, bucket='drafts', draft_id=draft_id)
         except ManifestError as exc:
             raise UnsafeTree(f'draft {draft_id!r} manifest invalid: {exc}') from exc
-        if manifest['kind'] != 'draft' or manifest['id'] != draft_id:
-            raise UnsafeTree(f'draft {draft_id!r} manifest identity mismatch')
         return manifest
 
     @staticmethod
@@ -241,7 +239,7 @@ class Drafts:
             sync_directory(Path(current))
 
     def _verified_archived(self, draft_id: str) -> tuple[dict, dict[str, bytes]] | None:
-        from harness.trace.sidecar import ManifestError, validate
+        from harness.trace.sidecar import ManifestError, validate_curator_draft
 
         target = self.archive / draft_id
         manifest_path = target / 'manifest.json'
@@ -250,13 +248,9 @@ class Drafts:
         try:
             raw = manifest_path.read_text(encoding='utf-8')
             manifest = json.loads(raw)
-            validate(manifest)
+            validate_curator_draft(manifest, bucket='drafts-archive', draft_id=draft_id)
         except (OSError, UnicodeDecodeError, ValueError, RecursionError, ManifestError) as exc:
             raise UnsafeTree(f'archived draft {draft_id!r} manifest invalid: {exc}') from exc
-        if manifest['kind'] != 'draft' or manifest['id'] != draft_id:
-            raise UnsafeTree(f'archived draft {draft_id!r} manifest identity mismatch')
-        if manifest['lifecycle']['state'] not in ('abandoned', 'promoted'):
-            raise UnsafeTree(f'archived draft {draft_id!r} has non-terminal state')
         files = {
             k: v for k, v in read_tree(target, limit=MAX_DRAFT_BYTES * 2).items()
             if not _reserved_manifest(k)

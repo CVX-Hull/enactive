@@ -146,14 +146,15 @@ The custodian writes an operator-only `native-diagnostics.json`
 alongside `receipt.json` capturing the first input-fence cause and chronology
 (`cause`, `reason`, `requested_wall`, `requested_monotonic`), the exact wire Pause
 request ID issued only by an automatic non-takeover safety fence (`receipt_timeout`,
-`native_receipt_stop`, `fault`, `native_eof`, or `custodian_closeout`, recorded at send
-provenance; null otherwise),
+`native_receipt_stop`, `operation_incomplete`, `fault`, `native_eof`, or `custodian_closeout`,
+recorded at send provenance; null otherwise),
 and native cleanup return code and signals without widening `campaign-receipt/11`'s closed
 `custody` flags, mutating custody on sidecar write failure, or reaching LLM-visible surfaces.
 `first_fence` is null until input is fenced. Its first cause is
 `receipt_timeout` when the native receipt deadline expires, `native_pause`
 for an unsolicited paused native state, `native_receipt_stop` for a partial or
-unknown native receipt, `fault` for a channel fault, `native_eof` for receive
+unknown native receipt, `operation_incomplete` for a partial or unknown operation
+outcome fenced by the custodian, `fault` for a channel fault, `native_eof` for receive
 EOF, `custodian_closeout` for the custodian's own closeout fence after accepted finish,
 or `other` for another stop such as operator Pause or custodian cancellation.
 If a native state or receipt reported a physical takeover, the diagnostic also includes

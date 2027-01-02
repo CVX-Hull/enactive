@@ -29,7 +29,7 @@ TAKEOVER_REASONS = (
 
 
 NON_TAKEOVER_FENCE_CAUSES = frozenset({
-    'native_eof', 'receipt_timeout', 'native_receipt_stop', 'fault', 'custodian_closeout',
+    'native_eof', 'receipt_timeout', 'native_receipt_stop', 'operation_incomplete', 'fault', 'custodian_closeout',
 })
 _FENCE_REQUIRED = frozenset({'cause', 'reason', 'requested_wall', 'requested_monotonic'})
 _FENCE_ALLOWED = _FENCE_REQUIRED | {'native_takeover_observed'}

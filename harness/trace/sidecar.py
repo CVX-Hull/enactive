@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 
 from harness.contracts import (
     CONTAINER_INDEX as INDEX_SCHEMA,
@@ -32,6 +33,11 @@ KINDS = {
 }
 FIELDS = ('schema', 'id', 'kind', 'owner_role', 'inputs', 'pinned', 'budgets', 'lifecycle', 'provenance',
           'retention')
+DRAFT_BUCKETS = {
+    'drafts': ('active', ('open', 'stale')),
+    'drafts-archive': ('archived', ('promoted', 'abandoned')),
+}
+DRAFT_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 
 
 class ManifestError(ValueError):
@@ -59,6 +65,36 @@ def validate(manifest: dict) -> dict:
         if (not isinstance(trace_sessions, list) or not trace_sessions
                 or any(not isinstance(sid, str) or not sid for sid in trace_sessions)):
             raise ManifestError('draft manifest requires non-empty provenance.trace_sessions')
+    return manifest
+
+
+def validate_curator_draft(manifest: dict, *, bucket: str, draft_id: str) -> dict:
+    """Validate curator draft manifest fields uniformly for live containers and spectator projection."""
+    validate(manifest)
+    if bucket not in DRAFT_BUCKETS:
+        raise ManifestError(f'unknown draft bucket {bucket!r}')
+    _, states = DRAFT_BUCKETS[bucket]
+    life = manifest['lifecycle']
+    if (manifest['kind'] != 'draft' or manifest['owner_role'] != 'curator'
+            or manifest['id'] != draft_id or not DRAFT_ID.fullmatch(draft_id)
+            or life['state'] not in states):
+        raise ManifestError('draft identity or lifecycle')
+    try:
+        created = manifest['inputs']['created_by_session']
+        touched = life['last_touched_session']
+        promoted = life.get('promoted_by_session')
+        sessions = manifest['provenance']['sessions']
+        untouched = life['untouched_sessions']
+        max_bytes = manifest['budgets']['max_bytes']
+        policy = manifest['retention']['policy']
+    except (KeyError, TypeError) as exc:
+        raise ManifestError('draft metadata') from exc
+    if (not all(isinstance(v, str) for v in (created, touched, policy))
+            or (promoted is not None and not isinstance(promoted, str))
+            or ((life['state'] == 'promoted') != (promoted is not None))
+            or not isinstance(sessions, list) or not all(isinstance(v, str) for v in sessions)
+            or not all(type(v) is int and 0 <= v <= 2**53 - 1 for v in (untouched, max_bytes))):
+        raise ManifestError('draft metadata')
     return manifest
 
 

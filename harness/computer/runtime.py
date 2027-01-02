@@ -356,7 +356,10 @@ class ComputerRuntime:
                 # Partial or unknown delivery permanently fences input before the
                 # serialized operation is released, whatever the native disposition was.
                 if result['status'] in ('partial', 'unknown'):
-                    self.stop(f"Input {result['status']}: {result['reason']}"[:600], automatic=True)
+                    self.stop(
+                        f"Input {result['status']}: {result['reason']}"[:600],
+                        automatic=True, cause='operation_incomplete',
+                    )
                 self._finish(result)
             return result, png
 
