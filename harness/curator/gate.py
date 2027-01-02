@@ -22,7 +22,8 @@ from harness.jsonio import strict_loads
 from . import check, hint_resolutions, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
 from .knowledge import (
-    SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata, _restore_record, parse_records, tagged_restore,
+    SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata, _restore_record, parse_records,
+    recovery_invalidated_versions, tagged_restore,
 )
 
 _COVERAGE_KEYS = {'schema', 'session', 'actor', 'last_step'}
@@ -449,6 +450,12 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
             if target not in snapshots:
                 failure = 'unknown target'
                 raise KnowledgeError('unknown target')
+            invalidated = recovery_invalidated_versions(snapshots)
+            if target in invalidated:
+                failure = 'recovery-invalidated target'
+                raise KnowledgeError(
+                    f'{target} was invalidated by aborted-session recovery {invalidated[target]}'
+                )
             # Verify both target and current snapshot bytes before modifying the worktree.
             target_files = snapshots[target]
             current_files = snapshots[current]

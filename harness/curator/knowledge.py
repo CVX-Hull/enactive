@@ -292,7 +292,8 @@ def _validate_trace_attribution(version: str, message: str) -> None:
 
 
 def recovery_invalidated_versions(snapshots: LazySnapshots) -> dict[str, str]:
-    """Return `{version: recovery_tag}` for every tag rolled back by an aborted-session recovery restore."""
+    """Return `{version: recovery_tag}` for every tag rolled back by an aborted-session recovery restore,
+    including any later restore tag that directly or transitively restored an invalidated version."""
     invalidated: dict[str, str] = {}
     for version in sorted(snapshots, key=_number):
         if _number(version) < 1:
@@ -305,10 +306,11 @@ def recovery_invalidated_versions(snapshots: LazySnapshots) -> dict[str, str]:
             line.startswith('recovery-claim: ') and line.removeprefix('recovery-claim: ').strip()
             for line in message.splitlines()
         )
-        if not has_claim:
-            continue
-        for num in range(_number(target) + 1, _number(version)):
-            invalidated[f'v{num}'] = version
+        if has_claim:
+            for num in range(_number(target) + 1, _number(version)):
+                invalidated[f'v{num}'] = version
+        elif target in invalidated:
+            invalidated[version] = invalidated[target]
     return invalidated
 
 

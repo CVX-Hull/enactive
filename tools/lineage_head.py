@@ -718,16 +718,23 @@ class Lineage:
                         )
             snap = snapshots[delivered_version]
             prov = strict_loads(snap['provenance.json'].decode('utf-8'))
-            prov_sessions = set((prov.get('sessions') or {}).keys()) if isinstance(prov, dict) else set()
-            overlap = sorted(aborted_sessions & prov_sessions)
-            if overlap:
-                raise ValueError(
-                    f'Frozen knowledge version {delivered_version} contains provenance from '
-                    f'recovered aborted session {overlap[0]}'
-                )
+            prov_frames = (prov.get('frames') or {}) if isinstance(prov, dict) else {}
+            for frame_id in prov_frames:
+                if isinstance(frame_id, str):
+                    for sid in aborted_sessions:
+                        if frame_id.startswith(f'{sid}-'):
+                            raise ValueError(
+                                f'Frozen knowledge version {delivered_version} contains frame provenance from '
+                                f'recovered aborted session {sid}'
+                            )
             for row in parse_records(snap['facts.jsonl']):
                 if row.get('record') != 'fact':
                     continue
+                if row.get('published_in') in invalidated:
+                    raise ValueError(
+                        f'Frozen knowledge version {delivered_version} contains fact from '
+                        f'recovery-invalidated version {row.get("published_in")}'
+                    )
                 for citation in row.get('citations') or ():
                     if isinstance(citation, str):
                         for sid in aborted_sessions:

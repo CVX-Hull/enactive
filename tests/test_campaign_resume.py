@@ -2065,3 +2065,20 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
         lineage.verify_knowledge_not_invalidated(stale_pkg, config)
     lineage.verify_knowledge_not_invalidated(fresh_pkg, config)
     lineage.verify_knowledge_not_invalidated(v1_pkg, config)
+
+    # 3. Operator restore must refuse republishing invalidated v2.
+    refused_restore = curator_gate.restore(repo, expected_base='v3', target='v2')
+    assert refused_restore['status'] == 'rejected'
+    assert refused_restore['diagnostics'] == ['recovery-invalidated target']
+    assert repo.published() == 'v3'
+
+    # 4. A subsequent clean publication (v4) carries the reserved aborted session ID in provenance['sessions']
+    # without any aborted facts or frames; Resume launch validation must ACCEPT v4.
+    clean_sid = '4' * 32
+    assert make_fact_sub('c1', 'v3', 'clean-after-recovery', clean_sid, 's03', 3, 's01') == 'v4'
+    assert aborted_sid in repo.provenance('v4')['sessions']
+    v4_pkg = tmp_path / 'v4-pkg'
+    v4_pkg.mkdir()
+    knowledge_export.export(v4_pkg, repo, version='v4', world='w', lineage='l')
+    (v4_pkg / 'curator-runner-config.json').write_text(json.dumps(curator_cfg), encoding='utf-8')
+    lineage.verify_knowledge_not_invalidated(v4_pkg, config)
