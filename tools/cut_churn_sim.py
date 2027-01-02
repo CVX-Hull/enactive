@@ -60,6 +60,8 @@ RESETTABLE_NOTICE_KINDS = frozenset({
 DELTA_BUCKETS = ('corrections', 'state_changes', 'flag_changes', 'added_facts', 'claim_updates', 'article_changes')
 CUT_BRIEFING_SNIPPET_CHARS = 240
 CACHE_FIELDS = ('cacheRead', 'cacheWrite')
+ACTIVE_UNCHANGED_REVIEW_CUTS = 2
+ACTIVE_SPAN_REVIEW_CUTS = 4
 # Upper bound for serialized working-state bytes where cut-timing divergence across a recorded
 # update_plan cannot overflow WORKING_STATE_MAX_BYTES (16,384): reserves 6 * 1,040 B for worst-case
 # JSON-escaped recent_closed rows plus 21 * 16 B for integer counters.
@@ -1383,9 +1385,20 @@ def simulate(history, encodings, arm, calibration):
     ws_reader_fn = getattr(history.update_resolver, 'working_state', None)
     cause_reader_fn = getattr(history.update_resolver, 'commit_cause', None)
 
-    def _ws_has_active(state) -> bool:
+    def _active_item(state) -> dict | None:
         items = (state.get('items') if isinstance(state, dict) else None) or []
-        return any(isinstance(item, dict) and item.get('status') == 'active' for item in items)
+        return next((item for item in items if isinstance(item, dict) and item.get('status') == 'active'), None)
+
+    def _ws_has_active(state) -> bool:
+        return _active_item(state) is not None
+
+    opening_ws = ws_reader_fn(last_ws_ordinal) if callable(ws_reader_fn) else None
+    opening_active = _active_item(opening_ws)
+    reviewed_active: tuple[str, int] | None = None
+    reviewed_active_span: tuple[str, int] | None = (
+        (opening_active['id'], ((opening_active.get('progress') or {}).get('cuts', 0) // ACTIVE_SPAN_REVIEW_CUTS) * ACTIVE_SPAN_REVIEW_CUTS)
+        if opening_active is not None and isinstance(opening_active.get('id'), str) else None
+    )
 
     for boundary in history.boundaries:
         if boundary.turn is not None:
@@ -1407,14 +1420,31 @@ def simulate(history, encodings, arm, calibration):
                         step_cause = cause_reader_fn(ord_i) if callable(cause_reader_fn) else None
                         if step_cause == 'cut':
                             continue
-                        if _ws_has_active(ws_reader_fn(ord_i - 1)) or _ws_has_active(ws_reader_fn(ord_i)):
+                        prev_step_ws = ws_reader_fn(ord_i - 1)
+                        next_step_ws = ws_reader_fn(ord_i)
+                        prev_act = _active_item(prev_step_ws)
+                        next_act = _active_item(next_step_ws)
+                        if prev_act is not None or next_act is not None:
                             reviewed_without_active = False
+                        if isinstance(next_step_ws, dict) and next_step_ws.get('active_unchanged_cuts', 0) == 0:
+                            reviewed_active = None
+                        if next_act is None:
+                            reviewed_active_span = None
+                        elif prev_act is None or next_act.get('id') != prev_act.get('id'):
+                            reviewed_active_span = (
+                                next_act['id'], (next_act.get('progress') or {}).get('cuts', 0),
+                            ) if isinstance(next_act.get('id'), str) else None
                 if not ws_diverged:
                     carried_ws_state = None
                 elif is_only_recorded_cut:
-                    pass
+                    if (not ws_unreconstructable and sim_cuts_count == recorded_cuts_count
+                            and carried_ws_state is not None and callable(ws_reader_fn)
+                            and carried_ws_state == ws_reader_fn(curr_ord)):
+                        ws_diverged = False
+                        carried_ws_state = None
                 else:
                     ws_unreconstructable = True
+                    carried_ws_state = None
                 last_ws_ordinal = curr_ord
             else:
                 accrued_active_decisions += 1
@@ -1744,7 +1774,8 @@ def simulate(history, encodings, arm, calibration):
                 last_delivered_payload = active_boundary.briefing_payload
         if recorded_cut_here:
             recorded_cuts_count += 1
-        ws_diverged = sim_cuts_count != recorded_cuts_count
+        if applied != recorded_cut_here:
+            ws_diverged = True
         prev_recorded_cut = recorded_cut_here
         prev_sim_cut = applied
         # Carry forward the exact step recorded by attach_tail before warning text was added.
@@ -1759,7 +1790,8 @@ def simulate(history, encodings, arm, calibration):
                 carried_ws_state if carried_ws_state is not None
                 else (ws_reader_fn(ws_lookup) if callable(ws_reader_fn) else None)
             )
-            has_active = _ws_has_active(ws_state)
+            active_ws_item = _active_item(ws_state)
+            has_active = active_ws_item is not None
             growth = plan.tokens - plan.briefing
             watermark_eligible = (
                 cut_marks is not None and not applied and not boundary.cut_restored
@@ -1768,12 +1800,37 @@ def simulate(history, encodings, arm, calibration):
             )
             has_recorded_watermark = any(kind == 'pre-cut-watermark' for kind, _ in advisory_events)
             is_no_active_review = lambda text: 'active_unchanged_cuts:' not in text
+
+            def _active_review_due() -> bool:
+                if active_ws_item is None:
+                    return False
+                unchanged_cuts = ws_state.get('active_unchanged_cuts', 0) if isinstance(ws_state, dict) else 0
+                active_cuts = (active_ws_item.get('progress') or {}).get('cuts', 0)
+                active_id = active_ws_item.get('id')
+                unchanged_due = (
+                    unchanged_cuts >= ACTIVE_UNCHANGED_REVIEW_CUTS
+                    and reviewed_active != (active_id, unchanged_cuts)
+                )
+                last_span = (
+                    reviewed_active_span[1]
+                    if reviewed_active_span is not None and reviewed_active_span[0] == active_id
+                    else 0
+                )
+                span_due = active_cuts >= last_span + ACTIVE_SPAN_REVIEW_CUTS
+                return unchanged_due or span_due
+
+            def _strategic_eligible(text: str) -> bool:
+                if is_no_active_review(text):
+                    return not has_active and not reviewed_without_active
+                if isinstance(ws_state, dict):
+                    return _active_review_due()
+                return sim_cuts_count >= ACTIVE_UNCHANGED_REVIEW_CUTS or not ws_diverged
+
             eligible_advisories = [
                 (kind, text) for kind, text in advisory_events
                 if (kind != 'pre-cut-watermark' or watermark_eligible)
                 and (not applied or kind != 'recurrence-cue')
-                and not (kind == 'strategic-review' and not has_active and reviewed_without_active
-                         and is_no_active_review(text))
+                and (kind != 'strategic-review' or _strategic_eligible(text))
             ]
             if watermark_eligible and not has_recorded_watermark:
                 eligible_advisories.insert(0, ('pre-cut-watermark', pre_cut_watermark_text(ws_state)))
@@ -1802,9 +1859,19 @@ def simulate(history, encodings, arm, calibration):
                                    tokens=plan.tokens + added_tokens, heuristic=plan.heuristic + added_tokens)
                     if any(kind == 'pre-cut-watermark' for kind, _ in eligible_advisories):
                         next_steps['pre-cut-watermark'] = 1
-                    if any(kind == 'strategic-review' and is_no_active_review(text)
-                           for kind, text in eligible_advisories) and not has_active:
-                        reviewed_without_active = True
+                    if any(kind == 'strategic-review' for kind, _ in eligible_advisories):
+                        if active_ws_item is not None and isinstance(active_ws_item.get('id'), str):
+                            reviewed_active = (
+                                active_ws_item['id'],
+                                ws_state.get('active_unchanged_cuts', 0) if isinstance(ws_state, dict) else 0,
+                            )
+                            reviewed_active_span = (
+                                active_ws_item['id'],
+                                (active_ws_item.get('progress') or {}).get('cuts', 0),
+                            )
+                        elif any(kind == 'strategic-review' and is_no_active_review(text)
+                                 for kind, text in eligible_advisories):
+                            reviewed_without_active = True
         if plan.blocked:
             stop_reason = 'context-image-limit'
         elif plan.tokens >= history.hard_limit:
@@ -2044,9 +2111,11 @@ def main(argv=None):
                                          calibration=calibration))
         table = markdown(report)
         if args.json_out:
-            args.json_out.write_text(json.dumps(report, indent=2) + '\n')
+            with args.json_out.open('x', encoding='utf-8') as stream:
+                stream.write(json.dumps(report, indent=2) + '\n')
         if args.markdown_out:
-            args.markdown_out.write_text(table)
+            with args.markdown_out.open('x', encoding='utf-8') as stream:
+                stream.write(table)
     except (EvaluationError, OSError, ValueError, KeyError) as error:
         parser.exit(2, f'{parser.prog}: {error}\n')
     print(table, end='')

@@ -608,6 +608,19 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
     assert actor['calibration']['recorded_usd'] == '0.0000700'
     assert actor['calibration']['cut_errors'] == actor['calibration']['held_back_errors'] == 0
     assert '59/20 calibration' in md_out.read_text()
+    # Exclusive creation refuses overwriting existing report outputs or trace inputs.
+    before_json, before_md, before_host = json_out.read_bytes(), md_out.read_bytes(), host_path.read_bytes()
+    for bad_args in (
+        [str(host_path), '--arms', '30/10', '--json-out', str(json_out)],
+        [str(host_path), '--arms', '30/10', '--markdown-out', str(md_out)],
+        [str(host_path), '--arms', '30/10', '--json-out', str(host_path)],
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            main(bad_args)
+        assert exc_info.value.code == 2
+    assert json_out.read_bytes() == before_json
+    assert md_out.read_bytes() == before_md
+    assert host_path.read_bytes() == before_host
 
 
 def test_consecutive_narration_refused_update_route_bridge_and_mcp_config(tmp_path):
@@ -1626,3 +1639,63 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert sup_res['comparison_status'] == 'complete'
         assert sup_calls == [(1, 2)]
         assert sup_res['reconstructed_counterfactual_updates'] == 1
+
+        # 32. Equal cut counts after a shifted cut across an update_plan do NOT clear divergence; a near-capacity
+        # board marks indeterminate instead of resuming from the mismatched recorded board.
+        class ShiftedPlanResolver:
+            def working_state(self, ordinal):
+                return ok_ws
+            def commit_cause(self, ordinal):
+                return 'update_plan' if ordinal == 2 else 'cut'
+            def advance_working_state_cut(self, ordinal, accrued=0, *, state=None):
+                return (True, ok_ws)
+        shifted_trace = replace(
+            history(hard_limit=20_000),
+            route=dict(
+                max_context_images=59, context_image_block=20,
+                context_cut=dict(high_mark=4_000, low_mark=1_500, min_free=1),
+                model=dict(contextWindow=24_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            update_resolver=ShiftedPlanResolver(),
+            boundaries=[
+                replace(boundary(), request_id='req-sh-1', commit_ordinal=1,
+                        turn=Turn([], (operation_id(1),), 2_000, []),
+                        recorded_cut=dict(outcome='cut', cut_result='target')),
+                replace(boundary(operation_id(1)), request_id='req-sh-2', commit_ordinal=2,
+                        turn=Turn([], (operation_id(2),), 14_000, [])),
+            ],
+        )
+        shifted_res = simulate(shifted_trace, {}, (59, 10), None)
+        assert shifted_res['comparison_status'] == 'indeterminate'
+        assert shifted_res['indeterminate_reason'] == 'diverged-working-state-cut'
+
+        # 33. Active-item strategic-review is suppressed when the simulated arm's board is below review thresholds.
+        active_review_line = (
+            'strategic-review',
+            'decisions: 1, cuts: 0 active_unchanged_cuts: 2. abandon_when: "never". Reassess.',
+        )
+        class ZeroCutActiveResolver:
+            def working_state(self, ordinal):
+                return dict(
+                    active_unchanged_cuts=0,
+                    items=[dict(id='p1', status='active', progress=dict(decisions=1, rewrites=0, cuts=0))],
+                )
+        active_sr_trace = replace(
+            history(hard_limit=50_000),
+            route=dict(
+                max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                model=dict(contextWindow=54_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            update_resolver=ZeroCutActiveResolver(),
+            boundaries=[
+                replace(boundary(), request_id='req-asr-1', commit_ordinal=1,
+                        turn=Turn([], (operation_id(1),), 700, []), attempts=wm_attempts,
+                        tail_lines=(active_review_line,)),
+            ],
+        )
+        active_sr_clean = replace(active_sr_trace, boundaries=[replace(active_sr_trace.boundaries[0], tail_lines=())])
+        assert simulate(active_sr_trace, {}, (59, 10), wm_cal)['prompt_tokens'] == (
+            simulate(active_sr_clean, {}, (59, 10), wm_cal)['prompt_tokens']
+        )
