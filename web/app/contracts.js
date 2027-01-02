@@ -37,7 +37,8 @@ export const CONTRACTS = Object.freeze({
   "CURATOR_GATE": "curator-gate/3",
   "CURATOR_COVERAGE": "curator-coverage/2",
   "CONTAINER_INDEX": "container-index/1",
-  "CONTAINER_MANIFEST": "container-manifest/1"
+  "CONTAINER_MANIFEST": "container-manifest/1",
+  "CURATOR_DRAFT_MANIFEST": "curator-draft-manifest/2"
 });
 
 export const SPECTATOR_VIEW = CONTRACTS.SPECTATOR_VIEW;
@@ -78,6 +79,7 @@ export const CURATOR_GATE = CONTRACTS.CURATOR_GATE;
 export const CURATOR_COVERAGE = CONTRACTS.CURATOR_COVERAGE;
 export const CONTAINER_INDEX = CONTRACTS.CONTAINER_INDEX;
 export const CONTAINER_MANIFEST = CONTRACTS.CONTAINER_MANIFEST;
+export const CURATOR_DRAFT_MANIFEST = CONTRACTS.CURATOR_DRAFT_MANIFEST;
 
 export const PLAYER_HOST_TELEMETRY = 20;
 export const MAX_SOURCE_IMAGE_BYTES = 16777216;

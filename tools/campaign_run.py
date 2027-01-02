@@ -283,7 +283,8 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
             native = cleanup.get('native', {}) if isinstance(cleanup, dict) else {}
             normal = (cleanup.get('normal_native_exit_zero') is True and native.get('returncode') == 0
                       and not native.get('signals'))
-            if normal and cleanup.get('native_closeout_takeover_free') is True and not stopped.is_set():
+            closeout_takeover_free = getattr(owner, 'native_closeout_takeover_free', False) is True
+            if normal and closeout_takeover_free and not stopped.is_set():
                 # Best-effort pre-capture of the clean save snapshot while native custody lock is still
                 # held so deferred closeout advancement is resilient to post-unlock userdir edits.
                 # The receipt-bound save manifest is already sealed above; if snapshot publication hits

@@ -3,7 +3,7 @@
 A draft is work in progress the curator carries between sessions. Software, not the curator,
 lists drafts, surfaces open and stale ones, renews a draft a session writes to, ages the
 others, and archives one that is abandoned or promoted. Each draft is a directory with a
-`container-manifest/1` manifest (kind `draft`) kept beside its files, outside the workspace.
+`curator-draft-manifest/2` manifest (kind `draft`) kept beside its files, outside the workspace.
 
 Lifecycle: `open` → `stale` after STALE_AFTER untouched sessions → `abandoned` after
 ABANDON_AFTER more, then archived. A write renews it to `open`. A submission accepted with
@@ -22,7 +22,7 @@ import stat
 import sys
 from tempfile import TemporaryDirectory, mkdtemp
 
-from harness.contracts import CONTAINER_MANIFEST
+from harness.contracts import CURATOR_DRAFT_MANIFEST
 from harness.finish_up import sync_directory
 
 STALE_AFTER = 3
@@ -201,12 +201,15 @@ class Drafts:
         sync_directory(state)
 
     def _manifest(self, draft_id: str) -> dict:
+        from harness.trace.sidecar import ManifestError, validate
+
         manifest = json.loads((self.root/draft_id/'manifest.json').read_text())
-        prov = manifest.get('provenance')
-        trace_sessions = prov.get('trace_sessions') if isinstance(prov, dict) else None
-        if (not isinstance(trace_sessions, list)
-                or any(not isinstance(sid, str) or not sid for sid in trace_sessions)):
-            raise UnsafeTree(f'draft {draft_id!r} lacks validated trace_sessions attribution')
+        try:
+            validate(manifest)
+        except ManifestError as exc:
+            raise UnsafeTree(f'draft {draft_id!r} manifest invalid: {exc}') from exc
+        if manifest['kind'] != 'draft' or manifest['id'] != draft_id:
+            raise UnsafeTree(f'draft {draft_id!r} manifest identity mismatch')
         return manifest
 
     @staticmethod
@@ -227,9 +230,29 @@ class Drafts:
             os.replace(staged, target / 'manifest.json')
             sync_directory(target)
 
-    def _archive(self, draft_id: str) -> None:
-        (self.root / draft_id).rename(self.archive / draft_id)
-        sync_directory(self.archive)
+    def _archive_with_manifest(self, draft_id: str, manifest: dict) -> None:
+        """Atomically publish the terminal archived draft before removing the active directory.
+
+        Never writes an archived lifecycle state into `drafts/`, so a crash at any point leaves
+        both `drafts/` and `drafts-archive/` readable with valid bucket/state pairs.
+        """
+        source = self.root / draft_id
+        target = self.archive / draft_id
+        files = {
+            k: v for k, v in read_tree(source, limit=MAX_DRAFT_BYTES * 2).items()
+            if not _reserved_manifest(k)
+        }
+        payload = files | {'manifest.json': self._manifest_bytes(manifest)}
+        if target.exists():
+            existing = {
+                k: v for k, v in read_tree(target, limit=MAX_DRAFT_BYTES * 2).items()
+                if not _reserved_manifest(k)
+            }
+            if digest(existing) != digest(files):
+                raise UnsafeTree(f'cannot archive draft {draft_id!r}: archive already exists')
+        else:
+            write_generation(payload, target, self.staging)
+        shutil.rmtree(source)
         sync_directory(self.root)
 
     @staticmethod
@@ -282,11 +305,8 @@ class Drafts:
             manifest = self._manifest(draft_id)
             if not self._touches_excluded(manifest, excluded):
                 continue
-            if (self.archive / draft_id).exists():
-                raise UnsafeTree(f'cannot archive invalidated draft {draft_id!r}: archive already exists')
             manifest['lifecycle'] = dict(manifest['lifecycle'], state='abandoned')
-            self._write(draft_id, manifest)
-            self._archive(draft_id)
+            self._archive_with_manifest(draft_id, manifest)
             invalidated.append(draft_id)
         return invalidated
 
@@ -341,7 +361,7 @@ class Drafts:
         """Replace a draft's files with the staged copy and mark it open (created or renewed)."""
         existing = (self.root/draft_id/'manifest.json').is_file()
         manifest = self._manifest(draft_id) if existing else dict(
-            schema=CONTAINER_MANIFEST, id=draft_id, kind='draft', owner_role='curator',
+            schema=CURATOR_DRAFT_MANIFEST, id=draft_id, kind='draft', owner_role='curator',
             inputs=dict(created_by_session=session_id), pinned={}, budgets=dict(max_bytes=MAX_DRAFT_BYTES),
             lifecycle={}, provenance=dict(sessions=[], trace_sessions=[]), retention=dict(
                 policy=f'stale after {STALE_AFTER} untouched sessions, abandoned after {ABANDON_AFTER} more'))
@@ -372,9 +392,10 @@ class Drafts:
                 report['abandoned'].append(draft_id)
             else:
                 report['aged'].append(draft_id)
-            self._write(draft_id, manifest)
             if life['state'] == 'abandoned':
-                self._archive(draft_id)
+                self._archive_with_manifest(draft_id, manifest)
+            else:
+                self._write(draft_id, manifest)
 
     def promote(self, draft_ids, session_id: str, *, excluded_sessions=()) -> list[str]:
         excluded = set(excluded_sessions)
@@ -387,7 +408,6 @@ class Drafts:
             if self._touches_excluded(manifest, excluded):
                 continue
             manifest['lifecycle'] = dict(manifest['lifecycle'], state='promoted', promoted_by_session=session_id)
-            self._write(draft_id, manifest)
-            self._archive(draft_id)
+            self._archive_with_manifest(draft_id, manifest)
             promoted.append(draft_id)
         return promoted

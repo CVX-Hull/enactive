@@ -139,9 +139,10 @@ def draft_manifest(draft_id, state='open'):
     life = dict(state=state, untouched_sessions=2, last_touched_session='session-later')
     if state == 'promoted':
         life['promoted_by_session'] = 'session-promoted'
-    return dict(schema='container-manifest/1', id=draft_id, kind='draft', owner_role='curator',
+    return dict(schema='curator-draft-manifest/2', id=draft_id, kind='draft', owner_role='curator',
                 inputs=dict(created_by_session='session-first'), pinned={}, budgets=dict(max_bytes=4096),
-                lifecycle=life, provenance=dict(sessions=['session-first', 'session-later']),
+                lifecycle=life, provenance=dict(sessions=['session-first', 'session-later'],
+                                                trace_sessions=['trace-session-1']),
                 retention=dict(policy='stale after untouched sessions'))
 
 
@@ -224,7 +225,9 @@ def test_curator_draft_source_reports_missing_empty_and_invalid_manifests(tmp_pa
         path.write_bytes(data)
         read('malformed')
     manifest = draft_manifest('broken')
-    for broken in (dict(manifest, schema='container-manifest/2'), dict(manifest, id='different'),
+    for broken in (dict(manifest, schema='container-manifest/1'), dict(manifest, schema='curator-draft-manifest/1'),
+                   dict(manifest, provenance=dict(sessions=['session-first'])),
+                   dict(manifest, id='different'),
                    dict(manifest, owner_role='actor'), dict(manifest, kind=[]),
                    dict(manifest, lifecycle=dict(manifest['lifecycle'], state='abandoned')),
                    dict(manifest, lifecycle=dict(manifest['lifecycle'], untouched_sessions=True))):

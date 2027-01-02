@@ -16,7 +16,11 @@ import hashlib
 import json
 from pathlib import Path
 
-from harness.contracts import CONTAINER_INDEX as INDEX_SCHEMA, CONTAINER_MANIFEST as SCHEMA
+from harness.contracts import (
+    CONTAINER_INDEX as INDEX_SCHEMA,
+    CONTAINER_MANIFEST as SCHEMA,
+    CURATOR_DRAFT_MANIFEST,
+)
 
 from .stores import sealed
 
@@ -37,10 +41,11 @@ class ManifestError(ValueError):
 def validate(manifest: dict) -> dict:
     if not isinstance(manifest, dict) or tuple(sorted(manifest)) != tuple(sorted(FIELDS)):
         raise ManifestError(f'manifest fields must be exactly {FIELDS}')
-    if manifest['schema'] != SCHEMA:
-        raise ManifestError(f'unsupported manifest schema {manifest["schema"]!r}')
     if manifest['kind'] not in KINDS:
         raise ManifestError(f'unknown container kind {manifest["kind"]!r}')
+    expected_schema = CURATOR_DRAFT_MANIFEST if manifest['kind'] == 'draft' else SCHEMA
+    if manifest['schema'] != expected_schema:
+        raise ManifestError(f'unsupported manifest schema {manifest["schema"]!r}')
     state = manifest['lifecycle'].get('state') if isinstance(manifest['lifecycle'], dict) else None
     if state not in KINDS[manifest['kind']]:
         raise ManifestError(f'{manifest["kind"]} cannot be in state {state!r}')
@@ -49,6 +54,11 @@ def validate(manifest: dict) -> dict:
     for name in ('inputs', 'pinned', 'budgets', 'provenance', 'retention'):
         if not isinstance(manifest[name], dict):
             raise ManifestError(f'{name} must be an object')
+    if manifest['kind'] == 'draft':
+        trace_sessions = manifest['provenance'].get('trace_sessions')
+        if (not isinstance(trace_sessions, list)
+                or any(not isinstance(sid, str) or not sid for sid in trace_sessions)):
+            raise ManifestError('draft manifest requires validated provenance.trace_sessions')
     return manifest
 
 

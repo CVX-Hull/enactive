@@ -20,7 +20,8 @@ Terms are in the [glossary](../glossary.md).
 | [`curator-coverage/2`](#coverage-stamp-curator-coverage2) | `coverage.json` | Gate, from the session runner's stamp |
 | [`curator-gate/3`](#gate-result-curator-gate3) | `gate.jsonl` | Gate |
 | [`curator-runner-status/3`](#live-runner-status) | Live runner `status.json` | Live runner |
-| `container-manifest/1` | [Session](#session-close-out) and [draft](#drafts) manifests | Session runner |
+| `container-manifest/1` | [Session](#session-close-out) manifests | Session runner |
+| `curator-draft-manifest/2` | [Draft](#drafts) manifests (adds required `provenance.trace_sessions`) | Session runner |
 
 ## Who decides what
 
@@ -818,8 +819,8 @@ files.
 
 ## Drafts
 
-A draft is a container (`container-manifest/1`, kind `draft`) the curator carries
-between sessions.
+A draft is a container (`curator-draft-manifest/2`, kind `draft`) the curator carries
+between sessions, with required `provenance.trace_sessions` attribution.
 
 | State | Entered when |
 | --- | --- |

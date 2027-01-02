@@ -817,11 +817,17 @@ def test_native_diagnostics_write_failure_preserves_clean_closeout(tmp_path, mon
 
 
 def test_late_physical_takeover_after_finish_refuses_clean_closeout_and_lossy_trace_does_not_strand(tmp_path, monkeypatch):
-    # Late physical takeover after finish acceptance must downgrade clean closeout even with normal exit 0.
-    _, receipt, driver = custodian(tmp_path / 'late-takeover', monkeypatch, takeover_free=False)
+    # Late physical takeover after finish acceptance must downgrade clean closeout even with normal exit 0,
+    # and must NOT pre-capture a full userdir copy into save-snapshots while still sealing save_evidence_ref.
+    takeover_dir, receipt, driver = custodian(tmp_path / 'late-takeover', monkeypatch, takeover_free=False)
     assert receipt['outcome'] == driver['outcome'] == 'incomplete'
+    assert receipt['save_evidence_ref'] is not None
+    takeover_key = json.loads((takeover_dir / 'manifest.json').read_text())['lineage']['key']
+    takeover_snaps = tmp_path / 'late-takeover' / '.runtime' / 'state' / 'lineages' / takeover_key / 'save-snapshots'
+    assert not (takeover_snaps / receipt['save_evidence_ref']['sha256']).exists()
 
     # One dropped diagnostic trace row with clean shutdown attestation (takeover=0, gen=0) allows clean closeout
+    # AND pre-captures the verified save snapshot under exclusive native custody before unlock,
     # while keeping strict lossless recovery attestation False.
     from harness.computer.launch import stage_takeover_free_through_exit
     stage_dir = tmp_path / 'lossy-stage'
@@ -834,10 +840,13 @@ def test_late_physical_takeover_after_finish_refuses_clean_closeout_and_lossy_tr
     (stage_dir / 'bridge-stage-1.log').touch()
     assert stage_takeover_free_through_exit(stage_dir, SESSION, require_lossless=True) is False
     assert stage_takeover_free_through_exit(stage_dir, SESSION, require_lossless=False) is True
-    _, lossy_receipt, lossy_driver = custodian(
+    lossy_dir, lossy_receipt, lossy_driver = custodian(
         tmp_path / 'lossy-clean', monkeypatch, takeover_free=False, closeout_takeover_free=True,
     )
     assert lossy_receipt['outcome'] == lossy_driver['outcome'] == 'orderly_stop'
+    lossy_key = json.loads((lossy_dir / 'manifest.json').read_text())['lineage']['key']
+    lossy_snaps = tmp_path / 'lossy-clean' / '.runtime' / 'state' / 'lineages' / lossy_key / 'save-snapshots'
+    assert (lossy_snaps / lossy_receipt['save_evidence_ref']['sha256']).is_dir()
 
     # Custodian closeout fence is recognized as a non-takeover automatic fence, unlike operator Pause.
     local, peer = socket.socketpair()

@@ -2434,3 +2434,32 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     (match_dir / 'extra.txt').write_text('divergent-data', encoding='utf-8')
     prune_lineage._reclaim_speculative_snapshot(aborted_sha, parent_sha)
     assert (match_dir / 'extra.txt').read_text(encoding='utf-8') == 'divergent-data'
+
+    # 16. Interrupted draft archive publishes to drafts-archive before removing drafts/<id>, so
+    # spectator never rejects unrelated drafts mid-crash and retry cleans up idempotently.
+    crash_repo = Repository(tmp_path / 'draft-crash', 'cdda')
+    crash_repo.ensure()
+    crash_drafts = Drafts(crash_repo.state)
+    crash_src = tmp_path / 'crash-src'
+    (crash_src / 'crash-tainted').mkdir(parents=True)
+    (crash_src / 'crash-tainted' / 'memo.md').write_text('tainted', encoding='utf-8')
+    crash_drafts.collect(crash_src, 's02', {}, age=False, trace_sessions=(aborted_sid,))
+    crash_clean_src = tmp_path / 'crash-clean-src'
+    (crash_clean_src / 'crash-clean').mkdir(parents=True)
+    (crash_clean_src / 'crash-clean' / 'memo.md').write_text('clean', encoding='utf-8')
+    crash_drafts.collect(crash_clean_src, 's01', {}, age=False, trace_sessions=(parent_sid,))
+    orig_rmtree = shutil.rmtree
+    with patch('harness.curator.containers.shutil.rmtree', side_effect=OSError('simulated crash before unlink')):
+        with pytest.raises(OSError, match='simulated crash before unlink'):
+            crash_drafts.invalidate_sessions({aborted_sid})
+    # Mid-crash: both directories are valid to the spectator (unrelated draft stays visible!).
+    mid_resp = viewer_drafts((('crash', crash_repo.state),), 'crash', 0, 20, None)
+    assert mid_resp['source_status'] == 'available'
+    assert any(r['id'] == 'crash-clean' and r['bucket'] == 'active' for r in mid_resp['items'])
+    assert any(r['id'] == 'crash-tainted' and r['bucket'] == 'archived' and r['state'] == 'abandoned'
+               for r in mid_resp['items'])
+    # Retry completes removal of active directory idempotently.
+    assert crash_drafts.invalidate_sessions({aborted_sid}) == ['crash-tainted']
+    assert not (crash_drafts.root / 'crash-tainted').exists()
+    assert (crash_drafts.archive / 'crash-tainted' / 'manifest.json').is_file()
+    _ = orig_rmtree

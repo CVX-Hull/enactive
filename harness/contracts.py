@@ -129,6 +129,7 @@ CURATOR_GATE = 'curator-gate/3'
 CURATOR_COVERAGE = 'curator-coverage/2'
 CONTAINER_INDEX = 'container-index/1'
 CONTAINER_MANIFEST = 'container-manifest/1'
+CURATOR_DRAFT_MANIFEST = 'curator-draft-manifest/2'
 
 CONTRACTS: dict[str, str] = dict(
     SPECTATOR_VIEW=SPECTATOR_VIEW,
@@ -169,6 +170,7 @@ CONTRACTS: dict[str, str] = dict(
     CURATOR_COVERAGE=CURATOR_COVERAGE,
     CONTAINER_INDEX=CONTAINER_INDEX,
     CONTAINER_MANIFEST=CONTAINER_MANIFEST,
+    CURATOR_DRAFT_MANIFEST=CURATOR_DRAFT_MANIFEST,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
