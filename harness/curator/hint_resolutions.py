@@ -75,8 +75,14 @@ def _reject_legacy_editorial_layout(state: Path) -> None:
             raise ValueError(f'Unsupported legacy editorial layout at {legacy}; expected {EDITORIAL}/ generation')
 
 
-def read_history(state: Path) -> bytes:
+def validate_editorial_generation(state: Path) -> None:
+    """Reject legacy editorial layouts or unversioned `.editorial/` generations before reading or publishing."""
     _reject_legacy_editorial_layout(state)
+    _baseline_history_rows(state)
+
+
+def read_history(state: Path) -> bytes:
+    validate_editorial_generation(state)
     generation = state / EDITORIAL
     return (generation / LEDGER).read_bytes() if generation.exists() else b''
 
@@ -107,7 +113,7 @@ def validate_queue(queue: dict) -> dict:
 
 
 def read_queue(state: Path) -> dict:
-    _reject_legacy_editorial_layout(state)
+    validate_editorial_generation(state)
     generation = state / EDITORIAL
     if not generation.exists():
         return dict(schema=DELAYED_OUTCOME_QUEUE, max_open=MAX_OPEN, max_history=MAX_HISTORY,

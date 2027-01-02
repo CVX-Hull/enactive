@@ -538,45 +538,56 @@ class Lineage:
             else:
                 boundary.atomic_sidecar(record_path, record_bytes, durable=True)
             if curator_target is not None:
+                from contextlib import ExitStack
+                from harness.curator import gate
+                from harness.curator.knowledge import KnowledgeError
                 repo, target_version, lineage_label = curator_target
                 curator_done_path = recoveries / f'{claim["claim_id"]}.curator-done.json'
-                if boundary._present(curator_done_path):
-                    done = boundary.read_json_object(curator_done_path, 'lineage-recovery-curator-done/1')
-                    expected_keys = {
-                        'schema', 'claim_id', 'session', 'target_version',
-                        'restored_version', 'restored_commit', 'status',
-                    }
-                    if (set(done) != expected_keys
-                            or done['claim_id'] != claim['claim_id']
-                            or done['session'] != claim['session']
-                            or done['target_version'] != target_version):
-                        raise ValueError('Existing curator recovery completion record differs from this claim')
-                    from harness.curator import gate
-                    from harness.curator.knowledge import KnowledgeError
+                with ExitStack() as stack:
                     try:
-                        gate.verify_recovery_tag(
-                            repo, done['restored_version'], done['restored_commit'],
-                            claim['claim_id'], status=done['status'], session_id=claim['session'],
-                        )
+                        stack.enter_context(gate.hold_repository_lock(repo))
                     except KnowledgeError as exc:
-                        raise ValueError(f'Curator recovery completion verification failed: {exc}') from exc
-                    boundary.sync_directory(recoveries)
-                else:
-                    restored_version, restored_commit, status = self._execute_aborted_curator_restore(
-                        repo, target_version, claim['session'], lineage_label, claim['claim_id'],
-                    )
-                    curator_done_payload = (canonical(dict(
-                        schema='lineage-recovery-curator-done/1',
-                        claim_id=claim['claim_id'],
-                        session=claim['session'],
-                        target_version=target_version,
-                        restored_version=restored_version,
-                        restored_commit=restored_commit,
-                        status=status,
-                    ), sort_keys=True) + '\n').encode()
-                    boundary.atomic_sidecar(curator_done_path, curator_done_payload, durable=True)
-            self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, aborted_sha, False)
-            self._write_head(dict(head, claim=None))
+                        raise ValueError(f'Curator recovery lock failed: {exc}') from exc
+                    if boundary._present(curator_done_path):
+                        done = boundary.read_json_object(curator_done_path, 'lineage-recovery-curator-done/1')
+                        expected_keys = {
+                            'schema', 'claim_id', 'session', 'target_version',
+                            'restored_version', 'restored_commit', 'status',
+                        }
+                        if (set(done) != expected_keys
+                                or done['claim_id'] != claim['claim_id']
+                                or done['session'] != claim['session']
+                                or done['target_version'] != target_version):
+                            raise ValueError('Existing curator recovery completion record differs from this claim')
+                        try:
+                            gate.verify_recovery_tag(
+                                repo, done['restored_version'], done['restored_commit'],
+                                claim['claim_id'], status=done['status'], session_id=claim['session'],
+                                _locked=True,
+                            )
+                        except KnowledgeError as exc:
+                            raise ValueError(f'Curator recovery completion verification failed: {exc}') from exc
+                        boundary.sync_directory(recoveries)
+                    else:
+                        restored_version, restored_commit, status = self._execute_aborted_curator_restore(
+                            repo, target_version, claim['session'], lineage_label, claim['claim_id'],
+                            _locked=True,
+                        )
+                        curator_done_payload = (canonical(dict(
+                            schema='lineage-recovery-curator-done/1',
+                            claim_id=claim['claim_id'],
+                            session=claim['session'],
+                            target_version=target_version,
+                            restored_version=restored_version,
+                            restored_commit=restored_commit,
+                            status=status,
+                        ), sort_keys=True) + '\n').encode()
+                        boundary.atomic_sidecar(curator_done_path, curator_done_payload, durable=True)
+                    self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, aborted_sha, False)
+                    self._write_head(dict(head, claim=None))
+            else:
+                self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, aborted_sha, False)
+                self._write_head(dict(head, claim=None))
             return dict(action='recovered_aborted', **record)
 
     def _prepare_aborted_curator(self, config: dict, run_dir: Path, profile: dict):
@@ -620,6 +631,7 @@ class Lineage:
     @staticmethod
     def _execute_aborted_curator_restore(
         repo, target: str, session_id: str, lineage_label: str | None, claim_id: str,
+        *, _locked: bool = False,
     ) -> tuple[str, str, str]:
         from harness.curator import gate
         from harness.curator.knowledge import KnowledgeError
@@ -627,6 +639,7 @@ class Lineage:
         try:
             verdict = gate.restore_aborted_session(
                 repo, target=target, session_id=session_id, lineage=lineage_label, claim_id=claim_id,
+                _locked=_locked,
             )
             status = verdict.get('status')
             if status not in ('published', 'unchanged'):

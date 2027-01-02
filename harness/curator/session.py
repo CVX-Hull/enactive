@@ -402,6 +402,7 @@ def run_session(repo: Repository, trace_sessions: list[Path], config: SessionCon
     cleanup: list[str] = []
     try:
         gate_journal(repo)
+        hint_resolutions.validate_editorial_generation(repo.state)
         record_dir.mkdir(parents=True)
         if projector is None:
             def projector(sessions, out):

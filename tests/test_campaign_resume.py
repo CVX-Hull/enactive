@@ -928,6 +928,7 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
     'pre-admission-newer-version', 'large-delivered-knowledge',
     'torn-gate-journal', 'complete-unsupported-gate-row', 'crash-between-renames-after-curator',
     'curator-done-missing-tag', 'curator-done-operator-restored-aborted',
+    'crash-before-curator-done-then-clean-publish', 'curator-lock-held-through-claim-clear',
     'missing-repo-null-delivered', 'missing-trace-sessions-trailer', 'missing-editorial-history',
     'unpublished-foreign-editorial-does-not-block',
     'retry-after-own-restore', 'two-successive-recoveries',
@@ -1291,6 +1292,43 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
             resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
         assert lineage.read()[0]['claim'] is not None
         return
+    if mode == 'crash-before-curator-done-then-clean-publish':
+        # Crash after curator rollback completes (v3 tagged) but before curator-done.json is written,
+        # then another curator publishes clean v4; retry must revalidate v3..v4 cleanly and complete recovery.
+        first = gate.restore_aborted_session(
+            repo, target='v1', session_id=aborted_session, lineage='l', claim_id=binding['claim_id'],
+        )
+        assert first['status'] == 'published' and first['version'] == 'v3'
+        assert publish('v3', 'later-clean', 'later-clean-fact', 'Clean fact after crash', 'ee' * 16, 'other', 3, None) == 'v4'
+        result = resume.recover_aborted_cli(run, 'Retry after pre-marker crash and clean v4', root=tmp_path)
+        assert result['action'] == 'recovered_aborted'
+        assert repo.published() == 'v4'
+        assert lineage.read()[0]['claim'] is None
+        assert (userdir / 'save/parent').read_bytes() == b'clean'
+        return
+    if mode == 'curator-lock-held-through-claim-clear':
+        # Verify the curator repository writer lock stays held during userdir restore and claim clearing.
+        import fcntl
+        lock_observed = []
+        orig_restore = lineage_head.Lineage._restore_aborted_userdir
+        def check_locked_restore(u, archive, snapshot, save_sha, a_sha, recorded):
+            with (repo.state / 'lock').open('a') as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    lock_observed.append(False)
+                    fcntl.flock(probe, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    lock_observed.append(True)
+            orig_restore(u, archive, snapshot, save_sha, a_sha, recorded)
+        lineage_head.Lineage._restore_aborted_userdir = staticmethod(check_locked_restore)
+        try:
+            result = resume.recover_aborted_cli(run, 'Verify curator lock held through claim clear', root=tmp_path)
+        finally:
+            lineage_head.Lineage._restore_aborted_userdir = staticmethod(orig_restore)
+        assert result['action'] == 'recovered_aborted'
+        assert lock_observed == [True]
+        assert lineage.read()[0]['claim'] is None
+        return
     if mode == 'missing-repo-null-delivered':
         # Even when frozen delivered-knowledge.json has version=None, a configured curator
         # must still have its v0 repository present for recovery.
@@ -1332,6 +1370,10 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         q0 = hint_resolutions.read_queue(repo.state)
         curator_session._commit_editorial(repo.state, [], q0, trace_sessions=(aborted_session,))
         (repo.state / hint_resolutions.EDITORIAL / hint_resolutions.BASELINE_HISTORY).unlink()
+        with pytest.raises(ValueError, match='Unsupported editorial generation: missing history.json'):
+            hint_resolutions.read_history(repo.state)
+        with pytest.raises(ValueError, match='Unsupported editorial generation: missing history.json'):
+            hint_resolutions.read_queue(repo.state)
         with pytest.raises(ValueError, match='Unsupported editorial generation: missing history.json'):
             resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
         return

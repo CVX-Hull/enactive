@@ -35,7 +35,7 @@ lineage. Preserve the previous stores as sealed evidence. Build new exports thro
 | Curator store and submissions | `curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3` |
 | Curator host and runner | `curator-window-store/1`, `curator-host/3`, `curator-runner-config/5`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/4`, `curator-runner-examined/3` |
 | Delivery and reads | `delivered-knowledge/7`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/3`, `player-source-availability/1`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
-| Editorial state | `player-hint/2`, `hint-resolution/2`, `curator-hint-resolutions/1`, `delayed-outcome-queue/1` |
+| Editorial state | `player-hint/2`, `hint-resolution/2`, `curator-hint-resolutions/1`, `delayed-outcome-queue/1`, `curator-editorial-history/1` |
 | Computer boundary | `computer-session/3`, `computer-request/4`, `computer-operation/3`, `computer-start/2`, `computer-ready/3`, `computer-status/4`, `player-journal/3`, `native-diagnostics/2` |
 | Closure and spectator | `campaign-receipt/11`, `save-manifest/2`, `player-driver/12`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/18`, `trace-projection/4` |
 | Evaluation records | `dev-run/5`, `run-metrics/3`, `evaluation-record/2`, `offline-replay-manifest/2` |
@@ -96,7 +96,10 @@ the head under the shared preparation lock; see the
 Both ordinary Resume and [aborted successor recovery](campaign-run.md#recovering-an-aborted-successor)
 require the current non-genesis checkpoint's verified snapshot. Its digest covers
 directory and file rows. Live paths reject `lineage-head/4` and older heads.
-Aborted recovery requires current native shutdown diagnostics. Preserve retired
-heads and diagnostics with their sealed evidence.
+Aborted recovery requires current native shutdown diagnostics. Live curator runner readiness,
+standalone curator session admission, and aborted recovery validate `.editorial/history.json`
+(`curator-editorial-history/1`) before any model call or publication and refuse unversioned or
+missing editorial history rather than migrating it in place. Preserve retired heads, editorial
+generations, and diagnostics with their sealed evidence.
 
 [Operations index](../runbook.md).

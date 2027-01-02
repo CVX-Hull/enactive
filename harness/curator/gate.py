@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 import fcntl
@@ -455,8 +456,68 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
         return result
 
 
+@contextmanager
+def hold_repository_lock(repo: Repository) -> Iterator[None]:
+    """Hold the repository's non-blocking exclusive writer lock for the duration of a recovery step."""
+    repo.state.mkdir(parents=True, exist_ok=True)
+    with (repo.state / 'lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise KnowledgeError('Another curator session holds this repository') from error
+        yield
+
+
+def _verify_clean_after_recovery(repo: Repository, snapshots: Mapping[str, dict[str, bytes]],
+                                 recovery_version: str, session_id: str) -> None:
+    """Verify no tag after `recovery_version`, live fact, or editorial state reintroduced `session_id`."""
+    current = repo.published()
+    version_num = int(recovery_version[1:])
+    current_num = int(current[1:])
+    if current_num < version_num:
+        raise ValueError(f'Current curator version {current} precedes recovery tag {recovery_version}')
+    aborted_versions: set[str] = set()
+    for num in range(1, version_num + 1):
+        ver = f'v{num}'
+        msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
+        if tagged_restore(msg)[0] is not None:
+            continue
+        trace_sessions = _tagged_trace_sessions(msg)
+        if trace_sessions is not None and session_id in trace_sessions:
+            aborted_versions.add(ver)
+    for num in range(version_num + 1, current_num + 1):
+        ver = f'v{num}'
+        msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
+        restored_target = tagged_restore(msg)[0]
+        if restored_target is not None:
+            if restored_target in aborted_versions:
+                raise ValueError(
+                    f'Curator recovery invalidated: {ver} restored aborted version {restored_target}')
+            continue
+        trace_sessions = _tagged_trace_sessions(msg)
+        if trace_sessions is None:
+            raise ValueError(
+                f'Curator recovery invalidated: {ver} lacks required trace-sessions attribution')
+        if session_id in trace_sessions:
+            raise ValueError(
+                f'Curator recovery invalidated: {ver} attributes new publication to aborted session {session_id}')
+    session_prefix = f'{session_id}-'
+    for row in parse_records(snapshots[current]['facts.jsonl']):
+        if row.get('record') != 'fact':
+            continue
+        if row.get('published_in') in aborted_versions:
+            raise ValueError(
+                f'Curator recovery invalidated: current {current} contains fact from aborted version '
+                f'{row.get("published_in")}')
+        if any(isinstance(c, str) and c.startswith(session_prefix) for c in (row.get('citations') or ())):
+            raise ValueError(
+                f'Curator recovery invalidated: current {current} cites aborted session {session_id}')
+    hint_resolutions.verify_aborted_editorial_clean(repo.state, session_id, aborted_versions)
+
+
 def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
-                            lineage: str | None = None, claim_id: str | None = None) -> dict:
+                            lineage: str | None = None, claim_id: str | None = None,
+                            _locked: bool = False) -> dict:
     """Atomically verify that every publication after `target` came only from `session_id`
     (with no intervening operator restore or foreign provenance change) and restore `target`
     while holding the repository writer lock."""
@@ -467,11 +528,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
     if claim_id is not None and (not isinstance(claim_id, str) or not claim_id.strip()):
         raise KnowledgeError('restore claim_id must be a non-empty string')
     repo.state.mkdir(parents=True, exist_ok=True)
-    with (repo.state / 'lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise KnowledgeError('Another curator session holds this repository') from error
+    with (nullcontext() if _locked else hold_repository_lock(repo)):
         position = len(_recovered_journal(repo)) + 1
         current = repo.published()
         snapshots, _, _, _ = _history(repo)
@@ -528,6 +585,16 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                         if num == current_num and target_files == current_files:
                             already_restored = True
                             break
+                        if snapshots[ver] == target_files:
+                            try:
+                                _verify_clean_after_recovery(repo, snapshots, ver, session_id)
+                            except ValueError as error:
+                                raise KnowledgeError(str(error)) from error
+                            return dict(
+                                schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
+                                base_version=current, restored_from=effective_target, version=ver,
+                                submission=None, session=None, from_drafts=[], diagnostics=[], restore=None,
+                            )
                         raise KnowledgeError(f'{ver}: subsequent publication followed recovery restore for claim {claim_id}')
                     raise KnowledgeError(f'{ver}: intervening restore cannot be overwritten by aborted-session recovery')
                 trace_sessions = _tagged_trace_sessions(msg)
@@ -613,16 +680,11 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
 
 
 def verify_recovery_tag(repo: Repository, version: str, commit: str, claim_id: str, *,
-                        status: str, session_id: str) -> None:
+                        status: str, session_id: str, _locked: bool = False) -> None:
     """Revalidate a previously persisted curator recovery tag, live tip, and editorial generation under lock."""
     if status not in ('published', 'unchanged'):
         raise ValueError(f'Invalid curator recovery completion status: {status!r}')
-    repo.state.mkdir(parents=True, exist_ok=True)
-    with (repo.state / 'lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise KnowledgeError('Another curator session holds this repository') from error
+    with (nullcontext() if _locked else hold_repository_lock(repo)):
         if not isinstance(version, str) or not isinstance(commit, str) or version not in repo._tags():
             raise ValueError(f'Curator recovery completion tag {version!r} is missing from repository')
         if repo.tag_commit(version) != commit:
@@ -632,48 +694,7 @@ def verify_recovery_tag(repo: Repository, version: str, commit: str, claim_id: s
             if _tagged_recovery_claim(message) != claim_id:
                 raise ValueError(f'Curator recovery completion tag {version!r} does not bind claim {claim_id}')
         snapshots, _, _, _ = _history(repo)
-        current = repo.published()
-        version_num = int(version[1:])
-        current_num = int(current[1:])
-        if current_num < version_num:
-            raise ValueError(f'Current curator version {current} precedes recovery tag {version}')
-        aborted_versions: set[str] = set()
-        for num in range(1, version_num + 1):
-            ver = f'v{num}'
-            msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
-            if tagged_restore(msg)[0] is not None:
-                continue
-            trace_sessions = _tagged_trace_sessions(msg)
-            if trace_sessions is not None and session_id in trace_sessions:
-                aborted_versions.add(ver)
-        for num in range(version_num + 1, current_num + 1):
-            ver = f'v{num}'
-            msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
-            restored_target = tagged_restore(msg)[0]
-            if restored_target is not None:
-                if restored_target in aborted_versions:
-                    raise ValueError(
-                        f'Curator recovery invalidated: {ver} restored aborted version {restored_target}')
-                continue
-            trace_sessions = _tagged_trace_sessions(msg)
-            if trace_sessions is None:
-                raise ValueError(
-                    f'Curator recovery invalidated: {ver} lacks required trace-sessions attribution')
-            if session_id in trace_sessions:
-                raise ValueError(
-                    f'Curator recovery invalidated: {ver} attributes new publication to aborted session {session_id}')
-        session_prefix = f'{session_id}-'
-        for row in parse_records(snapshots[current]['facts.jsonl']):
-            if row.get('record') != 'fact':
-                continue
-            if row.get('published_in') in aborted_versions:
-                raise ValueError(
-                    f'Curator recovery invalidated: current {current} contains fact from aborted version '
-                    f'{row.get("published_in")}')
-            if any(isinstance(c, str) and c.startswith(session_prefix) for c in (row.get('citations') or ())):
-                raise ValueError(
-                    f'Curator recovery invalidated: current {current} cites aborted session {session_id}')
-        hint_resolutions.verify_aborted_editorial_clean(repo.state, session_id, aborted_versions)
+        _verify_clean_after_recovery(repo, snapshots, version, session_id)
 
 
 def main() -> None:
