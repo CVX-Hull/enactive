@@ -30,6 +30,35 @@
       "cache_read": "0.025",
       "cache_write": "0.21",
       "added_note": "Added 2026-12-29 from live OpenRouter endpoints (route-refresh-1709); regular mistral/zdr rates with cache misses billed at input rate (50% promo excluded from bounds)."
+    },
+    "anthropic/claude-haiku-5.5": {
+      "input": "0.1",
+      "output": "0.5",
+      "cache_read": "0.01",
+      "cache_write": "0.2",
+      "long_prompt": {"min_prompt_tokens": 100000, "input": "0.5", "output": "2.5", "cache_read": "0.05", "cache_write": "1"},
+      "added_note": "Added 2027-01-01 from OpenRouter endpoints for the anthropic route."
+    },
+    "google/gemini-helium": {
+      "input": "1.5",
+      "output": "7.5",
+      "cache_read": "0.075",
+      "cache_write": "1.875",
+      "added_note": "Added 2027-01-01 for google-ai-studio. Includes the 2027-01-12 cache-write rate at 1.25 times input."
+    },
+    "google/gemini-4-hydrogen": {
+      "input": "1.5",
+      "output": "7.5",
+      "cache_read": "0.075",
+      "cache_write": "1.875",
+      "added_note": "Added 2027-01-01 for google-ai-studio. Includes the 2027-01-12 cache-write rate at 1.25 times input."
+    },
+    "moonshotai/kimi-k3.2-flash": {
+      "input": "0.3",
+      "output": "1.2",
+      "cache_read": "0.006",
+      "cache_write": "0.3",
+      "added_note": "Added 2027-01-01 from OpenRouter endpoints for fireworks, with cache misses billed at input."
     }
   }
 }

@@ -386,6 +386,7 @@ def _build_image_cap_manifest(
         'schema': MANIFEST_SCHEMA,
         'mode': 'image-cap',
         'id': 'img-cap-fixture',
+        'shared_session': False,
         'route': _synthetic_route(),
         'tools': _sample_tools(),
         'max_context_images': caps or [59, 30, 20],
@@ -409,6 +410,46 @@ def _build_image_cap_manifest(
     manifest_path = tmp_path / 'manifest.json'
     _write_json(manifest_path, manifest)
     return manifest_path, metadata, canonical_pngs
+
+
+@pytest.mark.parametrize('shared', [False, True])
+def test_image_cap_cold_continuations_share_affinity_only_when_enabled(tmp_path, shared):
+    path, _, _ = _build_image_cap_manifest(tmp_path, caps=[59, 30], wire_codec='none', cache_groups=['cold'])
+    manifest = strict_loads(path.read_text())
+    manifest['route']['model']['provider'] = 'openrouter'
+    moment = manifest['moments'][0]
+    manifest['moments'] = [dict(moment, id='s02-r380'), dict(moment, id='s02-r381')]
+    manifest['shared_session'] = shared
+    _write_json(path, manifest)
+
+    affinities = []
+
+    def respond(payload, headers, request_path):
+        affinities.append(headers['x-session-id'])
+        return StandInUpstream._default_responder(payload, headers, request_path)
+
+    result = run_replay(path, tmp_path / 'out', dry_run=True, standin_responder=respond)
+    assert [row['moment_id'] for row in result['results']] == ['s02-r380', 's02-r381'] * 2
+    assert all(row['http_status'] == 200 and not row['is_primer'] for row in result['results'])
+    assert len(set(affinities)) == (2 if shared else 4)
+    assert (affinities[0] == affinities[1]) is bool(shared)
+    assert (affinities[2] == affinities[3]) is bool(shared)
+    assert affinities[0] != affinities[2]
+
+
+def test_image_cap_shared_session_requires_a_boolean(tmp_path):
+    path, _, _ = _build_image_cap_manifest(tmp_path)
+    manifest = strict_loads(path.read_text())
+    _write_json(path, dict(manifest, shared_session=1))
+    with pytest.raises(ReplayError, match='shared_session must be a boolean'):
+        load_manifest(path)
+    missing = {k: v for k, v in manifest.items() if k != 'shared_session'}
+    _write_json(path, missing)
+    with pytest.raises(ReplayError, match='shared_session must be a boolean'):
+        load_manifest(path)
+    _write_json(path, dict(manifest, schema='offline-replay-manifest/1'))
+    with pytest.raises(ReplayError, match='unsupported manifest schema'):
+        load_manifest(path)
 
 
 def _synthetic_live_provider() -> tuple[Provider, Price]:
@@ -754,7 +795,7 @@ def test_manifest_freeze_containment_and_single_read_verification(tmp_path: Path
 
     # Duplicate JSON keys rejected.
     dup = case_dir / 'dup.json'
-    dup.write_text('{"schema":"offline-replay-manifest/1","schema":"offline-replay-manifest/1"}', encoding='utf-8')
+    dup.write_text('{"schema":"offline-replay-manifest/2","schema":"offline-replay-manifest/2"}', encoding='utf-8')
     with pytest.raises(ReplayError, match='duplicate key'):
         load_manifest(dup)
 
@@ -1518,6 +1559,7 @@ def test_r2_multi_result_carrier_requires_digest_and_marker_passes_broker(tmp_pa
         'schema': MANIFEST_SCHEMA,
         'mode': 'image-cap',
         'id': 'broker-marker-ok',
+        'shared_session': False,
         'route': _synthetic_route(),
         'tools': _sample_tools(),
         'max_context_images': [1],
