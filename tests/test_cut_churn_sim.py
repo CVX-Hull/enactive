@@ -3719,22 +3719,52 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         finally:
             kv_ok.close()
         # Non-canonical file path (e.g. knowledge/./v1.json), extra keys, malformed versions,
+        # oversized safe-integer version (with matching file + digest), bare CR / unterminated final row,
         # lone-surrogate actor, and invalid delivered-knowledge/7 snapshots (even with matching digest)
-        # are all rejected cleanly without crashing, while literal U+2028 actor and integral 1.0 step pass.
+        # are all rejected cleanly without crashing, while literal U+2028 actor, integral 1.0 step, and
+        # an earlier valid v1 followed by a malformed duplicate v1 are accepted matching host.mjs.
+        big_v_doc = dict(kv_v1, version='v9007199254740992')
+        big_v_bytes = json.dumps(big_v_doc, separators=(',', ':')).encode('utf-8')
+        (kv_kdir / 'v9007199254740992.json').write_bytes(big_v_bytes)
+        big_v_entry = dict(
+            kv_entry, version='v9007199254740992',
+            file='knowledge/v9007199254740992.json', sha256=sha256(big_v_bytes).hexdigest(),
+        )
         for bad_entry in (
             dict(kv_entry, file='knowledge/./v1.json'),
             dict(kv_entry, extra='unexpected'),
             dict(kv_entry, version=1),
             dict(kv_entry, version='vabc'),
-            dict(kv_entry, version='v9007199254740992', file='knowledge/v9007199254740992.json'),
+            big_v_entry,
         ):
-            (kv_actor / 'knowledge-updates.jsonl').write_text(json.dumps(bad_entry) + '\n', encoding='utf-8')
+            (kv_actor / 'knowledge-updates.jsonl').write_bytes((json.dumps(bad_entry) + '\n').encode('utf-8'))
             kv_rej = SnapshotUpdateResolver.from_actor_dir(kv_actor)
             try:
                 assert kv_rej._knowledge_path(1) is None
                 assert kv_rej._knowledge_path(9007199254740992) is None
             finally:
                 kv_rej.close()
+        # Unterminated final row (no LF) and bare CR separator are ignored matching host.mjs:1733.
+        for raw_feed in (
+            json.dumps(kv_entry).encode('utf-8'),
+            (json.dumps(kv_entry) + '\r' + json.dumps(kv_entry)).encode('utf-8'),
+            (json.dumps(kv_entry) + '\r' + json.dumps(kv_entry) + '\n').encode('utf-8'),
+        ):
+            (kv_actor / 'knowledge-updates.jsonl').write_bytes(raw_feed)
+            kv_nl = SnapshotUpdateResolver.from_actor_dir(kv_actor)
+            try:
+                assert kv_nl._knowledge_path(1) is None
+            finally:
+                kv_nl.close()
+        # A malformed duplicate v1 row after a valid v1 row does NOT erase the already-verified v1.
+        (kv_actor / 'knowledge-updates.jsonl').write_bytes(
+            (json.dumps(kv_entry) + '\n' + json.dumps(dict(kv_entry, extra='bad')) + '\n').encode('utf-8'),
+        )
+        kv_dup = SnapshotUpdateResolver.from_actor_dir(kv_actor)
+        try:
+            assert kv_dup._knowledge_path(1) == kv_kdir / 'v1.json'
+        finally:
+            kv_dup.close()
         # Invalid coverage matching snapshot digest (lone surrogate in actor) is rejected by row validator.
         bad_cov_doc = dict(kv_v1, coverage=dict(schema='curator-coverage/2', session='s01', actor='\ud800', last_step=1))
         bad_cov_bytes = json.dumps(bad_cov_doc, separators=(',', ':')).encode('utf-8')

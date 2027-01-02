@@ -628,17 +628,23 @@ class SnapshotUpdateResolver:
         updates_path = directory / 'knowledge-updates.jsonl'
         if updates_path.is_file() and not updates_path.is_symlink():
             dir_resolved = directory.resolve()
-            invalid_versions: set[int] = set()
             try:
-                lines = updates_path.read_text(encoding='utf-8').split('\n')
+                raw_updates = updates_path.read_bytes()
             except OSError:
+                raw_updates = b''
+            last_lf = raw_updates.rfind(b'\n')
+            if last_lf >= 0:
+                try:
+                    lines = raw_updates[:last_lf].decode('utf-8').split('\n')
+                except UnicodeDecodeError:
+                    lines = raw_updates[:last_lf].decode('utf-8', errors='replace').split('\n')
+            else:
                 lines = []
             hex40_re = re.compile(r'^[0-9a-f]{40}\Z')
             hex64_re = re.compile(r'^[0-9a-f]{64}\Z')
             entry_keys = frozenset({'commit', 'coverage', 'file', 'repository_id', 'schema', 'sha256', 'version'})
 
             for raw_line in lines:
-                raw_line = raw_line.strip('\r')
                 if not raw_line.strip():
                     continue
                 try:
@@ -662,14 +668,8 @@ class SnapshotUpdateResolver:
                         or not isinstance(exp_commit, str) or not hex40_re.fullmatch(exp_commit)
                         or not isinstance(exp_repo, str) or not hex40_re.fullmatch(exp_repo)
                         or not valid_knowledge_coverage(exp_cov)):
-                    invalid_versions.add(ver_num)
-                    knowledge_files.pop(ver_num, None)
-                    knowledge_entries.pop(ver_num, None)
                     continue
                 if opening_repo_id is not None and exp_repo != opening_repo_id:
-                    invalid_versions.add(ver_num)
-                    knowledge_files.pop(ver_num, None)
-                    knowledge_entries.pop(ver_num, None)
                     continue
                 k_dir = directory / 'knowledge'
                 target = k_dir / f'{ver_str}.json'
@@ -688,13 +688,9 @@ class SnapshotUpdateResolver:
                             or doc.get('coverage') != exp_cov):
                         raise ValueError('entry mismatch')
                 except (OSError, UnicodeDecodeError, ValueError):
-                    invalid_versions.add(ver_num)
-                    knowledge_files.pop(ver_num, None)
-                    knowledge_entries.pop(ver_num, None)
                     continue
-                if ver_num not in invalid_versions:
-                    knowledge_files[ver_num] = target
-                    knowledge_entries[ver_num] = entry
+                knowledge_files[ver_num] = target
+                knowledge_entries[ver_num] = entry
         working_state_files: dict[int, Path] = {}
         commits_dir = run / 'working-state-commits'
         if commits_dir.is_dir():
