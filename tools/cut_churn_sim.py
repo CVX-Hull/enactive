@@ -72,10 +72,15 @@ _HEX64 = re.compile(r'^[a-f0-9]{64}$')
 
 def _utf16_slice(text: str, limit: int) -> str:
     """Mirror JavaScript String.prototype.slice(0, limit) in UTF-16 code units."""
-    raw = text.encode('utf-16-le')
+    raw = text.encode('utf-16-le', errors='surrogatepass')
     if len(raw) // 2 <= limit:
         return text
     return raw[:limit * 2].decode('utf-16-le', errors='surrogatepass')
+
+
+def _to_well_formed(text: str) -> str:
+    """Mirror JavaScript String.prototype.toWellFormed(): replace lone surrogates with U+FFFD."""
+    return re.sub(r'[\ud800-\udfff]', '\ufffd', text)
 
 
 def _js_json_dumps(value) -> str:
@@ -158,7 +163,7 @@ class _RecurrenceTracker:
         self.window.append({
             'shape': '|'.join(tokens_list),
             'isMulti': len(set(non_wait)) > 1,
-            'intent': _utf16_slice(intent, 80) if isinstance(intent, str) else None,
+            'intent': _to_well_formed(_utf16_slice(intent, 80)) if isinstance(intent, str) else None,
             'sourceDigest': source_digest,
         })
         if len(self.window) > RECURRENCE_WINDOW:
@@ -173,7 +178,7 @@ class _RecurrenceTracker:
             return None
         self.cooldown = RECURRENCE_WINDOW
         return {
-            'shapes': [[_utf16_slice(shape, 70), count] for shape, count in top],
+            'shapes': [[_to_well_formed(_utf16_slice(shape, 70)), count] for shape, count in top],
             'intents': list(dict.fromkeys(row['intent'] for row in self.window if row['intent']))[-2:],
             'source_digests': list(dict.fromkeys(row['sourceDigest'] for row in self.window if row['sourceDigest']))[-2:],
         }
@@ -1822,6 +1827,7 @@ class Projection:
     uncovered: int = 0
     prior_usage: int = 0
     uncertain_updates: int = 0
+    missing_briefing: bool = False
     tail_steps: dict = field(default_factory=dict)
 
     @property
@@ -2074,9 +2080,10 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
         else resolved_briefing_payload
     )
     indeterminate_trial = False
+    missing_briefing_trial = False
 
     def trial(end):
-        nonlocal indeterminate_trial
+        nonlocal indeterminate_trial, missing_briefing_trial
         uncovered = max(0, end - max_covered)
         # Mirror host.mjs planRequest for a cut trial: check representsUpdate on prior updates,
         # carry unrepresented updates at most once, strip resettable notice lines from surviving
@@ -2116,15 +2123,23 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
             reuse_recorded=can_reuse_recorded_cut,
         )
         cont_chars = _continuity_notice_chars(boundary, end, len(turns))
+        trial_missing_briefing = False
+        can_use_synthetic_fresh = (
+            boundary.fresh_briefing > 0
+            and not history.has_detector_trace
+            and not (callable(cut_briefing_payload_resolver) or callable(cut_briefing_resolver))
+        )
         if recorded_cut_matches:
             trial_briefing = boundary.fresh_briefing
         elif effective_briefing_chars is not None:
             # Mirror host.mjs:2499: briefingTokens = estimateMessageTokens(`${continuityNotice}\n\n${fresh.text}`).
             trial_briefing = tokens(cont_chars + 2 + effective_briefing_chars)
-        elif boundary.fresh_briefing > 0:
+        elif can_use_synthetic_fresh:
             trial_briefing = max(tokens(cont_chars + 2), boundary.fresh_briefing)
         else:
             trial_briefing = tokens(cont_chars + 2)
+            trial_missing_briefing = True
+            missing_briefing_trial = True
         base = project(history, turns, end,
                        cut_preamble(history, boundary, end, uncovered,
                                     start=start, last_cut_version=last_cut_version,
@@ -2136,7 +2151,10 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
         with_tail, trial_steps = attach_tail(history, turns, base, kept, reset_steps, fresh_events,
                                              arm=arm, held=trial_held, fresh=True,
                                              control_active=boundary.control_active)
-        return replace(with_tail, uncertain_updates=uncertain_updates, tail_steps=trial_steps)
+        return replace(
+            with_tail, uncertain_updates=uncertain_updates,
+            missing_briefing=trial_missing_briefing, tail_steps=trial_steps,
+        )
 
     def search(first, last, normal_start, normal, best_effort_any=False):
         best_effort = rescue = None
@@ -2171,9 +2189,11 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
     if plan is not None:
         return plan, (), None, ('cut', result, plan.start - start, plan.uncovered)
     if not demand:
-        return replace(original, uncertain_updates=int(indeterminate_trial)), demand, None, None
+        return replace(original, uncertain_updates=int(indeterminate_trial),
+                       missing_briefing=missing_briefing_trial), demand, None, None
     reason = 'uncovered' if not eligible else 'below-min-free' if eligible < minimum else 'insufficient-cover'
-    return replace(original, uncertain_updates=int(indeterminate_trial)), demand, search_key, ('held-back', reason, 0, 0)
+    return replace(original, uncertain_updates=int(indeterminate_trial),
+                   missing_briefing=missing_briefing_trial), demand, search_key, ('held-back', reason, 0, 0)
 
 
 def wire_parts(history, turns, plan, encodings):
@@ -2839,6 +2859,10 @@ def simulate(history, encodings, arm, calibration):
         if uncertain_at_boundary:
             indeterminate_from = boundary.request_id
             indeterminate_reason = 'missing-cut-changes-since'
+            break
+        if plan.missing_briefing:
+            indeterminate_from = boundary.request_id
+            indeterminate_reason = 'missing-cut-briefing'
             break
         if event is not None and event[0] == 'held-back':
             edge = (event[1], active_boundary.coverage[1])

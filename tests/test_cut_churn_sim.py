@@ -22,8 +22,8 @@ def operation_id(number):
     return f'{number:032x}'
 
 
-def boundary(covered=None, *, disabled=False):
-    return Boundary('request-1', None, [], [], [], (1, covered), 1, 1, disabled, 0, {}, 0, 0)
+def boundary(covered=None, *, disabled=False, fresh_briefing=10):
+    return Boundary('request-1', None, [], [], [], (1, covered), 1, 1, disabled, fresh_briefing, {}, 0, 0)
 
 
 def image_turns(count, *, wire_size=100, images_per_turn=1):
@@ -1607,26 +1607,31 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
 
         # 27. Successive simulated cuts carry forward advanceWorkingStateCut state on the same recorded ordinal:
         # revision=8 -> 9 fits in 16,384 bytes (Cut 1 succeeds), while 9 -> 10 overflows 16,384 bytes (Cut 2 holds back).
+        from tools.knowledge_export import empty as empty_k_27
         board_8 = {**base_ws, 'cut_count': 8, 'revision': 8}
         assert len(json.dumps(board_8, separators=(',', ':')).encode('utf-8')) == 16384
         (actor_dir / 'working-state.json').write_text(json.dumps(board_8, separators=(',', ':')), encoding='utf-8')
+        (actor_dir / 'delivered-knowledge.json').write_text(
+            json.dumps(dict(empty_k_27(), version='v1', commit='1' * 40, repository_id='2' * 40)),
+            encoding='utf-8',
+        )
         ws_res2 = SnapshotUpdateResolver.from_actor_dir(actor_dir)
         try:
             two_cut_trace = replace(
-                history(hard_limit=5_000),
+                history(hard_limit=14_000),
                 route=dict(
                     max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
-                    model=dict(contextWindow=9_000, maxTokens=4_000,
+                    model=dict(contextWindow=18_000, maxTokens=4_000,
                                cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
                 ),
                 update_resolver=ws_res2,
                 boundaries=[
                     replace(boundary(), request_id='req-2c-1', version=1, commit_ordinal=8,
-                            turn=Turn([], (operation_id(1),), 14_000, []), attempts=wm_attempts),
+                            turn=Turn([], (operation_id(1),), 28_000, []), attempts=[]),
                     replace(boundary(operation_id(1)), request_id='req-2c-2', version=1, commit_ordinal=8,
-                            turn=Turn([], (operation_id(2),), 14_000, []), attempts=wm_attempts),
+                            turn=Turn([], (operation_id(2),), 28_000, []), attempts=[]),
                     replace(boundary(operation_id(2)), request_id='req-2c-3', version=1, commit_ordinal=8,
-                            turn=Turn([], (operation_id(3),), 14_000, []), attempts=wm_attempts),
+                            turn=Turn([], (operation_id(3),), 28_000, []), attempts=[]),
                 ],
             )
             two_cut_res = simulate(two_cut_trace, {}, (59, 10), wm_cal)
@@ -1670,17 +1675,21 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         ws_ok_res2 = SnapshotUpdateResolver.from_actor_dir(actor_dir)
         try:
             rec_refusal_boundaries = [
-                replace(b, commit_ordinal=9, recorded_cut=dict(outcome='held-back', reason='working-state-cut-invalid'))
+                replace(
+                    b, commit_ordinal=9, attempts=[],
+                    turn=Turn([], b.turn.operations, 28_000, []) if b.turn is not None else None,
+                    recorded_cut=dict(outcome='held-back', reason='working-state-cut-invalid'),
+                )
                 for b in sr_trace.boundaries
             ]
             override_res = simulate(
-                replace(sr_trace, update_resolver=ws_ok_res2, boundaries=rec_refusal_boundaries),
+                replace(sr_trace, hard_limit=14_000, update_resolver=ws_ok_res2, boundaries=rec_refusal_boundaries),
                 {}, (59, 10), wm_cal,
             )
             assert override_res['cuts'] == {'rescue': 1}
             assert override_res['held_back'] == {}
             no_board_res = simulate(
-                replace(sr_trace, update_resolver=None, boundaries=rec_refusal_boundaries),
+                replace(sr_trace, hard_limit=14_000, update_resolver=None, boundaries=rec_refusal_boundaries),
                 {}, (59, 10), wm_cal,
             )
             assert no_board_res['cuts'] == {}
@@ -3168,3 +3177,30 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert ps_tails
         kinds = [k for k, _ in ps_tails[-1].lines]
         assert kinds.index('premise-degraded') < kinds.index('stall-detected')
+
+        # 76. Split surrogate on UTF-16 slice in _RecurrenceTracker does not crash and matches host toWellFormed().
+        rt_split = _RecurrenceTracker()
+        split_cue = None
+        for _ in range(12):
+            split_cue = rt_split.record(
+                [dict(type='key', key='e'), dict(type='text', text='a' * 23 + '🧭')],
+                'i' * 79 + '🧭',
+                '0123456789ab',
+            )
+        assert split_cue is not None
+        assert split_cue['shapes'] == [['k::e|t:' + 'a' * 23 + '\ufffd', 12]]
+        assert split_cue['intents'] == ['i' * 79 + '\ufffd']
+
+        # 77. Missing replacement briefing size on a cut marks the comparison indeterminate (missing-cut-briefing)
+        # instead of pricing only the continuity notice and turning a capacity stop into a reported cut.
+        mb_trace = history(hard_limit=5_000)
+        mb_first = Turn([], (operation_id(1),), 14_000, [])
+        mb_second = Turn([], (operation_id(2),), 15_400, [])
+        mb_trace.boundaries = [
+            replace(boundary(fresh_briefing=0), request_id='mb-1', turn=mb_first),
+            replace(boundary(operation_id(1), fresh_briefing=0), request_id='mb-2', turn=mb_second),
+        ]
+        mb_res = simulate(mb_trace, {}, (59, 10), None)
+        assert mb_res['comparison_status'] == 'indeterminate'
+        assert mb_res['indeterminate_reason'] == 'missing-cut-briefing'
+        assert mb_res['indeterminate_from'] == 'mb-2'
