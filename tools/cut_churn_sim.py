@@ -173,9 +173,11 @@ for await (const line of rl) {
 class SnapshotUpdateResolver:
     """Reconstruct host.mjs updateDelivery notices from sealed delivered-knowledge/7 snapshots."""
 
-    def __init__(self, knowledge_files: dict[int, Path], working_state_files: dict[int, Path]):
+    def __init__(self, knowledge_files: dict[int, Path], working_state_files: dict[int, Path],
+                 *, opening_ordinal: int = 0):
         self.knowledge_files = dict(knowledge_files)
         self.working_state_files = dict(working_state_files)
+        self.opening_ordinal = opening_ordinal
         self._cache: dict[tuple[int, int, int], tuple[list, tuple] | None] = {}
         self._changes_since_cache: dict[tuple[int, int, int], dict | None] = {}
         self._proc: subprocess.Popen | None = None
@@ -213,10 +215,33 @@ class SnapshotUpdateResolver:
                     except (OSError, ValueError):
                         pass
                     working_state_files[ordinal] = path
-        for candidate in (run / 'working-state.json', directory / 'working-state.json'):
-            if candidate.is_file():
-                working_state_files.setdefault(0, candidate)
-        return cls(knowledge_files, working_state_files)
+        def _ws_ordinal(path: Path) -> int:
+            try:
+                doc = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                return 0
+            if isinstance(doc, dict):
+                if type(doc.get('ordinal')) is int:
+                    return doc['ordinal']
+                if type(doc.get('revision')) is int:
+                    return doc['revision']
+                state = doc.get('state')
+                if isinstance(state, dict) and type(state.get('revision')) is int:
+                    return state['revision']
+            return 0
+
+        opening_ordinal = 0
+        actor_ws = directory / 'working-state.json'
+        run_ws = run / 'working-state.json'
+        if actor_ws.is_file():
+            opening_ordinal = _ws_ordinal(actor_ws)
+            working_state_files[opening_ordinal] = actor_ws
+            if run_ws.is_file():
+                working_state_files.setdefault(_ws_ordinal(run_ws), run_ws)
+        elif run_ws.is_file():
+            opening_ordinal = _ws_ordinal(run_ws)
+            working_state_files.setdefault(opening_ordinal, run_ws)
+        return cls(knowledge_files, working_state_files, opening_ordinal=opening_ordinal)
 
     def _ensure_proc(self) -> subprocess.Popen:
         if self._proc is None or self._proc.poll() is not None:
@@ -537,7 +562,7 @@ def split_context(blocks, prior_turns=()):
     return head, turns, tail
 
 
-def reconstruct(actor, assignment_chars=None, mcp=None):
+def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordinal=0):
     """Join complete logical request boundaries using physical attempt IDs."""
     starts, groups = {}, defaultdict(list)
     for event in actor.events:
@@ -579,7 +604,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
     narrations, cuts, estimates, images = {}, {}, {}, {}
     staged = {}
     revision = 0
-    commit_ordinal = 0
+    commit_ordinal = initial_commit_ordinal
     pending_cut_ordinal = None
     cut_restored = False
     control_active = False
@@ -1424,8 +1449,11 @@ def simulate(history, encodings, arm, calibration):
                 raw_usage = attempt.response.get('usage') or {}
                 raw_prompt = sum(raw_usage.get(key, 0) for key in ('input', 'cacheRead', 'cacheWrite'))
                 if attempt is boundary.attempts[-1] and attempt.response.get('stop_reason') not in {'error', 'aborted'}:
-                    # Mirror host.mjs contextTokens: anchor on usage only when prompt-side tokens > 0.
-                    usage_anchor = (len(turns), prompt + bill['output']) if (raw_prompt > 0 and prompt > 0) else None
+                    # Mirror host.mjs contextTokens: all-zero usage keeps the previous measured anchor;
+                    # positive prompt usage updates it; output-only usage falls back to heuristic (None).
+                    raw_total = raw_prompt + raw_usage.get('output', 0)
+                    if raw_total > 0:
+                        usage_anchor = (len(turns), prompt + bill['output']) if (raw_prompt > 0 and prompt > 0) else None
 
     for boundary in history.boundaries[:len(retained)]:
         recorded_cut = cut_record(boundary.recorded_cut)
@@ -1600,8 +1628,8 @@ def main(argv=None):
             by_billing_group[actor.billing_group].append(actor)
         calibrations = {group: calibrate_billing(traces) for group, traces in by_billing_group.items()}
         for directory, (actor, assignment) in actors.items():
-            history, encodings = reconstruct(actor, assignment)
             resolver = SnapshotUpdateResolver.from_actor_dir(directory)
+            history, encodings = reconstruct(actor, assignment, initial_commit_ordinal=resolver.opening_ordinal)
             history.update_resolver = resolver
             try:
                 res = {f'{peak}/{block}': simulate(history, encodings, (peak, block), calibrations[actor.billing_group])

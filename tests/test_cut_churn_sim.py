@@ -1207,3 +1207,62 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     bs_res = simulate(byte_stop_history, {}, (59, 10), None)
     assert bs_res['stop_reason'] == 'body-size'
     assert bs_res['blocked_at'] == 'req-bs-2'
+
+    # 18. All-zero usage reply retains prior measured usage_anchor; output-only clears to heuristic.
+    zero_usage_trace = replace(
+        history(hard_limit=50_000),
+        route=dict(
+            max_context_images=59, context_image_block=20,
+            context_cut=dict(high_mark=10_000, low_mark=5_000, min_free=10),
+            model=dict(contextWindow=54_000, maxTokens=4_000,
+                       cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+        ),
+        boundaries=[
+            replace(
+                boundary(), request_id='req-zu-1',
+                turn=Turn([], (operation_id(1),), 40_000, []),  # heuristic ~11.4k > 10k, measured 8k < 10k
+                attempts=[Attempt([text_part('user', 'text', 'ok')], dict(
+                    usage_available=True, stop_reason='stop',
+                    usage=dict(input=7_500, cacheRead=0, cacheWrite=0, output=500),
+                ))],
+            ),
+            replace(
+                boundary(), request_id='req-zu-2',
+                turn=Turn([], (operation_id(2),), 100, []),
+                attempts=[Attempt([text_part('user', 'text', 'ok')], dict(
+                    usage_available=True, stop_reason='stop',
+                    usage=dict(input=0, cacheRead=0, cacheWrite=0, output=0),
+                ))],
+            ),
+            replace(
+                boundary(), request_id='req-zu-3',
+                turn=Turn([], (operation_id(3),), 100, []),
+                attempts=[Attempt([text_part('user', 'text', 'ok')], dict(
+                    usage_available=True, stop_reason='stop',
+                    usage=dict(input=0, cacheRead=0, cacheWrite=0, output=200),
+                ))],
+            ),
+            replace(
+                boundary(), request_id='req-zu-4',
+                turn=Turn([], (operation_id(4),), 100, []),
+                attempts=[Attempt([text_part('user', 'text', 'ok')], {})],
+            ),
+        ],
+    )
+    zu_res = simulate(zero_usage_trace, {}, (59, 10), BillingCalibration(0.0, 3.5, 0, 0, 0, 0, 0, 0, 0))
+    # req-zu-2 & req-zu-3 stay anchored below 10k (no hold); output-only at req-zu-3 clears anchor so req-zu-4 holds once.
+    assert zu_res['held_back'] == {'uncovered': 1}
+
+    # 19. SnapshotUpdateResolver seeds successor actor opening board from actor/working-state.json revision.
+    import tempfile
+    from pathlib import Path
+    from tools.cut_churn_sim import SnapshotUpdateResolver
+    with tempfile.TemporaryDirectory() as td:
+        run_dir = Path(td) / 'run'
+        actor_dir = run_dir / 'actors' / 'actor-2'
+        actor_dir.mkdir(parents=True)
+        (run_dir / 'working-state.json').write_text(json.dumps(dict(revision=0, items=[])), encoding='utf-8')
+        (actor_dir / 'working-state.json').write_text(json.dumps(dict(revision=16, items=[dict(id='b1')])), encoding='utf-8')
+        res_ws = SnapshotUpdateResolver.from_actor_dir(actor_dir)
+        assert res_ws.opening_ordinal == 16
+        assert res_ws._working_state_path(16) == actor_dir / 'working-state.json'
