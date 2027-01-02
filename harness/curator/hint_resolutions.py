@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 EDITORIAL = '.editorial'
 BASELINES = 'editorial-baselines'
-BASELINE_HISTORY = 'history.jsonl'
+BASELINE_HISTORY = 'history.json'
 LEDGER = 'hint-resolutions.jsonl'
 QUEUE = 'delayed-outcomes.json'
 PROPOSALS = 'hint-resolutions.json'
@@ -113,6 +113,14 @@ def read_queue(state: Path) -> dict:
     return validate_queue(strict_loads((generation / QUEUE).read_bytes()))
 
 
+def _sync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def atomic_write(path: Path, text: str) -> None:
     with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
@@ -122,6 +130,7 @@ def atomic_write(path: Path, text: str) -> None:
             os.fsync(stream.fileno())
             stream.close()
             os.replace(temporary, path)
+            _sync_dir(path.parent)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -130,20 +139,15 @@ def _baseline_history_rows(state: Path) -> list[dict]:
     path = state / BASELINES / BASELINE_HISTORY
     if not path.exists():
         return []
-    rows = []
-    for line in path.read_bytes().splitlines(keepends=True):
-        if not line.endswith(b'\n'):
-            raise ValueError('Incomplete editorial baseline history row')
-        if line.strip():
-            row = strict_loads(line)
-            if not isinstance(row, dict) or row.get('action') not in ('commit', 'rollback'):
-                raise ValueError('Invalid editorial baseline history row')
-            rows.append(row)
+    rows = strict_loads(path.read_bytes())
+    if (not isinstance(rows, list)
+            or any(not isinstance(row, dict) or row.get('action') not in ('commit', 'rollback') for row in rows)):
+        raise ValueError('Invalid editorial baseline history')
     return rows
 
 
 def record_editorial_commit(state: Path, trace_sessions: Sequence[str]) -> None:
-    """Capture a pre-session editorial baseline once per gameplay session and log the commit."""
+    """Capture a pre-session editorial baseline once per gameplay session and atomically log the commit."""
     sessions = sorted(set(trace_sessions))
     baselines = state / BASELINES
     baselines.mkdir(parents=True, exist_ok=True)
@@ -161,11 +165,9 @@ def record_editorial_commit(state: Path, trace_sessions: Sequence[str]) -> None:
             else:
                 snapshot = dict(present=False, ledger='', queue='')
             atomic_write(baseline_path, canonical(snapshot, sort_keys=True) + '\n')
-    entry = dict(action='commit', trace_sessions=sessions)
-    with (baselines / BASELINE_HISTORY).open('a', encoding='utf-8') as handle:
-        handle.write(canonical(entry, sort_keys=True) + '\n')
-        handle.flush()
-        os.fsync(handle.fileno())
+    rows = _baseline_history_rows(state)
+    rows.append(dict(action='commit', trace_sessions=sessions))
+    atomic_write(baselines / BASELINE_HISTORY, canonical(rows, sort_keys=True) + '\n')
 
 
 def _editorial_references_aborted(state: Path, session_id: str, rolled_back_versions: set[str]) -> bool:
@@ -237,23 +239,23 @@ def apply_aborted_editorial_rollback(state: Path, session_id: str, action: str, 
         return
     assert baseline is not None
     from .containers import discard_staging, write_generation
-    import shutil
 
     generation = state / EDITORIAL
     discard_staging(state)
     if baseline['present']:
-        write_generation({LEDGER: baseline['ledger'].encode('utf-8'),
-                          QUEUE: baseline['queue'].encode('utf-8')},
-                         generation, state)
-    elif generation.exists():
-        shutil.rmtree(generation)
+        ledger_bytes = baseline['ledger'].encode('utf-8')
+        queue_bytes = baseline['queue'].encode('utf-8')
+    else:
+        empty_queue = dict(schema=DELAYED_OUTCOME_QUEUE, max_open=MAX_OPEN, max_history=MAX_HISTORY,
+                           max_age_windows=MAX_AGE_WINDOWS, open=[], history=[])
+        ledger_bytes = b''
+        queue_bytes = (canonical(empty_queue) + '\n').encode('utf-8')
+    write_generation({LEDGER: ledger_bytes, QUEUE: queue_bytes}, generation, state)
     baselines = state / BASELINES
     baselines.mkdir(parents=True, exist_ok=True)
-    entry = dict(action='rollback', session_id=session_id, claim_id=claim_id)
-    with (baselines / BASELINE_HISTORY).open('a', encoding='utf-8') as handle:
-        handle.write(canonical(entry, sort_keys=True) + '\n')
-        handle.flush()
-        os.fsync(handle.fileno())
+    rows = _baseline_history_rows(state)
+    rows.append(dict(action='rollback', session_id=session_id, claim_id=claim_id))
+    atomic_write(baselines / BASELINE_HISTORY, canonical(rows, sort_keys=True) + '\n')
 
 
 def collect(directory: Path, refused: list[Refusal]) -> list[dict]:

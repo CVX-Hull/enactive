@@ -924,7 +924,8 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
 @pytest.mark.parametrize('mode', [
     'clean', 'userdir-drift', 'missing-save-manifest', 'preexisting-archive', 'operator-restore',
     'operator-restore-same-bytes', 'missing-repo', 'hygiene-retag', 'restated-supersession',
-    'cross-lineage-world-article', 'editorial-rollback', 'large-delivered-knowledge',
+    'cross-lineage-world-article', 'editorial-rollback', 'empty-editorial-baseline',
+    'pre-admission-newer-version', 'large-delivered-knowledge',
     'torn-gate-journal', 'retry-after-own-restore', 'two-successive-recoveries',
 ])
 def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path, mode):
@@ -1257,6 +1258,84 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         assert [row['hint_id'] for row in restored_q['open']] == ['1' * 32]
         assert '2' * 32 not in {row['hint_id'] for row in restored_q['open'] + restored_q['history']}
         assert hint_resolutions.latest_resolutions(repo.state)['1' * 32]['outcome'] == 'open'
+        return
+    if mode == 'empty-editorial-baseline':
+        # When no prior .editorial/ existed before the aborted session, rollback atomically writes an empty
+        # valid editorial generation (no rmtree) and leaves zero aborted questions open.
+        from harness.curator import hint_resolutions, session as curator_session
+        aborted_hint = dict(
+            hint_id='3' * 32, kind='question', about=['shelter'], text='First-ever editorial question from aborted run?',
+            source_ids=[f'{aborted_session}-1'],
+        )
+        q0 = hint_resolutions.read_queue(repo.state)
+        r_aborted, f_aborted = hint_resolutions.resolve(
+            repo, 's02', (aborted_hint,), [], {}, [], worlds={'3' * 32: 'w'}, active_world='w',
+            session_kind='admission', queue=q0,
+        )
+        q1, _ = hint_resolutions.advance(
+            q0, 's02', 'admission', (aborted_hint,), {'3' * 32: 'w'}, {}, r_aborted, f_aborted,
+            {f'{aborted_session}-1'}, active_world='w',
+        )
+        curator_session._commit_editorial(repo.state, r_aborted, q1, trace_sessions=(aborted_session,))
+        assert [row['hint_id'] for row in hint_resolutions.read_queue(repo.state)['open']] == ['3' * 32]
+        result = resume.recover_aborted_cli(run, 'Roll back initial editorial generation', root=tmp_path)
+        assert result['action'] == 'recovered_aborted'
+        assert (repo.state / hint_resolutions.EDITORIAL).is_dir()
+        assert hint_resolutions.read_queue(repo.state)['open'] == []
+        assert hint_resolutions.latest_resolutions(repo.state) == {}
+        return
+    if mode == 'pre-admission-newer-version':
+        # Frozen delivered-knowledge.json can lag the repo tip (e.g. v1 delivered while v2 was already
+        # published by an unrelated pre-admission session); recovery preserves v2 when aborted published nothing
+        # or rolls back only aborted session's v3 to v2.
+        repo2 = Repository(tmp_path / 'k-lag', 'cdda')
+        assert repo2.ensure() == 'v0'
+        for name, base, fid, sid, sname, ordn in [
+            ('lag-v1', 'v0', 'f1', parent_session, 's01', 1),
+            ('lag-v2', 'v1', 'f2', 'dd' * 16, 'other', 2),
+        ]:
+            frame = f'{sid}-1'
+            sub = tmp_path / 'submissions' / name
+            sub.mkdir(parents=True)
+            (sub / 'submission.json').write_text(json.dumps(dict(
+                schema='curator-submission/5', base_version=base, summary=name,
+                changes=[dict(op='add_fact', fact=dict(
+                    schema='curator-fact/8', record='fact', id=fid, statement_kind='observation',
+                    text=f'Fact {fid}', scope={}, tags=['world'], links=[], citations=[frame], subject='shelter',
+                ))],
+            )), encoding='utf-8')
+            verdict = gate.gate(
+                repo2, sub, session_id=sname,
+                window_frames={frame: dict(session=sname, actor='actor-1', step=1, order=[ordn, 1, 1])},
+                coverage=dict(schema='curator-coverage/2', session=sname, actor='actor-1', last_step=1),
+                session_kind='admission',
+                session_labels={sid: dict(name=sname, world='w', lineage='l', parent=None, session_ordinal=ordn, context={})},
+            )
+            assert verdict['status'] == 'published', verdict
+        # Aborted session published nothing -> v2 preserved unchanged.
+        res_noop = gate.restore_aborted_session(repo2, target='v1', session_id=aborted_session, claim_id=binding['claim_id'])
+        assert res_noop['status'] == 'unchanged' and repo2.published() == 'v2'
+        # Aborted session publishes v3 -> rolled back to v2 (preserving v2's f2!).
+        ab_frame = f'{aborted_session}-1'
+        sub3 = tmp_path / 'submissions' / 'lag-v3'
+        sub3.mkdir(parents=True)
+        (sub3 / 'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version='v2', summary='lag-v3',
+            changes=[dict(op='add_fact', fact=dict(
+                schema='curator-fact/8', record='fact', id='f3', statement_kind='observation',
+                text='Aborted f3', scope={}, tags=['world'], links=[], citations=[ab_frame], subject='shelter',
+            ))],
+        )), encoding='utf-8')
+        assert gate.gate(
+            repo2, sub3, session_id='s02',
+            window_frames={ab_frame: dict(session='s02', actor='actor-1', step=1, order=[3, 1, 1])},
+            coverage=dict(schema='curator-coverage/2', session='s02', actor='actor-1', last_step=1),
+            session_kind='admission',
+            session_labels={aborted_session: dict(name='s02', world='w', lineage='l', parent='s01', session_ordinal=3, context={})},
+        )['version'] == 'v3'
+        res_rb = gate.restore_aborted_session(repo2, target='v1', session_id=aborted_session, claim_id=binding['claim_id'])
+        assert res_rb['status'] == 'published' and res_rb['version'] == 'v4'
+        assert sorted(r['id'] for r in repo2.records('v4')) == ['f1', 'f2']
         return
     if mode == 'missing-repo':
         shutil.rmtree(repo.path)

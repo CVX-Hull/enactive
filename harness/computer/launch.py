@@ -89,6 +89,27 @@ def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = N
     return sequence, last
 
 
+def _sync_stage_logs(directory: Path) -> bool:
+    """Fsync both rotating bridge stage segments and their parent directory before recording proof."""
+    try:
+        for name in ('bridge-stage-0.log', 'bridge-stage-1.log'):
+            fd = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return False
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+        return True
+    except OSError:
+        return False
+
+
 def stage_takeover_free_through_exit(
     directory: Path, session: str, *, allowed_pause_id: str | None = None,
 ) -> bool:
@@ -307,6 +328,7 @@ class OwnedTarget:
                     result['native_absence_verified'] and self.channel is not None
                     and 'channel_cleanup_error' not in result
                     and non_takeover_fence(self.channel.first_fence())
+                    and _sync_stage_logs(self.directory)
                     and stage_takeover_free_through_exit(self.directory, self.session,
                                                          allowed_pause_id=auto_pause_id))
         finally:

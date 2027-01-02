@@ -483,22 +483,45 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         current_num = int(current[1:])
         if current_num < target_num:
             raise KnowledgeError(f'current version {current} precedes target {target}')
-        rolled_back_versions = {f'v{num}' for num in range(target_num + 1, current_num + 1)}
-        already_restored = current_num == target_num
-        if not already_restored:
+        # `target` (from frozen delivered-knowledge.json) is a lower bound: unrelated versions
+        # published before `session_id`'s first publication remain intact. Find the first commit
+        # attributed to `session_id` after `target` (if any) and treat its predecessor as the exact
+        # pre-admission rollback target.
+        first_aborted_num = None
+        for num in range(target_num + 1, current_num + 1):
+            ver = f'v{num}'
+            msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
+            if tagged_restore(msg)[0] is not None:
+                continue
+            trace_sessions = _tagged_trace_sessions(msg)
+            if trace_sessions is not None and session_id in trace_sessions:
+                first_aborted_num = num
+                break
+        if first_aborted_num is None:
+            effective_target_num = current_num
+            effective_target = current
+            target_files = current_files
+            rolled_back_versions: set[str] = set()
+            already_restored = True
+        else:
+            effective_target_num = first_aborted_num - 1
+            effective_target = f'v{effective_target_num}'
+            target_files = snapshots[effective_target]
+            rolled_back_versions = {f'v{num}' for num in range(first_aborted_num, current_num + 1)}
+            already_restored = False
             session_prefix = f'{session_id}-'
             prior_sessions: dict[str, dict] = {}
-            for num in range(0, target_num + 1):
+            for num in range(0, effective_target_num + 1):
                 prov = strict_loads(snapshots[f'v{num}']['provenance.json'].decode('utf-8'), KnowledgeError)
                 for sid, meta in (prov.get('sessions') or {}).items():
                     prior_sessions.setdefault(sid, meta)
-            for num in range(target_num + 1, current_num + 1):
+            for num in range(first_aborted_num, current_num + 1):
                 ver, prev_ver = f'v{num}', f'v{num - 1}'
                 msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
                 restored_target = tagged_restore(msg)[0]
                 if restored_target is not None:
                     if (claim_id is not None and _tagged_recovery_claim(msg) == claim_id
-                            and restored_target == target):
+                            and restored_target == effective_target):
                         if num == current_num and target_files == current_files:
                             already_restored = True
                             break
@@ -547,19 +570,19 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
             except (OSError, ValueError, RecursionError) as error:
                 raise KnowledgeError(f'editorial rollback failed: {error}') from error
             return dict(schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
-                        base_version=current, restored_from=target, version=current,
+                        base_version=current, restored_from=effective_target, version=current,
                         submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
         result = dict(schema=VERDICT, operation='restore', operation_id=uuid.uuid4().hex,
-                      status='rejected', base_version=current, restored_from=target, version=None,
+                      status='rejected', base_version=current, restored_from=effective_target, version=None,
                       submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
         next_version = f'v{current_num + 1}'
         try:
             repo.reconcile()
-            result['restore'] = dict(seq=position, wall=time.time(), target_version=target_num)
+            result['restore'] = dict(seq=position, wall=time.time(), target_version=effective_target_num)
             metadata = json.dumps(result['restore'])
             claim_trailer = f'\nrecovery-claim: {claim_id}' if claim_id is not None else ''
-            message = (f'Restore {target} as {next_version}\n\noperation: {result["operation_id"]}\n'
-                       f'base: {current}\nrestored-from: {target}\nrestore: {metadata}{claim_trailer}')
+            message = (f'Restore {effective_target} as {next_version}\n\noperation: {result["operation_id"]}\n'
+                       f'base: {current}\nrestored-from: {effective_target}\nrestore: {metadata}{claim_trailer}')
             result['version'] = repo.commit_snapshot(target_files, message)
             result['status'] = 'published'
         except (KnowledgeError, OSError, UnicodeError):
