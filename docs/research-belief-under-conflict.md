@@ -1,9 +1,8 @@
 ---
 owner: lead
-status: active
+status: historical
 date: '2026-11-28'
 scope: Evidence for comparing belief representations on matched observations
-review_trigger: A recurring post-hygiene belief-conflict error or new matched-case evidence changes the case for belief replay
 ---
 
 # Research on belief under conflict

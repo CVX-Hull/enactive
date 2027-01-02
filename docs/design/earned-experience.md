@@ -20,11 +20,7 @@ show why a lesson can be delivered yet leave the next decision open.
 [External comparisons](../research-earned-experience.md) favor testing
 verification and correction alongside reuse.
 
-**Where to resume.** Find an earlier, self-authored observation with
-a clear failed expectation, a repair and visible confirmation. Look for
-an independent later opportunity before seeing its outcome. Stop if the
-only usable advice comes from the investigator. The water and movement
-examples are already exposed. The [comparison below](#how-to-compare-experience-fairly)
+**Where to resume.** The Milestone `#20` [eligibility audit](../acceptance/2026-12-31-unexposed-memory-moments-audit-1750.md) (`#1750`) stopped at `$0` after finding `5 < 6` unique unexposed mechanics (`3/6` zero-caveat) across sealed runs, while `m16 v81` retained `65/158` stylistic bleed. Resume paired offline replay only once clean play supplies at least six qualifying independent moments **and** an unedited earlier publication passes the whole-publication eligibility review below (rejecting candidates with disqualifying setup or bleed material), unless the owner amends the protocol — never relaxing source verification or fabricating exposed cases. The [comparison below](#how-to-compare-experience-fairly)
 describes what a new decision would have to fund.
 
 This proposal for [#445](https://github.com/CVX-Hull/enactive/issues/445)
