@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -209,6 +210,13 @@ def settled_closeout(driver: dict, receipt: dict) -> bool:
             and terminal == terminal_input_record(tail, terminal['request_kind'], terminal['action_index']))
 
 
+def _valid_manifest_path(value: object) -> bool:
+    if type(value) is not str or not value or value.startswith('/') or '\\' in value:
+        return False
+    parts = value.split('/')
+    return all(part and part not in ('.', '..') for part in parts)
+
+
 def _verify_save_manifest(directory: Path, receipt: dict) -> None:
     save = receipt.get('save_evidence_ref')
     if not isinstance(save, dict) or save.get('ref') != 'save-manifest.jsonl' or not _hex(save.get('sha256'), 64):
@@ -216,6 +224,32 @@ def _verify_save_manifest(directory: Path, receipt: dict) -> None:
     path = directory / save['ref']
     if path.is_symlink() or not path.is_file() or file_sha256(path) != save['sha256']:
         raise ValueError('Bound save manifest is missing or differs from the verified receipt')
+    previous_path = None
+    with path.open('rb') as stream:
+        for raw in stream:
+            if not raw.endswith(b'\n'):
+                raise ValueError('Bound save manifest has an unterminated row')
+            try:
+                entry = json.loads(raw)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError('Bound save manifest contains invalid JSON') from exc
+            if type(entry) is not dict:
+                raise ValueError('Bound save manifest row must be an object')
+            kind = entry.get('kind')
+            if kind == 'dir':
+                valid = set(entry) == {'kind', 'path'} and _valid_manifest_path(entry['path'])
+            elif kind == 'file':
+                valid = (set(entry) == {'kind', 'path', 'size', 'sha256'}
+                         and _valid_manifest_path(entry['path'])
+                         and type(entry['size']) is int and entry['size'] >= 0
+                         and _hex(entry['sha256'], 64))
+            else:
+                valid = False
+            if not valid or raw != (canonical(entry, sort_keys=True) + '\n').encode():
+                raise ValueError('Bound save manifest is not in the current save inventory format')
+            if previous_path is not None and entry['path'] <= previous_path:
+                raise ValueError('Bound save manifest paths are not strictly sorted')
+            previous_path = entry['path']
 
 
 def _read_bounded_regular(path: Path, limit: int) -> bytes:

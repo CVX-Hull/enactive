@@ -595,7 +595,7 @@ def main(argv: list[str] | None = None) -> int:
                                                                          root=args.runtime_root.resolve().parent)
             repo = Repository(config['knowledge_root'], config['binding_id'])
             journal(repo)
-            repo.snapshot(repo.ensure())
+            repo.ensure()
             directory.mkdir(mode=0o700, exist_ok=True)
             reader = LiveReader(run, directory, config['settings'])
             sessions = Sessions(directory, config, repo, os.environ['ENACTIVE_CURATOR_BROKER_URL'],

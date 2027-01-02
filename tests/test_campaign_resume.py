@@ -885,3 +885,16 @@ def test_deferred_advance_refuses_live_save_drift(tmp_path, launched):
         resume.advance_deferred_cli(run, root=tmp_path)
     assert lineage.read()[0]['claim']['state'] == 'active'
     assert not (lineage.path / 'save-snapshots').exists()
+
+
+def test_verify_save_manifest_rejects_retired_file_only_inventory(tmp_path, launched):
+    lineage, run = launched
+    sealed_with_driver(run)
+    save = run / 'save-manifest.jsonl'
+    legacy_row = json.dumps({'path': 'save/parent', 'sha256': 'a' * 64, 'size': 1}, sort_keys=True) + '\n'
+    save.write_text(legacy_row, encoding='utf-8')
+    receipt = read(run / 'receipt.json')
+    receipt['save_evidence_ref'] = dict(ref='save-manifest.jsonl', sha256=file_sha256(save))
+    put(run / 'receipt.json', receipt)
+    with pytest.raises(ValueError, match='current save inventory format'):
+        resume.read_closeout_driver(run, receipt, expected_outcome='orderly_stop', verify_save=True)
