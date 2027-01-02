@@ -712,8 +712,11 @@ class ActorTrace:
 
     @property
     def billing_group(self):
-        opening = next(iter(self.manifests.values()))
-        system_prompt = tuple(part['sha256'] for part in opening['parts'] if part['role'] == 'system')
+        opening = next(iter(self.manifests.values()), None)
+        system_prompt = (
+            tuple(part['sha256'] for part in opening['parts'] if part['role'] == 'system')
+            if opening is not None else ()
+        )
         return json.dumps(self.route['model'], sort_keys=True), system_prompt
 
 

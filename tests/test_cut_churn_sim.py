@@ -2884,3 +2884,64 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert zero_res_30['requests'] == 0
         assert zero_res_30['comparison_status'] == 'partial'
         assert zero_res_30['pre_dispatch_stop'] == dict(stop_reason='context-capacity', request_ids=['request-1'])
+
+        # 67. CLI main() handles a zero-dispatch pre-dispatch stop actor without StopIteration on billing_group.
+        from hashlib import sha256
+        from harness.contracts import CAMPAIGN_RUN
+        from tools.cut_churn_sim import main as sim_main
+        zero_run = Path(td) / 'zero-cli-run'
+        zero_actor_dir = zero_run / 'actors' / 'actor-1'
+        zero_actor_dir.mkdir(parents=True)
+        (zero_run / 'route.json').write_text(json.dumps(pre_route), encoding='utf-8')
+        zero_host_cli = zero_actor_dir / 'host.jsonl'
+        zero_host_cli.write_text(''.join(json.dumps(r) + '\n' for r in zero_rows), encoding='utf-8')
+        zero_receipt = zero_run / 'receipt.json'
+        zero_receipt.write_text(json.dumps(dict(
+            schema='campaign-receipt/1', session='d' * 32, outcome='failed_post_actor',
+        )), encoding='utf-8')
+        zero_manifest = dict(
+            schema=CAMPAIGN_RUN, session='d' * 32,
+            actors=[dict(actor_id='actor-1', host='actors/actor-1/host.jsonl',
+                         host_sha256=sha256(zero_host_cli.read_bytes()).hexdigest())],
+        )
+        (zero_run / 'manifest.json').write_text(json.dumps(zero_manifest), encoding='utf-8')
+        zero_out_json = Path(td) / 'zero-cli-out.json'
+        zero_out_md = Path(td) / 'zero-cli-out.md'
+        # Patch complete_session check? Even better: verify through main() with a valid sealed campaign-run/20 dir
+        # or test via monkeypatch-free complete_session-valid minimal fixture — let's check via helper below.
+        from unittest.mock import patch
+        with patch('tools.cut_churn_sim.complete_session', return_value=(zero_run, dict(session='d' * 32))), \
+             patch('tools.cut_churn_sim.sealed_actor_traces', return_value={'actor-1': zero_host_cli}):
+            assert sim_main([str(zero_run), '--arms', '59/20,30/10',
+                             '--json-out', str(zero_out_json), '--markdown-out', str(zero_out_md)]) == 0
+        cli_report = json.loads(zero_out_json.read_text(encoding='utf-8'))
+        assert len(cli_report['actors']) == 1
+        assert cli_report['actors'][0]['arms']['59/20']['requests'] == 0
+        assert cli_report['actors'][0]['arms']['59/20']['comparison_status'] == 'partial'
+        assert cli_report['actors'][0]['arms']['30/10']['comparison_status'] == 'partial'
+        assert cli_report['actors'][0]['calibration']['complete'] is False
+        assert '59/20 comparison is partial' in zero_out_md.read_text(encoding='utf-8')
+
+        # 68. Dispatched HTTP 413 followed by host-end/settled body-size is NOT mislabeled as a pre-dispatch stop.
+        h413_dir = Path(td) / 'http-413-stop' / 'actors' / 'actor-1'
+        h413_dir.mkdir(parents=True)
+        h413_rows = [
+            dict(type='host-start', telemetry_version=HOST_TELEMETRY, actor_id='actor-1', session='e' * 32,
+                 **{k: v for k, v in pre_route.items() if k != 'model'}),
+            dict(type='context-estimate', request_id='request-1', tokens=10, heuristic_tokens=10),
+            dict(type='request-start', request_id='request-1', logical_request_id='request-1',
+                 purpose='player', payload_bytes=100),
+            dict(type='context-manifest', request_id='request-1', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(pre_parts), parts=[dict(p, index=i) for i, p in enumerate(pre_parts)]),
+            dict(type='response-headers', request_id='request-1', status=413),
+            dict(type='host-end', reason='body-size'),
+            dict(type='settled', spent_usd='0', reason='body-size'),
+        ]
+        h413_host = h413_dir / 'host.jsonl'
+        h413_host.write_text(''.join(json.dumps(r) + '\n' for r in h413_rows), encoding='utf-8')
+        h413_hist, h413_enc = reconstruct(read_actor(h413_host, pre_route, None, allow_zero_dispatches=True))
+        assert h413_hist.unmatched_pre_dispatch_stop is None
+        h413_res = simulate(h413_hist, h413_enc, (59, 20), wm_cal)
+        assert h413_res['comparison_status'] == 'complete'
+        assert h413_res['pre_dispatch_stop'] is None
+        assert h413_res['calibration']['complete'] is True

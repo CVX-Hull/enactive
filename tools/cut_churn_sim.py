@@ -1736,8 +1736,15 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         | {rid for rid, row in images.items() if rid is not None and rid not in dispatched_ids and row.get('blocked')}
         | {rid for rid in estimates if rid is not None and rid not in dispatched_ids}
     )
+    dispatched_http_413 = any(
+        ev.type == 'response-headers'
+        and ev.fields.get('status') == 413
+        and ev.fields.get('request_id') in dispatched_ids
+        for ev in actor.events
+    )
+    is_dispatched_413 = terminal_stop_reason == 'body-size' and not unmatched_rids and dispatched_http_413
     unmatched_pre_dispatch_stop = None
-    if unmatched_rids or terminal_stop_reason is not None:
+    if unmatched_rids or (terminal_stop_reason is not None and not is_dispatched_413):
         unmatched_cuts = {
             rid: parsed for rid in unmatched_rids
             if rid in cuts and (parsed := cut_record(cuts[rid])) is not None
@@ -3255,7 +3262,8 @@ def main(argv=None):
                   for directory, actor, assignment in read_path(path.resolve())}
         by_billing_group = defaultdict(list)
         for actor, _ in actors.values():
-            by_billing_group[actor.billing_group].append(actor)
+            if actor.manifests:
+                by_billing_group[actor.billing_group].append(actor)
         calibrations = {group: calibrate_billing(traces) for group, traces in by_billing_group.items()}
         for directory, (actor, assignment) in actors.items():
             resolver = SnapshotUpdateResolver.from_actor_dir(directory)
@@ -3270,8 +3278,9 @@ def main(argv=None):
                 exact_opening = resolver.opening_briefing_tokens(open_ver, resolver.opening_ordinal)
                 if exact_opening is not None:
                     history.opening_briefing = exact_opening
+            calibration = calibrations[actor.billing_group] if actor.manifests else None
             try:
-                res = {f'{peak}/{block}': simulate(history, encodings, (peak, block), calibrations[actor.billing_group])
+                res = {f'{peak}/{block}': simulate(history, encodings, (peak, block), calibration)
                        for peak, block in dict.fromkeys((*args.arms, BASELINE))}
             finally:
                 resolver.close()
