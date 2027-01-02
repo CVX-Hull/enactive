@@ -128,8 +128,8 @@ import { pathToFileURL } from 'node:url';
 
 const knowledgePath = process.env.SIM_KNOWLEDGE_MJS;
 const wsPath = process.env.SIM_WS_MJS;
-const { updateDelivery } = await import(pathToFileURL(knowledgePath).href);
-const { boardSeeds } = await import(pathToFileURL(wsPath).href);
+const { updateDelivery, cutKnowledge } = await import(pathToFileURL(knowledgePath).href);
+const { boardSeeds, emptyWorkingState } = await import(pathToFileURL(wsPath).href);
 const cache = new Map();
 const load = (p) => {
   if (!cache.has(p)) cache.set(p, JSON.parse(readFileSync(p, 'utf8')));
@@ -143,9 +143,16 @@ for await (const line of rl) {
   const next = load(req.nextPath);
   const rawWs = req.wsPath ? load(req.wsPath) : null;
   const ws = rawWs && rawWs.state ? rawWs.state : rawWs;
-  const boardRefs = ws && Array.isArray(ws.items) ? boardSeeds(ws).ids : new Set();
-  const update = updateDelivery(prev, next, { boardRefs });
-  process.stdout.write(JSON.stringify({ text: update ? update.text : null }) + '\\n');
+  if (req.kind === 'changes_since') {
+    const { changesSince } = cutKnowledge(prev, next, {
+      workingState: ws && Array.isArray(ws.items) ? ws : emptyWorkingState(),
+    });
+    process.stdout.write(JSON.stringify({ changes_since: changesSince.empty ? {} : changesSince }) + '\\n');
+  } else {
+    const boardRefs = ws && Array.isArray(ws.items) ? boardSeeds(ws).ids : new Set();
+    const update = updateDelivery(prev, next, { boardRefs });
+    process.stdout.write(JSON.stringify({ text: update ? update.text : null }) + '\\n');
+  }
 }
 """
 
@@ -157,6 +164,7 @@ class SnapshotUpdateResolver:
         self.knowledge_files = dict(knowledge_files)
         self.working_state_files = dict(working_state_files)
         self._cache: dict[tuple[int, int, int], tuple[list, tuple] | None] = {}
+        self._changes_since_cache: dict[tuple[int, int, int], dict | None] = {}
         self._proc: subprocess.Popen | None = None
 
     @classmethod
@@ -256,6 +264,35 @@ class SnapshotUpdateResolver:
         result = ([], ()) if text is None else ([text_part('user', 'text', text)], (parse_envelope_json(text),))
         self._cache[cache_key] = result
         return result
+
+    def changes_since(self, prev_version: int | None, target_version: int, revision: int) -> dict | None:
+        prev_key = -1 if prev_version is None else prev_version
+        if prev_key == target_version:
+            return {}
+        cache_key = (prev_key, target_version, revision)
+        if cache_key in self._changes_since_cache:
+            return self._changes_since_cache[cache_key]
+        prev_path = self.knowledge_files.get(prev_key)
+        next_path = self.knowledge_files.get(target_version)
+        if prev_path is None or next_path is None:
+            self._changes_since_cache[cache_key] = None
+            return None
+        ws_path = self._working_state_path(revision)
+        proc = self._ensure_proc()
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(dict(
+            kind='changes_since',
+            prevPath=str(prev_path), nextPath=str(next_path),
+            wsPath=str(ws_path) if ws_path is not None else None,
+        )) + '\n')
+        proc.stdin.flush()
+        raw = proc.stdout.readline()
+        if not raw:
+            err = proc.stderr.read() if proc.stderr else ''
+            raise EvaluationError(f'cut changes_since reconstruction failed: {err.strip()}')
+        delta = json.loads(raw).get('changes_since')
+        self._changes_since_cache[cache_key] = delta
+        return delta
 
 
 def parse_envelope_json(text):
@@ -566,6 +603,15 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
                 last_batch_seq_ids[1].append((cid, seq_idx))
             if refs:
                 content[(cid, refs)].append(items)
+        elif kind == 'tool-refused':
+            cid = row.get('tool_call_id')
+            if cid is not None:
+                seq_idx = len(ordered_results[cid])
+                ordered_results[cid].append(((), None))
+                if last_batch_seq_ids is None or last_batch_seq_ids[0] != request_id:
+                    last_batch_seq_ids = (request_id, [(cid, seq_idx)])
+                else:
+                    last_batch_seq_ids[1].append((cid, seq_idx))
         elif kind == 'assistant-text':
             narrations[request_id] = row
             if row.get('text') == 'I have processed the tool results.' and last_batch_seq_ids is not None:
@@ -872,7 +918,7 @@ def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_vers
 
 
 def search_cut(history, turns, original, boundary, held, arm, demand, held_search, cut_revision,
-               *, base_notices=None, notice_steps=None, last_cut_version=None):
+               *, base_notices=None, notice_steps=None, last_cut_version=None, changes_since_resolver=None):
     high, low, minimum = (CUT_MARKS[key] for key in ('high_mark', 'low_mark', 'min_free'))
     if boundary.cuts_disabled:
         return original, (), None, None
@@ -905,10 +951,14 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
                    if key not in {'context-capacity', 'pre-cut-watermark'}}
     # When knowledge version has not advanced since the last cut boundary, host cutKnowledge
     # produces an empty changesSince delta so representation depends only on the briefing.
-    effective_changes_since = (
-        boundary.changes_since if boundary.changes_since is not None
-        else ({} if last_cut_version is not None and boundary.version == last_cut_version else None)
-    )
+    # Otherwise reconstruct changesSince from the sealed knowledge snapshots when available.
+    effective_changes_since = boundary.changes_since
+    if effective_changes_since is None and last_cut_version is not None:
+        if boundary.version == last_cut_version:
+            effective_changes_since = {}
+        elif changes_since_resolver is not None:
+            ws_lookup = boundary.commit_ordinal if boundary.commit_ordinal is not None else boundary.revision
+            effective_changes_since = changes_since_resolver(last_cut_version, boundary.version, ws_lookup)
     indeterminate_trial = False
 
     def trial(end):
@@ -1122,7 +1172,9 @@ def simulate(history, encodings, arm, calibration):
             )
             return search_cut(
                 history, turns, cand_orig, cand_for_search, omitted, arm, demand, held_search, cut_revision,
-                base_notices=base_notices, notice_steps=notice_steps, last_cut_version=last_cut_version)
+                base_notices=base_notices, notice_steps=notice_steps, last_cut_version=last_cut_version,
+                changes_since_resolver=getattr(history.update_resolver, 'changes_since', None),
+            )
 
         def held_view():
             if boundary.staged_coverage:
@@ -1163,6 +1215,7 @@ def simulate(history, encodings, arm, calibration):
             )
 
         ws_lookup = boundary.commit_ordinal if boundary.commit_ordinal is not None else boundary.revision
+        cand_uncertain = 0
         if baseline_diverged:
             reconstructed = (
                 history.update_resolver(last_delivered_version, boundary.version, ws_lookup)
@@ -1178,6 +1231,7 @@ def simulate(history, encodings, arm, calibration):
             active_boundary = replace(boundary, update_parts=rec_parts, update_deltas=rec_deltas)
             cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
                 include_updates=bool(rec_parts), cand_boundary=active_boundary)
+            cand_uncertain = max(cand_uncertain, cand_plan.uncertain_updates)
             update_accepted = True
             if not fits_update_plan(cand_plan):
                 active_boundary = held_view()
@@ -1211,6 +1265,7 @@ def simulate(history, encodings, arm, calibration):
                     used_resolved_update = True
             cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
                 include_updates=bool(active_boundary.update_parts), cand_boundary=active_boundary)
+            cand_uncertain = max(cand_uncertain, cand_plan.uncertain_updates)
             update_accepted = candidate_advance
             if update_accepted and not fits_update_plan(cand_plan):
                 # Mirror host.mjs:2411,2572-2599: resolve held version coverage from the current boundary's
@@ -1237,7 +1292,11 @@ def simulate(history, encodings, arm, calibration):
             if event is not None:
                 cut_events[boundary.request_id] = event
         applied = plan.start != start
-        uncertain_carried_updates += plan.uncertain_updates
+        uncertain_carried_updates += max(plan.uncertain_updates, cand_uncertain)
+        if plan.uncertain_updates or cand_uncertain:
+            indeterminate_from = boundary.request_id
+            indeterminate_reason = 'missing-cut-changes-since'
+            break
         if applied:
             cut_revision += 1
             last_cut_version = active_boundary.version

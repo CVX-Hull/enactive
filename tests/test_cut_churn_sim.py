@@ -221,6 +221,26 @@ def test_cut_trial_drops_represented_update_and_flags_uncertain_update():
     uncertain_res = simulate(uncertain_trace, {}, (59, 10), None)
     assert uncertain_res['cuts'] == {'rescue': 1}
     assert uncertain_res['uncertain_carried_updates'] == 1
+    assert uncertain_res['comparison_status'] == 'indeterminate'
+    assert uncertain_res['indeterminate_reason'] == 'missing-cut-changes-since'
+
+    # Supplying changes_since via resolver lets the cut drop the represented update and complete deterministically.
+    class FakeChangesResolver:
+        def __call__(self, prev_ver, target_ver, rev):
+            return ([], ())
+
+        def changes_since(self, prev_ver, target_ver, rev):
+            assert (prev_ver, target_ver) == (1, 2)
+            return dict(added_facts=[dict(id='f1', text='Fact one')])
+
+    tight_uncertain = replace(uncertain_trace, hard_limit=5_100)
+    tight_missing = simulate(tight_uncertain, {}, (59, 10), None)
+    assert tight_missing['comparison_status'] == 'indeterminate'
+    assert tight_missing['indeterminate_reason'] == 'missing-cut-changes-since'
+    tight_resolved = simulate(replace(tight_uncertain, update_resolver=FakeChangesResolver()), {}, (59, 10), None)
+    assert tight_resolved['comparison_status'] == 'complete'
+    assert tight_resolved['cuts'] == {'rescue': 1}
+    assert tight_resolved['uncertain_carried_updates'] == 0
 
 
 def test_same_version_cut_uses_empty_changes_since_and_advisory_and_step_and_cost_only_calibration():
@@ -927,7 +947,8 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     resolved_calls = []
     def fake_resolver(prev_ver, target_ver, ordinal):
         resolved_calls.append((prev_ver, target_ver, ordinal))
-        return ([text_part('user', 'text', 'reconstructed update')], (None,))
+        return ([text_part('user', 'text', 'reconstructed update')], (dict(overflow=False, added_facts=[]),))
+    fake_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
     resolved_trace = replace(
         skipped_trace,
         boundaries=[
@@ -976,7 +997,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     prospective_calls = []
     def big_prospective_resolver(prev_ver, target_ver, ordinal):
         prospective_calls.append((prev_ver, target_ver, ordinal))
-        return ([text_part('user', 'text', 'x' * 4000)], (None,))
+        return ([text_part('user', 'text', 'x' * 4000)], (dict(overflow=False, added_facts=[]),))
     prospective_boundaries = []
     for idx in range(1, 21):
         img_key = f'im-p-{idx}'
@@ -1007,3 +1028,34 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     prospective_res = simulate(prospective_history, {}, (30, 10), None)
     assert prospective_calls == [(1, 2, 20)]
     assert prospective_res['comparison_status'] == 'complete'
+
+    # 10. Reused call ID with intervening tool-refused binds each image result to its exact layout via ordered_results,
+    # and rejects ambiguous bindings when occurrence ordering is unavailable.
+    refusal_tr = dict(text_part('tool', 'tool_result_text', '{"error":"invalid-arguments"}'), tool_call_id=call_id)
+    ref_items_first = [
+        dict(type='image_reference', image_index=0, sha256='1' * 64, bytes=75),
+        dict(type='text', text='A'),
+        dict(type='text', text='B'),
+    ]
+    ref_items_second = [
+        dict(type='text', text='A'),
+        dict(type='text', text='B'),
+        dict(type='image_reference', image_index=0, sha256='1' * 64, bytes=75),
+    ]
+    ref_tr_same = dict(text_part('tool', 'tool_result_text', 'A\nB'), tool_call_id=call_id)
+    ref_parts = [
+        ref_tr_same, IMAGE_HEADER_PART, sent_img,
+        text_part('assistant', 'text', 'mid'),
+        refusal_tr,
+        text_part('assistant', 'text', 'after'),
+        ref_tr_same, IMAGE_HEADER_PART, sent_img,
+    ]
+    ref_ordered = {call_id: [(((0, '1' * 64, 75),), ref_items_first), ((), None), (((0, '1' * 64, 75),), ref_items_second)]}
+    ref_blocks, _ = decode_projection(
+        ref_parts, {key: [ref_items_first, ref_items_second]},
+        requires_bridge=False, ordered_results=ref_ordered,
+    )
+    assert ref_blocks[0].results[0].content == ref_items_first
+    assert ref_blocks[4].results[0].content == ref_items_second
+    with pytest.raises(ValueError, match='ambiguous tool result binding'):
+        decode_projection(ref_parts, {key: [ref_items_first, ref_items_second]}, requires_bridge=False)

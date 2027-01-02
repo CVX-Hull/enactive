@@ -240,6 +240,8 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
                         exp_refs, exp_items = expected
                         if exp_refs != refs:
                             return False
+                        if exp_items is None:
+                            return not combined
                         if not combined:
                             body = '\n'.join(i['text'] for i in exp_items if i['type'] == 'text')
                             if not body.strip():
@@ -313,19 +315,23 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
                 matched_content = False
                 if seq and len(seq) >= total_occ:
                     exp_refs, exp_items = seq[len(seq) - total_occ + result.occurrence]
-                    if exp_refs == tuple(map(image_ref, result.images)):
+                    if exp_items is not None and exp_refs == tuple(map(image_ref, result.images)):
                         result.content = exp_items
                         if result.render(observed_omitted)[0][0] == observed:
                             matched_content = True
                 if not matched_content:
                     content = result_content[(cid, tuple(map(image_ref, result.images)))]
-                    # A reused call ID can name different results, even for the same frame.
-                    for candidate in reversed(content):
+                    # A reused call ID can name different results, even for the same frame; reject ambiguous layouts.
+                    matches = []
+                    for candidate in content:
                         result.content = candidate
                         if result.render(observed_omitted)[0][0] == observed:
-                            break
-                    else:
+                            matches.append(candidate)
+                    if not matches:
                         raise ValueError(f'no matching tool result for {cid}')
+                    if len({json.dumps(m, sort_keys=True, separators=(',', ':')) for m in matches}) > 1:
+                        raise ValueError(f'ambiguous tool result binding for {cid}')
+                    result.content = matches[-1]
                 images.extend(result.images)
         blocks.append(Batch(results, bridge))
     return blocks, images
@@ -897,6 +903,15 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
                 last_batch_seq_ids[1].append((cid, seq_idx))
             if refs:
                 content[(cid, refs)].append(items)
+        elif event.type == 'tool-refused':
+            cid = row.get('tool_call_id')
+            if cid is not None:
+                seq_idx = len(ordered_results[cid])
+                ordered_results[cid].append(((), None))
+                if last_batch_seq_ids is None or last_batch_seq_ids[0] != request_id:
+                    last_batch_seq_ids = (request_id, [(cid, seq_idx)])
+                else:
+                    last_batch_seq_ids[1].append((cid, seq_idx))
         elif event.type == 'assistant-text':
             if row.get('text') == 'I have processed the tool results.' and last_batch_seq_ids is not None:
                 real_bridge_text_after_seq.add(tuple(last_batch_seq_ids[1]))
