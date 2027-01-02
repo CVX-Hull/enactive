@@ -2655,7 +2655,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         k_path = pin_dir / 'v1.json'
         k_path.write_text(json.dumps(k_doc), encoding='utf-8')
         ws_pin = dict(
-            schema='player-working-state/3', revision=1, cut_count=0, active_unchanged_cuts=0,
+            schema='player-working-state/5', revision=1, cut_count=0, active_unchanged_cuts=0,
             situation='Watching door.', recent_closed=[],
             items=[dict(
                 id='p1', title='Watch', status='active', next_action='Look',
@@ -3396,3 +3396,153 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         )
         assert up_fail_res['comparison_status'] == 'indeterminate'
         assert up_fail_res['indeterminate_reason'] == 'diverged-update-plan-result'
+
+        # 80. Mixed batch (host tool-result + SDK unknown-tool error) followed by genuine assistant
+        # narration "I have processed the tool results." preserves the narration turn rather than
+        # collapsing it into a synthetic bridge.
+        mix_dir = Path(td) / 'mixed-batch-bridge' / 'actors' / 'actor-1'
+        mix_dir.mkdir(parents=True)
+        mix_route = {
+            **pre_route,
+            'model': {**pre_route['model'], 'compat': {'requiresAssistantAfterToolResult': True}},
+        }
+        m_sys = text_part('system', 'text', 'sys')
+        m_open = text_part('user', 'text', 'open')
+        m_asst1 = text_part('assistant', 'text', 'call mixed')
+        m_tc1 = dict(text_part('assistant', 'tool_call', '{"id":"mc1","name":"computer_observe"}'), tool_call_id='mc1', tool='computer_observe')
+        m_tc2 = dict(text_part('assistant', 'tool_call', '{"id":"mc2","name":"bogus_tool"}'), tool_call_id='mc2', tool='bogus_tool')
+        m_tr1 = dict(text_part('tool', 'tool_result_text', '{"ok":true}'), tool_call_id='mc1', tool='computer_observe')
+        m_tr2 = dict(text_part('tool', 'tool_result_text', 'Tool "bogus_tool" not found'), tool_call_id='mc2', tool='bogus_tool')
+        m_real_bridge = text_part('assistant', 'text', 'I have processed the tool results.')
+        m_ctrl = text_part('user', 'text', 'continue')
+        m_p1 = [dict(p, index=i) for i, p in enumerate([m_sys, m_open])]
+        m_p2 = [dict(p, index=i) for i, p in enumerate([m_sys, m_open, m_asst1, m_tc1, m_tc2, m_tr1, m_tr2])]
+        m_p3 = [dict(p, index=i) for i, p in enumerate([
+            m_sys, m_open, m_asst1, m_tc1, m_tc2, m_tr1, m_tr2, m_real_bridge, m_ctrl,
+        ])]
+        mix_events = [
+            dict(type='host-start', telemetry_version=HOST_TELEMETRY, actor_id='actor-1', session='f' * 32,
+                 **{k: v for k, v in mix_route.items() if k != 'model'}),
+            dict(type='request-start', purpose='player', request_id='r1', logical_request_id='r1', payload_bytes=400),
+            dict(type='context-estimate', request_id='r1', heuristic_tokens=100, tokens=100),
+            dict(type='context-manifest', request_id='r1', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(m_p1), parts=m_p1, omitted_image_indexes=[]),
+            dict(type='request-complete', purpose='player', request_id='r1', usage_available=False),
+            dict(type='tool-start', request_id='r1', tool_call_id='mc1', tool='computer_observe', arguments=dict(intent='look')),
+            dict(type='tool-result', request_id='r1', tool_call_id='mc1', tool='computer_observe',
+                 result=dict(isError=False, content=[dict(type='text', text='{"ok":true}')])),
+            # mc2 is an SDK-generated unknown-tool error (no host tool-start/tool-result/tool-refused).
+            dict(type='request-start', purpose='player', request_id='r2', logical_request_id='r2', payload_bytes=700),
+            dict(type='context-estimate', request_id='r2', heuristic_tokens=150, tokens=150),
+            dict(type='context-manifest', request_id='r2', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(m_p2), parts=m_p2, omitted_image_indexes=[]),
+            dict(type='assistant-text', request_id='r2', text='I have processed the tool results.'),
+            dict(type='request-complete', purpose='player', request_id='r2', usage_available=False),
+            dict(type='request-start', purpose='player', request_id='r3', logical_request_id='r3', payload_bytes=800),
+            dict(type='context-estimate', request_id='r3', heuristic_tokens=180, tokens=180),
+            dict(type='context-manifest', request_id='r3', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(m_p3), parts=m_p3, omitted_image_indexes=[]),
+            dict(type='request-complete', purpose='player', request_id='r3', usage_available=False),
+            dict(type='settled', spent_usd='0', reason='done'),
+        ]
+        (mix_dir / 'host.jsonl').write_text('\n'.join(json.dumps(e) for e in mix_events) + '\n', encoding='utf-8')
+        mix_actor = read_actor(mix_dir / 'host.jsonl', mix_route, None)
+        mix_hist, _ = reconstruct(mix_actor)
+        assert mix_hist.boundaries[1].turn is not None
+        assert mix_hist.boundaries[2].turn is not None
+        assert mix_hist.boundaries[2].turn.blocks == [m_real_bridge]
+
+        # 81. Working-state commit files are verified against telemetry commit_sha256, state_sha256,
+        # actor, session, and schema; a tampered or substituted commit file fails closed.
+        ver_run = Path(td) / 'verify-ws-commits'
+        ver_actor_dir = ver_run / 'actors' / 'actor-1'
+        ver_commits = ver_run / 'working-state-commits'
+        ver_actor_dir.mkdir(parents=True)
+        ver_commits.mkdir(parents=True)
+        ver_ws0 = dict(
+            schema='player-working-state/5', cut_count=0, active_unchanged_cuts=0, revision=0,
+            next_id=1, aim=None, situation='Start.', items=[], recent_closed=[],
+        )
+        ver_ws1 = dict(
+            schema='player-working-state/5', cut_count=0, active_unchanged_cuts=0, revision=1,
+            next_id=1, aim='Survive winter', situation='Updated.', items=[], recent_closed=[],
+        )
+        (ver_actor_dir / 'working-state.json').write_text(json.dumps(ver_ws0), encoding='utf-8')
+        # Compute real state_sha256 using Node workingStateSha256 via a throwaway resolver.
+        ver_tmp_res = SnapshotUpdateResolver({}, {})
+        try:
+            proc = ver_tmp_res._ensure_proc()
+            proc.stdin.write(json.dumps(dict(kind='validate_ws_state', wsState=ver_ws1)) + '\n')
+            proc.stdin.flush()
+            ver_ws1_sha = json.loads(proc.stdout.readline())['state_sha256']
+        finally:
+            ver_tmp_res.close()
+        assert isinstance(ver_ws1_sha, str) and len(ver_ws1_sha) == 64
+        ver_commit1 = dict(
+            session='a' * 32, actor='actor-1', ordinal=1, parent_sha256=None,
+            cause='update_plan', request_id='r1', tool_call_id='c1',
+            state_sha256=ver_ws1_sha, state=ver_ws1,
+        )
+        ver_commit1_bytes = json.dumps(ver_commit1, separators=(',', ':')).encode('utf-8')
+        ver_commit1_sha = sha256(ver_commit1_bytes).hexdigest()
+        (ver_commits / 'v1.json').write_bytes(ver_commit1_bytes)
+        ver_res = SnapshotUpdateResolver.from_actor_dir(ver_actor_dir)
+        try:
+            ver_res.bind_telemetry(
+                session='a' * 32, actor_id='actor-1',
+                commits={1: dict(commit_sha256=ver_commit1_sha, state_sha256=ver_ws1_sha,
+                                 actor_id='actor-1', cause='update_plan')},
+            )
+            assert ver_res.has_missing_working_state(1) is False
+            assert ver_res.working_state(1) == ver_ws1
+            # Tamper file bytes (wrong commit_sha256) -> rejected as missing/invalid.
+            ver_res.bind_telemetry(
+                session='a' * 32, actor_id='actor-1',
+                commits={1: dict(commit_sha256='0' * 64, state_sha256=ver_ws1_sha,
+                                 actor_id='actor-1', cause='update_plan')},
+            )
+            assert ver_res.has_missing_working_state(1) is True
+            assert ver_res.working_state(1) is None
+            # Wrong session -> rejected.
+            ver_res.bind_telemetry(
+                session='b' * 32, actor_id='actor-1',
+                commits={1: dict(commit_sha256=ver_commit1_sha, state_sha256=ver_ws1_sha,
+                                 actor_id='actor-1', cause='update_plan')},
+            )
+            assert ver_res.has_missing_working_state(1) is True
+            # Wrong actor -> rejected.
+            ver_res.bind_telemetry(
+                session='a' * 32, actor_id='actor-2',
+                commits={1: dict(commit_sha256=ver_commit1_sha, state_sha256=ver_ws1_sha,
+                                 actor_id='actor-2', cause='update_plan')},
+            )
+            assert ver_res.has_missing_working_state(1) is True
+        finally:
+            ver_res.close()
+
+        # 82. Counterfactual arm with an aim, no active item, no cut, and no recorded strategic-review
+        # still emits the no-active strategic-review advisory when it fits (matching host.mjs:2622).
+        aim_ws0 = dict(
+            schema='player-working-state/5', cut_count=0, active_unchanged_cuts=0, revision=0,
+            next_id=1, aim='Reach shelter', situation='Start.', items=[], recent_closed=[],
+        )
+
+        class _AimWsResolver:
+            def working_state(self, rev):
+                return aim_ws0
+
+        aim_b0 = replace(pre_hist.boundaries[0], request_id='aim-r1', commit_ordinal=0,
+                         attempts=[], tail_lines=())
+        aim_h = replace(
+            pre_hist, unmatched_pre_dispatch_stop=None,
+            boundaries=[aim_b0], update_resolver=_AimWsResolver(),
+        )
+        aim_captured = []
+        with patch('tools.cut_churn_sim.wire_parts', side_effect=lambda h, t, p, e: (aim_captured.append(p.notices), orig_wire_parts(h, t, p, e))[1]):
+            aim_res = simulate(aim_h, pre_enc, (59, 20), wm_cal)
+        assert aim_res['comparison_status'] == 'complete'
+        aim_tails = [n for n in aim_captured[-1] if n.kind == 'tail']
+        assert aim_tails and any(
+            k == 'strategic-review' and 'There is no active item.' in txt
+            for k, txt in aim_tails[-1].lines
+        )

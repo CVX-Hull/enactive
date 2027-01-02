@@ -12,6 +12,7 @@ import atexit
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+import hashlib
 import json
 from math import ceil
 from pathlib import Path
@@ -267,6 +268,9 @@ class History:
     has_detector_trace: bool = False
     unmatched_pre_dispatch_stop: dict | None = None
     opening_version: int | None = None
+    actor_id: str | None = None
+    session: str | None = None
+    recorded_ws_commits: dict = field(default_factory=dict)
 
 
 _NODE_UPDATE_SCRIPT = """
@@ -279,7 +283,7 @@ const wsPath = process.env.SIM_WS_MJS;
 const { updateDelivery, cutKnowledge, openingBriefing } = await import(pathToFileURL(knowledgePath).href);
 const {
   boardEvidence, boardSeeds, classifySourcePins, diffPremiseEvaluations, emptyWorkingState,
-  evaluateWorkingState, advanceWorkingStateCut, planProjection, WorkingStateError,
+  evaluateWorkingState, advanceWorkingStateCut, planProjection, workingStateSha256, WorkingStateError,
 } = await import(pathToFileURL(wsPath).href);
 const makeEvidence = (target, req) => {
   const issued = new Set(Array.isArray(req.issuedSources) ? req.issuedSources : []);
@@ -315,7 +319,14 @@ for await (const line of rl) {
   const req = JSON.parse(line);
   const rawWs = req.wsPath ? load(req.wsPath) : null;
   const ws = rawWs && rawWs.state ? rawWs.state : rawWs;
-  if (req.kind === 'validate_ws_cut') {
+  if (req.kind === 'validate_ws_state') {
+    try {
+      const digest = workingStateSha256(req.wsState);
+      process.stdout.write(JSON.stringify({ valid: true, state_sha256: digest }) + '\\n');
+    } catch {
+      process.stdout.write(JSON.stringify({ valid: false, state_sha256: null }) + '\\n');
+    }
+  } else if (req.kind === 'validate_ws_cut') {
     const targetWs = req.wsState || ws;
     if (!targetWs || !Array.isArray(targetWs.items)) {
       process.stdout.write(JSON.stringify({ valid: true, state: null }) + '\\n');
@@ -419,8 +430,12 @@ class SnapshotUpdateResolver:
         self._premise_notices_cache: dict[tuple, list[tuple[str, str]] | None] = {}
         self._ws_cache: dict[int, dict | None] = {}
         self._ws_cause_cache: dict[int, str | None] = {}
+        self._ws_entry_cache: dict[int, tuple[dict | None, str | None, bool]] = {}
         self._ws_cut_cache: dict[tuple[int, int], tuple[bool, dict | None]] = {}
         self._plan_projection_cache: dict[tuple, str | None] = {}
+        self._bound_session: str | None = None
+        self._bound_actor_id: str | None = None
+        self._expected_commits: dict[int, dict] = {}
         self._proc: subprocess.Popen | None = None
 
     @classmethod
@@ -453,12 +468,6 @@ class SnapshotUpdateResolver:
                 match = version_re.match(path.name)
                 if match and path.is_file():
                     ordinal = int(match.group(1))
-                    try:
-                        doc = json.loads(path.read_text(encoding='utf-8'))
-                        if isinstance(doc, dict) and type(doc.get('ordinal')) is int:
-                            ordinal = doc['ordinal']
-                    except (OSError, ValueError):
-                        pass
                     working_state_files[ordinal] = path
         def _ws_ordinal(path: Path) -> int:
             try:
@@ -535,26 +544,132 @@ class SnapshotUpdateResolver:
             except (OSError, subprocess.SubprocessError):
                 proc.kill()
 
+    def bind_telemetry(self, *, session: str | None = None, actor_id: str | None = None,
+                       commits: dict[int, dict] | None = None) -> None:
+        new_session = session if isinstance(session, str) and session else None
+        new_actor = actor_id if isinstance(actor_id, str) and actor_id else None
+        new_commits = dict(commits or {})
+        if (new_session == self._bound_session and new_actor == self._bound_actor_id
+                and new_commits == self._expected_commits):
+            return
+        self._bound_session = new_session
+        self._bound_actor_id = new_actor
+        self._expected_commits = new_commits
+        self._ws_entry_cache.clear()
+        self._ws_cache.clear()
+        self._ws_cause_cache.clear()
+
+    def _validate_ws_state_digest(self, state: dict, expected_sha: str) -> bool:
+        proc = self._ensure_proc()
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(dict(kind='validate_ws_state', wsState=state)) + '\n')
+        proc.stdin.flush()
+        raw = proc.stdout.readline()
+        if not raw:
+            err = proc.stderr.read() if proc.stderr else ''
+            raise EvaluationError(f'working-state digest validation failed: {err.strip()}')
+        parsed = json.loads(raw)
+        return bool(parsed.get('valid')) and parsed.get('state_sha256') == expected_sha
+
+    def _load_ws_entry(self, revision: int) -> tuple[dict | None, str | None, bool]:
+        if revision in self._ws_entry_cache:
+            return self._ws_entry_cache[revision]
+        path = self._working_state_path(revision)
+        if path is None:
+            res = (None, None, False)
+            self._ws_entry_cache[revision] = res
+            return res
+        try:
+            raw_bytes = path.read_bytes()
+            doc = json.loads(raw_bytes.decode('utf-8'))
+        except (OSError, UnicodeDecodeError, ValueError):
+            res = (None, None, False)
+            self._ws_entry_cache[revision] = res
+            return res
+        if not isinstance(doc, dict):
+            res = (None, None, False)
+            self._ws_entry_cache[revision] = res
+            return res
+        expected = self._expected_commits.get(revision)
+        if 'state' in doc and 'ordinal' in doc:
+            state = doc.get('state')
+            if (type(doc.get('ordinal')) is not int or doc['ordinal'] != revision
+                    or not isinstance(state, dict)
+                    or state.get('schema') != 'player-working-state/5'
+                    or state.get('revision') != revision):
+                res = (None, None, False)
+                self._ws_entry_cache[revision] = res
+                return res
+            if expected is not None:
+                exp_commit_sha = expected.get('commit_sha256')
+                if isinstance(exp_commit_sha, str) and hashlib.sha256(raw_bytes).hexdigest() != exp_commit_sha:
+                    res = (None, None, False)
+                    self._ws_entry_cache[revision] = res
+                    return res
+                exp_state_sha = expected.get('state_sha256')
+                if isinstance(exp_state_sha, str) and doc.get('state_sha256') != exp_state_sha:
+                    res = (None, None, False)
+                    self._ws_entry_cache[revision] = res
+                    return res
+                exp_actor = expected.get('actor_id')
+                if isinstance(exp_actor, str) and doc.get('actor') != exp_actor:
+                    res = (None, None, False)
+                    self._ws_entry_cache[revision] = res
+                    return res
+                exp_cause = expected.get('cause')
+                if isinstance(exp_cause, str) and doc.get('cause') != exp_cause:
+                    res = (None, None, False)
+                    self._ws_entry_cache[revision] = res
+                    return res
+            if self._bound_session is not None and (expected is not None or doc.get('session') is not None):
+                if doc.get('session') != self._bound_session:
+                    res = (None, None, False)
+                    self._ws_entry_cache[revision] = res
+                    return res
+            if self._bound_actor_id is not None and (expected is not None or doc.get('actor') is not None):
+                if doc.get('actor') != self._bound_actor_id:
+                    res = (None, None, False)
+                    self._ws_entry_cache[revision] = res
+                    return res
+            if isinstance(doc.get('state_sha256'), str):
+                if not self._validate_ws_state_digest(state, doc['state_sha256']):
+                    res = (None, None, False)
+                    self._ws_entry_cache[revision] = res
+                    return res
+            cause = doc.get('cause') if isinstance(doc.get('cause'), str) else None
+            res = (state, cause, True)
+            self._ws_entry_cache[revision] = res
+            return res
+        if expected is not None:
+            # A raw working-state file cannot stand in for a telemetry-recorded commit envelope.
+            res = (None, None, False)
+            self._ws_entry_cache[revision] = res
+            return res
+        if doc.get('schema') != 'player-working-state/5' or doc.get('revision') != revision:
+            res = (None, None, False)
+            self._ws_entry_cache[revision] = res
+            return res
+        res = (doc, None, True)
+        self._ws_entry_cache[revision] = res
+        return res
+
     def _working_state_path(self, revision: int) -> Path | None:
         return self.working_state_files.get(revision)
 
     def has_missing_working_state(self, revision: int) -> bool:
-        return bool(self.working_state_files) and revision not in self.working_state_files
+        if revision in self._expected_commits:
+            if revision not in self.working_state_files:
+                return True
+            return not self._load_ws_entry(revision)[2]
+        if revision in self.working_state_files:
+            return not self._load_ws_entry(revision)[2]
+        return bool(self.working_state_files)
 
     def working_state(self, revision: int) -> dict | None:
         if revision in self._ws_cache:
             return self._ws_cache[revision]
-        path = self._working_state_path(revision)
-        if path is None:
-            self._ws_cache[revision] = None
-            return None
-        try:
-            doc = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            self._ws_cache[revision] = None
-            return None
-        state = doc.get('state') if isinstance(doc, dict) and isinstance(doc.get('state'), dict) else doc
-        self._ws_cache[revision] = state if isinstance(state, dict) else None
+        state, _, valid = self._load_ws_entry(revision)
+        self._ws_cache[revision] = state if valid else None
         return self._ws_cache[revision]
 
     def __call__(self, prev_version: int | None, target_version: int, revision: int):
@@ -748,7 +863,7 @@ class SnapshotUpdateResolver:
 
     def opening_briefing_tokens(self, opening_version: int, revision: int) -> int | None:
         next_path = self.knowledge_files.get(opening_version)
-        if next_path is None:
+        if next_path is None or self.has_missing_working_state(revision):
             return None
         ws_path = self._working_state_path(revision)
         proc = self._ensure_proc()
@@ -773,18 +888,9 @@ class SnapshotUpdateResolver:
     def commit_cause(self, revision: int) -> str | None:
         if revision in self._ws_cause_cache:
             return self._ws_cause_cache[revision]
-        path = self.working_state_files.get(revision)
-        if path is None:
-            self._ws_cause_cache[revision] = None
-            return None
-        try:
-            doc = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            self._ws_cause_cache[revision] = None
-            return None
-        cause = doc.get('cause') if isinstance(doc, dict) and isinstance(doc.get('cause'), str) else None
-        self._ws_cause_cache[revision] = cause
-        return cause
+        _, cause, valid = self._load_ws_entry(revision)
+        self._ws_cause_cache[revision] = cause if valid else None
+        return self._ws_cause_cache[revision]
 
     def advance_working_state_cut(self, revision: int, accrued: int = 0,
                                   *, state: dict | None = None) -> tuple[bool, dict | None]:
@@ -1364,8 +1470,11 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
 
     content = defaultdict(list)
     ordered_results = defaultdict(list)
-    real_bridge_text_after_seq = set()
-    last_batch_seq_ids = None
+    ordered_manifest_results = Counter()
+    turn_result_counts: list[Counter] = []
+    last_manifest_batch_by_logical: dict[str, tuple[tuple[str, int], ...]] = {}
+    real_bridge_text_after_manifest_seq: set[tuple[tuple[str, int], ...]] = set()
+    recorded_ws_commits: dict[int, dict] = {}
     tool_starts = defaultdict(lambda: defaultdict(list))
     tool_results = defaultdict(lambda: defaultdict(list))
     narrations, cuts, estimates, images = {}, {}, {}, {}
@@ -1425,10 +1534,6 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             refs = tuple(image_ref(part) for part in items if part['type'] == 'image_reference')
             seq_idx = len(ordered_results[cid])
             ordered_results[cid].append((refs, items))
-            if last_batch_seq_ids is None or last_batch_seq_ids[0] != request_id:
-                last_batch_seq_ids = (request_id, [(cid, seq_idx)])
-            else:
-                last_batch_seq_ids[1].append((cid, seq_idx))
             if refs:
                 content[(cid, refs)].append(items)
             # Capture stall/recurrence detector inputs matching host.mjs:2134-2198.
@@ -1583,18 +1688,16 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                 r_idx = len(tool_results[request_id][cid]) - 1
                 seq_idx = len(ordered_results[cid])
                 ordered_results[cid].append(((), None))
-                if last_batch_seq_ids is None or last_batch_seq_ids[0] != request_id:
-                    last_batch_seq_ids = (request_id, [(cid, seq_idx)])
-                else:
-                    last_batch_seq_ids[1].append((cid, seq_idx))
                 det_ev = ('tool_refused', row.get('tool'), cid, seq_idx, row.get('reason'))
                 pending_detector_events.append(det_ev)
                 pending_tool_detector_by_key[(request_id, cid, r_idx)] = det_ev
         elif kind == 'assistant-text':
             narrations[request_id] = row
-            if row.get('text') == 'I have processed the tool results.' and last_batch_seq_ids is not None:
-                real_bridge_text_after_seq.add(tuple(last_batch_seq_ids[1]))
-            last_batch_seq_ids = None
+            if row.get('text') == 'I have processed the tool results.':
+                logical_for_narration = starts.get(request_id, {}).get('logical_request_id', request_id)
+                batch_seq = last_manifest_batch_by_logical.get(logical_for_narration)
+                if batch_seq is not None:
+                    real_bridge_text_after_manifest_seq.add(batch_seq)
         elif kind == 'context-estimate':
             estimates[request_id] = row
         elif kind == 'context-image-projection':
@@ -1610,6 +1713,13 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             # search state and follows pre-cut updateDelivery. Track pre-request
             # commit ordinal separately for board snapshot lookup.
             ordinal = row.get('ordinal') if type(row.get('ordinal')) is int else None
+            if ordinal is not None:
+                recorded_ws_commits[ordinal] = dict(
+                    commit_sha256=row.get('commit_sha256'),
+                    state_sha256=row.get('state_sha256'),
+                    actor_id=row.get('actor_id'),
+                    cause=row.get('cause'),
+                )
             if row['cause'] == 'cut':
                 if ordinal is not None:
                     pending_cut_ordinal = ordinal
@@ -1671,15 +1781,17 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         ]
         requires_bridge = bool(((route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
         real_after_batches = None
-        if real_bridge_text_after_seq:
+        if real_bridge_text_after_manifest_seq:
             total_manifest = Counter(p['tool_call_id'] for p in attempt_rows[0].parts if p['kind'] == 'tool_result_text')
+            removed_counts = Counter()
+            for tc in turn_result_counts[:removed_turns]:
+                removed_counts.update(tc)
             real_after_batches = set()
-            for seq_batch in real_bridge_text_after_seq:
+            for seq_batch in real_bridge_text_after_manifest_seq:
                 mapped = []
                 valid = True
                 for cid, seq_idx in seq_batch:
-                    base_off = len(ordered_results[cid]) - total_manifest[cid]
-                    occ = seq_idx - base_off
+                    occ = seq_idx - removed_counts[cid]
                     if occ < 0 or occ >= total_manifest[cid]:
                         valid = False
                         break
@@ -1689,10 +1801,6 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         blocks, slots = decode_projection(attempt_rows[0].parts, content, requires_bridge=requires_bridge,
                                           ordered_results=ordered_results,
                                           real_assistant_after_batches=real_after_batches)
-        if (last_batch_seq_ids is not None and attempt_rows[0].parts
-                and attempt_rows[0].parts[-1].get('role') == 'user'
-                and attempt_rows[0].parts[-1].get('kind') != 'image'):
-            last_batch_seq_ids = None
         head, surviving, tail = split_context(blocks, recorded_assistant_turns[removed_turns:])
         if not surviving:
             # Before the first assistant turn, the opening user message is
@@ -1709,6 +1817,25 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                              narrations.get(last_turn_request, {}), actor_header, encodings,
                              update_plan_meta=update_plan_meta.get(last_turn_request))
             recorded_assistant_turns.append([block for block in surviving[-1] if not isinstance(block, Batch)])
+            t_counts = Counter()
+            last_batch_seq = None
+            for blk in surviving[-1]:
+                if isinstance(blk, Batch):
+                    cur_seq = []
+                    for res in blk.results:
+                        res_cid = res.part['tool_call_id']
+                        cur_seq.append((res_cid, ordered_manifest_results[res_cid]))
+                        ordered_manifest_results[res_cid] += 1
+                        t_counts[res_cid] += 1
+                    last_batch_seq = tuple(cur_seq)
+            turn_result_counts.append(t_counts)
+            ends_with_user_notice = (
+                bool(attempt_rows[0].parts)
+                and attempt_rows[0].parts[-1].get('role') == 'user'
+                and attempt_rows[0].parts[-1].get('kind') != 'image'
+            )
+            if last_batch_seq is not None and isinstance(surviving[-1][-1], Batch) and not ends_with_user_notice:
+                last_manifest_batch_by_logical[logical] = last_batch_seq
         retained_turns = count
         last_turn_request = request_id
 
@@ -1938,7 +2065,10 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                    max_tokens=model['maxTokens'], has_handoff=has_handoff,
                    plan_reaffirmed_ids=plan_reaffirmed_ids, has_detector_trace=True,
                    unmatched_pre_dispatch_stop=unmatched_pre_dispatch_stop,
-                   opening_version=opening_version), encodings
+                   opening_version=opening_version,
+                   actor_id=actor_header.get('actor_id'),
+                   session=actor_header.get('session'),
+                   recorded_ws_commits=recorded_ws_commits), encodings
 
 
 @dataclass
@@ -2450,6 +2580,9 @@ def simulate(history, encodings, arm, calibration):
     prev_recorded_cut = False
     prev_sim_cut = False
     reviewed_without_active = False
+    bind_fn = getattr(history.update_resolver, 'bind_telemetry', None)
+    if callable(bind_fn) and (history.recorded_ws_commits or history.actor_id or history.session):
+        bind_fn(session=history.session, actor_id=history.actor_id, commits=history.recorded_ws_commits)
     ws_reader_fn = getattr(history.update_resolver, 'working_state', None)
     ws_missing_fn = getattr(history.update_resolver, 'has_missing_working_state', None)
     cause_reader_fn = getattr(history.update_resolver, 'commit_cause', None)
@@ -3165,7 +3298,22 @@ def simulate(history, encodings, arm, calibration):
                  if kind == 'strategic-review' and is_no_active_review(text)),
                 None,
             )
-            if not has_active and not reviewed_without_active and (recorded_no_active is not None or applied):
+            no_active_ws_trigger = (
+                isinstance(ws_state, dict)
+                and (
+                    bool(ws_state.get('items'))
+                    or ws_state.get('aim') is not None
+                    or (ws_state.get('revision') or 0) > 0
+                )
+            )
+            has_board_tip = (
+                (last_ws_ordinal or 0) > 0
+                or sim_cuts_count > 0
+                or (isinstance(ws_state, dict) and (ws_state.get('revision') or 0) > 0)
+            )
+            if not has_active and not reviewed_without_active and (
+                recorded_no_active is not None or applied or no_active_ws_trigger or has_board_tip
+            ):
                 eligible_advisories.append((
                     'strategic-review',
                     recorded_no_active if recorded_no_active is not None
@@ -3543,6 +3691,9 @@ def main(argv=None):
                 initial_opening_version=resolver.opening_version,
             )
             history.update_resolver = resolver
+            resolver.bind_telemetry(
+                session=history.session, actor_id=history.actor_id, commits=history.recorded_ws_commits,
+            )
             if history.boundaries:
                 open_ver = history.opening_version if history.opening_version is not None else history.boundaries[0].version
                 exact_opening = resolver.opening_briefing_tokens(open_ver, resolver.opening_ordinal)
