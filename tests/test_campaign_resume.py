@@ -2284,6 +2284,16 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
             lineage.verify_knowledge_not_invalidated(v4_pkg, no_curator_config)
         with pytest.raises(ValueError, match='still in progress'):
             lineage.verify_knowledge_not_invalidated(v4_pkg, config)
+        # Even a second lineage with empty delivered knowledge (version=None, no done_records) must fail.
+        empty_pkg = tmp_path / 'empty-second-lineage-pkg'
+        empty_pkg.mkdir()
+        (empty_pkg / 'delivered-knowledge.json').write_text(
+            json.dumps(knowledge_export.empty()) + '\n', encoding='utf-8',
+        )
+        (empty_pkg / 'curator-runner-config.json').write_text(json.dumps(curator_cfg), encoding='utf-8')
+        other_lineage = Lineage(runtime, 'b' * 32)
+        with pytest.raises(ValueError, match='still in progress'):
+            other_lineage.verify_knowledge_not_invalidated(empty_pkg, config)
     finally:
         clear_recovery_in_progress(repo.state)
     drafts = Drafts(repo.state)
@@ -2300,6 +2310,34 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     drafts.collect(src_clean, 's04', {}, age=False, trace_sessions=(parent_sid,))
     checked_out = tmp_path / 'checked-out-drafts'
     checked_out.mkdir()
-    before_map = drafts.checkout(checked_out, excluded_sessions={aborted_sid})
+    before_map = drafts.checkout(checked_out, excluded_sessions={aborted_sid}, require_trace_sessions=True)
     assert 'aborted-draft' not in before_map
     assert 'only-clean' in before_map
+    # Legacy draft lacking trace_sessions attribution is rejected before staging.
+    from harness.curator.containers import UnsafeTree
+    legacy_manifest_path = drafts.root / 'only-clean' / 'manifest.json'
+    legacy_manifest = json.loads(legacy_manifest_path.read_text(encoding='utf-8'))
+    legacy_manifest['provenance'].pop('trace_sessions')
+    legacy_manifest_path.write_text(json.dumps(legacy_manifest), encoding='utf-8')
+    with pytest.raises(UnsafeTree, match='trace_sessions'):
+        drafts.checkout(tmp_path / 'legacy-check', excluded_sessions={aborted_sid}, require_trace_sessions=True)
+
+    # 11. Mixed repository schema (curator-knowledge/7 v0 + /8 v1) is rejected by snapshots() and export.
+    mixed_repo = Repository(tmp_path / 'mixed-schema', 'cdda')
+    mixed_repo.ensure()
+    v0_meta = json.loads((mixed_repo.path / 'knowledge.json').read_text(encoding='utf-8'))
+    v0_meta['schema'] = 'curator-knowledge/7'
+    (mixed_repo.path / 'knowledge.json').write_text(json.dumps(v0_meta) + '\n', encoding='utf-8')
+    curator_git(mixed_repo.path, 'add', 'knowledge.json')
+    curator_git(mixed_repo.path, 'commit', '--amend', '-qm', 'Mixed legacy v0')
+    curator_git(mixed_repo.path, 'tag', '-f', 'v0')
+    v0_meta['schema'] = 'curator-knowledge/8'
+    (mixed_repo.path / 'knowledge.json').write_text(json.dumps(v0_meta) + '\n', encoding='utf-8')
+    curator_git(mixed_repo.path, 'add', 'knowledge.json')
+    curator_git(mixed_repo.path, 'commit', '-qm', 'Publish v1\n\nsession: s01\ntrace-sessions: ["11111111111111111111111111111111"]')
+    curator_git(mixed_repo.path, 'tag', 'v1')
+    fresh_mixed = Repository(tmp_path / 'mixed-schema', 'cdda')
+    with pytest.raises(Exception, match='unsupported knowledge schema'):
+        fresh_mixed.snapshots()
+    with pytest.raises(Exception, match='unsupported knowledge schema'):
+        knowledge_export.published(fresh_mixed, 'v1', world='w', lineage='l')

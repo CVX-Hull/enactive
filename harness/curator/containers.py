@@ -201,7 +201,13 @@ class Drafts:
         sync_directory(state)
 
     def _manifest(self, draft_id: str) -> dict:
-        return json.loads((self.root/draft_id/'manifest.json').read_text())
+        manifest = json.loads((self.root/draft_id/'manifest.json').read_text())
+        prov = manifest.get('provenance')
+        trace_sessions = prov.get('trace_sessions') if isinstance(prov, dict) else None
+        if (not isinstance(trace_sessions, list)
+                or any(not isinstance(sid, str) or not sid for sid in trace_sessions)):
+            raise UnsafeTree(f'draft {draft_id!r} lacks validated trace_sessions attribution')
+        return manifest
 
     @staticmethod
     def _manifest_bytes(manifest: dict) -> bytes:
@@ -234,21 +240,28 @@ class Drafts:
         touched = set(prov.get('sessions') or ()) | set(prov.get('trace_sessions') or ())
         return bool(touched & excluded)
 
-    def list(self, states=('open', 'stale'), *, excluded_sessions=()) -> list[dict]:
+    def list(self, states=('open', 'stale'), *, excluded_sessions=(),
+             require_trace_sessions: bool = False) -> list[dict]:
         excluded = set(excluded_sessions)
         out = []
         for directory in sorted(p for p in self.root.iterdir() if p.is_dir()):
             manifest = self._manifest(directory.name)
-            if manifest['lifecycle']['state'] in states and not self._touches_excluded(manifest, excluded):
+            if manifest['lifecycle']['state'] not in states:
+                continue
+            if require_trace_sessions and not (manifest['provenance'].get('trace_sessions') or ()):
+                raise UnsafeTree(f'draft {directory.name!r} lacks required trace_sessions attribution')
+            if not self._touches_excluded(manifest, excluded):
                 out.append(manifest)
         return out
 
-    def checkout(self, target: Path, *, excluded_sessions=()) -> dict[str, str]:
+    def checkout(self, target: Path, *, excluded_sessions=(),
+                 require_trace_sessions: bool = False) -> dict[str, str]:
         """Copy open and stale drafts into a workspace's `drafts/`; returns their digests."""
         from harness.trace.projection import excluded_evidence
 
         before = {}
-        for manifest in self.list(excluded_sessions=excluded_sessions):
+        for manifest in self.list(excluded_sessions=excluded_sessions,
+                                  require_trace_sessions=require_trace_sessions):
             draft_id = manifest['id']
             files = {k: v for k, v in read_tree(self.root/draft_id, limit=MAX_DRAFT_BYTES * 2).items()
                      if not _reserved_manifest(k)}

@@ -709,12 +709,13 @@ class Repository:
                 verified.append((version, oid, headers[0][5:]))
                 parents = [oid]
             if verified:
-                latest_oid, latest_tree = verified[-1][1], verified[-1][2]
+                latest_oid = verified[-1][1]
                 if self._verified_schema_commit != latest_oid:
-                    latest_meta = objects.read_root_file(latest_tree, 'knowledge.json')
-                    if latest_meta is None:
-                        raise KnowledgeError(_SCHEMA_ERROR)
-                    _knowledge_metadata(latest_meta)
+                    for _, _, tree in verified:
+                        meta_bytes = objects.read_root_file(tree, 'knowledge.json')
+                        if meta_bytes is None:
+                            raise KnowledgeError(_SCHEMA_ERROR)
+                        _knowledge_metadata(meta_bytes)
                     self._verified_schema_commit = latest_oid
                 tree_by_version = {ver: tree for ver, _, tree in verified}
                 for version, _, _ in verified:

@@ -594,6 +594,13 @@ def main(argv: list[str] | None = None) -> int:
             enabled, world, lineage, context, session = delivery_target(run, session_id=args.session,
                                                                          root=args.runtime_root.resolve().parent)
             repo = Repository(config['knowledge_root'], config['binding_id'])
+            from harness.curator.knowledge import read_recovery_in_progress
+            in_progress = read_recovery_in_progress(repo.state)
+            if in_progress is not None:
+                raise KnowledgeError(
+                    f'aborted-session recovery rollback for session {in_progress["session_id"]} '
+                    'is still in progress'
+                )
             journal(repo)
             hint_resolutions.validate_editorial_generation(repo.state)
             repo.ensure()

@@ -519,8 +519,10 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         for name in WRITABLE:
             (workspace/name).mkdir()
         drafts = Drafts(repo.state)
-        before = drafts.checkout(workspace/'drafts', excluded_sessions=recovered_sessions)
-        open_drafts = drafts.list(excluded_sessions=recovered_sessions)
+        before = drafts.checkout(workspace/'drafts', excluded_sessions=recovered_sessions,
+                                 require_trace_sessions=True)
+        open_drafts = drafts.list(excluded_sessions=recovered_sessions,
+                                  require_trace_sessions=True)
         for entry in trace_manifest['sessions']:
             for hint in window_hints(workspace/'trace', dict(sessions=[entry])):
                 player_hints[hint['hint_id']] = hint

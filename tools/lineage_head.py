@@ -756,18 +756,17 @@ class Lineage:
                     seen_done.add(claim_id)
 
         delivered_version = delivered.get('version')
-        if delivered_version is None and not done_records:
-            return
-
         curator_cfg = live_runner.read_config(curator_cfg_path, self.runtime)
         repo = Repository(curator_cfg['knowledge_root'], curator_cfg['binding_id'])
-        if 'v0' not in repo._tags():
-            raise ValueError('Curator repository is missing required v0 tag')
         in_progress = read_recovery_in_progress(repo.state)
         if in_progress is not None:
             raise ValueError(
                 f'aborted-session recovery rollback for session {in_progress["session_id"]} is still in progress'
             )
+        if delivered_version is None and not done_records:
+            return
+        if 'v0' not in repo._tags():
+            raise ValueError('Curator repository is missing required v0 tag')
         snapshots = repo.snapshots()
 
         aborted_sessions: set[str] = set()
