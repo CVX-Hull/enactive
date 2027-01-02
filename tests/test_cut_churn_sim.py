@@ -1677,7 +1677,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         )
         shifted_res = simulate(shifted_trace, {}, (59, 10), None)
         assert shifted_res['comparison_status'] == 'indeterminate'
-        assert shifted_res['indeterminate_reason'] == 'diverged-working-state-cut'
+        assert shifted_res['indeterminate_reason'] == 'diverged-working-state-plan'
 
         # 33. Active-item strategic-review is suppressed when the simulated arm's board is below review thresholds.
         active_review_line = (
@@ -1854,15 +1854,66 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert reconciled_rw['active_unchanged_cuts'] == 0
         assert reconciled_rw['items'][0]['progress']['rewrites'] == 1
 
-        # 40. Reaffirming an active item's ref resets counterfactual active_unchanged_cuts even when recorded is 0 -> 0.
-        reaff_before = _active_board(0)
-        reaff_after = {**_active_board(0), 'revision': 2}
-        reaff_carried = _active_board(2)
-        reaff_reconciled = _reconcile_update_plan_state(
-            reaff_carried, reaff_before, reaff_after, 1, reaffirmed_ids=frozenset({'p1'}),
+        # 40. Under the host's redacted update_plan telemetry ({intent}), a recorded 0 -> 0 transition on an
+        # active item with pinned refs cannot distinguish a reaffirmation from an unchanged update when the
+        # counterfactual arm has active_unchanged_cuts > 0, so simulate() marks the arm indeterminate instead
+        # of emitting a potentially spurious strategic-review notice.
+        pinned_ref = [dict(kind='fact', id='f1', track='latest', version=1)]
+        def _ref_board(cuts):
+            board = _active_board(cuts)
+            board['items'][0]['refs'] = list(pinned_ref)
+            return board
+        assert _reconcile_update_plan_state(
+            _ref_board(2), _ref_board(0), {**_ref_board(0), 'revision': 2}, 1,
+        ) is None
+        # When the active item has no refs, reaffirmation is impossible so 0 -> 0 stays determinate.
+        no_ref_reconciled = _reconcile_update_plan_state(
+            _active_board(2), _active_board(0), {**_active_board(0), 'revision': 2}, 1,
         )
-        assert reaff_reconciled is not None
-        assert reaff_reconciled['active_unchanged_cuts'] == 0
+        assert no_ref_reconciled is not None and no_ref_reconciled['active_unchanged_cuts'] == 2
+        # End-to-end simulate() with actual redacted host telemetry (plan_reaffirmed_ids={}):
+        class AmbiguousReaffirmResolver:
+            def __init__(self):
+                self.boards = {
+                    1: _ref_board(0),
+                    2: {**_ref_board(0), 'revision': 2, 'situation': 'reaffirmed or unchanged'},
+                }
+            def working_state(self, ordinal):
+                return self.boards.get(ordinal)
+            def commit_cause(self, ordinal):
+                return 'update_plan'
+            def advance_working_state_cut(self, ordinal, accrued=0, *, state=None):
+                base = state if state is not None else self.boards[ordinal]
+                nxt = dict(base)
+                nxt['cut_count'] = base['cut_count'] + 1
+                nxt['active_unchanged_cuts'] = base['active_unchanged_cuts'] + 1
+                nxt['revision'] = base['revision'] + 1
+                nxt['items'] = [{**it, 'progress': {**it['progress'], 'cuts': it['progress']['cuts'] + 1}}
+                                for it in base['items']]
+                return (True, nxt)
+        ambig_trace = replace(
+            history(hard_limit=20_000),
+            route=dict(
+                max_context_images=59, context_image_block=20,
+                context_cut=dict(high_mark=4_000, low_mark=1_500, min_free=1),
+                model=dict(contextWindow=24_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            update_resolver=AmbiguousReaffirmResolver(),
+            plan_reaffirmed_ids={},
+            boundaries=[
+                replace(boundary(), request_id='req-am-1', commit_ordinal=1,
+                        turn=Turn([], (operation_id(1),), 2_000, [])),
+                replace(boundary(operation_id(1)), request_id='req-am-2', commit_ordinal=1,
+                        turn=Turn([], (operation_id(2),), 16_000, [])),
+                replace(boundary(operation_id(2)), request_id='req-am-3', commit_ordinal=2,
+                        turn=Turn([], (operation_id(3),), 1_000, [])),
+            ],
+        )
+        ambig_res = simulate(ambig_trace, {}, (59, 10), None)
+        assert ambig_res['comparison_status'] == 'indeterminate'
+        assert ambig_res['indeterminate_from'] == 'req-am-3'
+        assert ambig_res['indeterminate_reason'] == 'diverged-working-state-plan'
 
         # 41. A one-turn over-capacity boundary (no cuttable prefix) does not trigger working-state-cut-invalid.
         ws_calls = []

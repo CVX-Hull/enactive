@@ -539,7 +539,7 @@ def capacity_warning_line(room, *, first, has_handoff, control_active=False, has
 
 
 def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, accrued: int,
-                                 reaffirmed_ids=()) -> dict | None:
+                                 reaffirmed_ids=None) -> dict | None:
     """Apply a recorded update_plan transition (prev_rec -> next_rec) onto a counterfactual arm's carried board."""
     if not all(isinstance(d, dict) and isinstance(d.get('items'), list) and 'cut_count' in d and 'revision' in d
                for d in (carried, prev_rec, next_rec)):
@@ -587,11 +587,10 @@ def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, 
         - (prev_rec_active.get('progress') or {}).get('rewrites', 0)
         if prev_rec_active is not None and next_rec_active is not None else 0
     )
-    unchanged = (
+    unchanged_base = (
         next_active is not None
         and prev_rec_active is not None and next_rec_active is not None
         and prev_rec_active['id'] == next_rec_active['id']
-        and next_active['id'] not in reaffirmed_ids
         and active_rewrite_delta == 0
         and next_rec.get('active_unchanged_cuts', 0) == prev_rec.get('active_unchanged_cuts', 0)
         and (
@@ -604,6 +603,14 @@ def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, 
             )
         )
     )
+    if (unchanged_base and carried.get('active_unchanged_cuts', 0) > 0
+            and prev_rec.get('active_unchanged_cuts', 0) == 0
+            and bool(next_rec_active.get('refs'))
+            and reaffirmed_ids is None):
+        # Host telemetry logs only {intent} for update_plan tool-start (host.mjs:2251), so a
+        # reaffirm_refs call with identical ref stamps is indistinguishable on a recorded 0 -> 0 transition.
+        return None
+    unchanged = unchanged_base and (reaffirmed_ids is None or next_active['id'] not in reaffirmed_ids)
     return {
         **next_rec,
         'cut_count': cut_count,
@@ -924,12 +931,10 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                             else None
                         )
                         if isinstance(reaffirm, list):
-                            ids = frozenset(
+                            plan_reaffirmed_ids[ordinal] = frozenset(
                                 ref['item_id'] for ref in reaffirm
                                 if isinstance(ref, dict) and isinstance(ref.get('item_id'), str)
                             )
-                            if ids:
-                                plan_reaffirmed_ids[ordinal] = ids
                 revision += 1
         elif kind == 'control-accepted':
             control_active = True
@@ -1535,7 +1540,7 @@ def simulate(history, encodings, arm, calibration):
                             reconciled = (
                                 _reconcile_update_plan_state(
                                     carried_ws_state, prev_step_ws, next_step_ws, step_acc,
-                                    reaffirmed_ids=history.plan_reaffirmed_ids.get(ord_i, ()),
+                                    reaffirmed_ids=history.plan_reaffirmed_ids.get(ord_i),
                                 )
                                 if carried_ws_state is not None else None
                             )
@@ -1544,6 +1549,9 @@ def simulate(history, encodings, arm, calibration):
                             else:
                                 ws_unreconstructable = True
                                 carried_ws_state = None
+                                indeterminate_from = boundary.request_id
+                                indeterminate_reason = 'diverged-working-state-plan'
+                                break
                         eff_next_ws = carried_ws_state if (ws_diverged and carried_ws_state is not None) else next_step_ws
                         next_act = _active_item(eff_next_ws)
                         if prev_act is not None or next_act is not None:
@@ -1568,6 +1576,8 @@ def simulate(history, encodings, arm, calibration):
                     ws_unreconstructable = True
                     carried_ws_state = None
                 last_ws_ordinal = curr_ord
+                if indeterminate_from is not None:
+                    break
             else:
                 accrued_active_decisions += 1
         base_notices = list(notices)
