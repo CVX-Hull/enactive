@@ -357,3 +357,26 @@ Trust and activation are per user and are not automated here.
 | For one invocation | Pass the generated entry as an inline override (`-c 'mcp_servers.enactive_player={…}'`). | Pass `--mcp-config .mcp.json`. | No per-invocation option is recorded. See [player MCP entry](#player-mcp-entry) for actor inspection. |
 
 [Operations index](../runbook.md).
+
+## Episode review
+
+For [hosted film review](../design/story-first-video-direction.md#hosted-review)
+use the signed-in Antigravity CLI with Gemini Helium High. Check `agy usage`
+and `agy models` first. Start in a clean shell. The reader also drops the
+delegate launcher’s listed billing and key overrides. Plan mode still
+advertises other tools. Check the trace for exactly one read of the named
+file per turn. Any other action invalidates that run. A five-minute
+turn timeout stops a hung provider and preserves partial evidence
+(R-PROVIDER-FAILURE). Set `cut` to the release directory and `work` to a
+private working directory. This sends the episode in chronological windows.
+The delegate launcher handles a single handoff. Here the reader needs a
+persistent conversation with timed requests and media tool receipts.
+
+```sh
+.venv/bin/python -m tools.story_video.hosted_review "$cut" "$work/new-review" \
+  --host agy --model gemini-helium-high --route "Antigravity Gemini Helium High"
+```
+
+The [optional local route](../design/story-first-video-direction.md#local-model-pass)
+uses the installed llama.cpp and libmtmd with Gemma 4 12B IT and its F16
+audio and vision projector.

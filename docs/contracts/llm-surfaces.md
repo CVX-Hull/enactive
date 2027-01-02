@@ -17,6 +17,7 @@ sets the player guidance for key input, transition waits, stopping and plan upda
 | Player | [Player guide](../player-guide.md), frozen assignment, [tool registry](../../harness/player_tools.py), [host and lifecycle tools](../../tools/player_host/host.mjs), and [knowledge projection](../../tools/player_host/knowledge.mjs) | [Player server](../../harness/player_mcp.py) populates `instructions`. The host appends them to the frozen guide when present. |
 | Curator admission | [Admission prompt](../../tools/curator_host/prompt.md), [brief builder](../../harness/curator/session.py) and [tool table and continuation note](../../tools/curator_host/host.mjs) own rolling and final drain requests. | No MCP instruction input. |
 | Curator hygiene | [Admission prompt](../../tools/curator_host/prompt.md), [hygiene supplement](../../tools/curator_host/grooming.md), [brief builder](../../harness/curator/session.py) and [text-only projection](../../tools/curator_host/host.mjs) own restricted maintenance. | No MCP instruction input. |
+| Offline story video | [Paced review](../design/story-first-video-direction.md#local-model-pass), [hosted review prompts](../../tools/story_video/hosted_review.py), [local reader prompts](../../tools/story_video/watch.py), [local audio and vision adapter](../../tools/story_video/gemma_watch.cpp). The exported movie and speech estimates are untrusted evidence. The adapter keeps estimates outside control markers. No model output acts on gameplay or authorizes a release. | None |
 
 ## Obligations
 

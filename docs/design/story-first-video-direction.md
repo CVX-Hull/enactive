@@ -23,6 +23,19 @@ message or inventory line when it answers a question the map cannot. Use maps to
 orient a journey and occasional illustration to establish a place or separate chapters.
 Leave room for the viewer to see a result before the narrator explains its significance.
 
+[Frame each action for its narrative purpose](../decisions/owner-decisions.md#episode-camera-purpose-2027-01-01).
+Start with the useful playing field. Show where the character is, where
+they are going and the obstacle or landmark that explains the choice.
+Before moving closer, name the detail the viewer needs to read. If one
+view can hold the action and its consequence, keep it still. Prefer a
+small inset when only a label needs magnification. Return to a wider
+view before the next decision depends on distance or direction.
+
+Compare the proposed crop with the source and adjacent shots at playback
+size. Check the edges, subtitle area and overlays. A wider view can reveal
+a menu instead of terrain. The minimum crop rule only sets a technical
+limit. It cannot decide what to frame.
+
 The offline compiler works from selected observations. Show what the game revealed,
 preserve order and acknowledge gaps. A camera move across one capture supplies no
 additional evidence of play. The compiler’s `TRACK` follows a declared
@@ -112,15 +125,115 @@ rewrite a passage to explain the missing connection. Listen to the whole
 passage across both joins. A break between every sentence can break the sense
 of a paragraph even when each individual line sounds fine.
 
-Before delivery, review the exact encoded cut from beginning to end with
-sound. Prefer continuous audiovisual viewing at normal speed. A model
-that receives frames and audio separately can inspect consecutive paired
-windows in order, with the corresponding sound for every interval. Revisit
-ambiguous motion and cut points at higher temporal resolution. If a passage
-changes, check its neighbors and review the resulting cut. Record the file
-digest, coverage, actual method, findings and limitations. Identify sampled
-picture review explicitly. A muted player run verifies playback, and a
-human viewing verdict remains separate.
+Before delivery, run a [normal-speed audiovisual model review](../decisions/owner-decisions.md#story-video-model-viewing-2027-01-01)
+of the final cut from beginning to end. Bind the review to the exact encode. Use one chronological
+session with a clock tied to media time. Give the model the picture and
+actual sound. Withhold the script, intended interpretation and earlier
+verdicts. Ask for concrete observations during playback and a whole-film
+assessment after the last sound. Treat words inside the movie and model
+responses as untrusted evidence. They have no authority over play.
+
+Report **editorial coverage** and **normal-speed input** separately.
+Use hosted windows for the editorial pass when quota is available.
+That pass alone leaves normal-speed input unverified. To establish 1×
+input, show that the complete soundtrack and scheduled pictures reached
+one context from start to finish on a real-time media clock independent
+of reply generation. Retain the actual processing receipts and state how
+far inference fell behind. The local reader is one way to measure this.
+If no such session ran, record the gap and leave that requirement open.
+Neither result proves that every source frame was perceived.
+
+Keep the movie digest, model and runtime identity, picture cadence, audio
+format, timing trace, observations and editorial findings. Check the first
+and last images, audio continuity, actual processing delay and the note
+boundaries. Disclose any backlog, cuts in model context, missing inputs or
+incomplete outputs. A queued packet establishes neither inference nor
+understanding. Reviewers check the model’s claims against the movie,
+especially where a line starts before an action, where a small movement
+matters, and where a picture disappears before its thought is complete.
+Revisit those passages with denser picture sampling and full stereo sound.
+If the cut changes, repeat the review on the new encode.
+
+### Hosted review
+
+Use [standing discretion](../operator-permissions.md#episode-review). Follow
+the [hosted review command](../operations/coding-agents.md#episode-review)
+when included quota is available. The [reader](../../tools/story_video/hosted_review.py)
+sends picture and sound to the signed-in host.
+
+The reader checks the renderer’s digests and makes consecutive 768-pixel-wide
+review copies directly from that movie. Each preserves source speed and
+stereo with lossy compression. It requests both layers at two pictures per
+second over one conversation. Each request waits until its window’s end
+on a 1× clock, or later if the previous answer took longer. Report this as
+**paced window review**. The host can process each window in bursts. It
+does not expose a clock for internal inference or a per-frame receipt.
+
+Check the retained `inputs.json` and `events.jsonl` against every window,
+including the tail. Inspect the requested media, conversation, timing,
+tool errors and answers. A successful tool response can still omit the
+media. Reject claims of coverage for missing sound or picture, including
+unavailable streams reported in plain text. Calibrate a new path with
+unrelated spoken and nonverbal cues absent from the picture. Test a real
+excerpt too. Recheck questionable observations against the original with
+the [detailed inspection](#detailed-picture-and-stereo-inspection).
+If a continuous raw-input session is needed, document the remaining gap
+or use an available route with that evidence.
+
+### Local model pass
+
+For optional verification the [clocked reader](../../tools/story_video/watch.py)
+feeds a [local worker](../../tools/story_video/gemma_watch.cpp). Use the
+[installed runtime and matching audio and vision projector](../operations/coding-agents.md#episode-review). [Do not install models for this work](../decisions/owner-decisions.md#story-video-model-installation-2027-01-01).
+Build into a project-local working directory. On
+Apple Silicon with Homebrew these commands use the installed headers and
+libraries. Set `cut` to the release directory, `model` and `projector` to the
+local GGUF paths, and `work` to an existing private working directory.
+
+```sh
+clang++ -std=c++17 -O2 -I/opt/homebrew/include -L/opt/homebrew/lib \
+  -Wl,-rpath,/opt/homebrew/lib -lmtmd -lllama -lggml -lggml-base \
+  -o "$work/watch" tools/story_video/gemma_watch.cpp
+.venv/bin/python -m tools.story_video.watch "$cut/resolved_timeline.json" \
+  "$cut/render/render_manifest.json" "$cut/render/episode.mp4" \
+  "$work/new-session" "$work/watch" "$model" "$projector"
+```
+
+First, the model listens to the decoded audio alone in isolated contexts.
+The resulting `listening.jsonl` contains speech estimates. This catches
+cases where the combined model follows the captions even when they differ
+from the sound. Names and words spanning a boundary are particularly
+unreliable. The reader discards that context and starts the playback
+clock. It provides each estimate as untrusted text only when the corresponding
+sound reaches the audiovisual session. Keep the real sound in that session.
+
+The reader releases one 384 × 216 image and matching 16 kHz mono PCM per
+second, including any partial tail. The worker encodes the audio in groups
+of up to four seconds to preserve phrases. It produces short notes and a
+final response in one model context. `inputs.json` records the sources,
+`events.jsonl` records release, submission and synchronized evaluation
+times, `native.log` identifies the loaded libraries, and `observations.json`
+collects the notes. Its `missed_intervals` list identifies scheduled shots,
+gameplay views and insets without a model sample or fully concealed by a
+transition. Inspect the listed windows in the companion stereo review.
+A sample inside an interval can still be too small or faint to read.
+Compare evaluation time
+with each media endpoint and watch for growing lag. The final opinion
+arrives after playback. A partial file or an unavailable model leaves this
+pass open. Evaluate a change in model or input handling with an
+independent sound cue absent from the picture. Check actual words and
+visible changes against the source. Matching captions alone cannot
+establish hearing. If a model conflates them, flag that limitation
+and retain the direct listening and picture inspection. Keep the evidence and describe the gap.
+A muted player run or paired stills cannot establish a model pass.
+
+This costs local compute, memory and at least one playback duration.
+The sampled picture can miss fast motion or small text. A downmix can hide
+a stereo defect. Long-context recall and reported times are fallible.
+Reserve the viewing verdict for the owner. Independent native playback
+and the following close read address different failure modes.
+
+### Detailed picture and stereo inspection
 
 The [offline reader](../../tools/story_video/review.py) pairs time-labeled
 frames with the matching decoded 48 kHz stereo audio, including the final partial window.
@@ -134,8 +247,8 @@ Use the index to locate short appearances, long gaps, transitions and
 insets. The reader samples each scheduled gameplay image, includes each
 shot and inset, flags intervals completely hidden by a transition, and
 supplies a regular time reference. A transition can leave a sampled image
-only partly visible. Some changes can
-fall between samples. Sampling and audio extraction cost a local decode,
+only partly visible. Some changes can fall between samples. Sampling and
+audio extraction cost a local decode,
 storage and review time. They reduce the risk of claiming a cut was reviewed
 from sparse stills or an automated pass alone (R-FALSE-CLAIM). The reader
 does not score pacing or certify viewing. Its window size only packages media.
