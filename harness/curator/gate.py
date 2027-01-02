@@ -159,8 +159,6 @@ def _read_journal_prefix(repo: Repository) -> tuple[list[dict], int, bool]:
                 row = strict_loads(line)
                 _validate_verdict(row, len(rows) + 1)
             except (ValueError, RecursionError, UnicodeError) as error:
-                if is_last:
-                    return rows, offset, True
                 raise KnowledgeError('unsupported active gate journal; use fresh state') from error
             rows.append(row)
         offset += len(line)

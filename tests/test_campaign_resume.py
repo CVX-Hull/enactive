@@ -926,7 +926,8 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
     'operator-restore-same-bytes', 'missing-repo', 'hygiene-retag', 'restated-supersession',
     'cross-lineage-world-article', 'editorial-rollback', 'empty-editorial-baseline',
     'pre-admission-newer-version', 'large-delivered-knowledge',
-    'torn-gate-journal', 'retry-after-own-restore', 'two-successive-recoveries',
+    'torn-gate-journal', 'complete-unsupported-gate-row', 'crash-between-renames-after-curator',
+    'retry-after-own-restore', 'two-successive-recoveries',
 ])
 def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path, mode):
     import shutil
@@ -1210,6 +1211,43 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         assert result['action'] == 'recovered_aborted'
         assert repo.published() == 'v3'
         assert gate.journal(repo)[-1]['version'] == 'v3'
+        assert (userdir / 'save/parent').read_bytes() == b'clean'
+        return
+    if mode == 'complete-unsupported-gate-row':
+        # A complete newline-terminated unsupported record must NEVER be truncated/overwritten by journal repair.
+        first = gate.restore_aborted_session(
+            repo, target='v1', session_id=aborted_session, lineage='l', claim_id=binding['claim_id'],
+        )
+        assert first['status'] == 'published' and first['version'] == 'v3'
+        journal_path = repo.state / 'gate.jsonl'
+        raw = journal_path.read_bytes()
+        lines = raw.splitlines(keepends=True)
+        unsupported = b'{"schema":"curator-gate/99","unexpected":true}\n'
+        journal_path.write_bytes(b''.join(lines[:-1]) + unsupported)
+        with pytest.raises(ValueError, match='unsupported active gate journal'):
+            resume.recover_aborted_cli(run, 'Roll back must refuse complete unsupported row', root=tmp_path)
+        assert journal_path.read_bytes().endswith(unsupported)
+        return
+    if mode == 'crash-between-renames-after-curator':
+        # Crash after curator rollback completes + userdir renamed to archive, then another curator publishes v4
+        # before retry; retry must see curator-done marker, preserve v4, restore live userdir, and clear claim.
+        orig_restore = lineage_head.Lineage._restore_aborted_userdir
+        def crash_after_archive(u, archive, snapshot, save_sha, a_sha, recorded):
+            u.rename(archive)
+            raise RuntimeError('simulated crash between renames')
+        lineage_head.Lineage._restore_aborted_userdir = staticmethod(crash_after_archive)
+        try:
+            with pytest.raises(RuntimeError, match='simulated crash between renames'):
+                resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        finally:
+            lineage_head.Lineage._restore_aborted_userdir = staticmethod(orig_restore)
+        assert not userdir.exists()
+        assert repo.published() == 'v3'
+        # Another curator publishes v4 to the shared repository before retry.
+        assert publish('v3', 'later-other', 'other-later-fact', 'Later unrelated fact', 'ee' * 16, 'other', 3, None) == 'v4'
+        result = resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        assert result['action'] == 'recovered_aborted'
+        assert repo.published() == 'v4'
         assert (userdir / 'save/parent').read_bytes() == b'clean'
         return
     if mode == 'editorial-rollback':

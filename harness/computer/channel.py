@@ -20,7 +20,12 @@ from .protocol import (COLLECTION_MARGIN_SECONDS, ControlError, NoDispatch, MAX_
 
 PAUSE_SEND_SECONDS = .25
 NATIVE_EOF_REASON = 'Native receive failed: Native channel EOF'
-TAKEOVER_REASONS = ('Physical input takeover', 'Physical drag takeover')
+TAKEOVER_REASONS = (
+    'Physical input takeover',
+    'Physical drag takeover',
+    'Bound window closing',
+    'Application quit',
+)
 
 
 NON_TAKEOVER_FENCE_CAUSES = frozenset({'native_eof', 'receipt_timeout', 'native_receipt_stop', 'fault'})

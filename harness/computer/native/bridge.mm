@@ -662,9 +662,9 @@ struct Bridge {
             case SDL_FINGERDOWN: case SDL_FINGERUP: case SDL_FINGERMOTION:
                 pause(@"Physical input takeover",true); break;
             case SDL_WINDOWEVENT:
-                if(e.window.windowID==windowID && e.window.event==SDL_WINDOWEVENT_CLOSE) { lost=true; pause(@"Bound window closing"); }
+                if(e.window.windowID==windowID && e.window.event==SDL_WINDOWEVENT_CLOSE) { lost=true; pause(@"Bound window closing",true); }
                 break;
-            case SDL_QUIT: lost=true; pause(@"Application quit"); break;
+            case SDL_QUIT: lost=true; pause(@"Application quit",true); break;
         }
         state();
     }
