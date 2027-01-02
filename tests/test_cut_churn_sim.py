@@ -3718,6 +3718,20 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             assert kv_ok._knowledge_path(1) == kv_kdir / 'v1.json'
         finally:
             kv_ok.close()
+        # Non-canonical file path (e.g. knowledge/./v1.json) or extra keys violate knowledge-update-entry/1
+        # (matching tools/player_host/knowledge.mjs:updateEntry) -> rejected.
+        for bad_entry in (
+            dict(kv_entry, file='knowledge/./v1.json'),
+            dict(kv_entry, extra='unexpected'),
+            dict(kv_entry, coverage=dict(schema='curator-coverage/2', session='bad', actor='actor-1', last_step=1)),
+        ):
+            (kv_actor / 'knowledge-updates.jsonl').write_text(json.dumps(bad_entry) + '\n', encoding='utf-8')
+            kv_rej = SnapshotUpdateResolver.from_actor_dir(kv_actor)
+            try:
+                assert kv_rej._knowledge_path(1) is None
+            finally:
+                kv_rej.close()
+        (kv_actor / 'knowledge-updates.jsonl').write_text(json.dumps(kv_entry) + '\n', encoding='utf-8')
         # Substituting v1.json bytes breaks sha256 verification -> snapshot rejected (returns None).
         kv_v1_tampered = dict(kv_v1, commit='4' * 40)
         (kv_kdir / 'v1.json').write_text(json.dumps(kv_v1_tampered), encoding='utf-8')

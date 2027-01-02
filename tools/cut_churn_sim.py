@@ -627,6 +627,31 @@ class SnapshotUpdateResolver:
                 lines = updates_path.read_text(encoding='utf-8').splitlines()
             except OSError:
                 lines = []
+            hex40_re = re.compile(r'^[0-9a-f]{40}\Z')
+            hex64_re = re.compile(r'^[0-9a-f]{64}\Z')
+            ver_exact_re = re.compile(r'^v(?:0|[1-9][0-9]*)\Z')
+            alias_re = re.compile(r'^s(?:0[1-9]|[1-9][0-9]+)\Z')
+            entry_keys = frozenset({'commit', 'coverage', 'file', 'repository_id', 'schema', 'sha256', 'version'})
+            cov_keys = frozenset({'schema', 'session', 'actor', 'last_step'})
+
+            def _valid_entry_coverage(cov) -> bool:
+                if cov is None:
+                    return True
+                if not isinstance(cov, dict) or cov.keys() != cov_keys:
+                    return False
+                if cov.get('schema') != 'curator-coverage/2':
+                    return False
+                sess = cov.get('session')
+                if not isinstance(sess, str) or not alias_re.fullmatch(sess):
+                    return False
+                act = cov.get('actor')
+                if act is not None and (not isinstance(act, str) or not act.strip()):
+                    return False
+                step = cov.get('last_step')
+                if step is not None and (type(step) is not int or step < 0 or step > (2**53 - 1)):
+                    return False
+                return True
+
             for raw_line in lines:
                 raw_line = raw_line.strip()
                 if not raw_line:
@@ -645,9 +670,14 @@ class SnapshotUpdateResolver:
                 exp_sha = entry.get('sha256')
                 exp_commit = entry.get('commit')
                 exp_repo = entry.get('repository_id')
-                if (not isinstance(rel_file, str) or not rel_file
-                        or not isinstance(exp_sha, str) or not isinstance(exp_commit, str)
-                        or not isinstance(exp_repo, str)):
+                exp_cov = entry.get('coverage')
+                if (entry.keys() != entry_keys
+                        or not isinstance(ver_str, str) or not ver_exact_re.fullmatch(ver_str)
+                        or rel_file != f'knowledge/{ver_str}.json'
+                        or not isinstance(exp_sha, str) or not hex64_re.fullmatch(exp_sha)
+                        or not isinstance(exp_commit, str) or not hex40_re.fullmatch(exp_commit)
+                        or not isinstance(exp_repo, str) or not hex40_re.fullmatch(exp_repo)
+                        or not _valid_entry_coverage(exp_cov)):
                     invalid_versions.add(ver_num)
                     knowledge_files.pop(ver_num, None)
                     knowledge_entries.pop(ver_num, None)
@@ -657,15 +687,11 @@ class SnapshotUpdateResolver:
                     knowledge_files.pop(ver_num, None)
                     knowledge_entries.pop(ver_num, None)
                     continue
-                rel_path = Path(rel_file)
-                if rel_path.is_absolute() or '..' in rel_path.parts:
-                    invalid_versions.add(ver_num)
-                    knowledge_files.pop(ver_num, None)
-                    knowledge_entries.pop(ver_num, None)
-                    continue
-                target = directory / rel_path
+                k_dir = directory / 'knowledge'
+                target = k_dir / f'{ver_str}.json'
                 try:
-                    if target.is_symlink() or not target.is_file() or not target.resolve().is_relative_to(dir_resolved):
+                    if (k_dir.is_symlink() or target.is_symlink() or not target.is_file()
+                            or not target.resolve().is_relative_to(dir_resolved)):
                         raise OSError('unverified update file')
                     raw_bytes = target.read_bytes()
                     if hashlib.sha256(raw_bytes).hexdigest() != exp_sha:
@@ -676,7 +702,7 @@ class SnapshotUpdateResolver:
                             or doc.get('version') != ver_str
                             or doc.get('commit') != exp_commit
                             or doc.get('repository_id') != exp_repo
-                            or doc.get('coverage') != entry.get('coverage')):
+                            or doc.get('coverage') != exp_cov):
                         raise ValueError('entry mismatch')
                 except (OSError, UnicodeDecodeError, ValueError):
                     invalid_versions.add(ver_num)
