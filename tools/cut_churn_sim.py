@@ -242,6 +242,7 @@ class History:
     update_resolver: object = None
     plan_reaffirmed_ids: dict = field(default_factory=dict)
     has_detector_trace: bool = False
+    unmatched_pre_dispatch_stop: dict | None = None
 
 
 _NODE_UPDATE_SCRIPT = """
@@ -1108,6 +1109,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     recent_calls: list[str] = []
     recent_reads: list[str] = []
     read_id_re = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
+    terminal_stop_reason: str | None = None
     route = actor.route
 
     for event in actor.events:
@@ -1253,6 +1255,10 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             images[request_id] = row
         elif kind == 'context-cut':
             cuts[request_id] = row
+        elif kind in ('host-end', 'settled') and row.get('reason') in (
+            'context-image-limit', 'context-capacity', 'context-projection-failed',
+        ):
+            terminal_stop_reason = row['reason']
         elif kind == 'working-state-commit':
             # A commit caused by the recorded cut belongs to the *following*
             # search state and follows pre-cut updateDelivery. Track pre-request
@@ -1500,11 +1506,35 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     if not isinstance(enabled_tools, list):
         enabled_tools = (route.get('mcp') or {}).get('enabled_tools')
     has_handoff = True if not isinstance(enabled_tools, list) else ('player_handoff' in enabled_tools)
+    dispatched_ids = {boundary.request_id for boundary in boundaries} | set(starts)
+    unmatched_rids = sorted(
+        {rid for rid in cuts if rid is not None and rid not in dispatched_ids}
+        | {rid for rid, row in images.items() if rid is not None and rid not in dispatched_ids and row.get('blocked')}
+        | {rid for rid in estimates if rid is not None and rid not in dispatched_ids}
+    )
+    unmatched_pre_dispatch_stop = None
+    if unmatched_rids or terminal_stop_reason is not None:
+        unmatched_cuts = {
+            rid: parsed for rid in unmatched_rids
+            if rid in cuts and (parsed := cut_record(cuts[rid])) is not None
+        }
+        inferred_reason = terminal_stop_reason
+        if inferred_reason is None:
+            if any(images.get(rid, {}).get('blocked') for rid in unmatched_rids):
+                inferred_reason = 'context-image-limit'
+            else:
+                inferred_reason = 'context-capacity'
+        unmatched_pre_dispatch_stop = dict(
+            request_ids=unmatched_rids,
+            stop_reason=inferred_reason,
+            recorded_cuts=unmatched_cuts,
+        )
     return History(system_parts, opening_parts, system_tokens, assignment_chars, opening_briefing,
                    fixed_bytes, model['contextWindow'] - model['maxTokens'], route, boundaries,
                    context_reserve_tokens=route.get('context_reserve_tokens', 0),
                    max_tokens=model['maxTokens'], has_handoff=has_handoff,
-                   plan_reaffirmed_ids=plan_reaffirmed_ids, has_detector_trace=True), encodings
+                   plan_reaffirmed_ids=plan_reaffirmed_ids, has_detector_trace=True,
+                   unmatched_pre_dispatch_stop=unmatched_pre_dispatch_stop), encodings
 
 
 @dataclass
@@ -2709,6 +2739,9 @@ def simulate(history, encodings, arm, calibration):
         recorded_cut = cut_record(boundary.recorded_cut)
         if recorded_cut is not None:
             recorded_events[boundary.request_id] = recorded_cut
+    if history.unmatched_pre_dispatch_stop is not None:
+        for rid, rec_cut in history.unmatched_pre_dispatch_stop['recorded_cuts'].items():
+            recorded_events[rid] = rec_cut
     for boundary in history.boundaries[:len(retained)]:
         for attempt in boundary.attempts:
             reported = attempt.response.get('reported_cost_usd')
@@ -2753,11 +2786,13 @@ def simulate(history, encodings, arm, calibration):
             evaluated_cut_boundaries == total_boundaries
             and indeterminate_from is None
             and blocked_at is None
+            and history.unmatched_pre_dispatch_stop is None
         )
         result['calibration'] = dict(
             complete=cal_complete,
             evaluated_boundaries=evaluated_cut_boundaries,
             total_boundaries=total_boundaries,
+            recorded_pre_dispatch_stop=history.unmatched_pre_dispatch_stop,
             matches_recorded_image_arm=matches_route, matches_recorded_cut_marks=history.route['context_cut'] == CUT_MARKS,
             recorded_cuts=tally(recorded_events, 'cut'), recorded_held_back=tally(recorded_events, 'held-back'),
             recorded_cuts_evaluated=tally(recorded_events_evaluated, 'cut'),
@@ -2805,15 +2840,20 @@ def read_path(path):
         run_input = path
     run, manifest = closed_campaign(run_input)
     session = manifest['session']
-    next(sealed_store_pages(run, session))
+    first_page = next(sealed_store_pages(run, session))
+    stored_actors = [actor['id'] for actor in first_page['actors']]
     traces = sealed_actor_traces(run, session)
     if not traces:
         raise ValueError(f'{run}: sealed campaign-run/20 session contains no actor traces')
     if selected_actor is not None:
-        if selected_actor not in traces:
-            raise ValueError(f'{path}: actor {selected_actor!r} is not a sealed actor in {run}')
+        if selected_actor not in stored_actors or selected_actor not in traces:
+            raise ValueError(f'{path}: actor {selected_actor!r} is not in sealed actors {stored_actors} of {run}')
         directories = [traces[selected_actor].parent]
     else:
+        if stored_actors != list(traces):
+            raise ValueError(
+                f'{run}: sealed store actors {stored_actors} differ from actor traces {list(traces)}'
+            )
         directories = [trace_path.parent for trace_path in traces.values()]
     for directory in directories:
         route_path = directory / 'route.json'
@@ -2892,8 +2932,14 @@ def markdown(report):
             f'from modeled recorded spend of ${calibration["modeled_recorded_usd"]}{unmodeled_note}',
         ])
         if not calibration.get('complete', True):
-            lines.extend(['', '59/20 calibration is incomplete: the baseline arm stopped or became indeterminate '
-                          'before reaching the end of the recorded trace.'])
+            stop_info = calibration.get('recorded_pre_dispatch_stop')
+            if stop_info is not None:
+                lines.extend(['', f'59/20 calibration is partial: host recorded a pre-dispatch stop '
+                              f'({stop_info["stop_reason"]}) without a dispatched manifest '
+                              f'({", ".join(stop_info["request_ids"]) or "terminal"}).'])
+            else:
+                lines.extend(['', '59/20 calibration is incomplete: the baseline arm stopped or became indeterminate '
+                              'before reaching the end of the recorded trace.'])
         if not calibration['matches_recorded_image_arm'] or not calibration['matches_recorded_cut_marks']:
             lines.extend(['', 'The recorded image arm or cut marks differ from the calibration settings.'])
     return '\n'.join(lines) + '\n'
@@ -2933,11 +2979,21 @@ def main(argv=None):
             report['actors'].append(dict(actor=str(directory), arms={f'{p}/{b}': res[f'{p}/{b}'] for p, b in args.arms},
                                          calibration=calibration))
         table = markdown(report)
-        resolved_inputs = [path.resolve() for path in args.paths]
+        protected_roots = list(dict.fromkeys(
+            root
+            for raw in args.paths
+            for root in (raw.resolve(),)
+        ))
+        for directory in actors:
+            run_root = directory.parent.parent.resolve()
+            if run_root not in protected_roots:
+                protected_roots.append(run_root)
+            if run_root.name == 'run' and run_root.parent not in protected_roots:
+                protected_roots.append(run_root.parent)
         if args.json_out:
-            write_offline_report(args.json_out, json.dumps(report, indent=2) + '\n', *resolved_inputs)
+            write_offline_report(args.json_out, json.dumps(report, indent=2) + '\n', *protected_roots)
         if args.markdown_out:
-            write_offline_report(args.markdown_out, table, *resolved_inputs)
+            write_offline_report(args.markdown_out, table, *protected_roots)
     except (EvaluationError, OSError, ValueError, KeyError) as error:
         parser.exit(2, f'{parser.prog}: {error}\n')
     print(table, end='')

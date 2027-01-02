@@ -588,7 +588,9 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
     from harness.computer.store import SessionStore
     from harness.contracts import CAMPAIGN_RUN
     (session_dir / 'manifest.json').write_text(json.dumps(dict(schema=CAMPAIGN_RUN, session=session)))
-    SessionStore(session_dir, session).seal_and_close()
+    store = SessionStore(session_dir, session)
+    store.add_actor(actor_id, '0' * 64)
+    store.seal_and_close()
     trace, _ = reconstruct(read_actor(host_path, route, None))
     assert [row.coverage for row in trace.boundaries] == [(-1, None), (1, operation_id(1)), (2, operation_id(3))]
     assert [len(row.attempts) for row in trace.boundaries] == [1, 2, 1]
@@ -619,6 +621,7 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
         [str(host_path), '--arms', '30/10', '--json-out', str(json_out)],
         [str(host_path), '--arms', '30/10', '--markdown-out', str(md_out)],
         [str(host_path), '--arms', '30/10', '--json-out', str(host_path)],
+        [str(host_path), '--arms', '30/10', '--json-out', str(session_dir / 'inside-via-actor.json')],
         [str(session_dir), '--arms', '30/10', '--json-out', str(session_dir / 'inside.json')],
     ):
         with pytest.raises(SystemExit) as exc_info:
@@ -628,6 +631,7 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
     assert md_out.read_bytes() == before_md
     assert host_path.read_bytes() == before_host
     assert not (session_dir / 'inside.json').exists()
+    assert not (session_dir / 'inside-via-actor.json').exists()
     # Sealed bundle roots storing traces under run/actors/ resolve through read_path.
     import shutil
     from harness.trace.snapshot import STORE as STORE_FILE
@@ -658,6 +662,19 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
             list(read_path(unsealed))
     finally:
         unsealed_store.close()
+    # Whole-session read_path refuses a sealed store whose actor roster has a missing actor trace.
+    missing_actor_run = tmp_path / 'missing-actor-run'
+    (missing_actor_run / 'actors').mkdir(parents=True)
+    shutil.copy2(session_dir / 'route.json', missing_actor_run / 'route.json')
+    shutil.copy2(session_dir / 'manifest.json', missing_actor_run / 'manifest.json')
+    shutil.copytree(session_dir / 'actors' / 'actor-1', missing_actor_run / 'actors' / 'actor-1')
+    two_actor_store = SessionStore(missing_actor_run, session)
+    two_actor_store.add_actor('actor-1', '0' * 64)
+    two_actor_store.set_actor_stage('actor-1', 'quiescent')
+    two_actor_store.add_actor('actor-2', '1' * 64)
+    two_actor_store.seal_and_close()
+    with pytest.raises(ValueError, match='sealed store actors'):
+        list(read_path(missing_actor_run))
 
 
 def test_consecutive_narration_refused_update_route_bridge_and_mcp_config(tmp_path):
@@ -2460,3 +2477,37 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert rej_uncertain_res['comparison_status'] == 'complete'
         assert rej_uncertain_res['requests'] == 3
         assert rej_uncertain_res['uncertain_carried_updates'] == 0
+
+        # 60. Pre-dispatch stop without context-manifest marks calibration partial and preserves its held-back event.
+        pre_dir = Path(td) / 'pre-dispatch-stop' / 'actors' / 'actor-1'
+        pre_dir.mkdir(parents=True)
+        pre_route = dict(schema=HOST_SCHEMA, max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                         model=dict(contextWindow=200_000, maxTokens=16_384,
+                                    cost=dict(input=1, output=5, cacheRead=0.05, cacheWrite=1.25)))
+        pre_parts = [text_part('system', 'text', 'sys'), text_part('user', 'text', 'open')]
+        pre_rows = [
+            dict(type='host-start', telemetry_version=HOST_TELEMETRY, actor_id='actor-1', session='b' * 32,
+                 **{k: v for k, v in pre_route.items() if k != 'model'}),
+            dict(type='context-estimate', request_id='request-1', tokens=10, heuristic_tokens=10),
+            dict(type='request-start', request_id='request-1', logical_request_id='request-1',
+                 purpose='player', payload_bytes=100),
+            dict(type='context-manifest', request_id='request-1', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(pre_parts), parts=[dict(p, index=i) for i, p in enumerate(pre_parts)]),
+            dict(type='response-complete', request_id='request-1', purpose='player',
+                 usage_available=True, reported_cost_usd='0.0000175',
+                 usage=dict(cacheRead=0, cacheWrite=10, output=1, input=0)),
+            dict(type='context-cut', request_id='request-2', outcome='held-back', reason='uncovered',
+                 available_turns=0, min_free=10),
+            dict(type='context-image-projection', request_id='request-2', blocked=True, images=60),
+            dict(type='host-end', reason='context-image-limit'),
+            dict(type='settled', spent_usd='0.0000175', reason='context-image-limit'),
+        ]
+        pre_host = pre_dir / 'host.jsonl'
+        pre_host.write_text(''.join(json.dumps(r) + '\n' for r in pre_rows), encoding='utf-8')
+        pre_hist, pre_enc = reconstruct(read_actor(pre_host, pre_route, None))
+        assert pre_hist.unmatched_pre_dispatch_stop is not None
+        assert pre_hist.unmatched_pre_dispatch_stop['stop_reason'] == 'context-image-limit'
+        pre_res = simulate(pre_hist, pre_enc, (59, 20), wm_cal)
+        assert pre_res['calibration']['complete'] is False
+        assert pre_res['calibration']['recorded_held_back'] == {'uncovered': 1}
+        assert pre_res['calibration']['recorded_pre_dispatch_stop']['request_ids'] == ['request-2']
