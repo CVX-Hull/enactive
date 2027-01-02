@@ -375,15 +375,43 @@ for await (const line of rl) {
       briefing_chars: briefing.text.length,
       briefing_payload: briefingPayload,
     }) + '\\n');
+  } else if (req.kind === 'unreaffirmable_refs') {
+    const k = load(req.nextPath);
+    const targetWs = req.wsState || ws;
+    const out = [];
+    if (targetWs && Array.isArray(targetWs.items)) {
+      const ev = makeEvidence(k, req);
+      for (const item of targetWs.items) {
+        for (const ref of (Array.isArray(item.refs) ? item.refs : [])) {
+          const pinInput = ref.track !== undefined
+            ? { kind: ref.kind, id: ref.id, track: ref.track }
+            : { kind: ref.kind, id: ref.id };
+          let couldReaffirm = true;
+          try {
+            const probe = ev.pin(pinInput, true);
+            if (probe.id !== ref.id || JSON.stringify(probe.stamp ?? null) !== JSON.stringify(ref.stamp ?? null)) {
+              couldReaffirm = false;
+            }
+          } catch {
+            couldReaffirm = false;
+          }
+          if (!couldReaffirm) out.push([item.id, ref.kind, ref.id]);
+        }
+      }
+    }
+    process.stdout.write(JSON.stringify({ refs: out }) + '\\n');
   } else if (req.kind === 'validate_plan_refs') {
     const k = load(req.nextPath);
     const prevWs = req.prevWs;
     const nextWs = req.nextWs;
+    const recNextWs = req.recNextWs || nextWs;
     if (!nextWs || !Array.isArray(nextWs.items)) {
       process.stdout.write(JSON.stringify({ valid: false, state: null }) + '\\n');
     } else {
       const ev = makeEvidence(k, req);
+      const recEv = req.recPath ? makeEvidence(load(req.recPath), req) : null;
       const priorById = new Map((Array.isArray(prevWs?.items) ? prevWs.items : []).map((it) => [it.id, it]));
+      const recNextById = new Map((Array.isArray(recNextWs?.items) ? recNextWs.items : []).map((it) => [it.id, it]));
       const reaffirmedKnown = Array.isArray(req.reaffirmedIds);
       const reaffirmed = new Set(reaffirmedKnown ? req.reaffirmedIds : []);
       const provenNotReaffirmed = new Set(Array.isArray(req.provenNotReaffirmedIds) ? req.provenNotReaffirmedIds : []);
@@ -391,7 +419,9 @@ for await (const line of rl) {
       const updatedItems = [];
       for (const item of nextWs.items) {
         const prior = priorById.get(item.id);
+        const recItem = recNextById.get(item.id);
         const priorRefs = new Map((Array.isArray(prior?.refs) ? prior.refs : []).map((r) => [`${r.kind}:${r.id}`, r]));
+        const recNextRefs = new Map((Array.isArray(recItem?.refs) ? recItem.refs : []).map((r) => [`${r.kind}:${r.id}`, r]));
         const nextRefKeys = new Set((Array.isArray(item.refs) ? item.refs : []).map((r) => `${r.kind}:${r.id}`));
         if (prior && (!reaffirmedKnown || reaffirmed.has(item.id))) {
           const removedFactIds = (Array.isArray(prior.refs) ? prior.refs : [])
@@ -403,11 +433,10 @@ for await (const line of rl) {
               .map((r) => r.id),
           );
           if (removedFactIds.length && nextFactIdSet.size) {
-            if (!req.recPath) {
+            if (!recEv) {
               ok = false;
               break;
             }
-            const recEv = makeEvidence(load(req.recPath), req);
             for (const oldId of removedFactIds) {
               let recPin;
               try {
@@ -433,6 +462,7 @@ for await (const line of rl) {
         const nextRefs = [];
         for (const ref of (Array.isArray(item.refs) ? item.refs : [])) {
           const pRef = priorRefs.get(`${ref.kind}:${ref.id}`);
+          const recRef = recNextRefs.get(`${ref.kind}:${ref.id}`) || ref;
           const retained = Boolean(pRef && pRef.track === ref.track);
           const stampChanged = retained && JSON.stringify(pRef.stamp ?? null) !== JSON.stringify(ref.stamp ?? null);
           const explicitlyReaffirmed = retained && reaffirmedKnown && reaffirmed.has(item.id);
@@ -448,14 +478,16 @@ for await (const line of rl) {
             }
           } else if (!reaffirmedKnown && !provenNotReaffirmed.has(item.id)) {
             // Host telemetry omits args.reaffirm_refs. First check whether the recorded host could
-            // have reaffirmed this ref (producing the same ref.id); if not, it was an ordinary
-            // retention and no counterfactual reaffirmation probe is needed.
+            // have reaffirmed this ref and produced the recorded committed ref (matching both id
+            // and stamp); if not, it was an ordinary retention and no counterfactual probe is needed.
             let recCouldReaffirm = true;
-            if (req.recPath) {
-              const recEv = makeEvidence(load(req.recPath), req);
+            if (recEv) {
               try {
                 const recPin = recEv.pin(pinInput, true);
-                if (recPin.id !== ref.id) recCouldReaffirm = false;
+                if (recPin.id !== recRef.id
+                    || JSON.stringify(recPin.stamp ?? null) !== JSON.stringify(recRef.stamp ?? null)) {
+                  recCouldReaffirm = false;
+                }
               } catch {
                 recCouldReaffirm = false;
               }
@@ -549,6 +581,7 @@ class SnapshotUpdateResolver:
         self._ws_cut_cache: dict[tuple[int, int], tuple[bool, dict | None]] = {}
         self._plan_projection_cache: dict[tuple, str | None] = {}
         self._plan_refs_cache: dict[tuple, tuple[bool, dict | None]] = {}
+        self._unreaffirmable_refs_cache: dict[tuple, frozenset[tuple[str, str, str]]] = {}
         self._bound_session: str | None = None
         self._bound_actor_id: str | None = None
         self._expected_commits: dict[int, dict] = {}
@@ -1076,10 +1109,50 @@ class SnapshotUpdateResolver:
         self._plan_projection_cache[cache_key] = result
         return result
 
+    def unreaffirmable_refs(self, version: int | None, state: dict | None, *,
+                            issued_sources: tuple[str, ...] = ()) -> frozenset[tuple[str, str, str]]:
+        if version is None or not isinstance(state, dict):
+            return frozenset()
+        next_path = self._knowledge_path(version)
+        if next_path is None:
+            return frozenset()
+        cache_key = (
+            version,
+            json.dumps(state, sort_keys=True, separators=(',', ':')),
+            issued_sources,
+        )
+        if cache_key in self._unreaffirmable_refs_cache:
+            return self._unreaffirmable_refs_cache[cache_key]
+        proc = self._ensure_proc()
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(dict(
+            kind='unreaffirmable_refs',
+            nextPath=str(next_path),
+            wsState=state,
+            session=self.session,
+            indexedSources=list(self.indexed_sources),
+            availableSources=list(self.available_sources),
+            issuedSources=list(issued_sources),
+        )) + '\n')
+        proc.stdin.flush()
+        raw = proc.stdout.readline()
+        if not raw:
+            err = proc.stderr.read() if proc.stderr else ''
+            raise EvaluationError(f'unreaffirmable refs check failed: {err.strip()}')
+        parsed = json.loads(raw)
+        result = frozenset(
+            (str(row[0]), str(row[1]), str(row[2]))
+            for row in (parsed.get('refs') or ())
+            if isinstance(row, list) and len(row) == 3
+        )
+        self._unreaffirmable_refs_cache[cache_key] = result
+        return result
+
     def validate_plan_refs(self, version: int | None, prev_state: dict | None, next_state: dict | None,
                            *, reaffirmed_ids: frozenset[str] | None = None,
                            proven_not_reaffirmed_ids: frozenset[str] = frozenset(),
                            recorded_version: int | None = None,
+                           recorded_next_state: dict | None = None,
                            issued_sources: tuple[str, ...] = ()) -> tuple[bool, dict | None]:
         if version is None or next_state is None or not isinstance(next_state, dict):
             return False, None
@@ -1092,6 +1165,7 @@ class SnapshotUpdateResolver:
             recorded_version,
             json.dumps(prev_state, sort_keys=True, separators=(',', ':')) if prev_state is not None else None,
             json.dumps(next_state, sort_keys=True, separators=(',', ':')),
+            json.dumps(recorded_next_state, sort_keys=True, separators=(',', ':')) if recorded_next_state is not None else None,
             tuple(sorted(reaffirmed_ids)) if reaffirmed_ids is not None else None,
             tuple(sorted(proven_not_reaffirmed_ids)),
             issued_sources,
@@ -1106,6 +1180,7 @@ class SnapshotUpdateResolver:
             recPath=str(rec_path) if rec_path is not None else None,
             prevWs=prev_state,
             nextWs=next_state,
+            recNextWs=recorded_next_state,
             reaffirmedIds=sorted(reaffirmed_ids) if reaffirmed_ids is not None else None,
             provenNotReaffirmedIds=sorted(proven_not_reaffirmed_ids),
             session=self.session,
@@ -1326,7 +1401,8 @@ def capacity_warning_line(room, *, first, has_handoff, control_active=False, has
 
 def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, accrued: int,
                                  reaffirmed_ids=None, *,
-                                 keep_carried_for_validation: bool = False) -> dict | None:
+                                 keep_carried_for_validation: bool = False,
+                                 unreaffirmable_ref_keys: frozenset[tuple[str, str, str]] = frozenset()) -> dict | None:
     """Apply a recorded update_plan transition (prev_rec -> next_rec) onto a counterfactual arm's carried board."""
     if not all(isinstance(d, dict) and isinstance(d.get('items'), list) and 'cut_count' in d and 'revision' in d
                for d in (carried, prev_rec, next_rec)):
@@ -1395,7 +1471,8 @@ def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, 
                 retained_on_rec = p_rec is not None and p_rec.get('track') == rec_ref.get('track')
                 rec_stamp_unchanged = retained_on_rec and p_rec.get('stamp') == rec_ref.get('stamp')
                 if retained_on_arm and rec_stamp_unchanged and not explicitly_reaffirmed:
-                    if p_carried == rec_ref or proven_not_reaffirmed or keep_carried_for_validation:
+                    ref_unreaffirmable = (iid, rec_ref.get('kind'), rec_ref.get('id')) in unreaffirmable_ref_keys
+                    if p_carried == rec_ref or proven_not_reaffirmed or keep_carried_for_validation or ref_unreaffirmable:
                         reconciled_refs.append(p_carried)
                     else:
                         return None
@@ -1436,10 +1513,19 @@ def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, 
             )
         )
     )
+    active_refs = next_rec_active.get('refs') if isinstance(next_rec_active, dict) else None
+    all_active_refs_unreaffirmable = (
+        isinstance(active_refs, list) and bool(active_refs)
+        and all(
+            isinstance(r, dict) and (next_rec_active['id'], r.get('kind'), r.get('id')) in unreaffirmable_ref_keys
+            for r in active_refs
+        )
+    )
     if (unchanged_base and carried.get('active_unchanged_cuts', 0) > 0
             and prev_rec.get('active_unchanged_cuts', 0) == 0
-            and bool(next_rec_active.get('refs'))
-            and reaffirmed_ids is None):
+            and bool(active_refs)
+            and reaffirmed_ids is None
+            and not all_active_refs_unreaffirmable):
         # Host telemetry logs only {intent} for update_plan tool-start (host.mjs:2251), so a
         # reaffirm_refs call with identical ref stamps is indistinguishable on a recorded 0 -> 0 transition.
         return None
@@ -3065,11 +3151,22 @@ def simulate(history, encodings, arm, calibration):
                         if ws_diverged and not ws_unreconstructable:
                             step_acc = plan_accrued if not applied_plan_accrued else 0
                             applied_plan_accrued = True
+                            unreaff_fn = getattr(history.update_resolver, 'unreaffirmable_refs', None)
+                            slot_issued = next(
+                                (slot[5] for slot in boundary.turn.update_plan_slots if slot[3] == ord_i),
+                                (),
+                            )
+                            unreaff_keys = (
+                                unreaff_fn(prev_recorded_version, next_step_ws, issued_sources=slot_issued)
+                                if callable(unreaff_fn) and prev_recorded_version is not None and isinstance(next_step_ws, dict)
+                                else frozenset()
+                            )
                             reconciled = (
                                 _reconcile_update_plan_state(
                                     carried_ws_state, prev_step_ws, next_step_ws, step_acc,
                                     reaffirmed_ids=history.plan_reaffirmed_ids.get(ord_i),
                                     keep_carried_for_validation=(last_delivered_version != prev_recorded_version),
+                                    unreaffirmable_ref_keys=unreaff_keys,
                                 )
                                 if carried_ws_state is not None else None
                             )
@@ -3133,10 +3230,17 @@ def simulate(history, encodings, arm, calibration):
                     rec_next_ws = ws_reader_fn(up_ord) if (callable(ws_reader_fn) and isinstance(up_ord, int)) else None
                     if prev_validated_changed and prev_validated_state is not None:
                         prev_arm_state = prev_validated_state
+                        unreaff_fn = getattr(history.update_resolver, 'unreaffirmable_refs', None)
+                        unreaff_keys = (
+                            unreaff_fn(prev_recorded_version, rec_next_ws, issued_sources=up_issued)
+                            if callable(unreaff_fn) and prev_recorded_version is not None and isinstance(rec_next_ws, dict)
+                            else frozenset()
+                        )
                         arm_state = _reconcile_update_plan_state(
                             prev_arm_state, rec_prev_ws, rec_next_ws, 0,
                             reaffirmed_ids=history.plan_reaffirmed_ids.get(up_ord),
                             keep_carried_for_validation=(last_delivered_version != prev_recorded_version),
+                            unreaffirmable_ref_keys=unreaff_keys,
                         )
                         if arm_state is None:
                             plan_fail_reason = 'diverged-working-state-plan'
@@ -3167,6 +3271,7 @@ def simulate(history, encodings, arm, calibration):
                             reaffirmed_ids=history.plan_reaffirmed_ids.get(up_ord),
                             proven_not_reaffirmed_ids=proven_not_reaffirmed,
                             recorded_version=prev_recorded_version,
+                            recorded_next_state=rec_next_ws,
                             issued_sources=up_issued,
                         )
                         if not valid_refs or validated_state is None:

@@ -4039,3 +4039,83 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             assert sk_res['comparison_status'] == 'complete', sk_res
         finally:
             sk_resolver.close()
+
+        # 91. Retained state_key keeping reading-a when recorded v2 would stamp reading-c proves
+        # ordinary retention (not reaffirmation), so counterfactual arm v1 (reading-b) accepts cleanly.
+        # Also unreaffirmable_refs resolves recorded 0->0 active_unchanged_cuts ambiguity in reconciliation.
+        st_dir = Path(td) / 'stamp-proves-ordinary-retention'
+        st_dir.mkdir()
+        k_st0 = dict(
+            empty_knowledge(), version='v0', commit='1' * 40, repository_id='2' * 40,
+            facts=[dict(
+                _valid_fact('reading-a', 'Pot holds 1 unit.', 1),
+                statement_kind='state', state_key='pot-level',
+            )],
+        )
+        k_st1 = dict(
+            empty_knowledge(), version='v1', commit='3' * 40, repository_id='2' * 40,
+            facts=[dict(
+                _valid_fact('reading-b', 'Pot holds 2 units.', 2),
+                statement_kind='state', state_key='pot-level',
+            )],
+        )
+        k_st2 = dict(
+            empty_knowledge(), version='v2', commit='4' * 40, repository_id='2' * 40,
+            facts=[dict(
+                _valid_fact('reading-c', 'Pot holds 3 units.', 3),
+                statement_kind='state', state_key='pot-level',
+            )],
+        )
+        for idx_k, doc_k in ((0, k_st0), (1, k_st1), (2, k_st2)):
+            (st_dir / f'v{idx_k}.json').write_text(json.dumps(doc_k), encoding='utf-8')
+        _sp.run(
+            [
+                'node', '--input-type=module', '-e',
+                (
+                    "import { readFileSync } from 'node:fs';"
+                    "import { pathToFileURL } from 'node:url';"
+                    "const { validateKnowledge } = await import(pathToFileURL(process.argv[1]).href);"
+                    "for (const p of process.argv.slice(2)) validateKnowledge(JSON.parse(readFileSync(p, 'utf8')));"
+                ),
+                str(k_mjs), str(st_dir / 'v0.json'), str(st_dir / 'v1.json'), str(st_dir / 'v2.json'),
+            ],
+            check=True,
+        )
+        st_res = SnapshotUpdateResolver(
+            {0: st_dir / 'v0.json', 1: st_dir / 'v1.json', 2: st_dir / 'v2.json'}, {},
+        )
+        try:
+            ws_st0 = dict(
+                schema='player-working-state/5', cut_count=0, active_unchanged_cuts=0, revision=0,
+                next_id=1, aim=None, situation='Start.', items=[], recent_closed=[],
+            )
+            ws_st1_unpinned = dict(
+                schema='player-working-state/5', cut_count=0, active_unchanged_cuts=0, revision=1,
+                next_id=2, aim=None, situation='Pinned reading-a.',
+                items=[dict(
+                    id='p1', text='Check pot', status='active',
+                    ready_when=None, abandon_when=None, parked_at_cut=None,
+                    progress=dict(decisions=0, rewrites=0, cuts=0),
+                    refs=[dict(kind='state_key', id='pot-level', track='value')],
+                )],
+                recent_closed=[],
+            )
+            ok_st1, ws_st1 = st_res.validate_plan_refs(0, ws_st0, ws_st1_unpinned)
+            assert ok_st1 is True and ws_st1 is not None
+            ws_st2 = dict(ws_st1, revision=2, situation='Retained reading-a on recorded v2.')
+            ok_st_ret, st_ret_state = st_res.validate_plan_refs(
+                1, ws_st1, ws_st2, reaffirmed_ids=None, recorded_version=2, recorded_next_state=ws_st2,
+            )
+            assert ok_st_ret is True and st_ret_state == ws_st2
+            # unreaffirmable_refs identifies (p1, state_key, pot-level) on recorded v2, letting
+            # _reconcile_update_plan_state preserve carried active_unchanged_cuts=1 across recorded 0->0.
+            unreaff = st_res.unreaffirmable_refs(2, ws_st2)
+            assert ('p1', 'state_key', 'pot-level') in unreaff
+            carried_cut1 = dict(ws_st1, cut_count=1, active_unchanged_cuts=1)
+            reconciled_unreaff = _reconcile_update_plan_state(
+                carried_cut1, ws_st1, ws_st2, 1,
+                reaffirmed_ids=None, unreaffirmable_ref_keys=unreaff,
+            )
+            assert reconciled_unreaff is not None and reconciled_unreaff['active_unchanged_cuts'] == 1
+        finally:
+            st_res.close()
