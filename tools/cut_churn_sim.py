@@ -648,16 +648,19 @@ def attach_tail(history, turns, base, notices, steps, events, *, arm, held, fres
     """Apply host.mjs tailNotice generation and byte-pressure re-projection."""
     next_steps = dict(steps)
     threshold = history.context_reserve_tokens - history.max_tokens
-    lines = []
+    orderly_events = [(kind, text) for kind, text in events if kind == 'orderly_stop']
+    other_events = [(kind, text) for kind, text in events if kind != 'orderly_stop']
+    lines = list(orderly_events)
     if threshold > 0:
         room = max(0, history.hard_limit - base.tokens)
         step = halving_step(room, threshold)
         if step > next_steps.get('context-capacity', 0):
             lines.append(('context-capacity', capacity_warning_line(
                 room, first=not next_steps.get('context-capacity', 0),
-                has_handoff=history.has_handoff, control_active=control_active)))
+                has_handoff=history.has_handoff, control_active=control_active,
+                has_cut=route_cut_marks(history.route) is not None)))
             next_steps['context-capacity'] = step
-    lines.extend(events)
+    lines.extend(other_events)
     if not lines:
         return base, next_steps
     tail = notice_from_lines(len(turns), lines)
@@ -1482,7 +1485,7 @@ def simulate(history, encodings, arm, calibration):
                 if is_only_recorded_cut:
                     accrued_active_decisions = 1 if prev_sim_cut else accrued_active_decisions + 1
                 else:
-                    plan_accrued = accrued_active_decisions
+                    plan_accrued = accrued_active_decisions + 1
                     accrued_active_decisions = 0
                 if callable(ws_reader_fn) and isinstance(prev_ord, int) and isinstance(curr_ord, int) and curr_ord > prev_ord:
                     applied_plan_accrued = False

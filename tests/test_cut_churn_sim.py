@@ -1774,3 +1774,61 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert reconciled['situation'] == 'updated situation'
         assert reconciled['items'][0]['progress']['cuts'] == 0
         assert reconciled['items'][0]['progress']['decisions'] == 5
+
+        # 37. simulate() counts the response that called update_plan before reconciling active decisions.
+        observed_states = []
+        class PlanAccrualSimResolver:
+            def __init__(self):
+                self.boards = {
+                    1: _active_board(0),
+                    2: {**_active_board(1), 'revision': 2},
+                    3: {**_active_board(1), 'revision': 3, 'situation': 'plan edit'},
+                }
+            def working_state(self, ordinal):
+                return self.boards.get(ordinal)
+            def commit_cause(self, ordinal):
+                return 'cut' if ordinal == 2 else 'update_plan'
+            def advance_working_state_cut(self, ordinal, accrued=0, *, state=None):
+                observed_states.append((state, accrued))
+                return (True, state)
+        plan_acc_trace = replace(
+            history(hard_limit=20_000),
+            route=dict(
+                max_context_images=59, context_image_block=20,
+                context_cut=dict(high_mark=4_000, low_mark=1_500, min_free=1),
+                model=dict(contextWindow=24_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            update_resolver=PlanAccrualSimResolver(),
+            boundaries=[
+                replace(boundary(), request_id='req-pa-1', commit_ordinal=1,
+                        turn=Turn([], (operation_id(1),), 2_000, []),
+                        recorded_cut=dict(outcome='cut', cut_result='target')),
+                replace(boundary(), request_id='req-pa-2', commit_ordinal=2,
+                        turn=Turn([], (operation_id(2),), 2_000, [])),
+                replace(boundary(operation_id(1)), request_id='req-pa-3', commit_ordinal=3,
+                        turn=Turn([], (operation_id(3),), 14_000, [])),
+            ],
+        )
+        plan_acc_res = simulate(plan_acc_trace, {}, (59, 10), None)
+        assert plan_acc_res['comparison_status'] == 'complete'
+        assert len(observed_states) == 1
+        # Starting board had 2 decisions + 3 turns (req-pa-1, req-pa-2, and triggering req-pa-3) = 5 decisions.
+        assert observed_states[0][0]['items'][0]['progress']['decisions'] == 5
+
+        # 38. attach_tail places orderly_stop before context-capacity and uses "No compaction" when context_cut=None.
+        from tools.cut_churn_sim import attach_tail
+        no_cut_hist = replace(
+            history(hard_limit=5_000),
+            context_reserve_tokens=2_000,
+            max_tokens=1_000,
+            route=dict(max_context_images=59, context_image_block=20, context_cut=None),
+        )
+        base_proj = project(no_cut_hist, [Turn([], (operation_id(1),), 15_000, [])], 0, [], [], 0, set(), (59, 20))
+        tailed, _ = attach_tail(
+            no_cut_hist, [Turn([], (operation_id(1),), 15_000, [])], base_proj, [], {},
+            [('orderly_stop', 'Orderly stop is active (control_id: abc).')],
+            arm=(59, 20), held=set(), control_active=True,
+        )
+        assert [kind for kind, _ in tailed.notices[-1].lines] == ['orderly_stop', 'context-capacity']
+        assert 'No compaction or history restoration is available.' in tailed.notices[-1].lines[1][1]
