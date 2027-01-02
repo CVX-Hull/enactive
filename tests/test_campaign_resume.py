@@ -1404,7 +1404,9 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         # upfront on ensure(), published_history(), and recovery (S-MIGRATION).
         files = repo.snapshots()['v1']
         repo.commit(dict(files), 'Legacy publication without trailer')
-        assert repo.published() == 'v3'
+        assert 'v3' in repo._tags()
+        with pytest.raises(ValueError, match='lacks required trace-sessions attribution'):
+            repo.published()
         with pytest.raises(ValueError, match='lacks required trace-sessions attribution'):
             repo.ensure()
         with pytest.raises(ValueError, match='lacks required trace-sessions attribution'):

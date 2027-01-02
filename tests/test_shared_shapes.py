@@ -574,7 +574,7 @@ def test_synthetic_repositories_build_clean_curator_knowledge_7_trees(tmp_path: 
         ).stdout.splitlines()
         assert 'v0' in tags and info['version'] in tags
         metadata = json.loads((repo_path / 'knowledge.json').read_text(encoding='utf-8'))
-        assert metadata == {'schema': 'curator-knowledge/7', 'game': info['game']}
+        assert metadata == {'schema': 'curator-knowledge/8', 'game': info['game']}
         assert not (repo_path / 'ontology' / 'types.json').exists()
         assert (repo_path / 'coverage.json').exists()
 

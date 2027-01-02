@@ -196,9 +196,34 @@ def test_published_export_refuses_old_or_invalid_records_even_if_retired(tmp_pat
     record = dict(schema='curator-fact/8', record='fact', scope={'game': 'game'}, retired={})
     repo = Repository(tmp_path, 'game')
     repo.ensure()
-    version = repo.commit({'facts.jsonl': (json.dumps(record | fields) + '\n').encode()}, 'Publish invalid record')
+    version = repo.commit({'facts.jsonl': (json.dumps(record | fields) + '\n').encode()},
+                          'Publish invalid record\n\ntrace-sessions: []')
     with pytest.raises(KnowledgeError, match='invalid record'):
         published(repo, version)
+
+
+def test_published_export_refuses_legacy_schema_and_missing_trace_sessions(tmp_path):
+    from harness.curator.knowledge import KnowledgeError, Repository
+    from tools.knowledge_export import export, published
+
+    # 1. curator-knowledge/7 repository is refused by live export with S-MIGRATION message.
+    legacy = Repository(tmp_path / 'legacy', 'cdda')
+    legacy.ensure()
+    legacy.commit({'knowledge.json': json.dumps({'schema': 'curator-knowledge/7', 'game': 'cdda'}).encode()},
+                  'Legacy v1')
+    with pytest.raises(KnowledgeError, match='expected curator-knowledge/8; start a new repository'):
+        published(legacy, 'v1')
+    with pytest.raises(KnowledgeError, match='expected curator-knowledge/8; start a new repository'):
+        export(tmp_path / 'pkg-legacy', legacy, version='v1')
+
+    # 2. curator-knowledge/8 repository missing trace-sessions on v1 is refused by live export.
+    unattributed = Repository(tmp_path / 'unattributed', 'cdda')
+    unattributed.ensure()
+    unattributed.commit({'coverage.json': b'{}'}, 'Missing trailer')
+    with pytest.raises(KnowledgeError, match='trace-sessions'):
+        published(unattributed, 'v1')
+    with pytest.raises(KnowledgeError, match='trace-sessions'):
+        export(tmp_path / 'pkg-unattributed', unattributed, version='v1')
 
 
 def test_batched_snapshots_pin_versions_and_commit_ids(tmp_path):
@@ -206,11 +231,11 @@ def test_batched_snapshots_pin_versions_and_commit_ids(tmp_path):
 
     repo = Repository(tmp_path, 'game')
     repo.ensure()
-    repo.commit({'coverage.json': b'{}'}, 'Add coverage')
+    repo.commit({'coverage.json': b'{}'}, 'Add coverage\n\ntrace-sessions: []')
     snapshots = repo.snapshots()
     first = repo.tag_commit('v0')
     second = repo.tag_commit('v1')
-    repo.commit({'coverage.json': b'{"updated":true}'}, 'Change coverage')
+    repo.commit({'coverage.json': b'{"updated":true}'}, 'Change coverage\n\ntrace-sessions: []')
 
     with snapshots.reading() as reader:
         assert list(reader) == ['v0', 'v1']

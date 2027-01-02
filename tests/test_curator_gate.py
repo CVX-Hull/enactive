@@ -38,7 +38,7 @@ def _current_schema_dir(root: Path) -> Path:
     for source in (Path(check.__file__).resolve().parents[2]/'schemas').glob('curator-*.json'):
         text = source.read_text(encoding='utf-8')
         for old, new in (('curator-fact/7', 'curator-fact/8'), ('curator-submission/4', 'curator-submission/5'),
-                         ('curator-knowledge/7', 'curator-knowledge/7')):
+                         ('curator-knowledge/7', 'curator-knowledge/8')):
             text = text.replace(old, new)
         document = json.loads(text)
         order = document.get('$defs', {}).get('position', {}).get('properties', {}).get('order')
@@ -74,14 +74,14 @@ def _add_frame(self, sid, number, step, *, actor='actor-1', order_index=1):
 
 @pytest.fixture(autouse=True)
 def current_contracts(monkeypatch, tmp_path_factory):
-    """Run the shared synthetic builders and the checks under `curator-knowledge/7` and `curator-fact/8`."""
+    """Run the shared synthetic builders and the checks under `curator-knowledge/8` and `curator-fact/8`."""
     from jsonschema import Draft202012Validator
 
     directory = _current_schema_dir(tmp_path_factory.mktemp('schemas'))
     monkeypatch.setattr(check, '_SCHEMA_DIR', directory)
     check._validator.cache_clear()
     monkeypatch.setattr(synthetic, 'SCHEMA_DIR', directory)
-    monkeypatch.setattr(synthetic, 'KNOWLEDGE_SCHEMA', 'curator-knowledge/7')
+    monkeypatch.setattr(synthetic, 'KNOWLEDGE_SCHEMA', 'curator-knowledge/8')
     monkeypatch.setattr(synthetic, 'FACT_SCHEMA', 'curator-fact/8')
     monkeypatch.setattr(synthetic, '_FACT_VALIDATOR', Draft202012Validator(
         json.loads((directory/'curator-fact.schema.json').read_text(encoding='utf-8'))))
@@ -175,7 +175,7 @@ def test_repointed_historical_tag_with_identical_snapshot_is_rejected(tmp_path):
     assert restore(repo, expected_base='v1', target='v0')['version'] == 'v2'
     snapshots, _, _, _ = _history(repo)
     tree = git(repo, 'rev-parse', 'v1^{tree}').strip()
-    replacement = knowledge._git(repo.path, 'commit-tree', tree, '-p', 'v0', '-m', 'different commit').decode().strip()
+    replacement = knowledge._git(repo.path, 'commit-tree', tree, '-p', 'v0', '-m', 'different commit\n\ntrace-sessions: []').decode().strip()
     git(repo, 'update-ref', 'refs/tags/v1', replacement)
     assert repo.snapshot('v1') == snapshots['v1']
     assert_history_rejected(repo, tmp_path, 'v2', 'consecutive commit history')
@@ -235,11 +235,11 @@ def test_gate_and_restore_reject_bad_layout_in_an_older_tag(tmp_path, symlink, r
     else:
         extra.write_bytes(b'extra')
     knowledge._git(repo.path, 'add', '-A')
-    knowledge._git(repo.path, 'commit', '-m', 'invalid snapshot')
+    knowledge._git(repo.path, 'commit', '-m', 'invalid snapshot\n\ntrace-sessions: []')
     knowledge._git(repo.path, 'tag', 'v2')
     extra.unlink()
     knowledge._git(repo.path, 'add', '-A')
-    knowledge._git(repo.path, 'commit', '-m', 'valid snapshot after invalid history')
+    knowledge._git(repo.path, 'commit', '-m', 'valid snapshot after invalid history\n\ntrace-sessions: []')
     knowledge._git(repo.path, 'tag', 'v3')
     assert_history_rejected(repo, tmp_path, 'v3', f'v2: {reason}')
 
@@ -251,8 +251,8 @@ def test_gate_and_restore_reject_a_forged_record_origin_in_an_older_tag(tmp_path
     _history(repo)
     record = repo.records()[0] | origin
     check.validate_snapshot([record], repo.provenance(), repo.game, 'v2')
-    assert repo.commit({'facts.jsonl': (json.dumps(record) + '\n').encode()}, 'invalid origin') == 'v2'
-    assert repo.commit_snapshot(original, 'valid snapshot after invalid history') == 'v3'
+    assert repo.commit({'facts.jsonl': (json.dumps(record) + '\n').encode()}, 'invalid origin\n\ntrace-sessions: []') == 'v2'
+    assert repo.commit_snapshot(original, 'valid snapshot after invalid history\n\ntrace-sessions: []') == 'v3'
     assert_history_rejected(repo, tmp_path, 'v3', 'v2: invalid record origin')
 
 
@@ -260,7 +260,7 @@ def test_cold_history_schema_dedup_still_checks_cross_snapshot_provenance(tmp_pa
     repo = seeded(tmp_path)
     original_fact_bytes = repo.snapshot('v1')['facts.jsonl']
     empty_prov = json.dumps({'frames': {}, 'sessions': {}, 'branches': {}, 'restores': []}).encode()
-    assert repo.commit({'facts.jsonl': original_fact_bytes, 'provenance.json': empty_prov}, 'dropped provenance') == 'v2'
+    assert repo.commit({'facts.jsonl': original_fact_bytes, 'provenance.json': empty_prov}, 'dropped provenance\n\ntrace-sessions: []') == 'v2'
     assert_history_rejected(repo, tmp_path, 'v2', 'has no recorded provenance')
 
 
@@ -315,7 +315,7 @@ def test_misplaced_parent_header_after_committer_is_rejected(tmp_path):
         'author Test <test@example.com> 1700000000 +0000\n'
         'committer Test <test@example.com> 1700000000 +0000\n'
         f'parent {v0}\n\n'
-        'misplaced parent\n'
+        'misplaced parent\n\ntrace-sessions: []\n'
     ).encode()
     forged = subprocess.run(
         ['git', '-C', str(repo.path), 'hash-object', '-t', 'commit', '--literally', '-w', '--stdin'],
@@ -411,7 +411,7 @@ def test_historical_session_label_conflict_after_restore_is_rejected(tmp_path):
     _history(repo)
     provenance = dict(repo.provenance(), sessions={SEALED: labels(world='different')})
     check.validate_snapshot([], provenance, repo.game, 'v3')
-    assert repo.commit({'provenance.json': json.dumps(provenance).encode()}, 'conflicting session labels') == 'v3'
+    assert repo.commit({'provenance.json': json.dumps(provenance).encode()}, 'conflicting session labels\n\ntrace-sessions: []') == 'v3'
     assert_history_rejected(repo, tmp_path, 'v3', 'different recorded labels')
 
 
@@ -436,7 +436,7 @@ def test_restore_refuses_missing_or_unsupported_payload(tmp_path):
     before = snapshot(repo)
     assert restore(repo, expected_base='v1', target='v12')['status'] == 'rejected'
     assert snapshot(repo) == before
-    repo.commit({'programs/unsupported.py': b'pass\n'}, 'unsupported program')
+    repo.commit({'programs/unsupported.py': b'pass\n'}, 'unsupported program\n\ntrace-sessions: []')
     before = snapshot(repo)
     assert restore(repo, expected_base='v2', target='v0')['status'] == 'rejected'
     assert snapshot(repo) == before
@@ -620,7 +620,7 @@ def test_an_unknown_restore_row_holding_its_tagged_sequence_lets_later_writers_p
 def test_restore_refuses_a_record_absent_from_its_claimed_publication(tmp_path):
     repo = seeded(tmp_path)
     record = dict(repo.records()[0], published_in='v0')
-    repo.commit({'facts.jsonl': (json.dumps(record) + '\n').encode()}, 'invalid publication reference')
+    repo.commit({'facts.jsonl': (json.dumps(record) + '\n').encode()}, 'invalid publication reference\n\ntrace-sessions: []')
     before = snapshot(repo)
     result = restore(repo, expected_base='v2', target='v2')
     assert result['status'] == 'rejected' and snapshot(repo) == before
@@ -660,7 +660,7 @@ def test_ensure_is_idempotent_and_starts_at_v0(tmp_path):
     assert repo.published() == 'v0'
     assert repo.records() == []
     assert json.loads((repo.path / 'knowledge.json').read_text()) == {
-        'schema': 'curator-knowledge/7', 'game': 'cdda'}
+        'schema': 'curator-knowledge/8', 'game': 'cdda'}
     assert repo.provenance() == {'frames': {}, 'frame_clocks': {}, 'sessions': {}, 'branches': {}, 'restores': []}
     assert 'ontology/types.json' not in repo.snapshot('v0')
     assert not (repo.path / 'programs').exists() and not (repo.path / 'tests').exists()
@@ -1122,7 +1122,7 @@ def old_contract_repository(tmp_path):
     repo = make_repo(tmp_path)
     old = {'schema': 'curator-fact/2', 'id': 'old', 'type': 'mechanic', 'statement': 's', 'scope': {'game': 'cdda'},
            'citations': ['frame-1'], 'published_in': 'v1', 'session': 'x'}
-    repo.commit({'facts.jsonl': (json.dumps(old) + '\n').encode()}, 'Publish v1')
+    repo.commit({'facts.jsonl': (json.dumps(old) + '\n').encode()}, 'Publish v1\n\ntrace-sessions: []')
     return repo
 
 
@@ -1179,14 +1179,14 @@ def test_a_bad_stamp_from_the_runner_publishes_nothing(tmp_path, stamp):
     assert snapshot(repo) == before
 
 
-@pytest.mark.parametrize('schema', ['curator-knowledge/3', 'curator-knowledge/4', 'curator-knowledge/5', None])
+@pytest.mark.parametrize('schema', ['curator-knowledge/3', 'curator-knowledge/4', 'curator-knowledge/5', 'curator-knowledge/7', None])
 def test_repository_refuses_other_layout_schemas_for_every_reader_and_writer(tmp_path, schema):
     repo = make_repo(tmp_path)
     repo.commit({'knowledge.json': json.dumps(dict(schema=schema, game='cdda')).encode()}, 'foreign layout')
     before = snapshot(repo)
-    for action in [repo.ensure, repo.published, repo.records, repo.provenance,
+    for action in [repo.ensure, repo.published, repo.snapshots, repo.records, repo.provenance,
                    lambda: repo.export('v1', tmp_path/'export'), lambda: repo.commit({}, 'forbidden')]:
-        with pytest.raises(KnowledgeError, match='expected curator-knowledge/7; start a new repository'):
+        with pytest.raises(KnowledgeError, match='expected curator-knowledge/8; start a new repository'):
             action()
     verdict = run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact('seed-fact'))], base_version='v1'))
     assert not (verdict['status'] == 'published') and 'start a new repository' in verdict['diagnostics'][0]
@@ -1213,7 +1213,7 @@ def test_run_session_refuses_invalid_session_selection(tmp_path, options, expect
     ('wrong-trace', 'hygiene trace must be the last admission'),
     ('old-record', 'curator-fact/8'),
     ('old-layout-file', 'unsupported snapshot layout'),
-    ('old-layout', 'expected curator-knowledge/7; start a new repository'),
+    ('old-layout', 'expected curator-knowledge/8; start a new repository'),
 ])
 def test_session_preparation_refuses_invalid_grooming_inputs_before_starting_a_host(tmp_path, monkeypatch, problem, expected):
     from tests.test_trace_projection import make_long_session
@@ -1834,7 +1834,7 @@ def test_a_changed_transition_aligns_on_the_earliest_proving_frame_and_refuses_m
     assert rows['phone-off']['valid_to']['step'] == 153
     assert rows['phone-on']['valid_from']['step'] == 153 and rows['phone-on']['valid_to']['step'] == 155
     assert rows['phone-on']['scope']['ruleset'] == 'standard'
-    assert json.loads(repo._show('v3', 'knowledge.json'))['schema'] == 'curator-knowledge/7'
+    assert json.loads(repo._show('v3', 'knowledge.json'))['schema'] == 'curator-knowledge/8'
 
 
 @pytest.mark.parametrize(('identity', 'premise', 'original', 'use'), [

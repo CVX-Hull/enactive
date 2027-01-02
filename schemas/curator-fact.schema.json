@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "curator-fact/8: stored fact and article revision records in facts.jsonl",
-  "description": "Closed shape for published curator-fact/8 records (facts and article revisions) in a curator-knowledge/7 repository. Cross-record checks (provenance frames, frame_clocks, declared axes, scope lattice, global id/slug/state_key namespace, keyed uniqueness, anchor forest, depends_on acyclicity, lifecycle fixed point) live in harness/curator/check.py.",
+  "description": "Closed shape for published curator-fact/8 records (facts and article revisions) in a curator-knowledge/8 repository. Cross-record checks (provenance frames, frame_clocks, declared axes, scope lattice, global id/slug/state_key namespace, keyed uniqueness, anchor forest, depends_on acyclicity, lifecycle fixed point) live in harness/curator/check.py.",
   "oneOf": [
     {"$ref": "#/$defs/stored_fact"},
     {"$ref": "#/$defs/stored_article"}

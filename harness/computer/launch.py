@@ -93,14 +93,14 @@ def _sync_stage_logs(directory: Path) -> bool:
     """Fsync both rotating bridge stage segments and their parent directory before recording proof."""
     try:
         for name in ('bridge-stage-0.log', 'bridge-stage-1.log'):
-            fd = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             try:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     return False
                 os.fsync(fd)
             finally:
                 os.close(fd)
-        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(dir_fd)
         finally:

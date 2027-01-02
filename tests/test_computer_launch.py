@@ -232,6 +232,12 @@ def test_stage_takeover_free_allows_wire_pause_claim_and_rejects_takeover(tmp_pa
     assert launch.stage_takeover_free_through_exit(tmp_path, session, allowed_pause_id=req_id) is False
 
 
+def test_sync_stage_logs_rejects_fifo_without_blocking(tmp_path):
+    os.mkfifo(tmp_path / 'bridge-stage-0.log')
+    (tmp_path / 'bridge-stage-1.log').write_text('', encoding='utf-8')
+    assert launch._sync_stage_logs(tmp_path) is False
+
+
 def test_custodian_closeout_preserves_automatic_fence_pause_but_operator_pause_does_not():
     import socket
     from harness.computer.channel import NativeChannel

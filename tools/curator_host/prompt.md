@@ -24,7 +24,7 @@ Your working directory is the workspace. All paths are relative to it.
 | --- | --- | --- |
 | `brief.md` | The session brief | read |
 | `grooming.md` | The configured hygiene instructions, present in hygiene sessions | read |
-| `knowledge/knowledge.json` | `curator-knowledge/7` and the game's name | read |
+| `knowledge/knowledge.json` | `curator-knowledge/8` and the game's name | read |
 | `knowledge/index.md` | Compact article list and per-world `state_key` index | read |
 | `knowledge/records/<id>.json` | JSON for an individual record | read |
 | `knowledge/provenance.json` | Software-owned frame positions, `frame_clocks`, session labels (keyed by session id, with a repository-wide `session_ordinal`) and the integer sighting `order` `[session_ordinal, actor_ordinal, op_seq]`; actors are `actor-<N>`, compared numerically | read |

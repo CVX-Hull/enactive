@@ -140,7 +140,7 @@ contract versions are in the [acceptance index](acceptance/index.md). “Live-ve
 synthetic run. “No confirmed effect” means a study looked for a benefit and did not
 confirm one. “Unqualified” means the evidence does not establish the outcome, or the
 question is parked. The current live contracts are `campaign-run/20`, `player-host/20`,
-`player-working-state/5`, `curator-knowledge/7`, `curator-fact/8`, `delivered-knowledge/7`
+`player-working-state/5`, `curator-knowledge/8`, `curator-fact/8`, `delivered-knowledge/7`
 and `spectator-view/18`.
 
 | Subject | Standing | What the evidence shows | What it does not show |

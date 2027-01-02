@@ -14,7 +14,7 @@ Terms are in the [glossary](../glossary.md).
 
 | Format | Where | Written by |
 | --- | --- | --- |
-| [`curator-knowledge/7`](#knowledge-repository-curator-knowledge7) | `knowledge.json` | Repository initialization |
+| [`curator-knowledge/8`](#knowledge-repository-curator-knowledge8) | `knowledge.json` | Repository initialization |
 | [`curator-fact/8`](#facts-curator-fact8) | `facts.jsonl`: [facts](#facts-curator-fact8) and [articles](#articles) | Gate, from submissions |
 | [`curator-submission/5`](#submissions-curator-submission5) | `submissions/<id>/submission.json` | Curator |
 | [`curator-coverage/2`](#coverage-stamp-curator-coverage2) | `coverage.json` | Gate, from the session runner's stamp |
@@ -39,7 +39,7 @@ is true, whether an unbound fact holds in every world, or whether free-form arti
 repeats one world's detail. Facts are hypotheses that an actor is told to check cheaply
 before relying on them.
 
-## Knowledge repository (`curator-knowledge/7`)
+## Knowledge repository (`curator-knowledge/8`)
 
 One Git repository per game lives under a project-local root, by default
 `.runtime/state/knowledge/`
@@ -68,7 +68,7 @@ A published tree holds exactly these files:
 
 | File | Content |
 | --- | --- |
-| `knowledge.json` | Exactly `schema` (`curator-knowledge/7`) and `game` |
+| `knowledge.json` | Exactly `schema` (`curator-knowledge/8`) and `game` |
 | `facts.jsonl` | Fact and article revision records, current and historical |
 | `provenance.json` | [Frame positions, sparse `frame_clocks`, session labels, lineage edges and the last admission](#provenance) |
 | `coverage.json` | The [coverage stamp](#coverage-stamp-curator-coverage2); present from the first publication of a submission |
@@ -80,9 +80,12 @@ retired empty `programs/.keep` and `tests/.keep` placeholders.
   establishes publication, and the highest tag is the published version. Initialization
   writes `v0` with no records. Version tags `v0` through `v<N>` must be consecutive
   lightweight tags forming a single parent chain rooted at `v0` with no
-  `refs/replace/*` overrides and valid Git object hashes; the gate verifies this
-  commit chain on every history read and verifies each tag's tree and blob hashes when
-  validating an uncached tag or reading that tag's snapshot on demand.
+  `refs/replace/*` overrides and valid Git object hashes; every non-restore `v1+`
+  commit carries a software-owned `trace-sessions:` JSON array trailer. The shared
+  repository reader used by startup, package export, recovery and the gate verifies
+  this commit chain, `curator-knowledge/8` metadata and `trace-sessions:` attribution
+  on every history read and verifies each tag's tree and blob hashes when validating
+  an uncached tag or reading that tag's snapshot on demand.
 - **Other formats.** Readers and writers refuse another repository or record schema with
   a message to start a new repository. Earlier store versions, `ontology/types.json`
   and `curator-type/2` are retired.

@@ -1,7 +1,7 @@
-"""Synthetic `curator-knowledge/7` repository builders for Wave 3 gate and export tests.
+"""Synthetic `curator-knowledge/8` repository builders for Wave 3 gate and export tests.
 
 Each builder commits real Git snapshots (`v0..vN`) using the exact on-disk layout of
-`curator-knowledge/7` (no `ontology/types.json`, `curator-fact/8` rows in `facts.jsonl`,
+`curator-knowledge/8` (no `ontology/types.json`, `curator-fact/8` rows in `facts.jsonl`,
 `provenance.json` with `frames`, `sessions` (including `context`), `branches`, `restores`,
 and `coverage.json` from `v1` onward). Every written record is validated against
 `schemas/curator-fact.schema.json` by default so gate and export slices share one verified
@@ -22,7 +22,7 @@ from harness.curator import check
 from harness.watch_terminal import actor_id_ordinal
 
 SCHEMA_DIR = Path(__file__).resolve().parent.parent / 'schemas'
-KNOWLEDGE_SCHEMA = 'curator-knowledge/7'
+KNOWLEDGE_SCHEMA = 'curator-knowledge/8'
 FACT_SCHEMA = 'curator-fact/8'
 COVERAGE_SCHEMA = 'curator-coverage/2'
 IDENTITY = (
@@ -95,7 +95,7 @@ def _order_key(pos: dict[str, Any]) -> tuple[int, int, int]:
 
 
 class SyntheticKnowledgeBuilder:
-    """Imperative builder that writes valid tagged `curator-knowledge/7` snapshots."""
+    """Imperative builder that writes valid tagged `curator-knowledge/8` snapshots."""
 
     def __init__(self, root: Path, game: str = 'example', *, validate: bool = True):
         self.root = Path(root)

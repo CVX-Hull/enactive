@@ -20,7 +20,7 @@ from typing import BinaryIO
 from harness.finish_up import sync_directory
 from harness.jsonio import strict_loads
 
-SCHEMA = 'curator-knowledge/7'
+SCHEMA = 'curator-knowledge/8'
 BRANCH = 'main'
 IDENTITY = ('-c', 'user.name=enactive-gate', '-c', 'user.email=gate@localhost',
             '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
@@ -206,6 +206,19 @@ def _knowledge_metadata(data: bytes) -> dict:
     return metadata
 
 
+def _validate_trace_attribution(version: str, message: str) -> None:
+    """Require software-owned trace-sessions attribution on every non-restore v1+ publication."""
+    lines = message.splitlines()
+    if any(line.startswith('restored-from: ') for line in lines) and any(line.startswith('restore: ') for line in lines):
+        return
+    trailer = next((line.removeprefix('trace-sessions: ') for line in lines if line.startswith('trace-sessions: ')), None)
+    if trailer is None:
+        raise KnowledgeError(f'{version}: publication lacks required trace-sessions attribution')
+    value = strict_loads(trailer, KnowledgeError)
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
+        raise KnowledgeError(f'{version}: tagged trace-sessions metadata is invalid')
+
+
 def parse_records(data: bytes) -> list[dict]:
     return [strict_loads(line, KnowledgeError) for line in data.decode('utf-8').split('\n') if line.strip()]
 
@@ -291,8 +304,8 @@ class Repository:
         _reject_nested_git(self.path)
         if 'v0' in self._tags():
             version = self.published()
+            self.snapshots()
             self.snapshot(version)
-            self._verify_trace_attribution(version)
             return version
         self.path.mkdir(parents=True, exist_ok=True)
         if not (self.path / '.git').exists():
@@ -312,21 +325,6 @@ class Repository:
         self._publish(files, f'Initialize {self.game} knowledge repository', 'v0')
         return self.published()
 
-    def _verify_trace_attribution(self, latest: str) -> None:
-        """Require software-owned trace-sessions attribution on every non-restore v1+ publication."""
-        for num in range(1, _number(latest) + 1):
-            ver = f'v{num}'
-            msg = _git(self.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}').decode('utf-8', 'replace')
-            lines = msg.splitlines()
-            if any(line.startswith('restored-from: ') for line in lines) and any(line.startswith('restore: ') for line in lines):
-                continue
-            trailer = next((line.removeprefix('trace-sessions: ') for line in lines if line.startswith('trace-sessions: ')), None)
-            if trailer is None:
-                raise KnowledgeError(f'{ver}: publication lacks required trace-sessions attribution')
-            value = strict_loads(trailer, KnowledgeError)
-            if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
-                raise KnowledgeError(f'{ver}: tagged trace-sessions metadata is invalid')
-
     def published(self) -> str:
         tags = self._tags()
         if not tags:
@@ -344,12 +342,17 @@ class Repository:
         self._check_schema(version)
         return version
 
-    def _check_schema(self, version: str) -> None:
+    def _check_schema(self, version: str, *, tag: str | None = None) -> None:
         try:
             data = self._show(version, 'knowledge.json')
         except KnowledgeError as error:
             raise KnowledgeError(_SCHEMA_ERROR) from error
         _knowledge_metadata(data)
+        label = tag if tag is not None else (version if _VERSION.fullmatch(version) else None)
+        if label is not None and _number(label) >= 1:
+            ref = f'refs/tags/{version}' if tag is None else version
+            msg = _git(self.path, 'show', '-s', '--format=%B', ref).decode('utf-8', 'replace')
+            _validate_trace_attribution(label, msg)
 
     def _show(self, version: str, relative: str) -> bytes:
         return _git(self.path, 'show', f'{version}:{relative}')
@@ -409,6 +412,11 @@ class Repository:
     def snapshots(self) -> LazySnapshots:
         """Pin the published Git history for lazy or batched reads of multiple versions."""
         tags, messages = self._verified_tags_with_messages()
+        if tags:
+            self._check_schema(tags[-1][0])
+            for version, _, _ in tags:
+                if _number(version) >= 1:
+                    _validate_trace_attribution(version, messages[version])
         return LazySnapshots(self.path, tags, messages=messages)
 
     def _verified_tags(self) -> list[tuple[str, bytes, bytes]]:
