@@ -580,15 +580,22 @@ def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, 
     next_active = next((it for it in items if it['status'] == 'active'), None)
     prev_rec_active = next((it for it in prev_rec['items'] if it.get('status') == 'active'), None)
     next_rec_active = next((it for it in next_rec['items'] if it.get('status') == 'active'), None)
+    active_rewrite_delta = (
+        (next_rec_active.get('progress') or {}).get('rewrites', 0)
+        - (prev_rec_active.get('progress') or {}).get('rewrites', 0)
+        if prev_rec_active is not None and next_rec_active is not None else 0
+    )
     unchanged = (
         next_active is not None
         and prev_rec_active is not None and next_rec_active is not None
         and prev_rec_active['id'] == next_rec_active['id']
+        and active_rewrite_delta == 0
         and next_rec.get('active_unchanged_cuts', 0) == prev_rec.get('active_unchanged_cuts', 0)
         and (
             prev_rec.get('active_unchanged_cuts', 0) > 0
             or (
                 next_rec_active.get('text') == prev_rec_active.get('text')
+                and next_rec_active.get('ready_when') == prev_rec_active.get('ready_when')
                 and next_rec_active.get('abandon_when') == prev_rec_active.get('abandon_when')
                 and next_rec_active.get('refs') == prev_rec_active.get('refs')
             )
@@ -2085,7 +2092,7 @@ def read_path(path):
     if (path / 'host.jsonl').is_file():
         run, directories = path.parent.parent, [path]
     else:
-        run = path
+        run = path / 'run' if not (path / 'actors').is_dir() and (path / 'run' / 'actors').is_dir() else path
         directories = [run / 'actors' / name for name in actor_names(run, run_archive_entry(run) is not None)]
     archive = run_archive_entry(run)
     for directory in directories:

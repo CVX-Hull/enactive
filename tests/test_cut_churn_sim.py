@@ -621,6 +621,15 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
     assert json_out.read_bytes() == before_json
     assert md_out.read_bytes() == before_md
     assert host_path.read_bytes() == before_host
+    # Sealed bundle roots storing traces under run/actors/ resolve through read_path.
+    import shutil
+    from tools.cut_churn_sim import read_path
+    nested_bundle = tmp_path / 'sealed-bundle'
+    (nested_bundle / 'run').mkdir(parents=True)
+    shutil.copy2(tmp_path / 'route.json', nested_bundle / 'run' / 'route.json')
+    shutil.copytree(tmp_path / 'actors', nested_bundle / 'run' / 'actors')
+    found_nested = list(read_path(nested_bundle))
+    assert len(found_nested) == 1 and found_nested[0][0] == nested_bundle / 'run' / 'actors' / 'actor-1'
 
 
 def test_consecutive_narration_refused_update_route_bridge_and_mcp_config(tmp_path):
@@ -1832,3 +1841,15 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         )
         assert [kind for kind, _ in tailed.notices[-1].lines] == ['orderly_stop', 'context-capacity']
         assert 'No compaction or history restoration is available.' in tailed.notices[-1].lines[1][1]
+
+        # 39. Rewriting only ready_when on an active item resets active_unchanged_cuts to 0.
+        rec_rw_before = _active_board(0)
+        rec_rw_after = _active_board(0)
+        rec_rw_after['revision'] = 2
+        rec_rw_after['items'][0]['ready_when'] = 'New condition'
+        rec_rw_after['items'][0]['progress']['rewrites'] = 1
+        carried_two_cuts = _active_board(2)
+        reconciled_rw = _reconcile_update_plan_state(carried_two_cuts, rec_rw_before, rec_rw_after, 1)
+        assert reconciled_rw is not None
+        assert reconciled_rw['active_unchanged_cuts'] == 0
+        assert reconciled_rw['items'][0]['progress']['rewrites'] == 1
