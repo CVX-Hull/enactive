@@ -274,8 +274,7 @@ and permits evidence-backed link repair of unkeyed game-wide facts. [Hygiene wor
 A curator variant is scored on sealed development admissions by comparing its published
 facts with later visible actions and re-observations
 ([method and limits](../acceptance/2026-11-13-curator-scoring.md#method)). Facts and
-articles stay on immediate structural publication; later-trace gating is an approved
-but unbuilt [prospective gate contract](../design/prospective-curator-gate.md) scoped
-strictly to future curator-submitted programs and risk-class verification (awaiting the
-coordinated `#465`/`#468`/`#469` cutover), paired with the
-[bounded program interface brief](../design/bounded-program-interface.md).
+articles stay on immediate structural publication; later-trace gating for curator-submitted
+programs and risk-class verification is a retired historical design (`#177` closed
+`not planned`; see the historical [prospective gate note](../design/prospective-curator-gate.md)
+and [bounded program interface brief](../design/bounded-program-interface.md)).

@@ -88,7 +88,7 @@ overages stay outside this permission.
 ## Project speech
 
 Under the [standing speech decision](decisions/owner-decisions.md#project-speech-quota-2027-01-01),
-the lead may synthesize and revise project speech with ElevenLabs at their
+the lead may synthesize and revise project speech with the configured speech synthesis service at their
 discretion while it fits within the available quota. Check remaining capacity
 for admission and record the scope and actual submissions with the work.
 Send only the intended lines and synthesis settings. No separate character
