@@ -3150,6 +3150,22 @@
       },
       "visibility": "private"
     },
+    "m20-willowdale-sightlines-1749": {
+      "availability": "present",
+      "bytes": 1998370645,
+      "cited_by": [
+        "docs/acceptance/2027-01-01-willowdale-sightlines-1749.md"
+      ],
+      "files": 710,
+      "manifest_sha256": "4fd6fae6ecbfa74f1cf0ca050f8ec922847214e2bc7eff1d5ad85b4673228b56",
+      "note": "Day One source framing, connected speech, three complete cuts with audiovisual reviews, delivery excerpts and replay inputs. Play episode/release/render/episode.mp4.",
+      "sources": {
+        "comparison": ".runtime/evaluations/willowdale-sightlines-1749",
+        "episode": ".runtime/evaluations/willowdale-dawn-1749",
+        "firelight": ".runtime/evaluations/willowdale-firelight-1749"
+      },
+      "visibility": "private"
+    },
     "malvern-trunk-paired-replay-829": {
       "availability": "removed",
       "bytes": 36002169,

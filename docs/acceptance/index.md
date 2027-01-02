@@ -15,6 +15,7 @@ states. Records are dated evidence, not current instructions; the
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
 | 2027-01-01 | [Willowdale video models by production use](2027-01-01-willowdale-video-model-comparison-1749.md) | study | Hosted-only and local-capable video models across 64 retained Willowdale clips, including Mac feasibility and costs (#1749) | historical |
+| 2027-01-01 | [Keeping the chair and the fire in sight](2027-01-01-willowdale-sightlines-1749.md) | study | Willowdale Day One action framing, narration and hosted review of three complete cuts (#1749, #143) | historical |
 | 2027-01-01 | [Willowdale Day One — two scenes told through play](2027-01-01-willowdale-scene-pairs-1749.md) | study | Willowdale Day One west window and interrupted water matched edits (#1749, #143) | historical |
 | 2027-01-01 | [Willowdale Day One — time to follow the action](2027-01-01-willowdale-narrative-pace-1749.md) | study | Gameplay timing and narration in the revised Willowdale Day One episode (#1749, #143) | historical |
 | 2027-01-01 | [Willowdale Day One — following the water](2027-01-01-willowdale-house-and-voice-1749.md) | study | Willowdale Day One house search, narration and matched audiovisual review (#1749, #143) | historical |
