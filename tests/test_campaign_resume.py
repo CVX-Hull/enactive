@@ -2087,6 +2087,17 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     # project-local repository are positively verified against recovery invalidation, and fail closed
     # if the source repository is archived/absent outside .runtime/state/knowledge.
     no_curator_config = dict(curator=None)
+    # An unrelated legacy curator-knowledge/7 sibling repo under .runtime/state/knowledge must not block
+    # validating a valid /8 export from the matching repository_id.
+    legacy_sibling = Repository(runtime / 'state' / 'knowledge' / 'legacy-v7', 'cdda')
+    legacy_sibling.ensure()
+    legacy_meta = json.loads((legacy_sibling.path / 'knowledge.json').read_text(encoding='utf-8'))
+    legacy_meta['schema'] = 'curator-knowledge/7'
+    (legacy_sibling.path / 'knowledge.json').write_text(json.dumps(legacy_meta) + '\n', encoding='utf-8')
+    from harness.curator.knowledge import _git as curator_git
+    curator_git(legacy_sibling.path, 'add', 'knowledge.json')
+    curator_git(legacy_sibling.path, 'commit', '-m', 'Legacy v7 tip')
+    curator_git(legacy_sibling.path, 'tag', 'v1')
     with pytest.raises(ValueError, match='invalidated by aborted-session recovery v3'):
         lineage.verify_knowledge_not_invalidated(stale_pkg, no_curator_config)
     lineage.verify_knowledge_not_invalidated(fresh_pkg, no_curator_config)

@@ -609,7 +609,7 @@ class Lineage:
 
         from harness.curator.gate import _tagged_recovery_claim, _tagged_trace_sessions
         from harness.curator.knowledge import (
-            Repository, parse_records, recovery_invalidated_versions, tagged_restore,
+            KnowledgeError, Repository, parse_records, recovery_invalidated_versions, tagged_restore,
         )
         from harness.player.contracts import PlayerError
         from harness.player.knowledge import Knowledge
@@ -632,6 +632,7 @@ class Lineage:
                     f'no live curator repository root at {knowledge_base}'
                 )
             delivered_commit = delivered.get('commit')
+            delivered_repo_id = delivered.get('repository_id')
             matched_repo = False
             for git_dir in sorted(knowledge_base.rglob('.git')):
                 if not git_dir.is_dir() or git_dir.is_symlink():
@@ -640,17 +641,22 @@ class Lineage:
                 if repo_dir.parent == knowledge_base or not repo_dir.parent.is_relative_to(knowledge_base):
                     continue
                 repo = Repository(repo_dir.parent, repo_dir.name)
-                if 'v0' not in repo._tags():
+                try:
+                    tags = repo._tags()
+                    if 'v0' not in tags or repo.tag_commit('v0') != delivered_repo_id:
+                        continue
+                    if delivered_version not in tags or repo.tag_commit(delivered_version) != delivered_commit:
+                        continue
+                except KnowledgeError:
                     continue
                 snapshots = repo.snapshots()
-                if delivered_version in snapshots and snapshots.commit(delivered_version) == delivered_commit:
-                    matched_repo = True
-                    invalidated = recovery_invalidated_versions(snapshots)
-                    if delivered_version in invalidated:
-                        raise ValueError(
-                            f'Frozen knowledge version {delivered_version} was invalidated by '
-                            f'aborted-session recovery {invalidated[delivered_version]}'
-                        )
+                matched_repo = True
+                invalidated = recovery_invalidated_versions(snapshots)
+                if delivered_version in invalidated:
+                    raise ValueError(
+                        f'Frozen knowledge version {delivered_version} was invalidated by '
+                        f'aborted-session recovery {invalidated[delivered_version]}'
+                    )
             if not matched_repo:
                 raise ValueError(
                     f'Frozen knowledge version {delivered_version} ({delivered_commit}) was not found '
