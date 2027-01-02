@@ -515,7 +515,8 @@ def test_invalid_or_text_only_operation_id_fences_the_turn(invalid_id):
 
 @pytest.mark.parametrize('placement', ['none', 'undelivered-opening', 'redacted-update'])
 def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary(tmp_path, placement):
-    directory = tmp_path / 'actors' / 'actor-1'
+    session_dir = tmp_path / 'session'
+    directory = session_dir / 'actors' / 'actor-1'
     directory.mkdir(parents=True)
     route = dict(schema=HOST_SCHEMA, max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
                  model=dict(contextWindow=200_000, maxTokens=16_384,
@@ -583,7 +584,7 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
     rows.append(event('settled', spent_usd='0.00007'))
     host_path = directory / 'host.jsonl'
     host_path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
-    (tmp_path / 'route.json').write_text(json.dumps(route))
+    (session_dir / 'route.json').write_text(json.dumps(route))
     trace, _ = reconstruct(read_actor(host_path, route, None))
     assert [row.coverage for row in trace.boundaries] == [(-1, None), (1, operation_id(1)), (2, operation_id(3))]
     assert [len(row.attempts) for row in trace.boundaries] == [1, 2, 1]
@@ -601,19 +602,20 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
         )
 
     json_out, md_out = tmp_path / 'result.json', tmp_path / 'result.md'
-    assert main([str(tmp_path), str(host_path), '--arms', '30/10', '--json-out', str(json_out),
+    assert main([str(session_dir), str(host_path), '--arms', '30/10', '--json-out', str(json_out),
                  '--markdown-out', str(md_out)]) == 0
     (actor,) = json.loads(json_out.read_text())['actors']
     assert actor['arms']['30/10']['requests'] == 3
     assert actor['calibration']['recorded_usd'] == '0.0000700'
     assert actor['calibration']['cut_errors'] == actor['calibration']['held_back_errors'] == 0
     assert '59/20 calibration' in md_out.read_text()
-    # Exclusive creation refuses overwriting existing report outputs or trace inputs.
+    # write_offline_report refuses overwriting existing outputs, trace inputs, or creating files inside input trees.
     before_json, before_md, before_host = json_out.read_bytes(), md_out.read_bytes(), host_path.read_bytes()
     for bad_args in (
         [str(host_path), '--arms', '30/10', '--json-out', str(json_out)],
         [str(host_path), '--arms', '30/10', '--markdown-out', str(md_out)],
         [str(host_path), '--arms', '30/10', '--json-out', str(host_path)],
+        [str(session_dir), '--arms', '30/10', '--json-out', str(session_dir / 'inside.json')],
     ):
         with pytest.raises(SystemExit) as exc_info:
             main(bad_args)
@@ -621,13 +623,14 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
     assert json_out.read_bytes() == before_json
     assert md_out.read_bytes() == before_md
     assert host_path.read_bytes() == before_host
+    assert not (session_dir / 'inside.json').exists()
     # Sealed bundle roots storing traces under run/actors/ resolve through read_path.
     import shutil
     from tools.cut_churn_sim import read_path
     nested_bundle = tmp_path / 'sealed-bundle'
     (nested_bundle / 'run').mkdir(parents=True)
-    shutil.copy2(tmp_path / 'route.json', nested_bundle / 'run' / 'route.json')
-    shutil.copytree(tmp_path / 'actors', nested_bundle / 'run' / 'actors')
+    shutil.copy2(session_dir / 'route.json', nested_bundle / 'run' / 'route.json')
+    shutil.copytree(session_dir / 'actors', nested_bundle / 'run' / 'actors')
     found_nested = list(read_path(nested_bundle))
     assert len(found_nested) == 1 and found_nested[0][0] == nested_bundle / 'run' / 'actors' / 'actor-1'
 
@@ -2075,3 +2078,84 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             replace(dup_hist.boundaries[1], detector_events=()),
         ])
         assert dup_res['prompt_tokens'] == simulate(dup_clean, dup_enc, (59, 20), None)['prompt_tokens']
+
+        # 46. Orderly-stop supersession removes the previous boundary's pending tail notice (matching host.mjs:2761).
+        stop_ctrl_part = text_part('user', 'text', 'Automation control: orderly stop requested. Follow your ending actions and finish.')
+        sup_sr_line = ('strategic-review', 'There is no active item. Consider whether to set an active item or continue gathering evidence.')
+        sup_stop_trace = replace(
+            history(hard_limit=50_000),
+            route=dict(
+                max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                model=dict(contextWindow=54_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            boundaries=[
+                replace(boundary(), request_id='req-os-1', attempts=wm_attempts, tail_lines=(sup_sr_line,)),
+                replace(boundary(), request_id='req-os-2', turn=None, attempts=wm_attempts,
+                        notice_parts=[stop_ctrl_part], control_active=True, cuts_disabled=True,
+                        supersedes_pending_tail=True,
+                        tail_lines=(('orderly_stop', 'Orderly stop is active (control_id: c1).'),)),
+            ],
+        )
+        sup_no_sr_trace = replace(
+            sup_stop_trace,
+            boundaries=[replace(sup_stop_trace.boundaries[0], tail_lines=()), sup_stop_trace.boundaries[1]],
+        )
+        # Because req-os-2 pops the prior strategic-review tail before appending the stop control,
+        # the second (larger) request's prompt_tokens is identical whether req-os-1 had a strategic-review tail or not!
+        r_with = simulate(sup_stop_trace, {}, (59, 10), wm_cal)
+        r_without = simulate(sup_no_sr_trace, {}, (59, 10), wm_cal)
+        assert r_with['prompt_tokens']['p95'] == r_without['prompt_tokens']['p95']
+        assert r_with['prompt_tokens']['mean'] > r_without['prompt_tokens']['mean']
+
+        # 47. Three identical redacted history-read errors reconstruct the stall-detected warning;
+        # three distinct-digest redacted history-read errors mark the boundary indeterminate.
+        hist_err_parts_same = [
+            dict(index=i + 3, role='tool', kind='tool_result_text', tool_call_id=f'h-{i}',
+                 bytes=20, sha256='e' * 64)
+            for i in range(3)
+        ]
+        hist_same_actor = SimpleNamespace(
+            route=dup_actor.route, mcp=None,
+            manifests={
+                'req-1': dict(parts=base_parts),
+                'req-2': dict(parts=[*base_parts, dict(index=2, role='assistant', kind='tool_call', tool_call_id='h-0', bytes=10, sha256='c' * 64), *hist_err_parts_same]),
+            },
+            completions={
+                'req-1': SimpleNamespace(fields=dict(usage=dict(input=100, output=10, cacheRead=0, cacheWrite=0), usage_available=True)),
+                'req-2': SimpleNamespace(fields=dict(usage=dict(input=150, output=10, cacheRead=0, cacheWrite=0), usage_available=True)),
+            },
+            events=[
+                _ev('actor-start', dict(actor_id='actor-1', session='0' * 32)),
+                _ev('request-start', dict(request_id='req-1', logical_request_id='req-1', payload_bytes=200)),
+                _ev('context-estimate', dict(request_id='req-1', tokens=100, heuristic_tokens=100)),
+                _ev('context-manifest', dict(request_id='req-1')),
+                *[_ev('tool-result', dict(request_id='req-1', tool_call_id=f'h-{i}', tool='player_knowledge_read',
+                                          result=dict(history=dict(version=None, by='subject', record_count=0, more=False, outcome='error'))))
+                  for i in range(3)],
+                _ev('request-start', dict(request_id='req-2', logical_request_id='req-2', payload_bytes=400)),
+                _ev('context-estimate', dict(request_id='req-2', tokens=150, heuristic_tokens=150)),
+                _ev('context-manifest', dict(request_id='req-2')),
+            ],
+        )
+        h_same, enc_same = reconstruct(hist_same_actor, assignment_chars=0)
+        res_same = simulate(h_same, enc_same, (59, 10), wm_cal)
+        res_same_clean = simulate(replace(h_same, boundaries=[h_same.boundaries[0], replace(h_same.boundaries[1], detector_events=())]),
+                                  enc_same, (59, 10), wm_cal)
+        assert res_same['comparison_status'] == 'complete'
+        assert res_same['prompt_tokens']['p95'] > res_same_clean['prompt_tokens']['p95']
+
+        hist_diff_actor = SimpleNamespace(
+            route=dup_actor.route, mcp=None,
+            manifests={
+                'req-1': dict(parts=base_parts),
+                'req-2': dict(parts=[*base_parts, dict(index=2, role='assistant', kind='tool_call', tool_call_id='h-0', bytes=10, sha256='c' * 64),
+                                     *[dict(index=i + 3, role='tool', kind='tool_result_text', tool_call_id=f'h-{i}', bytes=20, sha256=f'{i + 1:064x}') for i in range(3)]]),
+            },
+            completions=hist_same_actor.completions,
+            events=hist_same_actor.events,
+        )
+        h_diff, enc_diff = reconstruct(hist_diff_actor, assignment_chars=0)
+        res_diff = simulate(h_diff, enc_diff, (59, 10), wm_cal)
+        assert res_diff['comparison_status'] == 'indeterminate'
+        assert res_diff['indeterminate_reason'] == 'unreconstructable-detector-notice'

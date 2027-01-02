@@ -24,6 +24,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.curator_host.runtime import DEFAULT_PRICES
+from tools.campaign_evidence import write_offline_report
 from tools.eviction_prefix_replay import (  # noqa: E402
     Batch, DEFAULT_PAYLOAD_LIMIT, EvaluationError, HOST_CHARS_PER_TOKEN, IMAGE_CHARS, WIRE_BYTES_CUT_WATERMARK,
     WIRE_ENVELOPE_MARGIN, actor_names, base64_size, calibrate_billing, charge, chars,
@@ -217,6 +218,7 @@ class Boundary:
     recorded_cut_prev_start: int | None = None
     refused_candidate_versions: tuple[int, ...] = ()
     detector_events: tuple = ()
+    supersedes_pending_tail: bool = False
 
 
 @dataclass
@@ -1023,6 +1025,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                 if isinstance(raw_sha, str) and _HEX64.fullmatch(raw_sha):
                     cap_sha = raw_sha
             err_sig = None
+            history_err = (isinstance(result_obj.get('history'), dict)
+                           and result_obj['history'].get('outcome') == 'error')
             if is_err or (isinstance(rec_obj, dict) and rec_obj.get('status') in ('refused', 'rejected', 'failed')):
                 err_rec = rec_obj if isinstance(rec_obj, dict) else parsed_text
                 err_msg = None
@@ -1046,9 +1050,14 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                     raw_d = rec_obj['source'].get('sha256')
                     if isinstance(raw_d, str) and _HEX64.fullmatch(raw_d):
                         in_digest12 = raw_d[:12]
-            pending_detector_events.append(
-                ('tool_result', tname, cap_sha, err_sig, in_actions, in_intent, in_digest12)
-            )
+            if history_err and err_sig is None:
+                pending_detector_events.append(
+                    ('history_error', tname, cid, seq_idx)
+                )
+            else:
+                pending_detector_events.append(
+                    ('tool_result', tname, cap_sha, err_sig, in_actions, in_intent, in_digest12)
+                )
         elif kind == 'tool-refused':
             cid = row.get('tool_call_id')
             if cid is not None:
@@ -1180,8 +1189,11 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
 
         recorded_tail = tail.copy()
         stripped_prefix = 0
+        supersedes_pending_tail = False
         if turn is None and boundaries and not cut.get('removed_turns'):
-            # A control-only boundary can carry the prior context a second time.
+            # A control-only boundary supersedes the prior pending tail (host.mjs:2761)
+            # and can carry the prior context a second time.
+            supersedes_pending_tail = control_active
             stripped_prefix = common_prefix(previous_tail, tail)
             tail = tail[stripped_prefix:]
         previous_tail = recorded_tail
@@ -1267,6 +1279,17 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                     resolved_detector_events.append(
                         ('tool_refused', tname, json.dumps([tname, sig_key], ensure_ascii=False, separators=(',', ':')))
                     )
+                elif ev[0] == 'history_error':
+                    _, tname, cid, seq_idx = ev
+                    h_list = refusal_hashes.get(cid) or []
+                    base_off = len(ordered_results[cid]) - len(h_list)
+                    occ = seq_idx - base_off
+                    if 0 <= occ < len(h_list) and h_list[occ] is not None:
+                        resolved_detector_events.append(
+                            ('history_error', tname, json.dumps([tname, f'sha256:{h_list[occ]}'], ensure_ascii=False, separators=(',', ':')))
+                        )
+                    else:
+                        resolved_detector_events.append(('history_error', tname, None))
                 else:
                     resolved_detector_events.append(ev)
         pending_detector_events.clear()
@@ -1285,6 +1308,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             recorded_cut_prev_start=recorded_cut_prev_start,
             refused_candidate_versions=tuple(sorted(pending_refused_candidates, reverse=True)),
             detector_events=tuple(resolved_detector_events),
+            supersedes_pending_tail=supersedes_pending_tail,
         ))
         pending_refused_candidates.clear()
         if is_recorded_cut:
@@ -1705,6 +1729,8 @@ def simulate(history, encodings, arm, calibration):
     recurrence_tracker = _RecurrenceTracker()
     pending_stall_notice: str | None = None
     pending_recurrence: dict | None = None
+    redacted_error_run: tuple[str, int] | None = None
+    redacted_error_ambiguous = False
 
     for boundary in history.boundaries:
         if boundary.turn is not None:
@@ -1779,6 +1805,10 @@ def simulate(history, encodings, arm, calibration):
                     break
             else:
                 accrued_active_decisions += 1
+        if boundary.supersedes_pending_tail and notices and notices[-1].at == len(turns) and notices[-1].kind == 'tail':
+            # Mirror host.mjs:2761: orderly-stop supersession removes the previous pending tail
+            # before appending the control message and recomputing non-advisory tail events.
+            notices.pop()
         base_notices = list(notices)
         if history.has_detector_trace:
             for dev in boundary.detector_events:
@@ -1787,8 +1817,11 @@ def simulate(history, encodings, arm, calibration):
                     recurrence_tracker.reset()
                     pending_stall_notice = None
                     pending_recurrence = None
+                    redacted_error_run = None
+                    redacted_error_ambiguous = False
                 elif dev[0] == 'tool_result':
                     _, tname, cap_sha, err_sig, in_actions, in_intent, in_digest12 = dev
+                    redacted_error_run = None
                     if tname == 'computer_input' and in_actions is not None:
                         rec_hit = recurrence_tracker.record(in_actions, in_intent, in_digest12)
                         if rec_hit is not None:
@@ -1798,9 +1831,32 @@ def simulate(history, encodings, arm, calibration):
                         pending_stall_notice = stall_hit
                 elif dev[0] == 'tool_refused':
                     _, tname, err_sig = dev
+                    redacted_error_run = None
                     stall_hit = stall_tracker.record(tname, None, err_sig)
                     if stall_hit is not None:
                         pending_stall_notice = stall_hit
+                elif dev[0] == 'history_error':
+                    _, tname, err_sig = dev
+                    if redacted_error_run is not None and redacted_error_run[0] == tname:
+                        redacted_error_run = (tname, redacted_error_run[1] + 1)
+                    else:
+                        redacted_error_run = (tname, 1)
+                    if err_sig is not None:
+                        stall_hit = stall_tracker.record(tname, None, err_sig)
+                        if stall_hit is not None:
+                            pending_stall_notice = stall_hit
+                        elif redacted_error_run[1] >= STALL_REPEAT_LIMIT:
+                            # Distinct serialized bodies for redacted history errors can still share an error_code.
+                            redacted_error_ambiguous = True
+                    else:
+                        stall_tracker.streak = None
+                        if redacted_error_run[1] >= STALL_REPEAT_LIMIT:
+                            redacted_error_ambiguous = True
+            recorded_stall = any(k == 'stall-detected' for k, _ in boundary.tail_lines)
+            if redacted_error_ambiguous or (recorded_stall and pending_stall_notice is None and not ws_diverged):
+                indeterminate_from = boundary.request_id
+                indeterminate_reason = 'unreconstructable-detector-notice'
+                break
         elif ws_diverged and any(k in ('stall-detected', 'recurrence-cue') for k, _ in boundary.tail_lines):
             indeterminate_from = boundary.request_id
             indeterminate_reason = 'unreconstructable-detector-notice'
@@ -2111,6 +2167,8 @@ def simulate(history, encodings, arm, calibration):
             stall_tracker.reset()
             recurrence_tracker.reset()
             pending_recurrence = None
+            redacted_error_run = None
+            redacted_error_ambiguous = False
             if ws_plan_meta['next_state'] is not None:
                 carried_ws_state = ws_plan_meta['next_state']
             last_cut_version = active_boundary.version
@@ -2490,12 +2548,11 @@ def main(argv=None):
             report['actors'].append(dict(actor=str(directory), arms={f'{p}/{b}': res[f'{p}/{b}'] for p, b in args.arms},
                                          calibration=calibration))
         table = markdown(report)
+        resolved_inputs = [path.resolve() for path in args.paths]
         if args.json_out:
-            with args.json_out.open('x', encoding='utf-8') as stream:
-                stream.write(json.dumps(report, indent=2) + '\n')
+            write_offline_report(args.json_out, json.dumps(report, indent=2) + '\n', *resolved_inputs)
         if args.markdown_out:
-            with args.markdown_out.open('x', encoding='utf-8') as stream:
-                stream.write(table)
+            write_offline_report(args.markdown_out, table, *resolved_inputs)
     except (EvaluationError, OSError, ValueError, KeyError) as error:
         parser.exit(2, f'{parser.prog}: {error}\n')
     print(table, end='')
