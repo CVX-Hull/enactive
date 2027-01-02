@@ -1,7 +1,8 @@
 """Container manifests and sidecar indexes over sealed evidence (ADR 009's managed-containers
 direction; #452).
 
-One manifest shape, `container-manifest/1`, describes every container kind. It records
+Non-draft container manifests use `container-manifest/1`, while curator drafts use
+`curator-draft-manifest/2` (requiring trace-session attribution). Both shapes record
 identity, kind, owner role, inputs and pinned versions, budgets, lifecycle state, provenance
 and retention. Sealed directories are never rewritten: their manifests live in a separate
 index (`data/containers/<study>.json`), generated from the sealed files and checkable

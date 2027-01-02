@@ -547,17 +547,21 @@ class Repository:
         if git_entry.is_symlink() or (git_entry.exists() and not git_entry.is_dir()):
             raise KnowledgeError(f'{git_entry}: knowledge repository .git must be a plain directory')
         if git_entry.is_dir():
-            toplevel = Path(_git(self.path, 'rev-parse', '--show-toplevel').decode('utf-8').strip()).resolve()
+            rev = _git(
+                self.path, 'rev-parse', '--path-format=absolute',
+                '--show-toplevel', '--git-dir', '--git-common-dir',
+            ).decode('utf-8').splitlines()
+            if len(rev) != 3:
+                raise KnowledgeError(f'{self.path}: unexpected git rev-parse output')
+            toplevel = Path(rev[0].strip()).resolve()
             expected_root = self.path.resolve()
             if toplevel != expected_root:
                 raise KnowledgeError(f'{self.path}: Git worktree {toplevel} does not match configured repository path')
-            git_dir = Path(_git(self.path, 'rev-parse', '--absolute-git-dir').decode('utf-8').strip()).resolve()
+            git_dir = Path(rev[1].strip()).resolve()
             expected_git = git_entry.resolve()
             if git_dir != expected_git:
                 raise KnowledgeError(f'{self.path}: Git directory {git_dir} does not match configured repository .git')
-            common_dir = Path(
-                _git(self.path, 'rev-parse', '--path-format=absolute', '--git-common-dir').decode('utf-8').strip()
-            ).resolve()
+            common_dir = Path(rev[2].strip()).resolve()
             if common_dir != expected_git:
                 raise KnowledgeError(
                     f'{self.path}: Git common directory {common_dir} does not match configured repository .git'

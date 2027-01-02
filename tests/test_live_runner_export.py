@@ -217,5 +217,5 @@ def test_export_git_process_count_is_bounded_across_historical_snapshots(tmp_pat
         commands.clear()
         value = published(builder.path, f'v{number}', world='field', lineage=f'branch-{number}')
         assert len(value['facts']) == number  # Each inherited fact needs its own historical snapshot.
-        assert len(commands) == 3
-        assert [args[0] for args in commands] == ['for-each-ref', 'cat-file', 'cat-file']
+        assert len(commands) == 4
+        assert [args[0] for args in commands] == ['rev-parse', 'for-each-ref', 'cat-file', 'cat-file']
