@@ -21,6 +21,7 @@ from harness.jsonio import strict_loads
 
 from . import check, hint_resolutions, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
+from .containers import Drafts
 from .knowledge import (
     SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata, _restore_record,
     clear_recovery_in_progress, parse_records,
@@ -602,6 +603,14 @@ def _verify_clean_after_recovery(repo: Repository, snapshots: Mapping[str, dict[
     hint_resolutions.verify_aborted_editorial_clean(
         repo.state, session_id, aborted_versions, claim_id=claim_id,
     )
+    if (repo.state / 'drafts').is_dir():
+        drafts_store = Drafts(repo.state)
+        for manifest in drafts_store.list():
+            if drafts_store._touches_excluded(manifest, {session_id}):
+                raise ValueError(
+                    f'Curator recovery invalidated: active draft {manifest["id"]!r} still touches '
+                    f'aborted session {session_id}'
+                )
 
 
 def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
@@ -683,10 +692,11 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                             break
                         if snapshots[ver] == target_files:
                             try:
+                                Drafts(repo.state).invalidate_sessions({session_id})
                                 _verify_clean_after_recovery(
                                     repo, snapshots, ver, session_id, claim_id=claim_id,
                                 )
-                            except ValueError as error:
+                            except (OSError, ValueError) as error:
                                 raise KnowledgeError(str(error)) from error
                             record_recovered_session(repo.state, session_id, ver)
                             clear_recovery_in_progress(repo.state)
@@ -742,6 +752,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                 hint_resolutions.apply_aborted_editorial_rollback(
                     repo.state, session_id, editorial_action, editorial_baseline, claim_id=claim_id,
                 )
+                Drafts(repo.state).invalidate_sessions({session_id})
             except (OSError, ValueError, RecursionError) as error:
                 raise KnowledgeError(f'editorial rollback failed: {error}') from error
             record_recovered_session(repo.state, session_id, current)
@@ -784,6 +795,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                 hint_resolutions.apply_aborted_editorial_rollback(
                     repo.state, session_id, editorial_action, editorial_baseline, claim_id=claim_id,
                 )
+                Drafts(repo.state).invalidate_sessions({session_id})
             except (OSError, ValueError, RecursionError) as error:
                 raise KnowledgeError(f'editorial rollback failed: {error}') from error
             record_recovered_session(repo.state, session_id, result['version'])

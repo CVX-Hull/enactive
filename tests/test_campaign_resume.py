@@ -2341,3 +2341,54 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
         fresh_mixed.snapshots()
     with pytest.raises(Exception, match='unsupported knowledge schema'):
         knowledge_export.published(fresh_mixed, 'v1', world='w', lineage='l')
+
+    # 12. Persisted draft invalidation: recovery archives recovered drafts so checkout, collection,
+    # promotion, and the live spectator all enforce the same archived/abandoned disposition.
+    from harness.viewer.curator import drafts as viewer_drafts
+    inv_repo = Repository(tmp_path / 'draft-invalidation', 'cdda')
+    inv_repo.ensure()
+    inv_drafts = Drafts(inv_repo.state)
+    inv_src_a = tmp_path / 'inv-src-a'
+    (inv_src_a / 'tainted-note').mkdir(parents=True)
+    (inv_src_a / 'tainted-note' / 'memo.md').write_text('aborted observation', encoding='utf-8')
+    inv_drafts.collect(inv_src_a, 's02', {}, age=False, trace_sessions=(aborted_sid,))
+    inv_src_c = tmp_path / 'inv-src-c'
+    (inv_src_c / 'clean-note').mkdir(parents=True)
+    (inv_src_c / 'clean-note' / 'memo.md').write_text('clean observation', encoding='utf-8')
+    inv_drafts.collect(inv_src_c, 's01', {}, age=False, trace_sessions=(parent_sid,))
+    curator_gate.restore_aborted_session(inv_repo, target='v0', session_id=aborted_sid, claim_id='claim-draft-inv')
+    assert not (inv_drafts.root / 'tainted-note').exists()
+    assert (inv_drafts.archive / 'tainted-note' / 'manifest.json').is_file()
+    assert (inv_drafts.root / 'clean-note' / 'manifest.json').is_file()
+    # A later curator cannot reuse or overwrite the invalidated draft ID, nor promote it.
+    reuse_src = tmp_path / 'inv-reuse'
+    (reuse_src / 'tainted-note').mkdir(parents=True)
+    (reuse_src / 'tainted-note' / 'memo.md').write_text('overwrite attempt', encoding='utf-8')
+    reuse_report = inv_drafts.collect(reuse_src, 's05', {}, age=False, trace_sessions=(parent_sid,))
+    assert any(row['id'] == 'tainted-note' for row in reuse_report['refused'])
+    assert (inv_drafts.archive / 'tainted-note' / 'memo.md').read_text(encoding='utf-8') == 'aborted observation'
+    assert inv_drafts.promote(['tainted-note'], 's05') == []
+    # Spectator projection matches: tainted-note is archived/abandoned, clean-note remains active/open.
+    viewer_resp = viewer_drafts((('main', inv_repo.state),), 'main', 0, 20, None)
+    assert viewer_resp['source_status'] == 'available'
+    by_id = {row['id']: (row['bucket'], row['state']) for row in viewer_resp['items']}
+    assert by_id['tainted-note'] == ('archived', 'abandoned')
+    assert by_id['clean-note'] == ('active', 'open')
+
+    # 13. knowledge_export CLI enforces the same <runtime>/state/knowledge source rule as launch preflight.
+    rt_root = tmp_path / 'export-runtime'
+    outside_repo = Repository(tmp_path / 'outside-export-repo', 'cdda')
+    outside_repo.ensure()
+    inside_repo = Repository(rt_root / 'state' / 'knowledge', 'cdda')
+    inside_repo.ensure()
+    with pytest.raises(SystemExit):
+        knowledge_export.main([
+            str(outside_repo.path), '--version', 'v0', '--package', str(tmp_path / 'outside-pkg'),
+            '--runtime', str(rt_root), '--world', 'w', '--lineage', 'l',
+        ])
+    inside_pkg = tmp_path / 'inside-pkg'
+    knowledge_export.main([
+        str(inside_repo.path), '--version', 'v0', '--package', str(inside_pkg),
+        '--runtime', str(rt_root), '--world', 'w', '--lineage', 'l',
+    ])
+    assert (inside_pkg / 'delivered-knowledge.json').is_file()

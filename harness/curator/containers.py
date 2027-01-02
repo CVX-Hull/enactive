@@ -271,8 +271,27 @@ class Drafts:
             before[draft_id] = digest(files)
         return before
 
+    def invalidate_sessions(self, excluded_sessions) -> list[str]:
+        """Persistently archive active drafts touching recovered sessions as abandoned."""
+        excluded = set(excluded_sessions)
+        if not excluded:
+            return []
+        invalidated = []
+        for directory in sorted(p for p in self.root.iterdir() if p.is_dir()):
+            draft_id = directory.name
+            manifest = self._manifest(draft_id)
+            if not self._touches_excluded(manifest, excluded):
+                continue
+            if (self.archive / draft_id).exists():
+                raise UnsafeTree(f'cannot archive invalidated draft {draft_id!r}: archive already exists')
+            manifest['lifecycle'] = dict(manifest['lifecycle'], state='abandoned')
+            self._write(draft_id, manifest)
+            self._archive(draft_id)
+            invalidated.append(draft_id)
+        return invalidated
+
     def collect(self, source: Path, session_id: str, before: dict[str, str], *, age: bool = True,
-                trace_sessions=()) -> dict:
+                trace_sessions=(), excluded_sessions=()) -> dict:
         """Bring a workspace's drafts back after a session; renew, create, age and archive.
 
         `source` and every draft are read through directory descriptors without following a
@@ -283,6 +302,7 @@ class Drafts:
         """
         from harness.trace.projection import excluded_evidence
 
+        excluded = set(excluded_sessions)
         report = dict(created=[], renewed=[], aged=[], stale=[], abandoned=[], refused=[])
         parent = open_directory(source)
         try:
@@ -292,6 +312,10 @@ class Drafts:
                 if not DRAFT_ID.fullmatch(draft_id) or (self.archive/draft_id).exists():
                     report['refused'].append(dict(id=draft_id, reason='invalid or already-archived draft id'))
                     continue
+                if excluded and (self.root / draft_id / 'manifest.json').is_file():
+                    if self._touches_excluded(self._manifest(draft_id), excluded):
+                        report['refused'].append(dict(id=draft_id, reason='draft invalidated by aborted-session recovery'))
+                        continue
                 try:
                     files = read_tree(draft_id, dir_fd=parent, limit=MAX_DRAFT_BYTES)
                 except UnsafeTree as exc:
@@ -352,13 +376,16 @@ class Drafts:
             if life['state'] == 'abandoned':
                 self._archive(draft_id)
 
-    def promote(self, draft_ids, session_id: str) -> list[str]:
+    def promote(self, draft_ids, session_id: str, *, excluded_sessions=()) -> list[str]:
+        excluded = set(excluded_sessions)
         promoted = []
         for draft_id in draft_ids:
             if (not isinstance(draft_id, str) or not DRAFT_ID.fullmatch(draft_id)
                     or not (self.root/draft_id/'manifest.json').is_file()):
                 continue
             manifest = self._manifest(draft_id)
+            if self._touches_excluded(manifest, excluded):
+                continue
             manifest['lifecycle'] = dict(manifest['lifecycle'], state='promoted', promoted_by_session=session_id)
             self._write(draft_id, manifest)
             self._archive(draft_id)

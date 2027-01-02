@@ -497,10 +497,20 @@ def test_post_fork_parent_falsity_stays_out_of_inherited_view(tmp_path):
 
 
 def test_export_cli_freezes_the_repeatable_context_and_lineage(tmp_path, two_worlds):
+    import shutil
     package = tmp_path/'package'
     world, lineage = two_worlds['worlds'][0], two_worlds['lineages'][0]
-    main([str(two_worlds['repo_path']), '--version', two_worlds['version'], '--package', str(package),
-          '--world', world, '--lineage', lineage, '--context', 'ruleset=standard', '--context', 'difficulty=hard'])
+    runtime = tmp_path / 'runtime'
+    live_repo = runtime / 'state' / 'knowledge' / two_worlds['repo_path'].name
+    live_repo.parent.mkdir(parents=True)
+    shutil.copytree(two_worlds['repo_path'], live_repo)
+    # CLI refuses a readable repository outside <runtime>/state/knowledge/ so packages match preflight.
+    with pytest.raises(SystemExit):
+        main([str(two_worlds['repo_path']), '--version', two_worlds['version'], '--package', str(tmp_path / 'bad-pkg'),
+              '--runtime', str(runtime), '--world', world, '--lineage', lineage])
+    main([str(live_repo), '--version', two_worlds['version'], '--package', str(package),
+          '--runtime', str(runtime), '--world', world, '--lineage', lineage,
+          '--context', 'ruleset=standard', '--context', 'difficulty=hard'])
     value = json.loads((package/'private/knowledge-full.json').read_text())
     assert value['selection']['context'] == {'ruleset': 'standard', 'difficulty': 'hard'}
     assert value['selection']['lineage'] == lineage

@@ -847,8 +847,37 @@ def published(repository: Path | Repository, version: str, *, world: str | None 
     return delivered
 
 
+DEFAULT_RUNTIME = Path(__file__).resolve().parents[1] / '.runtime'
+
+
+def validate_live_knowledge_repository(repository: Path, runtime: Path) -> Path:
+    """Require package exports to read a direct Git repository under `<runtime>/state/knowledge`."""
+    knowledge_base = (runtime / 'state' / 'knowledge').resolve()
+    if not knowledge_base.is_dir():
+        raise ValueError(
+            f'Knowledge repository {repository} cannot be exported: '
+            f'no live curator repository root at {knowledge_base}'
+        )
+    resolved = repository.resolve()
+    if resolved == knowledge_base or not resolved.parent.is_relative_to(knowledge_base):
+        raise ValueError(
+            f'Knowledge repository {repository} must live under {knowledge_base} '
+            'so launch preflight can verify it against aborted-session recovery'
+        )
+    cursor = knowledge_base
+    for part in resolved.relative_to(knowledge_base).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError(f'Knowledge repository path must not traverse symbolic links: {cursor}')
+    git_dir = resolved / '.git'
+    if not git_dir.is_dir() or git_dir.is_symlink():
+        raise ValueError(f'Knowledge repository {resolved} must be a direct git repository')
+    return resolved
+
+
 def export(package: Path, knowledge: dict | Path | Repository, *, version: str | None = None,
-           world: str | None = None, lineage: str | None = None, context: dict | None = None) -> dict:
+           world: str | None = None, lineage: str | None = None, context: dict | None = None,
+           runtime: Path | None = None) -> dict:
     """Freeze a tagged repository view or an already public knowledge file (including the empty file)."""
     world, lineage, context = target_labels(world, lineage, context)
     excluded = 0
@@ -858,6 +887,11 @@ def export(package: Path, knowledge: dict | Path | Repository, *, version: str |
     else:
         if version is None:
             raise ValueError('exporting a repository requires a version')
+        if runtime is not None:
+            repo_path = knowledge.path if isinstance(knowledge, Repository) else Path(knowledge)
+            validated = validate_live_knowledge_repository(repo_path, runtime)
+            if not isinstance(knowledge, Repository):
+                knowledge = validated
         view = _target(knowledge, version, world, lineage, context)
     with view as target:
         if target is not None:
@@ -920,17 +954,25 @@ def main(argv=None) -> None:
     parser.add_argument('repository', type=Path, nargs='?')
     parser.add_argument('--version')
     parser.add_argument('--package', type=Path, required=True)
+    parser.add_argument('--runtime', type=Path, default=DEFAULT_RUNTIME,
+                        help='Project runtime root whose state/knowledge tree owns the exported repository')
     parser.add_argument('--empty', action='store_true')
     args = parser.parse_args(argv)
     if args.empty:
         if args.repository or args.version:
             parser.error('--empty takes no repository or version')
         value = empty()
+        export_runtime = None
     else:
         if args.repository is None or args.version is None:
             parser.error('Select repository and --version, or --empty')
-        value = args.repository
-    print(json.dumps(export(args.package, value, version=args.version, **target(args)), sort_keys=True))
+        try:
+            value = validate_live_knowledge_repository(args.repository, args.runtime)
+        except ValueError as exc:
+            parser.error(str(exc))
+        export_runtime = args.runtime
+    print(json.dumps(export(args.package, value, version=args.version, runtime=export_runtime, **target(args)),
+                     sort_keys=True))
 
 
 if __name__ == '__main__':

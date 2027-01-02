@@ -207,6 +207,9 @@ stay listed as `evicted`; a later read of one returns that state rather than an 
 ### Freeze delivered knowledge
 
 Before hashing the package, run `python -m tools.knowledge_export REPOSITORY --version vN --package DIR`.
+`REPOSITORY` must be a direct live curator Git repository under `.runtime/state/knowledge/`
+(or `<runtime>/state/knowledge/` when passing `--runtime`) so no-curator launch preflight can
+verify the frozen tag against aborted-session recovery.
 Pass `--world WORLD` with the exact value of `labels.world`, `--lineage LINEAGE`
 with `labels.lineage`, and `--context KEY=VALUE` for each declared run-wide axis in
 `context`. The exporter selects every current record whose scope is satisfied by that target

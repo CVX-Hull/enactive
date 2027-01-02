@@ -30,7 +30,8 @@
 struct InterposeEntry { const void *substitute; const void *original; };
 
 namespace {
-struct InheritedChannel { int lock=-1, socket=-1, stage[2]={-1,-1}; std::string session; };
+void flushStageOnExit() noexcept;
+struct InheritedChannel { int lock=-1, socket=-1, stage[2]={-1,-1}; std::string session; bool atexitRegistered=false; };
 InheritedChannel &inherited() { static InheritedChannel value; return value; }
 int descriptor(const char *value) {
     if(!value || !*value) return -1;
@@ -91,6 +92,9 @@ __attribute__((constructor)) void inheritChannel() noexcept {
         if(stageValid && (segments[0].st_dev!=segments[1].st_dev || segments[0].st_ino!=segments[1].st_ino)) {
             inherited().stage[0]=stage[0]; inherited().stage[1]=stage[1];
         }
+        // Register before main() so exit handlers registered by the application
+        // or SDL run while takeover observation is still active.
+        if(std::atexit(flushStageOnExit)==0) inherited().atexitRegistered=true;
     } catch(...) {}
 }
 constexpr size_t MaxFrame = 64 * 1024 * 1024;
@@ -271,7 +275,6 @@ struct StageLogger {
     }
 };
 StageLogger &stageLog() { static StageLogger *logger=new StageLogger(); return *logger; }
-void flushStageOnExit() noexcept;
 struct Bridge {
     std::recursive_mutex mutex;
     bool initialized=false, enabled=false, paused=false, lost=false, yieldEmpty=false, pointer=false, human=false;
@@ -312,7 +315,7 @@ struct Bridge {
         if(inherited().socket<3 || inherited().lock<3) return;
         channel=inherited().socket;
         session=[NSString stringWithUTF8String:inherited().session.c_str()]; enabled=true;
-        if(std::atexit(flushStageOnExit)==0) stageLog().start();
+        if(inherited().atexitRegistered || std::atexit(flushStageOnExit)==0) stageLog().start();
     }
     void logStage(const char *ev, const char *reqId, const char *extra="") noexcept {
         if(!stageLog().enabled()) return;
@@ -678,11 +681,11 @@ Bridge &bridge() { static Bridge b; return b; }
 void flushStageOnExit() noexcept {
     @autoreleasepool {
         auto &b=bridge();
-        if(b.shutdownEmitted.exchange(true)) return;
         bool takeover;
         uint64_t generation;
         {
             std::lock_guard<std::recursive_mutex> guard(b.mutex);
+            if(b.shutdownEmitted.exchange(true,std::memory_order_acq_rel)) return;
             b.enabled=false;
             stageLog().active.store(false,std::memory_order_relaxed);
             takeover=b.takeoverSeen.load(std::memory_order_relaxed);
@@ -737,11 +740,29 @@ extern "C" void computer_destroy_window(SDL_Window *window) {
     SDL_DestroyWindow(window);
 }
 extern "C" int computer_poll(SDL_Event *event) {
+    {
+        auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex);
+        if(b.shutdownEmitted.load(std::memory_order_acquire)) return 0;
+    }
     // Always ask the real queue first, including the explicit stage-empty call.
     int real=SDL_PollEvent(event);
-    if(real) { if(event) guarded([&] { auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex); b.init(); b.physical(*event); b.pump(); }); return real; }
+    if(real) {
+        bool deliver=true;
+        guarded([&] {
+            auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex);
+            if(b.shutdownEmitted.load(std::memory_order_acquire)) { deliver=false; return; }
+            if(event) { b.init(); b.physical(*event); b.pump(); }
+        });
+        return deliver ? real : 0;
+    }
     if(!event) return 0;
-    int result=0; guarded([&] { auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex); result=b.poll(event); }); return result;
+    int result=0;
+    guarded([&] {
+        auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex);
+        if(b.shutdownEmitted.load(std::memory_order_acquire)) return;
+        result=b.poll(event);
+    });
+    return result;
 }
 extern "C" Uint32 computer_mouse(int *x,int *y) {
     Uint32 actual=SDL_GetMouseState(x,y); auto &b=bridge(); std::lock_guard<std::recursive_mutex> guard(b.mutex);

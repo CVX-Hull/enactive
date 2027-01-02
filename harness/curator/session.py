@@ -519,6 +519,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         for name in WRITABLE:
             (workspace/name).mkdir()
         drafts = Drafts(repo.state)
+        drafts.invalidate_sessions(recovered_sessions)
         before = drafts.checkout(workspace/'drafts', excluded_sessions=recovered_sessions,
                                  require_trace_sessions=True)
         open_drafts = drafts.list(excluded_sessions=recovered_sessions,
@@ -705,6 +706,7 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                     errors.append(f'close-out: removing partial submissions: {_error(exc)}')
         aborted = aborted or bool(errors)
         recovered_blocked = False
+        recovered_sessions: dict[str, str] = {}
         if window_frames is not None:
             try:
                 from .knowledge import (
@@ -734,7 +736,8 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                 trace_sids = tuple(sorted(getattr(window_frames, 'sessions', ()))) if window_frames is not None else ()
                 draft_report = drafts.collect(workspace/'drafts', session_id, before or {},
                                               age=not aborted and not prefix_closeout,
-                                              trace_sessions=trace_sids)
+                                              trace_sessions=trace_sids,
+                                              excluded_sessions=recovered_sessions)
         except Exception as exc:  # noqa: BLE001
             errors.append(f'close-out: drafts: {_error(exc)}')
         aborted = aborted or bool(errors)
@@ -758,7 +761,8 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                                    coverage=coverage, session_kind=session_kind, session_labels=window_frames.sessions)
                     verdicts.append(verdict)
                     if verdict['status'] == 'published' and verdict['operation'] == 'submission':
-                        drafts.promote(verdict.get('from_drafts', []), session_id)
+                        drafts.promote(verdict.get('from_drafts', []), session_id,
+                                       excluded_sessions=recovered_sessions)
                     if verdict['status'] == 'unknown':
                         break
                 except Exception as exc:  # noqa: BLE001
