@@ -3095,3 +3095,76 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             rates=rates_f, calibration=cal_f, payload_bytes=None, omission_increase=False,
         )
         assert fp.totals['write_tokens_saved'] == 0
+
+        # 73. Missing working-state commit file does NOT fall back to an earlier revision and marks comparison indeterminate.
+        miss_ws_path = Path(td) / 'miss-ws-0.json'
+        miss_ws_path.write_text(json.dumps(ws0), encoding='utf-8')
+        miss_resolver = SnapshotUpdateResolver({}, {0: miss_ws_path})
+        try:
+            assert miss_resolver.working_state(0) == ws0
+            assert miss_resolver.working_state(1) is None
+            assert miss_resolver.has_missing_working_state(0) is False
+            assert miss_resolver.has_missing_working_state(1) is True
+            miss_h = replace(
+                pre_hist, unmatched_pre_dispatch_stop=None,
+                boundaries=[replace(pre_hist.boundaries[0], commit_ordinal=1, attempts=[])],
+                update_resolver=miss_resolver,
+            )
+            miss_res = simulate(miss_h, pre_enc, (59, 20), wm_cal)
+            assert miss_res['comparison_status'] == 'indeterminate'
+            assert miss_res['indeterminate_reason'] == 'missing-working-state-commit'
+        finally:
+            miss_resolver.close()
+
+        # 74. Unicode action text uses UTF-16 .slice(0, 24) so 12 batches with identical 24-unit prefixes trigger recurrence.
+        from tools.cut_churn_sim import _RecurrenceTracker
+        rt = _RecurrenceTracker()
+        cue = None
+        for idx in range(12):
+            actions = [
+                dict(type='key', key='e'),
+                dict(type='text', text='a' * 22 + '🧭' + chr(ord('a') + idx)),
+            ]
+            cue = rt.record(actions, 'i' * 80 + '🧭', '0123456789ab')
+        assert cue is not None
+        assert cue['shapes'] == [['k::e|t:' + 'a' * 22 + '🧭', 12]]
+
+        # 75. Reconstructed premise notices precede stall-detected in the tail notice (matching host.mjs:2391).
+        prem_stall_dir = Path(td) / 'prem-stall-order'
+        prem_stall_dir.mkdir()
+        k_v1_ps = dict(empty_knowledge(), version='v1', commit='1' * 40, repository_id='2' * 40)
+        k_v2_ps = dict(empty_knowledge(), version='v2', commit='3' * 40, repository_id='2' * 40)
+        (prem_stall_dir / 'v1.json').write_text(json.dumps(k_v1_ps), encoding='utf-8')
+        (prem_stall_dir / 'v2.json').write_text(json.dumps(k_v2_ps), encoding='utf-8')
+
+        class _PremOrderResolver:
+            def __call__(self, prev_v, target_v, rev):
+                return ([], ())
+
+            def premise_notices(self, prev_v, target_v, rev, **kw):
+                return [('premise-degraded', 'Active premise degraded for p1: fact f1: ok -> stale.')]
+
+        ps_b0 = replace(pre_hist.boundaries[0], request_id='ps-1', version=1, attempts=[])
+        ps_b1 = replace(
+            ps_b0, request_id='ps-2', version=1, version_arrived=False,
+            refused_candidate_versions=(2,),
+            detector_events=(
+                ('tool_result', 'computer_input', 'a' * 64, None, None, None, None),
+                ('tool_result', 'computer_input', 'a' * 64, None, None, None, None),
+                ('tool_result', 'computer_input', 'a' * 64, None, None, None, None),
+                ('tool_result', 'computer_input', 'a' * 64, None, None, None, None),
+            ),
+            tail_lines=(('stall-detected', 'Stall detected: 3 consecutive computer_input calls left the capture unchanged. Reassess the situation or update the plan.'),),
+        )
+        ps_h = replace(
+            pre_hist, unmatched_pre_dispatch_stop=None, has_detector_trace=True,
+            boundaries=[ps_b0, ps_b1], update_resolver=_PremOrderResolver(),
+        )
+        ps_captured = []
+        with patch('tools.cut_churn_sim.wire_parts', side_effect=lambda h, t, p, e: (ps_captured.append(p.notices), orig_wire_parts(h, t, p, e))[1]):
+            ps_res = simulate(ps_h, pre_enc, (59, 20), wm_cal)
+        assert ps_res['comparison_status'] == 'complete'
+        ps_tails = [n for n in ps_captured[-1] if n.kind == 'tail']
+        assert ps_tails
+        kinds = [k for k, _ in ps_tails[-1].lines]
+        assert kinds.index('premise-degraded') < kinds.index('stall-detected')

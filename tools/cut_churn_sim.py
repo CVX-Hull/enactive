@@ -70,13 +70,27 @@ RECURRENCE_WINDOW = 12
 _HEX64 = re.compile(r'^[a-f0-9]{64}$')
 
 
+def _utf16_slice(text: str, limit: int) -> str:
+    """Mirror JavaScript String.prototype.slice(0, limit) in UTF-16 code units."""
+    raw = text.encode('utf-16-le')
+    if len(raw) // 2 <= limit:
+        return text
+    return raw[:limit * 2].decode('utf-16-le', errors='surrogatepass')
+
+
+def _js_json_dumps(value) -> str:
+    """Mirror JavaScript JSON.stringify, escaping any lone UTF-16 surrogates as \\uXXXX."""
+    raw = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    return re.sub(r'[\ud800-\udfff]', lambda m: f'\\u{ord(m.group(0)):04x}', raw)
+
+
 def _action_token(action: dict) -> str:
     kind = action['type']
     if kind == 'key':
         mods = sorted(action.get('modifiers') or ())
         return f'k:{",".join(mods)}:{action.get("key")}'
     if kind == 'text':
-        return f't:{action["text"][:24]}'
+        return f't:{_utf16_slice(action["text"], 24)}'
     return 'w' if kind == 'wait' else kind
 
 
@@ -144,7 +158,7 @@ class _RecurrenceTracker:
         self.window.append({
             'shape': '|'.join(tokens_list),
             'isMulti': len(set(non_wait)) > 1,
-            'intent': intent[:80] if isinstance(intent, str) else None,
+            'intent': _utf16_slice(intent, 80) if isinstance(intent, str) else None,
             'sourceDigest': source_digest,
         })
         if len(self.window) > RECURRENCE_WINDOW:
@@ -159,7 +173,7 @@ class _RecurrenceTracker:
             return None
         self.cooldown = RECURRENCE_WINDOW
         return {
-            'shapes': [[shape[:70], count] for shape, count in top],
+            'shapes': [[_utf16_slice(shape, 70), count] for shape, count in top],
             'intents': list(dict.fromkeys(row['intent'] for row in self.window if row['intent']))[-2:],
             'source_digests': list(dict.fromkeys(row['sourceDigest'] for row in self.window if row['sourceDigest']))[-2:],
         }
@@ -501,10 +515,10 @@ class SnapshotUpdateResolver:
                 proc.kill()
 
     def _working_state_path(self, revision: int) -> Path | None:
-        if revision in self.working_state_files:
-            return self.working_state_files[revision]
-        earlier = [rev for rev in self.working_state_files if rev <= revision]
-        return self.working_state_files[max(earlier)] if earlier else None
+        return self.working_state_files.get(revision)
+
+    def has_missing_working_state(self, revision: int) -> bool:
+        return bool(self.working_state_files) and revision not in self.working_state_files
 
     def working_state(self, revision: int) -> dict | None:
         if revision in self._ws_cache:
@@ -529,7 +543,7 @@ class SnapshotUpdateResolver:
             return self._cache[cache_key]
         prev_path = self.knowledge_files.get(prev_key)
         next_path = self.knowledge_files.get(target_version)
-        if prev_path is None or next_path is None:
+        if prev_path is None or next_path is None or self.has_missing_working_state(revision):
             self._cache[cache_key] = None
             return None
         ws_path = self._working_state_path(revision)
@@ -567,7 +581,7 @@ class SnapshotUpdateResolver:
             )
         prev_path = self.knowledge_files.get(prev_key)
         next_path = self.knowledge_files.get(target_version)
-        if prev_path is None or next_path is None:
+        if prev_path is None or next_path is None or (state is None and self.has_missing_working_state(revision)):
             self._changes_since_cache[cache_key] = None
             self._cut_briefing_chars_cache[cache_key] = None
             self._cut_briefing_payload_cache[cache_key] = None
@@ -650,7 +664,7 @@ class SnapshotUpdateResolver:
             return self._premise_notices_cache[cache_key]
         prev_path = self.knowledge_files.get(prev_key)
         next_path = self.knowledge_files.get(target_version)
-        if prev_path is None or next_path is None:
+        if prev_path is None or next_path is None or (state is None and self.has_missing_working_state(revision)):
             if state is None:
                 self._premise_notices_cache[cache_key] = None
             return None
@@ -2285,6 +2299,7 @@ def simulate(history, encodings, arm, calibration):
     prev_sim_cut = False
     reviewed_without_active = False
     ws_reader_fn = getattr(history.update_resolver, 'working_state', None)
+    ws_missing_fn = getattr(history.update_resolver, 'has_missing_working_state', None)
     cause_reader_fn = getattr(history.update_resolver, 'commit_cause', None)
 
     def _active_item(state) -> dict | None:
@@ -2310,6 +2325,11 @@ def simulate(history, encodings, arm, calibration):
     evaluated_cut_boundaries = 0
 
     for boundary in history.boundaries:
+        ws_ord_boundary = boundary.commit_ordinal if boundary.commit_ordinal is not None else boundary.revision
+        if callable(ws_missing_fn) and ws_missing_fn(ws_ord_boundary):
+            indeterminate_from = boundary.request_id
+            indeterminate_reason = 'missing-working-state-commit'
+            break
         if boundary.turn is not None:
             turns.append(boundary.turn)
             if boundary.turn.ambiguous_binding:
@@ -2319,6 +2339,11 @@ def simulate(history, encodings, arm, calibration):
             if boundary.commit_ordinal != last_ws_ordinal:
                 prev_ord = last_ws_ordinal
                 curr_ord = boundary.commit_ordinal
+                if (callable(ws_missing_fn) and isinstance(prev_ord, int) and isinstance(curr_ord, int)
+                        and any(ws_missing_fn(ord_i) for ord_i in range(prev_ord + 1, curr_ord + 1))):
+                    indeterminate_from = boundary.request_id
+                    indeterminate_reason = 'missing-working-state-commit'
+                    break
                 cause = cause_reader_fn(curr_ord) if callable(cause_reader_fn) else None
                 is_only_recorded_cut = (
                     cause == 'cut'
@@ -2468,12 +2493,12 @@ def simulate(history, encodings, arm, calibration):
                                 usage_anchor=usage_anchor)
             if premise_override is not None:
                 cand_events = [
-                    *[(k, t) for k, t in mandatory_events if k not in {'premise-degraded', 'parked-recheck'}],
                     *premise_override,
+                    *[(k, t) for k, t in mandatory_events if k not in {'premise-degraded', 'parked-recheck'}],
                 ]
                 cand_tail_lines = tuple([
-                    *[(k, t) for k, t in cand_boundary.tail_lines if k not in {'premise-degraded', 'parked-recheck'}],
                     *premise_override,
+                    *[(k, t) for k, t in cand_boundary.tail_lines if k not in {'premise-degraded', 'parked-recheck'}],
                 ])
                 cand_for_search = replace(cand_boundary, tail_lines=cand_tail_lines)
             elif drop_target_premises:
@@ -2955,7 +2980,7 @@ def simulate(history, encodings, arm, calibration):
                     eligible_advisories.append((
                         'recurrence-cue',
                         f'Recent input shapes repeated: '
-                        f'{json.dumps(pending_recurrence, ensure_ascii=False, separators=(",", ":"))}. '
+                        f'{_js_json_dumps(pending_recurrence)}. '
                         f'{live_progress_text(ws_state, accrued_active_decisions)} '
                         'This pattern alone cannot establish a stall. Check observed progress and decide whether to change course.',
                     ))
