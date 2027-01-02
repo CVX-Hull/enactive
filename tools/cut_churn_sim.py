@@ -839,7 +839,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         elif kind == 'knowledge-delivery' and row.get('outcome') == 'empty-suppressed':
             version = max(version, version_number(row['version']))
         elif (kind == 'knowledge-delivery' and row.get('outcome') == 'refused'
-              and row.get('reason') == 'context-capacity'):
+              and row.get('reason') in ('context-capacity', 'superseded')):
             ver = version_number(row.get('version'))
             if ver >= 0 and ver not in pending_refused_candidates:
                 pending_refused_candidates.append(ver)
@@ -982,7 +982,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             recorded_cut_version=recorded_cut_version,
             recorded_cut_prev_version=recorded_cut_prev_version,
             recorded_cut_prev_start=recorded_cut_prev_start,
-            refused_candidate_versions=tuple(pending_refused_candidates),
+            refused_candidate_versions=tuple(sorted(pending_refused_candidates, reverse=True)),
         ))
         pending_refused_candidates.clear()
         if is_recorded_cut:
@@ -1378,6 +1378,7 @@ def simulate(history, encodings, arm, calibration):
     ws_diverged = False
     ws_unreconstructable = False
     prev_recorded_cut = False
+    prev_sim_cut = False
     reviewed_without_active = False
     ws_reader_fn = getattr(history.update_resolver, 'working_state', None)
     cause_reader_fn = getattr(history.update_resolver, 'commit_cause', None)
@@ -1390,10 +1391,17 @@ def simulate(history, encodings, arm, calibration):
         if boundary.turn is not None:
             turns.append(boundary.turn)
             if boundary.commit_ordinal != last_ws_ordinal:
-                accrued_active_decisions = 0
                 prev_ord = last_ws_ordinal
                 curr_ord = boundary.commit_ordinal
                 cause = cause_reader_fn(curr_ord) if callable(cause_reader_fn) else None
+                is_only_recorded_cut = (
+                    cause == 'cut'
+                    or (cause is None and prev_recorded_cut and curr_ord == (prev_ord or 0) + 1)
+                )
+                if is_only_recorded_cut:
+                    accrued_active_decisions = 1 if prev_sim_cut else accrued_active_decisions + 1
+                else:
+                    accrued_active_decisions = 0
                 if callable(ws_reader_fn) and isinstance(prev_ord, int) and isinstance(curr_ord, int) and curr_ord > prev_ord:
                     for ord_i in range(prev_ord + 1, curr_ord + 1):
                         step_cause = cause_reader_fn(ord_i) if callable(cause_reader_fn) else None
@@ -1403,7 +1411,7 @@ def simulate(history, encodings, arm, calibration):
                             reviewed_without_active = False
                 if not ws_diverged:
                     carried_ws_state = None
-                elif cause == 'cut' or (cause is None and prev_recorded_cut and curr_ord == (prev_ord or 0) + 1):
+                elif is_only_recorded_cut:
                     pass
                 else:
                     ws_unreconstructable = True
@@ -1551,21 +1559,34 @@ def simulate(history, encodings, arm, calibration):
         ws_lookup = boundary.commit_ordinal if boundary.commit_ordinal is not None else boundary.revision
         cand_uncertain = 0
         refused_adopted = False
-        refused_cands = [
-            ver for ver in boundary.refused_candidate_versions
-            if last_delivered_version is None or ver > last_delivered_version
+        ordered_candidates = sorted(
+            {ver for ver in boundary.refused_candidate_versions
+             if last_delivered_version is None or ver > last_delivered_version},
+            reverse=True,
+        )
+        higher_cands = [
+            ver for ver in ordered_candidates
+            if ver > boundary.version or not candidate_advance
         ]
-        if refused_cands:
-            for cand_ver in refused_cands:
+        lower_cands = [
+            ver for ver in ordered_candidates
+            if ver < boundary.version and candidate_advance
+        ]
+
+        def try_candidates(versions):
+            nonlocal active_boundary, cand_plan, cand_demand, cand_held_search, cand_event
+            nonlocal update_accepted, reconstructed_counterfactual_updates, cand_uncertain
+            nonlocal indeterminate_from, indeterminate_reason
+            for cand_ver in versions:
                 if history.update_resolver is None:
                     indeterminate_from = boundary.request_id
                     indeterminate_reason = 'unreconstructable-refused-candidate'
-                    break
+                    return False
                 reconstructed = history.update_resolver(last_announced_version, cand_ver, ws_lookup)
                 if reconstructed is None:
                     indeterminate_from = boundary.request_id
                     indeterminate_reason = 'unreconstructable-refused-candidate'
-                    break
+                    return False
                 rec_parts, rec_deltas = reconstructed
                 if boundary.staged_coverage:
                     c_ver = max((v for v in boundary.staged_coverage if v <= cand_ver), default=-1)
@@ -1586,8 +1607,11 @@ def simulate(history, encodings, arm, calibration):
                     )
                     update_accepted = True
                     reconstructed_counterfactual_updates += 1
-                    refused_adopted = True
-                    break
+                    return True
+            return False
+
+        if higher_cands:
+            refused_adopted = try_candidates(higher_cands)
             if indeterminate_from is not None:
                 break
         if refused_adopted:
@@ -1615,10 +1639,15 @@ def simulate(history, encodings, arm, calibration):
             cand_uncertain = max(cand_uncertain, cand_plan.uncertain_updates)
             update_accepted = True
             if not fits_update_plan(cand_plan):
-                active_boundary = held_view()
-                cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
-                    include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
-                update_accepted = False
+                if lower_cands and try_candidates(lower_cands):
+                    pass
+                elif indeterminate_from is not None:
+                    break
+                else:
+                    active_boundary = held_view()
+                    cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
+                        include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
+                    update_accepted = False
         elif held_stale:
             active_boundary = held_view()
             cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
@@ -1649,12 +1678,17 @@ def simulate(history, encodings, arm, calibration):
             cand_uncertain = max(cand_uncertain, cand_plan.uncertain_updates)
             update_accepted = candidate_advance
             if update_accepted and not fits_update_plan(cand_plan):
-                # Mirror host.mjs:2411,2572-2599: resolve held version coverage from the current boundary's
-                # staged coverage map and replan without target-version updates or target premise notices.
-                active_boundary = held_view()
-                cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
-                    include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
-                update_accepted = False
+                if lower_cands and try_candidates(lower_cands):
+                    pass
+                elif indeterminate_from is not None:
+                    break
+                else:
+                    # Mirror host.mjs:2411,2572-2599: resolve held version coverage from the current boundary's
+                    # staged coverage map and replan without target-version updates or target premise notices.
+                    active_boundary = held_view()
+                    cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
+                        include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
+                    update_accepted = False
             if used_resolved_update and (cand_plan.start == start or cand_plan.start != boundary.recorded_cut_start):
                 reconstructed_counterfactual_updates += 1
             if needs_recorded_cut_update and history.update_resolver is None and cand_plan.start == start:
@@ -1712,6 +1746,7 @@ def simulate(history, encodings, arm, calibration):
             recorded_cuts_count += 1
         ws_diverged = sim_cuts_count != recorded_cuts_count
         prev_recorded_cut = recorded_cut_here
+        prev_sim_cut = applied
         # Carry forward the exact step recorded by attach_tail before warning text was added.
         next_steps = dict(plan.tail_steps)
         notices = list(plan.notices)

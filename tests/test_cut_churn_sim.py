@@ -1560,3 +1560,69 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             assert no_board_res['held_back'] == {'working-state-cut-invalid': 1}
         finally:
             ws_ok_res2.close()
+
+        # 30. Skipping a recorded cut preserves accrued_active_decisions across the recorded cut ordinal.
+        seen_accrued = []
+        class AccrualCaptureResolver:
+            def working_state(self, ordinal):
+                return dict(items=[dict(id='p1', status='active', progress=dict(decisions=5, rewrites=0, cuts=0))])
+            def commit_cause(self, ordinal):
+                return 'cut' if ordinal == 2 else 'update_plan'
+            def advance_working_state_cut(self, ordinal, accrued=0, *, state=None):
+                seen_accrued.append(accrued)
+                return (accrued < 5, state)
+        accrual_trace = replace(
+            history(hard_limit=20_000),
+            route=dict(
+                max_context_images=59, context_image_block=20,
+                context_cut=dict(high_mark=4_000, low_mark=1_500, min_free=1),
+                model=dict(contextWindow=24_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            update_resolver=AccrualCaptureResolver(),
+            boundaries=[
+                replace(boundary(), request_id='req-ac-1', commit_ordinal=1,
+                        turn=Turn([], (operation_id(1),), 2_000, [])),
+                replace(boundary(), request_id='req-ac-2', commit_ordinal=1,
+                        turn=Turn([], (operation_id(2),), 2_000, [])),
+                replace(boundary(), request_id='req-ac-3', commit_ordinal=1,
+                        turn=Turn([], (operation_id(3),), 2_000, [])),
+                replace(boundary(), request_id='req-ac-4', commit_ordinal=1,
+                        turn=Turn([], (operation_id(4),), 2_000, []),
+                        recorded_cut=dict(outcome='cut', cut_result='target')),
+                replace(boundary(operation_id(1)), request_id='req-ac-5', commit_ordinal=2,
+                        turn=Turn([], (operation_id(5),), 8_000, [])),
+            ],
+        )
+        accrual_res = simulate(accrual_trace, {}, (59, 10), None)
+        assert seen_accrued == [5]
+        assert accrual_res['cuts'] == {}
+        assert accrual_res['held_back'] == {'working-state-cut-invalid': 1}
+
+        # 31. Lower superseded candidate (v2) is evaluated and adopted when higher target (v3) fails fit.
+        sup_calls = []
+        def sup_resolver(prev_ver, target_ver, ordinal):
+            sup_calls.append((prev_ver, target_ver))
+            return ([text_part('user', 'text', f'v{target_ver}-small')], (dict(overflow=False, added_facts=[]),))
+        sup_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
+        sup_trace = replace(
+            history(hard_limit=110_000),
+            context_reserve_tokens=50_000,
+            max_tokens=1_000,
+            update_resolver=sup_resolver,
+            boundaries=[
+                replace(boundary(), request_id='req-sup-1', version=1,
+                        turn=Turn([], (operation_id(1),), 206_500, []),
+                        staged_coverage={1: None}, version_arrived=False),
+                replace(boundary(), request_id='req-sup-2', version=3,
+                        turn=Turn([], (operation_id(2),), 350, []),
+                        update_parts=[text_part('user', 'text', 'x' * 7_000)],
+                        staged_coverage={1: None, 2: None, 3: None},
+                        version_arrived=True,
+                        refused_candidate_versions=(2,)),
+            ],
+        )
+        sup_res = simulate(sup_trace, {}, (59, 10), None)
+        assert sup_res['comparison_status'] == 'complete'
+        assert sup_calls == [(1, 2)]
+        assert sup_res['reconstructed_counterfactual_updates'] == 1
