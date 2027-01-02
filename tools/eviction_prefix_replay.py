@@ -60,10 +60,16 @@ def text_part(role, kind, text):
 
 
 IMAGE_HEADER_PART = text_part('user', 'text', IMAGE_HEADER)
+BRIDGE_PART = text_part('assistant', 'text', 'I have processed the tool results.')
 
 
 def image_key(part):
     return part.get('tool_call_id'), part.get('image_index'), source_digest(part), part.get('source_id')
+
+
+def image_slot_key(part, occurrence=0):
+    key = image_key(part)
+    return (occurrence, key) if occurrence else key
 
 
 def image_ref(part):
@@ -113,6 +119,13 @@ class Result:
     part: dict
     images: list[dict]
     content: list[dict]
+    occurrence: int = 0
+    slot_id: int | None = None
+
+    def slot_key(self, image):
+        if self.slot_id is not None:
+            return (self.slot_id, image_key(image))
+        return image_slot_key(image, self.occurrence)
 
     def render(self, omitted, encodings=None):
         if not self.images:
@@ -124,7 +137,8 @@ class Result:
                 texts.append(item['text'])
             elif item['type'] == 'image_reference':
                 image = by_index[item['image_index']]
-                if image_key(image) in omitted:
+                slot = self.slot_key(image)
+                if slot in omitted:
                     hidden.append(dict(canonical_image(image), role='tool', state='omitted'))
                     texts.append(marker(image))
                 else:
@@ -139,21 +153,34 @@ class Result:
 @dataclass
 class Batch:
     results: list[Result]
+    bridge: dict | None = None
 
-    def render(self, omitted, encodings=None):
+    def render(self, omitted, encodings=None, *, next_is_user=False, requires_bridge=None):
         parts, images = [], []
         for result in self.results:
             body, sent = result.render(omitted, encodings)
             parts.extend(body)
             images.extend(sent)
+        bridge_needed = (self.bridge is not None) if requires_bridge is None else bool(requires_bridge)
+        bridge = self.bridge if self.bridge is not None else BRIDGE_PART
         if images:
+            if bridge_needed:
+                parts.append(bridge)
             parts.extend([IMAGE_HEADER_PART, *images])
+        elif bridge_needed and next_is_user:
+            parts.append(bridge)
         return parts
 
 
-def decode_projection(parts, result_content):
+def decode_projection(parts, result_content, *, requires_bridge=None, ordered_results=None,
+                      real_assistant_after_batches=None, prefix_results=None,
+                      new_turn_content=None, allow_ambiguous=False):
     """Rejoin each tool result with its images from the adapter's shared wrapper."""
     blocks, images = [], []
+    ambiguous_decode = False
+    total_in_manifest = Counter(p['tool_call_id'] for p in parts if p['kind'] == 'tool_result_text')
+    call_occurrence = Counter()
+    seen_slots = set()
     end = 0
     while end < len(parts):
         part = parts[end]
@@ -165,43 +192,318 @@ def decode_projection(parts, result_content):
             continue
         results = []
         while end < len(parts) and parts[end]['kind'] == 'tool_result_text':
-            result = Result(parts[end], [], [])
+            call_id = parts[end]['tool_call_id']
+            result = Result(parts[end], [], [], call_occurrence[call_id])
+            call_occurrence[call_id] += 1
             end += 1
             while end < len(parts) and parts[end].get('state') == 'omitted':
                 result.images.append(parts[end])
                 end += 1
             results.append(result)
+        bridge = None
+        if (requires_bridge is not False and end + 1 < len(parts)
+                and parts[end] == BRIDGE_PART and parts[end + 1].get('role') == 'user'):
+            batch_sig = tuple((r.part['tool_call_id'], r.occurrence) for r in results)
+            if isinstance(real_assistant_after_batches, dict):
+                excluded_next = real_assistant_after_batches.get(batch_sig)
+                is_real_narration = (
+                    parts[end + 1] != IMAGE_HEADER_PART
+                    and batch_sig in real_assistant_after_batches
+                    and (excluded_next is None or parts[end + 1] != excluded_next)
+                )
+            else:
+                is_real_narration = (
+                    parts[end + 1] != IMAGE_HEADER_PART
+                    and real_assistant_after_batches is not None
+                    and batch_sig in real_assistant_after_batches
+                )
+            if not is_real_narration:
+                bridge = parts[end]
+                end += 1
         if end < len(parts) and parts[end] == IMAGE_HEADER_PART:
             end += 1
-            by_call = {r.part['tool_call_id']: r for r in results}
+            by_call = defaultdict(list)
+            for r in results:
+                by_call[r.part['tool_call_id']].append(r)
+            sent_by_call = defaultdict(list)
             while end < len(parts) and parts[end].get('state') == 'sent':
-                by_call[parts[end]['tool_call_id']].images.append(parts[end])
+                sent_by_call[parts[end]['tool_call_id']].append(parts[end])
                 end += 1
+            for cid, sent_list in sent_by_call.items():
+                candidates = by_call[cid]
+                if len(candidates) == 1:
+                    candidates[0].images.extend(sent_list)
+                    continue
+                def _matches(res, run, expected=None):
+                    combined = sorted([*res.images, *run], key=lambda p: p['image_index'])
+                    if len({p['image_index'] for p in combined}) != len(combined):
+                        return False
+                    refs = tuple(map(image_ref, combined))
+                    if expected is not None:
+                        exp_refs, exp_items = expected
+                        if exp_refs != refs:
+                            return False
+                        if exp_items is None:
+                            return True
+                        if not combined:
+                            body = '\n'.join(i['text'] for i in exp_items if i['type'] == 'text')
+                            if not body.strip():
+                                body = '(no tool output)'
+                            return dict(res.part, **text_part('tool', 'tool_result_text', body)) == res.part
+                        obs_omitted = {image_slot_key(p, res.occurrence) for p in combined if p['state'] == 'omitted'}
+                        probe = Result(res.part, combined, exp_items, res.occurrence)
+                        return probe.render(obs_omitted)[0][0] == res.part
+                    key = (cid, refs)
+                    obs_omitted = {image_slot_key(p, res.occurrence) for p in combined if p['state'] == 'omitted'}
+                    for cand in reversed(result_content.get(key, ())):
+                        probe = Result(res.part, combined, cand, res.occurrence)
+                        if probe.render(obs_omitted)[0][0] == res.part:
+                            return True
+                    return False
+
+                seq = (ordered_results or {}).get(cid)
+                prefix = (prefix_results or {}).get(cid)
+                matched = None
+                total_occ = total_in_manifest[cid]
+                if prefix is not None and all(res.occurrence < len(prefix) for res in candidates):
+                    window = [prefix[res.occurrence] for res in candidates]
+                    cursor = 0
+                    chosen = []
+                    ok = True
+                    for pos, (res, exp) in enumerate(zip(candidates, window)):
+                        exp_refs, _ = exp
+                        need = len(exp_refs) - len(res.images)
+                        if need < 0 or cursor + need > len(sent_list):
+                            ok = False
+                            break
+                        chunk = sent_list[cursor:cursor + need]
+                        cursor += need
+                        if not _matches(res, chunk, expected=exp):
+                            ok = False
+                            break
+                        if chunk:
+                            chosen.append((pos, chunk))
+                    if ok and cursor == len(sent_list):
+                        matched = chosen
+                elif seq and len(seq) >= total_occ:
+                    # The manifest holds the newest `total_occ` surviving occurrences of `cid`;
+                    # consume each candidate's exact expected sent count (ordered refs minus omissions).
+                    base_off = len(seq) - total_occ
+                    window = [seq[base_off + res.occurrence] for res in candidates]
+                    cursor = 0
+                    chosen = []
+                    ok = True
+                    for pos, (res, exp) in enumerate(zip(candidates, window)):
+                        exp_refs, _ = exp
+                        need = len(exp_refs) - len(res.images)
+                        if need < 0 or cursor + need > len(sent_list):
+                            ok = False
+                            break
+                        chunk = sent_list[cursor:cursor + need]
+                        cursor += need
+                        if not _matches(res, chunk, expected=exp):
+                            ok = False
+                            break
+                        if chunk:
+                            chosen.append((pos, chunk))
+                    if ok and cursor == len(sent_list):
+                        matched = chosen
+                if matched is None:
+                    solutions = []
+                    def _assign_slices(s_idx, c_idx, chosen):
+                        if len(solutions) > 1:
+                            return
+                        if c_idx == len(candidates):
+                            if s_idx == len(sent_list):
+                                solutions.append(chosen)
+                            return
+                        # Try assigning 0 or more strictly increasing sent images to candidates[c_idx].
+                        if not candidates[c_idx].images or _matches(candidates[c_idx], []):
+                            _assign_slices(s_idx, c_idx + 1, chosen)
+                        chunk = []
+                        for end_idx in range(s_idx, len(sent_list)):
+                            if chunk and sent_list[end_idx]['image_index'] <= chunk[-1]['image_index']:
+                                break
+                            chunk = [*chunk, sent_list[end_idx]]
+                            if _matches(candidates[c_idx], chunk):
+                                _assign_slices(end_idx + 1, c_idx + 1, [*chosen, (c_idx, chunk)])
+                    _assign_slices(0, 0, [])
+                    if len(solutions) > 1:
+                        if allow_ambiguous:
+                            ambiguous_decode = True
+                            matched = solutions[0]
+                        else:
+                            raise ValueError(f'ambiguous tool result image assignment for {cid}')
+                    else:
+                        matched = solutions[0] if solutions else None
+                if matched is None:
+                    raise ValueError(f'no matching tool result for {cid}')
+                for pos, run in matched:
+                    candidates[pos].images.extend(run)
+        batch_by_cid = defaultdict(list)
         for result in results:
             result.images.sort(key=lambda p: p['image_index'])
+            batch_by_cid[result.part['tool_call_id']].append(result)
+        for result in results:
             if result.images:
-                content = result_content[(result.part['tool_call_id'], tuple(map(image_ref, result.images)))]
-                # A reused call ID can name different results, even for the same frame.
+                for p in result.images:
+                    slot = (result.occurrence, image_key(p))
+                    if slot in seen_slots:
+                        raise ValueError('duplicate image identity in one request')
+                    seen_slots.add(slot)
                 observed = result.part
-                observed_omitted = {image_key(p) for p in result.images if p['state'] == 'omitted'}
-                for candidate in reversed(content):
-                    result.content = candidate
-                    if result.render(observed_omitted)[0][0] == observed:
-                        break
-                else:
-                    raise ValueError(f'no matching tool result for {observed["tool_call_id"]}')
+                observed_omitted = {image_slot_key(p, result.occurrence) for p in result.images if p['state'] == 'omitted'}
+                cid = observed['tool_call_id']
+                seq = (ordered_results or {}).get(cid)
+                prefix = (prefix_results or {}).get(cid)
+                total_occ = total_in_manifest[cid]
+                matched_content = False
+                if prefix is not None and result.occurrence < len(prefix):
+                    exp_refs, exp_items = prefix[result.occurrence]
+                    if exp_items is not None and exp_refs == tuple(map(image_ref, result.images)):
+                        result.content = exp_items
+                        if result.render(observed_omitted)[0][0] == observed:
+                            matched_content = True
+                elif seq and len(seq) >= total_occ:
+                    base_off = len(seq) - total_occ
+                    # Verify every result for `cid` in this batch aligns with the trailing `seq` window
+                    # before trusting positional indexing (an SDK-only error without telemetry shifts `seq`).
+                    batch_aligned = all(
+                        0 <= base_off + r.occurrence < len(seq)
+                        and seq[base_off + r.occurrence][0] == tuple(map(image_ref, r.images))
+                        for r in batch_by_cid[cid]
+                    )
+                    if batch_aligned:
+                        exp_refs, exp_items = seq[base_off + result.occurrence]
+                        if exp_items is not None and exp_refs == tuple(map(image_ref, result.images)):
+                            result.content = exp_items
+                            if result.render(observed_omitted)[0][0] == observed:
+                                matched_content = True
+                if not matched_content:
+                    refs_key = (cid, tuple(map(image_ref, result.images)))
+                    if (new_turn_content is not None and prefix is not None
+                            and result.occurrence >= len(prefix) and refs_key in new_turn_content):
+                        content = new_turn_content[refs_key]
+                    else:
+                        content = result_content[refs_key]
+                    # A reused call ID can name different results, even for the same frame; reject ambiguous layouts.
+                    matches = []
+                    for candidate in content:
+                        result.content = candidate
+                        if result.render(observed_omitted)[0][0] == observed:
+                            matches.append(candidate)
+                    if not matches:
+                        raise ValueError(f'no matching tool result for {cid}')
+                    if len({json.dumps(m, sort_keys=True, separators=(',', ':')) for m in matches}) > 1:
+                        if allow_ambiguous:
+                            ambiguous_decode = True
+                        else:
+                            raise ValueError(f'ambiguous tool result binding for {cid}')
+                    result.content = matches[-1]
                 images.extend(result.images)
-        blocks.append(Batch(results))
-    if len({image_key(p) for p in images}) != len(images):
-        raise ValueError('duplicate image identity in one request')
+        blocks.append(Batch(results, bridge))
+    if allow_ambiguous:
+        return blocks, images, ambiguous_decode
     return blocks, images
 
 
-def render(blocks, omitted, encodings=None):
-    return [
-        part for block in blocks
-        for part in (block.render(omitted, encodings) if isinstance(block, Batch) else (block,))
+def _conversation_block_signature(block):
+    if isinstance(block, Batch):
+        return (
+            'batch',
+            tuple(
+                (r.part['tool_call_id'], tuple(image_ref(p) for p in r.images),
+                 json.dumps(r.content, sort_keys=True, separators=(',', ':')))
+                for r in block.results
+            ),
+        )
+    return ('part', block.get('role'), block.get('kind'), block.get('sha256'))
+
+
+def assign_stable_result_ids(blocks, previous_history, next_result_id, *, cut_removed_turns=0):
+    """Assign monotonic cross-request `slot_id`s to Batch results that survive across context cuts.
+
+    Each entry in `previous_history` is `(sig, slot_ids, turn_id)` where `turn_id` is assigned per
+    logical request append (or inferred from turn starts on an initial multi-turn snapshot), so
+    cutting `cut_removed_turns` logical turns drops exact turn IDs even across narration-only or
+    multi-part assistant turns.
+    """
+    current = [
+        (_conversation_block_signature(b), b)
+        for b in blocks
+        if isinstance(b, Batch) or b.get('role') == 'assistant'
     ]
+    cur_sigs = [sig for sig, _ in current]
+    prev_sigs = [entry[0] for entry in previous_history]
+    min_drop = 0
+    if cut_removed_turns > 0 and previous_history:
+        seen_turns: list[int] = []
+        for idx, entry in enumerate(previous_history):
+            turn_id = entry[2]
+            if not seen_turns or seen_turns[-1] != turn_id:
+                if len(seen_turns) == cut_removed_turns:
+                    min_drop = idx
+                    break
+                seen_turns.append(turn_id)
+        else:
+            min_drop = len(previous_history)
+    matched_k = len(prev_sigs)
+    for k in range(min_drop, len(prev_sigs) + 1):
+        suffix_len = len(prev_sigs) - k
+        if suffix_len <= len(cur_sigs) and prev_sigs[k:] == cur_sigs[:suffix_len]:
+            matched_k = k
+            break
+    matched_len = len(prev_sigs) - matched_k
+    next_turn_id = max((entry[2] for entry in previous_history), default=-1) + 1
+    new_history = []
+    unmatched_has_asst = any(
+        sig[0] == 'part' and sig[1] == 'assistant' for sig, _ in current[matched_len:]
+    )
+    unmatched_turn = next_turn_id
+    for idx, (sig, block) in enumerate(current):
+        if idx < matched_len:
+            slot_ids = previous_history[matched_k + idx][1]
+            turn_id = previous_history[matched_k + idx][2]
+            if isinstance(block, Batch):
+                for result, sid in zip(block.results, slot_ids):
+                    result.slot_id = sid
+        else:
+            if not previous_history and idx > matched_len:
+                # Initial multi-turn snapshot with no prior step-by-step history: split on turn starts.
+                prev_sig = current[idx - 1][0]
+                if unmatched_has_asst:
+                    is_asst = sig[0] == 'part' and sig[1] == 'assistant'
+                    prev_is_asst = prev_sig[0] == 'part' and prev_sig[1] == 'assistant'
+                    if is_asst and not prev_is_asst:
+                        unmatched_turn += 1
+                elif sig[0] == 'batch':
+                    unmatched_turn += 1
+            turn_id = unmatched_turn
+            if isinstance(block, Batch):
+                slot_ids = tuple(range(next_result_id, next_result_id + len(block.results)))
+                next_result_id += len(block.results)
+                for result, sid in zip(block.results, slot_ids):
+                    result.slot_id = sid
+            else:
+                slot_ids = ()
+        new_history.append((sig, slot_ids, turn_id))
+    return new_history, next_result_id
+
+
+def render(blocks, omitted, encodings=None, *, followed_by_user=False, requires_bridge=None):
+    parts = []
+    for index, block in enumerate(blocks):
+        if isinstance(block, Batch):
+            if index + 1 < len(blocks):
+                nxt = blocks[index + 1]
+                next_is_user = not isinstance(nxt, Batch) and nxt.get('role') == 'user'
+            else:
+                next_is_user = followed_by_user
+            parts.extend(block.render(omitted, encodings, next_is_user=next_is_user,
+                                      requires_bridge=requires_bridge))
+        else:
+            parts.append(block)
+    return parts
 
 
 def common_prefix(before, after):
@@ -262,11 +564,12 @@ def base64_size(size):
     return 4 * ((size + 2) // 3)
 
 
-def payload_upper_estimate(payload_bytes, images, omitted, encodings=None):
+def payload_upper_estimate(payload_bytes, images, omitted, encodings=None, *, image_keys=None):
     """Estimate changed request size from the logged JSON body, padding changed envelopes."""
-    for image in images:
+    keys = image_keys if image_keys is not None else [image_key(image) for image in images]
+    for image, slot_key in zip(images, keys):
         was_sent = image['state'] == 'sent'
-        now_sent = image_key(image) not in omitted
+        now_sent = slot_key not in omitted
         if was_sent == now_sent and (not now_sent or encodings is None):
             continue
         if was_sent:
@@ -325,6 +628,7 @@ class Projection:
     encodings: dict | None = None
     totals: Counter = field(default_factory=Counter)
     previous: list[dict] | None = None
+    previous_billed: list[dict] | None = None
     previous_cached: int | None = None
     sent: set = field(default_factory=set)
     omitted: set = field(default_factory=set)
@@ -337,6 +641,10 @@ class Projection:
         cut_applied = bool(cut and cut['outcome'] == 'cut')
         uncovered_turns = cut.get('uncovered_turns') if cut_applied else 0
         covered_cut = cut_applied and uncovered_turns == 0
+        image_keys = [
+            r.slot_key(p)
+            for b in blocks if isinstance(b, Batch) for r in b.results for p in r.images
+        ]
         if self.name == 'baseline':
             indices = [i for i, image in enumerate(images) if image['state'] == 'omitted']
             blocked = protected > self.peak
@@ -346,15 +654,15 @@ class Projection:
                                                     route['context_image_block'])
             else:
                 held, eligible = [], []
-                for i, image in enumerate(images[:count - protected]):
-                    (held if image_key(image) in self.omitted else eligible).append(i)
+                for i, key in enumerate(image_keys[:count - protected]):
+                    (held if key in self.omitted else eligible).append(i)
                 stride, blocked = image_projection(count - len(held), protected, self.peak, self.block)
                 indices = [*held, *eligible[:len(stride)]]
         else:
             indices, blocked = image_projection(count, protected, self.peak, self.block, self.pin)
-        omitted = {image_key(images[i]) for i in indices}
-        parts = render(blocks, omitted, self.encodings)
-        image_keys = list(map(image_key, images))
+        omitted = {image_keys[i] for i in indices}
+        requires_bridge = bool(((route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
+        parts = render(blocks, omitted, self.encodings, requires_bridge=requires_bridge)
         sent = set(image_keys) - omitted
         recent = route['max_context_images'] - route['context_image_block']
         image_count, text_bytes = projection_size(parts)
@@ -392,7 +700,8 @@ class Projection:
         totals['hard_limit_failures'] += estimate >= input_limit
         totals['max_estimated_input_tokens'] = max(totals['max_estimated_input_tokens'], estimate)
         if payload_bytes is not None:
-            body_estimate = payload_upper_estimate(payload_bytes, images, omitted, self.encodings)
+            body_estimate = payload_upper_estimate(payload_bytes, images, omitted, self.encodings,
+                                                   image_keys=image_keys)
             totals['payload_limit_failures'] += body_estimate > DEFAULT_PAYLOAD_LIMIT
             totals['projection_limit_failures'] += body_estimate > PROJECTION_PAYLOAD_LIMIT
             totals['above_wire_bytes_watermark'] += body_estimate >= WIRE_BYTES_CUT_WATERMARK
@@ -404,11 +713,12 @@ class Projection:
         totals['applied_cuts'] += cut_applied
         totals['cuts_without_coverage_count'] += uncovered_turns is None
         totals['uncovered_turns_lost'] += uncovered_turns or 0
-        previous_cached = None
-        if usage is not None:
+        if usage is not None and prompt_size(usage) > 0:
+            billing_append = (None if self.previous_billed is None
+                              else common_prefix(self.previous_billed, parts) == len(self.previous_billed))
             write, uncached, read = estimate_usage(
                 usage, image_delta, text_delta, calibration,
-                pure_append=pure_append, previous_cached=self.previous_cached)
+                pure_append=billing_append, previous_cached=self.previous_cached)
             previous_cached = read + write
             if self.name == 'baseline':
                 totals['usage_mismatches'] += (write, uncached, read) != (
@@ -421,7 +731,8 @@ class Projection:
                 totals['omission_group_write_usd_saved'] += write_usd_saved
             totals['usd_saved'] += (write_usd_saved + charge(usage['input'] - uncached, rates['input'])
                                     + charge(usage['cacheRead'] - read, rates['cacheRead']))
-        self.previous, self.previous_cached = parts, previous_cached
+            self.previous_billed, self.previous_cached = parts, previous_cached
+        self.previous = parts
         self.sent, self.prompt_delta = sent, prompt_delta
         self.omitted = omitted
         return parts, indices, blocked
@@ -460,11 +771,15 @@ class ActorTrace:
     manifests: dict
     completions: dict
     coverage: list[int] | None = None  # covered turns at each foreground request, from a recorded schedule
+    mcp: dict | None = None
 
     @property
     def billing_group(self):
-        opening = next(iter(self.manifests.values()))
-        system_prompt = tuple(part['sha256'] for part in opening['parts'] if part['role'] == 'system')
+        opening = next(iter(self.manifests.values()), None)
+        system_prompt = (
+            tuple(part['sha256'] for part in opening['parts'] if part['role'] == 'system')
+            if opening is not None else ()
+        )
         return json.dumps(self.route['model'], sort_keys=True), system_prompt
 
 
@@ -478,7 +793,7 @@ def calibrate_billing(actors):
             completion = actor.completions.get(request_id)
             response = completion.fields if completion else {}
             usage = response['usage'] if response.get('usage_available') else None
-            if usage is None:
+            if usage is None or prompt_size(usage) <= 0:
                 continue
             parts = manifest['parts']
             if previous_parts is not None:
@@ -544,7 +859,12 @@ def transition_cost(usage, rates, warm):
     return result
 
 
-def read_actor(path, route, archive):
+PRE_DISPATCH_STOP_REASONS = frozenset({
+    'context-image-limit', 'context-capacity', 'context-projection-failed', 'body-size',
+})
+
+
+def read_actor(path, route, archive, *, allow_zero_dispatches=False):
     sealed = archive is not None
     events = tuple(iter_historical_host(path, path.parent.name, archive))
     host = events[0].fields
@@ -561,9 +881,24 @@ def read_actor(path, route, archive):
     manifests = replay_manifests(events)
     starts = indexed(events, 'request-start')
     expected = {key for key, event in starts.items() if (event.purpose or attempt_purpose(event.fields)) == 'player'}
-    if not expected or expected != manifests.keys():
+    if expected != manifests.keys():
         raise ValueError('foreground request starts and exact manifests differ')
-    return ActorTrace(events, route, manifests, indexed(events, 'response-complete'))
+    if not expected:
+        pre_dispatch_stop = (
+            allow_zero_dispatches
+            and (
+                events[-1].fields.get('reason') in PRE_DISPATCH_STOP_REASONS
+                or any(
+                    ev.type == 'host-end' and ev.fields.get('reason') in PRE_DISPATCH_STOP_REASONS
+                    for ev in events
+                )
+            )
+        )
+        if not pre_dispatch_stop:
+            raise ValueError('foreground request starts and exact manifests differ')
+    mcp_path = path.parent / 'mcp.json'
+    mcp = read_json_file(mcp_path) if mcp_path.is_file() else None
+    return ActorTrace(events, route, manifests, indexed(events, 'response-complete'), mcp=mcp)
 
 
 def scheduled_cut(route, context, cut, briefing_tokens, turn, covered):
@@ -626,10 +961,15 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
     policies = new_policies(route, coordinated, observed_encodings=observed_encodings or None,
                             wire_encodings=wire_encodings)
     content = defaultdict(list)
+    ordered_results = defaultdict(list)
+    real_bridge_text_after_seq = set()
+    last_batch_seq_ids = None
     rows = []
     previous, previous_sent, previous_omitted = [], set(), set()
     previous_id, previous_logical = None, None
     omission_increase = False
+    previous_block_history = []
+    next_result_id = 0
     plan_updates = 0
     deliveries = defaultdict(list)
     for event in events:
@@ -645,9 +985,31 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         request_id = row.get('request_id')
         if event.type == 'tool-result':
             items = row['result'].get('content') or []
+            if row['result'].get('isError'):
+                items = [{'type': 'text', 'text': 'MCP isError: true'}, *items]
             refs = tuple(image_ref(item) for item in items if item.get('type') == 'image_reference')
+            cid = row['tool_call_id']
+            seq_idx = len(ordered_results[cid])
+            ordered_results[cid].append((refs, items))
+            if last_batch_seq_ids is None or last_batch_seq_ids[0] != request_id:
+                last_batch_seq_ids = (request_id, [(cid, seq_idx)])
+            else:
+                last_batch_seq_ids[1].append((cid, seq_idx))
             if refs:
-                content[(row['tool_call_id'], refs)].append(items)
+                content[(cid, refs)].append(items)
+        elif event.type == 'tool-refused':
+            cid = row.get('tool_call_id')
+            if cid is not None:
+                seq_idx = len(ordered_results[cid])
+                ordered_results[cid].append(((), None))
+                if last_batch_seq_ids is None or last_batch_seq_ids[0] != request_id:
+                    last_batch_seq_ids = (request_id, [(cid, seq_idx)])
+                else:
+                    last_batch_seq_ids[1].append((cid, seq_idx))
+        elif event.type == 'assistant-text':
+            if row.get('text') == 'I have processed the tool results.' and last_batch_seq_ids is not None:
+                real_bridge_text_after_seq.add(tuple(last_batch_seq_ids[1]))
+            last_batch_seq_ids = None
         elif event.type == 'working-state-commit' and row.get('cause') == 'update_plan':
             plan_updates += 1
         if event.type != 'context-manifest' or request_id not in manifests:
@@ -675,9 +1037,37 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         cut_applied = bool(cut and cut['outcome'] == 'cut' and not retry)
         if cut_applied:
             briefing_tokens = cut['briefing_tokens']
-        blocks, images = decode_projection(observed, content)
-        omitted = {image_key(p) for p in images if p['state'] == 'omitted'}
-        sent = {image_key(p) for p in images if p['state'] == 'sent'}
+        requires_bridge = bool(((route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
+        real_after_batches = None
+        if real_bridge_text_after_seq:
+            total_manifest = Counter(p['tool_call_id'] for p in observed if p['kind'] == 'tool_result_text')
+            real_after_batches = set()
+            for seq_batch in real_bridge_text_after_seq:
+                mapped = []
+                valid = True
+                for cid, seq_idx in seq_batch:
+                    base_off = len(ordered_results[cid]) - total_manifest[cid]
+                    occ = seq_idx - base_off
+                    if occ < 0 or occ >= total_manifest[cid]:
+                        valid = False
+                        break
+                    mapped.append((cid, occ))
+                if valid:
+                    real_after_batches.add(tuple(mapped))
+        blocks, images = decode_projection(observed, content, requires_bridge=requires_bridge,
+                                           ordered_results=ordered_results,
+                                           real_assistant_after_batches=real_after_batches)
+        if last_batch_seq_ids is not None and observed and observed[-1].get('role') == 'user' and observed[-1].get('kind') != 'image':
+            last_batch_seq_ids = None
+        cut_removed_turns = (cut.get('removed_turns') or 0) if cut_applied else 0
+        previous_block_history, next_result_id = assign_stable_result_ids(
+            blocks, previous_block_history, next_result_id, cut_removed_turns=cut_removed_turns)
+        slot_images = [
+            (r.slot_key(p), p)
+            for b in blocks if isinstance(b, Batch) for r in b.results for p in r.images
+        ]
+        omitted = {slot for slot, p in slot_images if p['state'] == 'omitted'}
+        sent = {slot for slot, p in slot_images if p['state'] == 'sent'}
         if (projection['input_images'], projection['retained_images'], projection['omitted_images']) != (
                 len(images), len(sent), len(omitted)):
             raise ValueError(f'{request_id}: manifest and projection image counts differ')
@@ -754,7 +1144,7 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
                       previous_part_count=len(previous), part_count=len(observed), reused_prefix_parts=reuse,
                       first_change=first_change(previous, observed), evicted_images=len(evicted),
                       newly_omitted_images=len(introduced_omissions),
-                      evicted_image_bytes=sum(source_bytes(p) for p in images if image_key(p) in evicted),
+                      evicted_image_bytes=sum(source_bytes(p) for slot, p in slot_images if slot in evicted),
                       retained_images=len(sent), omitted_images=len(omitted),
                       sent_image_delta=len(sent) - len(previous_sent),
                       plan_updates=plan_updates,
