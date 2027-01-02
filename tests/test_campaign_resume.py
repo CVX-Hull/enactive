@@ -2417,3 +2417,20 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     # Edited bytes remain preserved at archive; parent was NOT installed at live_ud.
     assert not live_ud.exists()
     assert (arch_ud / 'save.txt').read_text(encoding='utf-8') == 'concurrent-edit'
+
+    # 15. Snapshot prune verifies candidate digest before rmtree and retains any divergent directory.
+    prune_lineage = Lineage(runtime, 'c' * 32)
+    prune_snaps = prune_lineage.path / 'save-snapshots'
+    prune_snaps.mkdir(parents=True)
+    # Matching snapshot is pruned cleanly.
+    match_dir = prune_snaps / aborted_sha
+    match_dir.mkdir()
+    (match_dir / 'save.txt').write_text('aborted-bytes', encoding='utf-8')
+    prune_lineage._reclaim_speculative_snapshot(aborted_sha, parent_sha)
+    assert not match_dir.exists()
+    # Divergent snapshot (extra/modified file) is retained rather than deleted.
+    match_dir.mkdir()
+    (match_dir / 'save.txt').write_text('aborted-bytes', encoding='utf-8')
+    (match_dir / 'extra.txt').write_text('divergent-data', encoding='utf-8')
+    prune_lineage._reclaim_speculative_snapshot(aborted_sha, parent_sha)
+    assert (match_dir / 'extra.txt').read_text(encoding='utf-8') == 'divergent-data'

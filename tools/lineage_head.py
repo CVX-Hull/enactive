@@ -468,9 +468,7 @@ class Lineage:
             parent = head['checkpoint']
             if parent is not None and parent['save_manifest_sha256'] != save_manifest_sha256:
                 try:
-                    if snapshots == snapshots.resolve():
-                        shutil.rmtree(snapshots / parent['save_manifest_sha256'])
-                        boundary.sync_directory(snapshots)
+                    self._prune_verified_snapshot(parent['save_manifest_sha256'], save_manifest_sha256)
                 except OSError:
                     pass
             return advanced
@@ -591,15 +589,26 @@ class Lineage:
                 self._write_head(dict(head, claim=None))
             return dict(action='recovered_aborted', **record)
 
-    def _reclaim_speculative_snapshot(self, aborted_sha: str, save_sha: str) -> None:
-        """Remove any speculative snapshot captured for the failed admission's digest once its archive is verified."""
-        if aborted_sha == save_sha:
+    def _prune_verified_snapshot(self, expected_sha: str, keep_sha: str) -> None:
+        """Prune a retired/speculative snapshot directory only when its contents still match its expected digest."""
+        if expected_sha == keep_sha:
             return
         snapshots = self.path / 'save-snapshots'
-        speculative = snapshots / aborted_sha
-        if boundary._present(speculative) and snapshots == snapshots.resolve():
-            shutil.rmtree(speculative)
-            boundary.sync_directory(snapshots)
+        candidate = snapshots / expected_sha
+        if not boundary._present(candidate) or snapshots != snapshots.resolve():
+            return
+        if not stat.S_ISDIR(candidate.lstat().st_mode):
+            return
+        try:
+            boundary.verify_userdir_digest(candidate, expected_sha)
+        except (OSError, ValueError):
+            return
+        shutil.rmtree(candidate)
+        boundary.sync_directory(snapshots)
+
+    def _reclaim_speculative_snapshot(self, aborted_sha: str, save_sha: str) -> None:
+        """Remove any speculative snapshot captured for the failed admission's digest once its archive is verified."""
+        self._prune_verified_snapshot(aborted_sha, save_sha)
 
     def verify_knowledge_not_invalidated(self, run_dir: Path, config: dict) -> None:
         """Verify frozen package knowledge was not rolled back or invalidated by an aborted-session recovery."""
