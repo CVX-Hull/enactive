@@ -609,7 +609,7 @@ class Lineage:
 
         from harness.curator.gate import _tagged_recovery_claim, _tagged_trace_sessions
         from harness.curator.knowledge import (
-            KnowledgeError, Repository, parse_records, read_recovered_sessions,
+            KnowledgeError, Repository, parse_records, read_recovered_sessions, read_recovery_in_progress,
             recovery_invalidated_sessions, recovery_invalidated_versions, tagged_restore,
         )
         from harness.player.contracts import PlayerError
@@ -652,6 +652,12 @@ class Lineage:
                     continue
                 snapshots = repo.snapshots()
                 matched_repo = True
+                in_progress = read_recovery_in_progress(repo.state)
+                if in_progress is not None:
+                    raise ValueError(
+                        f'aborted-session recovery rollback for session {in_progress["session_id"]} '
+                        'is still in progress'
+                    )
                 invalidated = recovery_invalidated_versions(snapshots)
                 if delivered_version in invalidated:
                     raise ValueError(
@@ -757,6 +763,11 @@ class Lineage:
         repo = Repository(curator_cfg['knowledge_root'], curator_cfg['binding_id'])
         if 'v0' not in repo._tags():
             raise ValueError('Curator repository is missing required v0 tag')
+        in_progress = read_recovery_in_progress(repo.state)
+        if in_progress is not None:
+            raise ValueError(
+                f'aborted-session recovery rollback for session {in_progress["session_id"]} is still in progress'
+            )
         snapshots = repo.snapshots()
 
         aborted_sessions: set[str] = set()

@@ -16,7 +16,7 @@ from harness.curator import check, temporal
 from harness.contracts import valid_world_label
 from harness.curator.knowledge import (
     KnowledgeError, LazySnapshots, Repository, _knowledge_metadata, _message_session_ids,
-    parse_records, read_recovered_sessions, recovery_invalidated_sessions,
+    parse_records, read_recovered_sessions, read_recovery_in_progress, recovery_invalidated_sessions,
     recovery_invalidated_versions, tagged_restore,
 )
 from harness.jsonio import canonical, strict_loads
@@ -826,6 +826,11 @@ def _alias_sessions(delivered: dict, snapshot: _Snapshot, assigned: dict[str, st
 def _target(repository: Path | Repository, version: str, world: str | None,
             lineage: str | None, context: dict) -> Iterator[_TargetView]:
     repo = repository if isinstance(repository, Repository) else Repository(repository.parent, repository.name)
+    in_progress = read_recovery_in_progress(repo.state)
+    if in_progress is not None:
+        raise ValueError(
+            f'aborted-session recovery rollback for session {in_progress["session_id"]} is still in progress'
+        )
     recovered = read_recovered_sessions(repo.state)
     with repo.snapshots().reading() as snapshots:
         yield _TargetView(snapshots, repo.game, version, world, lineage, context, recovered_sessions=recovered)

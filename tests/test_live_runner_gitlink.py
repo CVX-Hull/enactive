@@ -13,6 +13,7 @@ def poison_v0(repo):
     _git(repo.path, 'update-index', '--add', '--cacheinfo', f'160000,{original},nested')
     _git(repo.path, 'commit', '--amend', '-qm', 'Fixture gitlink')
     _git(repo.path, 'tag', '-f', 'v0')
+    _git(repo.path, 'update-index', '--force-remove', 'nested')
 
 
 @pytest.fixture

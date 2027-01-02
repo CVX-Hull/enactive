@@ -226,20 +226,29 @@ class Drafts:
         sync_directory(self.archive)
         sync_directory(self.root)
 
-    def list(self, states=('open', 'stale')) -> list[dict]:
+    @staticmethod
+    def _touches_excluded(manifest: dict, excluded: set[str]) -> bool:
+        if not excluded:
+            return False
+        prov = manifest.get('provenance') or {}
+        touched = set(prov.get('sessions') or ()) | set(prov.get('trace_sessions') or ())
+        return bool(touched & excluded)
+
+    def list(self, states=('open', 'stale'), *, excluded_sessions=()) -> list[dict]:
+        excluded = set(excluded_sessions)
         out = []
         for directory in sorted(p for p in self.root.iterdir() if p.is_dir()):
             manifest = self._manifest(directory.name)
-            if manifest['lifecycle']['state'] in states:
+            if manifest['lifecycle']['state'] in states and not self._touches_excluded(manifest, excluded):
                 out.append(manifest)
         return out
 
-    def checkout(self, target: Path) -> dict[str, str]:
+    def checkout(self, target: Path, *, excluded_sessions=()) -> dict[str, str]:
         """Copy open and stale drafts into a workspace's `drafts/`; returns their digests."""
         from harness.trace.projection import excluded_evidence
 
         before = {}
-        for manifest in self.list():
+        for manifest in self.list(excluded_sessions=excluded_sessions):
             draft_id = manifest['id']
             files = {k: v for k, v in read_tree(self.root/draft_id, limit=MAX_DRAFT_BYTES * 2).items()
                      if not _reserved_manifest(k)}
@@ -249,7 +258,8 @@ class Drafts:
             before[draft_id] = digest(files)
         return before
 
-    def collect(self, source: Path, session_id: str, before: dict[str, str], *, age: bool = True) -> dict:
+    def collect(self, source: Path, session_id: str, before: dict[str, str], *, age: bool = True,
+                trace_sessions=()) -> dict:
         """Bring a workspace's drafts back after a session; renew, create, age and archive.
 
         `source` and every draft are read through directory descriptors without following a
@@ -282,23 +292,29 @@ class Drafts:
                     continue
                 if digest(files) == before.get(draft_id):
                     continue
-                self._renew(draft_id, files, session_id, report)
+                self._renew(draft_id, files, session_id, report, trace_sessions=trace_sessions)
         finally:
             os.close(parent)
         if age:
             self._age(report)
         return report
 
-    def _renew(self, draft_id: str, files: dict[str, bytes], session_id: str, report: dict) -> None:
+    def _renew(self, draft_id: str, files: dict[str, bytes], session_id: str, report: dict, *,
+               trace_sessions=()) -> None:
         """Replace a draft's files with the staged copy and mark it open (created or renewed)."""
         existing = (self.root/draft_id/'manifest.json').is_file()
         manifest = self._manifest(draft_id) if existing else dict(
             schema=CONTAINER_MANIFEST, id=draft_id, kind='draft', owner_role='curator',
             inputs=dict(created_by_session=session_id), pinned={}, budgets=dict(max_bytes=MAX_DRAFT_BYTES),
-            lifecycle={}, provenance=dict(sessions=[]), retention=dict(
+            lifecycle={}, provenance=dict(sessions=[], trace_sessions=[]), retention=dict(
                 policy=f'stale after {STALE_AFTER} untouched sessions, abandoned after {ABANDON_AFTER} more'))
         manifest['lifecycle'] = dict(state='open', untouched_sessions=0, last_touched_session=session_id)
         manifest['provenance']['sessions'].append(session_id)
+        existing_trace = list(manifest['provenance'].get('trace_sessions') or ())
+        for sid in trace_sessions:
+            if isinstance(sid, str) and sid and sid not in existing_trace:
+                existing_trace.append(sid)
+        manifest['provenance']['trace_sessions'] = existing_trace
         write_generation(files | {'manifest.json': self._manifest_bytes(manifest)},
                          self.root / draft_id, self.staging)
         report['renewed' if existing else 'created'].append(draft_id)

@@ -49,7 +49,7 @@ class Channel:
     def target(self):
         return dict(window_id=1, paused=self.stopped.is_set())
 
-    def stop(self, reason, *, automatic=False, preserve_automatic=False):
+    def stop(self, reason, *, automatic=False, preserve_automatic=False, cause='other'):
         if self.stop_started_wall is None:
             self.stop_started_wall,self.stop_reason=time.time(),reason
         self.stopped.set()

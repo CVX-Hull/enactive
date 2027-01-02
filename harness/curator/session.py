@@ -519,8 +519,8 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         for name in WRITABLE:
             (workspace/name).mkdir()
         drafts = Drafts(repo.state)
-        before = drafts.checkout(workspace/'drafts')
-        open_drafts = drafts.list()
+        before = drafts.checkout(workspace/'drafts', excluded_sessions=recovered_sessions)
+        open_drafts = drafts.list(excluded_sessions=recovered_sessions)
         for entry in trace_manifest['sessions']:
             for hint in window_hints(workspace/'trace', dict(sessions=[entry])):
                 player_hints[hint['hint_id']] = hint
@@ -702,7 +702,8 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f'close-out: removing partial submissions: {_error(exc)}')
         aborted = aborted or bool(errors)
-        if not aborted and window_frames is not None:
+        recovered_blocked = False
+        if window_frames is not None:
             try:
                 from .knowledge import (
                     read_recovered_sessions, read_recovery_in_progress, recovery_invalidated_sessions,
@@ -723,11 +724,15 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                             f'session {sid} was invalidated by aborted-session recovery {recovered_sessions[sid]}'
                         )
             except (OSError, ValueError, KnowledgeError) as exc:
+                recovered_blocked = True
                 errors.append(f'close-out: recovered trace guard: {_error(exc)}')
         aborted = aborted or bool(errors)
         try:
-            if not aborted and drafts is not None and _plain_directory(workspace/'drafts'):
-                draft_report = drafts.collect(workspace/'drafts', session_id, before or {}, age=not aborted and not prefix_closeout)
+            if not recovered_blocked and drafts is not None and _plain_directory(workspace/'drafts'):
+                trace_sids = tuple(sorted(getattr(window_frames, 'sessions', ()))) if window_frames is not None else ()
+                draft_report = drafts.collect(workspace/'drafts', session_id, before or {},
+                                              age=not aborted and not prefix_closeout,
+                                              trace_sessions=trace_sids)
         except Exception as exc:  # noqa: BLE001
             errors.append(f'close-out: drafts: {_error(exc)}')
         aborted = aborted or bool(errors)

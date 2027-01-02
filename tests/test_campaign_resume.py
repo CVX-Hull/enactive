@@ -2270,3 +2270,36 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     assert bad_restore['status'] == 'rejected'
     assert 'incompatible editorial state' in bad_restore['diagnostics']
     legacy_history.unlink()
+
+    # 10. Crash immediately before restore-tag publication (reservation active): export and both launch
+    # paths must refuse the reserved repository until recovery completes; drafts from recovered sessions
+    # must be excluded from subsequent checkout.
+    from harness.curator.containers import Drafts
+    from harness.curator.knowledge import clear_recovery_in_progress, write_recovery_in_progress
+    write_recovery_in_progress(repo.state, claim_id='7' * 32, session_id=aborted_sid, target='v1')
+    try:
+        with pytest.raises(ValueError, match='still in progress'):
+            knowledge_export.published(repo, 'v4', world='w', lineage='l')
+        with pytest.raises(ValueError, match='still in progress'):
+            lineage.verify_knowledge_not_invalidated(v4_pkg, no_curator_config)
+        with pytest.raises(ValueError, match='still in progress'):
+            lineage.verify_knowledge_not_invalidated(v4_pkg, config)
+    finally:
+        clear_recovery_in_progress(repo.state)
+    drafts = Drafts(repo.state)
+    src_drafts = tmp_path / 'src-drafts'
+    (src_drafts / 'aborted-draft').mkdir(parents=True)
+    (src_drafts / 'aborted-draft' / 'note.md').write_text('from aborted trace', encoding='utf-8')
+    (src_drafts / 'clean-draft').mkdir(parents=True)
+    (src_drafts / 'clean-draft' / 'note.md').write_text('from clean trace', encoding='utf-8')
+    drafts.collect(src_drafts, 's02', {}, age=False, trace_sessions=(aborted_sid,))
+    # Separate collection for clean draft without aborted trace_sessions.
+    src_clean = tmp_path / 'src-clean'
+    (src_clean / 'only-clean').mkdir(parents=True)
+    (src_clean / 'only-clean' / 'note.md').write_text('clean only', encoding='utf-8')
+    drafts.collect(src_clean, 's04', {}, age=False, trace_sessions=(parent_sid,))
+    checked_out = tmp_path / 'checked-out-drafts'
+    checked_out.mkdir()
+    before_map = drafts.checkout(checked_out, excluded_sessions={aborted_sid})
+    assert 'aborted-draft' not in before_map
+    assert 'only-clean' in before_map
