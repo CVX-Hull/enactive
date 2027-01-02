@@ -657,14 +657,17 @@ from harness.trace import sidecar  # noqa: E402
 
 
 def manifest(**changes):
-    value = dict(schema='container-manifest/1', id='study/s1', kind='draft', owner_role='curator', inputs={},
-                 pinned={}, budgets={}, lifecycle=dict(state='open'), provenance={}, retention={})
+    value = dict(schema='curator-draft-manifest/2', id='study/s1', kind='draft', owner_role='curator', inputs={},
+                 pinned={}, budgets={}, lifecycle=dict(state='open'),
+                 provenance=dict(trace_sessions=['trace-session-1']), retention={})
     value.update(changes)
     return value
 
 
 @pytest.mark.parametrize('change', [dict(kind='cache'), dict(lifecycle=dict(state='published')),
-                                    dict(schema='container-manifest/2'), dict(id=''), dict(inputs=[]),
+                                    dict(schema='container-manifest/1'), dict(schema='container-manifest/2'),
+                                    dict(provenance={}), dict(provenance=dict(trace_sessions=[])),
+                                    dict(id=''), dict(inputs=[]),
                                     dict(extra=1)])
 def test_container_manifests_are_validated(change):
     with pytest.raises(sidecar.ManifestError):

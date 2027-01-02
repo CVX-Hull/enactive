@@ -2,18 +2,21 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import sqlite3
 import stat
 import tempfile
 
 from harness.contracts import CAMPAIGN_RUN as MANIFEST_SCHEMA
-from harness.contracts import PLAYER_WORKING_STATE
+from harness.contracts import PLAYER_WORKING_STATE, SAVE_MANIFEST_SCHEMA
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.protocol import START_SCHEMA, read_json
 from harness.computer.store import durable_progress
@@ -37,6 +40,8 @@ ACTOR_INDEX = 'actors.jsonl'
 #: The closed `campaign-receipt/11` record the custodian writes.
 RECEIPT_FIELDS = frozenset({'schema', 'session', 'manifest_sha256', 'started_at', 'ended_at', 'outcome', 'custody',
                             'pause', 'driver_ref', 'store_seal', 'save_evidence_ref', 'spend'})
+#: The closed outcome set a custodian `campaign-receipt/11` can report.
+CUSTODIAN_RECEIPT_OUTCOMES = frozenset({'completed', 'orderly_stop', 'incomplete', 'interrupted'})
 #: The closed `player-driver/12` summary.
 DRIVER_FIELDS = frozenset({'schema', 'session', 'outcome', 'finish_up', 'actor_count', 'last_actor',
                            'actor_index_sha256', 'board_tip', 'operation_tail', 'settled_through',
@@ -207,6 +212,13 @@ def settled_closeout(driver: dict, receipt: dict) -> bool:
             and terminal == terminal_input_record(tail, terminal['request_kind'], terminal['action_index']))
 
 
+def _valid_manifest_path(value: object) -> bool:
+    if type(value) is not str or not value or value.startswith('/') or '\x00' in value:
+        return False
+    parts = value.split('/')
+    return all(part and part not in ('.', '..') for part in parts)
+
+
 def _verify_save_manifest(directory: Path, receipt: dict) -> None:
     save = receipt.get('save_evidence_ref')
     if not isinstance(save, dict) or save.get('ref') != 'save-manifest.jsonl' or not _hex(save.get('sha256'), 64):
@@ -214,6 +226,37 @@ def _verify_save_manifest(directory: Path, receipt: dict) -> None:
     path = directory / save['ref']
     if path.is_symlink() or not path.is_file() or file_sha256(path) != save['sha256']:
         raise ValueError('Bound save manifest is missing or differs from the verified receipt')
+    expected_header = (canonical(dict(schema=SAVE_MANIFEST_SCHEMA), sort_keys=True) + '\n').encode()
+    previous_path = None
+    with path.open('rb') as stream:
+        header = stream.readline()
+        if header != expected_header:
+            raise ValueError(f'Bound save manifest is not a current {SAVE_MANIFEST_SCHEMA} inventory')
+        for raw in stream:
+            if not raw.endswith(b'\n'):
+                raise ValueError('Bound save manifest has an unterminated row')
+            try:
+                entry = json.loads(raw)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError('Bound save manifest contains invalid JSON') from exc
+            if type(entry) is not dict:
+                raise ValueError('Bound save manifest row must be an object')
+            kind = entry.get('kind')
+            if kind == 'dir':
+                valid = set(entry) == {'kind', 'path'} and _valid_manifest_path(entry['path'])
+            elif kind == 'file':
+                valid = (set(entry) == {'kind', 'path', 'size', 'sha256', 'executable'}
+                         and _valid_manifest_path(entry['path'])
+                         and type(entry['size']) is int and entry['size'] >= 0
+                         and _hex(entry['sha256'], 64)
+                         and type(entry['executable']) is bool)
+            else:
+                valid = False
+            if not valid or raw != (canonical(entry, sort_keys=True) + '\n').encode():
+                raise ValueError(f'Bound save manifest is not a current {SAVE_MANIFEST_SCHEMA} inventory')
+            if previous_path is not None and entry['path'] <= previous_path:
+                raise ValueError('Bound save manifest paths are not strictly sorted')
+            previous_path = entry['path']
 
 
 def _read_bounded_regular(path: Path, limit: int) -> bytes:
@@ -376,8 +419,13 @@ def _userdir_entries(userdir: Path) -> list[dict]:
     entries = []
     for directory, subdirectories, files, fd in os.fwalk(userdir, onerror=fail):
         for name in subdirectories:
+            path = Path(directory) / name
             if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
-                raise ValueError(f'{Path(directory) / name}: userdir contains a symlink')
+                raise ValueError(f'{path}: userdir contains a symlink')
+            rel = path.relative_to(userdir).as_posix()
+            if not _valid_manifest_path(rel):
+                raise ValueError(f'{path}: invalid save manifest path')
+            entries.append(dict(kind='dir', path=rel))
         for name in files:
             path = Path(directory) / name
             file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
@@ -389,8 +437,121 @@ def _userdir_entries(userdir: Path) -> list[dict]:
                 if (identity(before) != identity(os.fstat(stream.fileno()))
                         or identity(before) != identity(os.stat(name, dir_fd=fd, follow_symlinks=False))):
                     raise ValueError(f'{path}: file changed during save manifest capture')
-            entries.append(dict(path=path.relative_to(userdir).as_posix(), size=before.st_size, sha256=digest))
+            rel = path.relative_to(userdir).as_posix()
+            if not _valid_manifest_path(rel):
+                raise ValueError(f'{path}: invalid save manifest path')
+            entries.append(dict(kind='file', path=rel,
+                                size=before.st_size, sha256=digest,
+                                executable=bool(before.st_mode & 0o111)))
     return sorted(entries, key=lambda entry: entry['path'])
+
+
+def userdir_manifest(userdir: Path):
+    """Yield the `save-manifest/2` header and each canonical inventory row with its exact bytes."""
+    if userdir != userdir.resolve():
+        raise ValueError(f'{userdir}: expected a canonical, symlink-free userdir')
+    header = dict(schema=SAVE_MANIFEST_SCHEMA)
+    yield header, (canonical(header, sort_keys=True) + '\n').encode()
+    for entry in _userdir_entries(userdir):
+        yield entry, (canonical(entry, sort_keys=True) + '\n').encode()
+
+
+def userdir_digest(userdir: Path) -> str:
+    digest = hashlib.sha256()
+    for _, row in userdir_manifest(userdir):
+        digest.update(row)
+    return digest.hexdigest()
+
+
+def verify_userdir_digest(userdir: Path, expected: str) -> None:
+    if userdir_digest(userdir) != expected:
+        raise ValueError(f'{userdir}: userdir differs from save manifest {expected}')
+
+
+def verified_checkpoint_snapshot(lineage, checkpoint: dict) -> Path:
+    save_sha = checkpoint['save_manifest_sha256']
+    snapshot = lineage.path / 'save-snapshots' / save_sha
+    verify_userdir_digest(snapshot, save_sha)
+    return snapshot
+
+
+def sync_tree(root: Path) -> None:
+    """Fsync every regular file and directory in a verified userdir tree bottom-up."""
+    def fail(error):
+        raise error
+
+    for directory, children, files, fd in os.fwalk(root, topdown=False, onerror=fail):
+        for name in children:
+            if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                raise ValueError(f'{Path(directory) / name}: userdir contains a symlink')
+        for name in files:
+            file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            try:
+                if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+                    raise ValueError(f'{Path(directory) / name}: userdir contains a nonregular file')
+                os.fsync(file_fd)
+            finally:
+                os.close(file_fd)
+        sync_directory(Path(directory))
+
+
+@contextmanager
+def staged_userdir(source: Path, stage: Path, expected: str):
+    """Copy, verify and sync a userdir before the caller publishes it by rename."""
+    if _present(stage):
+        # An interrupted attempt can leave a partial copy at this reserved name.
+        shutil.rmtree(stage)
+    stage.mkdir(mode=0o700)
+
+    def fail(error):
+        raise error
+
+    try:
+        for directory, children, files, fd in os.fwalk(source, onerror=fail):
+            dest = stage / Path(directory).relative_to(source)
+            for name in children:
+                if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    raise ValueError(f'{Path(directory) / name}: userdir contains a symlink')
+                (dest / name).mkdir(mode=0o700)
+            for name in files:
+                file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                with os.fdopen(file_fd, 'rb') as src:
+                    src_stat = os.fstat(src.fileno())
+                    if not stat.S_ISREG(src_stat.st_mode):
+                        raise ValueError(f'{Path(directory) / name}: userdir contains a nonregular file')
+                    with (dest / name).open('xb') as dst:
+                        os.fchmod(dst.fileno(), 0o700 if (src_stat.st_mode & 0o111) else 0o600)
+                        shutil.copyfileobj(src, dst)
+                        dst.flush()
+                        os.fsync(dst.fileno())
+        verify_userdir_digest(stage, expected)
+        for directory, _, _ in os.walk(stage, topdown=False, onerror=fail):
+            sync_directory(Path(directory))
+        yield stage
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+
+
+def checkpoint_userdir(lineage, run_dir: Path, userdir: Path, receipt: dict) -> str:
+    """Publish or verify the receipt-bound clean save snapshot while the caller owns the game lock."""
+    from tools.lineage_head import _mkdir
+
+    _verify_save_manifest(run_dir, receipt)
+    save_sha = receipt['save_evidence_ref']['sha256']
+    snapshots = lineage.path / 'save-snapshots'
+    target = snapshots / save_sha
+    if _present(target):
+        verify_userdir_digest(target, save_sha)
+        sync_directory(snapshots)
+    else:
+        verify_userdir_digest(userdir, save_sha)
+        _mkdir(snapshots)
+        sync_directory(lineage.path)
+        with staged_userdir(userdir, snapshots / f'.stage-{save_sha}', save_sha) as stage:
+            stage.rename(target)
+        sync_directory(snapshots)
+    return save_sha
 
 
 def _selected_lineage(run: Path, profile: dict, root: Path):
@@ -446,6 +607,7 @@ def prepare_resume(run: Path, *, root: Path = ROOT) -> dict:
                 or checkpoint['parent_checkpoint_sha256'] != profile['lineage']['parent_checkpoint_sha256']
                 or head['config_sha256'] != profile['lineage']['config_sha256']):
             raise ValueError('Verified predecessor does not match the current checkpoint')
+        verified_checkpoint_snapshot(lineage, checkpoint)
         if checkpoint['board_tip'] is not None:
             read_lineage_board_commit(lineage, checkpoint['board_tip'])
         return dict(key=lineage.key, config_sha256=head['config_sha256'],
@@ -524,7 +686,7 @@ def _port_listening(port) -> bool:
     try:
         with socket.create_connection(('127.0.0.1', port), timeout=.5):
             return True
-    except OSError:
+    except ConnectionRefusedError:
         return False
 
 
@@ -548,6 +710,14 @@ def recover_pre_spawn_cli(package: Path, *, root: Path = ROOT) -> dict:
             package, processes_alive_fn=lambda: _pre_spawn_processes_alive(package, profile))
 
 
+def recover_aborted_cli(package: Path, reason: str, *, root: Path = ROOT) -> dict:
+    """Restore the parent checkpoint after a verified non-Pause post-actor failure."""
+    package = _project_path(package, root / SESSIONS)
+    profile, _ = _read_profile(package)
+    lineage = _selected_lineage(package, profile, root)
+    return lineage.recover_aborted_post_actor(package, reason=reason)
+
+
 def advance_deferred_cli(run: Path, *, root: Path = ROOT) -> dict:
     """Retry clean advancement from the verified durable terminal; idempotent once advanced."""
     from tools.lineage_head import supervisor_live
@@ -567,14 +737,15 @@ def advance_deferred_cli(run: Path, *, root: Path = ROOT) -> dict:
         if head['claim'] is None and checkpoint is not None and checkpoint['session'] == profile['session']:
             if checkpoint['closeout_sha256'] != terminal_sha256:
                 raise ValueError('Verified terminal digest disagrees with committed lineage checkpoint')
+            verified_checkpoint_snapshot(lineage, checkpoint)
             return dict(action='already_advanced', checkpoint_sha256=head['checkpoint_sha256'])
         if terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES or receipt is None:
             raise ValueError(f'Cannot advance from {terminal["outcome"]} terminal')
         driver = read_closeout_driver(run, receipt, expected_outcome=terminal['outcome'], verify_save=True)
         board_tip = checkpoint_board(lineage, run, profile['session'], driver)
+        save_sha = checkpoint_userdir(lineage, run, target_userdir(profile['target']), receipt)
         head = lineage.advance_on_closeout(
-            run, closeout_sha256=terminal_sha256,
-            save_manifest_sha256=receipt['save_evidence_ref']['sha256'], board_tip=board_tip)
+            run, closeout_sha256=terminal_sha256, save_manifest_sha256=save_sha, board_tip=board_tip)
         return dict(action='advanced', checkpoint_sha256=head['checkpoint_sha256'])
 
 
@@ -590,6 +761,9 @@ def main(argv=None) -> int:
     release.add_argument('--package', type=Path, required=True)
     recover = commands.add_parser('recover', help='clear a pre-spawn launch claim left by a crashed supervisor')
     recover.add_argument('--package', type=Path, required=True)
+    aborted = commands.add_parser('recover-aborted', help='restore the clean parent of a non-Pause failed admission')
+    aborted.add_argument('--package', type=Path, required=True)
+    aborted.add_argument('--reason', required=True)
     advance = commands.add_parser('advance', help='finish a deferred clean advancement from a verified terminal')
     advance.add_argument('--run', type=Path, required=True)
     resume = commands.add_parser('resume', help='verify the predecessor and print the successor lineage binding')
@@ -602,6 +776,8 @@ def main(argv=None) -> int:
             result = abandon(args.package)
         elif args.command == 'recover':
             result = recover_pre_spawn_cli(args.package)
+        elif args.command == 'recover-aborted':
+            result = recover_aborted_cli(args.package, args.reason)
         elif args.command == 'advance':
             result = advance_deferred_cli(args.run)
         else:

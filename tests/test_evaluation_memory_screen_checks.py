@@ -36,9 +36,9 @@ def knowledge(root: Path, tank_frame: str) -> Path:
     repository = Repository(root, 'cdda')
     repository.ensure()
     recipe = fact('rod-recipe', 'A rod needs a stick.', 'v1', 'run-a-1', ['x-1'])
-    repository.commit({'facts.jsonl': lines(recipe)}, 'Publish v1\n\nsession: run-a-1')
+    repository.commit({'facts.jsonl': lines(recipe)}, 'Publish v1\n\nsession: run-a-1\ntrace-sessions: ["run-a"]')
     repository.commit({'facts.jsonl': lines(dict(recipe, text='A rod needs a stick and a hook.'),
-        fact('roof-tank', 'The roof tank holds 18 L of clean water.', 'v2', 'run-a-2', [tank_frame]))}, 'Publish v2\n\nsession: run-a-2')
+        fact('roof-tank', 'The roof tank holds 18 L of clean water.', 'v2', 'run-a-2', [tank_frame]))}, 'Publish v2\n\nsession: run-a-2\ntrace-sessions: ["run-a"]')
     for session in ('run-a-1', 'run-a-2'):
         directory = repository.state / 'sessions' / session
         directory.mkdir(parents=True)
@@ -396,7 +396,7 @@ def test_store_reports_fact_and_article_totals_current_counts_and_bytes_per_vers
     repo = Repository(path.parent, path.name)
     old = repo.facts()
     groomed = [dict(old[0], retired=dict(reason='contradicted')), old[1], article()]
-    repo.commit({'facts.jsonl': lines(*groomed)}, 'grooming\n\nsession: groom')
+    repo.commit({'facts.jsonl': lines(*groomed)}, 'grooming\n\nsession: groom\ntrace-sessions: []')
     versions = read_versions(path)
     assert len(versions[-1]['facts']) == 2 and len(versions[-1]['articles']) == 1
     assert fact_history(versions, 'article') is None
@@ -422,7 +422,7 @@ def test_memory_readers_refuse_other_record_schemas(tmp_path, schema, command):
     repo = Repository(tmp_path/'knowledge', 'cdda')
     repo.ensure()
     invalid = dict(fact('f', 'x', 'v1', 's', [tank]), schema=schema)
-    repo.commit({'facts.jsonl': lines(invalid)}, 'unsupported record')
+    repo.commit({'facts.jsonl': lines(invalid)}, 'unsupported record\n\ntrace-sessions: []')
     with pytest.raises(StoreError, match='unsupported record schema; expected curator-fact/8'):
         if command == 'store':
             store_report([repo.path], [], [])
@@ -430,12 +430,12 @@ def test_memory_readers_refuse_other_record_schemas(tmp_path, schema, command):
             replay(runs, [f'x:need={need},fact=f'], None, repo.path, [])
 
 
-@pytest.mark.parametrize('schema', ['curator-knowledge/1', 'curator-knowledge/2', 'curator-knowledge/3', 'curator-knowledge/4', 'curator-knowledge/5', 'curator-knowledge/6', None])
+@pytest.mark.parametrize('schema', ['curator-knowledge/1', 'curator-knowledge/2', 'curator-knowledge/3', 'curator-knowledge/4', 'curator-knowledge/5', 'curator-knowledge/6', 'curator-knowledge/7', None])
 def test_memory_reader_refuses_other_repository_layouts(tmp_path, schema):
     repo = Repository(tmp_path/'knowledge', 'cdda')
     repo.ensure()
     repo.commit({'knowledge.json': json.dumps(dict(schema=schema, game='cdda')).encode()}, 'unsupported layout')
-    with pytest.raises(StoreError, match='expected curator-knowledge/7; start a new repository'):
+    with pytest.raises(StoreError, match='expected curator-knowledge/8; start a new repository'):
         read_versions(repo.path)
 
 
@@ -443,7 +443,7 @@ def test_replay_uses_fact_text_and_does_not_treat_an_article_as_a_fact(tmp_path)
     runs, tank, need = lineage(tmp_path)
     path = knowledge(tmp_path/'knowledge', tank)
     repo = Repository(path.parent, path.name)
-    repo.commit({'facts.jsonl': lines(*repo.facts(), article())}, 'article')
+    repo.commit({'facts.jsonl': lines(*repo.facts(), article())}, 'article\n\ntrace-sessions: []')
     row, = replay(runs, [f'x:need={need},fact=roof-tank'], None, path, [])
     assert row['fact']['text'] == 'The roof tank holds 18 L of clean water.'
     with pytest.raises(ValueError, match='fact article is in no version'):
@@ -454,7 +454,7 @@ def test_replay_uses_fact_text_and_does_not_treat_an_article_as_a_fact(tmp_path)
 def test_memory_reader_refuses_unknown_record_discriminators(tmp_path, record):
     repo = Repository(tmp_path/'knowledge', 'cdda')
     repo.ensure()
-    repo.commit({'facts.jsonl': lines(dict(article(), record=record))}, 'unknown discriminator')
+    repo.commit({'facts.jsonl': lines(dict(article(), record=record))}, 'unknown discriminator\n\ntrace-sessions: []')
     with pytest.raises(StoreError, match='unsupported record kind; expected fact or article'):
         read_versions(repo.path)
 
@@ -482,7 +482,7 @@ def test_store_uses_the_commit_session_when_a_version_adds_no_record(tmp_path, o
         records[0].update(tags=['storage'], retagged=[dict(version='v3', **{'from': ['resource'], 'to': ['storage']})])
     else:
         records[0]['retired'] = dict(reason='contradicted', session=operation, published_in='v3')
-    repo.commit({'facts.jsonl': lines(*records)}, f'Publish v3: {operation}\n\nsession: {operation}\nsubmission: fixture')
+    repo.commit({'facts.jsonl': lines(*records)}, f'Publish v3: {operation}\n\nsession: {operation}\nsubmission: fixture\ntrace-sessions: ["run-b"]')
     manifest = repo.state/'sessions'/operation/'manifest.json'
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps(dict(inputs=dict(trace_sessions=['run-b']))))

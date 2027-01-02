@@ -14,13 +14,14 @@ Terms are in the [glossary](../glossary.md).
 
 | Format | Where | Written by |
 | --- | --- | --- |
-| [`curator-knowledge/7`](#knowledge-repository-curator-knowledge7) | `knowledge.json` | Repository initialization |
+| [`curator-knowledge/8`](#knowledge-repository-curator-knowledge8) | `knowledge.json` | Repository initialization |
 | [`curator-fact/8`](#facts-curator-fact8) | `facts.jsonl`: [facts](#facts-curator-fact8) and [articles](#articles) | Gate, from submissions |
 | [`curator-submission/5`](#submissions-curator-submission5) | `submissions/<id>/submission.json` | Curator |
 | [`curator-coverage/2`](#coverage-stamp-curator-coverage2) | `coverage.json` | Gate, from the session runner's stamp |
 | [`curator-gate/3`](#gate-result-curator-gate3) | `gate.jsonl` | Gate |
 | [`curator-runner-status/3`](#live-runner-status) | Live runner `status.json` | Live runner |
-| `container-manifest/1` | [Session](#session-close-out) and [draft](#drafts) manifests | Session runner |
+| `container-manifest/1` | [Session](#session-close-out) manifests | Session runner |
+| `curator-draft-manifest/2` | [Draft](#drafts) manifests (adds required `provenance.trace_sessions`) | Session runner |
 
 ## Who decides what
 
@@ -39,11 +40,20 @@ is true, whether an unbound fact holds in every world, or whether free-form arti
 repeats one world's detail. Facts are hypotheses that an actor is told to check cheaply
 before relying on them.
 
-## Knowledge repository (`curator-knowledge/7`)
+## Knowledge repository (`curator-knowledge/8`)
 
 One Git repository per game lives under a project-local root, by default
 `.runtime/state/knowledge/`
 ([decision](../decisions/owner-decisions.md#knowledge-repository-local-and-sealed-per-study)).
+The live runner requires the configured knowledge root and its ancestors
+through `.runtime/state/knowledge/` to be outside Git working trees rooted at
+those paths. A game's repository refuses nested `.git` entries before
+initialization or publication. Publication checks that every staged index entry
+has mode `100644`, which refuses embedded repositories staged as gitlinks
+(`160000`). Snapshot reads, export and live startup verify the published tree
+before using its bytes. This protects the frozen delivery against
+[R-REGRESSION](../risks.md#development-risks) at the cost of a worktree and
+index scan at publication and a snapshot read at startup.
 
 | Path | Holds |
 | --- | --- |
@@ -59,7 +69,7 @@ A published tree holds exactly these files:
 
 | File | Content |
 | --- | --- |
-| `knowledge.json` | Exactly `schema` (`curator-knowledge/7`) and `game` |
+| `knowledge.json` | Exactly `schema` (`curator-knowledge/8`) and `game` |
 | `facts.jsonl` | Fact and article revision records, current and historical |
 | `provenance.json` | [Frame positions, sparse `frame_clocks`, session labels, lineage edges and the last admission](#provenance) |
 | `coverage.json` | The [coverage stamp](#coverage-stamp-curator-coverage2); present from the first publication of a submission |
@@ -71,9 +81,12 @@ retired empty `programs/.keep` and `tests/.keep` placeholders.
   establishes publication, and the highest tag is the published version. Initialization
   writes `v0` with no records. Version tags `v0` through `v<N>` must be consecutive
   lightweight tags forming a single parent chain rooted at `v0` with no
-  `refs/replace/*` overrides and valid Git object hashes; the gate verifies this
-  commit chain on every history read and verifies each tag's tree and blob hashes when
-  validating an uncached tag or reading that tag's snapshot on demand.
+  `refs/replace/*` overrides and valid Git object hashes; every non-restore `v1+`
+  commit carries a software-owned `trace-sessions:` JSON array trailer. The shared
+  repository reader used by startup, package export, recovery and the gate verifies
+  this commit chain, `curator-knowledge/8` metadata and `trace-sessions:` attribution
+  on every history read and verifies each tag's tree and blob hashes when validating
+  an uncached tag or reading that tag's snapshot on demand.
 - **Other formats.** Readers and writers refuse another repository or record schema with
   a message to start a new repository. Earlier store versions, `ontology/types.json`
   and `curator-type/2` are retired.
@@ -412,8 +425,16 @@ the submission.
 
 An accepted submission publishes in one commit and one tag, after discarding any
 unpublished work in the tree. A publication writes `facts.jsonl`, `provenance.json` and
-`coverage.json` together. If a failure leaves it unclear whether the tag exists, the
-result is `unknown`; resolve it against tagged history before retrying.
+`coverage.json` together, and the commit message records software-owned `operation`,
+`session`, `submission`, and `trace-sessions` (JSON array of attributed gameplay session
+IDs) trailers. Git publication syncs the commit objects and tag ref before returning.
+Aborted-session recovery restores (`restore_aborted_session`) additionally record a
+`recovery-claim` trailer binding the lineage claim ID. Repository startup (`ensure`),
+runner readiness, standalone session admission, gate history validation, and recovery all
+require `trace-sessions` attribution on every non-restore `v1+` publication and refuse
+unattributed repositories upfront. If a failure leaves
+it unclear whether the tag exists, the result is `unknown`; resolve it against tagged
+history before retrying.
 
 <a id="gate-result-curator-gate2"></a>
 
@@ -798,8 +819,8 @@ files.
 
 ## Drafts
 
-A draft is a container (`container-manifest/1`, kind `draft`) the curator carries
-between sessions.
+A draft is a container (`curator-draft-manifest/2`, kind `draft`) the curator carries
+between sessions, with required `provenance.trace_sessions` attribution.
 
 | State | Entered when |
 | --- | --- |
@@ -850,13 +871,20 @@ the fact, version and sorted in-window citations. An accepted `unsupported` or
 `duplicate` outcome in a same-world admission dismisses the question. Still-open
 questions from prior sessions age once per admission and expire at ten windows. The newest 64 completed entries remain in history.
 
-Under the session lock, the software stages and syncs a complete ledger and
-queue, publishes both together through one atomic directory operation, and
-syncs the parent directory. Readers use only the generation at `.editorial/`.
-An interruption leaves either the previous complete generation or the new
-complete generation at that path. Before the first publication, an absent
-generation represents empty editorial state. A subsequent commit discards
-staged directories left by an interruption.
+Under the session lock, the software stages and syncs a complete ledger
+(`hint-resolutions.jsonl`), queue (`delayed-outcomes.json`), and attribution history
+(`history.json`, schema `curator-editorial-history/1`), publishes all three together
+through one atomic directory operation, and syncs the parent directory. Pre-session
+editorial baselines for single-session runs are stored separately at
+`<game>.state/editorial-baselines/<session_id>.json` before generation publication so
+aborted-session recovery can atomically restore the pre-session state and record its
+claim-bound rollback entry in `history.json`. Readers use only the generation at
+`.editorial/`. An interruption leaves either the previous complete generation or the new
+complete generation at that path. Before the first publication, an absent generation
+represents empty editorial state; once `.editorial/` exists, runner readiness, standalone
+session admission, readers, and recovery require a valid `curator-editorial-history/1`
+`history.json` and refuse legacy or unversioned generations fail-closed. A subsequent
+commit discards staged directories left by an interruption.
 
 The brief fences in-window and pending hints in `BEGIN PLAYER HINTS` and, for
 admission, open questions matching the active world in
@@ -1015,7 +1043,7 @@ A change to a format here migrates its readers and writers in the same change
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes, `provider-error` exit `75`, `broker-refusal` `retry_after`, continuation notes and failed `tool-call` diagnostics |
 | `tools/curator_host/runtime.py` | Gate results and session summary `tool_failures` and `finish_diagnostics` |
 | `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/5` and `curator-fact/8` shapes to the curator (including interleaved `hygiene`) |
-| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/20`, `lineage-head/4` checkpoint fields and Wake-boundary fenced prompt rendering |
+| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, `retirement_evidence_candidates`, archive, blinding aliases, `delivered-knowledge/7`, `campaign-run/20`, `lineage-head/5` checkpoint fields and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/7` validation, `player-knowledge/5` reads and compact query hits, flat `part_of` article hubs, stale-premise grouping, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
 | `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps (`spectator-view/18`) and delivered snapshots |

@@ -145,7 +145,7 @@ def test_drafts_reject_excluded_evidence_on_collect_and_checkout(tmp_path):
     good.mkdir(parents=True)
     (good / 'notes.md').write_text('safe notes')
 
-    report = drafts.collect(workspace_drafts, 's1', {})
+    report = drafts.collect(workspace_drafts, 's1', {}, trace_sessions=('trace-1',))
     assert any(item['id'] == 'bad-draft' and 'excluded evidence' in item['reason'] for item in report['refused'])
     assert report['created'] == ['good-draft']
 

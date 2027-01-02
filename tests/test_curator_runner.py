@@ -1026,7 +1026,8 @@ def test_the_tag_look_carries_the_gates_durable_restore_record_into_the_runners_
     files = repo.snapshot('v0')
     for step in (1, 2):
         coverage = dict(schema=COVERAGE, session=RUN, actor='actor-1', last_step=step)
-        assert repo.commit_snapshot(files | {'coverage.json': json.dumps(coverage).encode()}, 'Seed coverage') == f'v{step}'
+        assert repo.commit_snapshot(files | {'coverage.json': json.dumps(coverage).encode()},
+                                    'Seed coverage\n\ntrace-sessions: []') == f'v{step}'
     result = restore(repo, expected_base='v2', target='v1')
     assert result['version'] == 'v3'
     found = TagLook(repo)()

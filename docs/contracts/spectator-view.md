@@ -712,8 +712,8 @@ The viewer reads only `drafts/<draft_id>/manifest.json` and
 `drafts-archive/<draft_id>/manifest.json` beneath the configured directory. It opens
 the configured directory and its entries without following symlinks, reads at most
 16 MiB plus one byte per manifest, and uses no producer lock. It accepts
-`container-manifest/1` for curator-owned drafts whose ID matches the directory name
-and whose lifecycle state matches the bucket.
+`curator-draft-manifest/2` for curator-owned drafts whose ID matches the directory name
+and whose lifecycle state matches the bucket (requiring validated `provenance.trace_sessions`).
 
 The response includes `source`, `source_status`, `snapshot`, `items`, `total`, `next`
 and `limit`. Items are ordered by directory bucket and draft ID. Each item exposes

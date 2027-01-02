@@ -152,8 +152,9 @@ class ComputerRuntime:
         if target is None or target['window_id'] == 0 or target['paused']:
             raise ControlError('Owned mechanical target is not available')
 
-    def stop(self, reason: str = 'Operator Pause') -> dict[str, Any]:
-        return self.channel.stop(reason)
+    def stop(self, reason: str = 'Operator Pause', *, automatic: bool = False,
+             preserve_automatic: bool = False, cause: str = 'other') -> dict[str, Any]:
+        return self.channel.stop(reason, automatic=automatic, preserve_automatic=preserve_automatic, cause=cause)
 
     def stop_actor(self, token: str, reason: str) -> dict[str, Any]:
         # A lost handoff response/cancel must still fence the currently sealed
@@ -342,12 +343,18 @@ class ComputerRuntime:
             except BaseException as exc:
                 expired = isinstance(exc, OperationExpired)
                 reason = str(exc) if expired else f'{type(exc).__name__}: {str(exc)[:500]}'
-                self.stop(reason if expired else 'Operation failed; original intent/receipts remain collectible')
                 if not observing:
                     delivery.update(remaining='unresolved' if in_native else 'not_attempted', reason=reason)
                     result['observation'] = dict(status='skipped', reason='Delivery ended before observation')
                 else:
                     result['observation'] = dict(status='unresolved' if in_native else 'skipped', reason=reason)
+                status_now, _ = operation_outcome(kind, delivery, result['observation'])
+                incomplete = status_now in ('partial', 'unknown')
+                self.stop(
+                    reason if expired else 'Operation failed; original intent/receipts remain collectible',
+                    automatic=incomplete,
+                    cause='operation_incomplete' if incomplete else 'other',
+                )
                 if not isinstance(exc, Exception):
                     raise
             finally:
@@ -355,7 +362,10 @@ class ComputerRuntime:
                 # Partial or unknown delivery permanently fences input before the
                 # serialized operation is released, whatever the native disposition was.
                 if result['status'] in ('partial', 'unknown'):
-                    self.stop(f"Input {result['status']}: {result['reason']}"[:600])
+                    self.stop(
+                        f"Input {result['status']}: {result['reason']}"[:600],
+                        automatic=True, cause='operation_incomplete',
+                    )
                 self._finish(result)
             return result, png
 

@@ -60,6 +60,7 @@ def test_interrupted_framing_half_closes_before_any_pause_packet():
     try:
         result,_=channel.request('input',{'type':'key','key':'x','modifiers':[]},time.monotonic()+1)
         assert result['disposition']=='unknown' and channel.stopped.is_set()
+        assert channel.first_fence()['cause'] == 'fault'
         assert len(right.recv(4096))==7
         assert right.recv(4096)==b''
         assert link.sends==[7] and socket.SHUT_WR in link.shutdowns
@@ -193,6 +194,7 @@ def test_native_fence_origin_survives_cleanup_and_late_collection(cause):
             right.sendall(encode_packet('receipt',value))
         assert channel.stopped.wait(2)
         origin=channel.stop_origin()
+        assert channel.first_fence()['cause'] == ('native_pause' if cause == 'takeover' else 'native_receipt_stop')
         assert origin['reason']==reason
         assert before<=origin['requested_monotonic']<=time.monotonic()
         assert origin['requested_wall'] is not None
@@ -382,4 +384,35 @@ def test_first_fence_reports_cause_and_chronology_without_widening_stop_origin()
         assert channel.first_fence() == fence
     finally:
         channel.close()
+
+
+def test_receipt_timeout_latches_before_pause_and_keeps_original_collection():
+    left, right = socket.socketpair()
+    channel = NativeChannel(left, 'a' * 32, 123)
+    right.settimeout(2)
+    try:
+        result, _ = channel.request('input', {}, time.monotonic() + .4)
+        assert result['disposition'] == 'unknown'
+        assert receive_packet(right)[0]['value']['id'] == FIRST_ID
+        assert receive_packet(right)[0]['value']['kind'] == 'pause'
+        first = channel.first_fence()
+        assert first['cause'] == 'receipt_timeout'
+        right.sendall(encode_packet('receipt', native_receipt(FIRST_ID)))
+        with channel._condition:
+            assert channel._condition.wait_for(lambda: channel.collect(FIRST_ID) is not None, timeout=2)
+        assert channel.first_fence() == first
+        takeover = dict(schema='computer-target/2', session='a' * 32, pid=123, window_id=1, paused=True,
+                        takeover_generation=1, latest_frame=None, error='Physical input takeover')
+        right.sendall(encode_packet('state', takeover))
+        with channel._condition:
+            assert channel._condition.wait_for(lambda: channel.target() == takeover, timeout=2)
+        assert channel.first_fence() == dict(first, native_takeover_observed=True)
+        later_state = dict(takeover, paused=False, takeover_generation=0, error='')
+        right.sendall(encode_packet('state', later_state))
+        with channel._condition:
+            assert channel._condition.wait_for(lambda: channel.target() == later_state, timeout=2)
+        assert channel.first_fence() == dict(first, native_takeover_observed=True)
+    finally:
+        channel.close()
+        right.close()
         right.close()

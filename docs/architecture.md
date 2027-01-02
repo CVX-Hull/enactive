@@ -132,7 +132,9 @@ Fresh session stores live under `.runtime/state/computer-sessions/`. A selected 
 journal may span fresh native-child sessions.
 
 The campaign tools keep the active clean checkpoint and its immutable
-`lineage-head/4` history (beside its `lineage-config/3`) under `.runtime/state/lineages/<key>/`.
+`lineage-head/5` history (beside its `lineage-config/3`) under `.runtime/state/lineages/<key>/`.
+The active non-genesis checkpoint binds a verified userdir snapshot for Resume or
+aborted successor recovery.
 Preparing or releasing a successor claim uses the shared game lock before the lineage lock. A
 separate SQLite WAL ledger at `.runtime/state/spend-authorizations/<id>/ledger.sqlite3` holds the single
 rolling `spend-authorization/4` envelope, which the supervisor-owned `tools/spend_broker.py`
@@ -263,7 +265,7 @@ requires no save, menu or identity check. [Run procedure](operations/campaign-ru
 ```mermaid
 flowchart TB
   accTitle: Current actor custody and permanent stop
-  accDescr: One custodian keeps the same native process and serialized writer across actors. A handoff seals the writer. An idle adapter can retire its writer. Verified succession requires an absent old host and MCP group and verified plan bytes. The broker admits model calls against one shared envelope. A durable finish-up request carries one control ID through a sealed handoff. Pause revokes broker capabilities and permanently fences input.
+  accDescr: One custodian keeps the same native process and serialized writer across actors. A handoff seals the writer. An idle adapter can retire its writer. Verified succession requires an absent old host and MCP group and verified plan bytes. The broker admits model calls against one shared envelope. A durable finish-up request carries one control ID through a sealed handoff. Pause revokes broker capabilities and permanently fences input. A failed successor can release its claim only after verified non-Pause custody, takeover-free native shutdown, completion or verification of curator rollback when configured, and archival of the unchanged closeout tree followed by restoration of the verified parent snapshot.
   C["One custodian<br/>Exact target and session"] --> A["One active actor capability"]
   A -->|"Basic input"| W["One serialized mechanical writer"]
   A -->|"Handoff"| H["Persist canonical context<br/>Seal actor"]
@@ -278,9 +280,12 @@ flowchart TB
   B -->|"No pending stop, or matching control delivered"| A
   T -->|"Bounded finish-up request"| A
   A -->|"Direct player_finish"| F["Player report and host settlement<br/>No save or game-success certificate"]
-  F -->|"Settled tail or verified Quit-EOF closeout"| C2["Clean stop eligible for Resume<br/>Terminal input stays unsettled"]
+  F -->|"Settled tail or verified Quit-EOF closeout"| C2["Clean checkpoint with verified snapshot<br/>Eligible for fresh Resume"]
   Q -->|"No"| S["Stop without succession"]
   U["User Pause, uncertainty or failed closure"] -->|"Permanent fence"| S
+  S -->|"Failed successor after actor admission"| X{"Non-Pause custody, takeover-free shutdown,<br/>matching closeout tree and verified parent snapshot?"}
+  X -->|"Explicit recovery"| Y["Complete or verify curator rollback (if configured)<br/>Archive failed tree, restore parent snapshot<br/>Release failed successor claim"]
+  Y --> C2
   P["Emergency Pause"] -->|"Revoke capabilities and close upstreams"| M
   W -->|"Exact receipts and actual pixels"| A
 ```
@@ -290,6 +295,9 @@ A verified pre-dispatch abort may also admit a successor when the idle writer re
 the native process and custody remain healthy, and the shared envelope can admit
 another model call. Any pending finish-up ends transport recovery.
 The same plan and knowledge rules apply to both succession paths.
+The separate [aborted successor recovery](operations/campaign-run.md#recovering-an-aborted-successor)
+transition restores a checkpoint for a fresh admission. The failed admission's
+input authority remains permanently fenced.
 [Exact host control](contracts/player-host.md#external-control) and the
 [recovery procedure](operations/player-host.md#recovering-a-pre-dispatch-abort)
 own those checks.
@@ -308,10 +316,10 @@ governs storage, preservation of evidence and coherent rollback.
 | --- | --- |
 | Packet/input/custody | Strict schema, socket/backpressure, writer/deadline and uncertainty assertions over the `computer-session/3` store (settled prefix, append-only `changes`, request kind and action ordinal recorded before dispatch, separate delivery and observation facts, frame pins and oldest-unpinned eviction); [native control](components/native-control.md#assurance-and-evidence) adds compiled behavior. |
 | Journal and hints | Player and composition assertions for provenance, hint isolation and original IDs; [memory](components/player-interface.md#journal-and-knowledge). |
-| Host/driver | Contract conformance and adapter/MCP fixtures, origin-bound handoff, attempt accounting, process-group quiescence, live knowledge adoption, plan continuation, whole-response `update_plan` gating, current-session and same-lineage `player-source-read/3` recall provenance, `spend-reserve-reached` handshake and `context_cut` decisions with the host continuity record; `#896` (`77` cuts, `A4`/`A9` handoffs on `/11`), `#963` (`26` cuts on `/12`) and `#998` (four admissions on `/12`) ran live on older schemas. The current `campaign-run/20`, `player-host/20` (`player-host-inputs/10`), `player-driver/12`, `campaign-receipt/11` and `lineage-head/4` continuous-play boundary, with model requests through the `spend-authorization/4` loopback spend broker, needs its own live handoff, finish-up and `spend-reserve-reached` evidence ([player interface](components/player-interface.md#assurance-and-evidence)). |
+| Host/driver | Contract conformance and adapter/MCP fixtures, origin-bound handoff, attempt accounting, process-group quiescence, live knowledge adoption, plan continuation, whole-response `update_plan` gating, current-session and same-lineage `player-source-read/3` recall provenance, `spend-reserve-reached` handshake and `context_cut` decisions with the host continuity record; `#896` (`77` cuts, `A4`/`A9` handoffs on `/11`), `#963` (`26` cuts on `/12`) and `#998` (four admissions on `/12`) ran live on older schemas. The current `campaign-run/20`, `player-host/20` (`player-host-inputs/10`), `player-driver/12`, `campaign-receipt/11` and `lineage-head/5` continuous-play boundary, with model requests through the `spend-authorization/4` loopback spend broker, needs its own live handoff, finish-up and `spend-reserve-reached` evidence ([player interface](components/player-interface.md#assurance-and-evidence)). |
 | Spectator/operation | Control-path checks and Pause independent of the viewer, `campaign-watch-start/5` and `campaign-watch-terminal/5` binding, capability revocation on Pause, provenance labels and viewer-unavailable behaviour; [spectator](components/spectator.md#assurance-and-evidence). |
 | Evaluator/viewer | Synthetic-run evaluator tests, including a live pass that reads only appended host-trace bytes and touches no derived row on an idle or eviction-only tick, held-out reader validation, `spectator-view/18` viewer API tests (typed frame availability, eviction amendments and bounded step pages), sandboxed browser tests of the real gateway, custodian, viewer and bounded step window over temporary test runs; [evaluation contract](contracts/evaluation-record.md). |
-| Curator, live and shadow | Sandbox escape suite (macOS), projection secret guards, gate/close-out negative tests, spend-broker capability and settlement tests, snapshot staging, runner windows, live delivery and cut coverage; [#889](acceptance/2026-11-22-live-validation-run-889.md) and [#896](acceptance/2026-11-22-seven-day-campaign-896.md) cover `curator-knowledge/3`, while [#963](acceptance/2026-11-25-wave3-wave4-live-validation-963.md) and [#998](acceptance/2026-11-26-multi-day-standard-build-campaign-998.md) cover one-actor `curator-knowledge/4`; sealed `#1060` and `#1084` evidence uses `curator-knowledge/5` and `delivered-knowledge/4`. The current `curator-knowledge/7`, `delivered-knowledge/7`, `curator-runner-config/5` and `curator-host/3` boundary needs its own live evidence; [curator](components/curator.md#assurance-and-evidence). |
+| Curator, live and shadow | Sandbox escape suite (macOS), projection secret guards, gate/close-out negative tests, spend-broker capability and settlement tests, snapshot staging, runner windows, live delivery and cut coverage; [#889](acceptance/2026-11-22-live-validation-run-889.md) and [#896](acceptance/2026-11-22-seven-day-campaign-896.md) cover `curator-knowledge/3`, while [#963](acceptance/2026-11-25-wave3-wave4-live-validation-963.md) and [#998](acceptance/2026-11-26-multi-day-standard-build-campaign-998.md) cover one-actor `curator-knowledge/4`; sealed `#1060` and `#1084` evidence uses `curator-knowledge/5` and `delivered-knowledge/4`. The current `curator-knowledge/8`, `delivered-knowledge/7`, `curator-runner-config/5` and `curator-host/3` boundary needs its own live evidence; [curator](components/curator.md#assurance-and-evidence). |
 
 The [testing guide](testing.md) selects lanes. [Production outcome evidence](acceptance/2026-10-29-computer-control.md)
 covers actual basic input, useful stock, conditional scouting, succession and

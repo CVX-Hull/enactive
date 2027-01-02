@@ -244,7 +244,7 @@ tokens, with the same image treatment.
 packed objects and tags) through the knowledge repository's read-only snapshot reader
 without modifying the repository. It reports each version's session, its facts and
 articles (all and current), its bytes and the facts whose text matches a pattern. It
-reads `curator-knowledge/7` repositories of `curator-fact/8` records only, so it refuses
+reads `curator-knowledge/8` repositories of `curator-fact/8` records only, so it refuses
 older stores.
 
 **`replay`** reports, for a known loss, the request that returned the frame at which play

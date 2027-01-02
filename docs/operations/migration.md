@@ -30,14 +30,14 @@ lineage. Preserve the previous stores as sealed evidence. Build new exports thro
 | Surface | Live versions |
 | --- | --- |
 | Admission and host | `campaign-run/20`, `player-host/20` with telemetry 20, `player-host-inputs/10` |
-| Lineage, spend and finish-up | `lineage-head/4`, `lineage-config/3`, `spend-authorization/4` (rolling envelope held by the supervisor-owned `tools/spend_broker.py`), `finish-up-request/1` |
+| Lineage, spend and finish-up | `lineage-head/5`, `lineage-config/3`, `lineage-recovery/1`, `spend-authorization/4` (rolling envelope held by the supervisor-owned `tools/spend_broker.py`), `finish-up-request/1` |
 | Working state and Resume | `player-working-state/5` |
-| Curator store and submissions | `curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3` |
+| Curator store and submissions | `curator-knowledge/8`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `curator-draft-manifest/2` (retires `container-manifest/1` for drafts; preserve pre-cutover drafts as inert evidence) |
 | Curator host and runner | `curator-window-store/1`, `curator-host/3`, `curator-runner-config/5`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/4`, `curator-runner-examined/3` |
 | Delivery and reads | `delivered-knowledge/7`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/3`, `player-source-availability/1`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
-| Editorial state | `player-hint/2`, `hint-resolution/2`, `curator-hint-resolutions/1`, `delayed-outcome-queue/1` |
-| Computer boundary | `computer-session/3`, `computer-request/4`, `computer-operation/3`, `computer-start/2`, `computer-ready/3`, `computer-status/4`, `player-journal/3` |
-| Closure and spectator | `campaign-receipt/11`, `player-driver/12`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/18`, `trace-projection/4` |
+| Editorial state | `player-hint/2`, `hint-resolution/2`, `curator-hint-resolutions/1`, `delayed-outcome-queue/1`, `curator-editorial-history/1` |
+| Computer boundary | `computer-session/3`, `computer-request/4`, `computer-operation/3`, `computer-start/2`, `computer-ready/3`, `computer-status/4`, `player-journal/3`, `native-diagnostics/2` |
+| Closure and spectator | `campaign-receipt/11`, `save-manifest/2`, `player-driver/12`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/18`, `trace-projection/4` |
 | Evaluation records | `dev-run/5`, `run-metrics/3`, `evaluation-record/2`, `offline-replay-manifest/2` |
 | Actor projection | `player-computer-result/2`, `player-computer-operation/2`, `player-error/2`, `player-transport/2` |
 
@@ -84,7 +84,7 @@ manifests are refused rather than converted
 
 There is no conversion of an older checkpoint. `python -m tools.lineage_head key --world W
 --lineage L` prints a lineage's key. A lineage starts from a fresh `lineage-config/3` and
-`lineage-head/4` under `.runtime/state/lineages/<key>/`, and the head moves by one compare-and-swap
+`lineage-head/5` under `.runtime/state/lineages/<key>/`, and the head moves by one compare-and-swap
 per clean closeout (`advance_on_closeout`), only from a sealed `completed` or `orderly_stop`
 terminal whose receipt and plan tip verify. A head, receipt
 (`campaign-receipt/8` and older), driver (`player-driver/8` and older) or manifest
@@ -93,5 +93,16 @@ Unsettled attached spend, unresolved delivery, missing checkpoint evidence or a 
 blocks the advance. Native saves and sealed evidence retain their original bytes. Resume reads
 the head under the shared preparation lock; see the
 [Resume procedure](campaign-run.md#clean-stop-resume).
+Both ordinary Resume and [aborted successor recovery](campaign-run.md#recovering-an-aborted-successor)
+require the current non-genesis checkpoint's verified snapshot. Its digest covers
+directory and file rows. Live paths reject `lineage-head/4` and older heads.
+Aborted recovery requires current native shutdown diagnostics. Live curator repository
+startup (`ensure`), runner readiness, standalone curator session admission, gate history
+validation, and aborted recovery all require software-owned `trace-sessions` attribution
+on every non-restore `v1+` publication and validate `.editorial/history.json`
+(`curator-editorial-history/1`) before any model call or publication, refusing unattributed
+repositories or legacy/unversioned editorial generations rather than migrating them in place.
+Preserve retired heads, unattributed repositories, editorial generations, and diagnostics
+with their sealed evidence.
 
 [Operations index](../runbook.md).

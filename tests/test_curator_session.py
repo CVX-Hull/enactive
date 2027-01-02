@@ -739,7 +739,7 @@ def test_draft_renewal_keeps_a_complete_generation_on_either_side_of_swap(tmp_pa
     content = source / 'plan' / 'notes.txt'
     content.write_text('old')
     drafts = containers.Drafts(state)
-    drafts.collect(source, 'first', {})
+    drafts.collect(source, 'first', {}, trace_sessions=('trace-1',))
     before = drafts.checkout(tmp_path / 'workspace')
     content.write_text('new')
     publish = containers.publish_generation
@@ -766,7 +766,7 @@ def test_draft_renewal_keeps_a_complete_generation_on_either_side_of_swap(tmp_pa
 
     monkeypatch.setattr(containers, 'publish_generation', fail)
     with pytest.raises(OSError, match='injected draft'):
-        drafts.collect(source, 'second', before)
+        drafts.collect(source, 'second', before, trace_sessions=('trace-2',))
     assert list(drafts.staging.glob('.generation-*'))
     (drafts.staging / 'tmp-crashed-manifest').mkdir()
     (drafts.staging / 'tmp-crashed-manifest' / 'manifest.json').write_text('incomplete')
