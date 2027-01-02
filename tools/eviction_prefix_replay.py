@@ -172,7 +172,7 @@ class Batch:
         return parts
 
 
-def decode_projection(parts, result_content, *, requires_bridge=None):
+def decode_projection(parts, result_content, *, requires_bridge=None, ordered_results=None):
     """Rejoin each tool result with its images from the adapter's shared wrapper."""
     blocks, images = [], []
     call_occurrence = Counter()
@@ -222,11 +222,24 @@ def decode_projection(parts, result_content, *, requires_bridge=None):
                     else:
                         runs[-1].append(sent_part)
 
-                def _matches(res, run):
+                def _matches(res, run, expected=None):
                     combined = sorted([*res.images, *run], key=lambda p: p['image_index'])
                     if len({p['image_index'] for p in combined}) != len(combined):
                         return False
-                    key = (cid, tuple(map(image_ref, combined)))
+                    refs = tuple(map(image_ref, combined))
+                    if expected is not None:
+                        exp_refs, exp_items = expected
+                        if exp_refs != refs:
+                            return False
+                        if not combined:
+                            body = '\n'.join(i['text'] for i in exp_items if i['type'] == 'text')
+                            if not body.strip():
+                                body = '(no tool output)'
+                            return dict(res.part, **text_part('tool', 'tool_result_text', body)) == res.part
+                        obs_omitted = {image_slot_key(p, res.occurrence) for p in combined if p['state'] == 'omitted'}
+                        probe = Result(res.part, combined, exp_items, res.occurrence)
+                        return probe.render(obs_omitted)[0][0] == res.part
+                    key = (cid, refs)
                     obs_omitted = {image_slot_key(p, res.occurrence) for p in combined if p['state'] == 'omitted'}
                     for cand in reversed(result_content.get(key, ())):
                         probe = Result(res.part, combined, cand, res.occurrence)
@@ -234,21 +247,44 @@ def decode_projection(parts, result_content, *, requires_bridge=None):
                             return True
                     return False
 
-                def _assign(r_idx, c_idx, chosen):
-                    if r_idx == len(runs):
-                        return chosen
-                    run = runs[r_idx]
-                    for pos in range(c_idx, len(candidates) - (len(runs) - r_idx) + 1):
-                        if _matches(candidates[pos], run):
-                            found = _assign(r_idx + 1, pos + 1, [*chosen, pos])
-                            if found is not None:
-                                return found
-                    return None
-
-                matched = _assign(0, 0, [])
+                seq = (ordered_results or {}).get(cid)
+                matched = None
+                if seq and len(seq) >= len(candidates):
+                    for start_off in range(len(seq) - len(candidates), -1, -1):
+                        window = seq[start_off:start_off + len(candidates)]
+                        run_iter = iter(runs)
+                        chosen = []
+                        ok = True
+                        for pos, (res, exp) in enumerate(zip(candidates, window)):
+                            exp_refs, _ = exp
+                            if len(exp_refs) == len(res.images):
+                                if not _matches(res, [], expected=exp):
+                                    ok = False
+                                    break
+                            else:
+                                run = next(run_iter, None)
+                                if run is None or not _matches(res, run, expected=exp):
+                                    ok = False
+                                    break
+                                chosen.append((pos, run))
+                        if ok and next(run_iter, None) is None:
+                            matched = chosen
+                            break
+                if matched is None:
+                    def _assign(r_idx, c_idx, chosen):
+                        if r_idx == len(runs):
+                            return chosen
+                        run = runs[r_idx]
+                        for pos in range(c_idx, len(candidates) - (len(runs) - r_idx) + 1):
+                            if _matches(candidates[pos], run):
+                                found = _assign(r_idx + 1, pos + 1, [*chosen, (pos, run)])
+                                if found is not None:
+                                    return found
+                        return None
+                    matched = _assign(0, 0, [])
                 if matched is None:
                     raise ValueError(f'no matching tool result for {cid}')
-                for pos, run in zip(matched, runs):
+                for pos, run in matched:
                     candidates[pos].images.extend(run)
         for result in results:
             result.images.sort(key=lambda p: p['image_index'])
@@ -803,6 +839,7 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
     policies = new_policies(route, coordinated, observed_encodings=observed_encodings or None,
                             wire_encodings=wire_encodings)
     content = defaultdict(list)
+    ordered_results = defaultdict(list)
     rows = []
     previous, previous_sent, previous_omitted = [], set(), set()
     previous_id, previous_logical = None, None
@@ -824,7 +861,10 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         request_id = row.get('request_id')
         if event.type == 'tool-result':
             items = row['result'].get('content') or []
+            if row['result'].get('isError'):
+                items = [{'type': 'text', 'text': 'MCP isError: true'}, *items]
             refs = tuple(image_ref(item) for item in items if item.get('type') == 'image_reference')
+            ordered_results[row['tool_call_id']].append((refs, items))
             if refs:
                 content[(row['tool_call_id'], refs)].append(items)
         elif event.type == 'working-state-commit' and row.get('cause') == 'update_plan':
@@ -855,7 +895,8 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         if cut_applied:
             briefing_tokens = cut['briefing_tokens']
         requires_bridge = bool(((route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
-        blocks, images = decode_projection(observed, content, requires_bridge=requires_bridge)
+        blocks, images = decode_projection(observed, content, requires_bridge=requires_bridge,
+                                           ordered_results=ordered_results)
         cut_removed_turns = (cut.get('removed_turns') or 0) if cut_applied else 0
         previous_block_history, next_result_id = assign_stable_result_ids(
             blocks, previous_block_history, next_result_id, cut_removed_turns=cut_removed_turns)

@@ -856,6 +856,15 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     mixed_blocks, mixed_slots = decode_projection([tr_text_only, tr, IMAGE_HEADER_PART, sent_img], content, requires_bridge=False)
     assert len(mixed_blocks[0].results[0].images) == 0 and len(mixed_blocks[0].results[1].images) == 1
     assert len(mixed_slots) == 1
+    # Two identical 'ok' results sharing call_id where only the second carries an image bind via ordered_results.
+    ordered_ok = {call_id: [((), [dict(type='text', text='ok')]), (key[1], content[key][0])]}
+    same_text_blocks, same_text_slots = decode_projection(
+        [tr, tr, IMAGE_HEADER_PART, sent_img], content, requires_bridge=False, ordered_results=ordered_ok,
+    )
+    assert len(same_text_blocks[0].results[0].images) == 0 and len(same_text_blocks[0].results[1].images) == 1
+    assert len(same_text_slots) == 1
+    evicted_same_text = replay_render(same_text_blocks, {image_slot_key(sent_img, 1)})
+    assert evicted_same_text[0] == tr and evicted_same_text[1] != tr
     user_after = text_part('user', 'text', 'notice')
     non_bridge_blocks, _ = decode_projection([tr, BRIDGE_PART, user_after], {}, requires_bridge=False)
     assert len(non_bridge_blocks) == 3

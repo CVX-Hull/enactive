@@ -516,6 +516,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
             deliveries[start.get('logical_request_id', request_id)].append(row)
 
     content = defaultdict(list)
+    ordered_results = defaultdict(list)
     tool_starts = defaultdict(lambda: defaultdict(list))
     tool_results = defaultdict(lambda: defaultdict(list))
     narrations, cuts, estimates, images = {}, {}, {}, {}
@@ -547,10 +548,11 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
         elif kind == 'tool-result':
             tool_results[request_id][row['tool_call_id']].append(row)
             items = row['result'].get('content') or []
+            if row['result'].get('isError'):
+                items = [{'type': 'text', 'text': 'MCP isError: true'}, *items]
             refs = tuple(image_ref(part) for part in items if part['type'] == 'image_reference')
+            ordered_results[row['tool_call_id']].append((refs, items))
             if refs:
-                if row['result'].get('isError'):
-                    items = [{'type': 'text', 'text': 'MCP isError: true'}, *items]
                 content[(row['tool_call_id'], refs)].append(items)
         elif kind == 'assistant-text':
             narrations[request_id] = row
@@ -600,7 +602,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
             for attempt in attempts
         ]
         requires_bridge = bool(((route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
-        blocks, slots = decode_projection(attempt_rows[0].parts, content, requires_bridge=requires_bridge)
+        blocks, slots = decode_projection(attempt_rows[0].parts, content, requires_bridge=requires_bridge,
+                                          ordered_results=ordered_results)
         head, surviving, tail = split_context(blocks, recorded_assistant_turns[removed_turns:])
         if not surviving:
             # Before the first assistant turn, the opening user message is
