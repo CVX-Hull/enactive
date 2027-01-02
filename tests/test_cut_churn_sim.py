@@ -1536,3 +1536,27 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         sr_dup_res = simulate(sr_dup_trace, {}, (59, 10), wm_cal)
         sr_single_res = simulate(sr_single_trace, {}, (59, 10), wm_cal)
         assert sr_dup_res['prompt_tokens'] == sr_single_res['prompt_tokens']
+
+        # 29. Candidate validator overrides a recorded working-state-cut-invalid refusal when its own board
+        # is valid, while a trace with no board reuses the recorded refusal only when pre-cut state matches.
+        (actor_dir / 'working-state.json').write_text(json.dumps(ok_ws, separators=(',', ':')), encoding='utf-8')
+        ws_ok_res2 = SnapshotUpdateResolver.from_actor_dir(actor_dir)
+        try:
+            rec_refusal_boundaries = [
+                replace(b, commit_ordinal=9, recorded_cut=dict(outcome='held-back', reason='working-state-cut-invalid'))
+                for b in sr_trace.boundaries
+            ]
+            override_res = simulate(
+                replace(sr_trace, update_resolver=ws_ok_res2, boundaries=rec_refusal_boundaries),
+                {}, (59, 10), wm_cal,
+            )
+            assert override_res['cuts'] == {'rescue': 1}
+            assert override_res['held_back'] == {}
+            no_board_res = simulate(
+                replace(sr_trace, update_resolver=None, boundaries=rec_refusal_boundaries),
+                {}, (59, 10), wm_cal,
+            )
+            assert no_board_res['cuts'] == {}
+            assert no_board_res['held_back'] == {'working-state-cut-invalid': 1}
+        finally:
+            ws_ok_res2.close()

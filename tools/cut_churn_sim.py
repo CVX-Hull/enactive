@@ -1120,7 +1120,7 @@ def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_vers
 
 def search_cut(history, turns, original, boundary, held, arm, demand, held_search, cut_revision,
                *, base_notices=None, notice_steps=None, last_cut_version=None, changes_since_resolver=None,
-               ws_cut_validator=None):
+               ws_cut_validator=None, reuse_recorded_ws_refusal=True):
     cut_marks = route_cut_marks(history.route)
     if cut_marks is None or boundary.cuts_disabled:
         return original, (), None, None
@@ -1152,7 +1152,10 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
             boundary.recorded_cut.get('outcome') == 'held-back'
             and boundary.recorded_cut.get('reason') == 'working-state-cut-invalid'
         )
-        if recorded_ws_invalid or (ws_cut_validator is not None and not ws_cut_validator()):
+        if ws_cut_validator is not None:
+            if not ws_cut_validator():
+                return original, demand, search_key, ('held-back', 'working-state-cut-invalid', 0, 0)
+        elif recorded_ws_invalid and reuse_recorded_ws_refusal:
             return original, demand, search_key, ('held-back', 'working-state-cut-invalid', 0, 0)
     byte_demand = 'wire_bytes' in demand
     prior_notices = original.notices if base_notices is None else base_notices
@@ -1461,13 +1464,33 @@ def simulate(history, encodings, arm, calibration):
                     return valid
                 return ws_cut_check(ws_ord, accrued_active_decisions)
 
+            has_ws_board = (
+                carried_ws_state is not None
+                or (callable(ws_reader_fn) and ws_reader_fn(ws_ord) is not None)
+                or (callable(ws_cut_check) and not callable(ws_cut_advancer))
+            )
+            recorded_ws_refusal = (
+                cand_for_search.recorded_cut.get('outcome') == 'held-back'
+                and cand_for_search.recorded_cut.get('reason') == 'working-state-cut-invalid'
+            )
+
+            def _mark_diverged_ws() -> bool:
+                ws_plan_meta['indeterminate'] = True
+                return True
+
+            if has_ws_board and (callable(ws_cut_advancer) or callable(ws_cut_check)):
+                validator = _check_ws_cut
+            elif recorded_ws_refusal and (ws_diverged or ws_unreconstructable):
+                validator = _mark_diverged_ws
+            else:
+                validator = None
+
             return search_cut(
                 history, turns, cand_orig, cand_for_search, omitted, arm, demand, held_search, cut_revision,
                 base_notices=base_notices, notice_steps=notice_steps, last_cut_version=last_cut_version,
                 changes_since_resolver=getattr(history.update_resolver, 'changes_since', None),
-                ws_cut_validator=(
-                    _check_ws_cut if (callable(ws_cut_advancer) or callable(ws_cut_check)) else None
-                ),
+                ws_cut_validator=validator,
+                reuse_recorded_ws_refusal=not (ws_diverged or ws_unreconstructable),
             )
 
         def held_view():
