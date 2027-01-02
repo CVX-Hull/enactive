@@ -469,7 +469,8 @@ def hold_repository_lock(repo: Repository) -> Iterator[None]:
 
 
 def _verify_clean_after_recovery(repo: Repository, snapshots: Mapping[str, dict[str, bytes]],
-                                 recovery_version: str, session_id: str) -> None:
+                                 recovery_version: str, session_id: str,
+                                 *, claim_id: str | None = None) -> None:
     """Verify no tag after `recovery_version`, live fact, or editorial state reintroduced `session_id`."""
     current = repo.published()
     version_num = int(recovery_version[1:])
@@ -514,7 +515,9 @@ def _verify_clean_after_recovery(repo: Repository, snapshots: Mapping[str, dict[
         if any(isinstance(c, str) and c.startswith(session_prefix) for c in (row.get('citations') or ())):
             raise ValueError(
                 f'Curator recovery invalidated: current {current} cites aborted session {session_id}')
-    hint_resolutions.verify_aborted_editorial_clean(repo.state, session_id, aborted_versions)
+    hint_resolutions.verify_aborted_editorial_clean(
+        repo.state, session_id, aborted_versions, claim_id=claim_id,
+    )
 
 
 def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
@@ -589,7 +592,9 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                             break
                         if snapshots[ver] == target_files:
                             try:
-                                _verify_clean_after_recovery(repo, snapshots, ver, session_id)
+                                _verify_clean_after_recovery(
+                                    repo, snapshots, ver, session_id, claim_id=claim_id,
+                                )
                             except ValueError as error:
                                 raise KnowledgeError(str(error)) from error
                             return dict(
@@ -698,7 +703,7 @@ def verify_recovery_tag(repo: Repository, version: str, commit: str, claim_id: s
             if _tagged_recovery_claim(message) != claim_id:
                 raise ValueError(f'Curator recovery completion tag {version!r} does not bind claim {claim_id}')
         snapshots, _, _, _ = _history(repo)
-        _verify_clean_after_recovery(repo, snapshots, version, session_id)
+        _verify_clean_after_recovery(repo, snapshots, version, session_id, claim_id=claim_id)
 
 
 def main() -> None:

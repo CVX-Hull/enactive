@@ -640,7 +640,7 @@ def aborted_successor(tmp_path, launched):
     (run / 'save-manifest.jsonl').write_bytes(b''.join(row for _, row in resume.userdir_manifest(userdir)))
     aborted_sha = file_sha256(run / 'save-manifest.jsonl')
     put(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=session, manifest_sha256=digest,
-                                  started_at=1.0, ended_at=10.0, outcome='failed_post_actor', pause=False,
+                                  started_at=1.0, ended_at=10.0, outcome='incomplete', pause=False,
                                   driver_ref=None, store_seal=None, spend=None,
                                   save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=aborted_sha),
                                   custody=dict(native_absence_verified=True, input_authority_revoked=True,
@@ -930,7 +930,8 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
     'pre-admission-newer-version', 'large-delivered-knowledge',
     'torn-gate-journal', 'complete-unsupported-gate-row', 'crash-between-renames-after-curator',
     'curator-done-missing-tag', 'curator-done-operator-restored-aborted',
-    'crash-before-curator-done-then-clean-publish', 'curator-lock-held-through-claim-clear',
+    'crash-before-curator-done-then-clean-publish', 'crash-after-git-tag-before-editorial-rollback-then-clean-publish',
+    'curator-lock-held-through-claim-clear',
     'missing-repo-null-delivered', 'missing-trace-sessions-trailer', 'missing-editorial-history',
     'unpublished-foreign-editorial-does-not-block',
     'retry-after-own-restore', 'two-successive-recoveries',
@@ -1041,7 +1042,7 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
     assert [r['id'] for r in repo.records('v2')] == ['parent-fact', 'aborted-fact']
 
     put(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=aborted_session, manifest_sha256=digest,
-                                  started_at=1.0, ended_at=20.0, outcome='failed_post_actor', pause=False,
+                                  started_at=1.0, ended_at=20.0, outcome='incomplete', pause=False,
                                   driver_ref=None, store_seal=None, spend=None,
                                   save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=aborted_sha),
                                   custody=dict(native_absence_verified=True, input_authority_revoked=True,
@@ -1309,6 +1310,45 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         assert repo.published() == 'v4'
         assert lineage.read()[0]['claim'] is None
         assert (userdir / 'save/parent').read_bytes() == b'clean'
+        return
+    if mode == 'crash-after-git-tag-before-editorial-rollback-then-clean-publish':
+        # Parent opens q1; aborted session ages q1 (windows_elapsed) without citing aborted_session directly;
+        # recovery publishes Git restore v3 and crashes BEFORE rolling back .editorial/, then a clean v4 publishes.
+        # Retry must detect the unrolled editorial commit from aborted_session and refuse to clear the claim.
+        from harness.curator import hint_resolutions, session as curator_session
+        parent_hint = dict(
+            hint_id='5' * 32, kind='question', about=['shelter'], text='Where is clean water?',
+            source_ids=[f'{parent_session}-1'],
+        )
+        q0 = hint_resolutions.read_queue(repo.state)
+        r_p, f_p = hint_resolutions.resolve(
+            repo, 's01', (parent_hint,), [], {}, [], worlds={'5' * 32: 'w'}, active_world='w',
+            session_kind='admission', queue=q0,
+        )
+        q1, _ = hint_resolutions.advance(
+            q0, 's01', 'admission', (parent_hint,), {'5' * 32: 'w'}, {}, r_p, f_p,
+            {f'{parent_session}-1'}, active_world='w',
+        )
+        curator_session._commit_editorial(repo.state, r_p, q1, trace_sessions=(parent_session,))
+        q2, _ = hint_resolutions.advance(
+            q1, 's02', 'admission', (), {}, hint_resolutions.latest_resolutions(repo.state), [], {},
+            set(), active_world='w',
+        )
+        curator_session._commit_editorial(repo.state, [], q2, trace_sessions=(aborted_session,))
+        orig_apply = hint_resolutions.apply_aborted_editorial_rollback
+        def crash_editorial(*args, **kwargs):
+            raise RuntimeError('simulated crash before editorial rollback')
+        hint_resolutions.apply_aborted_editorial_rollback = crash_editorial
+        try:
+            with pytest.raises(RuntimeError, match='simulated crash before editorial rollback'):
+                resume.recover_aborted_cli(run, 'Crash before editorial rollback', root=tmp_path)
+        finally:
+            hint_resolutions.apply_aborted_editorial_rollback = orig_apply
+        assert repo.published() == 'v3'
+        assert publish('v3', 'later-clean', 'later-clean-fact', 'Clean fact after crash', 'ee' * 16, 'other', 3, None) == 'v4'
+        with pytest.raises(ValueError, match='were not rolled back'):
+            resume.recover_aborted_cli(run, 'Crash before editorial rollback', root=tmp_path)
+        assert lineage.read()[0]['claim'] is not None
         return
     if mode == 'curator-lock-held-through-claim-clear':
         # Verify the curator repository writer lock stays held during userdir restore and claim clearing.
@@ -1608,7 +1648,7 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         # Confirm _merge_sessions reintroduced admission A's reserved session into v4 provenance.
         assert aborted_session in repo.provenance('v4')['sessions']
         put(run_b / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=aborted_b, manifest_sha256=digest_b,
-                                        started_at=21.0, ended_at=30.0, outcome='failed_post_actor', pause=False,
+                                        started_at=21.0, ended_at=30.0, outcome='incomplete', pause=False,
                                         driver_ref=None, store_seal=None, spend=None,
                                         save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=aborted_b_sha),
                                         custody=dict(native_absence_verified=True, input_authority_revoked=True,

@@ -694,7 +694,8 @@ class Lineage:
                 or set(receipt) != boundary.RECEIPT_FIELDS
                 or receipt.get('session') != claim['session']
                 or receipt.get('manifest_sha256') != claim['manifest_sha256']
-                or receipt.get('outcome') != 'failed_post_actor'
+                or not isinstance(receipt.get('outcome'), str) or not receipt['outcome']
+                or receipt['outcome'] == 'paused'
                 or receipt.get('pause') is not False or not isinstance(custody, dict)
                 or any(custody.get(fact) is not True for fact in
                        ('native_absence_verified', 'input_authority_revoked', 'deciding_hosts_quiescent'))):

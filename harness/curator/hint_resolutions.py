@@ -212,9 +212,23 @@ def editorial_history_bytes(state: Path, *, commit_sessions: Sequence[str] = (),
     return (canonical(doc, sort_keys=True) + '\n').encode('utf-8')
 
 
-def verify_aborted_editorial_clean(state: Path, session_id: str, rolled_back_versions: set[str]) -> None:
-    """Verify `.editorial/` carries valid current history, no aborted references, and is durably synced."""
-    _baseline_history_rows(state)
+def verify_aborted_editorial_clean(state: Path, session_id: str, rolled_back_versions: set[str],
+                                   *, claim_id: str | None = None) -> None:
+    """Verify `.editorial/` carries valid current history, rolled back any commits by `session_id`,
+    contains no aborted references, and is durably synced."""
+    rows = _baseline_history_rows(state)
+    last_commit = None
+    last_rollback = None
+    for idx, row in enumerate(rows):
+        if row.get('action') == 'commit' and session_id in (row.get('trace_sessions') or ()):
+            last_commit = idx
+        elif (row.get('action') == 'rollback' and row.get('session_id') == session_id
+              and (claim_id is None or row.get('claim_id') == claim_id)):
+            last_rollback = idx
+    if last_commit is not None and (last_rollback is None or last_rollback < last_commit):
+        raise ValueError(
+            f'Curator recovery invalidated: editorial commits from aborted session {session_id} '
+            'were not rolled back')
     if _editorial_references_aborted(state, session_id, rolled_back_versions):
         raise ValueError(f'Curator recovery invalidated: editorial state references aborted session {session_id}')
     generation = state / EDITORIAL

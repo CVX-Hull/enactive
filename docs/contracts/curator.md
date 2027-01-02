@@ -421,8 +421,14 @@ the submission.
 
 An accepted submission publishes in one commit and one tag, after discarding any
 unpublished work in the tree. A publication writes `facts.jsonl`, `provenance.json` and
-`coverage.json` together. If a failure leaves it unclear whether the tag exists, the
-result is `unknown`; resolve it against tagged history before retrying.
+`coverage.json` together, and the commit message records software-owned `operation`,
+`session`, `submission`, and `trace-sessions` (JSON array of attributed gameplay session
+IDs) trailers. Git publication syncs the commit objects and tag ref before returning.
+Aborted-session recovery restores (`restore_aborted_session`) additionally record a
+`recovery-claim` trailer binding the lineage claim ID and refuse non-restore publications
+after the recovery lower bound that lack `trace-sessions` attribution. If a failure leaves
+it unclear whether the tag exists, the result is `unknown`; resolve it against tagged
+history before retrying.
 
 <a id="gate-result-curator-gate2"></a>
 
@@ -859,13 +865,20 @@ the fact, version and sorted in-window citations. An accepted `unsupported` or
 `duplicate` outcome in a same-world admission dismisses the question. Still-open
 questions from prior sessions age once per admission and expire at ten windows. The newest 64 completed entries remain in history.
 
-Under the session lock, the software stages and syncs a complete ledger and
-queue, publishes both together through one atomic directory operation, and
-syncs the parent directory. Readers use only the generation at `.editorial/`.
-An interruption leaves either the previous complete generation or the new
-complete generation at that path. Before the first publication, an absent
-generation represents empty editorial state. A subsequent commit discards
-staged directories left by an interruption.
+Under the session lock, the software stages and syncs a complete ledger
+(`hint-resolutions.jsonl`), queue (`delayed-outcomes.json`), and attribution history
+(`history.json`, schema `curator-editorial-history/1`), publishes all three together
+through one atomic directory operation, and syncs the parent directory. Pre-session
+editorial baselines for single-session runs are stored separately at
+`<game>.state/editorial-baselines/<session_id>.json` before generation publication so
+aborted-session recovery can atomically restore the pre-session state and record its
+claim-bound rollback entry in `history.json`. Readers use only the generation at
+`.editorial/`. An interruption leaves either the previous complete generation or the new
+complete generation at that path. Before the first publication, an absent generation
+represents empty editorial state; once `.editorial/` exists, runner readiness, standalone
+session admission, readers, and recovery require a valid `curator-editorial-history/1`
+`history.json` and refuse legacy or unversioned generations fail-closed. A subsequent
+commit discards staged directories left by an interruption.
 
 The brief fences in-window and pending hints in `BEGIN PLAYER HINTS` and, for
 admission, open questions matching the active world in
