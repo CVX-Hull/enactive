@@ -202,11 +202,19 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
         if (requires_bridge is not False and end + 1 < len(parts)
                 and parts[end] == BRIDGE_PART and parts[end + 1].get('role') == 'user'):
             batch_sig = tuple((r.part['tool_call_id'], r.occurrence) for r in results)
-            is_real_narration = (
-                parts[end + 1] != IMAGE_HEADER_PART
-                and real_assistant_after_batches is not None
-                and batch_sig in real_assistant_after_batches
-            )
+            if isinstance(real_assistant_after_batches, dict):
+                excluded_next = real_assistant_after_batches.get(batch_sig)
+                is_real_narration = (
+                    parts[end + 1] != IMAGE_HEADER_PART
+                    and batch_sig in real_assistant_after_batches
+                    and (excluded_next is None or parts[end + 1] != excluded_next)
+                )
+            else:
+                is_real_narration = (
+                    parts[end + 1] != IMAGE_HEADER_PART
+                    and real_assistant_after_batches is not None
+                    and batch_sig in real_assistant_after_batches
+                )
             if not is_real_narration:
                 bridge = parts[end]
                 end += 1

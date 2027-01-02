@@ -3546,3 +3546,115 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             k == 'strategic-review' and 'There is no active item.' in txt
             for k, txt in aim_tails[-1].lines
         )
+
+        # 83. Counterfactual arm whose adopted knowledge lacks a newly pinned fact refuses the
+        # update_plan transition as `diverged-update-plan-evidence` (matching working-state.mjs:441).
+        ev_dir = Path(td) / 'diverged-plan-evidence'
+        ev_dir.mkdir()
+        k_ev0 = dict(empty_knowledge(), version='v0', commit='1' * 40, repository_id='2' * 40)
+        k_ev1 = dict(
+            empty_knowledge(), version='v1', commit='3' * 40, repository_id='2' * 40,
+            world_facts=[dict(
+                id='fact-v1', statement_kind='observation', subject='door', text='Door is locked.',
+                scope={}, tags=[], links=[], status='current', published_in='v1',
+            )],
+        )
+        (ev_dir / 'v0.json').write_text(json.dumps(k_ev0), encoding='utf-8')
+        (ev_dir / 'v1.json').write_text(json.dumps(k_ev1), encoding='utf-8')
+        ws_ev0 = dict(
+            schema='player-working-state/5', cut_count=0, active_unchanged_cuts=0, revision=0,
+            next_id=1, aim=None, situation='Start.', items=[], recent_closed=[],
+        )
+        ws_ev1 = dict(
+            schema='player-working-state/5', cut_count=0, active_unchanged_cuts=0, revision=1,
+            next_id=2, aim=None, situation='Pinned fact-v1.',
+            items=[dict(
+                id='p1', text='Unlock door', status='active',
+                ready_when=None, abandon_when=None, parked_at_cut=None,
+                progress=dict(decisions=0, rewrites=0, cuts=0),
+                refs=[dict(kind='fact', id='fact-v1', track='current', stamp=dict(status='current', version='v1', readings=[]))],
+            )],
+            recent_closed=[],
+        )
+        (ev_dir / 'ws0.json').write_text(json.dumps(ws_ev0), encoding='utf-8')
+        (ev_dir / 'ws1.json').write_text(json.dumps(dict(ordinal=1, cause='update_plan', state=ws_ev1)), encoding='utf-8')
+        ev_resolver = SnapshotUpdateResolver(
+            {0: ev_dir / 'v0.json', 1: ev_dir / 'v1.json'},
+            {0: ev_dir / 'ws0.json', 1: ev_dir / 'ws1.json'},
+            opening_ordinal=0, opening_version=0,
+        )
+        try:
+            ev_plan_text = ev_resolver.plan_projection(1, ws_ev1)
+            assert ev_plan_text is not None
+            ev_plan_part = dict(text_part('tool', 'tool_result_text', ev_plan_text),
+                                tool_call_id='ev-up-1', tool='update_plan')
+            ev_turn_plan = Turn(
+                [text_part('assistant', 'text', 'pin fact-v1'), Batch([Result(ev_plan_part, [], [])])],
+                (), 11, [(epr_chars(ev_plan_text), [])],
+                update_plan_slots=((1, 0, 0, 1, (), ()),),
+            )
+            # Recorded arm adopted v1 on r2 (via a large update), while counterfactual arm has reserve
+            # tight enough to refuse v1 -> stays on v0 when r3's update_plan tries to pin fact-v1.
+            big_upd = text_part('user', 'text', 'u' * 7_000)
+            ev_b0 = replace(pre_hist.boundaries[0], request_id='ev-r1', version=0, commit_ordinal=0,
+                            staged_coverage={0: None}, version_arrived=False, attempts=[])
+            ev_b1 = replace(ev_b0, request_id='ev-r2', version=1, commit_ordinal=0,
+                            turn=Turn([text_part('assistant', 'text', 'a' * 206_500)], (operation_id(70),), 206_500, [(0, [])]),
+                            update_parts=[big_upd], staged_coverage={0: None, 1: operation_id(70)}, version_arrived=True)
+            ev_b2 = replace(ev_b0, request_id='ev-r3', version=1, commit_ordinal=1,
+                            turn=ev_turn_plan, update_parts=[], staged_coverage={0: None, 1: operation_id(70)}, version_arrived=False)
+            ev_h = replace(
+                pre_hist, hard_limit=110_000, context_reserve_tokens=50_000, max_tokens=1_000,
+                opening_version=0, unmatched_pre_dispatch_stop=None,
+                boundaries=[ev_b0, ev_b1, ev_b2], update_resolver=ev_resolver,
+            )
+            ev_res = simulate(ev_h, pre_enc, (59, 20), wm_cal)
+            assert ev_res['comparison_status'] == 'indeterminate'
+            assert ev_res['indeterminate_from'] == 'ev-r3'
+            assert ev_res['indeterminate_reason'] == 'diverged-update-plan-evidence'
+        finally:
+            ev_resolver.close()
+
+        # 84. Genuine assistant narration matching the bridge text is preserved even when the preceding
+        # request ended with a transient user notice that disappears on the following request.
+        tr_dir = Path(td) / 'transient-notice-bridge' / 'actors' / 'actor-1'
+        tr_dir.mkdir(parents=True)
+        tr_notice = text_part('user', 'text', 'transient tail notice')
+        tr_next_user = text_part('user', 'text', 'next user prompt')
+        tr_p1 = [dict(p, index=i) for i, p in enumerate([m_sys, m_open])]
+        tr_p2 = [dict(p, index=i) for i, p in enumerate([
+            m_sys, m_open, m_asst1, m_tc1, m_tr1, m_real_bridge, tr_notice,
+        ])]
+        tr_p3 = [dict(p, index=i) for i, p in enumerate([
+            m_sys, m_open, m_asst1, m_tc1, m_tr1, m_real_bridge, tr_next_user,
+        ])]
+        tr_events = [
+            dict(type='host-start', telemetry_version=HOST_TELEMETRY, actor_id='actor-1', session='9' * 32,
+                 **{k: v for k, v in mix_route.items() if k != 'model'}),
+            dict(type='request-start', purpose='player', request_id='r1', logical_request_id='r1', payload_bytes=400),
+            dict(type='context-estimate', request_id='r1', heuristic_tokens=100, tokens=100),
+            dict(type='context-manifest', request_id='r1', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(tr_p1), parts=tr_p1, omitted_image_indexes=[]),
+            dict(type='request-complete', purpose='player', request_id='r1', usage_available=False),
+            dict(type='tool-start', request_id='r1', tool_call_id='mc1', tool='computer_observe', arguments=dict(intent='look')),
+            dict(type='tool-result', request_id='r1', tool_call_id='mc1', tool='computer_observe',
+                 result=dict(isError=False, content=[dict(type='text', text='{"ok":true}')])),
+            dict(type='request-start', purpose='player', request_id='r2', logical_request_id='r2', payload_bytes=750),
+            dict(type='context-estimate', request_id='r2', heuristic_tokens=160, tokens=160),
+            dict(type='context-manifest', request_id='r2', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(tr_p2), parts=tr_p2, omitted_image_indexes=[]),
+            dict(type='assistant-text', request_id='r2', text='I have processed the tool results.'),
+            dict(type='request-complete', purpose='player', request_id='r2', usage_available=False),
+            dict(type='request-start', purpose='player', request_id='r3', logical_request_id='r3', payload_bytes=800),
+            dict(type='context-estimate', request_id='r3', heuristic_tokens=180, tokens=180),
+            dict(type='context-manifest', request_id='r3', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(tr_p3), parts=tr_p3, omitted_image_indexes=[]),
+            dict(type='request-complete', purpose='player', request_id='r3', usage_available=False),
+            dict(type='settled', spent_usd='0', reason='done'),
+        ]
+        (tr_dir / 'host.jsonl').write_text('\n'.join(json.dumps(e) for e in tr_events) + '\n', encoding='utf-8')
+        tr_actor = read_actor(tr_dir / 'host.jsonl', mix_route, None)
+        tr_hist, _ = reconstruct(tr_actor)
+        assert tr_hist.boundaries[1].turn is not None
+        assert tr_hist.boundaries[2].turn is not None
+        assert tr_hist.boundaries[2].turn.blocks == [m_real_bridge]

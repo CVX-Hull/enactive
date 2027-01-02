@@ -373,6 +373,43 @@ for await (const line of rl) {
       briefing_chars: briefing.text.length,
       briefing_payload: briefingPayload,
     }) + '\\n');
+  } else if (req.kind === 'validate_plan_refs') {
+    const k = load(req.nextPath);
+    const prevWs = req.prevWs;
+    const nextWs = req.nextWs;
+    if (!nextWs || !Array.isArray(nextWs.items)) {
+      process.stdout.write(JSON.stringify({ valid: false, state: null }) + '\\n');
+    } else {
+      const ev = makeEvidence(k, req);
+      const priorById = new Map((Array.isArray(prevWs?.items) ? prevWs.items : []).map((it) => [it.id, it]));
+      const reaffirmed = new Set(Array.isArray(req.reaffirmedIds) ? req.reaffirmedIds : []);
+      let ok = true;
+      const updatedItems = [];
+      for (const item of nextWs.items) {
+        const prior = priorById.get(item.id);
+        const priorRefs = new Map((Array.isArray(prior?.refs) ? prior.refs : []).map((r) => [`${r.kind}:${r.id}`, r]));
+        const nextRefs = [];
+        for (const ref of (Array.isArray(item.refs) ? item.refs : [])) {
+          const pRef = priorRefs.get(`${ref.kind}:${ref.id}`);
+          const retained = Boolean(pRef && pRef.track === ref.track);
+          const stampChanged = retained && JSON.stringify(pRef.stamp ?? null) !== JSON.stringify(ref.stamp ?? null);
+          const explicitlyReaffirmed = retained && reaffirmed.has(item.id);
+          if (!retained || stampChanged || explicitlyReaffirmed) {
+            try {
+              nextRefs.push(ev.pin({ kind: ref.kind, id: ref.id, track: ref.track }, retained));
+            } catch {
+              ok = false;
+              break;
+            }
+          } else {
+            nextRefs.push(ref);
+          }
+        }
+        if (!ok) break;
+        updatedItems.push({ ...item, refs: nextRefs });
+      }
+      process.stdout.write(JSON.stringify({ valid: ok, state: ok ? { ...nextWs, items: updatedItems } : null }) + '\\n');
+    }
   } else if (req.kind === 'plan_projection') {
     const k = load(req.nextPath);
     const targetWs = req.wsState || ws;
@@ -433,6 +470,7 @@ class SnapshotUpdateResolver:
         self._ws_entry_cache: dict[int, tuple[dict | None, str | None, bool]] = {}
         self._ws_cut_cache: dict[tuple[int, int], tuple[bool, dict | None]] = {}
         self._plan_projection_cache: dict[tuple, str | None] = {}
+        self._plan_refs_cache: dict[tuple, tuple[bool, dict | None]] = {}
         self._bound_session: str | None = None
         self._bound_actor_id: str | None = None
         self._expected_commits: dict[int, dict] = {}
@@ -822,6 +860,46 @@ class SnapshotUpdateResolver:
         result = text if isinstance(text, str) else None
         self._plan_projection_cache[cache_key] = result
         return result
+
+    def validate_plan_refs(self, version: int | None, prev_state: dict | None, next_state: dict | None,
+                           *, reaffirmed_ids: frozenset[str] = frozenset(),
+                           issued_sources: tuple[str, ...] = ()) -> tuple[bool, dict | None]:
+        if version is None or next_state is None or not isinstance(next_state, dict):
+            return False, None
+        next_path = self.knowledge_files.get(version)
+        if next_path is None:
+            return False, None
+        cache_key = (
+            version,
+            json.dumps(prev_state, sort_keys=True, separators=(',', ':')) if prev_state is not None else None,
+            json.dumps(next_state, sort_keys=True, separators=(',', ':')),
+            tuple(sorted(reaffirmed_ids)),
+            issued_sources,
+        )
+        if cache_key in self._plan_refs_cache:
+            return self._plan_refs_cache[cache_key]
+        proc = self._ensure_proc()
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(dict(
+            kind='validate_plan_refs',
+            nextPath=str(next_path),
+            prevWs=prev_state,
+            nextWs=next_state,
+            reaffirmedIds=sorted(reaffirmed_ids),
+            session=self.session,
+            indexedSources=list(self.indexed_sources),
+            availableSources=list(self.available_sources),
+            issuedSources=list(issued_sources),
+        )) + '\n')
+        proc.stdin.flush()
+        raw = proc.stdout.readline()
+        if not raw:
+            err = proc.stderr.read() if proc.stderr else ''
+            raise EvaluationError(f'plan reference validation failed: {err.strip()}')
+        parsed = json.loads(raw)
+        res = (bool(parsed.get('valid')), parsed.get('state') if isinstance(parsed.get('state'), dict) else None)
+        self._plan_refs_cache[cache_key] = res
+        return res
 
     def premise_notices(self, prev_version: int | None, target_version: int, revision: int,
                         *, state: dict | None = None,
@@ -1473,7 +1551,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     ordered_manifest_results = Counter()
     turn_result_counts: list[Counter] = []
     last_manifest_batch_by_logical: dict[str, tuple[tuple[str, int], ...]] = {}
-    real_bridge_text_after_manifest_seq: set[tuple[tuple[str, int], ...]] = set()
+    synthetic_bridge_next_by_logical: dict[str, dict | None] = {}
+    real_bridge_text_after_manifest_seq: dict[tuple[tuple[str, int], ...], dict | None] = {}
     recorded_ws_commits: dict[int, dict] = {}
     tool_starts = defaultdict(lambda: defaultdict(list))
     tool_results = defaultdict(lambda: defaultdict(list))
@@ -1697,7 +1776,9 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                 logical_for_narration = starts.get(request_id, {}).get('logical_request_id', request_id)
                 batch_seq = last_manifest_batch_by_logical.get(logical_for_narration)
                 if batch_seq is not None:
-                    real_bridge_text_after_manifest_seq.add(batch_seq)
+                    real_bridge_text_after_manifest_seq[batch_seq] = synthetic_bridge_next_by_logical.get(
+                        logical_for_narration
+                    )
         elif kind == 'context-estimate':
             estimates[request_id] = row
         elif kind == 'context-image-projection':
@@ -1786,8 +1867,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             removed_counts = Counter()
             for tc in turn_result_counts[:removed_turns]:
                 removed_counts.update(tc)
-            real_after_batches = set()
-            for seq_batch in real_bridge_text_after_manifest_seq:
+            real_after_batches = {}
+            for seq_batch, excluded_next in real_bridge_text_after_manifest_seq.items():
                 mapped = []
                 valid = True
                 for cid, seq_idx in seq_batch:
@@ -1797,7 +1878,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                         break
                     mapped.append((cid, occ))
                 if valid:
-                    real_after_batches.add(tuple(mapped))
+                    real_after_batches[tuple(mapped)] = excluded_next
         blocks, slots = decode_projection(attempt_rows[0].parts, content, requires_bridge=requires_bridge,
                                           ordered_results=ordered_results,
                                           real_assistant_after_batches=real_after_batches)
@@ -1829,13 +1910,11 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                         t_counts[res_cid] += 1
                     last_batch_seq = tuple(cur_seq)
             turn_result_counts.append(t_counts)
-            ends_with_user_notice = (
-                bool(attempt_rows[0].parts)
-                and attempt_rows[0].parts[-1].get('role') == 'user'
-                and attempt_rows[0].parts[-1].get('kind') != 'image'
-            )
-            if last_batch_seq is not None and isinstance(surviving[-1][-1], Batch) and not ends_with_user_notice:
+            if last_batch_seq is not None and isinstance(surviving[-1][-1], Batch):
                 last_manifest_batch_by_logical[logical] = last_batch_seq
+                synthetic_bridge_next_by_logical[logical] = (
+                    tail[0] if (surviving[-1][-1].bridge is not None and tail) else None
+                )
         retained_turns = count
         last_turn_request = request_id
 
@@ -2642,6 +2721,7 @@ def simulate(history, encodings, arm, calibration):
                     plan_accrued = accrued_active_decisions + 1
                     accrued_active_decisions = 0
                 eff_ws_by_ordinal: dict[int, dict | None] = {}
+                prev_ws_by_ordinal: dict[int, dict | None] = {}
                 if callable(ws_reader_fn) and isinstance(prev_ord, int) and isinstance(curr_ord, int) and curr_ord > prev_ord:
                     applied_plan_accrued = False
                     for ord_i in range(prev_ord + 1, curr_ord + 1):
@@ -2651,6 +2731,7 @@ def simulate(history, encodings, arm, calibration):
                         prev_step_ws = ws_reader_fn(ord_i - 1)
                         next_step_ws = ws_reader_fn(ord_i)
                         prev_eff_ws = carried_ws_state if (ws_diverged and carried_ws_state is not None) else prev_step_ws
+                        prev_ws_by_ordinal[ord_i] = prev_eff_ws
                         prev_act = _active_item(prev_eff_ws)
                         if ws_diverged and not ws_unreconstructable:
                             step_acc = plan_accrued if not applied_plan_accrued else 0
@@ -2699,23 +2780,44 @@ def simulate(history, encodings, arm, calibration):
                     break
             else:
                 eff_ws_by_ordinal = {}
+                prev_ws_by_ordinal = {}
                 accrued_active_decisions += 1
             if boundary.turn.update_plan_slots and (
                 ws_diverged or last_delivered_version != prev_recorded_version
             ):
                 plan_proj_fn = getattr(history.update_resolver, 'plan_projection', None)
+                validate_refs_fn = getattr(history.update_resolver, 'validate_plan_refs', None)
                 new_blocks = list(boundary.turn.blocks)
                 new_results = list(boundary.turn.results)
-                plan_failed = False
+                plan_fail_reason = None
                 for block_idx, batch_res_idx, flat_res_idx, up_ord, up_omitted, up_issued in boundary.turn.update_plan_slots:
                     arm_state = eff_ws_by_ordinal.get(up_ord) if up_ord is not None else None
+                    prev_arm_state = prev_ws_by_ordinal.get(up_ord) if up_ord is not None else None
+                    if last_delivered_version != prev_recorded_version:
+                        if not callable(validate_refs_fn) or arm_state is None or last_delivered_version is None:
+                            plan_fail_reason = 'diverged-update-plan-evidence'
+                            break
+                        valid_refs, validated_state = validate_refs_fn(
+                            last_delivered_version, prev_arm_state, arm_state,
+                            reaffirmed_ids=history.plan_reaffirmed_ids.get(up_ord, frozenset()),
+                            issued_sources=up_issued,
+                        )
+                        if not valid_refs or validated_state is None:
+                            plan_fail_reason = 'diverged-update-plan-evidence'
+                            break
+                        if validated_state != arm_state:
+                            arm_state = validated_state
+                            eff_ws_by_ordinal[up_ord] = arm_state
+                            ws_diverged = True
+                            if up_ord == last_ws_ordinal:
+                                carried_ws_state = arm_state
                     new_text = (
                         plan_proj_fn(last_delivered_version, arm_state, up_omitted, issued_sources=up_issued)
                         if callable(plan_proj_fn) and arm_state is not None and last_delivered_version is not None
                         else None
                     )
                     if new_text is None:
-                        plan_failed = True
+                        plan_fail_reason = 'diverged-update-plan-result'
                         break
                     orig_batch = new_blocks[block_idx]
                     orig_res = orig_batch.results[batch_res_idx]
@@ -2726,9 +2828,9 @@ def simulate(history, encodings, arm, calibration):
                     new_blocks[block_idx] = replace(orig_batch, results=updated_batch_results)
                     _, orig_imgs = new_results[flat_res_idx]
                     new_results[flat_res_idx] = (chars(new_text), orig_imgs)
-                if plan_failed:
+                if plan_fail_reason is not None:
                     indeterminate_from = boundary.request_id
-                    indeterminate_reason = 'diverged-update-plan-result'
+                    indeterminate_reason = plan_fail_reason
                     break
                 turns[-1] = replace(boundary.turn, blocks=new_blocks, results=new_results)
         if boundary.supersedes_pending_tail and notices and notices[-1].at == len(turns) and notices[-1].kind == 'tail':
