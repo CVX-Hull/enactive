@@ -517,6 +517,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
 
     content = defaultdict(list)
     ordered_results = defaultdict(list)
+    real_bridge_text_after_seq = set()
+    last_batch_seq_ids = None
     tool_starts = defaultdict(lambda: defaultdict(list))
     tool_results = defaultdict(lambda: defaultdict(list))
     narrations, cuts, estimates, images = {}, {}, {}, {}
@@ -546,16 +548,25 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
         if kind == 'tool-start':
             tool_starts[request_id][row['tool_call_id']].append(row)
         elif kind == 'tool-result':
-            tool_results[request_id][row['tool_call_id']].append(row)
+            cid = row['tool_call_id']
+            tool_results[request_id][cid].append(row)
             items = row['result'].get('content') or []
             if row['result'].get('isError'):
                 items = [{'type': 'text', 'text': 'MCP isError: true'}, *items]
             refs = tuple(image_ref(part) for part in items if part['type'] == 'image_reference')
-            ordered_results[row['tool_call_id']].append((refs, items))
+            seq_idx = len(ordered_results[cid])
+            ordered_results[cid].append((refs, items))
+            if last_batch_seq_ids is None or last_batch_seq_ids[0] != request_id:
+                last_batch_seq_ids = (request_id, [(cid, seq_idx)])
+            else:
+                last_batch_seq_ids[1].append((cid, seq_idx))
             if refs:
-                content[(row['tool_call_id'], refs)].append(items)
+                content[(cid, refs)].append(items)
         elif kind == 'assistant-text':
             narrations[request_id] = row
+            if row.get('text') == 'I have processed the tool results.' and last_batch_seq_ids is not None:
+                real_bridge_text_after_seq.add(tuple(last_batch_seq_ids[1]))
+            last_batch_seq_ids = None
         elif kind == 'context-estimate':
             estimates[request_id] = row
         elif kind == 'context-image-projection':
@@ -602,8 +613,25 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
             for attempt in attempts
         ]
         requires_bridge = bool(((route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
+        real_after_batches = None
+        if real_bridge_text_after_seq:
+            total_manifest = Counter(p['tool_call_id'] for p in attempt_rows[0].parts if p['kind'] == 'tool_result_text')
+            real_after_batches = set()
+            for seq_batch in real_bridge_text_after_seq:
+                mapped = []
+                valid = True
+                for cid, seq_idx in seq_batch:
+                    base_off = len(ordered_results[cid]) - total_manifest[cid]
+                    occ = seq_idx - base_off
+                    if occ < 0 or occ >= total_manifest[cid]:
+                        valid = False
+                        break
+                    mapped.append((cid, occ))
+                if valid:
+                    real_after_batches.add(tuple(mapped))
         blocks, slots = decode_projection(attempt_rows[0].parts, content, requires_bridge=requires_bridge,
-                                          ordered_results=ordered_results)
+                                          ordered_results=ordered_results,
+                                          real_assistant_after_batches=real_after_batches)
         head, surviving, tail = split_context(blocks, recorded_assistant_turns[removed_turns:])
         if not surviving:
             # Before the first assistant turn, the opening user message is

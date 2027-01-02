@@ -172,9 +172,11 @@ class Batch:
         return parts
 
 
-def decode_projection(parts, result_content, *, requires_bridge=None, ordered_results=None):
+def decode_projection(parts, result_content, *, requires_bridge=None, ordered_results=None,
+                      real_assistant_after_batches=None):
     """Rejoin each tool result with its images from the adapter's shared wrapper."""
     blocks, images = [], []
+    total_in_manifest = Counter(p['tool_call_id'] for p in parts if p['kind'] == 'tool_result_text')
     call_occurrence = Counter()
     seen_slots = set()
     end = 0
@@ -199,8 +201,15 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
         bridge = None
         if (requires_bridge is not False and end + 1 < len(parts)
                 and parts[end] == BRIDGE_PART and parts[end + 1].get('role') == 'user'):
-            bridge = parts[end]
-            end += 1
+            batch_sig = tuple((r.part['tool_call_id'], r.occurrence) for r in results)
+            is_real_narration = (
+                parts[end + 1] != IMAGE_HEADER_PART
+                and real_assistant_after_batches is not None
+                and batch_sig in real_assistant_after_batches
+            )
+            if not is_real_narration:
+                bridge = parts[end]
+                end += 1
         if end < len(parts) and parts[end] == IMAGE_HEADER_PART:
             end += 1
             by_call = defaultdict(list)
@@ -249,27 +258,29 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
 
                 seq = (ordered_results or {}).get(cid)
                 matched = None
-                if seq and len(seq) >= len(candidates):
-                    for start_off in range(len(seq) - len(candidates), -1, -1):
-                        window = seq[start_off:start_off + len(candidates)]
-                        run_iter = iter(runs)
-                        chosen = []
-                        ok = True
-                        for pos, (res, exp) in enumerate(zip(candidates, window)):
-                            exp_refs, _ = exp
-                            if len(exp_refs) == len(res.images):
-                                if not _matches(res, [], expected=exp):
-                                    ok = False
-                                    break
-                            else:
-                                run = next(run_iter, None)
-                                if run is None or not _matches(res, run, expected=exp):
-                                    ok = False
-                                    break
-                                chosen.append((pos, run))
-                        if ok and next(run_iter, None) is None:
-                            matched = chosen
-                            break
+                total_occ = total_in_manifest[cid]
+                if seq and len(seq) >= total_occ:
+                    # The manifest holds the newest `total_occ` surviving occurrences of `cid`;
+                    # bind each candidate directly by its manifest occurrence index.
+                    base_off = len(seq) - total_occ
+                    window = [seq[base_off + res.occurrence] for res in candidates]
+                    run_iter = iter(runs)
+                    chosen = []
+                    ok = True
+                    for pos, (res, exp) in enumerate(zip(candidates, window)):
+                        exp_refs, _ = exp
+                        if len(exp_refs) == len(res.images):
+                            if not _matches(res, [], expected=exp):
+                                ok = False
+                                break
+                        else:
+                            run = next(run_iter, None)
+                            if run is None or not _matches(res, run, expected=exp):
+                                ok = False
+                                break
+                            chosen.append((pos, run))
+                    if ok and next(run_iter, None) is None:
+                        matched = chosen
                 if matched is None:
                     def _assign(r_idx, c_idx, chosen):
                         if r_idx == len(runs):
@@ -840,6 +851,8 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
                             wire_encodings=wire_encodings)
     content = defaultdict(list)
     ordered_results = defaultdict(list)
+    real_bridge_text_after_seq = set()
+    last_batch_seq_ids = None
     rows = []
     previous, previous_sent, previous_omitted = [], set(), set()
     previous_id, previous_logical = None, None
@@ -864,9 +877,19 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
             if row['result'].get('isError'):
                 items = [{'type': 'text', 'text': 'MCP isError: true'}, *items]
             refs = tuple(image_ref(item) for item in items if item.get('type') == 'image_reference')
-            ordered_results[row['tool_call_id']].append((refs, items))
+            cid = row['tool_call_id']
+            seq_idx = len(ordered_results[cid])
+            ordered_results[cid].append((refs, items))
+            if last_batch_seq_ids is None or last_batch_seq_ids[0] != request_id:
+                last_batch_seq_ids = (request_id, [(cid, seq_idx)])
+            else:
+                last_batch_seq_ids[1].append((cid, seq_idx))
             if refs:
-                content[(row['tool_call_id'], refs)].append(items)
+                content[(cid, refs)].append(items)
+        elif event.type == 'assistant-text':
+            if row.get('text') == 'I have processed the tool results.' and last_batch_seq_ids is not None:
+                real_bridge_text_after_seq.add(tuple(last_batch_seq_ids[1]))
+            last_batch_seq_ids = None
         elif event.type == 'working-state-commit' and row.get('cause') == 'update_plan':
             plan_updates += 1
         if event.type != 'context-manifest' or request_id not in manifests:
@@ -895,8 +918,25 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         if cut_applied:
             briefing_tokens = cut['briefing_tokens']
         requires_bridge = bool(((route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
+        real_after_batches = None
+        if real_bridge_text_after_seq:
+            total_manifest = Counter(p['tool_call_id'] for p in observed if p['kind'] == 'tool_result_text')
+            real_after_batches = set()
+            for seq_batch in real_bridge_text_after_seq:
+                mapped = []
+                valid = True
+                for cid, seq_idx in seq_batch:
+                    base_off = len(ordered_results[cid]) - total_manifest[cid]
+                    occ = seq_idx - base_off
+                    if occ < 0 or occ >= total_manifest[cid]:
+                        valid = False
+                        break
+                    mapped.append((cid, occ))
+                if valid:
+                    real_after_batches.add(tuple(mapped))
         blocks, images = decode_projection(observed, content, requires_bridge=requires_bridge,
-                                           ordered_results=ordered_results)
+                                           ordered_results=ordered_results,
+                                           real_assistant_after_batches=real_after_batches)
         cut_removed_turns = (cut.get('removed_turns') or 0) if cut_applied else 0
         previous_block_history, next_result_id = assign_stable_result_ids(
             blocks, previous_block_history, next_result_id, cut_removed_turns=cut_removed_turns)

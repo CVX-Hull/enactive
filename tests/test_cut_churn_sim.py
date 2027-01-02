@@ -865,7 +865,30 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     assert len(same_text_slots) == 1
     evicted_same_text = replay_render(same_text_blocks, {image_slot_key(sent_img, 1)})
     assert evicted_same_text[0] == tr and evicted_same_text[1] != tr
+    # Two batches sharing call_id with image counts [[1, 0], [0, 1]] bind deterministically by manifest occurrence.
+    ordered_two_batches = {call_id: [
+        (key[1], content[key][0]), ((), [dict(type='text', text='ok')]),
+        ((), [dict(type='text', text='ok')]), (key[1], content[key][0]),
+    ]}
+    two_batch_parts = [
+        tr, tr, IMAGE_HEADER_PART, sent_img,
+        asst_turn,
+        tr, tr, IMAGE_HEADER_PART, sent_img,
+    ]
+    tb_blocks, _ = decode_projection(
+        two_batch_parts, content, requires_bridge=False, ordered_results=ordered_two_batches,
+    )
+    assert [[len(r.images) for r in b.results] for b in tb_blocks if hasattr(b, 'results')] == [[1, 0], [0, 1]]
+    # On a bridge-enabled route, genuine narration matching BRIDGE_PART text after a text-only batch
+    # is preserved as a separate assistant turn rather than swallowed as batch.bridge.
     user_after = text_part('user', 'text', 'notice')
+    real_narration_blocks, _ = decode_projection(
+        [tr, BRIDGE_PART, user_after], {}, requires_bridge=True,
+        real_assistant_after_batches={((call_id, 0),)},
+    )
+    assert len(real_narration_blocks) == 3
+    assert real_narration_blocks[0].bridge is None
+    assert real_narration_blocks[1] == BRIDGE_PART
     non_bridge_blocks, _ = decode_projection([tr, BRIDGE_PART, user_after], {}, requires_bridge=False)
     assert len(non_bridge_blocks) == 3
     assert non_bridge_blocks[0].bridge is None
