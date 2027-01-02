@@ -207,6 +207,13 @@ class NativeChannel:
                 fence['native_takeover_observed'] = True
             return fence
 
+    def automatic_fence_pause_id(self) -> str | None:
+        """Exact wire pause ID issued by an automatic receipt-timeout fence, never operator Pause."""
+        with self._condition, self._stop_origin_lock:
+            if self._stop_cause == 'receipt_timeout' and not self._native_takeover_observed:
+                return self._pause_id
+            return None
+
     def _fail(self, reason: str, *, cause: str = 'fault') -> None:
         with self._condition:
             if self._fault is None:

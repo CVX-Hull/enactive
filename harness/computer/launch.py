@@ -31,7 +31,7 @@ _STAGE_FIELDS = {
 }
 
 
-def _stage_segment(path: Path, session: str) -> tuple[int, str] | None:
+def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = None) -> tuple[int, str] | None:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
@@ -71,8 +71,12 @@ def _stage_segment(path: Path, session: str) -> tuple[int, str] | None:
                 common = {'ev', 'id', 'mono_ms', 'wall_ms'}
                 if event == 'claim' and row.get('stale') is True:
                     common.add('stale')
+                allowed_claim = (
+                    row.get('kind') in ('observe', 'input')
+                    or (row.get('kind') == 'pause' and allowed_pause_id is not None and row.get('id') == allowed_pause_id)
+                )
                 if (fields is None or set(row) != common | fields
-                        or (event == 'claim' and row['kind'] not in ('observe', 'input'))):
+                        or (event == 'claim' and not allowed_claim)):
                     raise ValueError('Unexpected or disqualifying stage event')
                 identity = row['id']
                 if not (event == 'fault' and identity is None) and (
@@ -85,10 +89,13 @@ def _stage_segment(path: Path, session: str) -> tuple[int, str] | None:
     return sequence, last
 
 
-def stage_takeover_free_through_exit(directory: Path, session: str) -> bool:
+def stage_takeover_free_through_exit(
+    directory: Path, session: str, *, allowed_pause_id: str | None = None,
+) -> bool:
     """Verify the retained stage segments and the native process's final, sticky proof."""
     try:
-        first, second = (_stage_segment(directory / f'bridge-stage-{index}.log', session)
+        first, second = (_stage_segment(directory / f'bridge-stage-{index}.log', session,
+                                        allowed_pause_id=allowed_pause_id)
                          for index in range(2))
         if first == (0, 'shutdown') and second is None:
             return True
@@ -266,11 +273,17 @@ class OwnedTarget:
                 result['native']=cleanup
                 result['native_absence_verified']=cleanup['process_absent'] and cleanup['group_absent']
                 result['normal_native_exit_zero']=cleanup['normal_exit_zero_before_forced_signal']
+                auto_pause_id = None
+                if self.channel is not None and hasattr(self.channel, 'automatic_fence_pause_id'):
+                    candidate = self.channel.automatic_fence_pause_id()
+                    if isinstance(candidate, str):
+                        auto_pause_id = candidate
                 result['native_takeover_free_through_exit'] = (
                     result['native_absence_verified'] and self.channel is not None
                     and 'channel_cleanup_error' not in result
                     and non_takeover_fence(self.channel.first_fence())
-                    and stage_takeover_free_through_exit(self.directory, self.session))
+                    and stage_takeover_free_through_exit(self.directory, self.session,
+                                                         allowed_pause_id=auto_pause_id))
         finally:
             try:
                 if self.console is not None:

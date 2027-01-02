@@ -200,3 +200,28 @@ def test_normal_exit_is_distinct_from_forced_owned_cleanup(tmp_path):
         assert receipt['signals'] and not receipt['normal_exit_zero_before_forced_signal']
     finally:
         if live.poll() is None:live.kill();live.wait(timeout=5)
+
+
+def test_stage_takeover_free_allows_wire_pause_claim_and_rejects_takeover(tmp_path):
+    session = 'a' * 32
+    req_id = 'b' * 32
+    (tmp_path / 'bridge-stage-0.log').write_text(
+        'enactive-bridge-stage {"ev":"segment","sequence":0,"dropped":0}\n'
+        f'enactive-bridge-stage {{"ev":"claim","id":"{req_id}","kind":"pause","rem_ms":5000,"cont_ms":15000,"mono_ms":10,"wall_ms":20}}\n'
+        f'enactive-bridge-stage {{"ev":"shutdown","session":"{session}","takeover":0,"gen":0,"dropped":0,"mono_ms":30,"wall_ms":40}}\n',
+        encoding='utf-8',
+    )
+    (tmp_path / 'bridge-stage-1.log').write_text('', encoding='utf-8')
+    # Unexpected or operator pause claim (not matching automatic fence ID) is rejected.
+    assert launch.stage_takeover_free_through_exit(tmp_path, session) is False
+    assert launch.stage_takeover_free_through_exit(tmp_path, session, allowed_pause_id='c' * 32) is False
+    # Exact automatic receipt-timeout fence pause ID is accepted when shutdown proves takeover=0.
+    assert launch.stage_takeover_free_through_exit(tmp_path, session, allowed_pause_id=req_id) is True
+
+    (tmp_path / 'bridge-stage-0.log').write_text(
+        'enactive-bridge-stage {"ev":"segment","sequence":0,"dropped":0}\n'
+        f'enactive-bridge-stage {{"ev":"takeover","id":"{req_id}","gen":1,"cause":"input","mono_ms":15,"wall_ms":25}}\n'
+        f'enactive-bridge-stage {{"ev":"shutdown","session":"{session}","takeover":1,"gen":1,"dropped":0,"mono_ms":30,"wall_ms":40}}\n',
+        encoding='utf-8',
+    )
+    assert launch.stage_takeover_free_through_exit(tmp_path, session, allowed_pause_id=req_id) is False
