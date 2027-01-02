@@ -840,6 +840,19 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     assert cut_preamble(history(), b_rec, 5, 0) == rec_preamble
     assert cut_preamble(history(), b_rec, 6, 0) != rec_preamble
 
+    # 6b4. Same-batch reused tool_call_id matches sent images to ordered occurrences, and
+    # decode_projection(..., requires_bridge=False) preserves genuine assistant BRIDGE_PART text.
+    same_batch_parts = [tr, tr, IMAGE_HEADER_PART, sent_img, sent_img]
+    sb_blocks, sb_slots = decode_projection(same_batch_parts, content, requires_bridge=False)
+    assert len(sb_blocks) == 1 and len(sb_blocks[0].results) == 2
+    assert len(sb_blocks[0].results[0].images) == 1 and len(sb_blocks[0].results[1].images) == 1
+    assert len(sb_slots) == 2
+    user_after = text_part('user', 'text', 'notice')
+    non_bridge_blocks, _ = decode_projection([tr, BRIDGE_PART, user_after], {}, requires_bridge=False)
+    assert len(non_bridge_blocks) == 3
+    assert non_bridge_blocks[0].bridge is None
+    assert non_bridge_blocks[1] == BRIDGE_PART
+
     # 6c. When an update_resolver supplies the counterfactual update on a skipped cut, simulation completes
     # and passes boundary.commit_ordinal (distinct from non-cut plan revision) for board lookup.
     resolved_calls = []

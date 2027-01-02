@@ -410,8 +410,13 @@ def assistant_chars(parts, starts, narration):
     text_bytes = sum(part['bytes'] for part in parts if part['kind'] == 'text')
     text = narration.get('text', '')
     size += chars(text) if text and len(text.encode()) == text_bytes else text_bytes
+    seen = Counter()
     for part in (part for part in parts if part['kind'] == 'tool_call'):
-        row = starts.get(part['tool_call_id'])
+        cid = part['tool_call_id']
+        rows = starts.get(cid)
+        idx = seen[cid]
+        seen[cid] += 1
+        row = rows[idx] if isinstance(rows, list) and idx < len(rows) else (rows if isinstance(rows, dict) else None)
         if row is None:
             size += part['bytes']
         else:
@@ -421,13 +426,17 @@ def assistant_chars(parts, starts, narration):
 
 def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings):
     operations, results, assistant = [], [], []
+    seen = Counter()
     for block in blocks:
         if not isinstance(block, Batch):
             assistant.append(block)
             continue
         for result in block.results:
             call_id = result.part['tool_call_id']
-            row = tool_results.get(call_id)
+            rows = tool_results.get(call_id)
+            idx = seen[call_id]
+            seen[call_id] += 1
+            row = rows[idx] if isinstance(rows, list) and idx < len(rows) else (rows if isinstance(rows, dict) else None)
             if row and row['tool'] in OPERATION_TOOLS:
                 operation = operation_from_result(row, actor)
                 if operation is not None:
@@ -506,7 +515,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
             deliveries[start.get('logical_request_id', request_id)].append(row)
 
     content = defaultdict(list)
-    tool_starts, tool_results = defaultdict(dict), defaultdict(dict)
+    tool_starts = defaultdict(lambda: defaultdict(list))
+    tool_results = defaultdict(lambda: defaultdict(list))
     narrations, cuts, estimates, images = {}, {}, {}, {}
     staged = {}
     revision = 0
@@ -532,9 +542,9 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
         request_id = row.get('request_id')
         kind = event.type
         if kind == 'tool-start':
-            tool_starts[request_id][row['tool_call_id']] = row
+            tool_starts[request_id][row['tool_call_id']].append(row)
         elif kind == 'tool-result':
-            tool_results[request_id][row['tool_call_id']] = row
+            tool_results[request_id][row['tool_call_id']].append(row)
             items = row['result'].get('content') or []
             refs = tuple(image_ref(part) for part in items if part['type'] == 'image_reference')
             if refs:
@@ -588,7 +598,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
                     actor.completions[attempt].fields if attempt in actor.completions else {})
             for attempt in attempts
         ]
-        blocks, slots = decode_projection(attempt_rows[0].parts, content)
+        requires_bridge = bool(((route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
+        blocks, slots = decode_projection(attempt_rows[0].parts, content, requires_bridge=requires_bridge)
         head, surviving, tail = split_context(blocks, recorded_assistant_turns[removed_turns:])
         if not surviving:
             # Before the first assistant turn, the opening user message is

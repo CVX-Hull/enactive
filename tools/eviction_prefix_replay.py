@@ -172,7 +172,7 @@ class Batch:
         return parts
 
 
-def decode_projection(parts, result_content):
+def decode_projection(parts, result_content, *, requires_bridge=None):
     """Rejoin each tool result with its images from the adapter's shared wrapper."""
     blocks, images = [], []
     call_occurrence = Counter()
@@ -197,14 +197,26 @@ def decode_projection(parts, result_content):
                 end += 1
             results.append(result)
         bridge = None
-        if end + 1 < len(parts) and parts[end] == BRIDGE_PART and parts[end + 1].get('role') == 'user':
+        if (requires_bridge is not False and end + 1 < len(parts)
+                and parts[end] == BRIDGE_PART and parts[end + 1].get('role') == 'user'):
             bridge = parts[end]
             end += 1
         if end < len(parts) and parts[end] == IMAGE_HEADER_PART:
             end += 1
-            by_call = {r.part['tool_call_id']: r for r in results}
+            by_call = defaultdict(list)
+            for r in results:
+                by_call[r.part['tool_call_id']].append(r)
+            call_cursor = defaultdict(int)
             while end < len(parts) and parts[end].get('state') == 'sent':
-                by_call[parts[end]['tool_call_id']].images.append(parts[end])
+                sent_part = parts[end]
+                cid = sent_part['tool_call_id']
+                candidates = by_call[cid]
+                cursor = call_cursor[cid]
+                while (cursor + 1 < len(candidates)
+                       and any(img['image_index'] >= sent_part['image_index'] for img in candidates[cursor].images)):
+                    cursor += 1
+                call_cursor[cid] = cursor
+                candidates[cursor].images.append(sent_part)
                 end += 1
         for result in results:
             result.images.sort(key=lambda p: p['image_index'])
@@ -810,7 +822,8 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         cut_applied = bool(cut and cut['outcome'] == 'cut' and not retry)
         if cut_applied:
             briefing_tokens = cut['briefing_tokens']
-        blocks, images = decode_projection(observed, content)
+        requires_bridge = bool(((route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
+        blocks, images = decode_projection(observed, content, requires_bridge=requires_bridge)
         cut_removed_turns = (cut.get('removed_turns') or 0) if cut_applied else 0
         previous_block_history, next_result_id = assign_stable_result_ids(
             blocks, previous_block_history, next_result_id, cut_removed_turns=cut_removed_turns)
