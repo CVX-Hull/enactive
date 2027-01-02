@@ -2511,3 +2511,96 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert pre_res['calibration']['complete'] is False
         assert pre_res['calibration']['recorded_held_back'] == {'uncovered': 1}
         assert pre_res['calibration']['recorded_pre_dispatch_stop']['request_ids'] == ['request-2']
+
+        # 61. Query hits ('hits'), issued source pins, and body-size pre-dispatch stops are preserved.
+        body_dir = Path(td) / 'body-size-stop' / 'actors' / 'actor-1'
+        body_dir.mkdir(parents=True)
+        sess_b = 'c' * 32
+        src_id = f'{sess_b}-1'
+        body_rows = [
+            dict(type='host-start', telemetry_version=HOST_TELEMETRY, actor_id='actor-1', session=sess_b,
+                 **{k: v for k, v in pre_route.items() if k != 'model'}),
+            dict(type='context-estimate', request_id='request-1', tokens=10, heuristic_tokens=10),
+            dict(type='request-start', request_id='request-1', logical_request_id='request-1',
+                 purpose='player', payload_bytes=100),
+            dict(type='context-manifest', request_id='request-1', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(pre_parts), parts=[dict(p, index=i) for i, p in enumerate(pre_parts)]),
+            dict(type='response-complete', request_id='request-1', purpose='player',
+                 usage_available=True, reported_cost_usd='0.0000175',
+                 usage=dict(cacheRead=0, cacheWrite=10, output=1, input=0)),
+            dict(type='tool-start', request_id='request-1', tool_call_id='call-q1',
+                 tool='player_knowledge_query', arguments=dict(query='water')),
+            dict(type='tool-result', request_id='request-1', tool_call_id='call-q1',
+                 tool='player_knowledge_query',
+                 result=dict(content=[dict(type='text', text=json.dumps(dict(
+                     hits=[dict(id='hit-a'), dict(id='hit-b'), dict(id='hit-c'), dict(id='hit-d')],
+                 )))])),
+            dict(type='tool-start', request_id='request-1', tool_call_id='call-o1',
+                 tool='computer_observe', arguments={}),
+            dict(type='tool-result', request_id='request-1', tool_call_id='call-o1',
+                 tool='computer_observe',
+                 result=dict(content=[dict(type='text', text='ok')],
+                             structuredContent=dict(
+                                 schema='player-computer-operation/2', kind='observe', status='completed',
+                                 operation_id=operation_id(1), actor_id='actor-1', session=sess_b,
+                                 source=dict(source_id=src_id, sha256='0' * 64),
+                             ))),
+            dict(type='context-estimate', request_id='request-2', tokens=20, heuristic_tokens=20),
+            dict(type='request-start', request_id='request-2', logical_request_id='request-2',
+                 purpose='player', payload_bytes=200),
+            dict(type='context-manifest', request_id='request-2', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(pre_parts) + 4, parts=[
+                     *[dict(p, index=i) for i, p in enumerate(pre_parts)],
+                     dict(text_part('assistant', 'tool_call', '{}'), tool_call_id='call-q1', tool='player_knowledge_query', index=2),
+                     dict(text_part('assistant', 'tool_call', '{}'), tool_call_id='call-o1', tool='computer_observe', index=3),
+                     dict(text_part('tool', 'tool_result_text', 'q'), tool_call_id='call-q1', tool='player_knowledge_query', index=4),
+                     dict(text_part('tool', 'tool_result_text', 'ok'), tool_call_id='call-o1', tool='computer_observe', index=5),
+                 ]),
+            dict(type='response-complete', request_id='request-2', purpose='player',
+                 usage_available=True, reported_cost_usd='0.0000175',
+                 usage=dict(cacheRead=0, cacheWrite=10, output=1, input=0)),
+            dict(type='context-estimate', request_id='request-3', tokens=30, heuristic_tokens=30),
+            dict(type='settled', spent_usd='0.000035', reason='body-size'),
+        ]
+        body_host = body_dir / 'host.jsonl'
+        body_host.write_text(''.join(json.dumps(r) + '\n' for r in body_rows), encoding='utf-8')
+        body_hist, body_enc = reconstruct(read_actor(body_host, pre_route, None))
+        assert body_hist.boundaries[1].recent_read_ids == ('hit-c', 'hit-b', 'hit-a')
+        assert body_hist.boundaries[1].issued_sources == (src_id,)
+        assert body_hist.unmatched_pre_dispatch_stop is not None
+        assert body_hist.unmatched_pre_dispatch_stop['stop_reason'] == 'body-size'
+        body_res = simulate(body_hist, body_enc, (59, 20), wm_cal)
+        assert body_res['calibration']['complete'] is False
+        assert body_res['calibration']['recorded_pre_dispatch_stop']['stop_reason'] == 'body-size'
+        # Real Node cut_briefing classifies an issued source pin as ok (not stale) when session & issued_sources match.
+        pin_dir = Path(td) / 'source-pin-check'
+        pin_dir.mkdir()
+        from tools.knowledge_export import empty as empty_knowledge
+        k_doc = dict(
+            empty_knowledge(),
+            version='v1', commit='0' * 40, repository_id='1' * 40,
+            coverage=dict(schema='curator-coverage/2', session=sess_b, actor='actor-1', last_step=1),
+        )
+        k_path = pin_dir / 'v1.json'
+        k_path.write_text(json.dumps(k_doc), encoding='utf-8')
+        ws_pin = dict(
+            schema='player-working-state/3', revision=1, cut_count=0, active_unchanged_cuts=0,
+            situation='Watching door.', recent_closed=[],
+            items=[dict(
+                id='p1', title='Watch', status='active', next_action='Look',
+                done_when='Clear', ready_when=None, parked_at_cut=None,
+                progress=dict(decisions=0, rewrites=0, cuts=0),
+                refs=[dict(kind='source_id', id=src_id, label='door frame')],
+            )],
+        )
+        ws_path = pin_dir / 'v1-ws.json'
+        ws_path.write_text(json.dumps(ws_pin), encoding='utf-8')
+        pin_resolver = SnapshotUpdateResolver({1: k_path}, {1: ws_path}, session=sess_b)
+        try:
+            _, b_stale = pin_resolver.cut_briefing(1, 1, 1, issued_sources=())
+            _, b_ok = pin_resolver.cut_briefing(1, 1, 1, issued_sources=(src_id,))
+            assert b_stale is not None and b_ok is not None
+            assert b_stale['working_state']['items'][0]['refs'][0]['premise'] == 'stale'
+            assert b_ok['working_state']['items'][0]['refs'][0]['premise'] == 'ok'
+        finally:
+            pin_resolver.close()

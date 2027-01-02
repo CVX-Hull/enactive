@@ -223,6 +223,7 @@ class Boundary:
     supersedes_pending_tail: bool = False
     recent_intents: tuple[str, ...] = ()
     recent_read_ids: tuple[str, ...] = ()
+    issued_sources: tuple[str, ...] = ()
 
 
 @dataclass
@@ -254,9 +255,19 @@ const knowledgePath = process.env.SIM_KNOWLEDGE_MJS;
 const wsPath = process.env.SIM_WS_MJS;
 const { updateDelivery, cutKnowledge, openingBriefing } = await import(pathToFileURL(knowledgePath).href);
 const {
-  boardEvidence, boardSeeds, diffPremiseEvaluations, emptyWorkingState,
+  boardEvidence, boardSeeds, classifySourcePins, diffPremiseEvaluations, emptyWorkingState,
   evaluateWorkingState, advanceWorkingStateCut, WorkingStateError,
 } = await import(pathToFileURL(wsPath).href);
+const makeEvidence = (target, req) => {
+  const issued = new Set(Array.isArray(req.issuedSources) ? req.issuedSources : []);
+  const indexed = new Set([...(Array.isArray(req.indexedSources) ? req.indexedSources : []), ...issued]);
+  const available = new Set([...(Array.isArray(req.availableSources) ? req.availableSources : []), ...issued]);
+  const classified = classifySourcePins(indexed, {
+    session: typeof req.session === 'string' ? req.session : '',
+    issued, indexed, available, knowledge: target,
+  });
+  return boardEvidence(target, classified.retrievable, classified.provenance);
+};
 const formatPremiseNotice = (event) => {
   const labels = {
     'premise-degraded': 'Active premise degraded for',
@@ -311,7 +322,7 @@ for await (const line of rl) {
       recentIntents: Array.isArray(req.recentIntents) ? req.recentIntents : [],
       recentReadIds: Array.isArray(req.recentReadIds) ? req.recentReadIds : [],
       workingState: targetWs && Array.isArray(targetWs.items) ? targetWs : emptyWorkingState(),
-      evidence: boardEvidence(next),
+      evidence: makeEvidence(next, req),
     });
     let briefingPayload = null;
     const lines = typeof briefing.text === 'string' ? briefing.text.split('\\n') : [];
@@ -335,8 +346,8 @@ for await (const line of rl) {
       process.stdout.write(JSON.stringify({ notices: [] }) + '\\n');
     } else {
       const events = diffPremiseEvaluations(
-        evaluateWorkingState(targetWs, boardEvidence(prev)),
-        evaluateWorkingState(targetWs, boardEvidence(next)),
+        evaluateWorkingState(targetWs, makeEvidence(prev, req)),
+        evaluateWorkingState(targetWs, makeEvidence(next, req)),
       ).map(formatPremiseNotice);
       process.stdout.write(JSON.stringify({ notices: events }) + '\\n');
     }
@@ -355,15 +366,19 @@ class SnapshotUpdateResolver:
     """Reconstruct host.mjs updateDelivery notices from sealed delivered-knowledge/7 snapshots."""
 
     def __init__(self, knowledge_files: dict[int, Path], working_state_files: dict[int, Path],
-                 *, opening_ordinal: int = 0):
+                 *, opening_ordinal: int = 0, session: str = '',
+                 indexed_sources: tuple[str, ...] = (), available_sources: tuple[str, ...] = ()):
         self.knowledge_files = dict(knowledge_files)
         self.working_state_files = dict(working_state_files)
         self.opening_ordinal = opening_ordinal
+        self.session = session
+        self.indexed_sources = tuple(indexed_sources)
+        self.available_sources = tuple(available_sources)
         self._cache: dict[tuple[int, int, int], tuple[list, tuple] | None] = {}
         self._changes_since_cache: dict[tuple, dict | None] = {}
         self._cut_briefing_chars_cache: dict[tuple, int | None] = {}
         self._cut_briefing_payload_cache: dict[tuple, dict | None] = {}
-        self._premise_notices_cache: dict[tuple[int, int, int], list[tuple[str, str]] | None] = {}
+        self._premise_notices_cache: dict[tuple, list[tuple[str, str]] | None] = {}
         self._ws_cache: dict[int, dict | None] = {}
         self._ws_cause_cache: dict[int, str | None] = {}
         self._ws_cut_cache: dict[tuple[int, int], tuple[bool, dict | None]] = {}
@@ -428,7 +443,26 @@ class SnapshotUpdateResolver:
         elif run_ws.is_file():
             opening_ordinal = _ws_ordinal(run_ws)
             working_state_files.setdefault(opening_ordinal, run_ws)
-        return cls(knowledge_files, working_state_files, opening_ordinal=opening_ordinal)
+        session = ''
+        indexed_sources: tuple[str, ...] = ()
+        available_sources: tuple[str, ...] = ()
+        avail_path = directory / 'source-availability.json'
+        if avail_path.is_file():
+            try:
+                avail_doc = json.loads(avail_path.read_text(encoding='utf-8'))
+                if isinstance(avail_doc, dict):
+                    if isinstance(avail_doc.get('session'), str):
+                        session = avail_doc['session']
+                    if isinstance(avail_doc.get('indexed'), list):
+                        indexed_sources = tuple(s for s in avail_doc['indexed'] if isinstance(s, str))
+                    if isinstance(avail_doc.get('available'), list):
+                        available_sources = tuple(s for s in avail_doc['available'] if isinstance(s, str))
+            except (OSError, ValueError):
+                pass
+        return cls(
+            knowledge_files, working_state_files, opening_ordinal=opening_ordinal,
+            session=session, indexed_sources=indexed_sources, available_sources=available_sources,
+        )
 
     def _ensure_proc(self) -> subprocess.Popen:
         if self._proc is None or self._proc.poll() is not None:
@@ -508,13 +542,14 @@ class SnapshotUpdateResolver:
 
     def _cut_knowledge(self, prev_version: int | None, target_version: int, revision: int,
                        *, state: dict | None = None, recent_intents: tuple[str, ...] = (),
-                       recent_read_ids: tuple[str, ...] = ()) -> tuple[dict | None, int | None, dict | None]:
+                       recent_read_ids: tuple[str, ...] = (),
+                       issued_sources: tuple[str, ...] = ()) -> tuple[dict | None, int | None, dict | None]:
         prev_key = -1 if prev_version is None else prev_version
         state_key = (
             json.dumps(state, sort_keys=True, separators=(',', ':'))
             if state is not None else None
         )
-        cache_key = (prev_key, target_version, revision, state_key, recent_intents, recent_read_ids)
+        cache_key = (prev_key, target_version, revision, state_key, recent_intents, recent_read_ids, issued_sources)
         if cache_key in self._cut_briefing_payload_cache:
             return (
                 self._changes_since_cache.get(cache_key),
@@ -537,6 +572,10 @@ class SnapshotUpdateResolver:
             wsPath=str(ws_path) if ws_path is not None else None,
             recentIntents=list(recent_intents),
             recentReadIds=list(recent_read_ids),
+            session=self.session,
+            indexedSources=list(self.indexed_sources),
+            availableSources=list(self.available_sources),
+            issuedSources=list(issued_sources),
         )
         if state is not None:
             payload['wsState'] = state
@@ -559,38 +598,45 @@ class SnapshotUpdateResolver:
 
     def changes_since(self, prev_version: int | None, target_version: int, revision: int,
                       *, state: dict | None = None, recent_intents: tuple[str, ...] = (),
-                      recent_read_ids: tuple[str, ...] = ()) -> dict | None:
+                      recent_read_ids: tuple[str, ...] = (),
+                      issued_sources: tuple[str, ...] = ()) -> dict | None:
         prev_key = -1 if prev_version is None else prev_version
         if prev_key == target_version:
             return {}
         return self._cut_knowledge(
             prev_version, target_version, revision,
             state=state, recent_intents=recent_intents, recent_read_ids=recent_read_ids,
+            issued_sources=issued_sources,
         )[0]
 
     def cut_briefing_chars(self, prev_version: int | None, target_version: int, revision: int,
                            *, state: dict | None = None, recent_intents: tuple[str, ...] = (),
-                           recent_read_ids: tuple[str, ...] = ()) -> int | None:
+                           recent_read_ids: tuple[str, ...] = (),
+                           issued_sources: tuple[str, ...] = ()) -> int | None:
         return self._cut_knowledge(
             prev_version, target_version, revision,
             state=state, recent_intents=recent_intents, recent_read_ids=recent_read_ids,
+            issued_sources=issued_sources,
         )[1]
 
     def cut_briefing(self, prev_version: int | None, target_version: int, revision: int,
                      *, state: dict | None = None, recent_intents: tuple[str, ...] = (),
-                     recent_read_ids: tuple[str, ...] = ()) -> tuple[int | None, dict | None]:
+                     recent_read_ids: tuple[str, ...] = (),
+                     issued_sources: tuple[str, ...] = ()) -> tuple[int | None, dict | None]:
         _, b_chars, b_payload = self._cut_knowledge(
             prev_version, target_version, revision,
             state=state, recent_intents=recent_intents, recent_read_ids=recent_read_ids,
+            issued_sources=issued_sources,
         )
         return b_chars, b_payload
 
     def premise_notices(self, prev_version: int | None, target_version: int, revision: int,
-                        *, state: dict | None = None) -> list[tuple[str, str]] | None:
+                        *, state: dict | None = None,
+                        issued_sources: tuple[str, ...] = ()) -> list[tuple[str, str]] | None:
         prev_key = -1 if prev_version is None else prev_version
         if prev_key == target_version:
             return []
-        cache_key = (prev_key, target_version, revision)
+        cache_key = (prev_key, target_version, revision, issued_sources)
         if state is None and cache_key in self._premise_notices_cache:
             return self._premise_notices_cache[cache_key]
         prev_path = self.knowledge_files.get(prev_key)
@@ -607,6 +653,10 @@ class SnapshotUpdateResolver:
             prevPath=str(prev_path), nextPath=str(next_path),
             wsPath=str(ws_path) if ws_path is not None else None,
             wsState=state,
+            session=self.session,
+            indexedSources=list(self.indexed_sources),
+            availableSources=list(self.available_sources),
+            issuedSources=list(issued_sources),
         )) + '\n')
         proc.stdin.flush()
         raw = proc.stdout.readline()
@@ -1108,6 +1158,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     plan_reaffirmed_ids = {}
     recent_calls: list[str] = []
     recent_reads: list[str] = []
+    issued_sources: list[str] = []
+    issued_sources_set: set[str] = set()
     read_id_re = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
     terminal_stop_reason: str | None = None
     route = actor.route
@@ -1165,7 +1217,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             if not is_err and tname in ('player_knowledge_read', 'player_knowledge_query'):
                 src_obj = rec_obj if isinstance(rec_obj, dict) else parsed_text
                 if isinstance(src_obj, dict):
-                    read_rows = src_obj.get('records') if tname == 'player_knowledge_read' else src_obj.get('results')
+                    read_rows = src_obj.get('records') if tname == 'player_knowledge_read' else src_obj.get('hits')
                     if isinstance(read_rows, list):
                         limit_n = 8 if tname == 'player_knowledge_read' else 3
                         for item_row in reversed(read_rows[:limit_n]):
@@ -1176,6 +1228,39 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                                 recent_reads.append(rid)
                                 if len(recent_reads) > 8:
                                     recent_reads.pop(0)
+            if not is_err:
+                src_origin = rec_obj if isinstance(rec_obj, dict) else parsed_text
+                issued_id = None
+                if (tname == 'player_source' and isinstance(src_origin, dict)
+                        and src_origin.get('schema') == 'player-source-read/1'
+                        and src_origin.get('status') == 'available'):
+                    cand_sid = src_origin.get('source_id')
+                    if isinstance(cand_sid, str) and cand_sid:
+                        issued_id = cand_sid
+                elif (tname in ('computer_input', 'computer_observe', 'computer_result')
+                      and isinstance(src_origin, dict)
+                      and src_origin.get('schema') == 'player-computer-operation/2'
+                      and src_origin.get('status') == 'completed'):
+                    src_meta = src_origin.get('source')
+                    if isinstance(src_meta, dict) and isinstance(src_meta.get('source_id'), str) and src_meta['source_id']:
+                        issued_id = src_meta['source_id']
+                if issued_id is None and refs:
+                    if ((tname == 'player_source' and isinstance(src_origin, dict)
+                         and src_origin.get('schema') == 'player-source-read/1'
+                         and src_origin.get('status') == 'available')
+                        or (tname in ('computer_input', 'computer_observe', 'computer_result')
+                            and isinstance(src_origin, dict)
+                            and src_origin.get('schema') == 'player-computer-operation/2'
+                            and src_origin.get('status') == 'completed')):
+                        for part in items:
+                            if isinstance(part, dict) and part.get('type') == 'image_reference':
+                                cand_sid = part.get('source_id')
+                                if isinstance(cand_sid, str) and cand_sid:
+                                    issued_id = cand_sid
+                                    break
+                if issued_id is not None and issued_id not in issued_sources_set:
+                    issued_sources_set.add(issued_id)
+                    issued_sources.append(issued_id)
             completed_op = (
                 tname in ('computer_observe', 'computer_input')
                 and isinstance(rec_obj, dict)
@@ -1256,7 +1341,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         elif kind == 'context-cut':
             cuts[request_id] = row
         elif kind in ('host-end', 'settled') and row.get('reason') in (
-            'context-image-limit', 'context-capacity', 'context-projection-failed',
+            'context-image-limit', 'context-capacity', 'context-projection-failed', 'body-size',
         ):
             terminal_stop_reason = row['reason']
         elif kind == 'working-state-commit':
@@ -1492,6 +1577,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             supersedes_pending_tail=supersedes_pending_tail,
             recent_intents=tuple(recent_calls),
             recent_read_ids=tuple(recent_reads),
+            issued_sources=tuple(issued_sources),
         ))
         pending_refused_candidates.clear()
         if is_recorded_cut:
@@ -1751,9 +1837,18 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
                 state=post_cut_ws,
                 recent_intents=boundary.recent_intents,
                 recent_read_ids=boundary.recent_read_ids,
+                issued_sources=boundary.issued_sources,
             )
         except TypeError:
-            return fn(prev_v, cur_v, rev)
+            try:
+                return fn(
+                    prev_v, cur_v, rev,
+                    state=post_cut_ws,
+                    recent_intents=boundary.recent_intents,
+                    recent_read_ids=boundary.recent_read_ids,
+                )
+            except TypeError:
+                return fn(prev_v, cur_v, rev)
 
     effective_changes_since = boundary.changes_since
     effective_briefing_chars = None
@@ -2338,7 +2433,13 @@ def simulate(history, encodings, arm, calibration):
         def resolve_candidate_premises(prev_ver, target_ver):
             premise_fn = getattr(history.update_resolver, 'premise_notices', None)
             if callable(premise_fn):
-                return premise_fn(prev_ver, target_ver, ws_lookup, state=carried_ws_state)
+                try:
+                    return premise_fn(
+                        prev_ver, target_ver, ws_lookup,
+                        state=carried_ws_state, issued_sources=boundary.issued_sources,
+                    )
+                except TypeError:
+                    return premise_fn(prev_ver, target_ver, ws_lookup, state=carried_ws_state)
             board_now = carried_ws_state if carried_ws_state is not None else (
                 ws_reader_fn(ws_lookup) if callable(ws_reader_fn) else None
             )
