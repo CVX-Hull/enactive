@@ -3757,17 +3757,39 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             finally:
                 kv_nl.close()
         # A malformed duplicate v1 row after a valid v1 row does NOT erase the already-verified v1,
-        # deeply nested RecursionError rows are rejected independently without aborting replay,
-        # and rows exceeding host.mjs INPUT_LIMIT_BYTES (1,048,576 bytes incl. LF) are rejected.
-        nested_bad = (b'[' * 2000) + (b']' * 2000)
+        # RecursionError on a ledger row between two valid versions is skipped independently so BOTH
+        # versions resolve, and rows exceeding host.mjs INPUT_LIMIT_BYTES (1,048,576 bytes incl. LF) are rejected.
+        kv_v2 = dict(empty_knowledge(), version='v2', commit='4' * 40, repository_id='2' * 40)
+        kv_v2_bytes = json.dumps(kv_v2, separators=(',', ':')).encode('utf-8')
+        (kv_kdir / 'v2.json').write_bytes(kv_v2_bytes)
+        kv_entry_v2 = dict(
+            schema='knowledge-update-entry/1', version='v2', commit='4' * 40,
+            repository_id='2' * 40, file='knowledge/v2.json', sha256=sha256(kv_v2_bytes).hexdigest(),
+            coverage=kv_v2.get('coverage'),
+        )
+        recursion_sentinel = '{"trigger":"recursion-error"}'
         (kv_actor / 'knowledge-updates.jsonl').write_bytes(
             (json.dumps(kv_entry) + '\n').encode('utf-8')
-            + nested_bad + b'\n'
-            + (json.dumps(dict(kv_entry, extra='bad')) + '\n').encode('utf-8'),
+            + (recursion_sentinel + '\n').encode('utf-8')
+            + (json.dumps(dict(kv_entry, extra='bad')) + '\n').encode('utf-8')
+            + (json.dumps(kv_entry_v2) + '\n').encode('utf-8'),
         )
-        kv_dup = SnapshotUpdateResolver.from_actor_dir(kv_actor)
+        real_json_loads = json.loads
+        triggered_recursion = []
+
+        def _loads_with_recursion(text, *args, **kwargs):
+            if text == recursion_sentinel:
+                triggered_recursion.append(True)
+                raise RecursionError('simulated deep json')
+            return real_json_loads(text, *args, **kwargs)
+
+        import tools.cut_churn_sim as _ccs_mod
+        with patch.object(_ccs_mod.json, 'loads', side_effect=_loads_with_recursion):
+            kv_dup = SnapshotUpdateResolver.from_actor_dir(kv_actor)
         try:
+            assert triggered_recursion == [True]
             assert kv_dup._knowledge_path(1) == kv_kdir / 'v1.json'
+            assert kv_dup._knowledge_path(2) == kv_kdir / 'v2.json'
         finally:
             kv_dup.close()
         padded_row = (json.dumps(kv_entry) + (' ' * 1_048_576) + '\n').encode('utf-8')
