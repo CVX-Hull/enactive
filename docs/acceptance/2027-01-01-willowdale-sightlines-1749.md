@@ -21,7 +21,7 @@ remains open for the owner’s viewing verdict.
 
 ## What moved and what stayed still
 
-The final film uses 167 distinct game images from the same two sessions,
+The final film uses 167 game captures (165 unique image hashes) from the same two sessions,
 plus ten other visual receipts. These are selected observations with gaps
 between them. The episode contains 64 shots, including six illustrations.
 The compositor classifies 74.3% of the running time as raw gameplay.
@@ -36,7 +36,7 @@ A moving camera does not mean that the underlying game changed.
 | 2:30–2:45 | The refrigerator pickup (30256), jug capacity (30392) and available water (30488) establish the larger batch. The exact pour into the jug is missing. The edit relies on the return trip and the game’s counts. |
 | 2:45–3:21 | The camera compensates for a one-tile shift as the batch starts. The fire fails. A wide view keeps the dining area and fireplace together, then tightens for the relight. The 94% prompt (31492) and jug with 15 clean portions (31765) precede the fireside illustration. |
 | 3:36–3:51 | Start close for the fuel reading. Open from 496 to 608 source pixels across to keep the car, sapling and stopping distance visible. Hold that relationship through Terra’s brake decision and the stop. |
-| 4:22–5:05 | The line goes in during daylight. Darkness and a moonlit illustration establish elapsed time. The fishing log and fresh perch resolve the catch. The supper illustration lasts 9.90 s from 4:54.63, including about 2.53 s after the narration ends. |
+| 4:22–5:05 | The line goes in during daylight. Darkness and the crescent moon establish elapsed time. The illustration shows a fish at 4:30, previewing the outcome. Only the game log around 4:43 identifies the fresh yellow perch. The supper illustration lasts 9.90 s from 4:54.63, including about 2.53 s after the narration ends. |
 | 5:05–5:38 | Wake, make the reach weapon and return to Kayleen’s request. The last illustration holds through the final words and trailing ambience. |
 
 The median minimum width of a gameplay camera view rose from 496 to 544
@@ -155,10 +155,14 @@ plan and WAV reproduced byte for byte offline after staging removal.
 See `episode/README.md` for the original workspace, fonts and external
 asset requirements. The following checks use the repository root with
 the compiler sources from `9aafe568` and the original sealed dependencies.
+For clarity, the README’s compiler check has two parts. The Git comparison
+below uses `compiler.txt` to identify the commit. The separate
+`compare.py` check hashes the 19 Python sources against `render.sha256`.
 
 ```sh
 export PYTHONPATH=.
 study=.runtime/evidence/m20-willowdale-sightlines-1749
+git diff --exit-code "$(cat "$study/episode/release/compiler.txt")" -- tools/story_video
 for cut in comparison firelight episode
 do
   .venv/bin/python -B "$study/$cut/report.py"
