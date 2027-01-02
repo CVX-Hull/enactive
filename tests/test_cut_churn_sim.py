@@ -1640,11 +1640,11 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert sup_calls == [(1, 2)]
         assert sup_res['reconstructed_counterfactual_updates'] == 1
 
-        # 32. Equal cut counts after a shifted cut across an update_plan do NOT clear divergence; a near-capacity
-        # board marks indeterminate instead of resuming from the mismatched recorded board.
+        # 32. Unreconstructable update_plan commit after a shifted cut marks indeterminate instead of
+        # falling back to the mismatched recorded board.
         class ShiftedPlanResolver:
             def working_state(self, ordinal):
-                return ok_ws
+                return ok_ws if ordinal == 2 else None
             def commit_cause(self, ordinal):
                 return 'update_plan' if ordinal == 2 else 'cut'
             def advance_working_state_cut(self, ordinal, accrued=0, *, state=None):
@@ -1728,3 +1728,49 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             ws_u0.close()
         assert u1_res['cuts'] == {'rescue': 1} and u0_res['cuts'] == {'rescue': 1}
         assert u1_res['prompt_tokens']['mean'] > u0_res['prompt_tokens']['mean']
+
+        # 35. Occurrence decoder handles monotonically increasing sent image indices split across two
+        # reused-call-ID results (occ 0 sends index 0; occ 1 omits index 0 and sends index 1).
+        cid_split = 'reused-split'
+        img0_sent = dict(role='user', kind='image', state='sent', tool_call_id=cid_split, image_index=0,
+                         media_type='image/png', sha256='0' * 64, bytes=100, source_sha256='1' * 64, source_bytes=75)
+        img0_omit = dict(role='tool', kind='image', state='omitted', tool_call_id=cid_split, image_index=0,
+                         media_type='image/png', sha256=None, bytes=0, source_sha256='1' * 64, source_bytes=75)
+        img1_sent = dict(role='user', kind='image', state='sent', tool_call_id=cid_split, image_index=1,
+                         media_type='image/png', sha256='2' * 64, bytes=120, source_sha256='3' * 64, source_bytes=90)
+        items_occ0 = [dict(type='text', text='first'), dict(type='image_reference', image_index=0, sha256='1' * 64, bytes=75)]
+        items_occ1 = [
+            dict(type='text', text='second'),
+            dict(type='image_reference', image_index=0, sha256='1' * 64, bytes=75),
+            dict(type='image_reference', image_index=1, sha256='3' * 64, bytes=90),
+        ]
+        from tools.eviction_prefix_replay import Result, image_slot_key
+        tr_occ0 = dict(text_part('tool', 'tool_result_text', 'first'), tool_call_id=cid_split)
+        tr_occ1 = Result(
+            dict(text_part('tool', 'tool_result_text', ''), tool_call_id=cid_split),
+            [img0_omit, img1_sent], items_occ1, 1,
+        ).render({image_slot_key(img0_omit, 1)})[0][0]
+        split_parts = [tr_occ0, tr_occ1, img0_omit, IMAGE_HEADER_PART, img0_sent, img1_sent]
+        split_ordered = {
+            cid_split: [
+                (((0, '1' * 64, 75),), items_occ0),
+                (((0, '1' * 64, 75), (1, '3' * 64, 90)), items_occ1),
+            ],
+        }
+        split_blocks, split_slots = decode_projection(split_parts, {}, requires_bridge=False, ordered_results=split_ordered)
+        assert len(split_slots) == 3
+        assert [len(r.images) for r in split_blocks[0].results] == [1, 2]
+        assert split_blocks[0].results[0].images[0]['image_index'] == 0
+        assert [p['image_index'] for p in split_blocks[0].results[1].images] == [0, 1]
+
+        # 36. Reconciling a recorded update_plan across a diverged cut preserves the simulated arm's exact cut counters.
+        from tools.cut_churn_sim import _reconcile_update_plan_state
+        rec_before = _active_board(1)
+        rec_after = {**_active_board(1), 'revision': 3, 'situation': 'updated situation'}
+        carried_zero = _active_board(0)
+        reconciled = _reconcile_update_plan_state(carried_zero, rec_before, rec_after, 3)
+        assert reconciled is not None
+        assert reconciled['cut_count'] == 0 and reconciled['active_unchanged_cuts'] == 0
+        assert reconciled['situation'] == 'updated situation'
+        assert reconciled['items'][0]['progress']['cuts'] == 0
+        assert reconciled['items'][0]['progress']['decisions'] == 5

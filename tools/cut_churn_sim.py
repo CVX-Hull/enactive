@@ -62,10 +62,6 @@ CUT_BRIEFING_SNIPPET_CHARS = 240
 CACHE_FIELDS = ('cacheRead', 'cacheWrite')
 ACTIVE_UNCHANGED_REVIEW_CUTS = 2
 ACTIVE_SPAN_REVIEW_CUTS = 4
-# Upper bound for serialized working-state bytes where cut-timing divergence across a recorded
-# update_plan cannot overflow WORKING_STATE_MAX_BYTES (16,384): reserves 6 * 1,040 B for worst-case
-# JSON-escaped recent_closed rows plus 21 * 16 B for integer counters.
-WORKING_STATE_SAFE_DIVERGED_BYTES = 9_800
 
 
 @dataclass(frozen=True)
@@ -539,6 +535,73 @@ def capacity_warning_line(room, *, first, has_handoff, control_active=False, has
     support = ('No text summarization or history restoration is available.' if has_cut
                else 'No compaction or history restoration is available.')
     return f'Host context capacity is approaching. {wrap_up} {support} About {room} tokens of room remain before the host must stop.'
+
+
+def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, accrued: int) -> dict | None:
+    """Apply a recorded update_plan transition (prev_rec -> next_rec) onto a counterfactual arm's carried board."""
+    if not all(isinstance(d, dict) and isinstance(d.get('items'), list) and 'cut_count' in d and 'revision' in d
+               for d in (carried, prev_rec, next_rec)):
+        return None
+    cut_count = carried['cut_count']
+    carried_by_id = {item['id']: item for item in carried['items'] if isinstance(item, dict) and 'id' in item}
+    prev_by_id = {item['id']: item for item in prev_rec['items'] if isinstance(item, dict) and 'id' in item}
+    items = []
+    for item in next_rec['items']:
+        iid = item['id']
+        prior = carried_by_id.get(iid)
+        prev_item = prev_by_id.get(iid)
+        parked = item['status'] == 'parked'
+        if prior is not None:
+            parked_at = (prior['parked_at_cut'] if prior.get('parked_at_cut') is not None else cut_count) if parked else None
+            prior_prog = prior['progress']
+            rewrite_delta = (
+                item['progress']['rewrites'] - prev_item['progress']['rewrites']
+                if prev_item is not None else 0
+            )
+            prog = dict(
+                decisions=prior_prog['decisions'] + (accrued if prior['status'] == 'active' else 0),
+                rewrites=prior_prog['rewrites'] + max(0, rewrite_delta),
+                cuts=prior_prog['cuts'],
+            )
+        else:
+            parked_at = cut_count if parked else None
+            prog = dict(decisions=0, rewrites=0, cuts=0)
+        items.append({**item, 'parked_at_cut': parked_at, 'progress': prog})
+    kept_ids = {item['id'] for item in items}
+    next_zero = {row['id']: row for row in next_rec.get('recent_closed', ()) if row.get('cut_age') == 0}
+    newly_closed = [
+        next_zero[item['id']] if item['id'] in next_zero
+        else dict(id=item['id'], text=item['text'], closed_as='omitted', cut_age=0)
+        for item in carried['items']
+        if item['id'] not in kept_ids
+    ]
+    newly_closed.sort(key=lambda r: int(r['id'][1:]), reverse=True)
+    recent_closed = (newly_closed + list(carried.get('recent_closed', ())))[:6]
+    next_active = next((it for it in items if it['status'] == 'active'), None)
+    prev_rec_active = next((it for it in prev_rec['items'] if it.get('status') == 'active'), None)
+    next_rec_active = next((it for it in next_rec['items'] if it.get('status') == 'active'), None)
+    unchanged = (
+        next_active is not None
+        and prev_rec_active is not None and next_rec_active is not None
+        and prev_rec_active['id'] == next_rec_active['id']
+        and next_rec.get('active_unchanged_cuts', 0) == prev_rec.get('active_unchanged_cuts', 0)
+        and (
+            prev_rec.get('active_unchanged_cuts', 0) > 0
+            or (
+                next_rec_active.get('text') == prev_rec_active.get('text')
+                and next_rec_active.get('abandon_when') == prev_rec_active.get('abandon_when')
+                and next_rec_active.get('refs') == prev_rec_active.get('refs')
+            )
+        )
+    )
+    return {
+        **next_rec,
+        'cut_count': cut_count,
+        'active_unchanged_cuts': carried['active_unchanged_cuts'] if unchanged else 0,
+        'revision': carried['revision'] + 1,
+        'items': items,
+        'recent_closed': recent_closed,
+    }
 
 
 def live_progress_text(state=None, accrued=0):
@@ -1415,11 +1478,14 @@ def simulate(history, encodings, arm, calibration):
                     cause == 'cut'
                     or (cause is None and prev_recorded_cut and curr_ord == (prev_ord or 0) + 1)
                 )
+                plan_accrued = 0
                 if is_only_recorded_cut:
                     accrued_active_decisions = 1 if prev_sim_cut else accrued_active_decisions + 1
                 else:
+                    plan_accrued = accrued_active_decisions
                     accrued_active_decisions = 0
                 if callable(ws_reader_fn) and isinstance(prev_ord, int) and isinstance(curr_ord, int) and curr_ord > prev_ord:
+                    applied_plan_accrued = False
                     for ord_i in range(prev_ord + 1, curr_ord + 1):
                         step_cause = cause_reader_fn(ord_i) if callable(cause_reader_fn) else None
                         if step_cause == 'cut':
@@ -1438,6 +1504,18 @@ def simulate(history, encodings, arm, calibration):
                             reviewed_active_span = (
                                 next_act['id'], (next_act.get('progress') or {}).get('cuts', 0),
                             ) if isinstance(next_act.get('id'), str) else None
+                        if ws_diverged and not ws_unreconstructable:
+                            step_acc = plan_accrued if not applied_plan_accrued else 0
+                            applied_plan_accrued = True
+                            reconciled = (
+                                _reconcile_update_plan_state(carried_ws_state, prev_step_ws, next_step_ws, step_acc)
+                                if carried_ws_state is not None else None
+                            )
+                            if reconciled is not None:
+                                carried_ws_state = reconciled
+                            else:
+                                ws_unreconstructable = True
+                                carried_ws_state = None
                 if not ws_diverged:
                     carried_ws_state = None
                 elif is_only_recorded_cut:
@@ -1446,7 +1524,7 @@ def simulate(history, encodings, arm, calibration):
                             and carried_ws_state == ws_reader_fn(curr_ord)):
                         ws_diverged = False
                         carried_ws_state = None
-                else:
+                elif not (callable(ws_reader_fn) and isinstance(prev_ord, int) and isinstance(curr_ord, int) and curr_ord > prev_ord):
                     ws_unreconstructable = True
                     carried_ws_state = None
                 last_ws_ordinal = curr_ord
@@ -1491,12 +1569,6 @@ def simulate(history, encodings, arm, calibration):
 
             def _check_ws_cut() -> bool:
                 if ws_unreconstructable:
-                    ws_reader = getattr(history.update_resolver, 'working_state', None)
-                    rec_ws = ws_reader(ws_ord) if callable(ws_reader) else None
-                    if (isinstance(rec_ws, dict)
-                            and len(json.dumps(rec_ws, separators=(',', ':')).encode('utf-8'))
-                            <= WORKING_STATE_SAFE_DIVERGED_BYTES):
-                        return True
                     ws_plan_meta['indeterminate'] = True
                     return True
                 if callable(ws_cut_advancer):

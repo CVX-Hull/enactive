@@ -224,13 +224,6 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
                 if len(candidates) == 1:
                     candidates[0].images.extend(sent_list)
                     continue
-                runs = []
-                for sent_part in sent_list:
-                    if not runs or sent_part['image_index'] <= runs[-1][-1]['image_index']:
-                        runs.append([sent_part])
-                    else:
-                        runs[-1].append(sent_part)
-
                 def _matches(res, run, expected=None):
                     combined = sorted([*res.images, *run], key=lambda p: p['image_index'])
                     if len({p['image_index'] for p in combined}) != len(combined):
@@ -263,39 +256,47 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
                 total_occ = total_in_manifest[cid]
                 if seq and len(seq) >= total_occ:
                     # The manifest holds the newest `total_occ` surviving occurrences of `cid`;
-                    # bind each candidate directly by its manifest occurrence index.
+                    # consume each candidate's exact expected sent count (ordered refs minus omissions).
                     base_off = len(seq) - total_occ
                     window = [seq[base_off + res.occurrence] for res in candidates]
-                    run_iter = iter(runs)
+                    cursor = 0
                     chosen = []
                     ok = True
                     for pos, (res, exp) in enumerate(zip(candidates, window)):
                         exp_refs, _ = exp
-                        if len(exp_refs) == len(res.images):
-                            if not _matches(res, [], expected=exp):
-                                ok = False
-                                break
-                        else:
-                            run = next(run_iter, None)
-                            if run is None or not _matches(res, run, expected=exp):
-                                ok = False
-                                break
-                            chosen.append((pos, run))
-                    if ok and next(run_iter, None) is None:
+                        need = len(exp_refs) - len(res.images)
+                        if need < 0 or cursor + need > len(sent_list):
+                            ok = False
+                            break
+                        chunk = sent_list[cursor:cursor + need]
+                        cursor += need
+                        if not _matches(res, chunk, expected=exp):
+                            ok = False
+                            break
+                        if chunk:
+                            chosen.append((pos, chunk))
+                    if ok and cursor == len(sent_list):
                         matched = chosen
                 if matched is None:
                     solutions = []
-                    def _assign(r_idx, c_idx, chosen):
+                    def _assign_slices(s_idx, c_idx, chosen):
                         if len(solutions) > 1:
                             return
-                        if r_idx == len(runs):
-                            solutions.append(chosen)
+                        if c_idx == len(candidates):
+                            if s_idx == len(sent_list):
+                                solutions.append(chosen)
                             return
-                        run = runs[r_idx]
-                        for pos in range(c_idx, len(candidates) - (len(runs) - r_idx) + 1):
-                            if _matches(candidates[pos], run):
-                                _assign(r_idx + 1, pos + 1, [*chosen, (pos, run)])
-                    _assign(0, 0, [])
+                        # Try assigning 0 or more strictly increasing sent images to candidates[c_idx].
+                        if not candidates[c_idx].images or _matches(candidates[c_idx], []):
+                            _assign_slices(s_idx, c_idx + 1, chosen)
+                        chunk = []
+                        for end_idx in range(s_idx, len(sent_list)):
+                            if chunk and sent_list[end_idx]['image_index'] <= chunk[-1]['image_index']:
+                                break
+                            chunk = [*chunk, sent_list[end_idx]]
+                            if _matches(candidates[c_idx], chunk):
+                                _assign_slices(end_idx + 1, c_idx + 1, [*chosen, (c_idx, chunk)])
+                    _assign_slices(0, 0, [])
                     if len(solutions) > 1:
                         raise ValueError(f'ambiguous tool result image assignment for {cid}')
                     matched = solutions[0] if solutions else None
