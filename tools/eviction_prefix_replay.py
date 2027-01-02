@@ -60,6 +60,7 @@ def text_part(role, kind, text):
 
 
 IMAGE_HEADER_PART = text_part('user', 'text', IMAGE_HEADER)
+BRIDGE_PART = text_part('assistant', 'text', 'I have processed the tool results.')
 
 
 def image_key(part):
@@ -113,6 +114,7 @@ class Result:
     part: dict
     images: list[dict]
     content: list[dict]
+    occurrence: int = 0
 
     def render(self, omitted, encodings=None):
         if not self.images:
@@ -124,7 +126,9 @@ class Result:
                 texts.append(item['text'])
             elif item['type'] == 'image_reference':
                 image = by_index[item['image_index']]
-                if image_key(image) in omitted:
+                key = image_key(image)
+                slot = (self.occurrence, key) if self.occurrence else key
+                if slot in omitted:
                     hidden.append(dict(canonical_image(image), role='tool', state='omitted'))
                     texts.append(marker(image))
                 else:
@@ -139,21 +143,30 @@ class Result:
 @dataclass
 class Batch:
     results: list[Result]
+    bridge: dict | None = None
 
-    def render(self, omitted, encodings=None):
+    def render(self, omitted, encodings=None, *, next_is_user=False, requires_bridge=None):
         parts, images = [], []
         for result in self.results:
             body, sent = result.render(omitted, encodings)
             parts.extend(body)
             images.extend(sent)
+        bridge_needed = (self.bridge is not None) if requires_bridge is None else bool(requires_bridge)
+        bridge = self.bridge if self.bridge is not None else BRIDGE_PART
         if images:
+            if bridge_needed:
+                parts.append(bridge)
             parts.extend([IMAGE_HEADER_PART, *images])
+        elif bridge_needed and next_is_user:
+            parts.append(bridge)
         return parts
 
 
 def decode_projection(parts, result_content):
     """Rejoin each tool result with its images from the adapter's shared wrapper."""
     blocks, images = [], []
+    call_occurrence = Counter()
+    seen_slots = set()
     end = 0
     while end < len(parts):
         part = parts[end]
@@ -165,12 +178,18 @@ def decode_projection(parts, result_content):
             continue
         results = []
         while end < len(parts) and parts[end]['kind'] == 'tool_result_text':
-            result = Result(parts[end], [], [])
+            call_id = parts[end]['tool_call_id']
+            result = Result(parts[end], [], [], call_occurrence[call_id])
+            call_occurrence[call_id] += 1
             end += 1
             while end < len(parts) and parts[end].get('state') == 'omitted':
                 result.images.append(parts[end])
                 end += 1
             results.append(result)
+        bridge = None
+        if end + 1 < len(parts) and parts[end] == BRIDGE_PART and parts[end + 1].get('role') == 'user':
+            bridge = parts[end]
+            end += 1
         if end < len(parts) and parts[end] == IMAGE_HEADER_PART:
             end += 1
             by_call = {r.part['tool_call_id']: r for r in results}
@@ -180,6 +199,11 @@ def decode_projection(parts, result_content):
         for result in results:
             result.images.sort(key=lambda p: p['image_index'])
             if result.images:
+                for p in result.images:
+                    slot = (result.occurrence, image_key(p))
+                    if slot in seen_slots:
+                        raise ValueError('duplicate image identity in one request')
+                    seen_slots.add(slot)
                 content = result_content[(result.part['tool_call_id'], tuple(map(image_ref, result.images)))]
                 # A reused call ID can name different results, even for the same frame.
                 observed = result.part
@@ -191,17 +215,24 @@ def decode_projection(parts, result_content):
                 else:
                     raise ValueError(f'no matching tool result for {observed["tool_call_id"]}')
                 images.extend(result.images)
-        blocks.append(Batch(results))
-    if len({image_key(p) for p in images}) != len(images):
-        raise ValueError('duplicate image identity in one request')
+        blocks.append(Batch(results, bridge))
     return blocks, images
 
 
-def render(blocks, omitted, encodings=None):
-    return [
-        part for block in blocks
-        for part in (block.render(omitted, encodings) if isinstance(block, Batch) else (block,))
-    ]
+def render(blocks, omitted, encodings=None, *, followed_by_user=False, requires_bridge=None):
+    parts = []
+    for index, block in enumerate(blocks):
+        if isinstance(block, Batch):
+            if index + 1 < len(blocks):
+                nxt = blocks[index + 1]
+                next_is_user = not isinstance(nxt, Batch) and nxt.get('role') == 'user'
+            else:
+                next_is_user = followed_by_user
+            parts.extend(block.render(omitted, encodings, next_is_user=next_is_user,
+                                      requires_bridge=requires_bridge))
+        else:
+            parts.append(block)
+    return parts
 
 
 def common_prefix(before, after):
@@ -337,6 +368,10 @@ class Projection:
         cut_applied = bool(cut and cut['outcome'] == 'cut')
         uncovered_turns = cut.get('uncovered_turns') if cut_applied else 0
         covered_cut = cut_applied and uncovered_turns == 0
+        image_keys = [
+            (r.occurrence, image_key(p)) if r.occurrence else image_key(p)
+            for b in blocks if isinstance(b, Batch) for r in b.results for p in r.images
+        ]
         if self.name == 'baseline':
             indices = [i for i, image in enumerate(images) if image['state'] == 'omitted']
             blocked = protected > self.peak
@@ -346,15 +381,14 @@ class Projection:
                                                     route['context_image_block'])
             else:
                 held, eligible = [], []
-                for i, image in enumerate(images[:count - protected]):
-                    (held if image_key(image) in self.omitted else eligible).append(i)
+                for i, key in enumerate(image_keys[:count - protected]):
+                    (held if key in self.omitted else eligible).append(i)
                 stride, blocked = image_projection(count - len(held), protected, self.peak, self.block)
                 indices = [*held, *eligible[:len(stride)]]
         else:
             indices, blocked = image_projection(count, protected, self.peak, self.block, self.pin)
-        omitted = {image_key(images[i]) for i in indices}
+        omitted = {image_keys[i] for i in indices}
         parts = render(blocks, omitted, self.encodings)
-        image_keys = list(map(image_key, images))
         sent = set(image_keys) - omitted
         recent = route['max_context_images'] - route['context_image_block']
         image_count, text_bytes = projection_size(parts)
@@ -460,6 +494,7 @@ class ActorTrace:
     manifests: dict
     completions: dict
     coverage: list[int] | None = None  # covered turns at each foreground request, from a recorded schedule
+    mcp: dict | None = None
 
     @property
     def billing_group(self):
@@ -563,7 +598,9 @@ def read_actor(path, route, archive):
     expected = {key for key, event in starts.items() if (event.purpose or attempt_purpose(event.fields)) == 'player'}
     if not expected or expected != manifests.keys():
         raise ValueError('foreground request starts and exact manifests differ')
-    return ActorTrace(events, route, manifests, indexed(events, 'response-complete'))
+    mcp_path = path.parent / 'mcp.json'
+    mcp = read_json_file(mcp_path) if mcp_path.is_file() else None
+    return ActorTrace(events, route, manifests, indexed(events, 'response-complete'), mcp=mcp)
 
 
 def scheduled_cut(route, context, cut, briefing_tokens, turn, covered):

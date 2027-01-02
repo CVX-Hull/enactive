@@ -1,0 +1,1236 @@
+#!/usr/bin/env python3
+"""Replay host cut and eviction decisions over a frozen sequence of player turns.
+
+This is a read-only screen. The trace fixes what the player did and when the host
+saw curator coverage. Counterfactual briefs, wire sizes, and provider billing are
+estimates from that evidence. No host, game, or provider is started.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field, replace
+from decimal import Decimal
+import json
+from math import ceil
+from pathlib import Path
+import re
+from statistics import mean
+import sys
+
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tools.curator_host.runtime import DEFAULT_PRICES
+from tools.eviction_prefix_replay import (  # noqa: E402
+    Batch, DEFAULT_PAYLOAD_LIMIT, EvaluationError, HOST_CHARS_PER_TOKEN, IMAGE_CHARS, WIRE_BYTES_CUT_WATERMARK,
+    WIRE_ENVELOPE_MARGIN, actor_names, base64_size, calibrate_billing, charge, chars,
+    common_prefix, decode_projection, estimate_usage, image_key, image_projection, image_ref,
+    marker, projection_size, rates_for, read_actor, read_json_file, render, run_archive_entry,
+    source_bytes, source_digest, text_part, tokens,
+)
+
+CUT_MARKS = {'high_mark': 60_000, 'low_mark': 20_000, 'min_free': 10}
+PRE_CUT_WATERMARK_RATIO = 0.8
+BASELINE = (59, 20)
+DEFAULT_ARMS = (BASELINE, (59, 10), (30, 10))
+WIRE_TARGET = DEFAULT_PAYLOAD_LIMIT * 70 // 100
+UNKNOWN_OPERATION = object()
+OPERATION_TOOLS = {'computer_observe', 'computer_input', 'player_handoff'}
+OPERATION_ID = re.compile(r'[0-9a-f]{32}')
+OPTIONAL_ADVISORIES = frozenset({'pre-cut-watermark', 'strategic-review', 'recurrence-cue'})
+RESETTABLE_NOTICE_KINDS = frozenset({
+    'context-capacity', 'pre-cut-watermark', 'stall-detected', 'recurrence-cue', 'strategic-review',
+})
+DELTA_BUCKETS = ('corrections', 'state_changes', 'flag_changes', 'added_facts', 'claim_updates', 'article_changes')
+CUT_BRIEFING_SNIPPET_CHARS = 240
+CACHE_FIELDS = ('cacheRead', 'cacheWrite')
+
+
+@dataclass(frozen=True)
+class Notice:
+    at: int
+    part: dict
+    kind: str  # 'update', 'tail', or 'plain'
+    lines: tuple[tuple[str, str], ...] = ()
+    survived_cut: bool = False
+    delta: dict | None = None
+
+
+@dataclass
+class Turn:
+    blocks: list
+    operations: tuple
+    assistant_chars: int
+    results: list  # (text characters, [(slot, wire bytes, marker characters), ...])
+
+
+@dataclass
+class Attempt:
+    parts: list
+    response: dict
+
+
+@dataclass
+class Boundary:
+    request_id: str
+    turn: Turn | None
+    attempts: list[Attempt]
+    notice_parts: list
+    update_parts: list
+    coverage: tuple
+    version: int
+    revision: int
+    cuts_disabled: bool
+    fresh_briefing: int
+    recorded_cut: dict
+    recorded_images: int
+    recorded_estimate: int
+    tail_lines: tuple[tuple[str, str], ...] = ()
+    update_deltas: tuple[dict | None, ...] = ()
+    briefing_payload: dict | None = None
+    changes_since: dict | None = None
+    cut_restored: bool = False
+    control_active: bool = False
+    staged_coverage: dict = field(default_factory=dict)
+    version_arrived: bool | None = None
+
+
+@dataclass
+class History:
+    system_parts: list
+    opening_parts: list
+    system_tokens: int
+    assignment_chars: int
+    opening_briefing: int
+    fixed_bytes: int
+    hard_limit: int
+    route: dict
+    boundaries: list[Boundary]
+    context_reserve_tokens: int = 0
+    max_tokens: int = 0
+    has_handoff: bool = True
+
+
+def parse_envelope_json(text):
+    if not isinstance(text, str):
+        return None
+    lines = text.split('\n', 2)
+    if len(lines) < 2:
+        return None
+    try:
+        parsed = json.loads(lines[1])
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def clip_text(text, limit):
+    if not isinstance(text, str) or len(text) <= limit:
+        return text
+    return text[:limit - 1] + '…'
+
+
+def represents_update(delta, changes_since, briefing_payload):
+    """Mirror knowledge.mjs representsUpdate. Return None when the trace cannot establish it."""
+    if not isinstance(delta, dict):
+        return None
+    if delta.get('overflow'):
+        return False
+    if changes_since is None and briefing_payload is None:
+        return None
+    article_rows = []
+    if isinstance(briefing_payload, dict):
+        article_rows = [
+            *(briefing_payload.get('leads') or ()),
+            *((briefing_payload.get('world_situation') or {}).get('rows') or ()),
+        ]
+    uncertain = False
+    for bucket in DELTA_BUCKETS:
+        for row in delta.get(bucket) or ():
+            if changes_since is not None and any(candidate == row for candidate in (changes_since.get(bucket) or ())):
+                continue
+            if bucket == 'corrections' and changes_since is not None:
+                old = {key: value for key, value in row.items() if key != 'affects_board'}
+                if any({key: value for key, value in candidate.items() if key != 'affects_board'} == old
+                       for candidate in (changes_since.get('corrections') or ())):
+                    continue
+            if (bucket == 'article_changes' and row.get('change') != 'removed'
+                    and isinstance(briefing_payload, dict)
+                    and any(
+                        lead.get('id') == row.get('id') and lead.get('title') == row.get('title')
+                        and lead.get('lead') == clip_text(row.get('lead', ''), CUT_BRIEFING_SNIPPET_CHARS)
+                        for lead in article_rows
+                    )):
+                continue
+            if changes_since is None:
+                uncertain = True
+            else:
+                return False
+    return None if uncertain else True
+
+
+def halving_step(remaining, threshold):
+    if threshold <= 0 or remaining > threshold:
+        return 0
+    return (1 + int(remaining * 2 <= threshold) + int(remaining * 4 <= threshold)
+            + int(remaining * 8 <= threshold))
+
+
+STOP_OBLIGATION = (
+    "Follow your frozen assignment's ending actions when authority and time permit, "
+    'then call player_finish with disposition external_stop_complete and the control_id. '
+    'Ordinary tools stay available unless another active gate bars them. '
+    'No new handoff is admitted. This never certifies persistence or exit.'
+)
+
+
+def capacity_warning_line(room, *, first, has_handoff, control_active=False, has_cut=True):
+    if not first:
+        return f'Host context capacity: about {room} tokens of room remain before the host must stop.'
+    wrap_up = (
+        STOP_OBLIGATION if control_active else
+        'Use player_handoff to continue with fresh context while no orderly stop is active. '
+        'Use player_finish if play is complete or you cannot continue.'
+        if has_handoff else 'Use player_finish, reporting where play stands.'
+    )
+    support = ('No text summarization or history restoration is available.' if has_cut
+               else 'No compaction or history restoration is available.')
+    return f'Host context capacity is approaching. {wrap_up} {support} About {room} tokens of room remain before the host must stop.'
+
+
+def notice_from_lines(at, lines):
+    text = '\n'.join(text for _, text in lines)
+    return Notice(at, text_part('user', 'text', text), 'tail', tuple(lines))
+
+
+def attach_tail(history, turns, base, notices, steps, events, *, arm, held, fresh=False, control_active=False):
+    """Apply host.mjs tailNotice generation and byte-pressure re-projection."""
+    next_steps = dict(steps)
+    threshold = history.context_reserve_tokens - history.max_tokens
+    lines = []
+    if threshold > 0:
+        room = max(0, history.hard_limit - base.tokens)
+        step = halving_step(room, threshold)
+        if step > next_steps.get('context-capacity', 0):
+            lines.append(('context-capacity', capacity_warning_line(
+                room, first=not next_steps.get('context-capacity', 0),
+                has_handoff=history.has_handoff, control_active=control_active)))
+            next_steps['context-capacity'] = step
+    lines.extend(events)
+    if not lines:
+        return base, next_steps
+    tail = notice_from_lines(len(turns), lines)
+    with_tail_notices = [*notices, tail]
+    with_tail_bytes = base.projected_bytes + tail.part['bytes'] + 32
+    if with_tail_bytes > DEFAULT_PAYLOAD_LIMIT and base.retained_images > base.protected_images:
+        reprojected = project(history, turns, base.start, base.preamble, with_tail_notices,
+                              base.briefing, held, arm, prior_usage=0 if fresh else base.prior_usage,
+                              uncovered=base.uncovered)
+        return replace(reprojected, byte_pressure=reprojected.byte_pressure or base.byte_pressure), next_steps
+    added_tokens = tokens(tail.part['bytes'])
+    return replace(base, notices=with_tail_notices, projected_bytes=with_tail_bytes,
+                   tokens=base.tokens + added_tokens, heuristic=base.heuristic + added_tokens), next_steps
+
+
+def version_number(version):
+    return int(version[1:]) if version else -1
+
+
+def operation_from_result(row, actor):
+    result = row['result']
+    record = result.get('structuredContent')
+    if result.get('isError') is True and not isinstance(record, dict):
+        # Pre-submission errors can be reported in the first text part.
+        text = next((part['text'] for part in result.get('content', []) if part['type'] == 'text'), '')
+        try:
+            record = json.loads(text)
+        except ValueError:
+            return UNKNOWN_OPERATION
+    if not isinstance(record, dict):
+        return UNKNOWN_OPERATION
+    if result.get('isError') is True:
+        if record.get('schema') == 'player-error/2' and record.get('submission') == 'none':
+            return None
+    else:
+        operation = record.get('operation_id')
+        if (isinstance(operation, str) and OPERATION_ID.fullmatch(operation)
+                and all(record.get(key) == actor[key] for key in ('actor_id', 'session'))):
+            return operation
+    return UNKNOWN_OPERATION
+
+
+def assistant_chars(parts, starts, narration):
+    # Manifests log serialized tool calls, while the host estimator counts only
+    # the decoded arguments and name. Narrative telemetry can recover UTF-16 size.
+    size = sum(part['bytes'] for part in parts if part['kind'] == 'reasoning')
+    text_bytes = sum(part['bytes'] for part in parts if part['kind'] == 'text')
+    text = narration.get('text', '')
+    size += chars(text) if text and len(text.encode()) == text_bytes else text_bytes
+    for part in (part for part in parts if part['kind'] == 'tool_call'):
+        row = starts.get(part['tool_call_id'])
+        if row is None:
+            size += part['bytes']
+        else:
+            size += chars(row['tool']) + chars(json.dumps(row['arguments'], ensure_ascii=False, separators=(',', ':')))
+    return size
+
+
+def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings):
+    operations, results, assistant = [], [], []
+    for block in blocks:
+        if not isinstance(block, Batch):
+            assistant.append(block)
+            continue
+        for result in block.results:
+            call_id = result.part['tool_call_id']
+            row = tool_results.get(call_id)
+            if row and row['tool'] in OPERATION_TOOLS:
+                operation = operation_from_result(row, actor)
+                if operation is not None:
+                    operations.append(operation)
+            content = result.content or (row['result'].get('content') if row else None)
+            text_size = (sum(chars(item['text']) for item in content if item['type'] == 'text')
+                         if content is not None else result.part['bytes'])
+            if row and row['result'].get('isError') and not result.content:
+                text_size += chars('MCP isError: true')
+            images = []
+            for image in result.images:
+                wire_size = encodings.get(source_digest(image), (None, source_bytes(image), None))[1]
+                slot_key = (result.occurrence, image_key(image)) if result.occurrence else image_key(image)
+                images.append((slot_key, base64_size(wire_size), chars(marker(image))))
+            results.append((text_size, images))
+    return Turn(blocks, tuple(operations), assistant_chars(assistant, tool_starts, narration), results)
+
+
+def split_context(blocks, prior_turns=()):
+    """Group the digest-only payload back into assistant turns and boundary notices."""
+    head, turns, tail = [], [], []
+    target = head
+    for block in blocks:
+        if isinstance(block, Batch):
+            target.append(block)
+            target = tail
+        elif block['role'] == 'assistant':
+            start_new = not turns or target is not turns[-1]
+            if not start_new and len(turns) <= len(prior_turns):
+                prior = prior_turns[len(turns) - 1]
+                if len(turns[-1]) == len(prior) and turns[-1] == prior:
+                    start_new = True
+            if start_new:
+                turns.append([])
+                target = turns[-1]
+                tail = []
+            target.append(block)
+        else:
+            if turns:
+                target = tail
+            target.append(block)
+    return head, turns, tail
+
+
+def reconstruct(actor, assignment_chars=None, mcp=None):
+    """Join complete logical request boundaries using physical attempt IDs."""
+    starts, groups = {}, defaultdict(list)
+    for event in actor.events:
+        if event.type == 'request-start':
+            row = event.fields
+            request_id = row['request_id']
+            if request_id in actor.manifests:
+                starts[request_id] = row
+                groups[row.get('logical_request_id', request_id)].append(request_id)
+
+    deliveries = defaultdict(list)
+    notice_lines = {}
+    encodings = {}
+    for manifest in actor.manifests.values():
+        for part in manifest['parts']:
+            if 'source_sha256' in part:
+                encodings[source_digest(part)] = (source_bytes(part), part['bytes'], part['sha256'])
+    for event in actor.events:
+        row = event.fields
+        if event.type == 'knowledge-delivery' and row.get('outcome') in {'delivered', 'undelivered'}:
+            request_id = row['receiving_player_request_id']
+            start = starts.get(request_id, {})
+            deliveries[start.get('logical_request_id', request_id)].append(row)
+        elif event.type == 'tail-notice':
+            request_id = row['request_id']
+            start = starts.get(request_id, {})
+            notice_lines[start.get('logical_request_id', request_id)] = row['lines']
+        elif event.type == 'knowledge-coverage' and row['stage'] == 'adopted':
+            request_id = row['request_id']
+            start = starts.get(request_id, {})
+            deliveries[start.get('logical_request_id', request_id)].append(row)
+
+    content = defaultdict(list)
+    tool_starts, tool_results = defaultdict(dict), defaultdict(dict)
+    narrations, cuts, estimates, images = {}, {}, {}, {}
+    staged = {}
+    revision = 0
+    cut_restored = False
+    control_active = False
+    retained_turns = removed_turns = 0
+    version = -1
+    prev_recorded_version = -1
+    recorded_assistant_turns = []
+    fresh_briefing = 0
+    boundaries = []
+    actor_header = actor.events[0].fields
+    last_turn_request = None
+    previous_tail = []
+    previous_update_keys = []
+    route = actor.route
+
+    briefings_by_version = {}
+    for event in actor.events:
+        row = event.fields
+        request_id = row.get('request_id')
+        kind = event.type
+        if kind == 'tool-start':
+            tool_starts[request_id][row['tool_call_id']] = row
+        elif kind == 'tool-result':
+            tool_results[request_id][row['tool_call_id']] = row
+            items = row['result'].get('content') or []
+            refs = tuple(image_ref(part) for part in items if part['type'] == 'image_reference')
+            if refs:
+                if row['result'].get('isError'):
+                    items = [{'type': 'text', 'text': 'MCP isError: true'}, *items]
+                content[(row['tool_call_id'], refs)].append(items)
+        elif kind == 'assistant-text':
+            narrations[request_id] = row
+        elif kind == 'context-estimate':
+            estimates[request_id] = row
+        elif kind == 'context-image-projection':
+            images[request_id] = row
+        elif kind == 'context-cut':
+            cuts[request_id] = row
+        elif kind == 'working-state-commit':
+            # A commit caused by the recorded cut belongs to the *following*
+            # search state. Account for simulated cut revisions separately.
+            if row['cause'] != 'cut':
+                revision += 1
+        elif kind == 'control-accepted':
+            control_active = True
+        elif kind == 'knowledge-coverage' and row['stage'] == 'restored':
+            cut_restored = True
+        elif kind == 'knowledge-coverage' and row['stage'] == 'staged':
+            if row.get('operation_id') is not None:
+                staged[version_number(row['version'])] = row['operation_id']
+        elif kind == 'knowledge-delivery' and row.get('outcome') == 'empty-suppressed':
+            version = max(version, version_number(row['version']))
+
+        if kind != 'context-manifest' or request_id not in starts:
+            continue
+        logical = starts[request_id].get('logical_request_id', request_id)
+        attempts = groups[logical]
+        if request_id != attempts[0]:
+            last_turn_request = request_id
+            continue
+
+        cut = cuts.get(logical, {})
+        removed_turns += cut.get('removed_turns', 0)
+        attempt_rows = [
+            Attempt([{key: value for key, value in part.items() if key != 'index'}
+                     for part in actor.manifests[attempt]['parts']],
+                    actor.completions[attempt].fields if attempt in actor.completions else {})
+            for attempt in attempts
+        ]
+        blocks, slots = decode_projection(attempt_rows[0].parts, content)
+        head, surviving, tail = split_context(blocks, recorded_assistant_turns[removed_turns:])
+        if not surviving:
+            # Before the first assistant turn, the opening user message is
+            # followed directly by any placed updates and notices.
+            opening_end = next(i + 1 for i, part in enumerate(head) if part['role'] == 'user')
+            head, tail = head[:opening_end], head[opening_end:]
+        count = removed_turns + len(surviving)
+        if count < retained_turns or count > retained_turns + 1:
+            raise ValueError(f'{request_id}: cannot place assistant turns in the recorded manifest')
+        turn = None
+        if count > retained_turns:
+            turn = make_turn(surviving[-1], tool_starts[last_turn_request], tool_results[last_turn_request],
+                             narrations.get(last_turn_request, {}), actor_header, encodings)
+            recorded_assistant_turns.append([block for block in surviving[-1] if not isinstance(block, Batch)])
+        retained_turns = count
+        last_turn_request = request_id
+
+        recorded_tail = tail.copy()
+        stripped_prefix = 0
+        if turn is None and boundaries and not cut.get('removed_turns'):
+            # A control-only boundary can carry the prior context a second time.
+            stripped_prefix = common_prefix(previous_tail, tail)
+            tail = tail[stripped_prefix:]
+        previous_tail = recorded_tail
+        lines = notice_lines.get(logical, [])
+        tail_lines = ()
+        recorded_notice = None
+        if lines:
+            notice = text_part('user', 'text', '\n'.join(line['text'] for line in lines))
+            if notice in tail:
+                tail_lines = tuple((line['kind'], line['text']) for line in lines)
+                recorded_notice = notice
+                tail.remove(notice)
+
+        update_parts = []
+        update_deltas = []
+        requeued = list(previous_update_keys) if stripped_prefix > 0 else []
+        current_update_keys = []
+        for delivery in deliveries[logical]:
+            version = max(version, version_number(delivery.get('version')))
+            if delivery.get('kind') == 'briefing':
+                fresh_briefing = cut.get('briefing_tokens', tokens(chars(delivery['text'])))
+                parsed_briefing = parse_envelope_json(delivery.get('text'))
+                if parsed_briefing is not None:
+                    briefings_by_version[version] = parsed_briefing
+            if delivery.get('kind') == 'update':
+                update_key = (delivery.get('version'), delivery.get('text'))
+                current_update_keys.append(update_key)
+                if update_key in requeued:
+                    # Requeued on orderly-stop replay; its wire part was already placed in the shared prefix.
+                    requeued.remove(update_key)
+                    continue
+                # The host appends the update before control and tail notices.
+                # Placement text can be redacted, so take the wire part by position.
+                update_parts.append(tail.pop(0))
+                update_deltas.append(parse_envelope_json(delivery.get('text')))
+        previous_update_keys = current_update_keys
+        covered_version = max((number for number in staged if number <= version), default=-1)
+        coverage = (covered_version, staged.get(covered_version))
+        context = estimates.get(logical)
+        if not boundaries:
+            system_parts = [part for part in head if part['role'] == 'system']
+            opening_parts = [part for part in head if part['role'] != 'system']
+            placed_parts = [*update_parts, *tail]
+            if recorded_notice is not None:
+                placed_parts.append(recorded_notice)
+            opening_payload = opening_parts + placed_parts
+            system_tokens = context['heuristic_tokens'] - sum(tokens(part['bytes']) for part in opening_payload)
+            fixed_bytes = (starts[request_id]['payload_bytes'] - sum(part['bytes'] for part in opening_payload)
+                           - 32 * len(placed_parts))
+            if assignment_chars is None:
+                assignment_chars = max(0, sum(part['bytes'] for part in opening_parts)
+                                       - round(fresh_briefing * HOST_CHARS_PER_TOKEN))
+            opening_briefing = fresh_briefing
+        version_arrived = bool(update_parts) or (bool(boundaries) and version > prev_recorded_version)
+        prev_recorded_version = version
+        boundaries.append(Boundary(
+            logical, turn, attempt_rows, tail, update_parts,
+            coverage, version, revision, cut_restored or control_active, fresh_briefing, cut,
+            len(slots) - sum(part['state'] == 'omitted' for part in slots),
+            context['tokens'] if context else boundaries[-1].recorded_estimate,
+            tail_lines, tuple(update_deltas), briefings_by_version.get(version),
+            cut_restored=cut_restored, control_active=control_active,
+            staged_coverage=dict(staged), version_arrived=version_arrived,
+        ))
+    model = route['model']
+    mcp_config = mcp if mcp is not None else actor.mcp
+    enabled_tools = (mcp_config or {}).get('enabled_tools')
+    if not isinstance(enabled_tools, list):
+        enabled_tools = (route.get('mcp') or {}).get('enabled_tools')
+    has_handoff = True if not isinstance(enabled_tools, list) else ('player_handoff' in enabled_tools)
+    return History(system_parts, opening_parts, system_tokens, assignment_chars, opening_briefing,
+                   fixed_bytes, model['contextWindow'] - model['maxTokens'], route, boundaries,
+                   context_reserve_tokens=route.get('context_reserve_tokens', 0),
+                   max_tokens=model['maxTokens'], has_handoff=has_handoff), encodings
+
+
+@dataclass
+class Projection:
+    start: int
+    preamble: list
+    notices: list[Notice]
+    omitted: set
+    tokens: int
+    heuristic: int
+    briefing: int
+    input_images: int
+    active_images: int
+    protected_images: int
+    projected_bytes: int
+    byte_pressure: bool
+    blocked: bool
+    uncovered: int = 0
+    prior_usage: int = 0
+    uncertain_updates: int = 0
+    tail_steps: dict = field(default_factory=dict)
+
+    @property
+    def retained_images(self):
+        return self.input_images - len(self.omitted)
+
+
+def project(history, turns, start, preamble, notices, briefing, held, arm, prior_usage=0, uncovered=0,
+            *, usage_anchor=None):
+    """Project a trial without modifying canonical turns or the committed omissions."""
+    peak, block = arm
+    protected_at = next((i for i in range(len(turns) - 1, start - 1, -1)
+                         if any(isinstance(part, Batch) or part['kind'] == 'tool_call'
+                                for part in turns[i].blocks)), len(turns))
+    slots = [((i, key), size, omitted_chars) for i in range(start, len(turns))
+             for _, images in turns[i].results for key, size, omitted_chars in images]
+    protected = sum(slot[0][0] >= protected_at for slot in slots)
+    omitted = {slot for slot, _, _ in slots if slot[0] < protected_at and slot in held}
+    removable = [item for item in slots if item[0][0] < protected_at and item[0] not in omitted]
+    active = len(slots) - len(omitted)
+    indexes, blocked = image_projection(active, protected, peak, block)
+    omitted.update(removable[i][0] for i in indexes)
+    # The exact Pi message envelope is unavailable from wire digests. Approximate
+    # its size from the opening envelope, observed text, and base64 image lengths.
+    projected_bytes = history.fixed_bytes + sum(part['bytes'] + 32 for part in preamble)
+    projected_bytes += sum(notice.part['bytes'] + 32 for notice in notices)
+    projected_bytes += sum(turns[i].assistant_chars + 80 + sum(size + 80 for size, _ in turns[i].results)
+                           for i in range(start, len(turns)))
+    projected_bytes += sum(size + 55 if slot not in omitted else omitted_chars + 27
+                           for slot, size, omitted_chars in slots)
+    limit = DEFAULT_PAYLOAD_LIMIT - WIRE_ENVELOPE_MARGIN
+    byte_pressure = False
+    for slot, size, omitted_chars in removable[len(indexes):]:
+        if projected_bytes <= limit:
+            break
+        projected_bytes += omitted_chars + 27 - size - 55
+        omitted.add(slot)
+        byte_pressure = True
+
+    anchor_at, anchor_tokens = (
+        usage_anchor if usage_anchor is not None else ((len(turns) - 1, prior_usage) if prior_usage else (None, 0))
+    )
+    heuristic = history.system_tokens + sum(tokens(part['bytes']) for part in preamble)
+    heuristic += sum(tokens(notice.part['bytes']) for notice in notices)
+    trailing = sum(tokens(notice.part['bytes']) for notice in notices
+                   if (anchor_at is not None and notice.at >= anchor_at + 1)
+                   or (anchor_at is None and notice.at == len(turns)))
+    for i in range(start, len(turns)):
+        turn = turns[i]
+        result_tokens = sum(tokens(size + sum(omitted_chars if (i, key) in omitted else IMAGE_CHARS
+                                               for key, _, omitted_chars in images))
+                            for size, images in turn.results)
+        heuristic += tokens(turn.assistant_chars) + result_tokens
+        if anchor_at is not None:
+            if i == anchor_at:
+                trailing += result_tokens
+            elif i > anchor_at:
+                trailing += tokens(turn.assistant_chars) + result_tokens
+    estimate = anchor_tokens + trailing if anchor_tokens else heuristic
+    return Projection(start, preamble, notices, omitted, estimate, heuristic, briefing,
+                      len(slots), active, protected, projected_bytes, byte_pressure, blocked, uncovered,
+                      prior_usage=anchor_tokens)
+
+
+def cut_limits(turns, start, operation):
+    max_covered = 0
+    if operation is not None:
+        for index, turn in enumerate(turns):
+            if operation in turn.operations:
+                max_covered = index + int(turn.operations[-1] == operation)
+                break
+    limit = next((index for index in range(start, len(turns) - 1)
+                  if UNKNOWN_OPERATION in turns[index].operations), max(0, len(turns) - 1))
+    return max_covered, min(max_covered, limit), limit
+
+
+def cut_preamble(history, boundary, end, uncovered):
+    # A briefing is rendered only once per selected cut. Use the available
+    # briefing size and a bounded estimate for the replacement marker.
+    prompt_size = history.assignment_chars + ceil(boundary.fresh_briefing * HOST_CHARS_PER_TOKEN) + 32
+    marker_size = 385 + min(end, 64) * 14 + min(end, 5) * 80
+    if uncovered:
+        marker_size += 25
+    return [
+        dict(role='user', kind='text', bytes=prompt_size, sha256=f'briefing:{boundary.version}:{end}'),
+        dict(role='user', kind='text', bytes=marker_size, sha256=f'cut-marker:{end}:{uncovered}'),
+    ]
+
+
+def search_cut(history, turns, original, boundary, held, arm, demand, held_search, cut_revision,
+               *, base_notices=None, notice_steps=None, last_cut_version=None):
+    high, low, minimum = (CUT_MARKS[key] for key in ('high_mark', 'low_mark', 'min_free'))
+    if boundary.cuts_disabled:
+        return original, (), None, None
+    peak, block = arm
+    trigger = peak - block if peak > 2 * block else peak
+    growth = original.tokens - original.briefing
+    pressure = (
+        ('high_mark', growth > high),
+        ('image_peak', original.active_images > trigger),
+        ('wire_bytes', original.byte_pressure or original.projected_bytes >= WIRE_BYTES_CUT_WATERMARK),
+    )
+    demand = tuple(dict.fromkeys((*demand, *(name for name, active in pressure if active))))
+    hard_fit = original.tokens < history.hard_limit
+    if not demand and hard_fit:
+        return original, demand, None, None
+
+    start = original.start
+    max_covered, covered_end, limit = cut_limits(turns, start, boundary.coverage[1])
+    eligible = max(0, covered_end - start)
+    tier_two = growth > min(max(high, history.hard_limit - low), (high * 5 + 2) // 3)
+    search_key = (boundary.version, boundary.coverage, max(start, covered_end),
+                  limit if tier_two else None, boundary.revision + cut_revision)
+    retry_search = search_key != held_search
+    covered_normal = bool(demand) and eligible >= minimum and retry_search
+    uncovered_normal = tier_two and limit - start >= minimum and retry_search
+    byte_demand = 'wire_bytes' in demand
+    prior_notices = original.notices if base_notices is None else base_notices
+    fresh_events = [(kind, text) for kind, text in boundary.tail_lines if kind not in RESETTABLE_NOTICE_KINDS]
+    reset_steps = {key: value for key, value in (notice_steps or {}).items()
+                   if key not in {'context-capacity', 'pre-cut-watermark'}}
+    # When knowledge version has not advanced since the last cut boundary, host cutKnowledge
+    # produces an empty changesSince delta so representation depends only on the briefing.
+    effective_changes_since = (
+        boundary.changes_since if boundary.changes_since is not None
+        else ({} if last_cut_version is not None and boundary.version == last_cut_version else None)
+    )
+    indeterminate_trial = False
+
+    def trial(end):
+        nonlocal indeterminate_trial
+        uncovered = max(0, end - max_covered)
+        # Mirror host.mjs planRequest for a cut trial: check representsUpdate on prior updates,
+        # carry unrepresented updates at most once, strip resettable notice lines from surviving
+        # tail notices, and regenerate context-capacity against the cut trial's remaining room.
+        kept = []
+        uncertain_updates = 0
+        for notice in prior_notices:
+            if notice.kind == 'update':
+                if notice.survived_cut:
+                    continue
+                represented = represents_update(notice.delta, effective_changes_since, boundary.briefing_payload)
+                if represented is True:
+                    continue
+                if represented is None:
+                    uncertain_updates += 1
+                    indeterminate_trial = True
+                kept.append(replace(notice, at=max(notice.at, end), survived_cut=True))
+                continue
+            if notice.at < end:
+                continue
+            if notice.kind == 'tail' and notice.lines:
+                filtered = tuple((kind, text) for kind, text in notice.lines if kind not in RESETTABLE_NOTICE_KINDS)
+                if not filtered:
+                    continue
+                if len(filtered) == len(notice.lines):
+                    kept.append(notice)
+                else:
+                    kept.append(notice_from_lines(notice.at, filtered))
+            else:
+                kept.append(notice)
+        kept.extend(Notice(len(turns), part, 'plain') for part in boundary.notice_parts)
+        trial_held = held if uncovered else set()
+        base = project(history, turns, end, cut_preamble(history, boundary, end, uncovered),
+                       kept, boundary.fresh_briefing, trial_held, arm, uncovered=uncovered)
+        with_tail, trial_steps = attach_tail(history, turns, base, kept, reset_steps, fresh_events,
+                                             arm=arm, held=trial_held, fresh=True,
+                                             control_active=boundary.control_active)
+        return replace(with_tail, uncertain_updates=uncertain_updates, tail_steps=trial_steps)
+
+    def search(first, last, normal_start, normal, best_effort_any=False):
+        best_effort = rescue = None
+        for end in range(first, last + 1):
+            evaluate_normal = normal and end >= normal_start
+            if not evaluate_normal and (hard_fit or rescue is not None):
+                continue
+            plan = trial(end)
+            if plan.tokens >= history.hard_limit:
+                continue
+            reduces = (plan.tokens < original.tokens or plan.heuristic < original.heuristic
+                       or (not plan.uncovered and byte_demand and plan.projected_bytes < original.projected_bytes))
+            if evaluate_normal:
+                meets_targets = (
+                    plan.tokens - plan.briefing <= low and plan.input_images <= trigger - block
+                    and (not byte_demand or (not plan.byte_pressure and plan.projected_bytes <= WIRE_TARGET))
+                )
+                if meets_targets:
+                    return plan, 'target'
+                if reduces and (best_effort_any or end == last):
+                    best_effort = plan
+            if not hard_fit and reduces and rescue is None:
+                rescue = plan
+        if best_effort is not None:
+            return best_effort, 'best_effort'
+        return (rescue, 'rescue') if rescue is not None else (None, None)
+
+    plan, result = search(start + 1, covered_end, start + minimum, covered_normal)
+    if plan is None and (uncovered_normal or not hard_fit):
+        plan, result = search(max(start, covered_end) + 1, limit,
+                              start + minimum, uncovered_normal, best_effort_any=True)
+    if plan is not None:
+        return plan, (), None, ('cut', result, plan.start - start, plan.uncovered)
+    if not demand:
+        return replace(original, uncertain_updates=int(indeterminate_trial)), demand, None, None
+    reason = 'uncovered' if not eligible else 'below-min-free' if eligible < minimum else 'insufficient-cover'
+    return replace(original, uncertain_updates=int(indeterminate_trial)), demand, search_key, ('held-back', reason, 0, 0)
+
+
+def wire_parts(history, turns, plan, encodings):
+    parts = [*history.system_parts, *plan.preamble]
+    notices = defaultdict(list)
+    for notice in plan.notices:
+        notices[max(plan.start, notice.at)].append(notice.part)
+    requires_bridge = bool(((history.route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
+    for i in range(plan.start, len(turns)):
+        parts.extend(notices[i])
+        next_has_user = any(part.get('role') == 'user' for part in notices[i + 1])
+        parts.extend(render(turns[i].blocks, {key for index, key in plan.omitted if index == i},
+                            encodings, followed_by_user=next_has_user, requires_bridge=requires_bridge))
+    parts.extend(notices[len(turns)])
+    return parts
+
+
+_FROZEN_MODELS = None
+
+
+def frozen_long_prompt(model_id):
+    global _FROZEN_MODELS
+    if _FROZEN_MODELS is None:
+        _FROZEN_MODELS = json.loads(DEFAULT_PRICES.read_text(encoding='utf-8')).get('models', {})
+    entry = _FROZEN_MODELS.get(model_id) or {}
+    return entry.get('long_prompt') if isinstance(entry, dict) else None
+
+
+def billing(attempt, parts, previous, previous_cached, calibration, route):
+    usage = attempt.response.get('usage') if attempt.response.get('usage_available') else None
+    if usage is None:
+        return None
+    sent, text_bytes = projection_size(parts)
+    observed_sent, observed_text = projection_size(attempt.parts)
+    is_append = None if previous is None else common_prefix(previous, parts) == len(previous)
+    write, uncached, read = estimate_usage(
+        usage, sent - observed_sent, text_bytes - observed_text, calibration,
+        pure_append=is_append, previous_cached=previous_cached)
+    rates = dict(rates_for(route, attempt.response))
+    prompt_total = write + uncached + read
+    model_id = (route.get('model') or {}).get('id') if isinstance(route, dict) else None
+    long_tier = frozen_long_prompt(model_id)
+    if long_tier and prompt_total >= long_tier['min_prompt_tokens']:
+        rates = {
+            'input': Decimal(long_tier['input']),
+            'output': Decimal(long_tier['output']),
+            'cacheRead': Decimal(long_tier['cache_read']),
+            'cacheWrite': Decimal(long_tier['cache_write']),
+        }
+    estimated_usd = sum(charge(count, rates[field]) for field, count in
+                        [('input', uncached), ('output', usage['output']), ('cacheRead', read), ('cacheWrite', write)])
+    return dict(input=uncached, output=usage['output'], cacheRead=read, cacheWrite=write, usd=estimated_usd)
+
+
+def cut_record(cut):
+    if not cut:
+        return None
+    return (cut['outcome'], cut.get('cut_result') or cut['reason'],
+            cut.get('removed_turns', 0), cut.get('uncovered_turns', 0))
+
+
+def tally(events, kind):
+    return dict(sorted(Counter(event[1] for event in events.values() if event[0] == kind).items()))
+
+
+def simulate(history, encodings, arm, calibration):
+    turns, cut_events, recorded_events = [], {}, {}
+    retained, prompts, estimates, observed_estimates = [], [], [], []
+    omitted = set()
+    preamble, briefing = history.opening_parts, history.opening_briefing
+    start, cut_revision, rewrites = 0, 0, 0
+    demand, notices, usage_anchor = (), [], None
+    notice_steps = {}
+    last_cut_version = history.boundaries[0].version if history.boundaries else None
+    last_delivered_version = last_cut_version
+    last_delivered_coverage = history.boundaries[0].coverage if history.boundaries else (-1, None)
+    last_delivered_briefing = history.boundaries[0].fresh_briefing if history.boundaries else 0
+    last_delivered_payload = history.boundaries[0].briefing_payload if history.boundaries else None
+    held_search = held_edge = None
+    previous_billed = previous_cached = None
+    previous_sent = set()
+    estimated, recorded = Counter(), Counter()
+    modeled_recorded_usd = Decimal(0)
+    modeled_estimated_usd = Decimal(0)
+    unmodeled_cost_attempts = 0
+    unmodeled_cost_usd = Decimal(0)
+    uncertain_carried_updates = 0
+    skipped_cut_version_advances = 0
+    diverged_update_baselines = 0
+    blocked_at = None
+    stop_reason = None
+    for boundary in history.boundaries:
+        recorded_cut = cut_record(boundary.recorded_cut)
+        if recorded_cut is not None:
+            recorded_events[boundary.request_id] = recorded_cut
+        for attempt in boundary.attempts:
+            reported = attempt.response.get('reported_cost_usd')
+            has_usage = bool(attempt.response.get('usage_available') and attempt.response.get('usage'))
+            if reported is not None:
+                cost = Decimal(reported)
+                recorded['usd'] += cost
+                if has_usage:
+                    modeled_recorded_usd += cost
+                else:
+                    unmodeled_cost_attempts += 1
+                    unmodeled_cost_usd += cost
+            elif not has_usage and attempt.response:
+                unmodeled_cost_attempts += 1
+            if has_usage:
+                for field in CACHE_FIELDS:
+                    recorded[field] += attempt.response['usage'][field]
+
+    threshold = history.context_reserve_tokens - history.max_tokens
+    watermark_floor = int(CUT_MARKS['high_mark'] * PRE_CUT_WATERMARK_RATIO)
+    prev_recorded_version = history.boundaries[0].version if history.boundaries else -1
+    for boundary in history.boundaries:
+        if boundary.turn is not None:
+            turns.append(boundary.turn)
+        base_notices = list(notices)
+        mandatory_events = [
+            (kind, text) for kind, text in boundary.tail_lines
+            if kind not in OPTIONAL_ADVISORIES and (threshold <= 0 or kind != 'context-capacity')
+        ]
+        advisory_events = [(kind, text) for kind, text in boundary.tail_lines if kind in OPTIONAL_ADVISORIES]
+
+        def plan_candidate(include_updates, cand_boundary, *, drop_target_premises=False):
+            cand_notices = list(notices)
+            if include_updates:
+                deltas = cand_boundary.update_deltas or (None,) * len(cand_boundary.update_parts)
+                for part, delta in zip(cand_boundary.update_parts, deltas):
+                    cand_notices.append(Notice(len(turns), part, 'update', delta=delta))
+            cand_notices.extend(Notice(len(turns), part, 'plain') for part in cand_boundary.notice_parts)
+            cand_base = project(history, turns, start, preamble, cand_notices, briefing, omitted, arm,
+                                usage_anchor=usage_anchor)
+            cand_events = (
+                [(k, t) for k, t in mandatory_events if k not in {'premise-degraded', 'parked-recheck'}]
+                if drop_target_premises else mandatory_events
+            )
+            cand_orig, cand_steps = attach_tail(
+                history, turns, cand_base, cand_notices, notice_steps, cand_events,
+                arm=arm, held=omitted, fresh=False, control_active=cand_boundary.control_active)
+            cand_orig = replace(cand_orig, tail_steps=cand_steps)
+            cand_for_search = (
+                replace(cand_boundary, tail_lines=tuple(
+                    (k, t) for k, t in cand_boundary.tail_lines if k not in {'premise-degraded', 'parked-recheck'}))
+                if drop_target_premises else cand_boundary
+            )
+            return search_cut(
+                history, turns, cand_orig, cand_for_search, omitted, arm, demand, held_search, cut_revision,
+                base_notices=base_notices, notice_steps=notice_steps, last_cut_version=last_cut_version)
+
+        def held_view():
+            if boundary.staged_coverage:
+                held_ver = max((v for v in boundary.staged_coverage if v <= last_delivered_version), default=-1)
+                held_cov = (held_ver, boundary.staged_coverage.get(held_ver))
+            else:
+                held_cov = last_delivered_coverage
+            return replace(
+                boundary, version=last_delivered_version, coverage=held_cov,
+                fresh_briefing=last_delivered_briefing, briefing_payload=last_delivered_payload,
+            )
+
+        prev_recorded_before = prev_recorded_version
+        arrived = (
+            boundary.version_arrived if boundary.version_arrived is not None
+            else (bool(boundary.update_parts) or boundary.version > prev_recorded_version)
+        )
+        prev_recorded_version = boundary.version
+        candidate_advance = arrived or bool(boundary.update_parts)
+        held_stale = (
+            not candidate_advance
+            and last_delivered_version is not None
+            and boundary.version > last_delivered_version
+        )
+        baseline_diverged = (
+            candidate_advance
+            and last_delivered_version is not None
+            and last_delivered_version < prev_recorded_before
+        )
+        if held_stale or baseline_diverged:
+            if baseline_diverged:
+                diverged_update_baselines += 1
+            active_boundary = held_view()
+            cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
+                include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
+            update_accepted = False
+        else:
+            active_boundary = boundary
+            cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
+                include_updates=bool(boundary.update_parts), cand_boundary=boundary)
+            update_accepted = candidate_advance
+            if update_accepted:
+                context_window = history.hard_limit + history.max_tokens
+                fits_update = (
+                    not cand_plan.blocked
+                    and cand_plan.tokens < history.hard_limit
+                    and cand_plan.projected_bytes <= DEFAULT_PAYLOAD_LIMIT
+                    and (history.context_reserve_tokens <= 0
+                         or cand_plan.tokens + history.context_reserve_tokens < context_window)
+                )
+                if not fits_update:
+                    # Mirror host.mjs:2411,2572-2599: resolve held version coverage from the current boundary's
+                    # staged coverage map and replan without target-version updates or target premise notices.
+                    active_boundary = held_view()
+                    cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
+                        include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
+                    update_accepted = False
+        plan, demand, held_search, event = cand_plan, cand_demand, cand_held_search, cand_event
+        if event is not None and event[0] == 'held-back':
+            edge = (event[1], active_boundary.coverage[1])
+            if edge != held_edge:
+                cut_events[boundary.request_id] = event
+            held_edge = edge
+        else:
+            held_edge = None
+            if event is not None:
+                cut_events[boundary.request_id] = event
+        applied = plan.start != start
+        uncertain_carried_updates += plan.uncertain_updates
+        if applied:
+            cut_revision += 1
+            last_cut_version = active_boundary.version
+            last_delivered_version = active_boundary.version
+            last_delivered_coverage = active_boundary.coverage
+            last_delivered_briefing = active_boundary.fresh_briefing
+            last_delivered_payload = active_boundary.briefing_payload
+        else:
+            if (boundary.recorded_cut.get('outcome') == 'cut'
+                    and candidate_advance
+                    and last_delivered_version is not None
+                    and boundary.version > last_delivered_version
+                    and not boundary.update_parts):
+                skipped_cut_version_advances += 1
+            if update_accepted:
+                last_delivered_version = max(last_delivered_version or -1, active_boundary.version)
+                last_delivered_coverage = active_boundary.coverage
+                last_delivered_briefing = active_boundary.fresh_briefing
+                last_delivered_payload = active_boundary.briefing_payload
+        # Carry forward the exact step recorded by attach_tail before warning text was added.
+        next_steps = dict(plan.tail_steps)
+        notices = list(plan.notices)
+        if advisory_events and plan.tokens < history.hard_limit and not boundary.control_active:
+            # Evaluate each advisory against the selected arm: pre-cut-watermark requires !applied,
+            # !cut_restored, not yet emitted in this window, and candidate growth in [floor, high_mark];
+            # strategic-review and recurrence-cue remain eligible after restore (host.mjs:2618-2639).
+            growth = plan.tokens - plan.briefing
+            watermark_eligible = (
+                not applied and not boundary.cut_restored and not next_steps.get('pre-cut-watermark')
+                and watermark_floor <= growth <= CUT_MARKS['high_mark']
+            )
+            eligible_advisories = [
+                (kind, text) for kind, text in advisory_events
+                if (kind != 'pre-cut-watermark' or watermark_eligible)
+                and (not applied or kind != 'recurrence-cue')
+            ]
+            if eligible_advisories:
+                existing_tail = (notices[-1] if notices and notices[-1].at == len(turns) and notices[-1].kind == 'tail'
+                                 else None)
+                combined_lines = (*(existing_tail.lines if existing_tail is not None else ()), *eligible_advisories)
+                combined_tail = notice_from_lines(len(turns), combined_lines)
+                added_bytes = combined_tail.part['bytes'] + 32
+                added_tokens = tokens(combined_tail.part['bytes'])
+                if existing_tail is not None:
+                    added_bytes -= existing_tail.part['bytes'] + 32
+                    added_tokens -= tokens(existing_tail.part['bytes'])
+                if (plan.tokens + added_tokens < history.hard_limit
+                        and plan.projected_bytes + added_bytes <= DEFAULT_PAYLOAD_LIMIT):
+                    if existing_tail is not None:
+                        notices.pop()
+                    notices.append(combined_tail)
+                    plan = replace(plan, notices=notices, projected_bytes=plan.projected_bytes + added_bytes,
+                                   tokens=plan.tokens + added_tokens, heuristic=plan.heuristic + added_tokens)
+                    if any(kind == 'pre-cut-watermark' for kind, _ in eligible_advisories):
+                        next_steps['pre-cut-watermark'] = 1
+        if plan.blocked:
+            stop_reason = 'context-image-limit'
+        elif plan.tokens >= history.hard_limit:
+            stop_reason = 'context-capacity'
+        elif plan.projected_bytes > DEFAULT_PAYLOAD_LIMIT:
+            stop_reason = 'body-size'
+        if stop_reason is not None:
+            blocked_at = boundary.request_id
+            break
+
+        notice_steps = next_steps
+        start, preamble, briefing = plan.start, plan.preamble, plan.briefing
+        retained.append(plan.retained_images)
+        estimates.append(plan.tokens)
+        observed_estimates.append(boundary.recorded_estimate)
+        parts = wire_parts(history, turns, plan, encodings)
+        active_slots = [(i, key) for i in range(plan.start, len(turns))
+                        for _, imgs in turns[i].results for key, _, _ in imgs]
+        if not applied:
+            rewrites += any(slot in plan.omitted and slot in previous_sent for slot in active_slots)
+        previous_sent = {slot for slot in active_slots if slot not in plan.omitted}
+        omitted = plan.omitted
+        # Clear usage anchor on a cut. On a completed response, replace with the new assistant
+        # turn's usage (or clear if prompt-side usage was zero); on an aborted/error retry,
+        # retain the last measured anchor so orderly-stop checks mirror host.mjs:2774.
+        if applied:
+            usage_anchor = None
+        for attempt in boundary.attempts:
+            bill = billing(attempt, parts, previous_billed, previous_cached, calibration, history.route)
+            if bill is not None:
+                estimated.update(bill)
+                if attempt.response.get('reported_cost_usd') is not None:
+                    modeled_estimated_usd += bill['usd']
+                previous_billed = parts
+                previous_cached = bill['cacheRead'] + bill['cacheWrite']
+                prompt = previous_cached + bill['input']
+                prompts.append(prompt)
+                raw_usage = attempt.response.get('usage') or {}
+                raw_prompt = sum(raw_usage.get(key, 0) for key in ('input', 'cacheRead', 'cacheWrite'))
+                if attempt is boundary.attempts[-1] and attempt.response.get('stop_reason') not in {'error', 'aborted'}:
+                    # Mirror host.mjs contextTokens: anchor on usage only when prompt-side tokens > 0.
+                    usage_anchor = (len(turns), prompt + bill['output']) if (raw_prompt > 0 and prompt > 0) else None
+
+    def distribution(values):
+        return dict(mean=round(mean(values), 2), p95=sorted(values)[ceil(.95 * len(values)) - 1]) if values else None
+
+    result = dict(
+        requests=len(retained), blocked_at=blocked_at, stop_reason=stop_reason, cuts=tally(cut_events, 'cut'),
+        held_back=tally(cut_events, 'held-back'), mid_window_eviction_rewrites=rewrites,
+        uncertain_carried_updates=uncertain_carried_updates,
+        skipped_cut_version_advances=skipped_cut_version_advances,
+        diverged_update_baselines=diverged_update_baselines,
+        unmodeled_cost_attempts=unmodeled_cost_attempts,
+        unmodeled_cost_usd=str(unmodeled_cost_usd),
+        retained_images=distribution(retained), prompt_tokens=distribution(prompts),
+        estimated_cache_read_tokens=estimated['cacheRead'], estimated_cache_write_tokens=estimated['cacheWrite'],
+        estimated_usd=str(estimated['usd']),
+    )
+    if arm == BASELINE:
+        matches_route = (history.route['max_context_images'], history.route['context_image_block']) == arm
+        keys = cut_events.keys() | recorded_events.keys()
+        result['calibration'] = dict(
+            matches_recorded_image_arm=matches_route, matches_recorded_cut_marks=history.route['context_cut'] == CUT_MARKS,
+            recorded_cuts=tally(recorded_events, 'cut'), recorded_held_back=tally(recorded_events, 'held-back'),
+            cut_errors=sum(cut_events.get(key) != recorded_events.get(key) for key in keys
+                           if any(events.get(key, (None,))[0] == 'cut' for events in (cut_events, recorded_events))),
+            held_back_errors=sum(cut_events.get(key) != recorded_events.get(key) for key in keys
+                                 if any(events.get(key, (None,))[0] == 'held-back'
+                                        for events in (cut_events, recorded_events))),
+            event_differences={key: dict(recorded=recorded_events.get(key), simulated=cut_events.get(key))
+                               for key in sorted(keys) if recorded_events.get(key) != cut_events.get(key)},
+            recorded_usd=str(recorded['usd']),
+            modeled_recorded_usd=str(modeled_recorded_usd),
+            modeled_estimated_usd=str(modeled_estimated_usd),
+            unmodeled_cost_attempts=unmodeled_cost_attempts,
+            unmodeled_cost_usd=str(unmodeled_cost_usd),
+            usd_error=str(modeled_estimated_usd - modeled_recorded_usd),
+            cache_read_token_error=estimated['cacheRead'] - recorded['cacheRead'],
+            cache_write_token_error=estimated['cacheWrite'] - recorded['cacheWrite'],
+            host_estimate_mean_absolute_error=round(mean(abs(a - b) for a, b in zip(estimates, observed_estimates)), 2)
+            if estimates else None,
+            retained_image_requests_different=sum(value != boundary.recorded_images
+                                                  for value, boundary in zip(retained, history.boundaries)),
+        )
+    return result
+
+
+def read_path(path):
+    if path.is_file() and path.name == 'host.jsonl':
+        path = path.parent
+    if (path / 'host.jsonl').is_file():
+        run, directories = path.parent.parent, [path]
+    else:
+        run = path
+        directories = [run / 'actors' / name for name in actor_names(run, run_archive_entry(run) is not None)]
+    archive = run_archive_entry(run)
+    for directory in directories:
+        route_path = directory / 'route.json'
+        if not route_path.exists():
+            route_path = run / 'route.json'
+        prompt = directory / 'prompt.txt'
+        yield (directory, read_actor(directory / 'host.jsonl', read_json_file(route_path), archive),
+               chars(prompt.read_text()) if prompt.exists() else None)
+
+
+def parse_arms(value):
+    try:
+        arms = tuple(tuple(map(int, arm.split('/'))) for arm in value.split(','))
+        if len(set(arms)) != len(arms) or not all(0 < block <= peak for peak, block in arms):
+            raise ValueError
+        return arms
+    except ValueError as error:
+        raise argparse.ArgumentTypeError('expected distinct peak/block arms with 0 < block <= peak') from error
+
+
+def markdown(report):
+    lines = ['# Host cut churn simulation', '', report['scope']]
+    for actor in report['actors']:
+        lines.extend([
+            '', f'## {actor["actor"]}', '',
+            '| Arm | Logical requests | Cuts | Held back | Eviction rewrites | Images mean / p95 | '
+            'Prompt tokens mean / p95 | Cache read / write | Estimated USD |',
+            '| --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: |',
+        ])
+        for arm, row in actor['arms'].items():
+            def counts(key):
+                return ', '.join(f'{kind} {count}' for kind, count in row[key].items()) or '0'
+
+            def distribution(key):
+                stats = row[key]
+                return f'{stats["mean"]} / {stats["p95"]}' if stats else '—'
+
+            lines.append(f'| {arm} | {row["requests"]} | {counts("cuts")} | {counts("held_back")} | '
+                         f'{row["mid_window_eviction_rewrites"]} | {distribution("retained_images")} | '
+                         f'{distribution("prompt_tokens")} | {row["estimated_cache_read_tokens"]} / '
+                         f'{row["estimated_cache_write_tokens"]} | {row["estimated_usd"]} |')
+        for arm, row in actor['arms'].items():
+            if row['blocked_at']:
+                lines.extend(['', f'{arm} reached {row["stop_reason"]} at {row["blocked_at"]}.'])
+            if row.get('uncertain_carried_updates'):
+                lines.extend(['', f'{arm} carried {row["uncertain_carried_updates"]} update(s) whose '
+                              'representation in the replacement context could not be proven from the trace.'])
+            if row.get('skipped_cut_version_advances'):
+                lines.extend(['', f'{arm} skipped {row["skipped_cut_version_advances"]} recorded cut(s) '
+                              'with a version advance whose counterfactual mid-segment update could not be reconstructed.'])
+            if row.get('diverged_update_baselines'):
+                lines.extend(['', f'{arm} held {row["diverged_update_baselines"]} later update(s) whose recorded '
+                              'delta used a newer baseline than the simulated arm\'s last delivered version.'])
+        calibration = actor['calibration']
+        unmodeled_note = (
+            f' ({calibration["unmodeled_cost_attempts"]} cost-only attempt(s) totaling '
+            f'${calibration["unmodeled_cost_usd"]} excluded from modeled spend error).'
+            if calibration.get('unmodeled_cost_attempts') else '.'
+        )
+        lines.extend([
+            '', f'59/20 calibration recorded {sum(calibration["recorded_cuts"].values())} cuts and '
+            f'{sum(calibration["recorded_held_back"].values())} held-backs. '
+            f'{calibration["cut_errors"]} cut boundaries and {calibration["held_back_errors"]} held-back '
+            f'boundaries differ. Estimated spend differs by ${calibration["usd_error"]} '
+            f'from modeled recorded spend of ${calibration["modeled_recorded_usd"]}{unmodeled_note}',
+        ])
+        if not calibration['matches_recorded_image_arm'] or not calibration['matches_recorded_cut_marks']:
+            lines.extend(['', 'The recorded image arm or cut marks differ from the calibration settings.'])
+    return '\n'.join(lines) + '\n'
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('paths', nargs='+', type=Path, help='Session directory, actor directory, or host.jsonl')
+    parser.add_argument('--arms', type=parse_arms, default=DEFAULT_ARMS, help='Comma-separated peak/block pairs')
+    parser.add_argument('--json-out', type=Path)
+    parser.add_argument('--markdown-out', type=Path)
+    args = parser.parse_args(argv)
+    report = dict(scope='Uses sent requests and the recorded player and curator timeline. Briefing and notice '
+                        'sizes, wire envelopes, cache reuse, and charges at the recorded route rates are estimates.',
+                  actors=[])
+    try:
+        actors = {directory: (actor, assignment) for path in args.paths
+                  for directory, actor, assignment in read_path(path.resolve())}
+        by_billing_group = defaultdict(list)
+        for actor, _ in actors.values():
+            by_billing_group[actor.billing_group].append(actor)
+        calibrations = {group: calibrate_billing(traces) for group, traces in by_billing_group.items()}
+        for directory, (actor, assignment) in actors.items():
+            history, encodings = reconstruct(actor, assignment)
+            res = {f'{peak}/{block}': simulate(history, encodings, (peak, block), calibrations[actor.billing_group])
+                   for peak, block in dict.fromkeys((*args.arms, BASELINE))}
+            calibration = res['59/20'].pop('calibration')
+            report['actors'].append(dict(actor=str(directory), arms={f'{p}/{b}': res[f'{p}/{b}'] for p, b in args.arms},
+                                         calibration=calibration))
+        table = markdown(report)
+        if args.json_out:
+            args.json_out.write_text(json.dumps(report, indent=2) + '\n')
+        if args.markdown_out:
+            args.markdown_out.write_text(table)
+    except (EvaluationError, OSError, ValueError, KeyError) as error:
+        parser.exit(2, f'{parser.prog}: {error}\n')
+    print(table, end='')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

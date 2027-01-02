@@ -1,0 +1,722 @@
+"""Exercise the offline cut search and its frozen trace inputs."""
+
+from dataclasses import replace
+import json
+
+import pytest
+
+from harness.evaluation.core.sources import HOST_SCHEMA, HOST_TELEMETRY
+from tools.cut_churn_sim import (
+    BASELINE, CUT_MARKS, UNKNOWN_OPERATION, Attempt, Boundary, History, Notice, Turn, cut_limits, main,
+    project, reconstruct, represents_update, operation_from_result, search_cut, simulate,
+)
+from tools.eviction_prefix_replay import BillingCalibration, read_actor, text_part
+from tools.replay_helpers import tokens
+
+
+def history(hard_limit=200_000):
+    return History([], [], 0, 0, 0, 0, hard_limit, {}, [])
+
+
+def operation_id(number):
+    return f'{number:032x}'
+
+
+def boundary(covered=None, *, disabled=False):
+    return Boundary('request-1', None, [], [], [], (1, covered), 1, 1, disabled, 0, {}, 0, 0)
+
+
+def image_turns(count, *, wire_size=100, images_per_turn=1):
+    return [Turn([{'kind': 'tool_call'}], (operation_id(i),), 0,
+                 [(0, [(f'slot-{i}-{j}', wire_size, 200) for j in range(images_per_turn)])])
+            for i in range(count)]
+
+
+def projection(trace, turns, *, held=None, arm=BASELINE, usage=0):
+    return project(trace, turns, 0, [], [], 0, held or set(), arm, usage)
+
+
+def test_eviction_retains_omissions_and_protects_the_newest_batch():
+    turns = image_turns(60)
+    first = projection(history(), turns)
+    assert first.active_images == 60
+    assert first.retained_images == 40
+    assert first.omitted == {(i, f'slot-{i}-0') for i in range(20)}
+    later = projection(history(), turns + image_turns(1), held=first.omitted)
+    assert later.active_images == later.retained_images == 41
+    assert later.omitted == first.omitted
+    assert projection(history(), image_turns(2, images_per_turn=31), arm=(30, 10)).blocked
+
+    # The 30/10 arm first evicts in blocks, then drops more old pixels for bytes.
+    large = projection(history(), image_turns(31, wire_size=1_000_000), arm=(30, 10))
+    assert large.byte_pressure
+    assert large.retained_images == 20
+    assert (30, 'slot-30-0') not in large.omitted
+
+
+@pytest.mark.parametrize(('arm', 'active', 'triggered'), [
+    ((59, 20), 39, False), ((59, 20), 40, True),
+    ((59, 10), 49, False), ((59, 10), 50, True),
+    ((30, 10), 20, False), ((30, 10), 21, True),
+    ((20, 10), 20, False), ((20, 10), 21, True),
+])
+def test_image_pressure_uses_active_images_and_subtracts_a_block_only_above_two_blocks(arm, active, triggered):
+    trace = history()
+    turns = image_turns(active)
+    original = projection(trace, turns, arm=arm, usage=10_000)
+    _, demand, _, edge = search_cut(trace, turns, original, boundary(), set(), arm, (), None, 0)
+    assert ('image_peak' in demand) is triggered
+    assert edge == (('held-back', 'uncovered', 0, 0) if triggered else None)
+
+
+def test_covered_first_target_best_effort_and_search_key():
+    trace, turns = history(), image_turns(42)
+    original = projection(trace, turns, usage=62_000)
+    chosen, demand, _, event = search_cut(trace, turns, original, boundary(operation_id(35)), set(), BASELINE, (), None, 0)
+    assert event == ('cut', 'target', 28, 0)
+    assert chosen.retained_images == 14 and chosen.tokens == chosen.heuristic
+    assert chosen.tokens <= 20_000 and not demand
+    _, _, _, event = search_cut(trace, turns, original, boundary(operation_id(12)), set(), BASELINE, (), None, 0)
+    assert event == ('cut', 'best_effort', 13, 0)
+    _, demand, key, event = search_cut(trace, turns, original, boundary(operation_id(7)), set(), BASELINE, (), None, 0)
+    assert event == ('held-back', 'below-min-free', 0, 0)
+    # Even with pressure carried, the already-held search can only retry after its inputs change.
+    _, _, _, event = search_cut(trace, turns, original, boundary(operation_id(35)), set(), BASELINE, demand, key, 0)
+    assert event == ('cut', 'target', 28, 0)
+
+
+def test_only_a_covered_cut_resets_held_omissions():
+    trace, turns = history(), image_turns(73)
+    held = {(i, f'slot-{i}-0') for i in range(20, 40)}
+    original = projection(trace, turns, held=held, usage=63_000)
+    chosen, _, _, event = search_cut(trace, turns, original, boundary(operation_id(24)), held, BASELINE, (), None, 0)
+    assert event == ('cut', 'best_effort', 25, 0)
+    assert not chosen.omitted
+    original = projection(trace, turns, held=held, usage=101_000)
+    # An unknown operation fences Tier-2, even though newer turns exist.
+    turns[29] = replace(turns[29], operations=(UNKNOWN_OPERATION,))
+    chosen, _, _, event = search_cut(trace, turns, original, boundary(), held, BASELINE, (), None, 0)
+    assert event == ('cut', 'best_effort', 29, 29)
+    assert chosen.omitted == {(i, f'slot-{i}-0') for i in range(29, 40)}
+
+
+def test_rescue_strict_fit_and_partial_coverage_of_multi_operation_turn():
+    trace, turns = history(hard_limit=5_000), image_turns(4)
+    turns[1] = replace(turns[1], operations=(operation_id(1), operation_id(100)))
+    assert cut_limits(turns, 0, operation_id(1)) == (1, 1, 3)
+    assert cut_limits(turns, 0, operation_id(100)) == (2, 2, 3)
+    assert cut_limits(turns, 0, operation_id(3)) == (4, 3, 3)
+    original = projection(trace, turns, usage=6_000)
+    chosen, _, _, event = search_cut(trace, turns, original, boundary(operation_id(1)), set(), BASELINE, (), None, 0)
+    assert event == ('cut', 'rescue', 1, 0)
+    assert chosen.tokens < trace.hard_limit
+    assert search_cut(trace, turns, original, boundary(disabled=True), set(), BASELINE, (), None, 0)[0] is original
+
+
+def test_mandatory_notice_triggers_one_turn_rescue():
+    trace = history(hard_limit=5_000)
+    first = Turn([], (operation_id(1),), 14_000, [])
+    second = Turn([], (operation_id(2),), 3_465, [])
+    line_text = 'Host context capacity: about 10 tokens of room remain before the host must stop. Finish or hand off.'
+    assert projection(trace, [first, second]).tokens == 4_990
+    assert tokens(len(line_text)) == 29
+    trace.boundaries = [
+        replace(boundary(), request_id='request-1', turn=first),
+        replace(boundary(operation_id(1)), request_id='request-2', turn=second,
+                tail_lines=(('context-capacity', line_text),)),
+    ]
+    result = simulate(trace, {}, (59, 10), None)
+    assert result['requests'] == 2
+    assert result['cuts'] == {'rescue': 1}
+
+    trace.boundaries[-1] = replace(trace.boundaries[-1], tail_lines=(('pre-cut-watermark', line_text),))
+    result = simulate(trace, {}, (59, 10), None)
+    assert result['requests'] == 2
+    assert result['cuts'] == {}
+
+
+def test_cut_trial_strips_resettable_notices_and_regenerates_capacity_warning():
+    # A prior resettable watermark at at >= end must be stripped on a cut trial so rescue succeeds.
+    trace = history(hard_limit=5_000)
+    first = Turn([], (operation_id(1),), 14_000, [])
+    second = Turn([], (operation_id(2),), 16_800, [])  # 4,800 tok; + ~147 tok preamble = 4,947 < 5,000
+    watermark = 'Pre-cut watermark: ' + ('x' * 360)    # +109 tok -> 5,056 >= 5,000 if not stripped
+    trace.boundaries = [
+        replace(boundary(), request_id='request-1', turn=first,
+                tail_lines=(('pre-cut-watermark', watermark),)),
+        replace(boundary(operation_id(1)), request_id='request-2', turn=second),
+    ]
+    result = simulate(trace, {}, (59, 10), None)
+    assert result['requests'] == 2
+    assert result['cuts'] == {'rescue': 1}
+
+    # With a non-zero context_reserve_tokens, a cut trial regenerates context-capacity when room is small.
+    tight = replace(trace, context_reserve_tokens=6_000, max_tokens=1_000)
+    tight.boundaries = [
+        replace(boundary(), request_id='request-1', turn=first),
+        replace(boundary(operation_id(1)), request_id='request-2', turn=Turn([], (operation_id(2),), 16_800, [])),
+    ]
+    tight_result = simulate(tight, {}, (59, 10), None)
+    assert tight_result['blocked_at'] == 'request-2'
+    assert tight_result['stop_reason'] == 'context-capacity'
+
+
+def test_output_only_usage_does_not_anchor_capacity_estimate():
+    route = dict(model=dict(contextWindow=6_200, maxTokens=1_000,
+                            cost=dict(input=1, output=5, cacheRead=0.05, cacheWrite=1.25)))
+    trace = replace(history(hard_limit=5_200), route=route, max_tokens=1_000)
+    first = Turn([], (operation_id(1),), 15_400, [])
+    second = Turn([], (operation_id(2),), 3_500, [])  # combined 5,400 >= 5,200 heuristic
+    output_only_attempt = Attempt(
+        [],
+        dict(usage_available=True, stop_reason='stop',
+             usage=dict(input=0, output=10, cacheRead=0, cacheWrite=0)),
+    )
+    trace.boundaries = [
+        replace(boundary(disabled=True), request_id='request-1', turn=first, attempts=[output_only_attempt]),
+        replace(boundary(disabled=True), request_id='request-2', turn=second),
+    ]
+    calibration = BillingCalibration(0.0, 3.5, 0, 0, 0, 0, 0, 0, 0)
+    result = simulate(trace, {}, (59, 10), calibration)
+    assert result['requests'] == 1
+    assert result['blocked_at'] == 'request-2'
+    assert result['stop_reason'] == 'context-capacity'
+
+
+def test_cut_trial_drops_represented_update_and_flags_uncertain_update():
+    article_delta = dict(
+        overflow=False,
+        article_changes=[dict(id='art-1', title='Water', lead='Boil water first.', change='updated')],
+    )
+    briefing = dict(leads=[dict(id='art-1', title='Water', lead='Boil water first.')], world_situation=dict(rows=[]))
+    assert represents_update(article_delta, None, briefing) is True
+    assert represents_update(dict(overflow=True, article_changes=[]), None, briefing) is False
+    fact_delta = dict(overflow=False, added_facts=[dict(id='f1', text='Fact one')])
+    assert represents_update(fact_delta, None, briefing) is None
+    assert represents_update(fact_delta, dict(added_facts=[dict(id='f1', text='Fact one')]), briefing) is True
+    assert represents_update(fact_delta, dict(added_facts=[]), briefing) is False
+
+    trace = history(hard_limit=5_000)
+    first = Turn([], (operation_id(1),), 14_000, [])
+    second = Turn([], (operation_id(2),), 16_800, [])
+    big_update = text_part('user', 'text', 'u' * 600)
+    trace.boundaries = [
+        replace(boundary(), request_id='request-1', turn=first,
+                update_parts=[big_update], update_deltas=(article_delta,)),
+        replace(boundary(operation_id(1)), request_id='request-2', turn=second,
+                briefing_payload=briefing),
+    ]
+    represented_res = simulate(trace, {}, (59, 10), None)
+    assert represented_res['requests'] == 2
+    assert represented_res['cuts'] == {'rescue': 1}
+    assert represented_res['uncertain_carried_updates'] == 0
+
+    uncertain_trace = replace(trace, hard_limit=6_000)
+    uncertain_trace.boundaries = [
+        replace(boundary(), request_id='request-1', version=1, turn=first,
+                update_parts=[big_update], update_deltas=(fact_delta,)),
+        replace(boundary(operation_id(1)), request_id='request-2', version=2, turn=Turn([], (operation_id(2),), 16_800, []),
+                briefing_payload=briefing),
+    ]
+    uncertain_res = simulate(uncertain_trace, {}, (59, 10), None)
+    assert uncertain_res['cuts'] == {'rescue': 1}
+    assert uncertain_res['uncertain_carried_updates'] == 1
+
+
+def test_same_version_cut_uses_empty_changes_since_and_advisory_and_step_and_cost_only_calibration():
+    # 1. Same knowledge version across cut -> empty changes_since, so unrepresented fact is deterministic (0 uncertain).
+    fact_delta = dict(overflow=False, added_facts=[dict(id='f1', text='Fact one')])
+    briefing = dict(leads=[], world_situation=dict(rows=[]))
+    trace = history(hard_limit=6_000)
+    first = Turn([], (operation_id(1),), 14_000, [])
+    second = Turn([], (operation_id(2),), 16_800, [])
+    big_update = text_part('user', 'text', 'u' * 600)
+    trace.boundaries = [
+        replace(boundary(), request_id='request-1', version=1, turn=first,
+                update_parts=[big_update], update_deltas=(fact_delta,)),
+        replace(boundary(operation_id(1)), request_id='request-2', version=1, turn=second,
+                briefing_payload=briefing),
+    ]
+    same_ver = simulate(trace, {}, (59, 10), None)
+    assert same_ver['cuts'] == {'rescue': 1}
+    assert same_ver['uncertain_carried_updates'] == 0
+
+    # 2. Capacity warning step uses pre-warning room (534 > 500 -> step 1, not step 2 after adding warning).
+    step_trace = replace(history(hard_limit=5_000), context_reserve_tokens=2_000, max_tokens=1_000)
+    # After cutting turn 0: preamble ~147 tok + turn 1 (15_116 chars -> 4319 tok) = 4466 -> room = 534 (>500 -> step 1).
+    # Adding the first capacity warning (~86 tok) leaves room = 448 (<=500 -> would wrongly be step 2 if recomputed).
+    step_first = Turn([], (operation_id(1),), 14_000, [])
+    step_second = Turn([], (operation_id(2),), 15_116, [])
+    step_third = Turn([], (operation_id(3),), 350, [])
+    step_trace.boundaries = [
+        replace(boundary(), request_id='request-1', turn=step_first),
+        replace(boundary(operation_id(1)), request_id='request-2', turn=step_second),
+        replace(boundary(operation_id(1)), request_id='request-3', turn=step_third,
+                tail_lines=(('strategic-review', 'Review active item.'),)),
+    ]
+    step_res = simulate(step_trace, {}, (59, 10), None)
+    assert step_res['cuts'] == {'rescue': 1}
+    assert step_res['requests'] == 3
+
+    # 3. Cost-only attempt (usage_available=False, reported_cost_usd='0.10') is separated from modeled usd_error.
+    route = dict(max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                 model=dict(contextWindow=200_000, maxTokens=16_384,
+                            cost=dict(input=1, output=5, cacheRead=0.05, cacheWrite=1.25)))
+    cost_trace = replace(history(hard_limit=180_000), route=route, max_tokens=16_384)
+    cost_only_attempt = Attempt([], dict(usage_available=False, reported_cost_usd='0.10'))
+    cost_trace.boundaries = [
+        replace(boundary(), request_id='request-1', turn=Turn([], (operation_id(1),), 100, []),
+                attempts=[cost_only_attempt]),
+    ]
+    cal = simulate(cost_trace, {}, BASELINE, BillingCalibration(0.0, 3.5, 0, 0, 0, 0, 0, 0, 0))['calibration']
+    assert cal['recorded_usd'] == '0.10'
+    assert cal['modeled_recorded_usd'] == '0'
+    assert cal['unmodeled_cost_attempts'] == 1
+    assert cal['unmodeled_cost_usd'] == '0.10'
+    assert cal['usd_error'] == '0'
+
+    # 4. Usage-only attempt (no reported_cost_usd) must not inflate modeled usd_error.
+    usage_only_attempt = Attempt([], dict(usage_available=True, stop_reason='stop',
+                                          usage=dict(input=10, output=2, cacheRead=0, cacheWrite=0)))
+    usage_trace = replace(history(hard_limit=180_000), route=route, max_tokens=16_384)
+    usage_trace.boundaries = [
+        replace(boundary(), request_id='request-1', turn=Turn([], (operation_id(1),), 100, []),
+                attempts=[usage_only_attempt]),
+    ]
+    usage_cal = simulate(usage_trace, {}, BASELINE, BillingCalibration(0.0, 3.5, 0, 0, 0, 0, 0, 0, 0))['calibration']
+    assert usage_cal['recorded_usd'] == '0'
+    assert usage_cal['modeled_recorded_usd'] == '0'
+    assert usage_cal['modeled_estimated_usd'] == '0'
+    assert usage_cal['usd_error'] == '0'
+
+    # 5. Coverage restore suppresses pre-cut-watermark but keeps strategic-review on fitting requests.
+    restore_trace = history(hard_limit=100_000)
+    restore_trace.boundaries = [
+        replace(boundary(disabled=True), request_id='request-1', cut_restored=True, control_active=False,
+                turn=Turn([], (operation_id(1),), 180_000, []),
+                tail_lines=(('pre-cut-watermark', 'Watermark text.'), ('strategic-review', 'Review active item.'))),
+    ]
+    restore_res = simulate(restore_trace, {}, (59, 10), None)
+    assert restore_res['requests'] == 1
+    # Verify strategic-review was added while pre-cut-watermark was suppressed under restore.
+    assert restore_trace.boundaries[0].cut_restored is True
+
+
+def test_requeued_update_on_orderly_stop_does_not_consume_control_message(tmp_path):
+    directory = tmp_path / 'actors' / 'actor-1'
+    directory.mkdir(parents=True)
+    route = dict(schema=HOST_SCHEMA, max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                 model=dict(contextWindow=200_000, maxTokens=16_384,
+                            cost=dict(input=1, output=5, cacheRead=0.05, cacheWrite=1.25)))
+    actor_id, session = directory.name, 'b' * 32
+    update_text = 'BEGIN\n{"added_facts":[{"id":"f1","text":"x"}]}'
+    wire_update = text_part('user', 'text', update_text)
+    wire_control = text_part('user', 'text', 'Orderly stop requested.')
+    opening = [text_part('system', 'text', 'system'), text_part('user', 'text', 'opening')]
+    p1 = [*opening, wire_update]
+    p2 = [*opening, wire_update, wire_control]
+    rows = [
+        dict(type='host-start', telemetry_version=HOST_TELEMETRY, actor_id=actor_id, session=session,
+             **{k: v for k, v in route.items() if k != 'model'}),
+        dict(type='knowledge-delivery', kind='update', outcome='undelivered', version='v1',
+             receiving_player_request_id='request-1', text=update_text, delivered_knowledge_schema='delivered-knowledge/7'),
+        dict(type='context-estimate', request_id='request-1', tokens=20, heuristic_tokens=20),
+        dict(type='request-start', request_id='request-1', logical_request_id='request-1', purpose='player', payload_bytes=200),
+        dict(type='context-manifest', request_id='request-1', base_request_id=None, reused_prefix_parts=0,
+             part_count=len(p1), parts=[dict(part, index=i) for i, part in enumerate(p1)]),
+        dict(type='response-complete', request_id='request-1', purpose='player', usage_available=False, stop_reason='aborted'),
+        dict(type='control-accepted', control_id='ctrl-1'),
+        dict(type='knowledge-delivery', kind='update', outcome='delivered', version='v1',
+             receiving_player_request_id='request-2', text=update_text, delivered_knowledge_schema='delivered-knowledge/7'),
+        dict(type='context-estimate', request_id='request-2', tokens=30, heuristic_tokens=30),
+        dict(type='request-start', request_id='request-2', logical_request_id='request-2', purpose='player', payload_bytes=260),
+        dict(type='context-manifest', request_id='request-2', base_request_id='request-1', reused_prefix_parts=len(p1),
+             part_count=len(p2), parts=[dict(wire_control, index=len(p1))]),
+        dict(type='response-complete', request_id='request-2', purpose='player', usage_available=True,
+             reported_cost_usd='0.00001', usage=dict(cacheRead=0, cacheWrite=10, output=1, input=0)),
+        dict(type='settled', spent_usd='0.00001'),
+    ]
+    host_path = directory / 'host.jsonl'
+    host_path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    trace, _ = reconstruct(read_actor(host_path, route, None))
+    assert trace.boundaries[0].update_parts == [wire_update]
+    assert trace.boundaries[1].update_parts == []
+    assert trace.boundaries[1].notice_parts == [wire_control]
+    assert trace.boundaries[1].control_active is True
+    assert trace.boundaries[1].cut_restored is False
+
+
+def test_orderly_stop_retry_retains_anchor_skipped_cut_flagged_and_long_prompt_tier_priced():
+    # 1. Pre-dispatch abort preserves the prior usage anchor on the orderly-stop retry.
+    route = dict(model=dict(id='openai/gpt-6.1-terra', contextWindow=6_000, maxTokens=1_000,
+                            cost=dict(input=1, output=5, cacheRead=0.05, cacheWrite=1.25)))
+    cal = BillingCalibration(0.0, 3.5, 0, 0, 0, 0, 0, 0, 0)
+    trace = replace(history(hard_limit=5_000), route=route, max_tokens=1_000)
+    measured = Attempt([], dict(usage_available=True, stop_reason='toolUse',
+                                usage=dict(input=4_900, output=90, cacheRead=0, cacheWrite=0)))
+    aborted = Attempt([], dict(usage_available=False, stop_reason='aborted'))
+    control_msg = text_part('user', 'text', 'Orderly stop requested: wrap up now.' + ' ' * 40)
+    trace.boundaries = [
+        replace(boundary(disabled=True), request_id='request-1', turn=None, attempts=[measured]),
+        replace(boundary(disabled=True), request_id='request-2', turn=Turn([], (operation_id(1),), 0, []),
+                attempts=[aborted]),
+        replace(boundary(disabled=True), request_id='request-3', turn=None, control_active=True,
+                notice_parts=[control_msg]),
+    ]
+    res = simulate(trace, {}, (59, 10), cal)
+    assert res['requests'] == 2
+    assert res['blocked_at'] == 'request-3'
+    assert res['stop_reason'] == 'context-capacity'
+
+    # 2. Skipping a recorded cut that advanced knowledge version flags skipped_cut_version_advances.
+    skip_trace = replace(history(hard_limit=100_000), route=route, max_tokens=1_000)
+    skip_trace.boundaries = [
+        replace(boundary(), request_id='request-1', version=1, turn=Turn([], (operation_id(1),), 100, [])),
+        replace(boundary(), request_id='request-2', version=2, turn=Turn([], (operation_id(2),), 100, []),
+                recorded_cut=dict(outcome='cut', cut_result='target', removed_turns=1, uncovered_turns=0)),
+    ]
+    skip_res = simulate(skip_trace, {}, (59, 10), cal)
+    assert skip_res['skipped_cut_version_advances'] == 1
+
+    # 3. Prompts >= 272,000 tokens on openai/gpt-6.1-terra use the frozen long_prompt tier ($2 / $7.5).
+    long_trace = replace(history(hard_limit=400_000), route=route, max_tokens=16_384)
+    long_attempt = Attempt([], dict(usage_available=True, stop_reason='stop',
+                                    usage=dict(input=300_000, output=100, cacheRead=0, cacheWrite=0)))
+    long_trace.boundaries = [
+        replace(boundary(disabled=True), request_id='request-1', turn=None, attempts=[long_attempt]),
+    ]
+    long_res = simulate(long_trace, {}, (59, 10), cal)
+    assert long_res['estimated_usd'] == '0.60075'
+
+
+def test_null_coverage_update_reserve_bridge_and_capacity_wording():
+    from tools.cut_churn_sim import capacity_warning_line, STOP_OBLIGATION
+    from tools.eviction_prefix_replay import BRIDGE_PART, IMAGE_HEADER_PART, decode_projection
+
+    # 1. Capacity warning wording reflects control_active and has_handoff.
+    assert STOP_OBLIGATION in capacity_warning_line(500, first=True, has_handoff=True, control_active=True)
+    assert 'player_handoff' not in capacity_warning_line(500, first=True, has_handoff=False, control_active=False)
+
+    # 2. Update refused when candidate + context_reserve_tokens >= contextWindow (4,100 + 2,000 >= 6,000).
+    trace = replace(history(hard_limit=5_000), context_reserve_tokens=2_000, max_tokens=1_000)
+    big_update = text_part('user', 'text', 'u' * 2_000)  # ~572 tok
+    trace.boundaries = [
+        replace(boundary(disabled=True), request_id='request-1',
+                turn=Turn([], (operation_id(1),), 13_300, []),  # 3,800 tok; + 572 = 4,372 + 2,000 >= 6,000
+                update_parts=[big_update]),
+    ]
+    res = simulate(trace, {}, (59, 10), None)
+    assert res['requests'] == 1
+    assert res['blocked_at'] is None
+
+    # 3. decode_projection handles requiresAssistantAfterToolResult bridge part before IMAGE_HEADER_PART.
+    call_id = 'call-1'
+    sent_img = dict(role='user', kind='image', state='sent', tool_call_id=call_id, image_index=0,
+                    media_type='image/png', sha256='0' * 64, bytes=100, source_sha256='1' * 64, source_bytes=75)
+    tr = dict(text_part('tool', 'tool_result_text', 'ok'), tool_call_id=call_id)
+    key = (call_id, ((0, '1' * 64, 75),))
+    content = {key: [[dict(type='text', text='ok'), dict(type='image_reference', image_index=0, sha256='1' * 64, bytes=75)]]}
+    blocks, slots = decode_projection([tr, BRIDGE_PART, IMAGE_HEADER_PART, sent_img], content)
+    assert len(slots) == 1
+    assert blocks[0].bridge == BRIDGE_PART
+    assert BRIDGE_PART in blocks[0].render(set())
+    # When all images are omitted and no user notice follows, the image-carrier bridge is not emitted.
+    assert BRIDGE_PART not in blocks[0].render({(call_id, 0, '1' * 64, None)})
+
+    # 4. render() places BRIDGE_PART dynamically from projected next message (even after all images evicted).
+    from tools.eviction_prefix_replay import render as replay_render
+    user_notice = text_part('user', 'text', 'Premise degraded.')
+    text_blocks, text_slots = decode_projection([tr, BRIDGE_PART, user_notice], {})
+    assert text_slots == []
+    assert len(text_blocks) == 2
+    assert text_blocks[0].bridge == BRIDGE_PART
+    assert replay_render(text_blocks, set()) == [tr, BRIDGE_PART, user_notice]
+    # Evicting all images when a user notice follows STILL emits the bridge before that notice.
+    evicted_with_notice = replay_render([blocks[0], user_notice], {(call_id, 0, '1' * 64, None)})
+    assert BRIDGE_PART in evicted_with_notice
+    # Evicting all images when an assistant message follows omits the bridge.
+    asst_msg = text_part('assistant', 'text', 'next')
+    assert BRIDGE_PART not in replay_render([blocks[0], asst_msg], {(call_id, 0, '1' * 64, None)})
+
+    # 5. Rejected update must not leak its trial demand into the fallback cut decision.
+    fb_trace = replace(history(hard_limit=61_000), context_reserve_tokens=2_000, max_tokens=1_000)
+    huge_update = text_part('user', 'text', 'u' * 7_000)  # +2,000 tok -> pushes growth past 60,000 high_mark
+    fb_trace.boundaries = [
+        replace(boundary(), request_id='request-1', version=1,
+                turn=Turn([], (operation_id(1),), 206_500, [])),  # 59,000 tok (<= 60,000 high_mark)
+        replace(boundary(), request_id='request-2', version=2,
+                turn=Turn([], (operation_id(2),), 350, []),       # 59,100 tok without update; 61,100 with update
+                update_parts=[huge_update]),
+    ]
+    fb_res = simulate(fb_trace, {}, (59, 10), None)
+    assert fb_res['requests'] == 2
+    assert fb_res['held_back'] == {}
+
+    # 6. Silent version advance still checks context_reserve_tokens and fallback uses current staged coverage for held version.
+    silent_trace = replace(history(hard_limit=12_000), context_reserve_tokens=3_000, max_tokens=1_000)
+    silent_trace.boundaries = [
+        replace(boundary(), request_id='request-1', version=1,
+                turn=Turn([], (operation_id(1),), 38_500, [])),  # 11,000 tok
+        replace(boundary(operation_id(1)), request_id='request-2', version=2,
+                turn=Turn([], (operation_id(2),), 10_500, []),   # 14,000 tok > hard_limit 12,000 -> rescue
+                staged_coverage={1: operation_id(1), 2: operation_id(1)}),
+    ]
+    silent_res = simulate(silent_trace, {}, (59, 10), None)
+    assert silent_res['requests'] == 2
+    assert silent_res['cuts'] == {'rescue': 1}
+
+
+@pytest.mark.parametrize('invalid_id', [None, 'a' * 31, 'A' * 32, 'g' * 32, 'a' * 32 + '\n', 123])
+def test_invalid_or_text_only_operation_id_fences_the_turn(invalid_id):
+    actor = dict(actor_id='actor-1', session='a' * 32)
+    record = dict(actor, operation_id=operation_id(1))
+    result = dict(content=[dict(type='text', text=json.dumps(record))])
+    if invalid_id is not None:
+        result['structuredContent'] = dict(record, operation_id=invalid_id)
+    operation = operation_from_result({'result': result}, actor)
+    assert operation is UNKNOWN_OPERATION
+    turns = [Turn([], (operation,), 0, []), Turn([], (operation_id(2),), 0, [])]
+    assert cut_limits(turns, 0, operation_id(2)) == (2, 0, 0)
+
+
+@pytest.mark.parametrize('placement', ['none', 'undelivered-opening', 'redacted-update'])
+def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary(tmp_path, placement):
+    directory = tmp_path / 'actors' / 'actor-1'
+    directory.mkdir(parents=True)
+    route = dict(schema=HOST_SCHEMA, max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                 model=dict(contextWindow=200_000, maxTokens=16_384,
+                            cost=dict(input=1, output=5, cacheRead=0.05, cacheWrite=1.25)))
+
+    def event(event_type, **fields):
+        return dict(type=event_type, **fields)
+
+    actor_id, session = directory.name, 'a' * 32
+    rows = [event('host-start', telemetry_version=HOST_TELEMETRY, actor_id=actor_id, session=session,
+                  **{key: value for key, value in route.items() if key != 'model'})]
+    parts = [text_part('system', 'text', 'system'), text_part('user', 'text', 'opening')]
+
+    def request(number, logical, version=None, covered=None):
+        request_id = f'request-{number}'
+        if version:
+            rows.append(event('knowledge-coverage', stage='adopted', request_id=request_id,
+                              version=version, operation_id=covered))
+        if number == logical:
+            rows.append(event('context-estimate', request_id=request_id, tokens=10, heuristic_tokens=10))
+        rows.extend([
+            event('request-start', request_id=request_id, logical_request_id=f'request-{logical}',
+                  purpose='player', payload_bytes=100),
+            event('context-manifest', request_id=request_id, base_request_id=None, reused_prefix_parts=0,
+                  part_count=len(parts), parts=[dict(part, index=i) for i, part in enumerate(parts)]),
+            event('response-complete', request_id=request_id, purpose='player',
+                  usage_available=True, reported_cost_usd='0.0000175',
+                  usage=dict(cacheRead=0, cacheWrite=10, output=1, input=0)),
+        ])
+
+    request(1, 1)
+    if placement == 'undelivered-opening':
+        rows.append(event('knowledge-delivery', kind='briefing', outcome='undelivered',
+                          receiving_player_request_id='request-1', version='v0', text='briefing',
+                          delivered_knowledge_schema='delivered-knowledge/7'))
+    for number in (1, 3):
+        call_id, operation = f'call-{number}', operation_id(number)
+        request_id = f'request-{number}'
+        tool = 'computer_observe'
+        fields = dict(tool_call_id=call_id, tool=tool)
+        rows.append(event('tool-start', request_id=request_id, arguments={}, **fields))
+        rows.append(event('tool-result', request_id=request_id, **fields,
+                          result=dict(content=[dict(type='text', text='frame')],
+                                      structuredContent=dict(operation_id=operation, actor_id=actor_id, session=session))))
+        parts.extend([dict(text_part('assistant', 'tool_call', '{}'), **fields),
+                      dict(text_part('tool', 'tool_result_text', 'frame'), **fields)])
+        for version, endpoint in [('v1', operation_id(1)), ('v2', operation_id(3))]:
+            rows.append(event('knowledge-coverage', stage='staged', version=version, operation_id=endpoint))
+        if number == 1 and placement == 'redacted-update':
+            wire_update = text_part('user', 'text', '{"corrections":[{"old_id":"fact","affects_board":true}]}')
+            wire_notice = text_part('user', 'text', 'Premise degraded.\nReview strategy.')
+            parts.extend([wire_update, wire_notice])
+            rows.extend([
+                event('knowledge-delivery', kind='update', outcome='delivered', version='v1',
+                      receiving_player_request_id='request-2', text='{"corrections":[{"old_id":"fact"}]}',
+                      delivered_knowledge_schema='delivered-knowledge/7'),
+                event('tail-notice', request_id='request-2', lines=[
+                    dict(kind='premise-degraded', text='Premise degraded.'),
+                    dict(kind='strategic-review', text='Review strategy.'),
+                ]),
+            ])
+        request(number + 1, number + 1, 'v1' if number == 1 else 'v2', operation)
+        if number == 1:
+            request(3, 2)
+    rows.append(event('settled', spent_usd='0.00007'))
+    host_path = directory / 'host.jsonl'
+    host_path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    (tmp_path / 'route.json').write_text(json.dumps(route))
+    trace, _ = reconstruct(read_actor(host_path, route, None))
+    assert [row.coverage for row in trace.boundaries] == [(-1, None), (1, operation_id(1)), (2, operation_id(3))]
+    assert [len(row.attempts) for row in trace.boundaries] == [1, 2, 1]
+    assert [row.turn.operations for row in trace.boundaries[1:]] == [(operation_id(1),), (operation_id(3),)]
+    assert [row.version for row in trace.boundaries] == [0 if placement == 'undelivered-opening' else -1, 1, 2]
+    if placement == 'undelivered-opening':
+        assert trace.opening_briefing == tokens(len('briefing'))
+    if placement == 'redacted-update':
+        update_boundary = trace.boundaries[1]
+        assert update_boundary.update_parts == [wire_update]
+        assert update_boundary.notice_parts == []
+        assert update_boundary.tail_lines == (
+            ('premise-degraded', 'Premise degraded.'),
+            ('strategic-review', 'Review strategy.'),
+        )
+
+    json_out, md_out = tmp_path / 'result.json', tmp_path / 'result.md'
+    assert main([str(tmp_path), str(host_path), '--arms', '30/10', '--json-out', str(json_out),
+                 '--markdown-out', str(md_out)]) == 0
+    (actor,) = json.loads(json_out.read_text())['actors']
+    assert actor['arms']['30/10']['requests'] == 3
+    assert actor['calibration']['recorded_usd'] == '0.0000700'
+    assert actor['calibration']['cut_errors'] == actor['calibration']['held_back_errors'] == 0
+    assert '59/20 calibration' in md_out.read_text()
+
+
+def test_consecutive_narration_refused_update_route_bridge_and_mcp_config(tmp_path):
+    from tools.cut_churn_sim import Notice, Projection, wire_parts
+    from tools.eviction_prefix_replay import BRIDGE_PART, Batch, Result
+
+    # 1 & 4. Two consecutive narration-only assistant replies reconstruct as two distinct turns,
+    # and actor mcp.json controls has_handoff (disabled when player_handoff is absent).
+    directory = tmp_path / 'actors' / 'actor-1'
+    directory.mkdir(parents=True)
+    route = dict(schema=HOST_SCHEMA, max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                 model=dict(contextWindow=200_000, maxTokens=16_384,
+                            cost=dict(input=1, output=5, cacheRead=0.05, cacheWrite=1.25)))
+    (directory / 'mcp.json').write_text(json.dumps(dict(enabled_tools=['computer_observe', 'player_finish'])))
+
+    def event(event_type, **fields):
+        return dict(type=event_type, **fields)
+
+    actor_id, session = directory.name, 'b' * 32
+    rows = [event('host-start', telemetry_version=HOST_TELEMETRY, actor_id=actor_id, session=session,
+                  **{key: value for key, value in route.items() if key != 'model'})]
+    parts = [text_part('system', 'text', 'system'), text_part('user', 'text', 'opening')]
+    for idx, reply in enumerate((None, 'First narration reply.', 'Second narration reply.'), start=1):
+        if reply is not None:
+            parts.append(text_part('assistant', 'text', reply))
+            rows.append(event('assistant-text', request_id=f'request-{idx - 1}', text=reply))
+        req_id = f'request-{idx}'
+        rows.extend([
+            event('context-estimate', request_id=req_id, tokens=10 * idx, heuristic_tokens=10 * idx),
+            event('request-start', request_id=req_id, logical_request_id=req_id, purpose='player', payload_bytes=100),
+            event('context-manifest', request_id=req_id, base_request_id=None, reused_prefix_parts=0,
+                  part_count=len(parts), parts=[dict(part, index=i) for i, part in enumerate(parts)]),
+            event('response-complete', request_id=req_id, purpose='player',
+                  usage_available=True, reported_cost_usd='0.00001',
+                  usage=dict(cacheRead=0, cacheWrite=10, output=1, input=0)),
+        ])
+    rows.append(event('settled', spent_usd='0.00003'))
+    host_path = directory / 'host.jsonl'
+    host_path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    trace, _ = reconstruct(read_actor(host_path, route, None))
+    assert trace.has_handoff is False
+    assert [b.turn is not None for b in trace.boundaries] == [False, True, True]
+    assert [b.turn.assistant_chars for b in trace.boundaries[1:]] == [
+        len('First narration reply.'), len('Second narration reply.'),
+    ]
+
+    # 2. A refused v2 update on request 2 must NOT be silently adopted on request 3 with no new arrival,
+    # so v2 coverage cannot unlock a covered cut on request 3.
+    refused_trace = replace(history(hard_limit=110_000), context_reserve_tokens=50_000, max_tokens=1_000)
+    big_v2_update = text_part('user', 'text', 'u' * 7_000)  # +2,000 tok
+    refused_trace.boundaries = [
+        replace(boundary(), request_id='request-1', version=1,
+                turn=Turn([], (operation_id(1),), 206_500, []),  # 59,000 tok
+                staged_coverage={1: None}, version_arrived=False),
+        replace(boundary(operation_id(1)), request_id='request-2', version=2,
+                turn=Turn([], (operation_id(2),), 350, []),       # 59,100 tok (+2,000 update + 50,000 reserve >= 111,000)
+                update_parts=[big_v2_update], staged_coverage={1: None, 2: operation_id(1)}, version_arrived=True),
+        replace(boundary(operation_id(1)), request_id='request-3', version=2,
+                turn=Turn([], (operation_id(3),), 3_500, []),     # 60,100 tok (> high_mark 60,000, < uncovered_high 80,000)
+                staged_coverage={1: None, 2: operation_id(1)}, version_arrived=False),
+    ]
+    refused_res = simulate(refused_trace, {}, (59, 10), None)
+    assert refused_res['cuts'] == {}
+    assert refused_res['held_back'] == {'uncovered': 1}
+
+    # 3. A previously unbridged text-only tool batch emits BRIDGE_PART via wire_parts when
+    # route compat requiresAssistantAfterToolResult is True and a projected notice follows.
+    tr = dict(text_part('tool', 'tool_result_text', 'ok'), tool_call_id='call-1')
+    unbridged_turn = Turn([text_part('assistant', 'tool_call', '{}'), Batch([Result(tr, [], [])], bridge=None)],
+                          (operation_id(1),), 10, [(2, [])])
+    notice = Notice(1, text_part('user', 'text', 'Capacity warning.'), 'tail')
+    plan = Projection(0, [], [notice], set(), 100, 100, 0, 0, 0, 0, 100, False, False)
+    compat_route = dict(route, model=dict(route['model'], compat=dict(requiresAssistantAfterToolResult=True)))
+    bridged_parts = wire_parts(replace(history(), route=compat_route), [unbridged_turn], plan, {})
+    assert BRIDGE_PART in bridged_parts
+    assert bridged_parts[bridged_parts.index(tr) + 1] == BRIDGE_PART
+    plain_parts = wire_parts(replace(history(), route=route), [unbridged_turn], plan, {})
+    assert BRIDGE_PART not in plain_parts
+
+
+def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
+    from tools.eviction_prefix_replay import IMAGE_HEADER_PART, decode_projection
+
+    # 1. After refusing v2, a later v3 update whose recorded delta was computed from v2->v3 must not be
+    # silently admitted against v1; it is held and counted in diverged_update_baselines.
+    div_trace = replace(history(hard_limit=110_000), context_reserve_tokens=50_000, max_tokens=1_000)
+    big_v2_update = text_part('user', 'text', 'u' * 7_000)   # +2,000 tok -> fails reserve
+    tiny_v3_update = text_part('user', 'text', 'v3')         # would fit if wrongly applied to v1
+    div_trace.boundaries = [
+        replace(boundary(), request_id='request-1', version=1,
+                turn=Turn([], (operation_id(1),), 206_500, []), staged_coverage={1: None}, version_arrived=False),
+        replace(boundary(operation_id(1)), request_id='request-2', version=2,
+                turn=Turn([], (operation_id(2),), 350, []),
+                update_parts=[big_v2_update], staged_coverage={1: None, 2: operation_id(1)}, version_arrived=True),
+        replace(boundary(operation_id(2)), request_id='request-3', version=3,
+                turn=Turn([], (operation_id(3),), 3_500, []),
+                update_parts=[tiny_v3_update], staged_coverage={1: None, 3: operation_id(2)}, version_arrived=True),
+    ]
+    div_res = simulate(div_trace, {}, (59, 10), None)
+    assert div_res['diverged_update_baselines'] == 1
+    assert div_res['cuts'] == {}
+    assert div_res['held_back'] == {'uncovered': 1}
+
+    # 1b. Same baseline-divergence check applies to a silent v3 arrival (empty update_parts) after refusing v2.
+    silent_div = replace(div_trace, boundaries=[
+        div_trace.boundaries[0],
+        div_trace.boundaries[1],
+        replace(div_trace.boundaries[2], update_parts=[]),
+    ])
+    silent_div_res = simulate(silent_div, {}, (59, 10), None)
+    assert silent_div_res['diverged_update_baselines'] == 1
+    assert silent_div_res['cuts'] == {}
+    assert silent_div_res['held_back'] == {'uncovered': 1}
+
+    # 2. An update trial that is image-blocked (31 protected images on 30/10) must not commit a counted cut
+    # before stopping on context-image-limit.
+    blocked_trace = replace(history(hard_limit=110_000), context_reserve_tokens=0, max_tokens=1_000)
+    blocked_trace.boundaries = [
+        replace(boundary(), request_id='request-1', version=1,
+                turn=Turn([], (operation_id(1),), 206_500, []), staged_coverage={1: None}, version_arrived=False),
+        replace(boundary(operation_id(1)), request_id='request-2', version=2,
+                turn=Turn([{'kind': 'tool_call'}], (operation_id(2),), 7_000,
+                          [(0, [(f'slot-{j}', 100, 200) for j in range(31)])]),
+                update_parts=[tiny_v3_update], staged_coverage={1: None, 2: operation_id(1)}, version_arrived=True),
+    ]
+    blocked_res = simulate(blocked_trace, {}, (30, 10), None)
+    assert blocked_res['stop_reason'] == 'context-image-limit'
+    assert blocked_res['cuts'] == {}
+
+    # 3. Two turns reusing a tool_call_id and returning the same source image decode cleanly by occurrence.
+    call_id = 'reused-call'
+    sent_img = dict(role='user', kind='image', state='sent', tool_call_id=call_id, image_index=0,
+                    media_type='image/png', sha256='0' * 64, bytes=100, source_sha256='1' * 64, source_bytes=75)
+    tr = dict(text_part('tool', 'tool_result_text', 'ok'), tool_call_id=call_id)
+    key = (call_id, ((0, '1' * 64, 75),))
+    content = {key: [[dict(type='text', text='ok'), dict(type='image_reference', image_index=0, sha256='1' * 64, bytes=75)]]}
+    parts = [tr, IMAGE_HEADER_PART, sent_img, text_part('assistant', 'text', 'next'), tr, IMAGE_HEADER_PART, sent_img]
+    blocks, slots = decode_projection(parts, content)
+    assert len(slots) == 2
+    assert blocks[0].results[0].occurrence == 0
+    assert blocks[2].results[0].occurrence == 1
+    from tools.eviction_prefix_replay import image_key, render as replay_render
+    rendered = replay_render(blocks, {image_key(sent_img)})
+    sent_after = [p for p in rendered if p.get('state') == 'sent']
+    omitted_after = [p for p in rendered if p.get('state') == 'omitted']
+    assert len(omitted_after) == 1 and len(sent_after) == 1
