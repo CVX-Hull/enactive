@@ -580,6 +580,7 @@ class Lineage:
             with boundary.staged_userdir(snapshot, archive.with_name(f'.stage-{archive.name}'), save_sha) as stage:
                 if not archived:
                     boundary.verify_userdir_digest(userdir, aborted_sha)
+                    boundary.sync_tree(userdir)
                     userdir.rename(archive)
                 boundary.sync_directory(archive.parent)
                 boundary.sync_directory(userdir.parent)

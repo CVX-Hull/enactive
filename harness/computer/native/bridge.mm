@@ -297,10 +297,13 @@ struct Bridge {
         paused=true; dirty=dirty || changed;
         if(takeover) {
             takeoverSeen.store(true,std::memory_order_relaxed);
+            char idBuf[33]{};
+            const char *rid=activeReceiptId[0]?activeReceiptId:nullptr;
+            if(!rid && request) { copyAscii(idBuf,sizeof(idBuf),request[@"id"]); if(idBuf[0]) rid=idBuf; }
             char extra[96];
             std::snprintf(extra,sizeof(extra),",\"gen\":%llu,\"cause\":\"%s\"",
                 (unsigned long long)generation,[why isEqual:@"Physical drag takeover"]?"drag":"input");
-            logStage("takeover",nullptr,extra);
+            logStage("takeover",rid,extra);
             pointer=false; modifiers=KMOD_NONE;
         }
     }

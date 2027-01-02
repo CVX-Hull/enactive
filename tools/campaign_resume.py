@@ -425,6 +425,26 @@ def verified_checkpoint_snapshot(lineage, checkpoint: dict) -> Path:
     return snapshot
 
 
+def sync_tree(root: Path) -> None:
+    """Fsync every regular file and directory in a verified userdir tree bottom-up."""
+    def fail(error):
+        raise error
+
+    for directory, children, files, fd in os.fwalk(root, topdown=False, onerror=fail):
+        for name in children:
+            if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                raise ValueError(f'{Path(directory) / name}: userdir contains a symlink')
+        for name in files:
+            file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            try:
+                if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+                    raise ValueError(f'{Path(directory) / name}: userdir contains a nonregular file')
+                os.fsync(file_fd)
+            finally:
+                os.close(file_fd)
+        sync_directory(Path(directory))
+
+
 @contextmanager
 def staged_userdir(source: Path, stage: Path, expected: str):
     """Copy, verify and sync a userdir before the caller publishes it by rename."""
