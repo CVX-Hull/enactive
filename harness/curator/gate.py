@@ -15,6 +15,7 @@ import time
 import uuid
 
 from harness.contracts import CURATOR_COVERAGE as COVERAGE, CURATOR_GATE as VERDICT
+from harness.finish_up import sync_directory
 from harness.jsonio import strict_loads
 from harness.watch_terminal import MAX_SAFE_INT
 
@@ -218,6 +219,7 @@ def _recovered_journal(repo: Repository) -> list[dict]:
             handle.write(encoded)
             handle.flush()
             os.fsync(handle.fileno())
+    sync_directory(repo.state)
     return [*rows, row]
 
 
@@ -593,6 +595,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                 handle.write(json.dumps(result, ensure_ascii=False) + '\n')
                 handle.flush()
                 os.fsync(handle.fileno())
+            sync_directory(repo.state)
         except OSError:
             result['status'] = 'unknown'
             result['diagnostics'].append('result reporting failed')
@@ -604,6 +607,20 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
             except (OSError, ValueError, RecursionError) as error:
                 raise KnowledgeError(f'editorial rollback failed: {error}') from error
         return result
+
+
+def verify_recovery_tag(repo: Repository, version: str, commit: str, claim_id: str, *, status: str) -> None:
+    """Verify a previously persisted curator recovery tag and commit still exist in `repo`."""
+    if status not in ('published', 'unchanged'):
+        raise ValueError(f'Invalid curator recovery completion status: {status!r}')
+    if not isinstance(version, str) or not isinstance(commit, str) or version not in repo._tags():
+        raise ValueError(f'Curator recovery completion tag {version!r} is missing from repository')
+    if repo.tag_commit(version) != commit:
+        raise ValueError(f'Curator recovery completion tag {version!r} commit disagrees with repository')
+    if status == 'published':
+        message = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{version}')
+        if _tagged_recovery_claim(message) != claim_id:
+            raise ValueError(f'Curator recovery completion tag {version!r} does not bind claim {claim_id}')
 
 
 def main() -> None:

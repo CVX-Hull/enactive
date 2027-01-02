@@ -368,16 +368,18 @@ def _stage_workbench(workspace: Path) -> None:
 
 def _commit_editorial(state: Path, rows: list[dict], queue: dict,
                       trace_sessions: tuple[str, ...] = ()) -> None:
-    """Publish the resolution history and its derived queue under the session lock."""
+    """Publish the resolution history, derived queue, and commit attribution atomically under the session lock."""
     hint_resolutions.validate_queue(queue)
     if trace_sessions:
-        hint_resolutions.record_editorial_commit(state, trace_sessions)
+        hint_resolutions.capture_editorial_baseline(state, trace_sessions)
     generation = state / hint_resolutions.EDITORIAL
     history = hint_resolutions.read_history(state)
+    history_bytes = hint_resolutions.editorial_history_bytes(state, commit_sessions=trace_sessions)
     additions = ''.join(canonical(row) + '\n' for row in rows).encode()
     discard_staging(state)
     write_generation({hint_resolutions.LEDGER: history + additions,
-                      hint_resolutions.QUEUE: (canonical(queue) + '\n').encode()},
+                      hint_resolutions.QUEUE: (canonical(queue) + '\n').encode(),
+                      hint_resolutions.BASELINE_HISTORY: history_bytes},
                      generation, state)
 
 

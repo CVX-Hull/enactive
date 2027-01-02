@@ -927,6 +927,7 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
     'cross-lineage-world-article', 'editorial-rollback', 'empty-editorial-baseline',
     'pre-admission-newer-version', 'large-delivered-knowledge',
     'torn-gate-journal', 'complete-unsupported-gate-row', 'crash-between-renames-after-curator',
+    'curator-done-missing-tag', 'unpublished-foreign-editorial-does-not-block',
     'retry-after-own-restore', 'two-successive-recoveries',
 ])
 def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path, mode):
@@ -1250,6 +1251,56 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         assert repo.published() == 'v4'
         assert (userdir / 'save/parent').read_bytes() == b'clean'
         return
+    if mode == 'curator-done-missing-tag':
+        # If a system crash somehow left curator-done.json durable without the Git restore tag,
+        # retry must fail closed rather than skipping rollback and clearing the claim.
+        import subprocess
+        orig_restore = lineage_head.Lineage._restore_aborted_userdir
+        def crash_after_archive(u, archive, snapshot, save_sha, a_sha, recorded):
+            u.rename(archive)
+            raise RuntimeError('simulated crash between renames')
+        lineage_head.Lineage._restore_aborted_userdir = staticmethod(crash_after_archive)
+        try:
+            with pytest.raises(RuntimeError, match='simulated crash between renames'):
+                resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        finally:
+            lineage_head.Lineage._restore_aborted_userdir = staticmethod(orig_restore)
+        subprocess.run(['git', 'tag', '-d', 'v3'], cwd=repo.path, check=True, capture_output=True)
+        with pytest.raises(ValueError, match="Curator recovery completion tag 'v3' is missing"):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        assert lineage.read()[0]['claim'] is not None
+        return
+    if mode == 'unpublished-foreign-editorial-does-not-block':
+        # If a foreign session fails during _commit_editorial before atomic generation publish,
+        # no commit attribution is persisted and aborted-session editorial rollback must succeed.
+        from harness.curator import containers, hint_resolutions, session as curator_session
+        aborted_hint = dict(
+            hint_id='4' * 32, kind='question', about=['shelter'], text='Aborted editorial question?',
+            source_ids=[f'{aborted_session}-1'],
+        )
+        q0 = hint_resolutions.read_queue(repo.state)
+        r_aborted, f_aborted = hint_resolutions.resolve(
+            repo, 's02', (aborted_hint,), [], {}, [], worlds={'4' * 32: 'w'}, active_world='w',
+            session_kind='admission', queue=q0,
+        )
+        q1, _ = hint_resolutions.advance(
+            q0, 's02', 'admission', (aborted_hint,), {'4' * 32: 'w'}, {}, r_aborted, f_aborted,
+            {f'{aborted_session}-1'}, active_world='w',
+        )
+        curator_session._commit_editorial(repo.state, r_aborted, q1, trace_sessions=(aborted_session,))
+        orig_pub = containers.publish_generation
+        def fail_publish(staged, current):
+            raise OSError('injected editorial swap failure')
+        containers.publish_generation = fail_publish
+        try:
+            with pytest.raises(OSError, match='injected editorial swap failure'):
+                curator_session._commit_editorial(repo.state, [], q1, trace_sessions=('dd' * 16,))
+        finally:
+            containers.publish_generation = orig_pub
+        result = resume.recover_aborted_cli(run, 'Roll back aborted editorial after failed foreign publish', root=tmp_path)
+        assert result['action'] == 'recovered_aborted'
+        assert hint_resolutions.read_queue(repo.state)['open'] == []
+        return
     if mode == 'editorial-rollback':
         # Parent seeds open question q1; aborted admission resolves q1 against v2 and seeds q2.
         # Recovery must restore .editorial/ so q1 is open again and q2 is removed.
@@ -1491,3 +1542,17 @@ def test_staged_userdir_preserves_and_verifies_executable_mode_bits(tmp_path):
         (restored / 'run-helper').chmod(0o600)
         with pytest.raises(ValueError, match='differs from save manifest'):
             resume.verify_userdir_digest(restored, digest)
+
+
+def test_save_manifest_roundtrips_newline_in_filenames(tmp_path):
+    userdir = tmp_path / 'user'
+    empty_dir = userdir / 'notes\narchive'
+    empty_dir.mkdir(parents=True)
+    file_with_newline = userdir / 'save' / 'log\npart.txt'
+    file_with_newline.parent.mkdir(parents=True)
+    file_with_newline.write_bytes(b'data')
+    manifest = tmp_path / 'save-manifest.jsonl'
+    manifest.write_bytes(b''.join(row for _, row in resume.userdir_manifest(userdir)))
+    digest = file_sha256(manifest)
+    resume._verify_save_manifest(tmp_path, dict(save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=digest)))
+    resume.verify_userdir_digest(userdir, digest)

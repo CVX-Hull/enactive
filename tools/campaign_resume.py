@@ -211,7 +211,7 @@ def settled_closeout(driver: dict, receipt: dict) -> bool:
 
 
 def _valid_manifest_path(value: object) -> bool:
-    if type(value) is not str or not value or value.startswith('/') or any(ch in value for ch in ('\x00', '\n', '\r')):
+    if type(value) is not str or not value or value.startswith('/') or '\x00' in value:
         return False
     parts = value.split('/')
     return all(part and part not in ('.', '..') for part in parts)
@@ -420,7 +420,10 @@ def _userdir_entries(userdir: Path) -> list[dict]:
             path = Path(directory) / name
             if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
                 raise ValueError(f'{path}: userdir contains a symlink')
-            entries.append(dict(kind='dir', path=path.relative_to(userdir).as_posix()))
+            rel = path.relative_to(userdir).as_posix()
+            if not _valid_manifest_path(rel):
+                raise ValueError(f'{path}: invalid save manifest path')
+            entries.append(dict(kind='dir', path=rel))
         for name in files:
             path = Path(directory) / name
             file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
@@ -432,7 +435,10 @@ def _userdir_entries(userdir: Path) -> list[dict]:
                 if (identity(before) != identity(os.fstat(stream.fileno()))
                         or identity(before) != identity(os.stat(name, dir_fd=fd, follow_symlinks=False))):
                     raise ValueError(f'{path}: file changed during save manifest capture')
-            entries.append(dict(kind='file', path=path.relative_to(userdir).as_posix(),
+            rel = path.relative_to(userdir).as_posix()
+            if not _valid_manifest_path(rel):
+                raise ValueError(f'{path}: invalid save manifest path')
+            entries.append(dict(kind='file', path=rel,
                                 size=before.st_size, sha256=digest,
                                 executable=bool(before.st_mode & 0o111)))
     return sorted(entries, key=lambda entry: entry['path'])

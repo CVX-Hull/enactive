@@ -136,7 +136,7 @@ def atomic_write(path: Path, text: str) -> None:
 
 
 def _baseline_history_rows(state: Path) -> list[dict]:
-    path = state / BASELINES / BASELINE_HISTORY
+    path = state / EDITORIAL / BASELINE_HISTORY
     if not path.exists():
         return []
     rows = strict_loads(path.read_bytes())
@@ -146,28 +146,39 @@ def _baseline_history_rows(state: Path) -> list[dict]:
     return rows
 
 
-def record_editorial_commit(state: Path, trace_sessions: Sequence[str]) -> None:
-    """Capture a pre-session editorial baseline once per gameplay session and atomically log the commit."""
+def capture_editorial_baseline(state: Path, trace_sessions: Sequence[str]) -> None:
+    """Capture a pre-session editorial baseline once per gameplay session before publishing."""
     sessions = sorted(set(trace_sessions))
+    if len(sessions) != 1:
+        return
     baselines = state / BASELINES
     baselines.mkdir(parents=True, exist_ok=True)
-    if len(sessions) == 1:
-        tsid = sessions[0]
-        baseline_path = baselines / f'{tsid}.json'
-        if not baseline_path.exists():
-            generation = state / EDITORIAL
-            if generation.exists():
-                snapshot = dict(
-                    present=True,
-                    ledger=read_history(state).decode('utf-8'),
-                    queue=(generation / QUEUE).read_text(encoding='utf-8'),
-                )
-            else:
-                snapshot = dict(present=False, ledger='', queue='')
-            atomic_write(baseline_path, canonical(snapshot, sort_keys=True) + '\n')
+    tsid = sessions[0]
+    baseline_path = baselines / f'{tsid}.json'
+    if not baseline_path.exists():
+        generation = state / EDITORIAL
+        if generation.exists():
+            snapshot = dict(
+                present=True,
+                ledger=read_history(state).decode('utf-8'),
+                queue=(generation / QUEUE).read_text(encoding='utf-8'),
+            )
+        else:
+            snapshot = dict(present=False, ledger='', queue='')
+        atomic_write(baseline_path, canonical(snapshot, sort_keys=True) + '\n')
+
+
+def editorial_history_bytes(state: Path, *, commit_sessions: Sequence[str] = (),
+                            rollback: tuple[str, str | None] | None = None) -> bytes:
+    """Return canonical editorial history bytes to publish atomically inside the `.editorial/` generation."""
     rows = _baseline_history_rows(state)
-    rows.append(dict(action='commit', trace_sessions=sessions))
-    atomic_write(baselines / BASELINE_HISTORY, canonical(rows, sort_keys=True) + '\n')
+    sessions = sorted(set(commit_sessions))
+    if sessions:
+        rows.append(dict(action='commit', trace_sessions=sessions))
+    if rollback is not None:
+        session_id, claim_id = rollback
+        rows.append(dict(action='rollback', session_id=session_id, claim_id=claim_id))
+    return (canonical(rows, sort_keys=True) + '\n').encode('utf-8')
 
 
 def _editorial_references_aborted(state: Path, session_id: str, rolled_back_versions: set[str]) -> bool:
@@ -250,12 +261,9 @@ def apply_aborted_editorial_rollback(state: Path, session_id: str, action: str, 
                            max_age_windows=MAX_AGE_WINDOWS, open=[], history=[])
         ledger_bytes = b''
         queue_bytes = (canonical(empty_queue) + '\n').encode('utf-8')
-    write_generation({LEDGER: ledger_bytes, QUEUE: queue_bytes}, generation, state)
-    baselines = state / BASELINES
-    baselines.mkdir(parents=True, exist_ok=True)
-    rows = _baseline_history_rows(state)
-    rows.append(dict(action='rollback', session_id=session_id, claim_id=claim_id))
-    atomic_write(baselines / BASELINE_HISTORY, canonical(rows, sort_keys=True) + '\n')
+    history_bytes = editorial_history_bytes(state, rollback=(session_id, claim_id))
+    write_generation({LEDGER: ledger_bytes, QUEUE: queue_bytes, BASELINE_HISTORY: history_bytes},
+                     generation, state)
 
 
 def collect(directory: Path, refused: list[Refusal]) -> list[dict]:

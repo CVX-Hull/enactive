@@ -538,22 +538,42 @@ class Lineage:
             else:
                 boundary.atomic_sidecar(record_path, record_bytes, durable=True)
             if curator_target is not None:
+                repo, target_version, lineage_label = curator_target
                 curator_done_path = recoveries / f'{claim["claim_id"]}.curator-done.json'
-                curator_done_payload = (canonical(dict(
-                    schema='lineage-recovery-curator-done/1',
-                    claim_id=claim['claim_id'],
-                    session=claim['session'],
-                ), sort_keys=True) + '\n').encode()
-                curator_done = boundary._present(curator_done_path)
-                if curator_done:
-                    if boundary._bytes(curator_done_path) != curator_done_payload:
+                if boundary._present(curator_done_path):
+                    done = boundary.read_json_object(curator_done_path, 'lineage-recovery-curator-done/1')
+                    expected_keys = {
+                        'schema', 'claim_id', 'session', 'target_version',
+                        'restored_version', 'restored_commit', 'status',
+                    }
+                    if (set(done) != expected_keys
+                            or done['claim_id'] != claim['claim_id']
+                            or done['session'] != claim['session']
+                            or done['target_version'] != target_version):
                         raise ValueError('Existing curator recovery completion record differs from this claim')
+                    from harness.curator import gate
+                    from harness.curator.knowledge import KnowledgeError
+                    try:
+                        gate.verify_recovery_tag(
+                            repo, done['restored_version'], done['restored_commit'],
+                            claim['claim_id'], status=done['status'],
+                        )
+                    except KnowledgeError as exc:
+                        raise ValueError(f'Curator recovery completion verification failed: {exc}') from exc
                     boundary.sync_directory(recoveries)
                 else:
-                    repo, target_version, lineage_label = curator_target
-                    self._execute_aborted_curator_restore(
+                    restored_version, restored_commit, status = self._execute_aborted_curator_restore(
                         repo, target_version, claim['session'], lineage_label, claim['claim_id'],
                     )
+                    curator_done_payload = (canonical(dict(
+                        schema='lineage-recovery-curator-done/1',
+                        claim_id=claim['claim_id'],
+                        session=claim['session'],
+                        target_version=target_version,
+                        restored_version=restored_version,
+                        restored_commit=restored_commit,
+                        status=status,
+                    ), sort_keys=True) + '\n').encode()
                     boundary.atomic_sidecar(curator_done_path, curator_done_payload, durable=True)
             self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, aborted_sha, False)
             self._write_head(dict(head, claim=None))
@@ -602,7 +622,7 @@ class Lineage:
     @staticmethod
     def _execute_aborted_curator_restore(
         repo, target: str, session_id: str, lineage_label: str | None, claim_id: str,
-    ) -> None:
+    ) -> tuple[str, str, str]:
         from harness.curator import gate
         from harness.curator.knowledge import KnowledgeError
 
@@ -610,10 +630,15 @@ class Lineage:
             verdict = gate.restore_aborted_session(
                 repo, target=target, session_id=session_id, lineage=lineage_label, claim_id=claim_id,
             )
+            status = verdict.get('status')
+            if status not in ('published', 'unchanged'):
+                raise ValueError(f'Curator rollback failed: {verdict.get("diagnostics")}')
+            version = verdict.get('version')
+            if not isinstance(version, str):
+                raise ValueError('Curator rollback did not report a published version')
+            return version, repo.tag_commit(version), status
         except KnowledgeError as exc:
             raise ValueError(f'Curator rollback failed: {exc}') from exc
-        if verdict.get('status') not in ('published', 'unchanged'):
-            raise ValueError(f'Curator rollback failed: {verdict.get("diagnostics")}')
 
     @staticmethod
     def _preflight_aborted_userdir(userdir, archive, save_sha, aborted_sha, recorded):

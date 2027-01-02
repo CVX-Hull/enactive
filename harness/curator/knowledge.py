@@ -17,12 +17,14 @@ import re
 import subprocess
 from typing import BinaryIO
 
+from harness.finish_up import sync_directory
 from harness.jsonio import strict_loads
 
 SCHEMA = 'curator-knowledge/7'
 BRANCH = 'main'
 IDENTITY = ('-c', 'user.name=enactive-gate', '-c', 'user.email=gate@localhost',
-            '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=/dev/null')
+            '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
+            '-c', 'core.fsync=all')
 _VERSION = re.compile(r'v(0|[1-9][0-9]*)')
 _OID = re.compile(rb'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 _SCHEMA_ERROR = f'unsupported knowledge schema: expected {SCHEMA}; start a new repository'
@@ -69,6 +71,34 @@ def _safe(relative: str) -> PurePosixPath:
             or any(part in ('', '.', '..', '.git') for part in path.parts)):
         raise KnowledgeError(f'unsafe repository path: {relative!r}')
     return path
+
+
+def _sync_file(path: Path) -> None:
+    if path.is_file() and not path.is_symlink():
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _sync_published_tag(repo_path: Path, tag: str) -> None:
+    git_dir = repo_path / '.git'
+    for candidate in (
+        git_dir / 'refs' / 'tags' / tag,
+        git_dir / 'refs' / 'heads' / BRANCH,
+        git_dir / 'packed-refs',
+        git_dir / 'HEAD',
+    ):
+        _sync_file(candidate)
+    for directory in (
+        git_dir / 'refs' / 'tags',
+        git_dir / 'refs' / 'heads',
+        git_dir / 'refs',
+        git_dir,
+    ):
+        if directory.is_dir() and not directory.is_symlink():
+            sync_directory(directory)
 
 
 def _reject_nested_git(path: Path) -> None:
@@ -440,6 +470,7 @@ class Repository:
                     raise KnowledgeError(f'Knowledge publication refused staged {detail}')
             _git(self.path, 'commit', '-q', '--no-verify', '-m', message)
             _git(self.path, 'tag', tag)
+            _sync_published_tag(self.path, tag)
         except BaseException:
             # A tag may have been created even if the tagging command reported failure.
             # Never reset the branch away from a known published commit.
