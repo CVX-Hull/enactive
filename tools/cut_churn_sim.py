@@ -100,6 +100,8 @@ class Boundary:
     recorded_cut_preamble: list | None = None
     recorded_cut_start: int | None = None
     recorded_cut_version: int | None = None
+    recorded_cut_prev_version: int | None = None
+    recorded_cut_prev_start: int | None = None
 
 
 @dataclass
@@ -531,6 +533,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
     retained_turns = removed_turns = 0
     version = -1
     prev_recorded_version = -1
+    prev_recorded_cut_version = None
+    prev_recorded_cut_start = 0
     recorded_assistant_turns = []
     fresh_briefing = 0
     boundaries = []
@@ -710,12 +714,16 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
                 assignment_chars = max(0, sum(part['bytes'] for part in opening_parts)
                                        - round(fresh_briefing * HOST_CHARS_PER_TOKEN))
             opening_briefing = fresh_briefing
+            prev_recorded_cut_version = version
         version_arrived = bool(update_parts) or (bool(boundaries) and version > prev_recorded_version)
         prev_recorded_version = version
         non_sys_head = [part for part in head if part.get('role') != 'system']
-        recorded_cut_preamble = non_sys_head[:2] if (cut.get('outcome') == 'cut' and len(non_sys_head) >= 2) else None
-        recorded_cut_start = removed_turns if cut.get('outcome') == 'cut' else None
-        recorded_cut_version = version if cut.get('outcome') == 'cut' else None
+        is_recorded_cut = cut.get('outcome') == 'cut'
+        recorded_cut_preamble = non_sys_head[:2] if (is_recorded_cut and len(non_sys_head) >= 2) else None
+        recorded_cut_start = removed_turns if is_recorded_cut else None
+        recorded_cut_version = version if is_recorded_cut else None
+        recorded_cut_prev_version = prev_recorded_cut_version if is_recorded_cut else None
+        recorded_cut_prev_start = prev_recorded_cut_start if is_recorded_cut else None
         boundaries.append(Boundary(
             logical, turn, attempt_rows, tail, update_parts,
             coverage, version, revision, cut_restored or control_active, fresh_briefing, cut,
@@ -727,7 +735,12 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
             commit_ordinal=commit_ordinal,
             recorded_cut_preamble=recorded_cut_preamble, recorded_cut_start=recorded_cut_start,
             recorded_cut_version=recorded_cut_version,
+            recorded_cut_prev_version=recorded_cut_prev_version,
+            recorded_cut_prev_start=recorded_cut_prev_start,
         ))
+        if is_recorded_cut:
+            prev_recorded_cut_version = version
+            prev_recorded_cut_start = removed_turns
         if pending_cut_ordinal is not None:
             commit_ordinal = pending_cut_ordinal
             pending_cut_ordinal = None
@@ -837,13 +850,15 @@ def cut_limits(turns, start, operation):
     return max_covered, min(max_covered, limit), limit
 
 
-def cut_preamble(history, boundary, end, uncovered):
-    # Reuse the exact recorded briefing + cut marker when the simulated cut
-    # matches the recorded replacement boundary and uncovered count.
+def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_version=None):
+    # Reuse the exact recorded briefing + cut marker only when the simulated cut
+    # and its prior cut state match the recorded replacement boundary and uncovered count.
     if (boundary.recorded_cut_preamble is not None
             and boundary.recorded_cut_start == end
             and boundary.recorded_cut_version == boundary.version
-            and boundary.recorded_cut.get('uncovered_turns', 0) == uncovered):
+            and boundary.recorded_cut.get('uncovered_turns', 0) == uncovered
+            and (boundary.recorded_cut_prev_version is None or last_cut_version == boundary.recorded_cut_prev_version)
+            and (boundary.recorded_cut_prev_start is None or start == boundary.recorded_cut_prev_start)):
         return boundary.recorded_cut_preamble
     # Otherwise use the available briefing size and a bounded estimate for the replacement marker.
     prompt_size = history.assignment_chars + ceil(boundary.fresh_briefing * HOST_CHARS_PER_TOKEN) + 32
@@ -930,7 +945,9 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
                 kept.append(notice)
         kept.extend(Notice(len(turns), part, 'plain') for part in boundary.notice_parts)
         trial_held = held if uncovered else set()
-        base = project(history, turns, end, cut_preamble(history, boundary, end, uncovered),
+        base = project(history, turns, end,
+                       cut_preamble(history, boundary, end, uncovered,
+                                    start=start, last_cut_version=last_cut_version),
                        kept, boundary.fresh_briefing, trial_held, arm, uncovered=uncovered)
         with_tail, trial_steps = attach_tail(history, turns, base, kept, reset_steps, fresh_events,
                                              arm=arm, held=trial_held, fresh=True,
@@ -1173,9 +1190,27 @@ def simulate(history, encodings, arm, calibration):
                 include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
             update_accepted = False
         else:
+            needs_recorded_cut_update = (
+                boundary.recorded_cut.get('outcome') == 'cut'
+                and candidate_advance
+                and (last_delivered_version is None or boundary.version > last_delivered_version)
+                and not boundary.update_parts
+            )
             active_boundary = boundary
+            used_resolved_update = False
+            if needs_recorded_cut_update and history.update_resolver is not None:
+                reconstructed = history.update_resolver(last_delivered_version, boundary.version, ws_lookup)
+                if reconstructed is None:
+                    skipped_cut_version_advances += 1
+                    indeterminate_from = boundary.request_id
+                    indeterminate_reason = 'skipped-cut-version-advance'
+                    break
+                rec_parts, rec_deltas = reconstructed
+                if rec_parts:
+                    active_boundary = replace(boundary, update_parts=rec_parts, update_deltas=rec_deltas)
+                    used_resolved_update = True
             cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
-                include_updates=bool(boundary.update_parts), cand_boundary=boundary)
+                include_updates=bool(active_boundary.update_parts), cand_boundary=active_boundary)
             update_accepted = candidate_advance
             if update_accepted and not fits_update_plan(cand_plan):
                 # Mirror host.mjs:2411,2572-2599: resolve held version coverage from the current boundary's
@@ -1184,32 +1219,13 @@ def simulate(history, encodings, arm, calibration):
                 cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
                     include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
                 update_accepted = False
-            if (cand_plan.start == start
-                    and boundary.recorded_cut.get('outcome') == 'cut'
-                    and candidate_advance
-                    and (last_delivered_version is None or boundary.version > last_delivered_version)
-                    and not boundary.update_parts):
-                reconstructed = (
-                    history.update_resolver(last_delivered_version, boundary.version, ws_lookup)
-                    if history.update_resolver is not None else None
-                )
-                if reconstructed is None:
-                    skipped_cut_version_advances += 1
-                    indeterminate_from = boundary.request_id
-                    indeterminate_reason = 'skipped-cut-version-advance'
-                    break
+            if used_resolved_update and (cand_plan.start == start or cand_plan.start != boundary.recorded_cut_start):
                 reconstructed_counterfactual_updates += 1
-                rec_parts, rec_deltas = reconstructed
-                if rec_parts:
-                    active_boundary = replace(boundary, update_parts=rec_parts, update_deltas=rec_deltas)
-                    cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
-                        include_updates=True, cand_boundary=active_boundary)
-                    update_accepted = True
-                    if not fits_update_plan(cand_plan):
-                        active_boundary = held_view()
-                        cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
-                            include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
-                        update_accepted = False
+            if needs_recorded_cut_update and history.update_resolver is None and cand_plan.start == start:
+                skipped_cut_version_advances += 1
+                indeterminate_from = boundary.request_id
+                indeterminate_reason = 'skipped-cut-version-advance'
+                break
         plan, demand, held_search, event = cand_plan, cand_demand, cand_held_search, cand_event
         if event is not None and event[0] == 'held-back':
             edge = (event[1], active_boundary.coverage[1])

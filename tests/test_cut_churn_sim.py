@@ -958,3 +958,52 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         payload_bytes=None, omission_increase=False,
     )
     assert BRIDGE_PART in restored_parts
+
+    # 8. cut_preamble reuses recorded_cut_preamble only when prior cut state matches.
+    from tools.cut_churn_sim import cut_preamble
+    prev_mismatch_boundary = Boundary(
+        request_id='request-cut', turn=None, attempts=[], notice_parts=[], update_parts=[],
+        coverage=(2, 'op-10'), version=2, revision=0, cuts_disabled=False, fresh_briefing=100,
+        recorded_cut={'outcome': 'cut', 'uncovered_turns': 0}, recorded_images=1, recorded_estimate=500,
+        recorded_cut_preamble=[text_part('user', 'text', 'recorded-briefing'), text_part('user', 'text', 'recorded-marker')],
+        recorded_cut_start=5, recorded_cut_version=2, recorded_cut_prev_version=1, recorded_cut_prev_start=0,
+    )
+    assert cut_preamble(resolved_trace, prev_mismatch_boundary, 5, 0, start=0, last_cut_version=1) == prev_mismatch_boundary.recorded_cut_preamble
+    assert cut_preamble(resolved_trace, prev_mismatch_boundary, 5, 0, start=0, last_cut_version=0) != prev_mismatch_boundary.recorded_cut_preamble
+    assert cut_preamble(resolved_trace, prev_mismatch_boundary, 5, 0, start=2, last_cut_version=1) != prev_mismatch_boundary.recorded_cut_preamble
+
+    # 9. Prospective knowledge update at a recorded cut is resolved BEFORE search_cut so its pressure affects cut depth.
+    prospective_calls = []
+    def big_prospective_resolver(prev_ver, target_ver, ordinal):
+        prospective_calls.append((prev_ver, target_ver, ordinal))
+        return ([text_part('user', 'text', 'x' * 4000)], (None,))
+    prospective_boundaries = []
+    for idx in range(1, 21):
+        img_key = f'im-p-{idx}'
+        turn_i = None if idx == 1 else Turn(
+            blocks=[text_part('assistant', 'text', f'a-{idx}')],
+            operations=(f'op-{idx - 1}',),
+            assistant_chars=10,
+            results=[(10, [(img_key, 1000, 20)])],
+        )
+        prospective_boundaries.append(Boundary(
+            request_id=f'req-p-{idx}', turn=turn_i,
+            attempts=[Attempt([text_part('user', 'text', 'ok')], {})],
+            notice_parts=[], update_parts=[],
+            coverage=(2 if idx == 20 else 1, f'op-{idx - 1}' if idx > 1 else None),
+            version=2 if idx == 20 else 1, revision=0, cuts_disabled=False,
+            fresh_briefing=100,
+            recorded_cut={'outcome': 'cut', 'cut_result': 'target', 'removed_turns': 10, 'uncovered_turns': 0} if idx == 20 else {},
+            recorded_images=1, recorded_estimate=500,
+            version_arrived=(idx == 20), commit_ordinal=idx,
+            recorded_cut_start=10 if idx == 20 else None,
+            recorded_cut_version=2 if idx == 20 else None,
+        ))
+    prospective_history = replace(
+        resolved_trace,
+        boundaries=prospective_boundaries,
+        update_resolver=big_prospective_resolver,
+    )
+    prospective_res = simulate(prospective_history, {}, (30, 10), None)
+    assert prospective_calls == [(1, 2, 20)]
+    assert prospective_res['comparison_status'] == 'complete'
