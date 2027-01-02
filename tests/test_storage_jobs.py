@@ -151,3 +151,29 @@ def test_run_rejects_unowned_names_and_requires_separator(storage):
     assert invoke("run", "test", "command") == 2
     assert invoke("run", "test", "--") == 2
     assert not jobs.exists()
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_cleanup_handles_copies_of_sealed_directories(storage, tmp_path, keep):
+    invoke, jobs = storage
+    outside = tmp_path / "sealed"
+    outside.mkdir(mode=0o555)
+    try:
+        code = """
+import os, sys
+from pathlib import Path
+copy = Path(os.environ['ENACTIVE_JOB_DIR']) / 'copied'
+copy.mkdir()
+(copy / 'speech').write_text('retained elsewhere')
+(copy / 'original').symlink_to(sys.argv[1], target_is_directory=True)
+copy.chmod(0o555)
+"""
+        assert run_python(invoke, "render", code, str(outside), keep=keep) == 0
+        if keep:
+            assert invoke("gc", "--dry-run") == 0
+            assert next(jobs.glob("*/scratch/copied")).stat().st_mode & 0o777 == 0o555
+            assert invoke("gc") == 0
+        assert not list(jobs.iterdir())
+        assert outside.stat().st_mode & 0o777 == 0o555
+    finally:
+        outside.chmod(0o700)

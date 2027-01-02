@@ -56,7 +56,8 @@ def _status(args: argparse.Namespace, runtime: Path) -> int:
 
 
 def _audit(args: argparse.Namespace, runtime: Path) -> int:
-    errors, _ = evidence.verify(full=True, store=runtime / 'evidence', expected=True)
+    errors, _ = evidence.verify(full=True, store=runtime / 'evidence', expected=True,
+                                root=runtime.parent, manifests=runtime.parent / 'data/evidence')
     for error in errors:
         print(error, file=sys.stderr)
     if errors:

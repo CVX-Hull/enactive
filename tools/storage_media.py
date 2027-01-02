@@ -29,7 +29,7 @@ def _require_directory(path: Path) -> None:
 def _check_source(runtime: Path, study: str, filename: Path) -> Path:
     if not evidence.STUDY.fullmatch(study):
         raise evidence.EvidenceError(f'{study!r}: invalid study name')
-    manifests = evidence.MANIFESTS
+    manifests = runtime.parent / 'data/evidence'
     entry = evidence.read_index(manifests)['studies'].get(study)
     if not isinstance(entry, dict) or entry.get('availability') != 'present':
         raise evidence.EvidenceError(f'{study}: study is not indexed as present')

@@ -4204,6 +4204,23 @@
       },
       "visibility": "private"
     },
+    "runtime-storage-adapter-1749": {
+      "availability": "present",
+      "bytes": 508802,
+      "cited_by": [
+        "docs/acceptance/2027-01-01-runtime-migration-1749.md"
+      ],
+      "files": 133,
+      "manifest_sha256": "fcc788530daded213b9e984d1ba35c7c2b757eebee1710a32615a6708a99f963",
+      "note": "Clean 6ec71ebe adapter build with relocated frameworks. Synthetic SDL, lock and production pipeline fixtures only. Excludes locks. The binaries are in the local build cache.",
+      "sources": {
+        "build": ".runtime/cache/computer-builds/6ec71ebec6a9bbe0c9cd60386cf699a8b67abdf4",
+        "lock": ".runtime/ephemeral/checks/storage-migration/sdl-lock",
+        "native": ".runtime/ephemeral/checks/storage-migration/sdl-native",
+        "pipeline": ".runtime/ephemeral/checks/storage-migration/sdl-pipeline"
+      },
+      "visibility": "private"
+    },
     "sequential-shelter-1695-31cbfa68-campaign": {
       "availability": "present",
       "bytes": 2692,

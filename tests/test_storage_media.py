@@ -16,13 +16,14 @@ CONTENT = b'simulated retained media'
 @pytest.fixture
 def media(tmp_path, monkeypatch):
     runtime = tmp_path / '.runtime'
-    manifests = tmp_path / 'manifests'
+    manifests = tmp_path / 'data/evidence'
     incoming = tmp_path / 'incoming'
     incoming.mkdir()
     (incoming / 'episode cut.mp4').write_bytes(CONTENT)
     evidence.seal(STUDY, [('production', incoming, 'incoming')], ['docs/overview.md'], 'fixture',
                   store=runtime / 'evidence', manifests=manifests)
-    monkeypatch.setattr(evidence, 'MANIFESTS', manifests)
+    # A linked worktree may have an older or unmerged index.
+    monkeypatch.setattr(evidence, 'MANIFESTS', tmp_path / 'unrelated-worktree/data/evidence')
     parser = argparse.ArgumentParser()
     storage_media.add_commands(parser.add_subparsers(required=True))
 
@@ -159,3 +160,14 @@ def test_verify_links_reports_unrelated_paths_and_continues_in_both_collections(
     errors = capsys.readouterr().err
     assert all(name in errors for name in ('foreign.mp4', 'absolute.mp4', '/store', 'copy.mp4', 'unlisted.mp4'))
     assert 'good.mp4' not in errors
+
+
+def test_worktree_audit_uses_main_manifest_and_citation_root(media, monkeypatch):
+    from tools import storage
+    runtime, _, run = media
+    assert run('publish', 'assets', 'episode.mp4', STUDY, SOURCE) == 0
+    monkeypatch.setattr(evidence, 'default_store', lambda: runtime / 'evidence')
+    assert storage.main(['audit']) == 1  # main checkout has no citing record yet
+    (runtime.parent / 'docs').mkdir()
+    (runtime.parent / 'docs/overview.md').touch()
+    assert storage.main(['audit']) == 0

@@ -138,7 +138,8 @@ scratch before another large render. No pressure reading authorizes deletion.
    (substitute the actual study and member). For a finished export use
    `publish releases SERIES/EPISODE/episode.mp4 STUDY release/episode.mp4`.
    These commands check the indexed digest and install a relative symlink in
-   the main checkout. An occupied name must already point to the same file.
+   the main checkout, using that checkout’s index even from a worktree.
+An occupied name must already point to the same file.
    To change a selection, check the destination and remove just that named link
    before publishing again. Keep the selection in the delivery record.
 4. Run `python -m tools.storage verify-links` to check existing links or
@@ -160,5 +161,8 @@ window use `run --keep-success NAME -- COMMAND ...`.
 `python -m tools.storage gc --dry-run` lists the decisions and
 `python -m tools.storage gc` collects only inactive managed successes.
 An exclusive lock protects each active job. A missing, malformed or
-mismatched result keeps the directory. Other working directories, unknown
+mismatched result keeps the directory. If a read-only copy blocks deletion,
+cleanup retries after restoring write access on owner-held directories
+within that scratch tree. Other permission errors are reported and the
+remaining job stays for inspection. Other working directories, unknown
 entries, assets, worktrees, caches, game state and evidence are outside GC.
