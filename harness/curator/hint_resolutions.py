@@ -224,6 +224,7 @@ def verify_aborted_editorial_clean(state: Path, session_id: str, rolled_back_ver
                                    *, claim_id: str | None = None) -> None:
     """Verify `.editorial/` carries valid current history, rolled back any commits by `session_id`,
     contains no aborted references, and is durably synced."""
+    validate_editorial_generation(state)
     rows = _baseline_history_rows(state)
     last_commit = None
     last_rollback = None
@@ -299,6 +300,7 @@ def plan_aborted_editorial_rollback(state: Path, session_id: str, rolled_back_ve
     another session committed editorial state after `session_id` or unbaselined aborted
     editorial references exist.
     """
+    validate_editorial_generation(state)
     rows = _baseline_history_rows(state)
     last_claim_rollback = None
     if claim_id is not None:

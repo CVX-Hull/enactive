@@ -1859,6 +1859,19 @@ def test_verify_target_rejects_userdir_overlapping_lineage_snapshot(tmp_path):
     isolated_user.mkdir()
     with pytest.raises(ControlError, match='Prepared userdir overlaps the selected player store'):
         verify_userdir_isolated(isolated_user, root=tmp_path, player_store=isolated_user / 'journal.sqlite3')
+    # Case-alias of the shared game-lock directory must also be rejected (macOS APFS case-insensitivity).
+    bridge_upper = runtime / 'state' / 'BRIDGE'
+    with pytest.raises(ControlError, match='Prepared userdir contains the shared game lock'):
+        verify_userdir_isolated(bridge_upper, root=tmp_path)
+    # Legacy flat editorial layout must fail closed in both recovery preflight and completion verification.
+    from harness.curator import hint_resolutions
+    legacy_state = tmp_path / 'legacy-editorial.state'
+    legacy_state.mkdir()
+    (legacy_state / hint_resolutions.LEDGER).write_text('', encoding='utf-8')
+    with pytest.raises(ValueError, match='Unsupported legacy editorial layout'):
+        hint_resolutions.plan_aborted_editorial_rollback(legacy_state, 'aa' * 16, set())
+    with pytest.raises(ValueError, match='Unsupported legacy editorial layout'):
+        hint_resolutions.verify_aborted_editorial_clean(legacy_state, 'aa' * 16, set())
 
 
 def test_checkpoint_userdir_reuses_existing_verified_snapshot_after_live_mutation(tmp_path):

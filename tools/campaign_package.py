@@ -189,13 +189,38 @@ def verify_fresh_save_root(target: dict) -> None:
         )
 
 
+def _is_same_or_descendant(child: Path, parent: Path) -> bool:
+    """Return True if `child` equals or sits inside `parent` by case-folded path or existing ancestor inode."""
+    c_parts = tuple(part.casefold() for part in child.parts)
+    p_parts = tuple(part.casefold() for part in parent.parts)
+    if len(c_parts) >= len(p_parts) and c_parts[:len(p_parts)] == p_parts:
+        return True
+    try:
+        p_stat = os.lstat(parent)
+    except OSError:
+        return False
+    p_id = (p_stat.st_dev, p_stat.st_ino)
+    cur = child
+    while True:
+        try:
+            c_stat = os.lstat(cur)
+            if (c_stat.st_dev, c_stat.st_ino) == p_id:
+                return True
+        except OSError:
+            pass
+        if cur == cur.parent:
+            break
+        cur = cur.parent
+    return False
+
+
 def verify_userdir_isolated(
     userdir: Path, *, root: Path, player_store: str | Path | None = None,
     knowledge_root: str | Path | None = None, error_cls: type[Exception] = ControlError,
 ) -> None:
     """Refuse any userdir that overlaps the game lock, runtime/evidence/spend/curator state, or player store."""
     runtime = (root / '.runtime').resolve()
-    if game_lock_path(runtime).is_relative_to(userdir):
+    if _is_same_or_descendant(game_lock_path(runtime), userdir):
         raise error_cls('Prepared userdir contains the shared game lock')
     protected = [
         runtime / 'state' / 'computer-sessions',
@@ -208,11 +233,11 @@ def verify_userdir_isolated(
     if knowledge_root is not None:
         protected.append(Path(knowledge_root).resolve())
     for path in protected:
-        if userdir.is_relative_to(path) or path.is_relative_to(userdir):
+        if _is_same_or_descendant(userdir, path) or _is_same_or_descendant(path, userdir):
             raise error_cls('Prepared userdir overlaps protected runtime state or evidence')
     if player_store is not None:
         store = Path(player_store).resolve()
-        if store.is_relative_to(userdir) or userdir.is_relative_to(store):
+        if _is_same_or_descendant(store, userdir) or _is_same_or_descendant(userdir, store):
             raise error_cls('Prepared userdir overlaps the selected player store')
 
 
