@@ -1699,3 +1699,32 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert simulate(active_sr_trace, {}, (59, 10), wm_cal)['prompt_tokens'] == (
             simulate(active_sr_clean, {}, (59, 10), wm_cal)['prompt_tokens']
         )
+
+        # 34. Counterfactual cut raising active_unchanged_cuts from 1 -> 2 synthesizes active-item strategic-review
+        # even when no advisory was recorded in the trace.
+        def _active_board(unchanged):
+            return dict(
+                schema='player-working-state/5', cut_count=unchanged, active_unchanged_cuts=unchanged,
+                revision=unchanged + 1, next_id=2, aim=None, situation='', recent_closed=[],
+                items=[dict(
+                    id='p1', text='Hold position', status='active', ready_when=None,
+                    abandon_when='Threat clears', parked_at_cut=None,
+                    progress=dict(decisions=2, rewrites=0, cuts=unchanged), refs=[],
+                )],
+            )
+        (actor_dir / 'working-state.json').write_text(json.dumps(_active_board(1), separators=(',', ':')), encoding='utf-8')
+        ws_u1 = SnapshotUpdateResolver.from_actor_dir(actor_dir)
+        try:
+            u1_trace = replace(sr_trace, update_resolver=ws_u1, boundaries=[replace(b, commit_ordinal=2) for b in sr_trace.boundaries])
+            u1_res = simulate(u1_trace, {}, (59, 10), wm_cal)
+        finally:
+            ws_u1.close()
+        (actor_dir / 'working-state.json').write_text(json.dumps(_active_board(0), separators=(',', ':')), encoding='utf-8')
+        ws_u0 = SnapshotUpdateResolver.from_actor_dir(actor_dir)
+        try:
+            u0_trace = replace(sr_trace, update_resolver=ws_u0, boundaries=[replace(b, commit_ordinal=1) for b in sr_trace.boundaries])
+            u0_res = simulate(u0_trace, {}, (59, 10), wm_cal)
+        finally:
+            ws_u0.close()
+        assert u1_res['cuts'] == {'rescue': 1} and u0_res['cuts'] == {'rescue': 1}
+        assert u1_res['prompt_tokens']['mean'] > u0_res['prompt_tokens']['mean']

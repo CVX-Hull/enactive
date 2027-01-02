@@ -541,15 +541,19 @@ def capacity_warning_line(room, *, first, has_handoff, control_active=False, has
     return f'Host context capacity is approaching. {wrap_up} {support} About {room} tokens of room remain before the host must stop.'
 
 
-def pre_cut_watermark_text(state=None):
+def live_progress_text(state=None, accrued=0):
     items = (state.get('items') if isinstance(state, dict) else None) or []
     active = next((item for item in items if isinstance(item, dict) and item.get('status') == 'active'), None)
     if active is None:
-        progress = 'No active item.'
-    else:
-        prog = active.get('progress') or {}
-        progress = (f'Active item {active.get("id")}: {prog.get("decisions", 0)} decisions, '
-                    f'{prog.get("rewrites", 0)} rewrites, {prog.get("cuts", 0)} cuts.')
+        return 'No active item.'
+    prog = active.get('progress') or {}
+    return (f'Active item {active.get("id")}: {prog.get("decisions", 0) + accrued} decisions, '
+            f'{prog.get("rewrites", 0)} rewrites, {prog.get("cuts", 0)} cuts.')
+
+
+def pre_cut_watermark_text(state=None, accrued=0):
+    items = (state.get('items') if isinstance(state, dict) else None) or []
+    progress = live_progress_text(state, accrued)
     text = (
         f'A routine context cut is approaching. This notice is not a handoff signal. {progress} '
         "Review parked_cuts and ready_when, and check whether any parked item's abandon_when already holds: "
@@ -1833,13 +1837,24 @@ def simulate(history, encodings, arm, calibration):
                 and (kind != 'strategic-review' or _strategic_eligible(text))
             ]
             if watermark_eligible and not has_recorded_watermark:
-                eligible_advisories.insert(0, ('pre-cut-watermark', pre_cut_watermark_text(ws_state)))
+                eligible_advisories.insert(0, ('pre-cut-watermark', pre_cut_watermark_text(ws_state, accrued_active_decisions)))
             has_recorded_strategic = any(kind == 'strategic-review' for kind, _ in eligible_advisories)
-            if applied and not has_recorded_strategic and not has_active and not reviewed_without_active:
-                eligible_advisories.append((
-                    'strategic-review',
-                    'There is no active item. Consider whether to set an active item or continue gathering evidence.',
-                ))
+            if not has_recorded_strategic:
+                if applied and not has_active and not reviewed_without_active:
+                    eligible_advisories.append((
+                        'strategic-review',
+                        'There is no active item. Consider whether to set an active item or continue gathering evidence.',
+                    ))
+                elif _active_review_due():
+                    cond = ('none set' if active_ws_item.get('abandon_when') is None
+                            else json.dumps(active_ws_item['abandon_when']))
+                    unchanged = ws_state.get('active_unchanged_cuts', 0) if isinstance(ws_state, dict) else 0
+                    eligible_advisories.append((
+                        'strategic-review',
+                        f'{live_progress_text(ws_state, accrued_active_decisions)} active_unchanged_cuts: {unchanged}. '
+                        f'abandon_when: {cond}. Reassess observed capability gains, obstacles, alternatives, and '
+                        'whether this item and its abandon_when still serve the aim.',
+                    ))
             if eligible_advisories:
                 existing_tail = (notices[-1] if notices and notices[-1].at == len(turns) and notices[-1].kind == 'tail'
                                  else None)
