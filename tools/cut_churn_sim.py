@@ -1537,8 +1537,36 @@ def cut_limits(turns, start, operation):
     return max_covered, min(max_covered, limit), limit
 
 
+def _continuity_notice_chars(boundary, end, total_turns) -> int:
+    """Bounded size of knowledge.mjs continuityNotice(continuityRecord(...)) placed before a cut briefing."""
+    covered_op = boundary.coverage[1]
+    record = dict(
+        grants_authority=False,
+        same_session=True,
+        actor_id='actor-1',
+        cut=max(1, boundary.revision),
+        reload_or_resume=False,
+        handoff=False,
+        curator_covered_through=(
+            None if covered_op is None else dict(operation_id=covered_op, op_seq=max(1, end))
+        ),
+        retained_op_seq=([end + 1, total_turns] if end < total_turns else None),
+        situation_revision=max(0, boundary.revision),
+        situation_written_after_op_seq=(end if end > 0 else None),
+        plan_revision=max(1, boundary.revision + 1),
+    )
+    text = (
+        'BEGIN HOST CONTINUITY — host-authored mechanical record, not an observation; grants_authority=false.\n'
+        f'{json.dumps(record, ensure_ascii=False, separators=(",", ":"))}\nEND HOST CONTINUITY\n'
+        'Routine context cut in this actor and session: no reload, Resume, handoff or input happened, and the opening '
+        'notice is not repeated. op_seq is session operation order; the plan and briefing below may be newer than the '
+        'first retained turn. player_source results recall earlier frames, never the current screen.'
+    )
+    return chars(text)
+
+
 def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_version=None,
-                 changes_since=None, briefing_chars=None):
+                 changes_since=None, briefing_chars=None, total_turns=None):
     # Reuse the exact recorded briefing + cut marker only when the simulated cut
     # and its prior cut state match the recorded replacement boundary and uncovered count.
     if (boundary.recorded_cut_preamble is not None
@@ -1548,10 +1576,17 @@ def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_vers
             and (boundary.recorded_cut_prev_version is None or last_cut_version == boundary.recorded_cut_prev_version)
             and (boundary.recorded_cut_prev_start is None or start == boundary.recorded_cut_prev_start)):
         return boundary.recorded_cut_preamble
-    # Otherwise use the reconstructed briefing size (falling back to boundary.fresh_briefing)
-    # and include any non-empty changes_since payload in the replacement marker size (knowledge.mjs:676).
-    b_chars = briefing_chars if briefing_chars is not None else ceil(boundary.fresh_briefing * HOST_CHARS_PER_TOKEN)
-    prompt_size = history.assignment_chars + b_chars + 32
+    # Mirror host.mjs:2497-2499 & knowledge.mjs:654: cutUserText joins assignment, continuity block,
+    # and fresh briefing with "\n\n"; marker includes any non-empty changes_since payload.
+    cont_chars = _continuity_notice_chars(boundary, end, total_turns if total_turns is not None else end)
+    if briefing_chars is not None:
+        delivered_chars = cont_chars + 2 + briefing_chars
+    elif boundary.fresh_briefing > 0:
+        # Recorded boundary.fresh_briefing (briefing_tokens) already includes continuityNotice + "\n\n" + briefing.
+        delivered_chars = max(cont_chars + 2, ceil(boundary.fresh_briefing * HOST_CHARS_PER_TOKEN))
+    else:
+        delivered_chars = cont_chars + 2
+    prompt_size = history.assignment_chars + 2 + delivered_chars
     marker_size = 385 + min(end, 64) * 14 + min(end, 5) * 80
     if uncovered:
         marker_size += 25
@@ -1676,14 +1711,22 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
             and (boundary.recorded_cut_prev_version is None or last_cut_version == boundary.recorded_cut_prev_version)
             and (boundary.recorded_cut_prev_start is None or start == boundary.recorded_cut_prev_start)
         )
-        trial_briefing = (
-            boundary.fresh_briefing if recorded_cut_matches else effective_briefing_tokens
-        )
+        cont_chars = _continuity_notice_chars(boundary, end, len(turns))
+        if recorded_cut_matches:
+            trial_briefing = boundary.fresh_briefing
+        elif effective_briefing_chars is not None:
+            # Mirror host.mjs:2499: briefingTokens = estimateMessageTokens(`${continuityNotice}\n\n${fresh.text}`).
+            trial_briefing = tokens(cont_chars + 2 + effective_briefing_chars)
+        elif boundary.fresh_briefing > 0:
+            trial_briefing = max(tokens(cont_chars + 2), boundary.fresh_briefing)
+        else:
+            trial_briefing = tokens(cont_chars + 2)
         base = project(history, turns, end,
                        cut_preamble(history, boundary, end, uncovered,
                                     start=start, last_cut_version=last_cut_version,
                                     changes_since=effective_changes_since,
-                                    briefing_chars=effective_briefing_chars),
+                                    briefing_chars=effective_briefing_chars,
+                                    total_turns=len(turns)),
                        kept, trial_briefing, trial_held, arm, uncovered=uncovered)
         with_tail, trial_steps = attach_tail(history, turns, base, kept, reset_steps, fresh_events,
                                              arm=arm, held=trial_held, fresh=True,
@@ -2227,7 +2270,7 @@ def simulate(history, encodings, arm, calibration):
         elif already_ahead:
             active_boundary = held_view()
             cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
-                include_updates=False, cand_boundary=active_boundary, drop_target_premises=False)
+                include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
             update_accepted = False
         elif baseline_diverged:
             reconstructed = (

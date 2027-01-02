@@ -139,8 +139,8 @@ def test_cut_trial_strips_resettable_notices_and_regenerates_capacity_warning():
     # A prior resettable watermark at at >= end must be stripped on a cut trial so rescue succeeds.
     trace = history(hard_limit=5_000)
     first = Turn([], (operation_id(1),), 14_000, [])
-    second = Turn([], (operation_id(2),), 16_800, [])  # 4,800 tok; + ~147 tok preamble = 4,947 < 5,000
-    watermark = 'Pre-cut watermark: ' + ('x' * 360)    # +109 tok -> 5,056 >= 5,000 if not stripped
+    second = Turn([], (operation_id(2),), 16_100, [])  # 4,600 tok; + ~340 tok preamble (with continuity) < 5,000
+    watermark = 'Pre-cut watermark: ' + ('x' * 420)    # +125 tok -> > 5,000 if not stripped
     trace.boundaries = [
         replace(boundary(), request_id='request-1', turn=first,
                 tail_lines=(('pre-cut-watermark', watermark),)),
@@ -198,7 +198,7 @@ def test_cut_trial_drops_represented_update_and_flags_uncertain_update():
 
     trace = history(hard_limit=5_000)
     first = Turn([], (operation_id(1),), 14_000, [])
-    second = Turn([], (operation_id(2),), 16_800, [])
+    second = Turn([], (operation_id(2),), 16_100, [])
     big_update = text_part('user', 'text', 'u' * 600)
     trace.boundaries = [
         replace(boundary(), request_id='request-1', turn=first,
@@ -215,7 +215,7 @@ def test_cut_trial_drops_represented_update_and_flags_uncertain_update():
     uncertain_trace.boundaries = [
         replace(boundary(), request_id='request-1', version=1, turn=first,
                 update_parts=[big_update], update_deltas=(fact_delta,)),
-        replace(boundary(operation_id(1)), request_id='request-2', version=2, turn=Turn([], (operation_id(2),), 16_800, []),
+        replace(boundary(operation_id(1)), request_id='request-2', version=2, turn=second,
                 briefing_payload=briefing),
     ]
     uncertain_res = simulate(uncertain_trace, {}, (59, 10), None)
@@ -2315,3 +2315,44 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         prem_cand_res = simulate(prem_cand_trace, {}, (59, 10), None)
         assert prem_cand_res['comparison_status'] == 'complete'
         assert prem_cand_res['reconstructed_counterfactual_updates'] == 0
+
+        # 56. Early knowledge adoption does not re-emit the same premise-degraded notice on catch-up (already_ahead).
+        def early_v2_resolver(prev_ver, target_ver, ordinal):
+            return ([text_part('user', 'text', 'v2-early')], (dict(overflow=False, added_facts=[]),))
+        early_v2_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
+        early_v2_resolver.premise_notices = lambda prev_ver, target_ver, ordinal, *, state=None: [
+            ('premise-degraded', 'Active premise degraded for p1: fact f1: ok (a) -> retracted (b).'),
+        ]
+        catchup_prem_line = ('premise-degraded', 'Active premise degraded for p1: fact f1: ok (a) -> retracted (b).')
+        early_trace = replace(
+            history(hard_limit=100_000),
+            route=dict(
+                max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                model=dict(contextWindow=104_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            update_resolver=early_v2_resolver,
+            boundaries=[
+                replace(boundary(), request_id='req-ea-1', version=1, attempts=wm_attempts,
+                        turn=Turn([], (operation_id(1),), 200, []), staged_coverage={1: None}, version_arrived=False),
+                replace(boundary(operation_id(1)), request_id='req-ea-2', version=1, attempts=wm_attempts,
+                        turn=Turn([], (operation_id(2),), 200, []), staged_coverage={1: None, 2: operation_id(1)},
+                        version_arrived=False, refused_candidate_versions=(2,)),
+                replace(boundary(operation_id(2)), request_id='req-ea-3', version=2, attempts=wm_attempts,
+                        turn=Turn([], (operation_id(3),), 200, []),
+                        update_parts=[text_part('user', 'text', 'v2-recorded')],
+                        staged_coverage={1: None, 2: operation_id(1)}, version_arrived=True,
+                        tail_lines=(catchup_prem_line,)),
+            ],
+        )
+        early_clean = replace(early_trace, boundaries=[
+            early_trace.boundaries[0], early_trace.boundaries[1],
+            replace(early_trace.boundaries[2], tail_lines=()),
+        ])
+        assert simulate(early_trace, {}, (59, 10), wm_cal)['prompt_tokens'] == (
+            simulate(early_clean, {}, (59, 10), wm_cal)['prompt_tokens']
+        )
+
+        # 57. Shifted cut preamble includes the continuity block in prompt size (knowledge.mjs:654).
+        p_shifted = cut_preamble(history(), boundary(), end=2, uncovered=0, briefing_chars=100, total_turns=4)
+        assert p_shifted[0]['bytes'] > 100 + 500
