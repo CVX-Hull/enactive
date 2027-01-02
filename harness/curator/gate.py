@@ -113,6 +113,17 @@ def tagged_restore(message: bytes) -> tuple[str | None, dict | None]:
     return target, record
 
 
+def _tagged_trace_sessions(message: bytes) -> list[str] | None:
+    """Read the software-owned trace-sessions trailer from a published submission commit."""
+    for line in message.decode().splitlines():
+        if line.startswith('trace-sessions: '):
+            value = strict_loads(line.removeprefix('trace-sessions: '), KnowledgeError)
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise KnowledgeError('tagged trace-sessions metadata is invalid')
+            return value
+    return None
+
+
 def _recovered_journal(repo: Repository) -> list[dict]:
     """The journal, with the newest tag's restore row appended first when a writer stopped between tagging that
     restore and appending its row. Called under the writer lock before every append, so at most the newest tag can
@@ -310,8 +321,10 @@ def gate(repo: Repository, submission_dir: Path, *, session_id: str,
             if candidate is not None:
                 files = _publication(candidate, coverage, session_kind)
                 summary = data['summary'].strip().splitlines()[0] if data['summary'].strip() else 'no summary'
+                trace_sessions = sorted(session_labels)
                 message = (f'Publish {candidate.version}: {summary!r}\n\noperation: {verdict["operation_id"]}\n'
-                           f'session: {session_id}\nsubmission: {submission_dir.name!r}')
+                           f'session: {session_id}\nsubmission: {submission_dir.name!r}\n'
+                           f'trace-sessions: {json.dumps(trace_sessions)}')
                 repo.reconcile()
                 attempted_version = candidate.version
                 verdict['version'] = repo.commit(files, message)
@@ -416,11 +429,20 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         if current_num <= target_num:
             raise KnowledgeError(f'current version {current} does not follow target {target}')
         session_prefix = f'{session_id}-'
+        prior_sessions: dict[str, dict] = {}
+        for num in range(0, target_num + 1):
+            prov = strict_loads(snapshots[f'v{num}']['provenance.json'].decode('utf-8'), KnowledgeError)
+            for sid, meta in (prov.get('sessions') or {}).items():
+                prior_sessions.setdefault(sid, meta)
         for num in range(target_num + 1, current_num + 1):
             ver, prev_ver = f'v{num}', f'v{num - 1}'
             msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
             if tagged_restore(msg)[0] is not None:
                 raise KnowledgeError(f'{ver}: intervening restore cannot be overwritten by aborted-session recovery')
+            trace_sessions = _tagged_trace_sessions(msg)
+            if trace_sessions != [session_id]:
+                raise KnowledgeError(
+                    f'{ver}: publication is not attributed exclusively to aborted session {session_id}')
             prev_prov = strict_loads(snapshots[prev_ver]['provenance.json'].decode('utf-8'), KnowledgeError)
             cur_prov = strict_loads(snapshots[ver]['provenance.json'].decode('utf-8'), KnowledgeError)
             prev_sessions = prev_prov.get('sessions') or {}
@@ -429,7 +451,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                 if sid != session_id and cur_sessions.get(sid) != meta:
                     raise KnowledgeError(f'{ver}: modified or deleted provenance for session {sid}')
             for sid, meta in cur_sessions.items():
-                if sid != session_id and prev_sessions.get(sid) != meta:
+                if sid != session_id and prev_sessions.get(sid) != meta and prior_sessions.get(sid) != meta:
                     raise KnowledgeError(f'{ver}: contains publication from another session {sid}')
             prev_frames = prev_prov.get('frames') or {}
             cur_frames = cur_prov.get('frames') or {}

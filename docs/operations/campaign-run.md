@@ -640,20 +640,22 @@ receipt must establish native absence, revoked input authority and quiescent
 deciding hosts. Recovery requires positive session-bound
 [native shutdown proof](../contracts/computer-control.md#computer-operations-and-custody)
 and, when the lineage configures a curator, rolls back any curator publications from
-the aborted session via `harness.curator.gate.restore` to the pre-aborted version
+the aborted session via `harness.curator.gate.restore_aborted_session` to the pre-aborted version
 bound in `delivered-knowledge.json` (refusing fail-closed if another session published
 to the repository after that version) before restoring the verified parent snapshot.
-with no Pause or physical takeover.
 
 The clean parent must have a verified userdir snapshot and a resolvable Board tip
 when present. The live userdir and the archive must support a same-filesystem
 rename. Recovery checks the live userdir against `aborted_userdir_sha256`, which
 must match the terminal-bound receipt's save digest, before any archive rename.
-A changed tree blocks recovery. Recovery moves the failed admission's userdir to
+A changed tree blocks recovery. Recovery writes the durable `lineage-recovery/1`
+recovery-intent record at `recoveries/<claim_id>.json` before curator rollback or
+userdir renames (so a refused rollback leaves the intent record beside the still-active
+claim for inspection or matching retry), rolls back curator publications from the
+aborted session when configured, moves the failed admission's userdir to
 `aborted-userdirs/<session>/`, restores and rehashes a copy of the snapshot, and
-writes the durable `lineage-recovery/1` record at `recoveries/<claim_id>.json`.
-It then clears the active claim, preserving the parent checkpoint and the
-aborted session directory. If interrupted while the claim is still active,
+durably clears the active claim to mark completion while preserving the parent
+checkpoint and the aborted session directory. If interrupted while the claim is still active,
 rerun with the same package and reason. Prepare a fresh package from the clean
 parent with `resume`. Budget space for the restored userdir alongside the
 retained archive. This addresses

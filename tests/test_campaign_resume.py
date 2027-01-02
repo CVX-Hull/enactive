@@ -920,7 +920,9 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
     assert campaign_supervision._planned(receipt, FakeChild(), run) is False
 
 
-@pytest.mark.parametrize('mode', ['clean', 'userdir-drift', 'operator-restore', 'missing-repo'])
+@pytest.mark.parametrize('mode', [
+    'clean', 'userdir-drift', 'operator-restore', 'missing-repo', 'hygiene-retag', 'two-successive-recoveries',
+])
 def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path, mode):
     import shutil
     from harness.curator import gate
@@ -1054,6 +1056,31 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         with pytest.raises(ValueError, match='Curator repository is missing'):
             resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
         return
+    if mode == 'hygiene-retag':
+        # Another session (e.g. hygiene on parent trace) retags an existing parent fact in place,
+        # leaving published_in == 'v1' and adding no new session or frame provenance.
+        parent_frame = f'{parent_session}-1'
+        sub = tmp_path / 'submissions' / 'hygiene-retag'
+        sub.mkdir(parents=True)
+        (sub / 'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version='v2', summary='Retag parent fact in hygiene',
+            changes=[dict(op='retag', assignments={'parent-fact': ['world', 'verified']})],
+        )), encoding='utf-8')
+        retag_verdict = gate.gate(
+            repo, sub, session_id='hygiene-parent',
+            window_frames={parent_frame: dict(session='s01', actor='actor-1', step=1, order=[1, 1, 1])},
+            coverage=dict(schema='curator-coverage/2', session='s01', actor='actor-1', last_step=1),
+            session_kind='hygiene',
+            session_labels={parent_session: dict(
+                name='s01', world='w', lineage='l', parent=None, session_ordinal=1, context={},
+            )},
+        )
+        assert retag_verdict['status'] == 'published', retag_verdict
+        assert retag_verdict['version'] == 'v3'
+        with pytest.raises(ValueError, match='not attributed exclusively to aborted session'):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        assert repo.published() == 'v3'
+        return
 
     result = resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
     assert result['action'] == 'recovered_aborted'
@@ -1061,3 +1088,56 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
     assert [r['id'] for r in repo.records('v3')] == ['parent-fact']
     assert aborted_session not in repo.provenance('v3')['sessions']
     assert (userdir / 'save/parent').read_bytes() == b'clean'
+
+    if mode == 'two-successive-recoveries':
+        # Admission B starts from restored v3, publishes v4 (which reintroduces admission A's reserved
+        # session label via _merge_sessions), fails post-actor, and recovers cleanly to v5 (snapshot of v3).
+        binding_b = resume.prepare_resume(parent_run, root=tmp_path)
+        aborted_b = 'be' * 16
+        run_b = parent_run.with_name('aborted-b')
+        run_b.mkdir()
+        (run_b / 'curator-runner-config.json').write_bytes(curator_cfg_path.read_bytes())
+        delivered_b = dict(schema='delivered-knowledge/7', version='v3', commit=repo.tag_commit('v3'),
+                           repository_id='r', coverage=None, facts=[], articles=[], frame_clocks={}, history={})
+        put(run_b / 'delivered-knowledge.json', delivered_b)
+        put(run_b / 'manifest.json', dict(schema=resume.MANIFEST_SCHEMA, session=aborted_b,
+            source_commit='f' * 40, target=dict(userdir=str(userdir)), port=port,
+            labels=dict(world='w', lineage='l'),
+            files={'delivered-knowledge.json': file_sha256(run_b / 'delivered-knowledge.json')},
+            lineage=binding_b))
+        digest_b = file_sha256(run_b / 'manifest.json')
+        lineage.launch_start_two_phase(run_b, session=aborted_b, claim_id=binding_b['claim_id'],
+                                       manifest_sha256=digest_b, viewer_port=None, source_commit='f' * 40)
+        (run_b / 'actors/actor-1').mkdir(parents=True)
+        (userdir / 'save/parent').write_bytes(b'aborted-b-autosave')
+        aborted_b_sha = resume.userdir_digest(userdir)
+        assert publish('v3', 's03', 'aborted-b-fact', 'Second abandoned fact', aborted_b, 's03', 3, 's01') == 'v4'
+        # Confirm _merge_sessions reintroduced admission A's reserved session into v4 provenance.
+        assert aborted_session in repo.provenance('v4')['sessions']
+        put(run_b / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=aborted_b, manifest_sha256=digest_b, pause=False,
+                                        save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=aborted_b_sha),
+                                        custody=dict(native_absence_verified=True, input_authority_revoked=True,
+                                                     deciding_hosts_quiescent=True)))
+        write_stage_segment(run_b / 'bridge-stage-0.log', dict(ev='segment', sequence=0, dropped=0),
+                            dict(ev='claim', id=auto_pause_id, kind='pause', rem_ms=5000, cont_ms=15000, mono_ms=1, wall_ms=1),
+                            dict(ev='shutdown', session=aborted_b, takeover=0, gen=0, dropped=0, mono_ms=1, wall_ms=2))
+        (run_b / 'bridge-stage-1.log').touch()
+        put(run_b / 'native-diagnostics.json', dict(schema='native-diagnostics/2', session=aborted_b,
+            first_fence=dict(cause='receipt_timeout', reason='Native delivery unresolved; original collection only',
+                             requested_wall=1700000000.0, requested_monotonic=10.0),
+            automatic_fence_pause_id=auto_pause_id,
+            native_cleanup=dict(native_returncode=0, native_signals=['SIGTERM'],
+                                normal_exit_zero_before_forced_signal=False,
+                                process_absent=True, group_absent=True,
+                                channel_cleanup_error=None, before_unlock_error=None),
+            native_takeover_free_through_exit=True, aborted_userdir_sha256=aborted_b_sha))
+        put(run_b / 'watch-terminal.json', dict(schema='campaign-watch-terminal/5', session=aborted_b,
+            claim_id=binding_b['claim_id'], manifest_sha256=digest_b, outcome='failed_post_actor', ended_at=30.0,
+            receipt_sha256=file_sha256(run_b / 'receipt.json'), receipt_ref='receipt.json',
+            pause_requested=False, reason='native timeout'))
+        result_b = resume.recover_aborted_cli(run_b, 'Roll back second aborted admission', root=tmp_path)
+        assert result_b['action'] == 'recovered_aborted'
+        assert repo.published() == 'v5'
+        assert [r['id'] for r in repo.records('v5')] == ['parent-fact']
+        assert aborted_b not in repo.provenance('v5')['sessions']
+        assert (userdir / 'save/parent').read_bytes() == b'clean'
