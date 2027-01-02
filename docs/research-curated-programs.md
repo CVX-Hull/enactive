@@ -1,7 +1,6 @@
 ---
 owner: lead
-review_trigger: A decision or pre-registration for programs, monitoring or practice instances, a change to the related ADR 009 design, or new primary evidence
-status: active
+status: historical
 date: '2026-11-08'
 scope: 'Primary-source synthesis for ADR 009 on program libraries, model slots, supervision, novelty, expectations, offline evaluation, practice environments and study design'
 ---

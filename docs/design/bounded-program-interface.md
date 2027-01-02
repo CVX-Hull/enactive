@@ -1,7 +1,7 @@
 ---
 owner: lead
-status: proposed
-review_trigger: "The owner decides whether to take up the programs line, a program implementation leaf (#465-#470) begins, or the active curator, player-host, player-ports, or spectator-view contracts change."
+status: historical
+date: '2026-11-29'
 scope: 'Artifact identity, eligibility, revocation and passive execution for curator-submitted programs'
 ---
 

@@ -1,8 +1,8 @@
 ---
 owner: lead
-status: active
-scope: 'Later-trace qualification for curator programs and risk classes at the parked #177 cutover'
-review_trigger: 'The owner reopens #177, the coordinated programs cutover begins, or the curator contract changes'
+status: historical
+date: '2026-11-28'
+scope: 'Later-trace qualification for curator programs and risk classes at the closed #177 cutover'
 ---
 
 # Prospective curator gate

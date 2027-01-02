@@ -1,9 +1,8 @@
 ---
 owner: lead
-status: active
+status: historical
 date: '2026-11-28'
 scope: Evidence on gaming visible tests and hypotheses for prospective curator gates
-review_trigger: A prospective gate design or new evidence changes how curator submissions are evaluated
 ---
 
 # Can a curator game the submission gate?
