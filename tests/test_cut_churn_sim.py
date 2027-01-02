@@ -1127,3 +1127,40 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     assert [len(r.images) for r in summary_blocks[0].results] == [0, 1]
     with pytest.raises(ValueError, match='ambiguous tool result image assignment'):
         decode_projection([tr, tr, IMAGE_HEADER_PART, sent_img], content, requires_bridge=False)
+
+    # 14. Earlier recorded cut briefing is not reused on a counterfactual cut with diverged prior cut version.
+    article_delta_14 = dict(overflow=False, article_changes=[dict(id='art-1', title='Water', lead='Boil water first.')])
+    briefing_14 = dict(leads=[dict(id='art-1', title='Water', lead='Boil water first.')], world_situation=dict(rows=[]))
+    b_div_briefing = replace(
+        history(hard_limit=5_000),
+        boundaries=[
+            replace(boundary(), request_id='req-b1', version=1, turn=Turn([], (operation_id(1),), 14_000, []),
+                    update_parts=[text_part('user', 'text', 'u' * 600)], update_deltas=(article_delta_14,)),
+            replace(boundary(operation_id(1)), request_id='req-b2', version=1,
+                    turn=Turn([], (operation_id(2),), 16_800, []),
+                    briefing_payload=briefing_14, recorded_cut_version=1, recorded_cut_prev_version=0),
+        ],
+    )
+    div_briefing_res = simulate(b_div_briefing, {}, (59, 10), None)
+    assert div_briefing_res['comparison_status'] == 'indeterminate'
+    assert div_briefing_res['indeterminate_reason'] == 'missing-cut-changes-since'
+
+    # 15. With context_cut=None, held omissions are cleared between requests (1 + 30 + 1 images retains 22 at 30/10).
+    def img_turn(prefix, count, op_idx):
+        return Turn([], (operation_id(op_idx),), 10, [(10, [(f'{prefix}-{j}', 100, 20) for j in range(count)])])
+    no_cut_img_history = replace(
+        history(hard_limit=200_000),
+        route=dict(
+            max_context_images=59, context_image_block=20, context_cut=None,
+            model=dict(contextWindow=204_000, maxTokens=4_000,
+                       cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+        ),
+        boundaries=[
+            replace(boundary(), request_id='req-nc-1', turn=img_turn('a', 1, 1)),
+            replace(boundary(), request_id='req-nc-2', turn=img_turn('b', 30, 2)),
+            replace(boundary(), request_id='req-nc-3', turn=img_turn('c', 1, 3)),
+        ],
+    )
+    nc_res = simulate(no_cut_img_history, {}, (30, 10), None)
+    assert nc_res['retained_images']['p95'] == 22
+    assert nc_res['cuts'] == {}

@@ -597,7 +597,6 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
     previous_update_keys = []
     route = actor.route
 
-    briefings_by_version = {}
     for event in actor.events:
         row = event.fields
         request_id = row.get('request_id')
@@ -739,6 +738,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
 
         update_parts = []
         update_deltas = []
+        boundary_briefing = None
         requeued = list(previous_update_keys) if stripped_prefix > 0 else []
         current_update_keys = []
         for delivery in deliveries[logical]:
@@ -747,7 +747,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
                 fresh_briefing = cut.get('briefing_tokens', tokens(chars(delivery['text'])))
                 parsed_briefing = parse_envelope_json(delivery.get('text'))
                 if parsed_briefing is not None:
-                    briefings_by_version[version] = parsed_briefing
+                    boundary_briefing = parsed_briefing
             if delivery.get('kind') == 'update':
                 update_key = (delivery.get('version'), delivery.get('text'))
                 current_update_keys.append(update_key)
@@ -792,7 +792,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
             coverage, version, revision, cut_restored or control_active, fresh_briefing, cut,
             len(slots) - sum(part['state'] == 'omitted' for part in slots),
             context['tokens'] if context else boundaries[-1].recorded_estimate,
-            tail_lines, tuple(update_deltas), briefings_by_version.get(version),
+            tail_lines, tuple(update_deltas), boundary_briefing if is_recorded_cut else None,
             cut_restored=cut_restored, control_active=control_active,
             staged_coverage=dict(staged), version_arrived=version_arrived,
             commit_ordinal=commit_ordinal,
@@ -977,6 +977,13 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
         elif changes_since_resolver is not None:
             ws_lookup = boundary.commit_ordinal if boundary.commit_ordinal is not None else boundary.revision
             effective_changes_since = changes_since_resolver(last_cut_version, boundary.version, ws_lookup)
+    effective_briefing = (
+        boundary.briefing_payload
+        if (boundary.briefing_payload is not None
+            and (boundary.recorded_cut_version is None or boundary.recorded_cut_version == boundary.version)
+            and (boundary.recorded_cut_prev_version is None or last_cut_version == boundary.recorded_cut_prev_version))
+        else None
+    )
     indeterminate_trial = False
 
     def trial(end):
@@ -991,7 +998,7 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
             if notice.kind == 'update':
                 if notice.survived_cut:
                     continue
-                represented = represents_update(notice.delta, effective_changes_since, boundary.briefing_payload)
+                represented = represents_update(notice.delta, effective_changes_since, effective_briefing)
                 if represented is True:
                     continue
                 if represented is None:
@@ -1203,7 +1210,7 @@ def simulate(history, encodings, arm, calibration):
                 held_cov = last_delivered_coverage
             return replace(
                 boundary, version=last_delivered_version, coverage=held_cov,
-                fresh_briefing=last_delivered_briefing, briefing_payload=last_delivered_payload,
+                fresh_briefing=last_delivered_briefing, briefing_payload=None,
             )
 
         prev_recorded_before = prev_recorded_version
@@ -1388,7 +1395,7 @@ def simulate(history, encodings, arm, calibration):
         if not applied:
             rewrites += any(slot in plan.omitted and slot in previous_sent for slot in active_slots)
         previous_sent = {slot for slot in active_slots if slot not in plan.omitted}
-        omitted = plan.omitted
+        omitted = plan.omitted if cut_marks is not None else set()
         # Clear usage anchor on a cut. On a completed response, replace with the new assistant
         # turn's usage (or clear if prompt-side usage was zero); on an aborted/error retry,
         # retain the last measured anchor so orderly-stop checks mirror host.mjs:2774.
