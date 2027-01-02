@@ -285,10 +285,13 @@ for await (const line of rl) {
   } else if (req.kind === 'changes_since') {
     const prev = load(req.prevPath);
     const next = load(req.nextPath);
-    const { changesSince } = cutKnowledge(prev, next, {
+    const { briefing, changesSince } = cutKnowledge(prev, next, {
       workingState: ws && Array.isArray(ws.items) ? ws : emptyWorkingState(),
     });
-    process.stdout.write(JSON.stringify({ changes_since: changesSince.empty ? {} : changesSince }) + '\\n');
+    process.stdout.write(JSON.stringify({
+      changes_since: changesSince.empty ? {} : changesSince,
+      briefing_chars: briefing.text.length,
+    }) + '\\n');
   } else {
     const prev = load(req.prevPath);
     const next = load(req.nextPath);
@@ -310,6 +313,7 @@ class SnapshotUpdateResolver:
         self.opening_ordinal = opening_ordinal
         self._cache: dict[tuple[int, int, int], tuple[list, tuple] | None] = {}
         self._changes_since_cache: dict[tuple[int, int, int], dict | None] = {}
+        self._cut_briefing_chars_cache: dict[tuple[int, int, int], int | None] = {}
         self._ws_cache: dict[int, dict | None] = {}
         self._ws_cause_cache: dict[int, str | None] = {}
         self._ws_cut_cache: dict[tuple[int, int], tuple[bool, dict | None]] = {}
@@ -477,9 +481,41 @@ class SnapshotUpdateResolver:
         if not raw:
             err = proc.stderr.read() if proc.stderr else ''
             raise EvaluationError(f'cut changes_since reconstruction failed: {err.strip()}')
-        delta = json.loads(raw).get('changes_since')
+        parsed = json.loads(raw)
+        delta = parsed.get('changes_since')
         self._changes_since_cache[cache_key] = delta
+        b_chars = parsed.get('briefing_chars')
+        self._cut_briefing_chars_cache[cache_key] = b_chars if type(b_chars) is int else None
         return delta
+
+    def cut_briefing_chars(self, prev_version: int | None, target_version: int, revision: int) -> int | None:
+        prev_key = -1 if prev_version is None else prev_version
+        cache_key = (prev_key, target_version, revision)
+        if cache_key in self._cut_briefing_chars_cache:
+            return self._cut_briefing_chars_cache[cache_key]
+        prev_path = self.knowledge_files.get(prev_key)
+        next_path = self.knowledge_files.get(target_version)
+        if prev_path is None or next_path is None:
+            self._cut_briefing_chars_cache[cache_key] = None
+            return None
+        ws_path = self._working_state_path(revision)
+        proc = self._ensure_proc()
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(dict(
+            kind='changes_since',
+            prevPath=str(prev_path), nextPath=str(next_path),
+            wsPath=str(ws_path) if ws_path is not None else None,
+        )) + '\n')
+        proc.stdin.flush()
+        raw = proc.stdout.readline()
+        if not raw:
+            err = proc.stderr.read() if proc.stderr else ''
+            raise EvaluationError(f'cut briefing reconstruction failed: {err.strip()}')
+        parsed = json.loads(raw)
+        self._changes_since_cache[cache_key] = parsed.get('changes_since')
+        b_chars = parsed.get('briefing_chars')
+        self._cut_briefing_chars_cache[cache_key] = b_chars if type(b_chars) is int else None
+        return self._cut_briefing_chars_cache[cache_key]
 
     def opening_briefing_tokens(self, opening_version: int, revision: int) -> int | None:
         next_path = self.knowledge_files.get(opening_version)
@@ -836,7 +872,14 @@ def assistant_chars(parts, starts, narration):
         idx = seen[cid]
         seen[cid] += 1
         row = rows[idx] if isinstance(rows, list) and idx < len(rows) else (rows if isinstance(rows, dict) else None)
-        if row is None:
+        redacted = (
+            row is None
+            or row.get('tool') in ('update_plan', 'player_handoff')
+            or (row.get('tool') == 'player_knowledge_read'
+                and isinstance(row.get('arguments'), dict)
+                and set(row['arguments']) == {'by'})
+        )
+        if redacted:
             size += part['bytes']
         else:
             size += chars(row['tool']) + chars(json.dumps(row['arguments'], ensure_ascii=False, separators=(',', ':')))
@@ -1431,7 +1474,8 @@ def cut_limits(turns, start, operation):
     return max_covered, min(max_covered, limit), limit
 
 
-def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_version=None):
+def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_version=None,
+                 changes_since=None, briefing_chars=None):
     # Reuse the exact recorded briefing + cut marker only when the simulated cut
     # and its prior cut state match the recorded replacement boundary and uncovered count.
     if (boundary.recorded_cut_preamble is not None
@@ -1441,11 +1485,15 @@ def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_vers
             and (boundary.recorded_cut_prev_version is None or last_cut_version == boundary.recorded_cut_prev_version)
             and (boundary.recorded_cut_prev_start is None or start == boundary.recorded_cut_prev_start)):
         return boundary.recorded_cut_preamble
-    # Otherwise use the available briefing size and a bounded estimate for the replacement marker.
-    prompt_size = history.assignment_chars + ceil(boundary.fresh_briefing * HOST_CHARS_PER_TOKEN) + 32
+    # Otherwise use the reconstructed briefing size (falling back to boundary.fresh_briefing)
+    # and include any non-empty changes_since payload in the replacement marker size (knowledge.mjs:676).
+    b_chars = briefing_chars if briefing_chars is not None else ceil(boundary.fresh_briefing * HOST_CHARS_PER_TOKEN)
+    prompt_size = history.assignment_chars + b_chars + 32
     marker_size = 385 + min(end, 64) * 14 + min(end, 5) * 80
     if uncovered:
         marker_size += 25
+    if isinstance(changes_since, dict) and changes_since and not changes_since.get('empty'):
+        marker_size += len(json.dumps({'changes_since': changes_since}, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
     return [
         dict(role='user', kind='text', bytes=prompt_size, sha256=f'briefing:{boundary.version}:{end}'),
         dict(role='user', kind='text', bytes=marker_size, sha256=f'cut-marker:{end}:{uncovered}'),
@@ -1454,7 +1502,7 @@ def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_vers
 
 def search_cut(history, turns, original, boundary, held, arm, demand, held_search, cut_revision,
                *, base_notices=None, notice_steps=None, last_cut_version=None, changes_since_resolver=None,
-               ws_cut_validator=None, reuse_recorded_ws_refusal=True):
+               cut_briefing_resolver=None, ws_cut_validator=None, reuse_recorded_ws_refusal=True):
     cut_marks = route_cut_marks(history.route)
     if cut_marks is None or boundary.cuts_disabled:
         return original, (), None, None
@@ -1500,13 +1548,20 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
     # When knowledge version has not advanced since the last cut boundary, host cutKnowledge
     # produces an empty changesSince delta so representation depends only on the briefing.
     # Otherwise reconstruct changesSince from the sealed knowledge snapshots when available.
+    ws_lookup = boundary.commit_ordinal if boundary.commit_ordinal is not None else boundary.revision
     effective_changes_since = boundary.changes_since
     if effective_changes_since is None and last_cut_version is not None:
         if boundary.version == last_cut_version:
             effective_changes_since = {}
         elif changes_since_resolver is not None:
-            ws_lookup = boundary.commit_ordinal if boundary.commit_ordinal is not None else boundary.revision
             effective_changes_since = changes_since_resolver(last_cut_version, boundary.version, ws_lookup)
+    effective_briefing_chars = (
+        cut_briefing_resolver(last_cut_version, boundary.version, ws_lookup)
+        if callable(cut_briefing_resolver) and last_cut_version is not None else None
+    )
+    effective_briefing_tokens = (
+        tokens(effective_briefing_chars) if effective_briefing_chars is not None else boundary.fresh_briefing
+    )
     effective_briefing = (
         boundary.briefing_payload
         if (boundary.briefing_payload is not None
@@ -1550,10 +1605,23 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
                 kept.append(notice)
         kept.extend(Notice(len(turns), part, 'plain') for part in boundary.notice_parts)
         trial_held = held if uncovered else set()
+        recorded_cut_matches = (
+            boundary.recorded_cut_preamble is not None
+            and boundary.recorded_cut_start == end
+            and boundary.recorded_cut_version == boundary.version
+            and boundary.recorded_cut.get('uncovered_turns', 0) == uncovered
+            and (boundary.recorded_cut_prev_version is None or last_cut_version == boundary.recorded_cut_prev_version)
+            and (boundary.recorded_cut_prev_start is None or start == boundary.recorded_cut_prev_start)
+        )
+        trial_briefing = (
+            boundary.fresh_briefing if recorded_cut_matches else effective_briefing_tokens
+        )
         base = project(history, turns, end,
                        cut_preamble(history, boundary, end, uncovered,
-                                    start=start, last_cut_version=last_cut_version),
-                       kept, boundary.fresh_briefing, trial_held, arm, uncovered=uncovered)
+                                    start=start, last_cut_version=last_cut_version,
+                                    changes_since=effective_changes_since,
+                                    briefing_chars=effective_briefing_chars),
+                       kept, trial_briefing, trial_held, arm, uncovered=uncovered)
         with_tail, trial_steps = attach_tail(history, turns, base, kept, reset_steps, fresh_events,
                                              arm=arm, held=trial_held, fresh=True,
                                              control_active=boundary.control_active)
@@ -1945,6 +2013,7 @@ def simulate(history, encodings, arm, calibration):
                 history, turns, cand_orig, cand_for_search, omitted, arm, demand, held_search, cut_revision,
                 base_notices=base_notices, notice_steps=notice_steps, last_cut_version=last_cut_version,
                 changes_since_resolver=getattr(history.update_resolver, 'changes_since', None),
+                cut_briefing_resolver=getattr(history.update_resolver, 'cut_briefing_chars', None),
                 ws_cut_validator=validator,
                 reuse_recorded_ws_refusal=not (ws_diverged or ws_unreconstructable),
             )
@@ -2368,7 +2437,12 @@ def simulate(history, encodings, arm, calibration):
                     if raw_total > 0:
                         usage_anchor = (len(turns), prompt + bill['output']) if (raw_prompt > 0 and prompt > 0) else None
 
+    recorded_events_evaluated = {}
     for boundary in history.boundaries[:evaluated_cut_boundaries]:
+        recorded_cut = cut_record(boundary.recorded_cut)
+        if recorded_cut is not None:
+            recorded_events_evaluated[boundary.request_id] = recorded_cut
+    for boundary in history.boundaries:
         recorded_cut = cut_record(boundary.recorded_cut)
         if recorded_cut is not None:
             recorded_events[boundary.request_id] = recorded_cut
@@ -2411,9 +2485,20 @@ def simulate(history, encodings, arm, calibration):
     if arm == BASELINE:
         matches_route = (history.route['max_context_images'], history.route['context_image_block']) == arm
         keys = cut_events.keys() | recorded_events.keys()
+        total_boundaries = len(history.boundaries)
+        cal_complete = (
+            evaluated_cut_boundaries == total_boundaries
+            and indeterminate_from is None
+            and blocked_at is None
+        )
         result['calibration'] = dict(
+            complete=cal_complete,
+            evaluated_boundaries=evaluated_cut_boundaries,
+            total_boundaries=total_boundaries,
             matches_recorded_image_arm=matches_route, matches_recorded_cut_marks=history.route['context_cut'] == CUT_MARKS,
             recorded_cuts=tally(recorded_events, 'cut'), recorded_held_back=tally(recorded_events, 'held-back'),
+            recorded_cuts_evaluated=tally(recorded_events_evaluated, 'cut'),
+            recorded_held_back_evaluated=tally(recorded_events_evaluated, 'held-back'),
             cut_errors=sum(cut_events.get(key) != recorded_events.get(key) for key in keys
                            if any(events.get(key, (None,))[0] == 'cut' for events in (cut_events, recorded_events))),
             held_back_errors=sum(cut_events.get(key) != recorded_events.get(key) for key in keys
@@ -2513,12 +2598,18 @@ def markdown(report):
             if calibration.get('unmodeled_cost_attempts') else '.'
         )
         lines.extend([
-            '', f'59/20 calibration recorded {sum(calibration["recorded_cuts"].values())} cuts and '
-            f'{sum(calibration["recorded_held_back"].values())} held-backs. '
+            '', f'59/20 calibration ({calibration["evaluated_boundaries"]}/{calibration["total_boundaries"]} '
+            f'boundaries evaluated) recorded {sum(calibration["recorded_cuts"].values())} cuts '
+            f'({sum(calibration["recorded_cuts_evaluated"].values())} evaluated) and '
+            f'{sum(calibration["recorded_held_back"].values())} held-backs '
+            f'({sum(calibration["recorded_held_back_evaluated"].values())} evaluated). '
             f'{calibration["cut_errors"]} cut boundaries and {calibration["held_back_errors"]} held-back '
             f'boundaries differ. Estimated spend differs by ${calibration["usd_error"]} '
             f'from modeled recorded spend of ${calibration["modeled_recorded_usd"]}{unmodeled_note}',
         ])
+        if not calibration.get('complete', True):
+            lines.extend(['', '59/20 calibration is incomplete: the baseline arm stopped or became indeterminate '
+                          'before reaching the end of the recorded trace.'])
         if not calibration['matches_recorded_image_arm'] or not calibration['matches_recorded_cut_marks']:
             lines.extend(['', 'The recorded image arm or cut marks differ from the calibration settings.'])
     return '\n'.join(lines) + '\n'

@@ -647,8 +647,7 @@ class Projection:
         totals['applied_cuts'] += cut_applied
         totals['cuts_without_coverage_count'] += uncovered_turns is None
         totals['uncovered_turns_lost'] += uncovered_turns or 0
-        previous_cached = None
-        if usage is not None:
+        if usage is not None and prompt_size(usage) > 0:
             write, uncached, read = estimate_usage(
                 usage, image_delta, text_delta, calibration,
                 pure_append=pure_append, previous_cached=self.previous_cached)
@@ -664,7 +663,9 @@ class Projection:
                 totals['omission_group_write_usd_saved'] += write_usd_saved
             totals['usd_saved'] += (write_usd_saved + charge(usage['input'] - uncached, rates['input'])
                                     + charge(usage['cacheRead'] - read, rates['cacheRead']))
-        self.previous, self.previous_cached = parts, previous_cached
+            self.previous, self.previous_cached = parts, previous_cached
+        elif usage is None:
+            self.previous, self.previous_cached = parts, None
         self.sent, self.prompt_delta = sent, prompt_delta
         self.omitted = omitted
         return parts, indices, blocked

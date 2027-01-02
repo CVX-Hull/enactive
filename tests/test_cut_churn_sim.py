@@ -965,7 +965,8 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     assert non_bridge_blocks[0].bridge is None
     assert non_bridge_blocks[1] == BRIDGE_PART
 
-    # 6b5. Indeterminate baseline calibration compares only the simulated prefix range.
+    # 6b5. Partial/indeterminate baseline calibration reports full recorded counts, marks complete=False,
+    # and counts unevaluated recorded cuts as differences rather than falsely reporting zero errors.
     indet_baseline = replace(
         div_trace,
         route=dict(max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
@@ -978,7 +979,12 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     )
     indet_cal = simulate(indet_baseline, {}, (59, 20), None)
     assert indet_cal['comparison_status'] == 'indeterminate'
-    assert indet_cal['calibration']['cut_errors'] == 0
+    assert indet_cal['calibration']['complete'] is False
+    assert indet_cal['calibration']['evaluated_boundaries'] == 2
+    assert indet_cal['calibration']['total_boundaries'] == 3
+    assert indet_cal['calibration']['recorded_cuts_evaluated'] == {}
+    assert indet_cal['calibration']['recorded_cuts'] == {'complete': 1}
+    assert indet_cal['calibration']['cut_errors'] == 1
     assert indet_cal['calibration']['usd_error'] == '0'
 
     # 6c. When an update_resolver supplies the counterfactual update on a skipped cut, simulation completes
@@ -2224,3 +2230,56 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert bc_res['held_back'] == {'working-state-cut-invalid': 1}
         assert bc_res['calibration']['held_back_errors'] == 0
         assert bc_res['calibration']['cut_errors'] == 0
+        assert bc_res['calibration']['complete'] is False
+
+        # 51. Partial baseline calibration counts recorded cuts after an early stop and flags incomplete.
+        partial_cal_trace = replace(
+            block_cal_trace,
+            boundaries=[
+                *block_cal_trace.boundaries,
+                replace(boundary(), request_id='req-bc-3',
+                        turn=Turn([], (operation_id(3),), 200, []),
+                        recorded_cut=dict(outcome='cut', cut_result='target')),
+            ],
+        )
+        pc_res = simulate(partial_cal_trace, {}, (59, 20), None)
+        assert pc_res['calibration']['complete'] is False
+        assert pc_res['calibration']['evaluated_boundaries'] == 2
+        assert pc_res['calibration']['total_boundaries'] == 3
+        assert pc_res['calibration']['cut_errors'] == 1
+        assert pc_res['calibration']['recorded_cuts'] == {'target': 1}
+        assert pc_res['calibration']['recorded_cuts_evaluated'] == {}
+
+        # 52. Shifted cuts include non-empty changes_since payload bytes in the cut marker size fit check.
+        from tools.cut_churn_sim import cut_preamble
+        large_delta = dict(added_facts=[dict(id='f1', text='x' * 3_500)])
+        p_empty = cut_preamble(history(), boundary(), end=2, uncovered=0, changes_since={})
+        p_large = cut_preamble(history(), boundary(), end=2, uncovered=0, changes_since=large_delta)
+        assert p_large[1]['bytes'] - p_empty[1]['bytes'] > 3_500
+
+        # 53. assistant_chars uses manifest serialized bytes for redacted update_plan tool-start arguments.
+        from tools.cut_churn_sim import assistant_chars
+        up_part = dict(kind='tool_call', tool_call_id='u1', bytes=1_056)
+        up_starts = {'u1': [dict(tool='update_plan', arguments=dict(intent='short'))]}
+        assert assistant_chars([up_part], up_starts, {}) == 1_056
+
+        # 54. Shared fixed-cut replay skips prompt billing on zero-prompt attempts and preserves previous_cached.
+        from decimal import Decimal
+        from tools.eviction_prefix_replay import Projection
+        proj_arm = Projection('baseline', 59, 20)
+        fixed_cal = BillingCalibration(Decimal(100), Decimal(4), 100, 1, 1, 1, 1, 1, 1)
+        rates = dict(input=Decimal(1), output=Decimal(1), cacheRead=Decimal('0.1'), cacheWrite=Decimal(1))
+        p_sys = [dict(index=0, role='system', kind='text', bytes=40, sha256='1' * 64)]
+        p_other = [dict(index=0, role='system', kind='text', bytes=40, sha256='2' * 64)]
+        eval_kw = dict(route=dup_actor.route, images=[], observed_size=(0, 40),
+                       projection=dict(protected_images=0),
+                       context=dict(tokens=100, heuristic_tokens=100, usage_tokens=0),
+                       cut=None, briefing_tokens=0, rates=rates, calibration=fixed_cal,
+                       payload_bytes=None, omission_increase=False)
+        proj_arm.evaluate(blocks=p_sys, usage=dict(input=50, output=5, cacheRead=100, cacheWrite=50), **eval_kw)
+        assert proj_arm.previous_cached == 150
+        # Zero-prompt attempt with different parts must NOT invent cacheRead=100 or clobber previous_cached!
+        proj_arm.evaluate(blocks=p_other, usage=dict(input=0, output=0, cacheRead=0, cacheWrite=0), **eval_kw)
+        assert proj_arm.previous_cached == 150
+        assert proj_arm.totals['usage_mismatches'] == 0
+        assert proj_arm.totals['usd_saved'] == 0
