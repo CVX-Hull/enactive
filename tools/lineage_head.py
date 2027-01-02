@@ -1010,9 +1010,14 @@ class Lineage:
                     userdir.rename(archive)
                 boundary.sync_directory(archive.parent)
                 boundary.sync_directory(userdir.parent)
+                # Re-verify the archived tree after rename and before installing the parent
+                # so a concurrent edit during sync_tree preserves the edited tree at `archive`
+                # and never installs the parent or clears the claim.
+                boundary.verify_userdir_digest(archive, aborted_sha)
                 stage.rename(userdir)
         boundary.sync_directory(archive.parent)
         boundary.sync_directory(userdir.parent)
+        boundary.verify_userdir_digest(archive, aborted_sha)
         boundary.verify_userdir_digest(userdir, save_sha)
 
     def abandon_pre_actor(self, run_dir) -> dict:

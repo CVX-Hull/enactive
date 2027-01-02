@@ -2392,3 +2392,28 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
         '--runtime', str(rt_root), '--world', 'w', '--lineage', 'l',
     ])
     assert (inside_pkg / 'delivered-knowledge.json').is_file()
+
+    # 14. Concurrent edit to failed userdir during sync_tree is caught after rename before installing parent.
+    from unittest.mock import patch
+    from tools.lineage_head import boundary as cb
+    parent_snap = tmp_path / 'parent-snap'
+    parent_snap.mkdir()
+    (parent_snap / 'save.txt').write_text('parent-bytes', encoding='utf-8')
+    parent_sha = cb.userdir_digest(parent_snap)
+    live_ud = tmp_path / 'live-ud'
+    live_ud.mkdir()
+    (live_ud / 'save.txt').write_text('aborted-bytes', encoding='utf-8')
+    aborted_sha = cb.userdir_digest(live_ud)
+    arch_ud = tmp_path / 'arch-ud'
+    orig_sync_tree = cb.sync_tree
+
+    def mutate_during_sync(path):
+        orig_sync_tree(path)
+        (Path(path) / 'save.txt').write_text('concurrent-edit', encoding='utf-8')
+
+    with patch.object(cb, 'sync_tree', side_effect=mutate_during_sync):
+        with pytest.raises(ValueError):
+            Lineage._restore_aborted_userdir(live_ud, arch_ud, parent_snap, parent_sha, aborted_sha, recorded=False)
+    # Edited bytes remain preserved at archive; parent was NOT installed at live_ud.
+    assert not live_ud.exists()
+    assert (arch_ud / 'save.txt').read_text(encoding='utf-8') == 'concurrent-edit'

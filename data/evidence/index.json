@@ -3009,7 +3009,8 @@
       "availability": "present",
       "bytes": 59806413,
       "cited_by": [
-        "docs/acceptance/2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md"
+        "docs/acceptance/2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md",
+        "docs/acceptance/2027-01-01-literberry-s03-death-forensics-1777.md"
       ],
       "files": 256,
       "manifest_sha256": "82580b08baa23d3b50e0b1d2d353bc10bcb9607b4e6eb0ba879ce553127c2ad1",

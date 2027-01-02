@@ -32,7 +32,7 @@ struct InterposeEntry { const void *substitute; const void *original; };
 namespace {
 void flushStageOnExit() noexcept;
 struct InheritedChannel { int lock=-1, socket=-1, stage[2]={-1,-1}; std::string session; bool atexitRegistered=false; };
-InheritedChannel &inherited() { static InheritedChannel value; return value; }
+InheritedChannel &inherited() { static InheritedChannel *value=new InheritedChannel(); return *value; }
 int descriptor(const char *value) {
     if(!value || !*value) return -1;
     char *end=nullptr; errno=0; long fd=strtol(value,&end,10);
@@ -677,7 +677,7 @@ struct Bridge {
         channelFault(why);
     }
 };
-Bridge &bridge() { static Bridge b; return b; }
+Bridge &bridge() { static Bridge *b=new Bridge(); return *b; }
 void flushStageOnExit() noexcept {
     @autoreleasepool {
         auto &b=bridge();
