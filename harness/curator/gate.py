@@ -667,6 +667,9 @@ def _verify_clean_after_recovery(repo: Repository, snapshots: Mapping[str, dict[
                 )
 
 
+_HEX32 = re.compile(r'^[0-9a-f]{32}\Z')
+
+
 def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                             claim_id: str, lineage: str | None = None,
                             _locked: bool = False) -> dict:
@@ -675,10 +678,10 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
     while holding the repository writer lock."""
     if not isinstance(target, str) or not _VERSION.fullmatch(target):
         raise KnowledgeError('restore target must be a version tag')
-    if not isinstance(session_id, str) or len(session_id) != 32:
+    if not isinstance(session_id, str) or not _HEX32.fullmatch(session_id):
         raise KnowledgeError('restore session_id must be a 32-hex identifier')
-    if not isinstance(claim_id, str) or not claim_id.strip():
-        raise KnowledgeError('restore claim_id must be a non-empty string')
+    if not isinstance(claim_id, str) or not _HEX32.fullmatch(claim_id):
+        raise KnowledgeError('restore claim_id must be a 32-hex identifier')
     _verify_state_and_repo(repo)
     repo.state.mkdir(parents=True, exist_ok=True)
     with (nullcontext() if _locked else hold_repository_lock(repo)):
@@ -866,6 +869,10 @@ def verify_recovery_tag(repo: Repository, version: str, commit: str, claim_id: s
     """Revalidate a previously persisted curator recovery tag, live tip, and editorial generation under lock."""
     if status not in ('published', 'unchanged'):
         raise ValueError(f'Invalid curator recovery completion status: {status!r}')
+    if not isinstance(claim_id, str) or not _HEX32.fullmatch(claim_id):
+        raise ValueError(f'Invalid curator recovery claim_id: {claim_id!r}')
+    if not isinstance(session_id, str) or not _HEX32.fullmatch(session_id):
+        raise ValueError(f'Invalid curator recovery session_id: {session_id!r}')
     with (nullcontext() if _locked else hold_repository_lock(repo)):
         if not isinstance(version, str) or not isinstance(commit, str) or version not in repo._tags():
             raise ValueError(f'Curator recovery completion tag {version!r} is missing from repository')

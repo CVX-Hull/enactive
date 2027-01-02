@@ -3144,8 +3144,9 @@ def test_gate_journal_is_synced_on_submission_and_before_restore_tag_publication
     assert not list(repo.state.glob('.gate.jsonl.tmp.*'))
     index_lock.unlink()
 
-    with pytest.raises(KnowledgeError, match='claim_id'):
-        gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid, claim_id='')
+    for bad_claim in ('', '\n' + 'c' * 32, 'c' * 32 + '\n', 'not-hex'):
+        with pytest.raises(KnowledgeError, match='claim_id'):
+            gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid, claim_id=bad_claim)
 
     events.clear()
     aborted_res = gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid, claim_id='c' * 32)

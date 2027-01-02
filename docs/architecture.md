@@ -284,7 +284,7 @@ flowchart TB
   Q -->|"No"| S["Stop without succession"]
   U["User Pause, uncertainty or failed closure"] -->|"Permanent fence"| S
   S -->|"Failed successor after actor admission"| X{"Non-Pause custody, takeover-free shutdown,<br/>matching closeout tree and verified parent snapshot?"}
-  X -->|"Explicit recovery"| Y["Archive failed tree, restore parent snapshot<br/>Release failed successor claim"]
+  X -->|"Explicit recovery"| Y["Complete or verify curator rollback (if configured)<br/>Archive failed tree, restore parent snapshot<br/>Release failed successor claim"]
   Y --> C2
   P["Emergency Pause"] -->|"Revoke capabilities and close upstreams"| M
   W -->|"Exact receipts and actual pixels"| A

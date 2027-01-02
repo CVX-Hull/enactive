@@ -2356,7 +2356,7 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     (inv_src_c / 'clean-note').mkdir(parents=True)
     (inv_src_c / 'clean-note' / 'memo.md').write_text('clean observation', encoding='utf-8')
     inv_drafts.collect(inv_src_c, 's01', {}, age=False, trace_sessions=(parent_sid,))
-    curator_gate.restore_aborted_session(inv_repo, target='v0', session_id=aborted_sid, claim_id='claim-draft-inv')
+    curator_gate.restore_aborted_session(inv_repo, target='v0', session_id=aborted_sid, claim_id='d' * 32)
     assert not (inv_drafts.root / 'tainted-note').exists()
     assert (inv_drafts.archive / 'tainted-note' / 'manifest.json').is_file()
     assert (inv_drafts.root / 'clean-note' / 'manifest.json').is_file()
@@ -2512,13 +2512,13 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     tag_lock.parent.mkdir(parents=True, exist_ok=True)
     tag_lock.write_text('', encoding='utf-8')
     blocked_verdict = curator_gate.restore_aborted_session(
-        lock_repo, target='v0', session_id=aborted_sid, claim_id='claim-ref-lock',
+        lock_repo, target='v0', session_id=aborted_sid, claim_id='e' * 32,
     )
     assert blocked_verdict['status'] == 'rejected'
     assert any('stale Git ref lock' in d and 'v2.lock' in d for d in blocked_verdict['diagnostics'])
     tag_lock.unlink()
     retried_verdict = curator_gate.restore_aborted_session(
-        lock_repo, target='v0', session_id=aborted_sid, claim_id='claim-ref-lock',
+        lock_repo, target='v0', session_id=aborted_sid, claim_id='e' * 32,
     )
     assert retried_verdict['status'] == 'published' and retried_verdict['version'] == 'v2'
 
@@ -2626,7 +2626,7 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     with pytest.raises(KnowledgeError, match='symlink'):
         sym_repo.reconcile()
     with pytest.raises(KnowledgeError, match='symlink'):
-        curator_gate.restore_aborted_session(sym_repo, target='v0', session_id=aborted_sid, claim_id='claim-sym')
+        curator_gate.restore_aborted_session(sym_repo, target='v0', session_id=aborted_sid, claim_id='f' * 32)
     assert (ext_repo.path / 'untracked.txt').read_text(encoding='utf-8') == 'precious outside data'
 
     # 22. Operation-level automatic fence (`operation_incomplete`) qualifies as a non-takeover fence
