@@ -111,8 +111,14 @@ class OwnedTarget:
         env=dict(base,ENACTIVE_COMPUTER_LIBRARY=str(self.library),DYLD_INSERT_LIBRARIES=str(self.library),
             ENACTIVE_COMPUTER_FD=str(child.fileno()),ENACTIVE_COMPUTER_SESSION=self.session,
             ENACTIVE_COMPUTER_LOCK_FD=str(self.lock.fileno()),ENACTIVE_COMPUTER_LOCK_FILE=str(self.shared_lock))
+        stage_fds = []
         try:
             self.console=(self.directory/'native-console.log').open('x')
+            for segment in range(2):
+                fd = os.open(self.directory / f'bridge-stage-{segment}.log',
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                stage_fds.append(fd)
+                env[f'ENACTIVE_COMPUTER_STAGE_FD_{segment}'] = str(fd)
             gate_read, gate_write = os.pipe()
             with os.fdopen(gate_write, 'wb') as gate:
                 try:
@@ -120,7 +126,7 @@ class OwnedTarget:
                     self.process = subprocess.Popen([sys.executable, '-I', '-S', str(helper), str(gate_read)],
                         cwd=self.target['cwd'], env={}, stdin=subprocess.DEVNULL,
                         stdout=self.console, stderr=self.console,
-                        pass_fds=(self.lock.fileno(), child.fileno(), gate_read), start_new_session=True)
+                        pass_fds=(self.lock.fileno(), child.fileno(), gate_read, *stage_fds), start_new_session=True)
                 finally:
                     os.close(gate_read)
                 self._record_process(env)
@@ -134,6 +140,8 @@ class OwnedTarget:
             raise
         finally:
             child.close()
+            for fd in stage_fds:
+                os.close(fd)
 
     def _record_process(self, env: dict[str, str]) -> None:
         record = dict(schema='computer-process/1', pid=self.process.pid, pgid=self.process.pid,

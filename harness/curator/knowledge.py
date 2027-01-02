@@ -71,6 +71,20 @@ def _safe(relative: str) -> PurePosixPath:
     return path
 
 
+def _reject_nested_git(path: Path) -> None:
+    def fail(error):
+        raise error
+
+    if not os.path.lexists(path):
+        return
+    for directory, children, files in os.walk(path, onerror=fail):
+        if Path(directory) == path:
+            if '.git' in children:
+                children.remove('.git')
+        elif '.git' in children or '.git' in files:
+            raise KnowledgeError(f'Nested Git metadata could create a gitlink (mode 160000): {Path(directory) / ".git"}')
+
+
 class _GitObjects:
     """Read raw objects from one Git process, checking the hash of each distinct object."""
 
@@ -136,7 +150,8 @@ class _GitObjects:
             elif mode == b'100644':
                 files[prefix + name] = self.read(child, b'blob')
             else:
-                raise KnowledgeError('snapshot contains a non-regular file')
+                detail = ' (gitlink 160000)' if mode == b'160000' else ''
+                raise KnowledgeError('snapshot contains a non-regular file' + detail)
 
 
 @contextmanager
@@ -243,8 +258,11 @@ class Repository:
 
     def ensure(self) -> str:
         """Create the repository at v0 if absent. Idempotent; returns the published version."""
+        _reject_nested_git(self.path)
         if 'v0' in self._tags():
-            return self.published()
+            version = self.published()
+            self.snapshot(version)
+            return version
         self.path.mkdir(parents=True, exist_ok=True)
         if not (self.path / '.git').exists():
             _git(self.path, 'init', '-q', '-b', BRANCH)
@@ -292,18 +310,7 @@ class Repository:
 
     def export(self, version: str, dest: Path) -> None:
         """Write the files at `version` into the new directory `dest`, without `.git`."""
-        version = self._resolve(version)
-        dest = Path(dest)
-        if dest.exists():
-            raise KnowledgeError(f'export destination exists: {dest}')
-        names = _git(self.path, 'ls-tree', '-r', '-z', '--name-only', version)
-        dest.mkdir(parents=True)
-        for raw in names.decode('utf-8').split('\0'):
-            if not raw:
-                continue
-            target = dest.joinpath(*_safe(raw).parts)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(self._show(version, raw))
+        self.export_snapshot(self.snapshot(version), dest)
 
     def export_snapshot(self, files: dict[str, bytes], dest: Path) -> None:
         """Write an already-verified snapshot mapping into the new directory `dest`, without `.git`."""
@@ -413,6 +420,7 @@ class Repository:
         return next_version
 
     def _publish(self, files: dict[str, bytes], message: str, tag: str, *, delete: set[str] = frozenset()) -> None:
+        _reject_nested_git(self.path)
         targets = {_safe(name): data for name, data in files.items()}
         try:
             head = _git(self.path, 'rev-parse', '--verify', '-q', 'HEAD').decode().strip()
@@ -426,6 +434,10 @@ class Repository:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
             _git(self.path, 'add', '-A')
+            for entry in _git(self.path, 'ls-files', '--stage', '-z').split(b'\0'):
+                if entry and (mode := entry.split(b' ', 1)[0]) != b'100644':
+                    detail = 'gitlink (mode 160000)' if mode == b'160000' else f'non-regular mode {mode.decode()}'
+                    raise KnowledgeError(f'Knowledge publication refused staged {detail}')
             _git(self.path, 'commit', '-q', '--no-verify', '-m', message)
             _git(self.path, 'tag', tag)
         except BaseException:

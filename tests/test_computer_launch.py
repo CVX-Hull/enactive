@@ -54,8 +54,10 @@ def test_prelaunch_failure_closes_socket_and_keeps_original_marker(tmp_path):
             with patch('harness.computer.launch.subprocess.Popen', side_effect=fail):
                 with pytest.raises(OSError):selected.start()
         assert not any('SECRET' in key or 'API_KEY' in key for key in captured['env'])
-        assert captured['start_new_session'] is True and len(captured['pass_fds'])==3
-        with pytest.raises(OSError):os.fstat(captured['pass_fds'][1])
+        assert captured['start_new_session'] is True and len(captured['pass_fds']) == 5
+        for fd in captured['pass_fds'][1:]:
+            with pytest.raises(OSError):
+                os.fstat(fd)
         with pytest.raises(ControlError):selected.start()
     finally:selected.close()
     assert (selected.directory/'started.json').is_file()
@@ -95,8 +97,8 @@ def test_gate_execs_in_recorded_group_with_exact_target_environment(tmp_path, mo
     if sys.platform == 'darwin':
         # Use an already-loaded system library so dyld can honor the test environment.
         selected.library = Path('/usr/lib/libSystem.B.dylib')
-    selected.target['argv'] = [sys.executable, '-c', """
-import json, os, stat
+    selected.target['argv'] = [sys.executable, '-c', r"""
+import fcntl, json, os, stat
 with open('native-process.json') as marker:
     record = json.load(marker)
 assert record['pid'] == os.getpid() == os.getsid(0)
@@ -108,6 +110,13 @@ assert os.environ['FIXTURE_TARGET'] == 'exact target value'
 assert 'OPENROUTER_API_KEY' not in os.environ
 assert stat.S_ISREG(os.fstat(int(os.environ['ENACTIVE_COMPUTER_LOCK_FD'])).st_mode)
 assert stat.S_ISSOCK(os.fstat(int(os.environ['ENACTIVE_COMPUTER_FD'])).st_mode)
+for segment in range(2):
+    fd = int(os.environ[f'ENACTIVE_COMPUTER_STAGE_FD_{segment}'])
+    info = os.fstat(fd)
+    assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+    assert not fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_APPEND
+    assert os.path.samestat(info, os.stat(f'bridge-stage-{segment}.log'))
+    os.write(fd, f'fixture segment {segment}\n'.encode())
 """]
     selected.target['env']['FIXTURE_TARGET'] = 'exact target value'
     monkeypatch.setenv('OPENROUTER_API_KEY', 'fixture-secret')
@@ -132,6 +141,8 @@ assert stat.S_ISSOCK(os.fstat(int(os.environ['ENACTIVE_COMPUTER_FD'])).st_mode)
         marker = read_json(selected.directory / 'native-process.json')
         assert marker['pid'] == marker['pgid'] == selected.process.pid == channel.pid
         assert marker['environment']['DYLD_INSERT_LIBRARIES'] == str(selected.library)
+        for segment in range(2):
+            assert (selected.directory / f'bridge-stage-{segment}.log').read_text() == f'fixture segment {segment}\n'
     finally:
         selected.close()
 

@@ -1048,3 +1048,15 @@ def test_anchor_display_prefers_latest_reading_then_unsuperseded_archive_subject
     display = _TargetView._anchor_displays(facts, archive)
     assert [display(key) for key in ('door-state', 'bare-key', 'gone-state', 'missing-key')] == [
         'new door', 'bare key', 'later', 'missing key']
+
+
+def test_repository_export_leaves_no_directory_for_a_gitlink(tmp_path):
+    from harness.curator.knowledge import KnowledgeError, Repository
+    from tests.test_live_runner_gitlink import poison_v0
+
+    repo = Repository(tmp_path / 'knowledge', 'cdda')
+    poison_v0(repo)
+    destination = tmp_path / 'export'
+    with pytest.raises(KnowledgeError, match='snapshot contains a non-regular file.*gitlink 160000'):
+        repo.export('v0', destination)
+    assert not destination.exists()

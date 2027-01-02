@@ -15,6 +15,7 @@ export const CONTRACTS = Object.freeze({
   "CAMPAIGN_RUN": "campaign-run/20",
   "PLAYER_DRIVER": "player-driver/12",
   "CAMPAIGN_RECEIPT": "campaign-receipt/11",
+  "LINEAGE_RECOVERY": "lineage-recovery/1",
   "PLAYER_HOST": "player-host/20",
   "PLAYER_HOST_INPUTS": "player-host-inputs/10",
   "DELIVERED_KNOWLEDGE": "delivered-knowledge/7",
@@ -54,6 +55,7 @@ export const COMPUTER_RECEIPT = CONTRACTS.COMPUTER_RECEIPT;
 export const CAMPAIGN_RUN = CONTRACTS.CAMPAIGN_RUN;
 export const PLAYER_DRIVER = CONTRACTS.PLAYER_DRIVER;
 export const CAMPAIGN_RECEIPT = CONTRACTS.CAMPAIGN_RECEIPT;
+export const LINEAGE_RECOVERY = CONTRACTS.LINEAGE_RECOVERY;
 export const PLAYER_HOST = CONTRACTS.PLAYER_HOST;
 export const PLAYER_HOST_INPUTS = CONTRACTS.PLAYER_HOST_INPUTS;
 export const DELIVERED_KNOWLEDGE = CONTRACTS.DELIVERED_KNOWLEDGE;

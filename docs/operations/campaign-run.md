@@ -544,13 +544,18 @@ to `last_actor`, with native-channel EOF, non-partial delivery, and signal-free
 native exit code `0`). The lock-captured save manifest must be bound to the sealed custodian
 receipt (`save_evidence_ref`).
 
-A lineage's `lineage-head/4` is created with its `lineage-config/3` and moves only by closeout
+A lineage's `lineage-head/4` is created with its `lineage-config/3` and gains a checkpoint only by clean closeout
 (see [lineage checkpoints](migration.md#lineage-checkpoints)); there is no conversion of a
 retained predecessor. After a claimed run closes cleanly, the supervisor advances
 the head (`advance_on_closeout`); if that advancement was deferred, run
 `campaign_resume advance` (below). Advancement verifies the retained closeout records
-(terminal, receipt, driver record, save manifest and final plan commit) and preserves native
-saves without touching them; before native launch of the successor, the custodian
+(terminal, receipt, driver record, save manifest and final plan commit). Under the
+shared game lock it verifies the live userdir against the receipt-bound manifest,
+then copies, syncs and rehashes it before publishing a private snapshot at
+`save-snapshots/<save_manifest_sha256>/` under the lineage. After a durable head
+advance, it can prune the previous snapshot when the save digest changes.
+The snapshot uses space for one full userdir and a second copy during advancement.
+Before native launch of the successor, the custodian
 (`tools/campaign_run.py`) verifies the live userdir save inventory against
 `expected-save-manifest.jsonl` and the parent checkpoint's `save_manifest_sha256`, and verifies
 the successor's frozen `working-state.json` against the parent checkpoint's `board_tip`
@@ -610,16 +615,39 @@ cost of an inventory recheck and one package-bound launch claim per checkpoint.
 | --- | --- |
 | `python -m tools.campaign_resume abandon --package SUCCESSOR` | Release an active claim after a verified `failed_pre_actor` terminal. Refuses a different terminal outcome or evidence that contradicts zero-actor close-out. |
 | `python -m tools.campaign_resume recover --package PACKAGE` | Clear a stranded `starting` claim or an `active` claim when no terminal sidecar exists (or a matching `cancelled_starting`/`failed_pre_actor` terminal already exists). Refuses while the shared game lock or `supervisor-live.lock` is held, while the loopback gateway or published viewer port is listening, and — on `starting` or an unpublished terminal — if `pause-requested.json`, `session.sqlite3`, `receipt.json`, or any non-directory `actors` path or nonempty `actors/` directory (actor directories, stray files, or symlinks) exists (`native-process.json` alone does not block recovery). |
-| `python -m tools.campaign_resume advance --run RUN` | Complete deferred checkpoint advancement after a verified `completed` or `orderly_stop` terminal. Refuses while the supervisor holds `supervisor-live.lock`, or if terminal, receipt, driver or plan evidence fails verification. Repeating the command for the current checkpoint while no successor claim exists returns `already_advanced`. |
+| `python -m tools.campaign_resume recover-aborted --package SUCCESSOR --reason TEXT` | Restore the last clean checkpoint after an active successor ends in a verified [non-Pause post-actor failure](#recovering-an-aborted-successor). |
+| `python -m tools.campaign_resume advance --run RUN` | Complete deferred checkpoint advancement after a verified `completed` or `orderly_stop` terminal. Refuses while the supervisor holds `supervisor-live.lock`, or if the closeout evidence or save snapshot fails verification. Repeating the command for the current checkpoint while no successor claim exists returns `already_advanced`. |
 
-All three commands refuse while the shared game lock is held. The supervisor holds
+These commands require the shared game lock. The supervisor holds
 `supervisor-live.lock` for its full run lifetime. The lock file may remain after
 exit. After abandonment or pre-spawn recovery, prepare a fresh package against the
 current lineage head.
 
 For supervised play the runner starts whenever the lineage configuration names a curator. An
 explicit `--curator-runner` file is optional and must match the frozen
-`curator-runner-config.json` byte for byte; it is refused when the lineage names no curator.
+`curator-runner-config.json` byte for byte. The supervisor requires a configured curator for this flag.
+
+### Recovering an aborted successor
+
+`recover-aborted` takes the shared game lock and then the lineage lock. It verifies
+the active claim against the successor manifest, watch-start and `failed_post_actor`
+terminal. The supervisor, gateway, viewer and any recorded native process group
+must be absent. The terminal and bound receipt must show no Pause, and the
+receipt must establish native absence, revoked input authority and quiescent
+deciding hosts. The command refuses a Pause marker, missing native diagnostics,
+or native diagnostics that show Pause or physical takeover.
+
+The clean parent must have a verified userdir snapshot and a resolvable Board tip
+when present. The live userdir and the archive must support a same-filesystem
+rename. Recovery moves the failed admission's userdir to
+`aborted-userdirs/<session>/`, restores and rehashes a copy of the snapshot, and
+writes the durable `lineage-recovery/1` record at `recoveries/<claim_id>.json`.
+It then clears the active claim, preserving the parent checkpoint and the
+aborted session directory. If interrupted while the claim is still active,
+rerun with the same package and reason. Prepare a fresh package from the clean
+parent with `resume`. Budget space for the restored userdir alongside the
+retained archive. This addresses
+[R-SAVE-LOSS and R-REPEATED-INPUT](../risks.md#operating-risks).
 
 ### Spend authorization
 

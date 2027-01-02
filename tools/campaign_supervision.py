@@ -38,7 +38,9 @@ from harness.watch_terminal import (
     verify_watch_terminal_on_disk,
 )
 from tools.campaign_package import ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config
-from tools.campaign_resume import CLEAN_CUSTODY, atomic_sidecar, checkpoint_board, read_closeout_driver
+from tools.campaign_resume import (
+    CLEAN_CUSTODY, atomic_sidecar, checkpoint_board, checkpoint_userdir, read_closeout_driver, target_userdir,
+)
 from tools.campaign_watch import UNSPECIFIED, gateway as watch_gateway
 from tools.credentials import credential
 from tools.lineage_head import SUPERVISOR_LAUNCH_SCHEMA, Lineage, hold_supervisor_live
@@ -608,7 +610,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
     effective_root = ROOT if root is None else root.resolve(strict=True)
     runtime = effective_root / '.runtime'
     loopback_origin(upstream_override)
-    profile, route, _ = preflight(directory, root=root)
+    profile, route, target = preflight(directory, root=root)
     lineage = Lineage(runtime, profile['lineage']['key'])
     settings = read_lineage_config(profile, root=root)
     config = None
@@ -975,8 +977,9 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                     driver = read_closeout_driver(directory, bound, expected_outcome=terminal['outcome'], verify_save=True)
                     with lineage.game_locked(timeout=GAME_LOCK_WAIT_SECONDS):
                         board_tip = checkpoint_board(lineage, directory, profile['session'], driver)
+                        save_sha = checkpoint_userdir(lineage, directory, target_userdir(target), bound)
                         lineage.advance_on_closeout(directory, closeout_sha256=file_sha256(directory / WATCH_TERMINAL_FILE),
-                            save_manifest_sha256=bound['save_evidence_ref']['sha256'], board_tip=board_tip)
+                            save_manifest_sha256=save_sha, board_tip=board_tip)
         if arbiter.won():
             terminal = _terminal(directory, profile, digest, receipt, 'paused', arbiter.reason, clock)
             try:

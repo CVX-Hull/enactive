@@ -14,6 +14,7 @@
 #include <cmath>
 #include <climits>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -29,7 +30,7 @@
 struct InterposeEntry { const void *substitute; const void *original; };
 
 namespace {
-struct InheritedChannel { int lock=-1, socket=-1; std::string session; };
+struct InheritedChannel { int lock=-1, socket=-1, stage[2]={-1,-1}; std::string session; };
 InheritedChannel &inherited() { static InheritedChannel value; return value; }
 int descriptor(const char *value) {
     if(!value || !*value) return -1;
@@ -42,11 +43,24 @@ __attribute__((constructor)) void inheritChannel() noexcept {
     const char *path=getenv("ENACTIVE_COMPUTER_LOCK_FILE"), *token=getenv("ENACTIVE_COMPUTER_SESSION");
     int lock=descriptor(getenv("ENACTIVE_COMPUTER_LOCK_FD"));
     int channel=descriptor(getenv("ENACTIVE_COMPUTER_FD"));
+    int stage[2]={descriptor(getenv("ENACTIVE_COMPUTER_STAGE_FD_0")),
+                  descriptor(getenv("ENACTIVE_COMPUTER_STAGE_FD_1"))};
     // Close-on-exec applies even when a malformed launch refuses automation.
     bool contained=true;
     for(int fd : {lock,channel}) if(fd>=3) {
         int flags=fcntl(fd,F_GETFD);
         if(flags<0 || fcntl(fd,F_SETFD,flags|FD_CLOEXEC)!=0) contained=false;
+    }
+    bool stageValid=stage[0]>=3 && stage[1]>=3 && stage[0]!=stage[1];
+    struct stat segments[2]={};
+    for(int i=0;i<2;++i) {
+        int fd=stage[i];
+        if(fd<3) continue;
+        int flags=fcntl(fd,F_GETFD), status=fcntl(fd,F_GETFL);
+        if(flags<0 || fcntl(fd,F_SETFD,flags|FD_CLOEXEC)!=0 || fd==lock || fd==channel ||
+                status<0 || (status&O_APPEND)!=0 || (status&O_ACCMODE)==O_RDONLY ||
+                fstat(fd,&segments[i])!=0 || !S_ISREG(segments[i].st_mode) ||
+                segments[i].st_uid!=getuid() || segments[i].st_size!=0) stageValid=false;
     }
     if(!contained || lock<3 || channel<3 || lock==channel || !path || !token || strlen(token)!=32 ||
             strspn(token,"0123456789abcdef")!=32 || getenv("ENACTIVE_COMPUTER_DIR") || getenv("CDDA_HARNESS_DIR")) return;
@@ -70,7 +84,12 @@ __attribute__((constructor)) void inheritChannel() noexcept {
     int flags=fcntl(channel,F_GETFL), yes=1;
     if(flags<0 || fcntl(channel,F_SETFL,flags|O_NONBLOCK)!=0 ||
             setsockopt(channel,SOL_SOCKET,SO_NOSIGPIPE,&yes,sizeof yes)!=0) return;
-    try { inherited().session=token; inherited().lock=lock; inherited().socket=channel; } catch(...) {}
+    try {
+        inherited().session=token; inherited().lock=lock; inherited().socket=channel;
+        if(stageValid && (segments[0].st_dev!=segments[1].st_dev || segments[0].st_ino!=segments[1].st_ino)) {
+            inherited().stage[0]=stage[0]; inherited().stage[1]=stage[1];
+        }
+    } catch(...) {}
 }
 constexpr size_t MaxFrame = 64 * 1024 * 1024;
 constexpr long long MaxInteger = 9007199254740991LL;
@@ -127,11 +146,17 @@ void copyAscii(char *dst, size_t cap, NSString *value) noexcept {
 // Process-lifetime fixed-size best-effort ring drained off SDL callbacks by a
 // detached writer. File I/O never runs under the bridge mutex, on an input/Pause
 // callback, or on native exit; enqueue uses try_lock and drops on contention/overflow.
+#ifndef ENACTIVE_STAGE_SEGMENT_MAX_BYTES
+#define ENACTIVE_STAGE_SEGMENT_MAX_BYTES (2u * 1024u * 1024u)
+#endif
 struct StageLogger {
     static constexpr size_t SlotCount = 256;
     static constexpr size_t SlotSize = 256;
-    static constexpr size_t MaxBytes = 4 * 1024 * 1024;
+    static constexpr size_t SegmentMaxBytes = ENACTIVE_STAGE_SEGMENT_MAX_BYTES;
+    static constexpr size_t MarkerSize = 128;
+    static_assert(SegmentMaxBytes >= 2*MarkerSize+SlotSize, "stage segment cannot fit one event");
     std::atomic<bool> active{false};
+    std::atomic<uint64_t> dropped{0};
     std::mutex lock;
     std::condition_variable cv;
     char slots[SlotCount][SlotSize]{};
@@ -140,12 +165,12 @@ struct StageLogger {
     bool started=false;
     // Owned exclusively by the writer thread.
     size_t bytesWritten=0;
-    bool capped=false, failed=false;
+    unsigned segment=0;
+    uint64_t sequence=0;
     bool enabled() const noexcept { return active.load(std::memory_order_relaxed); }
     void start() noexcept {
         if(started) return;
-        struct stat st={};
-        if(fstat(STDERR_FILENO,&st)!=0 || !S_ISREG(st.st_mode)) return;
+        if(inherited().stage[0]<3 || inherited().stage[1]<3) return;
         try {
             started=true;
             active.store(true,std::memory_order_relaxed);
@@ -158,7 +183,10 @@ struct StageLogger {
     void enqueue(const char *line, size_t len) noexcept {
         if(!enabled() || len==0 || len>SlotSize) return;
         std::unique_lock<std::mutex> guard(lock,std::try_to_lock);
-        if(!guard.owns_lock() || count==SlotCount) return;
+        if(!guard.owns_lock() || count==SlotCount) {
+            dropped.fetch_add(1,std::memory_order_relaxed);
+            return;
+        }
         size_t idx=(head+count)%SlotCount;
         std::memcpy(slots[idx],line,len);
         lengths[idx]=len;
@@ -169,16 +197,27 @@ struct StageLogger {
     bool writeAll(const char *data, size_t len) noexcept {
         size_t off=0;
         while(off<len) {
-            ssize_t w=::write(STDERR_FILENO,data+off,len-off);
+            ssize_t w=::write(inherited().stage[segment],data+off,len-off);
             if(w>0) { off+=(size_t)w; bytesWritten+=(size_t)w; }
             else if(w<0 && errno==EINTR) continue;
             else return false;
         }
         return true;
     }
-    void drain() noexcept {
-        static constexpr char trunc[]="enactive-bridge-stage {\"ev\":\"truncated\",\"cap_bytes\":4194304}\n";
-        static constexpr size_t truncLen=sizeof(trunc)-1;
+    bool marker(const char *event) noexcept {
+        char line[MarkerSize];
+        int len=std::snprintf(line,sizeof(line),
+            "enactive-bridge-stage {\"ev\":\"%s\",\"sequence\":%llu,\"dropped\":%llu}\n",
+            event,(unsigned long long)sequence,(unsigned long long)dropped.load(std::memory_order_relaxed));
+        return len>0 && (size_t)len<sizeof(line) && writeAll(line,(size_t)len);
+    }
+    bool openSegment() noexcept {
+        int fd=inherited().stage[segment];
+        bytesWritten=0;
+        return ftruncate(fd,0)==0 && lseek(fd,0,SEEK_SET)==0 && marker("segment");
+    }
+    bool drainSegments() noexcept {
+        if(!openSegment()) return false;
         char local[SlotSize];
         for(;;) {
             size_t len=0;
@@ -190,18 +229,18 @@ struct StageLogger {
                 head=(head+1)%SlotCount;
                 --count;
             }
-            if(failed || capped) continue;
-            if(bytesWritten+len+truncLen>MaxBytes) {
-                if(!writeAll(trunc,truncLen)) failed=true;
-                capped=true;
-                active.store(false,std::memory_order_relaxed);
-                continue;
+            if(bytesWritten+len+MarkerSize>SegmentMaxBytes) {
+                if(!marker("rotated")) return false;
+                segment=1-segment;
+                ++sequence;
+                if(!openSegment()) return false;
             }
-            if(!writeAll(local,len)) {
-                failed=true;
-                active.store(false,std::memory_order_relaxed);
-            }
+            if(!writeAll(local,len)) return false;
         }
+    }
+    void drain() noexcept {
+        drainSegments();
+        active.store(false,std::memory_order_relaxed);
     }
 };
 StageLogger &stageLog() { static StageLogger *logger=new StageLogger(); return *logger; }

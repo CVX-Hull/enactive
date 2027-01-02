@@ -66,13 +66,14 @@ def launch(lineage, run, **kwargs):
     )
 
 
-def seal_run(run: Path, outcome='completed', *, receipt=False):
+def seal_run(run: Path, outcome='completed', *, receipt=False, binding=BOUND):
     digest = None
     if receipt:
-        atomic_sidecar(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=SESSION, manifest_sha256=MANIFEST))
+        atomic_sidecar(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=binding['session'],
+                                                  manifest_sha256=binding['manifest_sha256']))
         digest = file_sha256(run / 'receipt.json')
     atomic_sidecar(run / 'watch-terminal.json', dict(
-        schema=WATCH_TERMINAL_SCHEMA, **BOUND, outcome=outcome, ended_at=59.0,
+        schema=WATCH_TERMINAL_SCHEMA, **binding, outcome=outcome, ended_at=59.0,
         receipt_sha256=digest, receipt_ref='receipt.json' if digest else None,
         pause_requested=outcome == 'paused', reason=None,
     ))
@@ -309,3 +310,35 @@ def test_curator_drain_default_is_frozen_at_420_seconds(tmp_path):
     assert frozen['curator']['drain_seconds'] == 420
     assert 'drain_seconds' not in settings['curator']
     assert lineage.write_config(settings) == lineage.write_config(frozen) == digest
+
+
+@pytest.mark.parametrize('changed', [True, False])
+def test_save_snapshot_prune_follows_durable_head_advance(lineage_run, monkeypatch, changed):
+    lineage, run = lineage_run
+    launch(lineage, run)
+    seal_run(run, receipt=True)
+    lineage.advance_on_closeout(run, **CLOSEOUT)
+    snapshots = lineage.path / 'save-snapshots'
+    original = snapshots / CLOSEOUT['save_manifest_sha256']
+    original.mkdir(parents=True)
+    save_sha = 'f' * 64 if changed else original.name
+    (snapshots / save_sha).mkdir(exist_ok=True)
+    successor = run.with_name('successor')
+    successor.mkdir()
+    binding = dict(session='ab' * 16, claim_id='bc' * 16, manifest_sha256='cd' * 32)
+    lineage.launch_start_two_phase(successor, **binding, viewer_port=None, source_commit='f' * 40)
+    seal_run(successor, receipt=True, binding=binding)
+    evidence = dict(CLOSEOUT, save_manifest_sha256=save_sha)
+
+    def fail(_):
+        raise OSError('injected head write failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lineage, '_write_head', fail)
+        with pytest.raises(OSError, match='head write failure'):
+            lineage.advance_on_closeout(successor, **evidence)
+    assert original.is_dir()
+    new_head = lineage.advance_on_closeout(successor, **evidence)
+    assert new_head['checkpoint']['save_manifest_sha256'] == save_sha
+    assert (snapshots / save_sha).is_dir()
+    assert original.exists() is not changed

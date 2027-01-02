@@ -93,5 +93,9 @@ Unsettled attached spend, unresolved delivery, missing checkpoint evidence or a 
 blocks the advance. Native saves and sealed evidence retain their original bytes. Resume reads
 the head under the shared preparation lock; see the
 [Resume procedure](campaign-run.md#clean-stop-resume).
+Only checkpoints with a verified save snapshot can serve as the rollback parent
+for [aborted successor recovery](campaign-run.md#recovering-an-aborted-successor).
+An earlier current-version checkpoint without a snapshot can still be used for
+ordinary Resume, which verifies the live userdir at successor launch.
 
 [Operations index](../runbook.md).

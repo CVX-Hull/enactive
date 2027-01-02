@@ -55,6 +55,11 @@ Inspect the retained evidence after the run closes. Record any manual
 intervention and observed effects. A run whose custody or persistence is
 uncertain is ineligible for clean-stop Resume.
 
+An active successor that failed after actor admission can be eligible for
+[aborted successor recovery](campaign-run.md#recovering-an-aborted-successor).
+The operator command requires verified non-Pause custody and restores the last
+clean checkpoint's save snapshot before another admission can be prepared.
+
 The custodian closes its channel and terminates/reaps only exact owned children
 and groups. Normal exit zero is sampled before forced signals and stays distinct
 from process absence and player save claims. Unknown cleanup stays unknown; do

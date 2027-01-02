@@ -44,6 +44,15 @@ before relying on them.
 One Git repository per game lives under a project-local root, by default
 `.runtime/state/knowledge/`
 ([decision](../decisions/owner-decisions.md#knowledge-repository-local-and-sealed-per-study)).
+The live runner requires the configured knowledge root and its ancestors
+through `.runtime/state/knowledge/` to be outside Git working trees rooted at
+those paths. A game's repository refuses nested `.git` entries before
+initialization or publication. Publication checks that every staged index entry
+has mode `100644`, which refuses embedded repositories staged as gitlinks
+(`160000`). Snapshot reads, export and live startup verify the published tree
+before using its bytes. This protects the frozen delivery against
+[R-REGRESSION](../risks.md#development-risks) at the cost of a worktree and
+index scan at publication and a snapshot read at startup.
 
 | Path | Holds |
 | --- | --- |

@@ -8,13 +8,15 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import time
 from uuid import uuid4
 
-from harness.contracts import valid_world_label
+from harness.contracts import LINEAGE_RECOVERY, valid_world_label
+from harness.computer.launch import group_alive
 from harness.computer.protocol import validate_storage_policy
-from harness.jsonio import canonical, strict_loads
+from harness.jsonio import canonical, file_sha256, strict_loads
 from harness.prepared_app import game_lock_path
 from harness.watch_terminal import (
     ADVANCE_ELIGIBLE_OUTCOMES, PAUSE_REQUESTED_FILE,
@@ -450,7 +452,135 @@ class Lineage:
                 session=claim['session'], parent_checkpoint_sha256=head['checkpoint_sha256'],
                 closeout_sha256=closeout_sha256, save_manifest_sha256=save_manifest_sha256, board_tip=board_tip,
             )
-            return self._write_head(dict(head, checkpoint=checkpoint, checkpoint_sha256=_sha256(checkpoint), claim=None))
+            advanced = self._write_head(dict(head, checkpoint=checkpoint, checkpoint_sha256=_sha256(checkpoint), claim=None))
+            parent = head['checkpoint']
+            snapshots = self.path / 'save-snapshots'
+            if parent is not None and parent['save_manifest_sha256'] != save_manifest_sha256:
+                try:
+                    if snapshots == snapshots.resolve():
+                        shutil.rmtree(snapshots / parent['save_manifest_sha256'])
+                        boundary.sync_directory(snapshots)
+                except OSError:
+                    pass
+            return advanced
+
+    def recover_aborted_post_actor(self, run_dir, *, reason: str) -> dict:
+        """Archive an aborted userdir, restore its clean parent and release the active claim."""
+        run_dir = self._run_directory(run_dir)
+        sessions = self.runtime / 'state/computer-sessions'
+        boundary._project_path(run_dir, sessions)
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 600:
+            raise ValueError('Recovery requires a nonblank reason of at most 600 characters')
+        with self.paired():
+            head, _ = self.read()
+            claim = _claim_in(head, 'active')
+            parent = head['checkpoint']
+            if parent is None:
+                raise ValueError('Aborted recovery requires a clean parent checkpoint')
+            profile, digest = boundary._read_profile(run_dir)
+            expected_lineage = dict(key=self.key, config_sha256=head['config_sha256'],
+                                    parent_checkpoint_sha256=head['checkpoint_sha256'], claim_id=claim['claim_id'])
+            if (digest != claim['manifest_sha256'] or profile.get('session') != claim['session']
+                    or profile.get('lineage') != expected_lineage):
+                raise ValueError('Recovery manifest does not match the active claim and parent checkpoint')
+            start = read_watch_start(run_dir, **_binding(claim))
+            if start['source_commit'] != profile.get('source_commit'):
+                raise ValueError('Recovery watch-start does not match the frozen source commit')
+            self._verify_aborted_custody(run_dir, claim, profile.get('port'), start['viewer_port'])
+            save_sha = parent['save_manifest_sha256']
+            snapshot = self.path / 'save-snapshots' / save_sha
+            boundary.verify_userdir_digest(snapshot, save_sha)
+            if parent['board_tip'] is not None:
+                boundary.read_lineage_board_commit(self, parent['board_tip'])
+            target = profile.get('target')
+            if not isinstance(target, dict) or not isinstance(target.get('userdir'), str):
+                raise ValueError('Recovery manifest has no prepared userdir')
+            userdir = boundary._project_path(boundary.target_userdir(target), self.runtime.parent)
+            if game_lock_path(self.runtime).is_relative_to(userdir):
+                raise ValueError('Prepared userdir contains the shared game lock')
+            for evidence in (sessions, self.path.parent):
+                if userdir.is_relative_to(evidence) or evidence.is_relative_to(userdir):
+                    raise ValueError('Prepared userdir overlaps session or lineage evidence')
+
+            archives = self.path / 'aborted-userdirs'
+            recoveries = self.path / 'recoveries'
+            _mkdir(archives)
+            _mkdir(recoveries)
+            boundary.sync_directory(self.path)
+            if userdir.parent.stat().st_dev != archives.stat().st_dev:
+                raise ValueError('Prepared userdir and aborted-userdirs must share a filesystem')
+            archive = archives / claim['session']
+            record_path = recoveries / f'{claim["claim_id"]}.json'
+            record = dict(schema=LINEAGE_RECOVERY, lineage_key=self.key, claim_id=claim['claim_id'],
+                          session=claim['session'], manifest_sha256=digest, reason=reason,
+                          terminal_sha256=file_sha256(run_dir / WATCH_TERMINAL_FILE),
+                          checkpoint_sha256=head['checkpoint_sha256'], save_manifest_sha256=save_sha,
+                          userdir=str(userdir), archived_userdir=str(archive.relative_to(self.path)))
+            record_bytes = (canonical(record, sort_keys=True) + '\n').encode()
+            recorded = boundary._present(record_path)
+            if recorded and boundary._bytes(record_path) != record_bytes:
+                raise ValueError('Existing lineage recovery record differs from this recovery')
+            self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, recorded)
+            if recorded:
+                boundary.sync_directory(recoveries)
+            else:
+                boundary.atomic_sidecar(record_path, record_bytes, durable=True)
+            self._write_head(dict(head, claim=None))
+            return dict(action='recovered_aborted', **record)
+
+    @staticmethod
+    def _verify_aborted_custody(run_dir, claim, gateway_port, viewer_port):
+        if type(gateway_port) is not int or not 0 < gateway_port < 65536:
+            raise ValueError('Recovery manifest has no valid gateway port')
+        if supervisor_live(run_dir) or any(boundary._port_listening(port) for port in (gateway_port, viewer_port)):
+            raise ValueError('Cannot recover while the supervisor, gateway or viewer may be live')
+        process_path = run_dir / 'native-process.json'
+        if boundary._present(process_path):
+            process = boundary.read_json_object(process_path, 'computer-process/1')
+            pgid = process.get('pgid')
+            if process.get('session') != claim['session'] or type(pgid) is not int or not 1 < pgid < 2**31:
+                raise ValueError('Invalid native process evidence for recovery')
+            if group_alive(pgid):
+                raise ValueError('Cannot recover while the native process group is live')
+        terminal, receipt = verify_watch_terminal_on_disk(run_dir, **_binding(claim), fsync_dir=True)
+        if terminal['outcome'] != 'failed_post_actor' or terminal['pause_requested'] is not False:
+            raise ValueError('Recovery requires a non-Pause failed_post_actor terminal')
+        custody = receipt.get('custody') if receipt is not None else None
+        if (receipt is None or receipt.get('pause') is not False or not isinstance(custody, dict)
+                or any(custody.get(fact) is not True for fact in
+                       ('native_absence_verified', 'input_authority_revoked', 'deciding_hosts_quiescent'))):
+            raise ValueError('Recovery requires a bound non-Pause receipt with verified custody')
+        diagnostics = boundary.read_json_object(run_dir / 'native-diagnostics.json', 'native-diagnostics/1')
+        fence = diagnostics.get('first_fence')
+        if (diagnostics.get('session') != claim['session'] or 'first_fence' not in diagnostics
+                or (fence is not None and (not isinstance(fence, dict) or not isinstance(fence.get('cause'), str)))):
+            raise ValueError('Invalid native diagnostics for recovery')
+        # A physical takeover can finish the active request with a partial
+        # receipt before the bridge can publish the unsolicited paused state.
+        if fence is not None and (fence['cause'] == 'native_pause' or fence.get('native_takeover_observed') is True
+                                  or fence.get('reason') in ('Physical input takeover', 'Physical drag takeover')):
+            raise ValueError('Native Pause or takeover prevents aborted recovery')
+
+    @staticmethod
+    def _restore_aborted_userdir(userdir, archive, snapshot, save_sha, recorded):
+        archived = boundary._present(archive)
+        if archived and not stat.S_ISDIR(archive.lstat().st_mode):
+            raise ValueError('Aborted userdir archive must be a real directory')
+        live = boundary._present(userdir)
+        if recorded and not (archived and live):
+            raise ValueError('Recorded recovery is missing its archive or restored userdir')
+        if not archived or not live:
+            if not archived and not (live and stat.S_ISDIR(userdir.lstat().st_mode)):
+                raise ValueError('Aborted userdir is missing or is not a real directory')
+            with boundary.staged_userdir(snapshot, archive.with_name(f'.stage-{archive.name}'), save_sha) as stage:
+                if not archived:
+                    userdir.rename(archive)
+                boundary.sync_directory(archive.parent)
+                boundary.sync_directory(userdir.parent)
+                stage.rename(userdir)
+        boundary.sync_directory(archive.parent)
+        boundary.sync_directory(userdir.parent)
+        boundary.verify_userdir_digest(userdir, save_sha)
 
     def abandon_pre_actor(self, run_dir) -> dict:
         run_dir = self._run_directory(run_dir)

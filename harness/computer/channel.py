@@ -183,12 +183,15 @@ class NativeChannel:
 
     def first_fence(self) -> dict[str, Any] | None:
         """Operator-only first fence cause and chronology; None until input is fenced."""
-        with self._stop_origin_lock:
+        with self._condition, self._stop_origin_lock:
             if self._stop_started_monotonic is None:
                 return None
-            return dict(cause=self._stop_cause, reason=self.stop_reason,
-                        requested_wall=self.stop_started_wall,
-                        requested_monotonic=self._stop_started_monotonic)
+            fence = dict(cause=self._stop_cause, reason=self.stop_reason,
+                         requested_wall=self.stop_started_wall,
+                         requested_monotonic=self._stop_started_monotonic)
+            if self._target is not None and self._target['takeover_generation'] > 0:
+                fence['native_takeover_observed'] = True
+            return fence
 
     def _fail(self, reason: str, *, cause: str = 'fault') -> None:
         with self._condition:
@@ -252,6 +255,7 @@ class NativeChannel:
             raise
         except (OSError, ValueError) as exc:
             self._fail('Native publication/collection failed: ' + type(exc).__name__)
+        self._latch_stop('Native delivery unresolved; original collection only', cause='receipt_timeout')
         self.stop('Native delivery unresolved; original collection only')
         return dict(schema='computer-transport/2', id=identity, session=self.session,
                     disposition='unknown', emitted_events=None,
@@ -289,7 +293,7 @@ class NativeChannel:
             with self._condition:
                 self._target = value
                 if value['paused']:
-                    self._latch_stop(value['error'] or 'Native Pause')
+                    self._latch_stop(value['error'] or 'Native Pause', cause='native_pause')
                 self._condition.notify_all()
             return
         if kind != 'receipt':
@@ -309,7 +313,7 @@ class NativeChannel:
             pending.reply, pending.png = value, png or None
             pending.timing.update(receipt_received_wall=received_wall,receipt_received_monotonic=received_monotonic)
             if value['disposition'] in ('partial', 'unknown'):
-                self._latch_stop(value['reason'])
+                self._latch_stop(value['reason'], cause='native_receipt_stop')
             self._condition.notify_all()
 
     def _receive(self) -> None:

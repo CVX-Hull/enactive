@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import math
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import sqlite3
 import stat
@@ -393,6 +395,73 @@ def _userdir_entries(userdir: Path) -> list[dict]:
     return sorted(entries, key=lambda entry: entry['path'])
 
 
+def verify_userdir_digest(userdir: Path, expected: str) -> None:
+    if userdir != userdir.resolve():
+        raise ValueError(f'{userdir}: expected a canonical, symlink-free userdir')
+    digest = hashlib.sha256()
+    for entry in _userdir_entries(userdir):
+        digest.update((canonical(entry, sort_keys=True) + '\n').encode())
+    if digest.hexdigest() != expected:
+        raise ValueError(f'{userdir}: userdir differs from save manifest {expected}')
+
+
+@contextmanager
+def staged_userdir(source: Path, stage: Path, expected: str):
+    """Copy, verify and sync a userdir before the caller publishes it by rename."""
+    if _present(stage):
+        # An interrupted attempt can leave a partial copy at this reserved name.
+        shutil.rmtree(stage)
+    stage.mkdir(mode=0o700)
+
+    def fail(error):
+        raise error
+
+    try:
+        for directory, children, files, fd in os.fwalk(source, onerror=fail):
+            dest = stage / Path(directory).relative_to(source)
+            for name in children:
+                if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    raise ValueError(f'{Path(directory) / name}: userdir contains a symlink')
+                (dest / name).mkdir(mode=0o700)
+            for name in files:
+                file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                with os.fdopen(file_fd, 'rb') as src:
+                    if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+                        raise ValueError(f'{Path(directory) / name}: userdir contains a nonregular file')
+                    with (dest / name).open('xb') as dst:
+                        os.fchmod(dst.fileno(), 0o600)
+                        shutil.copyfileobj(src, dst)
+                        dst.flush()
+                        os.fsync(dst.fileno())
+        verify_userdir_digest(stage, expected)
+        for directory, _, _ in os.walk(stage, topdown=False, onerror=fail):
+            sync_directory(Path(directory))
+        yield stage
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+
+
+def checkpoint_userdir(lineage, run_dir: Path, userdir: Path, receipt: dict) -> str:
+    """Publish the verified clean save snapshot while the caller owns the game lock."""
+    from tools.lineage_head import _mkdir
+
+    _verify_save_manifest(run_dir, receipt)
+    save_sha = receipt['save_evidence_ref']['sha256']
+    verify_userdir_digest(userdir, save_sha)
+    snapshots = lineage.path / 'save-snapshots'
+    _mkdir(snapshots)
+    sync_directory(lineage.path)
+    target = snapshots / save_sha
+    if _present(target):
+        verify_userdir_digest(target, save_sha)
+    else:
+        with staged_userdir(userdir, snapshots / f'.stage-{save_sha}', save_sha) as stage:
+            stage.rename(target)
+    sync_directory(snapshots)
+    return save_sha
+
+
 def _selected_lineage(run: Path, profile: dict, root: Path):
     from tools.lineage_head import Lineage
 
@@ -524,7 +593,7 @@ def _port_listening(port) -> bool:
     try:
         with socket.create_connection(('127.0.0.1', port), timeout=.5):
             return True
-    except OSError:
+    except ConnectionRefusedError:
         return False
 
 
@@ -546,6 +615,14 @@ def recover_pre_spawn_cli(package: Path, *, root: Path = ROOT) -> dict:
     with lineage.game_locked():
         return lineage.recover_pre_spawn_claim(
             package, processes_alive_fn=lambda: _pre_spawn_processes_alive(package, profile))
+
+
+def recover_aborted_cli(package: Path, reason: str, *, root: Path = ROOT) -> dict:
+    """Restore the parent checkpoint after a verified non-Pause post-actor failure."""
+    package = _project_path(package, root / SESSIONS)
+    profile, _ = _read_profile(package)
+    lineage = _selected_lineage(package, profile, root)
+    return lineage.recover_aborted_post_actor(package, reason=reason)
 
 
 def advance_deferred_cli(run: Path, *, root: Path = ROOT) -> dict:
@@ -572,9 +649,9 @@ def advance_deferred_cli(run: Path, *, root: Path = ROOT) -> dict:
             raise ValueError(f'Cannot advance from {terminal["outcome"]} terminal')
         driver = read_closeout_driver(run, receipt, expected_outcome=terminal['outcome'], verify_save=True)
         board_tip = checkpoint_board(lineage, run, profile['session'], driver)
+        save_sha = checkpoint_userdir(lineage, run, target_userdir(profile['target']), receipt)
         head = lineage.advance_on_closeout(
-            run, closeout_sha256=terminal_sha256,
-            save_manifest_sha256=receipt['save_evidence_ref']['sha256'], board_tip=board_tip)
+            run, closeout_sha256=terminal_sha256, save_manifest_sha256=save_sha, board_tip=board_tip)
         return dict(action='advanced', checkpoint_sha256=head['checkpoint_sha256'])
 
 
@@ -590,6 +667,9 @@ def main(argv=None) -> int:
     release.add_argument('--package', type=Path, required=True)
     recover = commands.add_parser('recover', help='clear a pre-spawn launch claim left by a crashed supervisor')
     recover.add_argument('--package', type=Path, required=True)
+    aborted = commands.add_parser('recover-aborted', help='restore the clean parent of a non-Pause failed admission')
+    aborted.add_argument('--package', type=Path, required=True)
+    aborted.add_argument('--reason', required=True)
     advance = commands.add_parser('advance', help='finish a deferred clean advancement from a verified terminal')
     advance.add_argument('--run', type=Path, required=True)
     resume = commands.add_parser('resume', help='verify the predecessor and print the successor lineage binding')
@@ -602,6 +682,8 @@ def main(argv=None) -> int:
             result = abandon(args.package)
         elif args.command == 'recover':
             result = recover_pre_spawn_cli(args.package)
+        elif args.command == 'recover-aborted':
+            result = recover_aborted_cli(args.package, args.reason)
         elif args.command == 'advance':
             result = advance_deferred_cli(args.run)
         else:

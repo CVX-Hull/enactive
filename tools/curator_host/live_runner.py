@@ -115,8 +115,14 @@ def read_config(path: Path, runtime: Path) -> dict:
     if not isinstance(binding_id, str) or binding_id not in BINDINGS:
         raise ConfigError(f'unknown game binding {binding_id!r}')
     knowledge = _path(data['knowledge_root'], 'knowledge_root')
-    if Path(runtime).resolve()/'state/knowledge' not in knowledge.parents:
-        raise ConfigError(f'knowledge_root must be inside {Path(runtime).resolve()/"state/knowledge"}')
+    boundary = Path(runtime).resolve() / 'state/knowledge'
+    if boundary not in knowledge.parents:
+        raise ConfigError(f'knowledge_root must be inside {boundary}')
+    for directory in (knowledge, *knowledge.parents):
+        if os.path.lexists(directory / '.git'):
+            raise ConfigError(f'knowledge_root is inside a Git repository at {directory}')
+        if directory == boundary:
+            break
     if data['arm'] not in host_runtime.ARMS:
         raise ConfigError(f'unknown arm {data["arm"]!r}; choose one of {", ".join(sorted(host_runtime.ARMS))}')
     arm = host_runtime.ARMS[data['arm']]
@@ -589,7 +595,7 @@ def main(argv: list[str] | None = None) -> int:
                                                                          root=args.runtime_root.resolve().parent)
             repo = Repository(config['knowledge_root'], config['binding_id'])
             journal(repo)
-            repo.ensure()
+            repo.snapshot(repo.ensure())
             directory.mkdir(mode=0o700, exist_ok=True)
             reader = LiveReader(run, directory, config['settings'])
             sessions = Sessions(directory, config, repo, os.environ['ENACTIVE_CURATOR_BROKER_URL'],

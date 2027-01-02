@@ -41,18 +41,21 @@ socket type; retain the locked reference for the native lifetime. Set both FDs
 close-on-exec before application main, the socket nonblocking and `SO_NOSIGPIPE`.
 Never `LOCK_UN` a shared inherited reference. The parent closes its child socket
 copy after spawn. The host/MCP inherits no native FD. Only the player host receives its selected provider credential; MCP and the game do not.
-After startup, no bridge filesystem checks, environment polling or file opens
-occur in SDL callbacks. When `STDERR_FILENO` is an already-open regular file
-(checked once via `fstat` at startup, such as `native-console.log`), the bridge
-queues bounded operator-only `enactive-bridge-stage` JSON lines through a fixed
-in-memory ring drained off SDL callbacks by a detached process-lifetime writer
-(capped at 4 MiB including the truncation marker; best-effort drop and error
-handling, normal exit discards any unwritten tail, readers tolerate an
-incomplete trailing line on write error or exit, never pausing input, stalling
-callbacks, or delaying exit) on request claim, SDL event emission, receipt
-queueing, receipt flush completion, and channel fault (null ID when idle), keyed
-by native request ID with monotonic and wall milliseconds. EOF/protocol failure
-permanently fences automation.
+The custodian opens two exclusive `0600` stage logs in the session directory and
+passes them as `ENACTIVE_COMPUTER_STAGE_FD_0` and `ENACTIVE_COMPUTER_STAGE_FD_1`.
+At startup the bridge sets close-on-exec and accepts the pair only with distinct
+descriptors and files, separate from the lock and socket, for empty, writable,
+non-append regular files owned by its user. SDL callbacks enqueue operator-only
+`enactive-bridge-stage` JSON lines in a fixed ring. A detached writer drains it.
+It alternates `bridge-stage-0.log` and `bridge-stage-1.log` at 2 MiB per segment
+including markers, truncating the older file when opening the next segment.
+Opening `segment` and closing `rotated` markers record the segment sequence and
+cumulative contention and overflow drops. Entries record request claim, SDL
+event emission, receipt queueing, receipt flush completion and channel fault
+(null ID when idle) with native request ID and monotonic and wall milliseconds.
+Readers tolerate an incomplete trailing line. Writes are best effort and exit
+can discard the unwritten queue. With an invalid pair, stage logging is disabled.
+EOF or protocol failure permanently fences automation.
 
 Environment: `ENACTIVE_COMPUTER_FD`, `ENACTIVE_COMPUTER_SESSION`,
 `ENACTIVE_COMPUTER_LOCK_FD`, `ENACTIVE_COMPUTER_LOCK_FILE`.
@@ -140,6 +143,13 @@ alongside `receipt.json` capturing the first input-fence cause and chronology
 (`cause`, `reason`, `requested_wall`, `requested_monotonic`) and native cleanup
 return code and signals without widening `campaign-receipt/11`'s closed
 `custody` flags, mutating custody on sidecar write failure, or reaching LLM-visible surfaces.
+`first_fence` is null until input is fenced. Its first cause is
+`receipt_timeout` when the native receipt deadline expires, `native_pause`
+for an unsolicited paused native state, `native_receipt_stop` for a partial or
+unknown native receipt, `fault` for a channel fault, `native_eof` for receive
+EOF, or `other` for another stop such as custodian cancellation.
+If native state reported a physical takeover, the diagnostic also includes
+`native_takeover_observed: true` even when an earlier event caused the first fence.
 
 Public input is 1..32 key/text/click/wait actions. The public `key` schema and runtime
 validation use the same [grammar](../../harness/computer/protocol.py), which accepts one

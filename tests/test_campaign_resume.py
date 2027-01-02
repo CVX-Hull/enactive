@@ -3,12 +3,14 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 from pathlib import Path
+import socket
 
 import pytest
 
 from harness.computer.protocol import START_SCHEMA
 from harness.finish_up import FINISH_UP_REQUEST, FINISH_UP_SCHEMA, read_finish_up_request
-from harness.jsonio import file_sha256
+from harness.contracts import LINEAGE_RECOVERY
+from harness.jsonio import canonical, file_sha256
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.watch_terminal import DRIVER_SCHEMA, RECEIPT_SCHEMA, WATCH_TERMINAL_SCHEMA
 from tests.test_lineage_head import CLAIM, CLOSEOUT, SESSION, config
@@ -92,8 +94,11 @@ def launched(tmp_path):
     lineage = lineage_head.Lineage(tmp_path / '.runtime', 'survivor')
     config_sha256 = lineage.write_config(config(lineage.key))
     run = tmp_path / resume.SESSIONS / 'predecessor'
+    userdir = tmp_path / 'user'
+    userdir.mkdir()
     put(run / 'manifest.json', dict(
-        schema='campaign-run/20', session=SESSION, source_commit='f' * 40, lineage=dict(key=lineage.key, claim_id=CLAIM,
+        schema='campaign-run/20', session=SESSION, source_commit='f' * 40, target=dict(userdir=str(userdir)),
+        lineage=dict(key=lineage.key, claim_id=CLAIM,
         config_sha256=config_sha256, parent_checkpoint_sha256=None),
     ))
     digest = file_sha256(run / 'manifest.json')
@@ -253,7 +258,8 @@ def sealed_with_driver(run, outcome='orderly_stop', *, settled_through=69, tail=
     index = run / 'actors.jsonl'
     index.write_bytes(b'')
     save = run / 'save-manifest.jsonl'
-    save.write_bytes(b'')
+    userdir = resume.target_userdir(read(run / 'manifest.json')['target'])
+    save.write_text(''.join(canonical(entry, sort_keys=True) + '\n' for entry in resume._userdir_entries(userdir)))
     tail = dict(QUIT_TAIL, op_seq=settled_through) if tail is None else tail
     if terminal_input is not None and write_store:
         _write_sealed_quit_store(run, settled_through=settled_through, tail=tail, duplicate_intent=duplicate_intent,
@@ -290,6 +296,8 @@ def test_advance_cli_completes_a_deferred_advancement_and_is_idempotent(tmp_path
     assert first == dict(action='advanced', checkpoint_sha256=head['checkpoint_sha256'])
     assert head['claim'] is None and head['checkpoint']['session'] == SESSION
     assert head['checkpoint']['save_manifest_sha256'] == file_sha256(run / 'save-manifest.jsonl')
+    snapshot = lineage.path / 'save-snapshots' / head['checkpoint']['save_manifest_sha256']
+    assert snapshot.is_dir() and snapshot.stat().st_mode & 0o777 == 0o700
     assert resume.advance_deferred_cli(run, root=tmp_path) == dict(
         action='already_advanced', checkpoint_sha256=head['checkpoint_sha256'])
     assert lineage.read()[0] == head
@@ -605,3 +613,156 @@ def test_recover_cli_clears_starting_claim_and_refuses_a_listening_port(tmp_path
     assert resume._pre_spawn_processes_alive(run, manifest) is False
     assert resume.recover_pre_spawn_cli(run, root=tmp_path) == {'action': 'cancelled_starting'}
     assert lineage.read()[0]['claim'] is None
+
+
+@pytest.fixture
+def aborted_successor(tmp_path, launched):
+    lineage, parent_run = launched
+    userdir = tmp_path / 'user'
+    (userdir / 'save').mkdir()
+    (userdir / 'save/parent').write_bytes(b'verified clean save')
+    (userdir / 'empty').mkdir()
+    sealed_with_driver(parent_run)
+    resume.advance_deferred_cli(parent_run, root=tmp_path)
+    binding = resume.prepare_resume(parent_run, root=tmp_path)
+    run = parent_run.with_name('aborted')
+    session = 'ed' * 16
+    with socket.socket() as gateway:
+        gateway.bind(('127.0.0.1', 0))
+        port = gateway.getsockname()[1]
+    put(run / 'manifest.json', dict(schema=resume.MANIFEST_SCHEMA, session=session, source_commit='f' * 40,
+                                    target=dict(userdir=str(userdir)), port=port, lineage=binding))
+    digest = file_sha256(run / 'manifest.json')
+    lineage.launch_start_two_phase(run, session=session, claim_id=binding['claim_id'], manifest_sha256=digest,
+                                   viewer_port=None, source_commit='f' * 40)
+    (run / 'actors/actor-1').mkdir(parents=True)
+    put(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=session, manifest_sha256=digest, pause=False,
+                                  custody=dict(native_absence_verified=True, input_authority_revoked=True,
+                                               deciding_hosts_quiescent=True)))
+    put(run / 'native-diagnostics.json', dict(schema='native-diagnostics/1', session=session,
+                                             first_fence=dict(cause='receipt_timeout'), native_cleanup=None))
+    put(run / 'watch-terminal.json', dict(schema=WATCH_TERMINAL_SCHEMA, session=session, claim_id=binding['claim_id'],
+        manifest_sha256=digest, outcome='failed_post_actor', ended_at=10.0, pause_requested=False,
+        receipt_sha256=file_sha256(run / 'receipt.json'), receipt_ref='receipt.json', reason='Fixture failure'))
+    (userdir / 'save/parent').write_bytes(b'mutated after failed input')
+    return lineage, parent_run, run, userdir
+
+
+@pytest.mark.parametrize('cut', [None, 'after_archive', 'after_record'])
+def test_recover_aborted_restores_parent_and_preserves_evidence(tmp_path, aborted_successor, monkeypatch, cut):
+    lineage, parent_run, run, userdir = aborted_successor
+    head, _ = lineage.read()
+    claim = head['claim']
+    archive = lineage.path / 'aborted-userdirs' / claim['session']
+    path = lineage.path / 'recoveries' / f'{claim["claim_id"]}.json'
+    evidence = {item.name: item.read_bytes() for item in run.iterdir() if item.is_file()}
+    if cut is not None:
+        with monkeypatch.context() as patch:
+            if cut == 'after_archive':
+                real_rename = Path.rename
+
+                def fail_restore(source, target):
+                    if target == userdir:
+                        raise OSError('injected recovery crash')
+                    return real_rename(source, target)
+
+                patch.setattr(Path, 'rename', fail_restore)
+            else:
+                def fail_head(*_):
+                    raise OSError('injected recovery crash')
+
+                patch.setattr(lineage_head.Lineage, '_write_head', fail_head)
+            with pytest.raises(OSError, match='injected recovery crash'):
+                resume.recover_aborted_cli(run, 'Discard aborted changes', root=tmp_path)
+            assert lineage.read()[0] == head
+            assert (archive / 'save/parent').read_bytes() == b'mutated after failed input'
+        if cut == 'after_record':
+            with pytest.raises(ValueError, match='record differs'):
+                resume.recover_aborted_cli(run, 'Different reason', root=tmp_path)
+
+    result = resume.recover_aborted_cli(run, 'Discard aborted changes', root=tmp_path)
+    assert result == dict(action='recovered_aborted', **read(path))
+    assert result['schema'] == LINEAGE_RECOVERY and result['checkpoint_sha256'] == head['checkpoint_sha256']
+    assert (userdir / 'save/parent').read_bytes() == b'verified clean save'
+    assert (userdir / 'empty').is_dir()
+    assert (archive / 'save/parent').read_bytes() == b'mutated after failed input'
+    assert lineage.read()[0] == dict(head, claim=None)
+    assert {item.name: item.read_bytes() for item in run.iterdir() if item.is_file()} == evidence
+    assert resume.prepare_resume(parent_run, root=tmp_path)['parent_checkpoint_sha256'] == head['checkpoint_sha256']
+    with pytest.raises(ValueError, match='requires a claim'):
+        resume.recover_aborted_cli(run, 'Discard aborted changes', root=tmp_path)
+
+
+@pytest.mark.parametrize('fault', ['missing-snapshot', 'changed-snapshot', 'pause-marker', 'pause-receipt',
+                                   'native-pause', 'takeover-receipt', 'late-takeover', 'diagnostics-symlink',
+                                   'custody', 'supervisor', 'native-live',
+                                   'watch-start', 'wrong-device', 'gateway-open', 'lock-overlap'])
+def test_recover_aborted_refuses_unverified_state(tmp_path, aborted_successor, monkeypatch, fault):
+    lineage, _, run, userdir = aborted_successor
+    head, _ = lineage.read()
+    snapshot = lineage.path / 'save-snapshots' / head['checkpoint']['save_manifest_sha256']
+    diagnostics = run / 'native-diagnostics.json'
+    if fault == 'missing-snapshot':
+        snapshot.rename(snapshot.with_name('unavailable'))
+    elif fault == 'changed-snapshot':
+        (snapshot / 'save/parent').write_bytes(b'invalid snapshot')
+    elif fault == 'pause-marker':
+        (run / 'pause-requested.json').touch()
+    elif fault in ('pause-receipt', 'custody'):
+        path = run / 'receipt.json'
+        receipt = read(path)
+        if fault == 'pause-receipt':
+            receipt['pause'] = True
+        else:
+            receipt['custody']['deciding_hosts_quiescent'] = False
+        put(path, receipt)
+        terminal_path = run / 'watch-terminal.json'
+        put(terminal_path, read(terminal_path) | dict(receipt_sha256=file_sha256(path)))
+    elif fault == 'native-pause':
+        put(diagnostics, read(diagnostics) | dict(first_fence=dict(cause='native_pause')))
+    elif fault == 'takeover-receipt':
+        put(diagnostics, read(diagnostics) | dict(
+            first_fence=dict(cause='native_receipt_stop', reason='Physical input takeover')))
+    elif fault == 'late-takeover':
+        put(diagnostics, read(diagnostics) | dict(
+            first_fence=dict(cause='receipt_timeout', native_takeover_observed=True)))
+    elif fault == 'diagnostics-symlink':
+        diagnostics.rename(run / 'diagnostics-copy.json')
+        diagnostics.symlink_to('diagnostics-copy.json')
+    elif fault == 'supervisor':
+        monkeypatch.setattr(lineage_head, 'supervisor_live', lambda _: True)
+    elif fault == 'native-live':
+        put(run / 'native-process.json', dict(schema='computer-process/1', session=head['claim']['session'], pgid=42))
+        monkeypatch.setattr(lineage_head, 'group_alive', lambda pgid: pgid == 42)
+    elif fault == 'gateway-open':
+        monkeypatch.setattr(resume, '_port_listening', lambda port: port == read(run / 'manifest.json')['port'])
+    elif fault == 'lock-overlap':
+        monkeypatch.setattr(resume, 'target_userdir', lambda _: lineage_head.game_lock_path(lineage.runtime).parent)
+    elif fault == 'wrong-device':
+        class OtherDevice:
+            st_dev = -1
+
+        real_stat = Path.stat
+        def stat(path, **kwargs):
+            if path == lineage.path / 'aborted-userdirs' and not kwargs:
+                return OtherDevice()
+            return real_stat(path, **kwargs)
+
+        monkeypatch.setattr(Path, 'stat', stat)
+    else:
+        (run / 'watch-start.json').unlink()
+    with pytest.raises((ValueError, FileNotFoundError)):
+        resume.recover_aborted_cli(run, 'Keep verified continuity', root=tmp_path)
+    assert lineage.read()[0] == head
+    assert (userdir / 'save/parent').read_bytes() == b'mutated after failed input'
+    assert not (lineage.path / 'aborted-userdirs' / head['claim']['session']).exists()
+
+
+def test_deferred_advance_refuses_live_save_drift(tmp_path, launched):
+    lineage, run = launched
+    sealed_with_driver(run)
+    (tmp_path / 'user/save').write_bytes(b'out-of-band change')
+    with pytest.raises(ValueError, match='differs from save manifest'):
+        resume.advance_deferred_cli(run, root=tmp_path)
+    assert lineage.read()[0]['claim']['state'] == 'active'
+    assert not (lineage.path / 'save-snapshots').exists()

@@ -1,0 +1,44 @@
+---
+owner: lead
+status: historical
+kind: study
+date: '2027-01-01'
+scope: '$0 forensic diagnosis of Literberry s03 feral-human death (Owen Meyer, #1743 / #1777 / #445)'
+---
+
+# Literberry `s03` death forensics: avoidable chase tactics across `s02`/`s03`, zero harness or bridge defect
+
+## At a glance
+
+**Verdict: Owen Meyer's death `146` game-seconds into `m19-wilderness-1743-678d4765-s03` (`Spring, day 62, 9:13:13 AM`, total survival `25.22` game-hours, `1` kill) resulted primarily from avoidable tactical errors compounded across `s02` and `s03` — not `s03` spawn RNG, not a UI/harness/bridge fault, and not a context-cut drop.** Direct inspection of sealed `s03` databases, host traces, working-state commits, and `72` retained `sources/` PNG frames (`$0` API spend) shows:
+
+1. **Inherited compromised chase state from `s02`:** `s03` opened (`op_seq 6`, `9:10:47 AM`) in a forest northeast of `Lunenburg` with full HP (`|||||`), `Str 8 / Dex 8 / Int 8 / Per 7`, `Wield: pointy stick` (non-reach), `Weight: 41.9/99.2 lbs` (`hiking backpack` + `messenger bag`, `39+10` torso encumbrance), `Stam |||..` (`60%`), `Move: 124(W)` (`+24%` stamina penalty), and `feral mechanic 35 NE` / `zombie 34 NE` visible after an `s02` field-building approach; the pursuing `feral human` (`18 E` at `s02` close) reappeared at `19 E` on `op_seq 16`.
+2. **Compounded tactical errors inside `s03`:**
+   - **False tree-LOS mental model (`ops 17–20`, `47–52`, `92`, `120–125`, `132–139`):** Repeatedly detoured behind single trees despite `V` surveys printing `Can see to your current location` with dotted sightlines straight through tree sprites (`-600`, `-3548`, `-4067`, `-4301`, `-4743`).
+   - **Stamina cliff (`Your breath gives out!` at `op 146`):** Toggled run/walk 6–7 times without breaking pursuit, crossed slow grass/underbrush and stepped onto a `young tree` (`op 156`, `Move 229(W)`), disabling dodge during rock and pipe exchanges.
+   - **Premature Safe-Mode re-enable (`op 99–100`):** Treated momentary FOV tree occlusion behind Owen (`-3255`) as broken pursuit and walked north on the trail.
+   - **Unnecessary melee swing without dropping heavy packs (`op 144`):** Swung a non-reach `pointy stick` (`Melee 0`, `Distracting pain`, `41.9 lbs` worn packs never dropped), missed, and took a pipe hit to the right hand.
+3. **Harness, custody, and context-cut integrity held:** All `3` live-play context cuts (`request-55` `v88`, `request-92` `v89`, `request-136` `v91`) preserved active escape plan item `p38`. The `Safe: On` vs carried `Safe: Off` load mismatch was accurately noticed and filed via `player_hint` (`e342fc4ffe7946a28c5576cb8ab4a69b`). Post-death `player_finish` reported death honestly without starting a replacement life, and Quit exited cleanly (`normal_exit_zero_before_forced_signal: true`).
+
+**Not shown.** Counterfactual survivability inside `s03` alone (e.g., dropping worn packs or attempting an early 1v1 against `feral human` at `Melee 0`, `Str 8` before `feral mechanic` closed) is inferred, not tested. Exact numeric HP integers and full worn leg/foot encumbrance were not displayed (`@` and `i` were not opened in `s03`). API spend: `$0`.
+
+## Key chronological turning points (`s03`)
+
+| `op_seq` (`source`) | Game clock | Action | Observed screen state |
+| ---: | --- | --- | --- |
+| `6` (`-186`) | `9:10:47 AM` | Load complete | Full HP `\|\|\|\|\|`, `Stam \|\|\|..`, `Move 0(R)`, `Safe: On`, `Wield: pointy stick`, `41.9/99.2 lbs`. |
+| `14–16` (`-429`, `-474`) | `9:10:50 AM` | Walk west, `V` | Walking `Move 124(W)`; `feral human 19 E` reappears (`Can see`, `faster than you`); `feral mechanic 32 NE`. |
+| `99–108` (`-3255`..`-3548`) | `9:12:08 AM` | Re-enable Safe Mode, walk north | Brief tree occlusion mistaken for broken pursuit; `op 108` shows `feral human 9 S` dotted sightline straight through two trees. |
+| `133–140` (`-4702`..`-4958`) | `9:12:33–9:12:44` | Walk/retreat | First rock hits (`4`, `5`, `7`, `13` dmg); `messenger bag` and `hiking backpack` ripped; `TORSO \|\|\|..`, `Speed 92`. |
+| `144–147` (`-5132`..`-5250`) | `9:12:51–9:12:52` | Melee swing `RIGHT`, brief sprint | Whiffs melee swing under pain; eats pipe hit; `Your breath gives out!` (`op 146`); `Speed 77`, `TORSO \|\|...`. |
+| `154–160` (`-5534`..`-5942`) | `9:13:01–9:13:13` | Walk/step into `young tree` (`op 156`) | Dodge locked out by low stamina; `Move 229–230(W)`; fatal pipe hit to torso at `op 160` (`Structural Integrity` lost; all `.....`). |
+| `161` (`-6071`) | `9:13:13 AM` | `wait` | Memorial: `Owen Meyer · Survived: 1d 1h 13m · Kills: 1`. |
+
+## Implications for future multi-day play
+
+- **No harness or bridge defect blocks future default-stat `168 h` runs** once `#1777` ships recoverable clean-Resume continuity and rotating bridge stage logs.
+- **Unresolved tactical knowledge gaps:** `s03`'s `delivered-knowledge.json` held zero entries on tree LOS/rock-throw penetration, diagonal movement keys (queried under chase pressure at `request-30`), `pointy stick` vs `long pointy stick` reach (`request-155`), or medical/painkiller items — natural candidates for organic curation on future runs (with zero lead gameplay hints).
+
+## Evidence and limits
+
+Primary sealed evidence: `.runtime/evidence/m19-wilderness-1743-678d4765-s03` (`data/evidence/m19-wilderness-1743-678d4765-s03.sha256`, `72` PNGs directly inspected alongside `session.sqlite3`, `player.sqlite3`, `host.jsonl`, `working-state-commits/v149–v156.json`, `delivered-knowledge.json`, `receipt.json`, and `native-diagnostics.json`). Related closeout: [Milestone `#19` closeout](2026-12-31-milestone-19-bridge-challenger-uptake-wilderness-1742-1690-1743.md).

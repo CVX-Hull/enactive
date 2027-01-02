@@ -3014,3 +3014,40 @@ def test_game_scoped_subject_title_and_world_exit_are_checked_while_ambiguous_ru
                     body=[dict(text='Every race starts at 06:00:00.', facts=['clean-game'])], scope={}, tags=[], links=[])
     res_rev = publish(repo, tmp_path, [exit_rev], base='v4', name='world-exit-rev')
     assert res_rev['status'] == 'rejected' and any('lead' in d and 'raw screen coordinate' in d for d in res_rev['diagnostics'])
+
+
+@pytest.mark.parametrize('existing', [False, True])
+def test_nested_git_metadata_refuses_initialization_or_publication(tmp_path, existing):
+    repo = Repository(tmp_path / 'knowledge', 'cdda')
+    if existing:
+        repo.ensure()
+    nested = repo.path / 'nested' / '.git'
+    nested.mkdir(parents=True)
+    with pytest.raises(KnowledgeError, match='gitlink.*160000'):
+        repo.ensure()
+    if existing:
+        with pytest.raises(KnowledgeError, match='gitlink.*160000'):
+            repo.commit({'new.txt': b'new data'}, 'Would stage a nested repository')
+        assert repo.published() == 'v0'
+        assert not (repo.path / 'new.txt').exists()
+    else:
+        assert not (repo.path / '.git').exists()
+
+
+def test_publish_rejects_gitlink_at_the_index_boundary(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    before = repo.tag_commit('v0')
+    git = knowledge._git
+
+    def add_with_gitlink(path, *args):
+        result = git(path, *args)
+        if args == ('add', '-A'):
+            git(path, 'update-index', '--add', '--cacheinfo', f'160000,{before},nested')
+        return result
+
+    monkeypatch.setattr(knowledge, '_git', add_with_gitlink)
+    with pytest.raises(KnowledgeError, match=r'gitlink \(mode 160000\)'):
+        repo.commit({'new.txt': b'new data'}, 'Would publish a gitlink')
+    assert repo.published() == 'v0'
+    assert git(repo.path, 'rev-parse', 'HEAD').strip().decode() == before
+    assert b'nested' not in git(repo.path, 'ls-files', '--stage', '-z')

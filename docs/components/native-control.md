@@ -15,7 +15,7 @@ outside it. The current adapter targets macOS SDL; a second game is unqualified.
 
 | Part | Owned state / failure responsibility |
 | --- | --- |
-| [Launch](../../harness/computer/launch.py) | Exact native process/group, exclusive one-shot marker, inherited shared-lock descriptor and socketpair; no PID adoption or global process scan. |
+| [Launch](../../harness/computer/launch.py) | Exact native process/group, exclusive one-shot marker, inherited shared lock, socketpair and stage log descriptors. |
 | [Native adapter](../../harness/computer/native/bridge.mm) | Actual default-renderer capture, basic SDL events, real-input precedence, mechanical geometry and nonblocking bounded packet work. |
 | [Channel](../../harness/computer/channel.py) | Socket framing and bounded receipt/state slots; independent permanent stop path; no receive-thread file/DB writes. |
 | [Runtime](../../harness/computer/runtime.py) | One serialized writer, actor capabilities, original IDs/deadlines/capacities, issued sources and exact result collection. |
@@ -28,6 +28,10 @@ close-on-exec. The host/MCP receives no native descriptors; only the provider ho
 
 Native callbacks perform bounded nonblocking socket work and never publish files
 or SQLite. The custodian publishes image bytes/records outside the game thread.
+The [stage log writer](../contracts/computer-control.md) rotates the inherited
+log pair off the game thread. This retains recent evidence for
+[R-REGRESSION](../risks.md#development-risks) with at most 4 MiB of stage logs per
+session and best-effort loss when callbacks contend or the writer falls behind.
 One pending packet and a separate Pause receipt preserve original terminal results
 under backpressure. This bounds bridge publication coupling; it does not cover
 upstream save I/O, PNG CPU or arbitrary OS hangs.
@@ -134,6 +138,9 @@ capacity, packet backpressure, stop and uncertainty. Compiled checks exercise ac
 SDL and inherited descriptors. Two short fixture runs compare the keycode,
 scancode, modifiers and text in both text input modes to catch
 input regressions ([R-REGRESSION](../risks.md#development-risks)).
+For a rotation check, build the fixture bridge with a smaller
+`ENACTIVE_STAGE_SEGMENT_MAX_BYTES` such as 512 and run the compiled pipeline
+check with `ENACTIVE_EXPECT_STAGE_ROTATION=1` to require evidence in both files.
 Portable doubles cannot replace these checks or actual CDDA qualification.
 
 The [native procedure](../operations/native-acceptance.md) owns actual control,
