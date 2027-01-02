@@ -419,13 +419,13 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
         curator_doc = read_json(directory / 'curator-runner-config.json', 65536)
         if isinstance(curator_doc, dict) and isinstance(curator_doc.get('knowledge_root'), str):
             knowledge_root = curator_doc['knowledge_root']
-        from harness.curator.knowledge import KnowledgeError
-        from tools.lineage_head import Lineage
-        lineage_obj = Lineage(base / '.runtime', profile['lineage']['key'])
-        try:
-            lineage_obj.verify_knowledge_not_invalidated(directory, config)
-        except (OSError, ValueError, KnowledgeError) as exc:
-            raise ControlError(f'Frozen knowledge failed recovery validation: {exc}') from exc
+    from harness.curator.knowledge import KnowledgeError
+    from tools.lineage_head import Lineage
+    lineage_obj = Lineage(base / '.runtime', profile['lineage']['key'])
+    try:
+        lineage_obj.verify_knowledge_not_invalidated(directory, config)
+    except (OSError, ValueError, KnowledgeError) as exc:
+        raise ControlError(f'Frozen knowledge failed recovery validation: {exc}') from exc
     verify_userdir_isolated(Path(target['userdir']), root=base, player_store=player,
                             knowledge_root=knowledge_root, error_cls=ControlError)
     route=read_json(directory/'route.json',1048576)

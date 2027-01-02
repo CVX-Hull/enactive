@@ -2082,3 +2082,35 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     knowledge_export.export(v4_pkg, repo, version='v4', world='w', lineage='l')
     (v4_pkg / 'curator-runner-config.json').write_text(json.dumps(curator_cfg), encoding='utf-8')
     lineage.verify_knowledge_not_invalidated(v4_pkg, config)
+
+    # 5. Even on a lineage without a live curator (curator=None), nonempty exports from the shared
+    # project-local repository are still checked against recovery invalidation.
+    no_curator_config = dict(curator=None)
+    with pytest.raises(ValueError, match='invalidated by aborted-session recovery v3'):
+        lineage.verify_knowledge_not_invalidated(stale_pkg, no_curator_config)
+    lineage.verify_knowledge_not_invalidated(fresh_pkg, no_curator_config)
+    lineage.verify_knowledge_not_invalidated(v4_pkg, no_curator_config)
+
+    # 6. Contradictory (decreasing) monotonic stage timestamps fail closed both within and across segments.
+    from harness.computer.launch import stage_takeover_free_through_exit
+    sid_stage = '5' * 32
+    req_id = '6' * 32
+    stage_within = tmp_path / 'stage-within'
+    stage_within.mkdir()
+    write_stage_segment(stage_within / 'bridge-stage-0.log',
+                        dict(ev='segment', sequence=0, dropped=0),
+                        dict(ev='claim', id=req_id, kind='input', rem_ms=5000, cont_ms=15000, mono_ms=200, wall_ms=200),
+                        dict(ev='shutdown', session=sid_stage, takeover=0, gen=0, dropped=0, mono_ms=100, wall_ms=250))
+    (stage_within / 'bridge-stage-1.log').touch()
+    assert stage_takeover_free_through_exit(stage_within, sid_stage) is False
+
+    stage_cross = tmp_path / 'stage-cross'
+    stage_cross.mkdir()
+    write_stage_segment(stage_cross / 'bridge-stage-0.log',
+                        dict(ev='segment', sequence=0, dropped=0),
+                        dict(ev='claim', id=req_id, kind='input', rem_ms=5000, cont_ms=15000, mono_ms=200, wall_ms=200),
+                        dict(ev='rotated', sequence=0, dropped=0))
+    write_stage_segment(stage_cross / 'bridge-stage-1.log',
+                        dict(ev='segment', sequence=1, dropped=0),
+                        dict(ev='shutdown', session=sid_stage, takeover=0, gen=0, dropped=0, mono_ms=150, wall_ms=250))
+    assert stage_takeover_free_through_exit(stage_cross, sid_stage) is False

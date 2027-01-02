@@ -603,12 +603,6 @@ class Lineage:
 
     def verify_knowledge_not_invalidated(self, run_dir: Path, config: dict) -> None:
         """Verify frozen package knowledge was not rolled back or invalidated by an aborted-session recovery."""
-        curator = config.get('curator')
-        if curator is None:
-            return
-        curator_cfg_path = run_dir / 'curator-runner-config.json'
-        if curator_cfg_path.is_symlink() or not curator_cfg_path.is_file():
-            raise ValueError('Launch requires the frozen curator-runner-config.json')
         delivered_path = run_dir / 'delivered-knowledge.json'
         if delivered_path.is_symlink() or not delivered_path.is_file():
             raise ValueError('Launch requires the frozen delivered-knowledge.json')
@@ -625,6 +619,38 @@ class Lineage:
             delivered = Knowledge(delivered_path).value
         except (OSError, ValueError, RecursionError, PlayerError) as exc:
             raise ValueError(f'Frozen delivered-knowledge.json is invalid: {exc}') from exc
+
+        delivered_version = delivered.get('version')
+        curator = config.get('curator')
+        if curator is None:
+            if delivered_version is None:
+                return
+            knowledge_base = self.runtime / 'state' / 'knowledge'
+            if not knowledge_base.is_dir():
+                return
+            delivered_commit = delivered.get('commit')
+            for git_dir in sorted(knowledge_base.rglob('.git')):
+                if not git_dir.is_dir() or git_dir.is_symlink():
+                    continue
+                repo_dir = git_dir.parent
+                if repo_dir.parent == knowledge_base or not repo_dir.parent.is_relative_to(knowledge_base):
+                    continue
+                repo = Repository(repo_dir.parent, repo_dir.name)
+                if 'v0' not in repo._tags():
+                    continue
+                snapshots = repo.snapshots()
+                if delivered_version in snapshots and snapshots.commit(delivered_version) == delivered_commit:
+                    invalidated = recovery_invalidated_versions(snapshots)
+                    if delivered_version in invalidated:
+                        raise ValueError(
+                            f'Frozen knowledge version {delivered_version} was invalidated by '
+                            f'aborted-session recovery {invalidated[delivered_version]}'
+                        )
+            return
+
+        curator_cfg_path = run_dir / 'curator-runner-config.json'
+        if curator_cfg_path.is_symlink() or not curator_cfg_path.is_file():
+            raise ValueError('Launch requires the frozen curator-runner-config.json')
 
         done_records: list[dict] = []
         done_expected_keys = {

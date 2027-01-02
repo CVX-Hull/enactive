@@ -31,7 +31,7 @@ _STAGE_FIELDS = {
 }
 
 
-def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = None) -> tuple[int, str] | None:
+def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = None) -> tuple[int, str, int | None, int | None] | None:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
@@ -43,6 +43,8 @@ def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = N
         raise ValueError('Truncated or oversized stage segment')
     sequence = None
     last = None
+    first_mono: int | None = None
+    last_mono: int | None = None
     for line in data.split(b'\n')[:-1]:
         if len(line) >= 256 or not line.startswith(_STAGE_PREFIX):
             raise ValueError('Invalid stage line')
@@ -61,6 +63,12 @@ def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = N
         else:
             if any(type(row.get(key)) is not int or row[key] < 0 for key in ('mono_ms', 'wall_ms')):
                 raise ValueError('Missing stage timestamps')
+            mono = row['mono_ms']
+            if last_mono is not None and mono < last_mono:
+                raise ValueError('Non-monotonic stage timestamp')
+            if first_mono is None:
+                first_mono = mono
+            last_mono = mono
             if event == 'shutdown':
                 if (set(row) != {'ev', 'session', 'takeover', 'gen', 'dropped', 'mono_ms', 'wall_ms'}
                         or row['session'] != session or any(
@@ -86,7 +94,7 @@ def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = N
                 if any(type(row[key]) is not (str if key in ('kind', 'disp') else int) for key in fields):
                     raise ValueError('Invalid stage event fields')
         last = event
-    return sequence, last
+    return sequence, last, first_mono, last_mono
 
 
 def _sync_stage_logs(directory: Path) -> bool:
@@ -118,12 +126,14 @@ def stage_takeover_free_through_exit(
         first, second = (_stage_segment(directory / f'bridge-stage-{index}.log', session,
                                         allowed_pause_id=allowed_pause_id)
                          for index in range(2))
-        if first == (0, 'shutdown') and second is None:
+        if first is not None and first[:2] == (0, 'shutdown') and second is None:
             return True
         if first is None or second is None or first[0] % 2 != 0 or second[0] % 2 != 1:
             return False
-        older, newer = sorted((first, second))
-        return older[1] == 'rotated' and newer == (older[0] + 1, 'shutdown')
+        older, newer = sorted((first, second), key=lambda item: item[0])
+        if older[3] is not None and newer[2] is not None and newer[2] < older[3]:
+            return False
+        return older[1] == 'rotated' and newer[:2] == (older[0] + 1, 'shutdown')
     except (OSError, ValueError, TypeError):
         return False
 
