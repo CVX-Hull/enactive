@@ -794,29 +794,38 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     assert omitted_after_cut == {second_key_before}
     assert (sent_before & omitted_after_cut) == {second_key_before}
 
-    # 6b. Multi-turn cut over 3 identical turns drops exact cut_removed_turns=2 before matching, so the
-    # surviving 3rd turn keeps slot_id 2 and a newly appended identical 4th turn receives slot_id 3.
+    # 6b. Multi-turn cut over 3 identical multi-part assistant turns drops exact cut_removed_turns=2 before matching,
+    # so the surviving 3rd turn keeps slot_id 2 and a newly appended identical 4th turn receives slot_id 3.
+    asst_reason = text_part('assistant', 'reasoning', 'think')
     asst_turn = text_part('assistant', 'text', 'same')
-    three_parts = [asst_turn, tr, IMAGE_HEADER_PART, sent_img] * 3
+    three_parts = [asst_reason, asst_turn, tr, IMAGE_HEADER_PART, sent_img] * 3
     b_three, _ = decode_projection(three_parts, content)
     hist_three, next_id_three = assign_stable_result_ids(b_three, [], 0, cut_removed_turns=0)
     assert [b.results[0].slot_id for b in b_three if hasattr(b, 'results')] == [0, 1, 2]
-    after_two_cut_parts = [asst_turn, tr, IMAGE_HEADER_PART, sent_img] * 2
+    after_two_cut_parts = [asst_reason, asst_turn, tr, IMAGE_HEADER_PART, sent_img] * 2
     b_two_after, _ = decode_projection(after_two_cut_parts, content)
     _, next_id_four = assign_stable_result_ids(b_two_after, hist_three, next_id_three, cut_removed_turns=2)
     assert [b.results[0].slot_id for b in b_two_after if hasattr(b, 'results')] == [2, 3]
     assert next_id_four == 4
 
-    # 6c. When an update_resolver supplies the counterfactual update on a skipped cut, simulation completes.
+    # 6c. When an update_resolver supplies the counterfactual update on a skipped cut, simulation completes
+    # and passes boundary.commit_ordinal (distinct from non-cut plan revision) for board lookup.
     resolved_calls = []
-    def fake_resolver(prev_ver, target_ver, rev):
-        resolved_calls.append((prev_ver, target_ver, rev))
+    def fake_resolver(prev_ver, target_ver, ordinal):
+        resolved_calls.append((prev_ver, target_ver, ordinal))
         return ([text_part('user', 'text', 'reconstructed update')], (None,))
-    resolved_trace = replace(skipped_trace, update_resolver=fake_resolver)
+    resolved_trace = replace(
+        skipped_trace,
+        boundaries=[
+            replace(b, commit_ordinal=27) if b.request_id == 'request-11' else b
+            for b in skipped_trace.boundaries
+        ],
+        update_resolver=fake_resolver,
+    )
     resolved_res = simulate(resolved_trace, {}, (59, 10), None)
     assert resolved_res['comparison_status'] == 'complete'
     assert resolved_res['reconstructed_counterfactual_updates'] == 1
-    assert resolved_calls == [(1, 2, 1)]
+    assert resolved_calls == [(1, 2, 27)]
     assert resolved_res['cuts'] == {'target': 1}
 
     # 7. Projection.evaluate restores an omitted image with BRIDGE_PART when route compat requiresAssistantAfterToolResult.

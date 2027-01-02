@@ -96,6 +96,7 @@ class Boundary:
     control_active: bool = False
     staged_coverage: dict = field(default_factory=dict)
     version_arrived: bool | None = None
+    commit_ordinal: int | None = None
 
 
 @dataclass
@@ -178,22 +179,17 @@ class SnapshotUpdateResolver:
             for path in sorted(commits_dir.iterdir()):
                 match = version_re.match(path.name)
                 if match and path.is_file():
+                    ordinal = int(match.group(1))
                     try:
                         doc = json.loads(path.read_text(encoding='utf-8'))
-                        state = doc.get('state') if isinstance(doc, dict) and isinstance(doc.get('state'), dict) else doc
-                        rev = state.get('revision') if isinstance(state, dict) else None
+                        if isinstance(doc, dict) and type(doc.get('ordinal')) is int:
+                            ordinal = doc['ordinal']
                     except (OSError, ValueError):
-                        rev = None
-                    working_state_files[rev if type(rev) is int else int(match.group(1))] = path
+                        pass
+                    working_state_files[ordinal] = path
         for candidate in (run / 'working-state.json', directory / 'working-state.json'):
             if candidate.is_file():
-                try:
-                    doc = json.loads(candidate.read_text(encoding='utf-8'))
-                except (OSError, ValueError):
-                    continue
-                rev = doc.get('revision') if isinstance(doc, dict) else None
-                if type(rev) is int:
-                    working_state_files.setdefault(rev, candidate)
+                working_state_files.setdefault(0, candidate)
         return cls(knowledge_files, working_state_files)
 
     def _ensure_proc(self) -> subprocess.Popen:
@@ -512,6 +508,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
     narrations, cuts, estimates, images = {}, {}, {}, {}
     staged = {}
     revision = 0
+    commit_ordinal = 0
+    pending_cut_ordinal = None
     cut_restored = False
     control_active = False
     retained_turns = removed_turns = 0
@@ -551,8 +549,16 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
             cuts[request_id] = row
         elif kind == 'working-state-commit':
             # A commit caused by the recorded cut belongs to the *following*
-            # search state. Account for simulated cut revisions separately.
-            if row['cause'] != 'cut':
+            # search state and follows pre-cut updateDelivery. Track pre-request
+            # commit ordinal separately for board snapshot lookup.
+            ordinal = row.get('ordinal') if type(row.get('ordinal')) is int else None
+            if row['cause'] == 'cut':
+                if ordinal is not None:
+                    pending_cut_ordinal = ordinal
+            else:
+                if ordinal is not None:
+                    commit_ordinal = ordinal
+                    pending_cut_ordinal = None
                 revision += 1
         elif kind == 'control-accepted':
             control_active = True
@@ -665,7 +671,11 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
             tail_lines, tuple(update_deltas), briefings_by_version.get(version),
             cut_restored=cut_restored, control_active=control_active,
             staged_coverage=dict(staged), version_arrived=version_arrived,
+            commit_ordinal=commit_ordinal,
         ))
+        if pending_cut_ordinal is not None:
+            commit_ordinal = pending_cut_ordinal
+            pending_cut_ordinal = None
     model = route['model']
     mcp_config = mcp if mcp is not None else actor.mcp
     enabled_tools = (mcp_config or {}).get('enabled_tools')
@@ -1094,9 +1104,10 @@ def simulate(history, encodings, arm, calibration):
                      or candidate_plan.tokens + history.context_reserve_tokens < context_window)
             )
 
+        ws_lookup = boundary.commit_ordinal if boundary.commit_ordinal is not None else boundary.revision
         if baseline_diverged:
             reconstructed = (
-                history.update_resolver(last_delivered_version, boundary.version, boundary.revision)
+                history.update_resolver(last_delivered_version, boundary.version, ws_lookup)
                 if history.update_resolver is not None else None
             )
             if reconstructed is None:
@@ -1138,7 +1149,7 @@ def simulate(history, encodings, arm, calibration):
                     and (last_delivered_version is None or boundary.version > last_delivered_version)
                     and not boundary.update_parts):
                 reconstructed = (
-                    history.update_resolver(last_delivered_version, boundary.version, boundary.revision)
+                    history.update_resolver(last_delivered_version, boundary.version, ws_lookup)
                     if history.update_resolver is not None else None
                 )
                 if reconstructed is None:

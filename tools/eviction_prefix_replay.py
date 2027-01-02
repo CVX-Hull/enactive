@@ -256,7 +256,12 @@ def assign_stable_result_ids(blocks, previous_history, next_result_id, *, cut_re
         has_asst = any(sig[0] == 'part' and sig[1] == 'assistant' for sig in prev_sigs)
         turns_dropped = 0
         for idx, sig in enumerate(prev_sigs):
-            is_turn_start = (idx == 0 or (sig[0] == 'part' and sig[1] == 'assistant')) if has_asst else (sig[0] == 'batch')
+            if has_asst:
+                is_asst = sig[0] == 'part' and sig[1] == 'assistant'
+                prev_is_asst = idx > 0 and prev_sigs[idx - 1][0] == 'part' and prev_sigs[idx - 1][1] == 'assistant'
+                is_turn_start = idx == 0 or (is_asst and not prev_is_asst)
+            else:
+                is_turn_start = sig[0] == 'batch'
             if is_turn_start:
                 if turns_dropped == cut_removed_turns:
                     min_drop = idx
