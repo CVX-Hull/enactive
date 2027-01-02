@@ -171,7 +171,7 @@ def test_save_stream_is_ordered_and_exactly_hash_bound(tmp_path):
     assert rows[0] == {'schema': 'save-manifest/2'}
     assert [row['path'] for row in rows[1:]] == ['a', 'a/x', 'z']
     assert rows[1] == dict(kind='dir', path='a')
-    assert rows[2] == dict(kind='file', path='a/x', size=1, sha256=hashlib.sha256(b'x').hexdigest())
+    assert rows[2] == dict(kind='file', path='a/x', size=1, sha256=hashlib.sha256(b'x').hexdigest(), executable=False)
 
 
 def test_require_launch_refuses_non_empty_fresh_save_root_under_lock(tmp_path):

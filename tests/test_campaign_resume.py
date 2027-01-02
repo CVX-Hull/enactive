@@ -921,7 +921,9 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
 
 
 @pytest.mark.parametrize('mode', [
-    'clean', 'userdir-drift', 'operator-restore', 'missing-repo', 'hygiene-retag', 'two-successive-recoveries',
+    'clean', 'userdir-drift', 'preexisting-archive', 'operator-restore', 'operator-restore-same-bytes',
+    'missing-repo', 'hygiene-retag', 'restated-supersession', 'retry-after-own-restore',
+    'two-successive-recoveries',
 ])
 def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path, mode):
     import shutil
@@ -1045,11 +1047,69 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         # Refused recovery must not mutate the curator repository.
         assert repo.published() == 'v2'
         return
+    if mode == 'preexisting-archive':
+        # A pre-existing archive without a matching durable recovery intent must be rejected
+        # before any curator rollback even if the archive itself matches aborted_sha.
+        archive = lineage.path / 'aborted-userdirs' / aborted_session
+        shutil.copytree(userdir, archive)
+        (userdir / 'save/drift').write_bytes(b'out-of-band')
+        with pytest.raises(ValueError, match='Pre-existing aborted userdir archive requires a matching recovery intent'):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        assert repo.published() == 'v2'
+        return
     if mode == 'operator-restore':
         assert gate.restore(repo, expected_base='v2', target='v0')['version'] == 'v3'
         with pytest.raises(ValueError, match='intervening restore'):
             resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
         assert repo.published() == 'v3'
+        return
+    if mode == 'operator-restore-same-bytes':
+        # Even when an operator restores the exact target bytes (v1 as v3), lack of claim binding must refuse.
+        assert gate.restore(repo, expected_base='v2', target='v1')['version'] == 'v3'
+        with pytest.raises(ValueError, match='intervening restore'):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        assert repo.published() == 'v3'
+        return
+    if mode == 'restated-supersession':
+        # Aborted admission supersedes a parent fact carrying forward parent citations; recovery must succeed.
+        aborted_frame = f'{aborted_session}-1'
+        sub = tmp_path / 'submissions' / 'restate-parent'
+        sub.mkdir(parents=True)
+        (sub / 'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version='v2', summary='Restate parent fact in aborted session',
+            changes=[dict(op='supersede_fact', ids=['parent-fact'], reason_kind='restated',
+                          fact=dict(
+                              schema='curator-fact/8', record='fact', id='parent-fact-v2',
+                              statement_kind='observation', text='Restated parent clean fact',
+                              scope={}, tags=['world'], links=[], citations=[aborted_frame], subject='shelter',
+                          ))],
+        )), encoding='utf-8')
+        sup = gate.gate(
+            repo, sub, session_id='s02-sup',
+            window_frames={aborted_frame: dict(session='s02', actor='actor-1', step=1, order=[2, 1, 1])},
+            coverage=dict(schema='curator-coverage/2', session='s02', actor='actor-1', last_step=1),
+            session_kind='admission',
+            session_labels={aborted_session: dict(
+                name='s02', world='w', lineage='l', parent='s01', session_ordinal=2, context={},
+            )},
+        )
+        assert sup['status'] == 'published' and sup['version'] == 'v3', sup
+        result = resume.recover_aborted_cli(run, 'Roll back restated supersession', root=tmp_path)
+        assert result['action'] == 'recovered_aborted'
+        assert repo.published() == 'v4'
+        assert [r['id'] for r in repo.records('v4')] == ['parent-fact']
+        return
+    if mode == 'retry-after-own-restore':
+        # Simulate an interrupted recovery whose own claim-bound restore already published v3, then retry succeeds.
+        first = gate.restore_aborted_session(
+            repo, target='v1', session_id=aborted_session, lineage='l', claim_id=binding['claim_id'],
+        )
+        assert first['status'] == 'published' and first['version'] == 'v3'
+        result = resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        assert result['action'] == 'recovered_aborted'
+        assert repo.published() == 'v3'
+        assert [r['id'] for r in repo.records('v3')] == ['parent-fact']
+        assert (userdir / 'save/parent').read_bytes() == b'clean'
         return
     if mode == 'missing-repo':
         shutil.rmtree(repo.path)
@@ -1141,3 +1201,22 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         assert [r['id'] for r in repo.records('v5')] == ['parent-fact']
         assert aborted_b not in repo.provenance('v5')['sessions']
         assert (userdir / 'save/parent').read_bytes() == b'clean'
+
+
+def test_staged_userdir_preserves_and_verifies_executable_mode_bits(tmp_path):
+    userdir = tmp_path / 'user'
+    userdir.mkdir()
+    exe = userdir / 'run-helper'
+    exe.write_bytes(b'#!/bin/sh\necho ok\n')
+    exe.chmod(0o755)
+    data = userdir / 'notes.txt'
+    data.write_bytes(b'plain')
+    data.chmod(0o644)
+    digest = resume.userdir_digest(userdir)
+    with resume.staged_userdir(userdir, tmp_path / 'stage', digest) as restored:
+        assert bool((restored / 'run-helper').stat().st_mode & 0o100) is True
+        assert bool((restored / 'notes.txt').stat().st_mode & 0o111) is False
+        resume.verify_userdir_digest(restored, digest)
+        (restored / 'run-helper').chmod(0o600)
+        with pytest.raises(ValueError, match='differs from save manifest'):
+            resume.verify_userdir_digest(restored, digest)

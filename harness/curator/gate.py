@@ -124,6 +124,15 @@ def _tagged_trace_sessions(message: bytes) -> list[str] | None:
     return None
 
 
+def _tagged_recovery_claim(message: bytes) -> str | None:
+    """Read the software-owned recovery-claim trailer from an aborted-session restore commit."""
+    for line in message.decode().splitlines():
+        if line.startswith('recovery-claim: '):
+            value = line.removeprefix('recovery-claim: ').strip()
+            return value or None
+    return None
+
+
 def _recovered_journal(repo: Repository) -> list[dict]:
     """The journal, with the newest tag's restore row appended first when a writer stopped between tagging that
     restore and appending its row. Called under the writer lock before every append, so at most the newest tag can
@@ -399,7 +408,7 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
 
 
 def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
-                            lineage: str | None = None) -> dict:
+                            lineage: str | None = None, claim_id: str | None = None) -> dict:
     """Atomically verify that every publication after `target` came only from `session_id`
     (with no intervening operator restore or foreign provenance change) and restore `target`
     while holding the repository writer lock."""
@@ -407,6 +416,8 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         raise KnowledgeError('restore target must be a version tag')
     if not isinstance(session_id, str) or len(session_id) != 32:
         raise KnowledgeError('restore session_id must be a 32-hex identifier')
+    if claim_id is not None and (not isinstance(claim_id, str) or not claim_id.strip()):
+        raise KnowledgeError('restore claim_id must be a non-empty string')
     repo.state.mkdir(parents=True, exist_ok=True)
     with (repo.state / 'lock').open('a') as lock:
         try:
@@ -420,14 +431,14 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
             raise KnowledgeError(f'unknown target {target}')
         target_files = snapshots[target]
         current_files = snapshots[current]
-        if target_files == current_files:
+        target_num = int(target[1:])
+        current_num = int(current[1:])
+        if current_num < target_num:
+            raise KnowledgeError(f'current version {current} precedes target {target}')
+        if current_num == target_num:
             return dict(schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
                         base_version=current, restored_from=target, version=current,
                         submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
-        target_num = int(target[1:])
-        current_num = int(current[1:])
-        if current_num <= target_num:
-            raise KnowledgeError(f'current version {current} does not follow target {target}')
         session_prefix = f'{session_id}-'
         prior_sessions: dict[str, dict] = {}
         for num in range(0, target_num + 1):
@@ -437,7 +448,15 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         for num in range(target_num + 1, current_num + 1):
             ver, prev_ver = f'v{num}', f'v{num - 1}'
             msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
-            if tagged_restore(msg)[0] is not None:
+            restored_target = tagged_restore(msg)[0]
+            if restored_target is not None:
+                if (claim_id is not None and _tagged_recovery_claim(msg) == claim_id
+                        and restored_target == target):
+                    if num == current_num and target_files == current_files:
+                        return dict(schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
+                                    base_version=current, restored_from=target, version=current,
+                                    submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
+                    raise KnowledgeError(f'{ver}: subsequent publication followed recovery restore for claim {claim_id}')
                 raise KnowledgeError(f'{ver}: intervening restore cannot be overwritten by aborted-session recovery')
             trace_sessions = _tagged_trace_sessions(msg)
             if trace_sessions != [session_id]:
@@ -468,8 +487,14 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                         raise KnowledgeError(f'{ver}: contains record for another lineage')
                     if row.get('record') == 'fact':
                         for citation in row.get('citations') or ():
-                            if not isinstance(citation, str) or not citation.startswith(session_prefix):
+                            if not isinstance(citation, str):
+                                raise KnowledgeError(f'{ver}: fact cites non-string frame')
+                            if not citation.startswith(session_prefix) and citation not in prev_frames:
                                 raise KnowledgeError(f'{ver}: fact cites frame outside aborted session')
+        if target_files == current_files:
+            return dict(schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
+                        base_version=current, restored_from=target, version=current,
+                        submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
         result = dict(schema=VERDICT, operation='restore', operation_id=uuid.uuid4().hex,
                       status='rejected', base_version=current, restored_from=target, version=None,
                       submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
@@ -478,8 +503,9 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
             repo.reconcile()
             result['restore'] = dict(seq=position, wall=time.time(), target_version=target_num)
             metadata = json.dumps(result['restore'])
+            claim_trailer = f'\nrecovery-claim: {claim_id}' if claim_id is not None else ''
             message = (f'Restore {target} as {next_version}\n\noperation: {result["operation_id"]}\n'
-                       f'base: {current}\nrestored-from: {target}\nrestore: {metadata}')
+                       f'base: {current}\nrestored-from: {target}\nrestore: {metadata}{claim_trailer}')
             result['version'] = repo.commit_snapshot(target_files, message)
             result['status'] = 'published'
         except (KnowledgeError, OSError, UnicodeError):

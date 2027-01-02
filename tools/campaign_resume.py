@@ -243,10 +243,11 @@ def _verify_save_manifest(directory: Path, receipt: dict) -> None:
             if kind == 'dir':
                 valid = set(entry) == {'kind', 'path'} and _valid_manifest_path(entry['path'])
             elif kind == 'file':
-                valid = (set(entry) == {'kind', 'path', 'size', 'sha256'}
+                valid = (set(entry) == {'kind', 'path', 'size', 'sha256', 'executable'}
                          and _valid_manifest_path(entry['path'])
                          and type(entry['size']) is int and entry['size'] >= 0
-                         and _hex(entry['sha256'], 64))
+                         and _hex(entry['sha256'], 64)
+                         and type(entry['executable']) is bool)
             else:
                 valid = False
             if not valid or raw != (canonical(entry, sort_keys=True) + '\n').encode():
@@ -432,7 +433,8 @@ def _userdir_entries(userdir: Path) -> list[dict]:
                         or identity(before) != identity(os.stat(name, dir_fd=fd, follow_symlinks=False))):
                     raise ValueError(f'{path}: file changed during save manifest capture')
             entries.append(dict(kind='file', path=path.relative_to(userdir).as_posix(),
-                                size=before.st_size, sha256=digest))
+                                size=before.st_size, sha256=digest,
+                                executable=bool(before.st_mode & 0o111)))
     return sorted(entries, key=lambda entry: entry['path'])
 
 
@@ -506,10 +508,11 @@ def staged_userdir(source: Path, stage: Path, expected: str):
             for name in files:
                 file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                 with os.fdopen(file_fd, 'rb') as src:
-                    if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+                    src_stat = os.fstat(src.fileno())
+                    if not stat.S_ISREG(src_stat.st_mode):
                         raise ValueError(f'{Path(directory) / name}: userdir contains a nonregular file')
                     with (dest / name).open('xb') as dst:
-                        os.fchmod(dst.fileno(), 0o600)
+                        os.fchmod(dst.fileno(), 0o700 if (src_stat.st_mode & 0o111) else 0o600)
                         shutil.copyfileobj(src, dst)
                         dst.flush()
                         os.fsync(dst.fileno())

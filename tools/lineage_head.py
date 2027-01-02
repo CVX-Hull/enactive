@@ -529,7 +529,9 @@ class Lineage:
                 boundary.atomic_sidecar(record_path, record_bytes, durable=True)
             if curator_target is not None:
                 repo, target_version, lineage_label = curator_target
-                self._execute_aborted_curator_restore(repo, target_version, claim['session'], lineage_label)
+                self._execute_aborted_curator_restore(
+                    repo, target_version, claim['session'], lineage_label, claim['claim_id'],
+                )
             self._restore_aborted_userdir(userdir, archive, snapshot, save_sha, aborted_sha, False)
             self._write_head(dict(head, claim=None))
             return dict(action='recovered_aborted', **record)
@@ -569,12 +571,16 @@ class Lineage:
         return repo, target, lineage_label
 
     @staticmethod
-    def _execute_aborted_curator_restore(repo, target: str, session_id: str, lineage_label: str | None) -> None:
+    def _execute_aborted_curator_restore(
+        repo, target: str, session_id: str, lineage_label: str | None, claim_id: str,
+    ) -> None:
         from harness.curator import gate
         from harness.curator.knowledge import KnowledgeError
 
         try:
-            verdict = gate.restore_aborted_session(repo, target=target, session_id=session_id, lineage=lineage_label)
+            verdict = gate.restore_aborted_session(
+                repo, target=target, session_id=session_id, lineage=lineage_label, claim_id=claim_id,
+            )
         except KnowledgeError as exc:
             raise ValueError(f'Curator rollback failed: {exc}') from exc
         if verdict.get('status') not in ('published', 'unchanged'):
@@ -583,18 +589,22 @@ class Lineage:
     @staticmethod
     def _preflight_aborted_userdir(userdir, archive, save_sha, aborted_sha, recorded):
         archived = boundary._present(archive)
+        if archived and not recorded:
+            raise ValueError('Pre-existing aborted userdir archive requires a matching recovery intent')
         if archived and not stat.S_ISDIR(archive.lstat().st_mode):
             raise ValueError('Aborted userdir archive must be a real directory')
         if archived:
             boundary.verify_userdir_digest(archive, aborted_sha)
         live = boundary._present(userdir)
-        if recorded and archived and live:
-            boundary.verify_userdir_digest(userdir, save_sha)
+        if archived:
+            if live:
+                if not stat.S_ISDIR(userdir.lstat().st_mode):
+                    raise ValueError('Restored userdir is not a real directory')
+                boundary.verify_userdir_digest(userdir, save_sha)
             return
-        if not archived:
-            if not (live and stat.S_ISDIR(userdir.lstat().st_mode)):
-                raise ValueError('Aborted userdir is missing or is not a real directory')
-            boundary.verify_userdir_digest(userdir, aborted_sha)
+        if not (live and stat.S_ISDIR(userdir.lstat().st_mode)):
+            raise ValueError('Aborted userdir is missing or is not a real directory')
+        boundary.verify_userdir_digest(userdir, aborted_sha)
 
     @staticmethod
     def _verify_aborted_custody(run_dir, claim, gateway_port, viewer_port):
