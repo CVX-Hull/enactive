@@ -15,7 +15,9 @@ import sys
 from harness.curator import check, temporal
 from harness.contracts import valid_world_label
 from harness.curator.knowledge import (
-    KnowledgeError, LazySnapshots, Repository, _knowledge_metadata, parse_records, recovery_invalidated_versions,
+    KnowledgeError, LazySnapshots, Repository, _knowledge_metadata, _message_session_ids,
+    parse_records, read_recovered_sessions, recovery_invalidated_sessions,
+    recovery_invalidated_versions, tagged_restore,
 )
 from harness.jsonio import canonical, strict_loads
 from harness.player.knowledge import EMPTY_HISTORY, SCHEMA, _classified, _valid as valid_delivery, empty
@@ -178,12 +180,47 @@ class _Snapshot(temporal.Snapshot):
 
 class _TargetView(temporal.BranchView):
     def __init__(self, history: LazySnapshots, game: str, version: str, world: str | None,
-                 lineage: str | None, context: dict):
+                 lineage: str | None, context: dict, *, recovered_sessions: dict[str, str] | None = None):
         invalidated = recovery_invalidated_versions(history)
         if version in invalidated:
             raise ValueError(
                 f'knowledge version {version} was invalidated by aborted-session recovery {invalidated[version]}'
             )
+        recovered = {**(recovered_sessions or {}), **recovery_invalidated_sessions(history)}
+        if recovered and version != 'v0':
+            msg = history.commit_message(version)
+            if tagged_restore(msg.encode('utf-8'))[0] is None:
+                sess, trace_sids = _message_session_ids(msg)
+                for sid in (sess, *trace_sids):
+                    if sid and sid in recovered:
+                        raise ValueError(
+                            f'knowledge version {version} attributes publication to recovered session {sid} '
+                            f'({recovered[sid]})'
+                        )
+            snap_files = history[version]
+            prov = strict_loads(snap_files['provenance.json'].decode('utf-8'))
+            for frame_id in ((prov.get('frames') or {}) if isinstance(prov, dict) else ()):
+                if isinstance(frame_id, str):
+                    for sid, tag in recovered.items():
+                        if frame_id.startswith(f'{sid}-'):
+                            raise ValueError(
+                                f'knowledge version {version} contains frame provenance from recovered session '
+                                f'{sid} ({tag})'
+                            )
+            for row in parse_records(snap_files['facts.jsonl']):
+                if row.get('record') != 'fact':
+                    continue
+                if row.get('published_in') in invalidated:
+                    raise ValueError(
+                        f'knowledge version {version} contains fact from invalidated version {row.get("published_in")}'
+                    )
+                for citation in row.get('citations') or ():
+                    if isinstance(citation, str):
+                        for sid, tag in recovered.items():
+                            if citation.startswith(f'{sid}-'):
+                                raise ValueError(
+                                    f'knowledge version {version} cites recovered session {sid} ({tag})'
+                                )
         self.published_snapshots, self.game = history, game
         self.world, self.lineage, self.context = world, lineage, context
         self.internal = {}
@@ -789,8 +826,9 @@ def _alias_sessions(delivered: dict, snapshot: _Snapshot, assigned: dict[str, st
 def _target(repository: Path | Repository, version: str, world: str | None,
             lineage: str | None, context: dict) -> Iterator[_TargetView]:
     repo = repository if isinstance(repository, Repository) else Repository(repository.parent, repository.name)
+    recovered = read_recovered_sessions(repo.state)
     with repo.snapshots().reading() as snapshots:
-        yield _TargetView(snapshots, repo.game, version, world, lineage, context)
+        yield _TargetView(snapshots, repo.game, version, world, lineage, context, recovered_sessions=recovered)
 
 
 def published(repository: Path | Repository, version: str, *, world: str | None = None,

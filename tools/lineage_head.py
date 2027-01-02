@@ -609,7 +609,8 @@ class Lineage:
 
         from harness.curator.gate import _tagged_recovery_claim, _tagged_trace_sessions
         from harness.curator.knowledge import (
-            KnowledgeError, Repository, parse_records, recovery_invalidated_versions, tagged_restore,
+            KnowledgeError, Repository, parse_records, read_recovered_sessions,
+            recovery_invalidated_sessions, recovery_invalidated_versions, tagged_restore,
         )
         from harness.player.contracts import PlayerError
         from harness.player.knowledge import Knowledge
@@ -657,6 +658,47 @@ class Lineage:
                         f'Frozen knowledge version {delivered_version} was invalidated by '
                         f'aborted-session recovery {invalidated[delivered_version]}'
                     )
+                repo_recovered = {
+                    **read_recovered_sessions(repo.state),
+                    **recovery_invalidated_sessions(snapshots),
+                }
+                if repo_recovered:
+                    if int(delivered_version[1:]) >= 1:
+                        msg_bytes = snapshots.commit_message(delivered_version).encode('utf-8')
+                        trace_sessions = _tagged_trace_sessions(msg_bytes) or []
+                        for sid in repo_recovered:
+                            if sid in trace_sessions:
+                                raise ValueError(
+                                    f'Frozen knowledge version {delivered_version} attributes publication '
+                                    f'to recovered aborted session {sid}'
+                                )
+                    snap = snapshots[delivered_version]
+                    prov = strict_loads(snap['provenance.json'].decode('utf-8'))
+                    prov_frames = (prov.get('frames') or {}) if isinstance(prov, dict) else {}
+                    for frame_id in prov_frames:
+                        if isinstance(frame_id, str):
+                            for sid in repo_recovered:
+                                if frame_id.startswith(f'{sid}-'):
+                                    raise ValueError(
+                                        f'Frozen knowledge version {delivered_version} contains frame provenance '
+                                        f'from recovered aborted session {sid}'
+                                    )
+                    for row in parse_records(snap['facts.jsonl']):
+                        if row.get('record') != 'fact':
+                            continue
+                        if row.get('published_in') in invalidated:
+                            raise ValueError(
+                                f'Frozen knowledge version {delivered_version} contains fact from '
+                                f'recovery-invalidated version {row.get("published_in")}'
+                            )
+                        for citation in row.get('citations') or ():
+                            if isinstance(citation, str):
+                                for sid in repo_recovered:
+                                    if citation.startswith(f'{sid}-'):
+                                        raise ValueError(
+                                            f'Frozen knowledge version {delivered_version} cites '
+                                            f'recovered aborted session {sid}'
+                                        )
             if not matched_repo:
                 raise ValueError(
                     f'Frozen knowledge version {delivered_version} ({delivered_commit}) was not found '
@@ -748,6 +790,8 @@ class Lineage:
                 f'Frozen knowledge version {delivered_version} was invalidated by '
                 f'aborted-session recovery {invalidated[delivered_version]}'
             )
+        aborted_sessions.update(read_recovered_sessions(repo.state))
+        aborted_sessions.update(recovery_invalidated_sessions(snapshots))
         if aborted_sessions:
             if int(delivered_version[1:]) >= 1:
                 msg_bytes = snapshots.commit_message(delivered_version).encode('utf-8')

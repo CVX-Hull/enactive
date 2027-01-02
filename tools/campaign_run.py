@@ -327,10 +327,12 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
             before_unlock_error=cleanup.get('before_unlock_error'),
         )
         takeover_free = owner.native_takeover_free_through_exit is True
+        closeout_takeover_free = getattr(owner, 'native_closeout_takeover_free', takeover_free) is True
         diagnostics['native_takeover_free_through_exit'] = takeover_free
+        diagnostics['native_closeout_takeover_free'] = closeout_takeover_free
         if 'before_unlock_error' in cleanup:
             custody['save_evidence_error'] = cleanup['before_unlock_error']
-        return normal and takeover_free and not stopped.is_set()
+        return normal and closeout_takeover_free and not stopped.is_set()
 
     stopped.start()
     try:
@@ -379,7 +381,8 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
     finally:
         try:
             if runtime is not None:
-                attempt('input_fence', lambda: runtime.stop('Custodian closeout', preserve_automatic=True))
+                attempt('input_fence', lambda: runtime.stop(
+                    'Custodian closeout', preserve_automatic=True, cause='custodian_closeout'))
             if owner.receipt is None:
                 close_native()
             custody['input_authority_revoked'] = bool(owner.channel and owner.channel.stopped.is_set()) or custody['native_absence_verified']
@@ -409,6 +412,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
                             directory, driver, store_seal['settled_through']))
             if outcome in ADVANCE_ELIGIBLE_OUTCOMES and not (store_seal and save_ref and driver
                     and custody['deciding_hosts_quiescent'] and custody['normal_native_exit_zero']
+                    and diagnostics.get('native_closeout_takeover_free') is True
                     and settled_closeout(driver, closeout)):
                 outcome = 'incomplete'
             if driver is not None:

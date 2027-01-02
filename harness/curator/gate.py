@@ -23,7 +23,8 @@ from . import check, hint_resolutions, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
 from .knowledge import (
     SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata, _restore_record, parse_records,
-    recovery_invalidated_versions, tagged_restore,
+    read_recovered_sessions, record_recovered_session,
+    recovery_invalidated_sessions, recovery_invalidated_versions, tagged_restore,
 )
 
 _COVERAGE_KEYS = {'schema', 'session', 'actor', 'last_step'}
@@ -393,26 +394,58 @@ def gate(repo: Repository, submission_dir: Path, *, session_id: str,
             diagnostics.extend(check.base_diagnostics(data, base))
         if not diagnostics:
             snapshots, reserved_ids, reserved_sessions, reserved_state_keys = _history(repo)
-            snapshot = snapshots[base]
-            records = [json.loads(line) for line in snapshot['facts.jsonl'].decode().split('\n') if line.strip()]
-            candidate, problems = check.evaluate(
-                data, base_records=records, base_provenance=json.loads(snapshot['provenance.json']),
-                game=repo.game, base_version=base, reserved_ids=reserved_ids, reserved_sessions=reserved_sessions,
-                session_id=session_id, window_frames=window_frames, session_kind=session_kind,
-                session_labels=session_labels, declared_axes=check.declared_axes(reserved_sessions, session_labels),
-                reserved_state_keys=reserved_state_keys, history=temporal.PinnedHistory(snapshots), coverage=coverage)
-            diagnostics.extend(problems)
-            if candidate is not None:
-                files = _publication(candidate, coverage, session_kind)
-                summary = data['summary'].strip().splitlines()[0] if data['summary'].strip() else 'no summary'
-                trace_sessions = sorted(session_labels)
-                message = (f'Publish {candidate.version}: {summary!r}\n\noperation: {verdict["operation_id"]}\n'
-                           f'session: {session_id}\nsubmission: {submission_dir.name!r}\n'
-                           f'trace-sessions: {json.dumps(trace_sessions)}')
-                repo.reconcile()
-                attempted_version = candidate.version
-                verdict['version'] = repo.commit(files, message)
-                verdict['status'] = 'published'
+            recovered_sessions = {
+                **read_recovered_sessions(repo.state),
+                **recovery_invalidated_sessions(snapshots),
+            }
+            blocked_sessions = sorted({
+                sid for sid in (session_id, *session_labels)
+                if sid in recovered_sessions
+            })
+            if blocked_sessions:
+                for sid in blocked_sessions:
+                    diagnostics.append(
+                        f'session {sid} was invalidated by aborted-session recovery {recovered_sessions[sid]}'
+                    )
+            else:
+                snapshot = snapshots[base]
+                records = [json.loads(line) for line in snapshot['facts.jsonl'].decode().split('\n') if line.strip()]
+                candidate, problems = check.evaluate(
+                    data, base_records=records, base_provenance=json.loads(snapshot['provenance.json']),
+                    game=repo.game, base_version=base, reserved_ids=reserved_ids, reserved_sessions=reserved_sessions,
+                    session_id=session_id, window_frames=window_frames, session_kind=session_kind,
+                    session_labels=session_labels, declared_axes=check.declared_axes(reserved_sessions, session_labels),
+                    reserved_state_keys=reserved_state_keys, history=temporal.PinnedHistory(snapshots), coverage=coverage)
+                diagnostics.extend(problems)
+                if candidate is not None and recovered_sessions:
+                    prefixes = tuple((f'{sid}-', sid) for sid in recovered_sessions)
+                    cited_recovered = {
+                        sid
+                        for row in candidate.records
+                        if row.get('record') == 'fact'
+                        for citation in (row.get('citations') or ())
+                        if isinstance(citation, str)
+                        for prefix, sid in prefixes
+                        if citation.startswith(prefix)
+                    }
+                    if cited_recovered:
+                        for sid in sorted(cited_recovered):
+                            diagnostics.append(
+                                f'submission cites recovered session {sid} '
+                                f'(invalidated by {recovered_sessions[sid]})'
+                            )
+                        candidate = None
+                if candidate is not None:
+                    files = _publication(candidate, coverage, session_kind)
+                    summary = data['summary'].strip().splitlines()[0] if data['summary'].strip() else 'no summary'
+                    trace_sessions = sorted(session_labels)
+                    message = (f'Publish {candidate.version}: {summary!r}\n\noperation: {verdict["operation_id"]}\n'
+                               f'session: {session_id}\nsubmission: {submission_dir.name!r}\n'
+                               f'trace-sessions: {json.dumps(trace_sessions)}')
+                    repo.reconcile()
+                    attempted_version = candidate.version
+                    verdict['version'] = repo.commit(files, message)
+                    verdict['status'] = 'published'
     except (KnowledgeError, OSError, UnicodeError) as error:
         if attempted_version is not None:
             verdict['status'], verdict['version'] = _failed_publication(repo, attempted_version)
@@ -627,6 +660,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                                 )
                             except ValueError as error:
                                 raise KnowledgeError(str(error)) from error
+                            record_recovered_session(repo.state, session_id, ver)
                             return dict(
                                 schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
                                 base_version=current, restored_from=effective_target, version=ver,
@@ -678,6 +712,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                 )
             except (OSError, ValueError, RecursionError) as error:
                 raise KnowledgeError(f'editorial rollback failed: {error}') from error
+            record_recovered_session(repo.state, session_id, current)
             return dict(schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
                         base_version=current, restored_from=effective_target, version=current,
                         submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
@@ -691,8 +726,10 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
             result['restore'] = dict(seq=position, wall=time.time(), target_version=effective_target_num)
             metadata = json.dumps(result['restore'])
             claim_trailer = f'\nrecovery-claim: {claim_id}' if claim_id is not None else ''
+            recovered_trailer = f'\nrecovered-session: {session_id}'
             message = (f'Restore {effective_target} as {next_version}\n\noperation: {result["operation_id"]}\n'
-                       f'base: {current}\nrestored-from: {effective_target}\nrestore: {metadata}{claim_trailer}')
+                       f'base: {current}\nrestored-from: {effective_target}\nrestore: {metadata}'
+                       f'{claim_trailer}{recovered_trailer}')
             result['version'] = repo.commit_snapshot(target_files, message)
             result['status'] = 'published'
         except (KnowledgeError, OSError, UnicodeError) as error:
@@ -713,6 +750,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                 )
             except (OSError, ValueError, RecursionError) as error:
                 raise KnowledgeError(f'editorial rollback failed: {error}') from error
+            record_recovered_session(repo.state, session_id, result['version'])
         return result
 
 

@@ -153,8 +153,8 @@ class ComputerRuntime:
             raise ControlError('Owned mechanical target is not available')
 
     def stop(self, reason: str = 'Operator Pause', *, automatic: bool = False,
-             preserve_automatic: bool = False) -> dict[str, Any]:
-        return self.channel.stop(reason, automatic=automatic, preserve_automatic=preserve_automatic)
+             preserve_automatic: bool = False, cause: str = 'other') -> dict[str, Any]:
+        return self.channel.stop(reason, automatic=automatic, preserve_automatic=preserve_automatic, cause=cause)
 
     def stop_actor(self, token: str, reason: str) -> dict[str, Any]:
         # A lost handoff response/cancel must still fence the currently sealed

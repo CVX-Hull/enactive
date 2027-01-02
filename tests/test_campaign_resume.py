@@ -1308,7 +1308,15 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         finally:
             lineage_head.Lineage._restore_aborted_userdir = staticmethod(orig_restore)
         restored = gate.restore(repo, expected_base='v3', target='v2')
-        assert restored['status'] == 'published' and restored['version'] == 'v4'
+        assert restored['status'] == 'rejected'
+        # Even if a restore of aborted v2 as v4 is written directly into Git history bypassing gate.restore,
+        # retry must revalidate the live tip under lock and refuse to clear the claim.
+        v2_files = dict(repo.snapshots()['v2'])
+        raw_restore_msg = (
+            'Restore v2 as v4\n\noperation: ' + ('c' * 32)
+            + '\nbase: v3\nrestored-from: v2\nrestore: {"seq": 99, "wall": 1.0, "target_version": 2}'
+        )
+        assert repo.commit_snapshot(v2_files, raw_restore_msg) == 'v4'
         with pytest.raises(ValueError, match='Curator recovery invalidated'):
             resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
         assert lineage.read()[0]['claim'] is not None
@@ -1633,11 +1641,12 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
                 session_labels={sid: dict(name=sname, world='w', lineage='l', parent=None, session_ordinal=ordn, context={})},
             )
             assert verdict['status'] == 'published', verdict
-        # Aborted session published nothing -> v2 preserved unchanged.
+        # Aborted session published nothing -> v2 preserved unchanged (and session marked recovered).
         res_noop = gate.restore_aborted_session(repo2, target='v1', session_id=aborted_session, claim_id=binding['claim_id'])
         assert res_noop['status'] == 'unchanged' and repo2.published() == 'v2'
-        # Aborted session publishes v3 -> rolled back to v2 (preserving v2's f2!).
-        ab_frame = f'{aborted_session}-1'
+        # A distinct aborted session publishes v3 -> rolled back to v2 (preserving v2's f2!).
+        aborted_session_2 = 'ec' * 16
+        ab_frame = f'{aborted_session_2}-1'
         sub3 = tmp_path / 'submissions' / 'lag-v3'
         sub3.mkdir(parents=True)
         (sub3 / 'submission.json').write_text(json.dumps(dict(
@@ -1648,13 +1657,13 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
             ))],
         )), encoding='utf-8')
         assert gate.gate(
-            repo2, sub3, session_id='s02',
-            window_frames={ab_frame: dict(session='s02', actor='actor-1', step=1, order=[3, 1, 1])},
-            coverage=dict(schema='curator-coverage/2', session='s02', actor='actor-1', last_step=1),
+            repo2, sub3, session_id='s02b',
+            window_frames={ab_frame: dict(session='s02b', actor='actor-1', step=1, order=[3, 1, 1])},
+            coverage=dict(schema='curator-coverage/2', session='s02b', actor='actor-1', last_step=1),
             session_kind='admission',
-            session_labels={aborted_session: dict(name='s02', world='w', lineage='l', parent='s01', session_ordinal=3, context={})},
+            session_labels={aborted_session_2: dict(name='s02b', world='w', lineage='l', parent='s01', session_ordinal=3, context={})},
         )['version'] == 'v3'
-        res_rb = gate.restore_aborted_session(repo2, target='v1', session_id=aborted_session, claim_id=binding['claim_id'])
+        res_rb = gate.restore_aborted_session(repo2, target='v1', session_id=aborted_session_2, claim_id='bc' * 16)
         assert res_rb['status'] == 'published' and res_rb['version'] == 'v4'
         assert sorted(r['id'] for r in repo2.records('v4')) == ['f1', 'f2']
         return
@@ -2154,3 +2163,54 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
                         dict(ev='segment', sequence=1, dropped=0),
                         dict(ev='shutdown', session=sid_stage, takeover=0, gen=0, dropped=0, mono_ms=150, wall_ms=250))
     assert stage_takeover_free_through_exit(stage_cross, sid_stage) is False
+
+    # 7. Re-curating a recovered session's retained trace is rejected at live publication, export, and launch,
+    # while read-only snapshot inspection remains intact.
+    re_sub = tmp_path / 're-curate-aborted'
+    re_sub.mkdir()
+    re_frame = f'{aborted_sid}-2'
+    (re_sub / 'submission.json').write_text(json.dumps(dict(
+        schema='curator-submission/5', base_version='v4', summary='Re-curate recovered aborted session',
+        changes=[dict(op='add_fact', fact=dict(
+            schema='curator-fact/8', record='fact', id='f-aborted-re',
+            statement_kind='observation', subject='door',
+            text='Fact from recovered aborted trace.', scope={}, tags=['world'], links=[],
+            citations=[re_frame],
+        ))],
+    )), encoding='utf-8')
+    re_verdict = curator_gate.gate(
+        repo, re_sub, session_id='s03',
+        window_frames={re_frame: dict(session='s02', actor='actor-1', step=2, order=[2, 1, 2])},
+        coverage=dict(schema='curator-coverage/2', session='s02', actor='actor-1', last_step=2),
+        session_kind='admission',
+        session_labels={aborted_sid: dict(name='s02', world='w', lineage='l', parent='s01',
+                                          session_ordinal=2, context={})},
+    )
+    assert re_verdict['status'] == 'rejected'
+    assert any('invalidated by aborted-session recovery' in d for d in re_verdict['diagnostics'])
+    # Even if a later tag attributed to the recovered session exists in Git history, export and launch reject it
+    # while read-only repo.snapshots() access continues to work.
+    v4_files = dict(repo.snapshots()['v4'])
+    cov5 = json.loads(v4_files['coverage.json'].decode('utf-8'))
+    cov5['last_step'] = 2
+    v4_files['coverage.json'] = (json.dumps(cov5, indent=2) + '\n').encode('utf-8')
+    v5_msg = (
+        "Publish v5: 're-curated'\n\noperation: " + ('9' * 32)
+        + "\nsession: s03\nsubmission: 're-curate'\ntrace-sessions: " + json.dumps([aborted_sid])
+    )
+    repo.commit(v4_files, v5_msg)
+    assert 'v5' in repo.snapshots()
+    with pytest.raises(ValueError, match='invalidated by aborted-session recovery'):
+        knowledge_export.export(tmp_path / 'v5-export', repo, version='v5', world='w', lineage='l')
+    # Inject a forged delivered-knowledge.json pointing at v5 and verify both live-curator and no-curator launch reject it.
+    v5_pkg = tmp_path / 'v5-pkg'
+    v5_pkg.mkdir()
+    fresh_delivered = json.loads((fresh_pkg / 'delivered-knowledge.json').read_text(encoding='utf-8'))
+    fresh_delivered['version'] = 'v5'
+    fresh_delivered['commit'] = repo.tag_commit('v5')
+    (v5_pkg / 'delivered-knowledge.json').write_text(json.dumps(fresh_delivered) + '\n', encoding='utf-8')
+    (v5_pkg / 'curator-runner-config.json').write_text(json.dumps(curator_cfg), encoding='utf-8')
+    with pytest.raises(ValueError, match='invalidated by aborted-session recovery'):
+        lineage.verify_knowledge_not_invalidated(v5_pkg, no_curator_config)
+    with pytest.raises(ValueError, match='invalidated by aborted-session recovery'):
+        lineage.verify_knowledge_not_invalidated(v5_pkg, config)

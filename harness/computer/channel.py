@@ -28,7 +28,9 @@ TAKEOVER_REASONS = (
 )
 
 
-NON_TAKEOVER_FENCE_CAUSES = frozenset({'native_eof', 'receipt_timeout', 'native_receipt_stop', 'fault'})
+NON_TAKEOVER_FENCE_CAUSES = frozenset({
+    'native_eof', 'receipt_timeout', 'native_receipt_stop', 'fault', 'custodian_closeout',
+})
 _FENCE_REQUIRED = frozenset({'cause', 'reason', 'requested_wall', 'requested_monotonic'})
 _FENCE_ALLOWED = _FENCE_REQUIRED | {'native_takeover_observed'}
 
@@ -182,9 +184,10 @@ class NativeChannel:
         with self._stop_origin_lock:
             return self._stop_cause == 'native_eof'
 
-    def stop(self, reason: str, *, automatic: bool = False, preserve_automatic: bool = False) -> dict[str, Any]:
+    def stop(self, reason: str, *, automatic: bool = False, preserve_automatic: bool = False,
+             cause: str = 'other') -> dict[str, Any]:
         """Fence first; never wait on the executor, evidence store or reader."""
-        self._latch_stop(reason)
+        self._latch_stop(reason, cause=cause)
         deadline = time.monotonic() + PAUSE_SEND_SECONDS
         if not self._send_lock.acquire(timeout=PAUSE_SEND_SECONDS):
             self._write_half_close()

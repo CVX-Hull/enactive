@@ -31,7 +31,9 @@ _STAGE_FIELDS = {
 }
 
 
-def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = None) -> tuple[int, str, int | None, int | None] | None:
+def _stage_segment(
+    path: Path, session: str, *, allowed_pause_id: str | None = None, require_lossless: bool = True,
+) -> tuple[int, str, int | None, int | None, int | None, int | None] | None:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
@@ -45,6 +47,8 @@ def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = N
     last = None
     first_mono: int | None = None
     last_mono: int | None = None
+    first_dropped: int | None = None
+    last_dropped: int | None = None
     for line in data.split(b'\n')[:-1]:
         if len(line) >= 256 or not line.startswith(_STAGE_PREFIX):
             raise ValueError('Invalid stage line')
@@ -53,12 +57,19 @@ def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = N
             raise ValueError('Invalid stage chronology')
         event = row.get('ev')
         if sequence is None or event == 'rotated':
+            dropped = row.get('dropped')
+            valid_dropped = (type(dropped) is int and (dropped == 0 if require_lossless else dropped >= 0))
             if (event != ('segment' if sequence is None else 'rotated')
                     or set(row) != {'ev', 'sequence', 'dropped'}
                     or type(row['sequence']) is not int or row['sequence'] < 0
                     or sequence not in (None, row['sequence'])
-                    or type(row['dropped']) is not int or row['dropped'] != 0):
+                    or not valid_dropped):
                 raise ValueError('Invalid or lossy stage marker')
+            if last_dropped is not None and dropped < last_dropped:
+                raise ValueError('Non-monotonic stage drop counter')
+            if first_dropped is None:
+                first_dropped = dropped
+            last_dropped = dropped
             sequence = row['sequence']
         else:
             if any(type(row.get(key)) is not int or row[key] < 0 for key in ('mono_ms', 'wall_ms')):
@@ -70,10 +81,16 @@ def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = N
                 first_mono = mono
             last_mono = mono
             if event == 'shutdown':
+                dropped = row.get('dropped')
+                valid_dropped = (type(dropped) is int and (dropped == 0 if require_lossless else dropped >= 0))
                 if (set(row) != {'ev', 'session', 'takeover', 'gen', 'dropped', 'mono_ms', 'wall_ms'}
-                        or row['session'] != session or any(
-                            type(row[key]) is not int or row[key] != 0 for key in ('takeover', 'gen', 'dropped'))):
-                    raise ValueError('Shutdown does not establish a lossless takeover-free session')
+                        or row['session'] != session
+                        or any(type(row[key]) is not int or row[key] != 0 for key in ('takeover', 'gen'))
+                        or not valid_dropped):
+                    raise ValueError('Shutdown does not establish a takeover-free session')
+                if last_dropped is not None and dropped < last_dropped:
+                    raise ValueError('Non-monotonic stage drop counter')
+                last_dropped = dropped
             else:
                 fields = _STAGE_FIELDS.get(event)
                 common = {'ev', 'id', 'mono_ms', 'wall_ms'}
@@ -94,7 +111,7 @@ def _stage_segment(path: Path, session: str, *, allowed_pause_id: str | None = N
                 if any(type(row[key]) is not (str if key in ('kind', 'disp') else int) for key in fields):
                     raise ValueError('Invalid stage event fields')
         last = event
-    return sequence, last, first_mono, last_mono
+    return sequence, last, first_mono, last_mono, first_dropped, last_dropped
 
 
 def _sync_stage_logs(directory: Path) -> bool:
@@ -119,12 +136,18 @@ def _sync_stage_logs(directory: Path) -> bool:
 
 
 def stage_takeover_free_through_exit(
-    directory: Path, session: str, *, allowed_pause_id: str | None = None,
+    directory: Path, session: str, *, allowed_pause_id: str | None = None, require_lossless: bool = True,
 ) -> bool:
-    """Verify the retained stage segments and the native process's final, sticky proof."""
+    """Verify the retained stage segments and the native process's final, sticky proof.
+
+    `require_lossless=True` (default, used for aborted-session recovery) demands zero dropped
+    best-effort trace rows across every segment; `require_lossless=False` (used for clean
+    closeout / Quit-EOF custody attestation) still requires intact segment chronology, zero
+    disqualifying retained events, and the sticky in-process shutdown attestation (`takeover=0`,
+    `gen=0`, matching `session`)."""
     try:
         first, second = (_stage_segment(directory / f'bridge-stage-{index}.log', session,
-                                        allowed_pause_id=allowed_pause_id)
+                                        allowed_pause_id=allowed_pause_id, require_lossless=require_lossless)
                          for index in range(2))
         if first is not None and first[:2] == (0, 'shutdown') and second is None:
             return True
@@ -132,6 +155,8 @@ def stage_takeover_free_through_exit(
             return False
         older, newer = sorted((first, second), key=lambda item: item[0])
         if older[3] is not None and newer[2] is not None and newer[2] < older[3]:
+            return False
+        if older[5] is not None and newer[4] is not None and newer[4] < older[5]:
             return False
         return older[1] == 'rotated' and newer[:2] == (older[0] + 1, 'shutdown')
     except (OSError, ValueError, TypeError):
@@ -201,6 +226,7 @@ class OwnedTarget:
         self._closed=False
         self.receipt=None
         self.native_takeover_free_through_exit=False
+        self.native_closeout_takeover_free=False
 
     def reserve(self) -> None:
         if self._reserved or self._started or self._closed:
@@ -318,6 +344,7 @@ class OwnedTarget:
         result=dict(schema='computer-cleanup/1',session=self.session,
                     native_absence_verified=self.process is None,normal_native_exit_zero=False)
         self.native_takeover_free_through_exit=False
+        self.native_closeout_takeover_free=False
         try:
             if self.channel is not None:
                 try:
@@ -334,13 +361,18 @@ class OwnedTarget:
                     candidate = self.channel.automatic_fence_pause_id()
                     if isinstance(candidate, str):
                         auto_pause_id = candidate
-                self.native_takeover_free_through_exit = (
+                base_ok = (
                     result['native_absence_verified'] and self.channel is not None
                     and 'channel_cleanup_error' not in result
                     and non_takeover_fence(self.channel.first_fence())
                     and _sync_stage_logs(self.directory)
-                    and stage_takeover_free_through_exit(self.directory, self.session,
-                                                         allowed_pause_id=auto_pause_id))
+                )
+                self.native_closeout_takeover_free = (
+                    base_ok and stage_takeover_free_through_exit(
+                        self.directory, self.session, allowed_pause_id=auto_pause_id, require_lossless=False))
+                self.native_takeover_free_through_exit = (
+                    self.native_closeout_takeover_free and stage_takeover_free_through_exit(
+                        self.directory, self.session, allowed_pause_id=auto_pause_id, require_lossless=True))
         finally:
             try:
                 if self.console is not None:

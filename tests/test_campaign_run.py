@@ -373,7 +373,7 @@ RELEASE_TOKEN = '7' * 64
 
 def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024', origin=NATIVE_EOF_REASON,
               returncode=0, pause=False, supervisor_exit=None, supervisor_owned=True, release=None,
-              bound_token=None, after_capture=None):
+              bound_token=None, after_capture=None, takeover_free=True, closeout_takeover_free=None):
     """Run the custodian over a synthetic target whose real store `operations` populates."""
     curator = dict(schema='curator-runner-config/5', arm='terra',
                    knowledge_root=str(tmp_path / '.runtime/state/knowledge/stand-in'))
@@ -415,7 +415,10 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
 
         def close(self, before_unlock):
             custody_closed()
-            self.native_takeover_free_through_exit = False
+            self.native_takeover_free_through_exit = takeover_free
+            self.native_closeout_takeover_free = (
+                takeover_free if closeout_takeover_free is None else closeout_takeover_free
+            )
             self.receipt = dict(native_absence_verified=True, normal_native_exit_zero=returncode == 0,
                                 native=dict(returncode=returncode, signals=[]))
             before_unlock(self.receipt)
@@ -434,7 +437,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
         def ready(self, port):
             return dict(schema=COMPUTER_READY, session=SESSION, pid=44, viewer_url=f'http://127.0.0.1:{port}/')
 
-        def stop(self, _reason, *, automatic=False, preserve_automatic=False):
+        def stop(self, _reason, *, automatic=False, preserve_automatic=False, cause='other'):
             pass
 
         def close(self):
@@ -811,3 +814,38 @@ def test_native_diagnostics_write_failure_preserves_clean_closeout(tmp_path, mon
     assert settled_closeout(driver, receipt) is True
     assert planned(directory, receipt) is True
     assert not (directory / 'native-diagnostics.json').exists()
+
+
+def test_late_physical_takeover_after_finish_refuses_clean_closeout_and_lossy_trace_does_not_strand(tmp_path, monkeypatch):
+    # Late physical takeover after finish acceptance must downgrade clean closeout even with normal exit 0.
+    _, receipt, driver = custodian(tmp_path / 'late-takeover', monkeypatch, takeover_free=False)
+    assert receipt['outcome'] == driver['outcome'] == 'incomplete'
+
+    # One dropped diagnostic trace row with clean shutdown attestation (takeover=0, gen=0) allows clean closeout
+    # while keeping strict lossless recovery attestation False.
+    from harness.computer.launch import stage_takeover_free_through_exit
+    stage_dir = tmp_path / 'lossy-stage'
+    stage_dir.mkdir()
+    (stage_dir / 'bridge-stage-0.log').write_text(
+        'enactive-bridge-stage {"ev":"segment","sequence":0,"dropped":0}\n'
+        'enactive-bridge-stage {"ev":"shutdown","session":"' + SESSION + '","takeover":0,"gen":0,"dropped":1,"mono_ms":100,"wall_ms":100}\n',
+        encoding='utf-8',
+    )
+    (stage_dir / 'bridge-stage-1.log').touch()
+    assert stage_takeover_free_through_exit(stage_dir, SESSION, require_lossless=True) is False
+    assert stage_takeover_free_through_exit(stage_dir, SESSION, require_lossless=False) is True
+    _, lossy_receipt, lossy_driver = custodian(
+        tmp_path / 'lossy-clean', monkeypatch, takeover_free=False, closeout_takeover_free=True,
+    )
+    assert lossy_receipt['outcome'] == lossy_driver['outcome'] == 'orderly_stop'
+
+    # Custodian closeout fence is recognized as a non-takeover automatic fence, unlike operator Pause.
+    local, peer = socket.socketpair()
+    ch = NativeChannel(local, SESSION, 44)
+    try:
+        ch.stop('Custodian closeout', preserve_automatic=True, cause='custodian_closeout')
+        assert campaign_run.non_takeover_fence(ch.first_fence()) is True
+        assert ch.automatic_fence_pause_id() is not None
+    finally:
+        ch.close()
+        peer.close()

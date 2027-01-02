@@ -295,27 +295,124 @@ def _validate_trace_attribution(version: str, message: str,
         raise KnowledgeError(f'{version}: tagged trace-sessions metadata is invalid')
 
 
-def recovery_invalidated_versions(snapshots: LazySnapshots) -> dict[str, str]:
-    """Return `{version: recovery_tag}` for every tag rolled back by an aborted-session recovery restore,
-    including any later restore tag that directly or transitively restored an invalidated version."""
+def _message_session_ids(message: str) -> tuple[str | None, list[str]]:
+    """Extract software-owned `session:` and `trace-sessions:` identifiers from a publication commit."""
+    session_id = None
+    trace_sessions: list[str] = []
+    for line in message.splitlines():
+        if line.startswith('session: '):
+            value = line.removeprefix('session: ').strip()
+            if value:
+                session_id = value
+        elif line.startswith('trace-sessions: '):
+            try:
+                parsed = strict_loads(line.removeprefix('trace-sessions: '), KnowledgeError)
+            except (ValueError, RecursionError):
+                parsed = None
+            if isinstance(parsed, list):
+                trace_sessions = [item for item in parsed if isinstance(item, str) and item]
+    return session_id, trace_sessions
+
+
+def _message_recovered_session(message: str) -> str | None:
+    """Extract software-owned `recovered-session:` from an aborted-session recovery restore commit."""
+    for line in message.splitlines():
+        if line.startswith('recovered-session: '):
+            value = line.removeprefix('recovered-session: ').strip()
+            if value:
+                return value
+    return None
+
+
+def recovery_invalidated(snapshots: LazySnapshots) -> tuple[dict[str, str], dict[str, str]]:
+    """Return `(invalidated_versions, recovered_sessions)` from verified Git tag history.
+
+    `invalidated_versions` maps every tag rolled back by an aborted-session recovery restore,
+    any later restore tag that directly or transitively restored an invalidated version, and
+    any later publication attributed to a recovered session to the recovery tag that invalidated it.
+    `recovered_sessions` maps each recovered session ID to its recovery tag."""
     invalidated: dict[str, str] = {}
+    recovered_sessions: dict[str, str] = {}
     for version in sorted(snapshots, key=_number):
         if _number(version) < 1:
             continue
         message = snapshots.commit_message(version)
         target, record = tagged_restore(message.encode('utf-8'))
-        if target is None or record is None:
+        if target is not None and record is not None:
+            has_claim = any(
+                line.startswith('recovery-claim: ') and line.removeprefix('recovery-claim: ').strip()
+                for line in message.splitlines()
+            )
+            if has_claim:
+                for num in range(_number(target) + 1, _number(version)):
+                    ver = f'v{num}'
+                    invalidated[ver] = version
+                    ver_msg = snapshots.commit_message(ver)
+                    if tagged_restore(ver_msg.encode('utf-8'))[0] is None:
+                        sess, trace_sids = _message_session_ids(ver_msg)
+                        for sid in (sess, *trace_sids):
+                            if sid:
+                                recovered_sessions.setdefault(sid, version)
+                rec_sid = _message_recovered_session(message)
+                if rec_sid:
+                    recovered_sessions[rec_sid] = version
+            elif target in invalidated:
+                invalidated[version] = invalidated[target]
             continue
-        has_claim = any(
-            line.startswith('recovery-claim: ') and line.removeprefix('recovery-claim: ').strip()
-            for line in message.splitlines()
-        )
-        if has_claim:
-            for num in range(_number(target) + 1, _number(version)):
-                invalidated[f'v{num}'] = version
-        elif target in invalidated:
-            invalidated[version] = invalidated[target]
-    return invalidated
+        sess, trace_sids = _message_session_ids(message)
+        for sid in (sess, *trace_sids):
+            if sid and sid in recovered_sessions:
+                invalidated[version] = recovered_sessions[sid]
+                break
+    return invalidated, recovered_sessions
+
+
+def recovery_invalidated_versions(snapshots: LazySnapshots) -> dict[str, str]:
+    """Return `{version: recovery_tag}` for every tag invalidated by an aborted-session recovery."""
+    return recovery_invalidated(snapshots)[0]
+
+
+def recovery_invalidated_sessions(snapshots: LazySnapshots) -> dict[str, str]:
+    """Return `{session_id: recovery_tag}` for every session invalidated by an aborted-session recovery."""
+    return recovery_invalidated(snapshots)[1]
+
+
+def read_recovered_sessions(state_dir: Path) -> dict[str, str]:
+    """Read durable repository-boundary recovered session markers (`recovered-sessions.json`)."""
+    path = state_dir / 'recovered-sessions.json'
+    if not path.exists():
+        return {}
+    if path.is_symlink() or not path.is_file():
+        raise KnowledgeError('recovered-sessions marker must be a regular file')
+    try:
+        data = strict_loads(path.read_bytes(), KnowledgeError)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise KnowledgeError(f'unreadable recovered-sessions marker: {error}') from error
+    if (not isinstance(data, dict) or data.get('schema') != 'curator-recovered-sessions/1'
+            or not isinstance(data.get('sessions'), dict)
+            or any(not isinstance(k, str) or not k or not isinstance(v, str) or not v
+                   for k, v in data['sessions'].items())):
+        raise KnowledgeError('invalid recovered-sessions marker')
+    return dict(data['sessions'])
+
+
+def record_recovered_session(state_dir: Path, session_id: str, marker: str) -> None:
+    """Persist a recovered session identity atomically at the curator repository boundary."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    sessions = read_recovered_sessions(state_dir)
+    if sessions.get(session_id) == marker:
+        return
+    sessions[session_id] = marker
+    payload = (json.dumps({'schema': 'curator-recovered-sessions/1', 'sessions': dict(sorted(sessions.items()))},
+                          indent=2, sort_keys=True) + '\n').encode('utf-8')
+    path = state_dir / 'recovered-sessions.json'
+    tmp = state_dir / f'.recovered-sessions-{os.getpid()}.tmp'
+    with tmp.open('wb') as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(tmp, path)
+    sync_directory(state_dir)
 
 
 def parse_records(data: bytes) -> list[dict]:
