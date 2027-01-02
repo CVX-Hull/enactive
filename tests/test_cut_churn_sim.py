@@ -3756,15 +3756,27 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
                 assert kv_nl._knowledge_path(1) is None
             finally:
                 kv_nl.close()
-        # A malformed duplicate v1 row after a valid v1 row does NOT erase the already-verified v1.
+        # A malformed duplicate v1 row after a valid v1 row does NOT erase the already-verified v1,
+        # deeply nested RecursionError rows are rejected independently without aborting replay,
+        # and rows exceeding host.mjs INPUT_LIMIT_BYTES (1,048,576 bytes incl. LF) are rejected.
+        nested_bad = (b'[' * 2000) + (b']' * 2000)
         (kv_actor / 'knowledge-updates.jsonl').write_bytes(
-            (json.dumps(kv_entry) + '\n' + json.dumps(dict(kv_entry, extra='bad')) + '\n').encode('utf-8'),
+            (json.dumps(kv_entry) + '\n').encode('utf-8')
+            + nested_bad + b'\n'
+            + (json.dumps(dict(kv_entry, extra='bad')) + '\n').encode('utf-8'),
         )
         kv_dup = SnapshotUpdateResolver.from_actor_dir(kv_actor)
         try:
             assert kv_dup._knowledge_path(1) == kv_kdir / 'v1.json'
         finally:
             kv_dup.close()
+        padded_row = (json.dumps(kv_entry) + (' ' * 1_048_576) + '\n').encode('utf-8')
+        (kv_actor / 'knowledge-updates.jsonl').write_bytes(padded_row)
+        kv_big = SnapshotUpdateResolver.from_actor_dir(kv_actor)
+        try:
+            assert kv_big._knowledge_path(1) is None
+        finally:
+            kv_big.close()
         # Invalid coverage matching snapshot digest (lone surrogate in actor) is rejected by row validator.
         bad_cov_doc = dict(kv_v1, coverage=dict(schema='curator-coverage/2', session='s01', actor='\ud800', last_step=1))
         bad_cov_bytes = json.dumps(bad_cov_doc, separators=(',', ':')).encode('utf-8')

@@ -614,7 +614,7 @@ class SnapshotUpdateResolver:
             if candidate.is_file() and not candidate.is_symlink():
                 try:
                     doc = json.loads(candidate.read_text(encoding='utf-8'))
-                except (OSError, ValueError):
+                except (OSError, UnicodeDecodeError, ValueError, RecursionError):
                     continue
                 if valid_delivered_knowledge(doc):
                     ver = parse_knowledge_version(doc.get('version'))
@@ -633,23 +633,26 @@ class SnapshotUpdateResolver:
             except OSError:
                 raw_updates = b''
             last_lf = raw_updates.rfind(b'\n')
-            if last_lf >= 0:
-                try:
-                    lines = raw_updates[:last_lf].decode('utf-8').split('\n')
-                except UnicodeDecodeError:
-                    lines = raw_updates[:last_lf].decode('utf-8', errors='replace').split('\n')
-            else:
-                lines = []
+            raw_rows = raw_updates[:last_lf].split(b'\n') if last_lf >= 0 else []
             hex40_re = re.compile(r'^[0-9a-f]{40}\Z')
             hex64_re = re.compile(r'^[0-9a-f]{64}\Z')
             entry_keys = frozenset({'commit', 'coverage', 'file', 'repository_id', 'schema', 'sha256', 'version'})
+            max_row_bytes = 1_048_576
 
-            for raw_line in lines:
+            for raw_row in raw_rows:
+                # Match host.mjs INPUT_LIMIT_BYTES (1_048_576): a line including its LF over the bound
+                # is consumed and refused by the host rather than decoded as an update entry.
+                if len(raw_row) >= max_row_bytes:
+                    continue
+                try:
+                    raw_line = raw_row.decode('utf-8')
+                except UnicodeDecodeError:
+                    continue
                 if not raw_line.strip():
                     continue
                 try:
                     entry = json.loads(raw_line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(entry, dict) or entry.get('schema') != 'knowledge-update-entry/1':
                     continue
@@ -687,7 +690,7 @@ class SnapshotUpdateResolver:
                             or doc.get('repository_id') != exp_repo
                             or doc.get('coverage') != exp_cov):
                         raise ValueError('entry mismatch')
-                except (OSError, UnicodeDecodeError, ValueError):
+                except (OSError, UnicodeDecodeError, ValueError, RecursionError):
                     continue
                 knowledge_files[ver_num] = target
                 knowledge_entries[ver_num] = entry
