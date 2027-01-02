@@ -145,8 +145,8 @@ The custodian writes an operator-only `native-diagnostics.json`
 `native_cleanup`, `native_takeover_free_through_exit`, `aborted_userdir_sha256`)
 alongside `receipt.json` capturing the first input-fence cause and chronology
 (`cause`, `reason`, `requested_wall`, `requested_monotonic`), the exact wire Pause
-request ID issued only by an automatic safety fence (`receipt_timeout` or
-`native_receipt_stop`, recorded at send provenance; null otherwise),
+request ID issued only by an automatic non-takeover safety fence (`receipt_timeout`,
+`native_receipt_stop`, `fault`, or `native_eof`, recorded at send provenance; null otherwise),
 and native cleanup return code and signals without widening `campaign-receipt/11`'s closed
 `custody` flags, mutating custody on sidecar write failure, or reaching LLM-visible surfaces.
 `first_fence` is null until input is fenced. Its first cause is
@@ -159,8 +159,7 @@ If a native state or receipt reported a physical takeover, the diagnostic also i
 The takeover-free flag is true only after the native child is reaped and its group
 is absent. Both stage files must parse as a complete retained rotation sequence
 with no drops, takeover rows, or unexpected Pause claims (only the exact
-`automatic_fence_pause_id` for an automatic `receipt_timeout` or `native_receipt_stop`
-fence is permitted) and a final
+`automatic_fence_pause_id` for an automatic non-takeover fence is permitted) and a final
 `shutdown` for this session with `takeover: 0` and `gen: 0`. The first fence must identify EOF, receipt
 timeout, a partial or unknown native receipt, or a channel fault, with no takeover
 reason or observed takeover. Missing, incomplete or contradictory evidence yields

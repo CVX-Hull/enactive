@@ -649,10 +649,13 @@ def aborted_successor(tmp_path, launched):
                         dict(ev='shutdown', session=session, takeover=0, gen=0, dropped=0, mono_ms=1, wall_ms=2))
     (run / 'bridge-stage-1.log').touch()
     put(run / 'native-diagnostics.json', dict(schema='native-diagnostics/2', session=session,
-        first_fence=dict(cause='receipt_timeout', reason='Native delivery unresolved; original collection only'),
+        first_fence=dict(cause='receipt_timeout', reason='Native delivery unresolved; original collection only',
+                         requested_wall=1700000000.0, requested_monotonic=10.0),
         automatic_fence_pause_id=auto_pause_id,
-        native_cleanup=dict(process_absent=True, group_absent=True, normal_exit_zero_before_forced_signal=False,
-                            signals=['SIGTERM']),
+        native_cleanup=dict(native_returncode=0, native_signals=['SIGTERM'],
+                            normal_exit_zero_before_forced_signal=False,
+                            process_absent=True, group_absent=True,
+                            channel_cleanup_error=None, before_unlock_error=None),
         native_takeover_free_through_exit=True,
         aborted_userdir_sha256=aborted_sha))
     put(run / 'watch-terminal.json', dict(schema=WATCH_TERMINAL_SCHEMA, session=session, claim_id=binding['claim_id'],
@@ -772,7 +775,8 @@ def test_recover_aborted_refuses_unverified_state(tmp_path, aborted_successor, m
 
 
 @pytest.mark.parametrize('fault', ['missing-flag', 'null-flag', 'false-flag', 'missing-shutdown',
-                                   'wrong-session', 'takeover', 'wrong-pause-id', 'bad-cleanup', 'unknown-fence'])
+                                   'wrong-session', 'takeover', 'wrong-pause-id', 'bad-cleanup',
+                                   'channel-cleanup-error', 'missing-fence-timestamps', 'unknown-fence'])
 def test_receipt_timeout_requires_positive_session_bound_shutdown(tmp_path, aborted_successor, fault):
     lineage, _, run, userdir = aborted_successor
     path = run / 'native-diagnostics.json'
@@ -794,13 +798,17 @@ def test_receipt_timeout_requires_positive_session_bound_shutdown(tmp_path, abor
     elif fault == 'wrong-pause-id':
         diagnostics['automatic_fence_pause_id'] = 'f' * 32
     elif fault == 'bad-cleanup':
-        diagnostics['native_cleanup'] = dict(process_absent=False, group_absent=False)
+        diagnostics['native_cleanup']['process_absent'] = False
+    elif fault == 'channel-cleanup-error':
+        diagnostics['native_cleanup']['channel_cleanup_error'] = 'OSError'
+    elif fault == 'missing-fence-timestamps':
+        diagnostics['first_fence'].pop('requested_wall')
     else:
         diagnostics['first_fence']['cause'] = 'other'
         diagnostics['automatic_fence_pause_id'] = None
     put(path, diagnostics)
     head, _ = lineage.read()
-    with pytest.raises(ValueError, match='positive native shutdown proof'):
+    with pytest.raises(ValueError, match='positive native shutdown proof|Invalid closed lineage fields'):
         resume.recover_aborted_cli(run, 'Keep verified continuity', root=tmp_path)
     assert lineage.read()[0] == head
     assert (userdir / 'save/parent').read_bytes() == b'mutated after failed input'

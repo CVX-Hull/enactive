@@ -6,6 +6,7 @@ therefore do not wait on the custodian's evidence storage.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 import select
 import socket
 import struct
@@ -22,15 +23,28 @@ NATIVE_EOF_REASON = 'Native receive failed: Native channel EOF'
 TAKEOVER_REASONS = ('Physical input takeover', 'Physical drag takeover')
 
 
+NON_TAKEOVER_FENCE_CAUSES = frozenset({'native_eof', 'receipt_timeout', 'native_receipt_stop', 'fault'})
+_FENCE_REQUIRED = frozenset({'cause', 'reason', 'requested_wall', 'requested_monotonic'})
+_FENCE_ALLOWED = _FENCE_REQUIRED | {'native_takeover_observed'}
+
+
 def non_takeover_fence(fence: object) -> bool:
     """Screen the channel observation before consulting positive native exit evidence."""
+    if not isinstance(fence, dict):
+        return False
+    keys = set(fence)
+    if not (_FENCE_REQUIRED <= keys <= _FENCE_ALLOWED):
+        return False
+    wall = fence['requested_wall']
+    mono = fence['requested_monotonic']
     return (
-        isinstance(fence, dict)
-        and fence.get('cause') in ('native_eof', 'receipt_timeout', 'native_receipt_stop', 'fault')
+        fence['cause'] in NON_TAKEOVER_FENCE_CAUSES
         and fence.get('native_takeover_observed', False) is False
-        and isinstance(fence.get('reason'), str)
+        and isinstance(fence['reason'], str)
         and bool(fence['reason'])
         and fence['reason'] not in TAKEOVER_REASONS
+        and type(wall) in (int, float) and math.isfinite(wall) and wall > 0
+        and type(mono) in (int, float) and math.isfinite(mono) and mono >= 0
     )
 
 
@@ -212,7 +226,8 @@ class NativeChannel:
     def automatic_fence_pause_id(self) -> str | None:
         """Exact wire pause ID issued by an automatic safety fence (send provenance), never operator Pause."""
         with self._condition, self._stop_origin_lock:
-            if self._pause_automatic and not self._native_takeover_observed:
+            if (self._pause_automatic and not self._native_takeover_observed
+                    and self._stop_cause in NON_TAKEOVER_FENCE_CAUSES):
                 return self._pause_id
             return None
 
@@ -224,7 +239,7 @@ class NativeChannel:
             # before the request can latch its fallback stop reason.
             self._latch_stop(reason, cause=cause)
             self._condition.notify_all()
-        self.stop(reason)
+        self.stop(reason, automatic=True)
 
     def request(self, kind: str, value: dict[str, Any] | None, deadline: float
                 ) -> tuple[dict[str, Any], bytes | None]:

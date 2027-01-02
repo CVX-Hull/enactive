@@ -33,7 +33,11 @@ def test_close_requires_reaped_child_and_lossless_native_shutdown(tmp_path, monk
     selected.process = Mock()
     selected.channel = Mock()
     selected.channel.first_fence.return_value = dict(
-        cause='other' if fault == 'unknown-fence' else 'receipt_timeout', reason='Receipt deadline expired')
+        cause='other' if fault == 'unknown-fence' else 'receipt_timeout',
+        reason='Receipt deadline expired',
+        requested_wall=1700000000.0,
+        requested_monotonic=10.0,
+    )
     absent = fault != 'unreaped'
     monkeypatch.setattr(launch, 'close_group', lambda *_, **__: dict(
         process_absent=absent, group_absent=absent, normal_exit_zero_before_forced_signal=False))

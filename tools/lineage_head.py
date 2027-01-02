@@ -551,19 +551,26 @@ class Lineage:
                        ('native_absence_verified', 'input_authority_revoked', 'deciding_hosts_quiescent'))):
             raise ValueError('Recovery requires a bound non-Pause receipt with verified custody')
         diagnostics = boundary.read_json_object(run_dir / 'native-diagnostics.json', NATIVE_DIAGNOSTICS_SCHEMA)
-        fence = diagnostics.get('first_fence')
-        if diagnostics.get('session') != claim['session']:
+        _closed(diagnostics, {
+            'schema', 'session', 'first_fence', 'automatic_fence_pause_id',
+            'native_cleanup', 'native_takeover_free_through_exit', 'aborted_userdir_sha256',
+        })
+        fence = diagnostics['first_fence']
+        if diagnostics['session'] != claim['session']:
             raise ValueError('Invalid native diagnostics for recovery')
-        cleanup = diagnostics.get('native_cleanup')
-        if (not isinstance(cleanup, dict) or cleanup.get('process_absent') is not True
-                or cleanup.get('group_absent') is not True):
+        cleanup = diagnostics['native_cleanup']
+        if (not isinstance(cleanup, dict)
+                or set(cleanup) != {
+                    'native_returncode', 'native_signals', 'normal_exit_zero_before_forced_signal',
+                    'process_absent', 'group_absent', 'channel_cleanup_error', 'before_unlock_error',
+                }
+                or cleanup['process_absent'] is not True or cleanup['group_absent'] is not True
+                or cleanup['channel_cleanup_error'] is not None or cleanup['before_unlock_error'] is not None):
             raise ValueError('Recovery requires positive native shutdown proof without Pause or takeover')
-        auto_pause_id = diagnostics.get('automatic_fence_pause_id')
-        if auto_pause_id is not None and (
-                not is_hex32(auto_pause_id) or not isinstance(fence, dict)
-                or fence.get('cause') not in ('receipt_timeout', 'native_receipt_stop')):
+        auto_pause_id = diagnostics['automatic_fence_pause_id']
+        if auto_pause_id is not None and not is_hex32(auto_pause_id):
             raise ValueError('Invalid automatic fence pause ID in native diagnostics')
-        if (not non_takeover_fence(fence) or diagnostics.get('native_takeover_free_through_exit') is not True
+        if (not non_takeover_fence(fence) or diagnostics['native_takeover_free_through_exit'] is not True
                 or not stage_takeover_free_through_exit(run_dir, claim['session'], allowed_pause_id=auto_pause_id)):
             raise ValueError('Recovery requires positive native shutdown proof without Pause or takeover')
         aborted_sha = diagnostics.get('aborted_userdir_sha256')
